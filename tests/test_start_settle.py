@@ -31,10 +31,12 @@ from ithildinruntime.core import (
     SUITE,
     Ack,
     BeforeClose,
+    Broker,
     BrokerOrder,
     BrokerState,
     EventKind,
     FoundOrder,
+    Halt,
     Mode,
     OrderIntent,
     OrdersRead,
@@ -46,14 +48,17 @@ from ithildinruntime.core import (
     Retry,
     Storage,
     TimeInForce,
+    day_start,
     event_body,
     kill_switch_key,
     load_sessions,
     order_id,
     sha256_of,
     to_utc,
+    utc_time_part,
 )
 from ithildinruntime.execution.alarms import START_FAULT
+from ithildinruntime.execution.order_path import OrderPath
 from ithildinruntime.journal import (
     Journal,
     ReadEntry,
@@ -115,6 +120,29 @@ TODAYS_SUITE = OrderIntent(
     OrderType.MARKET_ON_CLOSE,
     TimeInForce.CLS,
 )
+# Two orders of a decision the day before yesterday that the start must leave as they are: one
+# the gate approved and nobody sent, and one the broker took. The start looks neither up.
+OLDER_AT = AT - timedelta(days=1)
+KEPT_APPROVED, KEPT_ACKED = planned(1, 2, at=OLDER_AT), planned(2, -1, USO, at=OLDER_AT)
+# Contract-suite runs started at the run's day's start and a second before it, since an order id
+# names whole seconds: the first is the run's own, and only the second is an earlier session's.
+DAY_STARTS = day_start(TODAY, SESSIONS)
+EDGE = OrderIntent(
+    order_id(SUITE, DAY_STARTS, 1),
+    SUITE,
+    GLD,
+    Decimal(1),
+    OrderType.MARKET_ON_CLOSE,
+    TimeInForce.CLS,
+)
+JUST_BEFORE = OrderIntent(
+    order_id(SUITE, DAY_STARTS - timedelta(seconds=1), 1),
+    SUITE,
+    GLD,
+    Decimal(1),
+    OrderType.MARKET_ON_CLOSE,
+    TimeInForce.CLS,
+)
 BROKER = {
     IN_DOUBT.client_order_id: "b-1",
     SENDING.client_order_id: "b-2",
@@ -123,6 +151,10 @@ BROKER = {
     SUITE_ORDER.client_order_id: "b-5",
     TODAYS.client_order_id: "b-6",
     TODAYS_SUITE.client_order_id: "b-7",
+    KEPT_APPROVED.client_order_id: "b-10",
+    KEPT_ACKED.client_order_id: "b-11",
+    EDGE.client_order_id: "b-12",
+    JUST_BEFORE.client_order_id: "b-13",
 }
 ROW = "x9"
 # A row the kill switch cancelled by its id on today's decision, which the start leaves alone.
@@ -237,6 +269,9 @@ def settled_copies() -> dict[str, BrokerOrder]:
         "b-6": copy(TODAYS, BrokerState.FILLED),
         "b-7": copy(TODAYS_SUITE, BrokerState.CANCELLED),
         ROW: row_copy(BrokerState.CANCELLED),
+        "b-11": copy(KEPT_ACKED, BrokerState.WORKING),
+        "b-12": copy(EDGE, BrokerState.CANCELLED),
+        "b-13": copy(JUST_BEFORE, BrokerState.CANCELLED),
     }
 
 
@@ -254,13 +289,20 @@ class World:
         self.planted = 0
         monkeypatch.setattr(execution_worker, "AlpacaBroker", lambda *a, **k: self.broker)
 
-    def left(self, *, today: bool = False) -> None:
+    def left(self, *, today: bool = False, older: bool = False) -> None:
         """Yesterday's decision with an order in doubt, one sending and two cancels pending,
         a suite run's cancel pending, and a cancel by the broker's id. With `today`, today's
-        decision has an order mid-send on another instance, and today's suite run a cancel."""
+        decision has an order mid-send on another instance, and today's suite run a cancel.
+        With `older`, a decision before yesterday's has one order approved and never sent and
+        one the broker acknowledged."""
         add(self.journal, opening())
-        add(self.journal, read())
-        decided = add(self.journal, decision(IN_DOUBT, SENDING, CANCELLED, LISTED))
+        if older:
+            got = add(self.journal, read(OLDER_AT))
+            before = add(self.journal, decision(KEPT_APPROVED, KEPT_ACKED, at=OLDER_AT, read=got))
+            self.route("Approved", KEPT_APPROVED, before)
+            self.route("Acknowledged", KEPT_ACKED, before)
+        got = add(self.journal, read())
+        decided = add(self.journal, decision(IN_DOUBT, SENDING, CANCELLED, LISTED, read=got))
         self.route("InDoubt", IN_DOUBT, decided)
         self.route("Sending", SENDING, decided)
         self.route("CancelSent", CANCELLED, decided)
@@ -315,13 +357,19 @@ class World:
             owner_step="the broker's site",
         )
 
-    def worker(self, storage: Storage | None = None) -> ExecutionWorker:
+    def worker(
+        self,
+        storage: Storage | None = None,
+        *,
+        clock: Fixed | None = None,
+        decisions: tuple[datetime, ...] = (DECIDED,),
+    ) -> ExecutionWorker:
         return ExecutionWorker(
             mode=Mode.PAPER,
             store=self.store,
             storage=storage or self.storage(),
             account=ACCOUNT,
-            clock=Fixed(),
+            clock=clock or Fixed(),
             alerts=self.alarms,
             retry=Retry(timedelta(seconds=0.5), 0.01, 0.05),
             pause=lambda s: None,
@@ -332,7 +380,7 @@ class World:
             stress_moves=MOVES,
             measured=False,
             wait=lambda: None,
-            decisions=(DECIDED,),
+            decisions=decisions,
             key=lambda: KEY,
         )
 
@@ -402,6 +450,11 @@ class World:
         assert errors == []
 
 
+def start_ended() -> bool:
+    """Whether no thread of execution's start is still running."""
+    return not any(t.name == "execution-start" and t.is_alive() for t in threading.enumerate())
+
+
 def wait_for(check: Callable[[], bool], timeout: float = 20.0) -> bool:
     end = time.monotonic() + timeout
     while time.monotonic() < end:
@@ -452,7 +505,8 @@ def test_the_start_settles_each_kind_an_earlier_session_left_and_sends_nothing(
     assert len(starts) == 8, "two each for the orders in doubt, and one each for the four cancels"
     for _seq, entry in starts:
         assert entry.decision_at == DECIDED
-        assert f"/{DECIDED:%Y%m%dT%H%M%SZ}/execution/start/lookup-" in entry.ref.key
+        folder = f"/{DECIDED:%Y%m%dT%H%M%SZ}/execution/start/"
+        assert f"{folder}{utc_time_part(NOW)}-lookup-" in entry.ref.key
         assert world.store.blobs[entry.ref.key]
     by_end = {
         e.client_order_id: seq
@@ -502,7 +556,7 @@ def test_a_lookup_that_fails_or_settles_nothing_journals_only_its_read_and_pages
     with world.serving(world.worker()):
         assert wait_for(lambda: world.states()[LISTED.client_order_id] == "Cancelled")
         assert wait_for(lambda: f"lookup {ROW}" in broker.calls)
-        time.sleep(0.3)
+        assert wait_for(start_ended)
         states = world.states()
     assert states[IN_DOUBT.client_order_id] == "InDoubt"
     # One left `Sending` is journaled in doubt, and nothing more.
@@ -515,6 +569,17 @@ def test_a_lookup_that_fails_or_settles_nothing_journals_only_its_read_and_pages
     assert broker.sent() == []
     # The supervisor's page at its bound names each, so the start pages none of its own.
     assert world.faults() == []
+
+
+# The start's page opens and ends with these words, so the owner reads its cause and their step.
+PAGE_OPENS = (
+    f"account {ACCOUNT}: execution's start did not finish looking up what an earlier session "
+    "left unsettled: "
+)
+PAGE_ENDS = (
+    "An order it did not settle stays as the journal holds it, and the supervisor halts the run "
+    "naming it once its bound passes. The owner's step: the broker's site"
+)
 
 
 # Item 2.4: a settle that raises pages once, and nothing it does holds back the switch or the beat
@@ -549,9 +614,11 @@ def test_a_store_that_stops_answering_after_a_lookup_pages_once_with_its_cause(
     world.broker.hold = refuse
     with world.serving(world.worker()) as loop:
         assert wait_for(lambda: bool(world.faults()))
-        time.sleep(0.3)
+        assert wait_for(start_ended)
         (fault,) = world.faults()
         assert loop.wait_started(0)
+    assert fault.startswith(PAGE_OPENS)
+    assert fault.endswith(PAGE_ENDS)
     assert "was not stored in the journal" in fault
     assert "the supervisor halts the run naming it once its bound passes" in fault
     assert world.broker.sent() == []
@@ -575,6 +642,7 @@ def test_a_start_that_raises_pages_once_and_the_loop_serves_a_pulled_switch(
         mark = time.monotonic()
         assert wait_for(lambda: beats[-1] > mark + 0.2)
     (fault,) = world.faults()
+    assert fault.startswith(PAGE_OPENS) and fault.endswith(PAGE_ENDS)
     assert "the start raised ValueError" in fault and "a bug" not in fault
 
 
@@ -582,7 +650,7 @@ def _done(world: World) -> bool:
     return any(isinstance(e, SwitchDoneEntry) for _, e in world.entries())
 
 
-def test_a_start_whose_lookups_outlast_the_heartbeat_limit_holds_back_no_beat_or_cancel(
+def test_a_stalled_lookup_holds_back_no_beat_or_cancel(
     world: World,
 ) -> None:
     world.one_cancel()
@@ -609,7 +677,7 @@ def test_a_start_whose_lookups_outlast_the_heartbeat_limit_holds_back_no_beat_or
         released.set()
         assert loop.wait_started(0)
         # The start's own lookup then answers for an order already ended, and journals no end.
-        time.sleep(0.3)
+        assert wait_for(start_ended)
     assert world.broker.sent() == []
     assert world.faults() == []
     assert ends(world) == [ONE.client_order_id]
@@ -671,7 +739,10 @@ def test_a_second_instance_between_any_two_store_calls_journals_one_end(
     """The whole of the other's start runs ahead of one store call of this one's."""
     world = World(tmp_path, monkeypatch)
     world.left()
-    mine, other = world.worker(), world.worker()
+    # Two instances' clocks never read the same microsecond, so each stores under its own keys.
+    kept, held = world.storage(), world.storage()
+    mine = world.worker(kept)
+    other = world.worker(held, clock=Fixed(NOW + timedelta(microseconds=1)))
     ran: list[tuple[str, ...]] = []
 
     def hook(number: int, op: str, key: str) -> None:
@@ -685,7 +756,9 @@ def test_a_second_instance_between_any_two_store_calls_journals_one_end(
     assert mine.start() == ()
     world.store.before = lambda n, op, key: None
     assert ends(world) == ONE_EACH
-    assert ran in ([], [()])
+    assert ran == [()]
+    # Neither holds an answer it could not store, which would keep its process from ending.
+    assert kept.unstored() == () and held.unstored() == ()
 
 
 def test_a_restart_after_an_answer_is_stored_and_before_its_end_is_journaled(
@@ -776,3 +849,178 @@ def test_the_starts_settle_lands_inside_the_supervisors_bound(
     assert world.broker.sent() == []
     # A halted run's hold is no order's to clear: the owner clears it once the orders settled.
     assert bool(supervised.held()) is not stopped
+
+
+# Round 1 of the review on PR #556: what else the start does and does not do
+
+
+@pytest.mark.parametrize(
+    "stop", ["after its first order", "after its last order"], ids=["orders", "rows"]
+)
+def test_a_start_told_the_process_is_ending_starts_no_further_lookup(
+    world: World, stop: str
+) -> None:
+    world.left()
+    worker = world.worker()
+    if stop == "after its first order":
+        ending = lambda: bool(world.broker.calls)  # noqa: E731
+    else:
+        ending = lambda: world.states()[SUITE_ORDER.client_order_id] == "Cancelled"  # noqa: E731
+    assert worker.start(ending) == ()
+    states = world.states()
+    pending = world.journal.view().pending_rows
+    assert f"lookup {ROW}" not in world.broker.calls and len(pending) == 1
+    if stop == "after its first order":
+        # The orders are taken in the order of their names, so the first is the one in doubt.
+        assert states[IN_DOUBT.client_order_id] == "Acknowledged"
+        assert states[SENDING.client_order_id] == "Sending"
+        assert states[CANCELLED.client_order_id] == "CancelSent"
+        assert ends(world) == [IN_DOUBT.client_order_id]
+    else:
+        assert ends(world) == sorted(ENDS)
+
+
+def test_a_loop_that_ends_while_a_lookup_waits_lets_no_further_lookup_start(
+    world: World,
+) -> None:
+    world.left()
+    released = threading.Event()
+    stalled = threading.Event()
+
+    def stall() -> None:
+        stalled.set()
+        released.wait(30)
+
+    world.broker.hold = stall
+    with world.serving(world.worker()):
+        assert stalled.wait(20)
+    # The loop has ended, and only then does the waiting lookup get its answer.
+    asked = len(world.broker.calls)
+    released.set()
+    assert wait_for(start_ended)
+    # The one in doubt reads the list, then looks its id up, and nothing else is asked.
+    assert world.broker.calls[asked:] in ([], [f"lookup {BROKER[IN_DOUBT.client_order_id]}"])
+    assert world.states()[SENDING.client_order_id] == "Sending"
+    assert world.faults() == []
+
+
+def test_a_journal_that_cannot_be_read_pages_once_with_its_cause(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.left()
+    worker = world.worker()
+
+    def unreadable(report: object) -> object:
+        raise Halt("journal paper1 could not be read: StoreUnavailable")
+
+    monkeypatch.setattr(worker.account, "view", unreadable)
+    with world.serving(worker):
+        assert wait_for(lambda: bool(world.faults()))
+    (fault,) = world.faults()
+    assert fault == f"{PAGE_OPENS}journal paper1 could not be read: StoreUnavailable. {PAGE_ENDS}"
+    assert world.broker.calls == []
+
+
+def test_a_broker_that_cannot_be_built_pages_once_and_looks_nothing_up(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.execution import start
+
+    world.left()
+
+    def refused(brokers: object, at: datetime, names: object) -> Broker:
+        raise Halt("the faults blob cannot be read")
+
+    monkeypatch.setattr(start, "broker_at", refused)
+    faults = world.worker().start()
+    assert faults == (
+        f"no broker was built for the decision at {DECIDED.isoformat()}: "
+        "the faults blob cannot be read",
+    )
+    assert world.broker.calls == []
+    assert ends(world) == []
+
+
+def test_a_lookup_that_raises_is_a_fault_and_the_rest_still_settle(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.left()
+    settle = OrderPath.settle
+
+    def broken(path: OrderPath, name: str, *args: object, **kwargs: object) -> object:
+        if name == IN_DOUBT.client_order_id:
+            raise ValueError("a bug")
+        return settle(path, name, *args, **kwargs)
+
+    monkeypatch.setattr(OrderPath, "settle", broken)
+    faults = world.worker().start()
+    assert faults == (f"the lookup of {IN_DOUBT.client_order_id} raised ValueError",)
+    assert world.states()[IN_DOUBT.client_order_id] == "InDoubt"
+    assert ends(world) == sorted([*ENDS, "row"][1:])
+
+
+def test_a_run_with_no_broker_looks_nothing_up_and_pages_nothing(world: World) -> None:
+    from ithildinruntime.execution.start import StartSettle
+
+    world.left()
+    worker = world.worker()
+    start = StartSettle(
+        worker.account,
+        Halt("paper's broker key cannot be read"),
+        worker.storage,
+        Fixed(),
+        decisions=(DECIDED,),
+        day=TODAY,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        release=RELEASE,
+        config_hashes={},
+    )
+    assert start() == ()
+    assert world.broker.calls == [] and ends(world) == []
+
+
+def test_orders_an_earlier_session_left_approved_or_taken_are_not_looked_up(
+    world: World,
+) -> None:
+    world.left(older=True)
+    assert world.worker().start() == ()
+    states = world.states()
+    assert states[KEPT_APPROVED.client_order_id] == "Approved"
+    assert states[KEPT_ACKED.client_order_id] == "Acknowledged"
+    asked = " ".join(world.broker.calls)
+    for name in (KEPT_APPROVED.client_order_id, KEPT_ACKED.client_order_id):
+        assert name not in asked and BROKER[name] not in asked
+    assert ends(world) == ONE_EACH
+
+
+def test_an_order_planned_at_the_days_start_is_the_runs_own(world: World) -> None:
+    add(world.journal, opening())
+    decided = add(world.journal, decision(ONE, read=add(world.journal, read())))
+    world.suite(EDGE, TODAY, DAY_STARTS, decided)
+    world.suite(JUST_BEFORE, YESTERDAY, DAY_STARTS - timedelta(seconds=1), decided)
+    world.route("Acknowledged", ONE, decided)
+    world.planted = world.journal.head().seq
+    assert world.worker().start() == ()
+    states = world.states()
+    assert states[EDGE.client_order_id] == "CancelSent"
+    assert states[JUST_BEFORE.client_order_id] == "Cancelled"
+    assert "b-12" not in " ".join(world.broker.calls)
+
+
+EARLY = DECIDED - timedelta(hours=1)
+
+
+@pytest.mark.parametrize(
+    ("now", "built_for"),
+    [(NOW, EARLY), (EARLY + timedelta(minutes=1), EARLY), (DECIDED, DECIDED)],
+    ids=["before both", "between", "at the second"],
+)
+def test_the_broker_is_built_for_the_newest_decision_at_or_before_now(
+    world: World, now: datetime, built_for: datetime
+) -> None:
+    world.left()
+    worker = world.worker(clock=Fixed(now), decisions=(DECIDED, EARLY))
+    assert worker.start() == ()
+    assert {entry.decision_at for _, entry in world.starts()} == {built_for}
+    assert ends(world) == ONE_EACH

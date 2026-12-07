@@ -50,6 +50,7 @@ from ithildinruntime.core import (
     TargetPortfolio,
     TimeInForce,
     caps_key,
+    day_start,
     decode,
     encode,
     heartbeats_prefix,
@@ -556,6 +557,8 @@ def test_the_deadline_sits_inside_the_heartbeat_grace() -> None:
     assert max(IN_DOUBT_LIMIT, CANCEL_LIMIT) < HEARTBEAT_GRACE
     # #470: the time an earlier session's order waits for execution's start sits inside it too.
     assert START_SETTLE_LIMIT < HEARTBEAT_GRACE
+    # Its reason beside it covers five orders at the per-call deadlines, which this value pins.
+    assert timedelta(minutes=15) == START_SETTLE_LIMIT
 
 
 def _cancel_pending(
@@ -622,8 +625,10 @@ def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
     assert f"starting {held[: -len('-01')]}-." in alarm
     # The next session's start looks the cancel up, so the page says what a clear then does.
     assert "Clearing this alarm settles nothing" in alarm
-    assert "Execution's start in the next session looks up each cancel" in alarm
-    assert alarm.endswith("stayed unsettled, so the owner rules on the account")
+    assert "Execution's start in a later session looks up each cancel" in alarm
+    # It names when the start makes no lookup, so the page claims none it cannot know of.
+    assert "unless that session's plan has no decision, as on a market holiday" in alarm
+    assert alarm.endswith("the cancel is still unsettled, the owner rules on the account")
 
 
 def _suite_order(world: World, state: str, sent_at: datetime) -> str:
@@ -831,6 +836,32 @@ def test_an_order_of_the_runs_own_day_is_judged_by_its_deadline_inside_the_bound
     world.most_ticks = 1
     outcome = world.supervisor().run(TODAY)
     assert outcome.code == EXIT_HALTED and name in outcome.line
+
+
+@pytest.mark.parametrize(
+    ("before", "halts"),
+    [(timedelta(0), True), (timedelta(seconds=1), False)],
+    ids=["at the day's start", "a second before it"],
+)
+def test_an_order_planned_at_the_days_start_is_the_runs_own(
+    world: World, before: timedelta, halts: bool
+) -> None:
+    # The run's day starts at midnight in New York, and only an order planned before it waits.
+    at = day_start(TODAY, SESSIONS) - before
+    order = planned(1, 5, at=at)
+    world.opened()
+    world.ran()
+    add(world.journal, decision(order, at=at, read=2))
+    for record in route("InDoubt", order, decided=world.journal.head().seq):
+        world.journal.record(world.journal.view(), placed(world.journal, record), at)
+    world.first_start(OPEN)
+    world.timer.at = OPEN
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    if halts:
+        assert outcome.code == EXIT_HALTED and order.client_order_id in outcome.line
+    else:
+        assert outcome.code == EXIT_ASKED, outcome.line
 
 
 def test_start_records_that_cannot_be_read_give_no_bound(world: World) -> None:
@@ -3422,7 +3453,7 @@ def test_a_pending_cancel_by_the_brokers_id_halts_the_run_only_past_its_deadline
         "looks it up" in alarm.reason
     )
     assert "While the switch cannot be read, no pass looks it up until it can" in alarm.reason
-    assert alarm.reason.endswith("stayed unsettled, so the owner rules on the account")
+    assert alarm.reason.endswith("the cancel is still unsettled, the owner rules on the account")
 
 
 def test_a_pending_cancel_by_the_brokers_id_of_an_order_in_doubt_says_so(world: World) -> None:

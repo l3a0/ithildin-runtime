@@ -36,7 +36,9 @@ dead-man check #201 builds fires only once a deadline has had its chance.
    and only where it is still unsettled then. The records are stored, so a
    restart of the supervisor cannot move that bound. Where they cannot be read
    no bound is known, and such an order halts at the first tick, as it did
-   before the start settled anything.
+   before the start settled anything. While the bound runs, such an order's
+   own deadline and session are not read, so a session the table cannot place
+   halts at the bound rather than at the first tick.
 2. **The stop waits for the run's end.** Outside a backtest the run's stop is
    stored no earlier than `STOP_AFTER_CLOSE` past the run's end, the later of
    the close and the plan's last ping-only entry, so execution still serves a
@@ -110,7 +112,11 @@ IN_DOUBT_LIMIT = timedelta(minutes=30)
 # two broker calls, each ending within Alpaca's `CALL_DEADLINE` of 20 seconds, and six stored
 # writes, each given up within `runtime.entry.RETRY`'s 20 seconds, so 160 seconds. 15 minutes
 # covers five such orders, where one decision's pair and a contract-suite run's one order are three.
-# It sits below `HEARTBEAT_GRACE`, as every deadline inside a session does.
+# It sits below `HEARTBEAT_GRACE`, as every deadline inside a session does. A decision that runs
+# inside it halts before it sends on such an order, through recover's lookup and its comparison
+# with the broker and the send stage's check for a pending cancel, apart from a cancel by the
+# broker's id whose order the broker no longer lists, as docs/architecture/06-runtime.md's
+# `### A restart before the data is ready` says.
 START_SETTLE_LIMIT = timedelta(minutes=15)
 # How long past its session's close a market-on-close order's request stays in flight, or past the
 # next session's close for one the broker still holds working, which the outcome match reads and

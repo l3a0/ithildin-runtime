@@ -780,7 +780,10 @@ class StoredAnswers:
       order the stages read the broker: recover's `account.json`, then the
       `broker-read-<n>.json` the send stage's sync used.
     - `lookups` holds each `lookup-<n>.json` either stage stored, in the order
-      they were stored.
+      they were stored. A lookup of execution's start or of the kill switch's
+      pass is not one of them, because its file name begins with the time of
+      the start or the pass, as `core.start_lookup_key` and
+      `core.switch_capture_key` build it.
     """
 
     account: str

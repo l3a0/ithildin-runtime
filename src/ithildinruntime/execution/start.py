@@ -22,19 +22,26 @@ One start runs in five steps.
    order of the run's own day is the send stage's or its suite run's.
 3. **It builds its broker as the kill switch's pass does**, for the newest
    decision of the plan at or before the clock's time, or the first, and stores
-   each answer under `START_STAGE` at that decision. A plan with no decision,
-   or a run with no broker, settles nothing.
+   each answer under `START_STAGE` at that decision, in a file named by the
+   start's own time to the microsecond, as `core.start_lookup_key` builds it.
+   Two instances that start together therefore never store at one key, where
+   the second's answer would find the first's in the place it read as free and
+   be held unstored until the process is killed. A plan with no decision, or a
+   run with no broker, settles nothing.
 4. **It looks each one up through the order path, and sends nothing.**
    `OrderPath.settle` takes an order left `Sending` or `InDoubt`, and journals
-   `in_doubt` first for one left `Sending`. `OrderPath.cancel_lookup` takes one
-   left `CancelSent`, and `OrderPath.row_lookup` a cancel by the broker's id,
-   whether or not the broker still lists the order, so the start makes no read
-   of the broker's list. Each stores the answer and journals the `read` that
-   names it before anything judges it. No order and no cancel goes out, no
-   halt or hold is cleared, and an order not settled stays as its lookup left
-   it, for the supervisor's page at its bound.
-5. **It returns each fault it met**, an `Outage` or any error that is not a
-   halt of one order's lookup, which the worker pages once. A lookup that
+   `in_doubt` first for one left `Sending`, and reads the broker's list from
+   before the order's send to find its broker id. `OrderPath.cancel_lookup`
+   takes one left `CancelSent`, and `OrderPath.row_lookup` a cancel by the
+   broker's id, each by the broker's id whether or not the broker still lists
+   the order, so neither reads the list. Each stores the answer and journals
+   the `read` that names it before anything judges it. No order and no cancel
+   goes out, no halt or hold is cleared, and an order not settled stays as its
+   lookup left it, for the supervisor's page at its bound. The reason a lookup
+   left it unsettled goes to standard error, which reaches the host's journal.
+5. **It returns each fault it met**, an `Outage`, a journal it cannot read, a
+   broker it cannot build, or any error that is not a halt of one order's
+   lookup, which the worker pages once. A lookup that
    leaves an order unsettled is no fault, because the supervisor's page names
    it at the bound, so one order reaches the owner as one page.
 
@@ -44,6 +51,7 @@ path journals its end once, as it does for recover.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
 from datetime import date, datetime
 
@@ -59,7 +67,7 @@ from ithildinruntime.core import (
     Storage,
     day_start,
     error_name,
-    lookup_key,
+    start_lookup_key,
 )
 
 from .account import Account, broker_at
@@ -126,6 +134,7 @@ class StartSettle:
             return ()
         report = _quiet
         account = self._account
+        started = self._clock.now()
         try:
             starts = day_start(self._day)
             view = account.view(report)
@@ -147,7 +156,10 @@ class StartSettle:
         if not orders and not rows:
             return tuple(faults)
         at = self._at()
-        decision = self._run.decision(at, report)
+        try:
+            decision = self._run.decision(at, report)
+        except Halt as halt:
+            return (*faults, halt.reason)
         try:
             path = account.path(broker_at(self._brokers, at, decision.names), report)
         except Halt as halt:
@@ -155,7 +167,7 @@ class StartSettle:
             return (*faults, built)
         keep = keep_at(
             decision,
-            lambda n: lookup_key(self._deployment, self._run_name, at, START_STAGE, n),
+            lambda n: start_lookup_key(self._deployment, self._run_name, at, started, n),
         )
         for name, state in orders:
             if ending():
@@ -187,14 +199,15 @@ def _looked(look: Callable[[], object], what: str, faults: list[str]) -> None:
     """Run one lookup, adding to `faults` what it raised other than a halt of its order.
 
     A halt that is no `Outage` leaves the order unsettled, which the supervisor
-    pages at its bound, so it is no fault here.
+    pages at its bound, so it is no fault here. Its reason goes to standard
+    error, so the host's journal says why the lookup settled nothing.
     """
     try:
         look()
     except Outage as outage:
         faults.append(outage.reason)
-    except Halt:
-        pass
+    except Halt as halt:
+        print(f"ithildin-execution: {what} left it unsettled: {halt.reason}", file=sys.stderr)
     except Exception as error:
         faults.append(f"{what} raised {error_name(error)}")
 

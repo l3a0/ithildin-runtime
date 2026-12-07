@@ -996,7 +996,7 @@ Three steps make every lookup go by the broker's id, Alpaca's included.
 2. It returns the broker's order id from the row that carries the order's client order id.
 3. `OrderPath` looks the order up by that id and journals the answer. Its ack maps the order like any other, apart from a late order under an older lease or an answer that disagrees with the `sending` entry, which halts first.
 
-Each answer is stored as it came before anything judges it, at `lookup-<n>.json` under the recover stage's prefix with the first number left free, and a `read` entry names the file. The table below says what each answer comes to.
+Each answer is stored as it came before anything judges it, at `lookup-<n>.json` under the prefix of the stage that looks it up with the first number left free, and a `read` entry names the file. That is recover's stage. Where execution's start in a later session looks up an order an earlier session left, as [A restart before the data is ready](#a-restart-before-the-data-is-ready) says, the file is `<start time>-lookup-<n>.json` under `execution/start`, named by the start's own time so two instances that start together never store at one key. The table below says what each answer comes to.
 
 **Table:** What each answer about an order in doubt comes to
 
@@ -1164,15 +1164,29 @@ The restart runs the same first phase as any trading day.
    order no second wait. Until then it leaves out an order planned before the
    run's day, and after it, it halts the run on one still unsettled, as on any
    order past its deadline. An order of the run's own day keeps its own
-   deadline throughout.
+   deadline throughout. A decision that runs inside the 15 minutes halts
+   before it sends on most of what is left unsettled, through checks that
+   were there before the start was:
+
+   - An order left `Sending` or `InDoubt` halts recover, whose own lookup
+     leaves it unsettled.
+   - A cancel left `CancelSent` halts recover's comparison with the broker
+     where the broker no longer lists the order, and the send stage's check
+     for a cancel still pending where it does.
+   - A cancel by the broker's id halts nothing where the broker no longer
+     lists its order and a lookup of its id fails. The send then goes out on
+     a broker read that holds no such open order, and a fill of that order
+     halts the next read as a fill the journal did not expect.
+
 4. Data finds no row captured by the cut, 15 seconds before the decision time,
    in the segments marketlake has uploaded, stores its snapshot and halts, so execution's recover stage,
    which waits for data's result, halts too.
 
 Once the start has settled the order, `ithildin halt clear` resumes each
 strategy with no step at the broker. Where the earlier run stored its stop
-instead of halting, nothing is held, and the run goes on once the order is
-settled.
+instead of halting, nothing is held. The run then goes on, a decision halts on
+what step 3 says, and the supervisor halts the run on an order still unsettled
+once the 15 minutes have passed.
 
 The order in which the processes come up no longer matters. Execution may
 start before data, as it does here, but it sends only what a target

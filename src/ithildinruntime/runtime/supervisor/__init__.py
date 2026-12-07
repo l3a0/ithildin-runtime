@@ -863,7 +863,13 @@ class Supervisor:
                 decode(self._storage.read_blob(key), SupervisorStart)
                 for key in self._store.list(prefix, None)
             ]
-        except Exception:
+        except Exception as error:
+            # The halt that follows names the order, and this line says why it did not wait.
+            print(
+                f"ithildin-supervisor: the run's start records could not be read, so an earlier "
+                f"session's unsettled order halts at once: {_said(error)}",
+                file=sys.stderr,
+            )
             return None
         times = [s.started_at for s in starts if (s.deployment, s.run) == (self._deployment, run)]
         return min(times) + START_SETTLE_LIMIT if times else None
@@ -909,10 +915,12 @@ class Supervisor:
                 f"{'; '.join(cancels)}. {self._deployment}: the supervisor halts {plan.run}, and "
                 "the run ends with no stop. Once the halt is stored, the next session's start "
                 f"holds every strategy.{by_id} Clearing this alarm settles nothing. Execution's "
-                "start in the next session looks up each cancel an earlier session left, and "
-                "where that settles it, `ithildin halt clear` resumes each strategy with no step "
-                "at the broker. A cancel unsettled since an earlier session has had that lookup "
-                "and stayed unsettled, so the owner rules on the account",
+                "start in a later session looks up each cancel an earlier session left, unless "
+                "that session's plan has no decision, as on a market holiday, or the start pages "
+                "a fault of its own, and where that settles it, `ithildin halt clear` resumes "
+                "each strategy with no step at the broker. Where the journal holds a read of the "
+                "start's for a cancel this names and the cancel is still unsettled, the owner "
+                "rules on the account",
             )
         if doubts:
             self._raise(
@@ -920,7 +928,9 @@ class Supervisor:
                 f"{self._deployment}: the supervisor halts {plan.run}, and the run ends with no "
                 f"stop: {'; '.join(doubts)}. Settle at the broker each order this names, and "
                 "confirm the account's positions there. Once the halt is stored, the next "
-                f"session's start holds every strategy. {who(self._mode)}",
+                "session's start holds every strategy, and execution's start in a later session "
+                "looks up each order an earlier session left in doubt and journals the broker's "
+                f"answer. {who(self._mode)}",
             )
         record = RunHalt(
             format=RUN_RECORD_FORMAT,
