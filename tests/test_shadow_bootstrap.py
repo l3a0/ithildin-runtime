@@ -701,14 +701,21 @@ def test_each_paper_role_may_make_only_the_calls_rule_5_gives_it(role, action, r
 # OpenTofu reads back each resource the apply role writes, and a refused read fails the apply
 # after the write has landed. Shadow's apply role reads every alarm through the VM's managed
 # grants, which paper's apply role lacks, and the rows paper takes from shadow's hold no read,
-# so they cannot ask this. Each read below is one the AWS provider makes after it writes that
-# kind of resource, asked of paper's role here.
+# so they cannot ask this. Each read below is one hashicorp/aws 6.73.0, the version the lock
+# files pin, makes after it writes that kind of resource, read from its internal/service
+# sources for cloudwatch, events, iam, scheduler and sqs. A provider upgrade re-checks the list.
 def _role(name: str) -> str:
     return f"arn:aws:iam::000000000000:role/{name}"
 
 
 _RULE_READS = ("events:DescribeRule", "events:ListTargetsByRule", "events:ListTagsForResource")
-_WRITTEN_BY_ROUTES = (SHADOW.queue_name("data"), f"{SHADOW.queue_name('data')}-dlq")
+_ROUTES = json.loads((INFRA / "routes.json").read_text())
+_QUEUES_WRITTEN_BY_ROUTES = [
+    name
+    for reader in (q["reader"] for q in _ROUTES["queues"])
+    for name in (SHADOW.queue_name(reader), f"{SHADOW.queue_name(reader)}-dlq")
+]
+_SQS_READS = ("sqs:GetQueueAttributes", "sqs:ListQueueTags")
 _READ_BACK = [
     # The session-ready module's two alarms, its schedule and group, its two page rules, its
     # two roles and its dead-letter queue.
@@ -735,22 +742,18 @@ _READ_BACK = [
             "iam:ListAttachedRolePolicies",
         )
     ),
-    *(
-        (action, queue(f"session-ready-{DEPLOYMENT}-dead"), True)
-        for action in ("sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:GetQueueUrl")
-    ),
-    # The routes module's queues, dead-letter queues and rules, shown by the data stage's.
+    *((action, queue(f"session-ready-{DEPLOYMENT}-dead"), True) for action in _SQS_READS),
+    # The routes module's queues, dead-letter queues and rules, each by the name routes.json gives.
     *(
         (action, f"arn:aws:sqs:{REGION_ACCOUNT}:{name}", True)
-        for name in _WRITTEN_BY_ROUTES
-        for action in (
-            "sqs:GetQueueAttributes",
-            "sqs:ListQueueTags",
-            "sqs:GetQueueUrl",
-            "sqs:ListDeadLetterSourceQueues",
-        )
+        for name in _QUEUES_WRITTEN_BY_ROUTES
+        for action in _SQS_READS
     ),
-    *((action, rule(SHADOW.queue_name("data")), True) for action in _RULE_READS),
+    *(
+        (action, rule(f"{SHADOW.queue_prefix}-{r['name']}"), True)
+        for r in _ROUTES["rules"]
+        for action in _RULE_READS
+    ),
     # No other alarm, including one whose name starts with the session-ready check's.
     ("cloudwatch:DescribeAlarms", alarm("ithildin-shadow-other"), False),
     ("cloudwatch:DescribeAlarms", alarm(f"{READY}-other"), False),
