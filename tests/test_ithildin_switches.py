@@ -55,7 +55,7 @@ from tests.support.journals import AT, BY, Memory, add, decision, opening, plann
 from tests.test_ithildin import COMMIT, NAME, NOW, WHO, WRITER, Hub, caps, put, released
 
 SWITCH = kill_switch_key(NAME)
-CHAN = "chan_bollinger"
+CHAN = "drill_rest"
 OFF = off_switch_key(NAME, CHAN)
 PAPER = Account("paper1", "paper", Mode.PAPER, "paper", "us-east-1", "b", (CHAN,))
 # The two stops: the command, the blob it writes, and what its line says stands.
@@ -1247,7 +1247,7 @@ def test_a_reason_holding_a_control_character_prints_escaped() -> None:
 def test_a_strategy_off_creates_its_switch_journals_it_and_lists_its_orders() -> None:
     store = ready()
     journal = Journal(store, NAME, WRITER)
-    order = planned(1, 1)
+    order = planned(1, 1, strategy=CHAN)
     other = planned(2, 1, strategy="other")
     for record in (read(), decision(order, other), IntentEntry(3, order), IntentEntry(3, other)):
         add(journal, record)

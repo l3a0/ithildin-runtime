@@ -6,8 +6,9 @@ The tool may import only `core`, `adapters`, `journal` and `runtime.opening`, as
 docs/architecture/05-building-blocks.md's import rule draws, so the table lives
 here, where both can read the one copy.
 
-Four rules hold. tests/test_ithildin.py holds the first, the third and the
-fourth, and the second is a rule for whoever edits the table.
+Four rules hold. tests/test_ithildin.py holds the first and the third,
+tests/test_drill_strategy.py the fourth, and the second is a rule for whoever
+edits the table.
 
 1. **No live account.** The tool reaches only an account this table names, so
    it cannot reach live, and the operator's limit on live holds by the tool
@@ -22,8 +23,10 @@ fourth, and the second is a rule for whoever edits the table.
    row for, so the tool cannot reach it.
 4. **No drill strategy on a live account.** A strategy in `DRILL_STRATEGIES` trades no
    edge and exists to send an order at every decision, so an account of live
-   mode that lists one is refused by name. The refusal is checked before the
-   first rule's, so it still holds once #11 admits a live account.
+   mode that lists one is refused by name, and so is a live environment in
+   `runtime/deployment.py` that runs one, since a row there needs no account.
+   The refusal is checked before the first rule's, so it still holds once #11
+   admits a live account.
 
 Shadow1 and paper1 each run `drill_rest` alone until #11 lifts the risk stage's
 halt on two strategies, which pauses chan_bollinger on both. design.md's

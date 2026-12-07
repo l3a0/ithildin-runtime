@@ -91,7 +91,7 @@ DIGEST = "sha256:" + "a" * 64
 RUN = "2026-12-01"
 DECISION = datetime(2026, 12, 1, 19, 40, tzinfo=UTC)
 HALT = "execution-book_differs-20261201T194000Z-1"
-STRATEGY_HALT = "chan_bollinger/supervisor-unclean_stop-20261201T194000Z-1"
+STRATEGY_HALT = "drill_rest/supervisor-unclean_stop-20261201T194000Z-1"
 WRITER = "f" * 32
 WHO = "assumed-role/owner/session"
 
@@ -177,7 +177,7 @@ def result(stage: str, halt: HaltRecord | None) -> bytes:
         DECISION,
         {"runs/shadow/2026-12-01/20261201T194000Z/data/bars.json": "2" * 64},
         DIGEST,
-        {"chan_bollinger": "c" * 64},
+        {"drill_rest": "c" * 64},
     )
     return encode(DecisionResult(header, (), halt))
 
@@ -200,7 +200,7 @@ def test_status_on_a_quiet_account_says_each_item_in_a_line_naming_the_account()
     )
     for said in (
         "kill switch: not pulled",
-        "strategy chan_bollinger: on, since no off switch is stored",
+        "strategy drill_rest: on, since no off switch is stored",
         "loss stop: not fired, and no blob is stored",
         "lease: none stored, so the first send takes it",
         "open halts: none",
@@ -227,11 +227,11 @@ def test_status_on_a_quiet_account_says_each_item_in_a_line_naming_the_account()
 def test_status_shows_what_holds_the_account_with_each_halts_reason_and_age() -> None:
     store, journal = base()
     put(store, kill_switch_key(NAME), b"")
-    put(store, off_switch_key(NAME, "chan_bollinger"), b"")
-    add(journal, StrategyOffEntry("chan_bollinger", '"o"', STORED, "a found error", BY))
+    put(store, off_switch_key(NAME, "drill_rest"), b"")
+    add(journal, StrategyOffEntry("drill_rest", '"o"', STORED, "a found error", BY))
     hold(store)
     stopped = StrategyHalt(
-        1, NAME, "chan_bollinger", "unclean_stop", "the supervisor stopped uncleanly", RUN, NOW
+        1, NAME, "drill_rest", "unclean_stop", "the supervisor stopped uncleanly", RUN, NOW
     )
     put(
         store,
@@ -243,8 +243,8 @@ def test_status_shows_what_holds_the_account_with_each_halts_reason_and_age() ->
     code, out, _ = run(store, "status")
     assert code == ithildin.DONE
     assert f"{NAME} kill switch: pulled, stored 2026-10-01T19:40:00Z, 61 days 20 minutes ago" in out
-    assert lines_of(out, "strategy chan_bollinger:") == [
-        f"{NAME} strategy chan_bollinger: switched off, stored 2026-10-01T19:40:00Z, 61 days 20 "
+    assert lines_of(out, "strategy drill_rest:") == [
+        f"{NAME} strategy drill_rest: switched off, stored 2026-10-01T19:40:00Z, 61 days 20 "
         f"minutes ago. The newest strategy_off names it, by {WHO}: a found error"
     ]
     halts = lines_of(out, "open halt ")
@@ -488,8 +488,8 @@ def test_halt_explain_reads_an_absent_leases_halt_and_a_strategy_halt() -> None:
     store, _ = base()
     absent = AbsentHalt(1, NAME, 3, DECISION, record("the lease is absent"))
     put(store, f"accounts/{NAME}/halts/{HALT}.json", encode(absent))
-    stopped = StrategyHalt(1, NAME, "chan_bollinger", "unclean_stop", "unclean", RUN, NOW)
-    key = f"accounts/{NAME}/strategies/chan_bollinger/halts/{STRATEGY_HALT.split('/')[1]}.json"
+    stopped = StrategyHalt(1, NAME, "drill_rest", "unclean_stop", "unclean", RUN, NOW)
+    key = f"accounts/{NAME}/strategies/drill_rest/halts/{STRATEGY_HALT.split('/')[1]}.json"
     put(store, key, encode(stopped))
     _, out, _ = run(store, "halt", "explain", "--account", NAME, HALT)
     assert "field through: 3" in out and "reason: the lease is absent" in out
@@ -861,11 +861,11 @@ def test_halt_explain_names_the_newest_clear_that_released_a_halt() -> None:
 
 def test_an_off_switch_the_store_does_not_answer_is_said_as_execution_reads_it() -> None:
     store, _ = base()
-    key = off_switch_key(NAME, "chan_bollinger")
+    key = off_switch_key(NAME, "drill_rest")
     code, out, _ = run_on(Failing(store.blobs, "503 SlowDown", gets={key}), "status")
     assert code == ithildin.UNREACHABLE
-    assert lines_of(out, "strategy chan_bollinger") == [
-        f"{NAME} strategy chan_bollinger's off switch, which execution then reads as halting, "
+    assert lines_of(out, "strategy drill_rest") == [
+        f"{NAME} strategy drill_rest's off switch, which execution then reads as halting, "
         f"could not be read: {key}: 503 SlowDown"
     ]
 
@@ -1062,7 +1062,7 @@ def test_a_capture_with_other_bytes_is_not_stored_and_one_unread_is_not_called_s
 def test_the_exit_code_is_the_worst_of_every_failed_read() -> None:
     store, _ = base()
     # The kill switch is read first, so the worst answer comes before the last one.
-    off = off_switch_key(NAME, "chan_bollinger")
+    off = off_switch_key(NAME, "drill_rest")
     failing = Failing(store.blobs, "403 AccessDenied", gets={off})
     head = failing.head
 
@@ -1412,7 +1412,7 @@ def test_a_persons_entry_that_is_no_clear_is_not_the_newest_clear() -> None:
     store, journal = base()
     hold(store)
     clear = add(journal, ClearEntry(HALT, None, "the store answers again", BY))
-    add(journal, StrategyOffEntry("chan_bollinger", '"o"', STORED, "a found error", BY))
+    add(journal, StrategyOffEntry("drill_rest", '"o"', STORED, "a found error", BY))
     stamps = {journal_entry_key(NAME, clear): at(18, 50)}
     _, out, _ = run_on(Stamped(store.blobs, stamps), "status")
     assert lines_of(out, "newest clear") == [

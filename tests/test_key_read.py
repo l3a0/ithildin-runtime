@@ -2021,8 +2021,8 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
     )
     late = section("#### Drill the late cancel under a pulled switch")
     assert (
-        "1. **Find a resting order.** Start no drill while `ithildin status --account shadow1` "
-        "shows the kill switch pulled," in late
+        "1. **Find the drill strategy's order.** Start no drill while "
+        "`ithildin status --account shadow1` shows the kill switch pulled," in late
     )
     assert (
         "uv run --locked --extra ithildin ithildin switch clear --account shadow1 --name "

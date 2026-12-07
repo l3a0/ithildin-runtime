@@ -69,6 +69,7 @@ from types import MappingProxyType
 from ithildinruntime.adapters.time_servers import TimeServer
 from ithildinruntime.core import (
     ACCOUNTS,
+    DRILL_STRATEGIES,
     STRATEGIES,
     BeforeClose,
     EventKind,
@@ -209,6 +210,15 @@ class Environment:
     visibility: int = field(default=60)
     # Set only for the row that runs on one machine with no AWS.
     machine: OnOneMachine | None = None
+
+    def __post_init__(self) -> None:
+        # A live run takes its strategies from here, and a row needs no account, so the
+        # account table's refusal of a drill strategy on live is checked here as well.
+        drills = sorted(DRILL_STRATEGIES & set(self.deployment.strategies))
+        if self.mode == Mode.LIVE and drills:
+            raise ValueError(
+                f"environment {self.name} is live and runs the drill strategy {', '.join(drills)}"
+            )
 
     @property
     def image(self) -> str:

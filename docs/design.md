@@ -2436,19 +2436,29 @@ a paper one without touching paper's account.
 Shadow and paper each run one strategy today, the drill strategy `drill_rest`,
 whose file `src/ithildinruntime/strategies/drill_rest.toml` holds one share of
 GLD on every second session and none between, through the model in
-`alpha/alternate.py`. So every decision sends one market-on-close order, which
-rests at the broker until the close, through the one order path, the risk gate
-and the journal. A drill that needs an order resting after a decision then
-waits on no market move, and neither does paper's first order. Before it,
+`alpha/alternate.py`. So each decision sends one market-on-close order of one
+share, through the one order path, the risk gate and the journal. A session
+whose order was cancelled, refused or never sent leaves the book where it was,
+so the next decision finds nothing to change and sends nothing. Shadow's
+simulated broker rests the order until the close, so a drill that needs an
+order resting after a decision waits on no market move. Alpaca's paper account
+fills it on receipt, as [How each mode fills a market-on-close
+order](architecture/09-decisions.md#how-each-mode-fills-a-market-on-close-order) says, so paper's first order
+can be sent on a session known in advance, with nothing left resting to cancel.
+The file lists USO at zero shares, so that its stress record is
+`chan_bollinger`'s, and `tests/test_stress.py` holds every record to its own
+strategy's legs and first sessions. The price is that a stale or missing USO
+input halts the drill too. Before it,
 `chan_bollinger` sent an order only when its z-score crossed a threshold or its
 held unit flipped, and on 2026-12-07 neither happened, so no drill could run.
 `chan_bollinger` returns beside the drill strategy once the risk stage's halt
 on two strategies is lifted, as the first item below says. A live account never
 lists a drill strategy, which `core/accounts.py` refuses by name. The price is
-that shadow's daily comparison of `chan_bollinger` stops meanwhile, and that
-putting it back is a release deployed on a session when the drill strategy
-holds no share, because portfolio construction halts on a position held under
-a strategy the deployment does not run.
+that shadow's daily comparison of `chan_bollinger` stops meanwhile. Each
+switch between the two also deploys on a session when the strategy it drops
+holds no share and no open order, this release and the one that puts
+`chan_bollinger` back alike, because portfolio construction halts on a
+position held under a strategy the deployment does not run.
 
 Two things wait for the first strategy that needs them. Each is written on
 [#11](https://github.com/l3a0/ithildin-runtime/issues/11), so the next reader
@@ -4745,7 +4755,7 @@ This section lists every decision made on the project, oldest first, one heading
 
 1. The owner ruled that the first rule of the pull of the kill switch by hand, never overwrite a switch that already stands, has one exception: where a read cannot tell whether a switch stands, because it was refused or got no answer, the person writes. This narrows the 2026-12-06 entry on the pull of the kill switch by hand for that case. The owner answered "keep recommendations" to the recommendation in the build session of [PR #552](https://github.com/l3a0/ithildin-runtime/pull/552), on the question round 8 of its review asked, as [the ruling on #555](https://github.com/l3a0/ithildin-runtime/issues/555#issuecomment-7468672714) records. The metric was which wrong guess can be undone. A write over a switch that did stand keeps trading stopped and drops that switch's named entries, while no write where none stood leaves trading running while the person believes it stopped. Turned down: writing nothing where a read cannot tell. The price is that a write over a switch that stood drops its named entries, so a clear by name of its last entry refuses while the journal still names a dropped pull, and the switch stays pulled until [#554](https://github.com/l3a0/ithildin-runtime/issues/554) settles how such a switch is cleared. Governs: the first rule under `###### ithildin switch pull --account <a> --name <n>` in what-a-person-runs.md, and the step by hand that `ithildin switch pull` and `ithildin strategy off` print.
 2. The owner ruled that a pull of the kill switch by hand that finds a switch standing writes nothing, as the first rule says, and that whether it should add an entry of its own is decided on [#555](https://github.com/l3a0/ithildin-runtime/issues/555), when its commands are written. The owner answered "keep recommendations" in the same answer, as [the ruling on #555](https://github.com/l3a0/ithildin-runtime/issues/555#issuecomment-7468672714) records. The metric is how likely a clear of the other entries is before this stop's cause ends, by someone who has not seen the word that the stop holds no entry, and the route by hand has run zero times. The price is that until [#555](https://github.com/l3a0/ithildin-runtime/issues/555) decides, such a stop rests on that word to the owner, and a clear of the entries that stand ends it too. Governs: the closing line under `###### ithildin switch pull --account <a> --name <n>` in what-a-person-runs.md, and the word to the owner that `ithildin switch pull` and `ithildin strategy off` print.
-3. The owner ruled that paper1 trades the drill strategy that shadow1 trades, so the first paper order can be the drill strategy's order on a session known in advance, as [the ruling on #559](https://github.com/l3a0/ithildin-runtime/issues/559#issuecomment-7495707628) records. The metric was whether the first paper order could wait on `chan_bollinger`'s z-score, which on 2026-12-07 sent nothing. The price is that the first paper order is one share of GLD, so it does not show what Alpaca does with `chan_bollinger`'s real-sized pair, which a later session that sends that pair measures. Governs: `core/accounts.py`'s table, `runtime/deployment.py`'s schedules, and `### Send paper's first order` in what-a-person-runs.md.
+3. The owner ruled that paper1 trades the drill strategy that shadow1 trades, so the first paper order can be the drill strategy's order on a session known in advance, as [the ruling on #559](https://github.com/l3a0/ithildin-runtime/issues/559#issuecomment-7495707628) records. The metric was whether the first paper order could wait on `chan_bollinger`'s z-score, which on 2026-12-07 sent nothing. The price is that the first paper order is one share of GLD, so it does not show what Alpaca does with `chan_bollinger`'s real-sized pair, which a later session that sends that pair measures. Which of the drill strategy's order and the contract suite's `buy` sends paper's first order stays [#513](https://github.com/l3a0/ithildin-runtime/issues/513)'s choice. Governs: `core/accounts.py`'s table and `runtime/deployment.py`'s schedules.
 4. The owner ruled that the drill strategy `drill_rest` runs alone on shadow1 and paper1 until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) lifts the risk stage's halt on two strategies, which pauses `chan_bollinger` on both accounts meanwhile. The owner answered "Yes, build Route A" to the recommendation in [#559's plan](https://github.com/l3a0/ithildin-runtime/issues/559#issuecomment-7495780926), as [the ruling on #559](https://github.com/l3a0/ithildin-runtime/issues/559#issuecomment-7495875290) records. The metric was the number of sessions until the late-cancel drill of [#326](https://github.com/l3a0/ithildin-runtime/issues/326) and the first paper order of [#513](https://github.com/l3a0/ithildin-runtime/issues/513) can run with a known order, against what evidence stops meanwhile. Turned down: lifting the halt first, which waits on several pull requests on the order path and on the owner's decision under [#48](https://github.com/l3a0/ithildin-runtime/issues/48), and a second account and deployment for the drill, which needs a second Alpaca paper account and a second VM group. The price is that shadow's daily comparison of `chan_bollinger` stops until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) lands, and that putting it back is a release deployed on a session when the drill strategy holds no share. No sample of `chan_bollinger` had started on paper. Governs: `### Strategies, schedules and decisions` in design.md, `core/accounts.py`'s table, `runtime/deployment.py`'s schedules, and `#### Drill the late cancel under a pulled switch` in what-a-person-runs.md.
 
 ## Considered and rejected

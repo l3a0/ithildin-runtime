@@ -1,8 +1,9 @@
 # A drill strategy: one share of GLD on every second session and none between,
-# so every decision sends one market-on-close order, which rests at the broker
-# until the close. The late-cancel drill needs such an order, and so does paper's
-# first order, which can then be sent on a session known in advance. It trades
-# no edge. Each module that reads a setting of this strategy adds a section of
+# so each decision sends one market-on-close order, unless the session before
+# sent none or its order did not fill. Shadow's simulated broker rests it until
+# the close, which the late-cancel drill needs, and Alpaca's paper account fills
+# it on receipt, so paper's first order can be sent on a session known in
+# advance. It trades no edge. Each module that reads a setting of this strategy adds a section of
 # its own.
 #
 # It lists chan_bollinger's two instruments and holds only GLD, so its stress
@@ -82,7 +83,8 @@ gross = 2000
 # The limits that hold the drill to one share. `risk/model.py` holds the form.
 # - max_gross and max_net are G. Sizing reads them less room for one stress
 #   move, so one share fits while GLD is below G ÷ (1 + m), about 1,484 dollars
-#   at the m of 0.34703196 that the record holds.
+#   at the m of 0.34703196 that the record holds, which
+#   `tests/test_drill_strategy.py` derives and tests a cent either side of.
 # - max_open_orders is 2, a resting order and the one that replaces it.
 # - loss_stop is a tenth of G, 200 dollars, the loss of one share of GLD only
 #   if it fell by half in a day. The account's caps can lower it and never raise it.

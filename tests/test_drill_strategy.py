@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 
 import pytest
 
@@ -33,10 +33,10 @@ from ithildinruntime.core import (
     parse_strategy,
     to_utc,
 )
-from ithildinruntime.execution.orders import plan_orders
+from ithildinruntime.execution.orders import order_type, plan_orders
 from ithildinruntime.portfolio.sizing import size
 from ithildinruntime.risk.model import LimitRisk
-from ithildinruntime.runtime.deployment import ENVIRONMENTS
+from ithildinruntime.runtime.deployment import ENVIRONMENTS, Deployment, Environment
 from tests.support.gates import book, caps, d, snapshot, valuation
 
 GLD, USO = InstrumentId("GLD"), InstrumentId("USO")
@@ -121,6 +121,10 @@ REFUSED = {
         'model = "alternate"\ninstrument = "GLD"\nheld_on = 2026-12-08T15:40:00',
         "a local datetime with no offset",
     ),
+    "a-held-on-with-an-offset": (
+        'model = "alternate"\ninstrument = "GLD"\nheld_on = 2026-12-08T15:40:00Z',
+        "which is not a date",
+    ),
     "a-held-on-of-a-weekend": (
         'model = "alternate"\ninstrument = "GLD"\nheld_on = 2026-12-06',
         "has held_on = 2026-12-06: the session table holds no session on 2026-12-06",
@@ -172,9 +176,7 @@ def test_a_session_that_holds_sizes_to_one_share_and_the_next_to_none() -> None:
     assert target(TABLE.after(HELD_ON).day, {GLD: 1}) == {GLD: "0", USO: "0"}
 
 
-@pytest.mark.parametrize("price", [d(100), d(400), d(1400)])
-def test_one_share_fits_across_the_prices_the_file_names(price) -> None:
-    """The file's comment says one share fits while GLD is below about 1,484 dollars."""
+def sized_at(price: Decimal) -> TargetPortfolio:
     owners = caps(
         stress_vintage=RECORD.vintage, stress_through=RECORD.through, stress_move=RECORD.stress_move
     )
@@ -183,12 +185,49 @@ def test_one_share_fits_across_the_prices_the_file_names(price) -> None:
     limits = LimitRisk(DRILL, RECORDS).constraints(book(), marked, owners, v)
     (forecast,) = build_model(DRILL).forecast(marked).forecasts
     made, _ = size(DRILL, ("drill_rest",), forecast, marked, book(), limits, owners, v, RECORDS)
-    assert made.shares[GLD] == 1
+    return made
+
+
+# The highest price, to the cent, at which one share of GLD and one stress move fit in G.
+EDGE = (Decimal(DRILL.section("risk")["max_gross"]) / (1 + RECORD.stress_move)).quantize(
+    Decimal("0.01"), rounding=ROUND_DOWN
+)
+
+
+@pytest.mark.parametrize("price", [d(100), d(400), d(1400), EDGE])
+def test_one_share_fits_while_gld_is_below_g_over_one_plus_the_stress_move(price) -> None:
+    """The file's comment says one share fits while GLD is below about 1,484 dollars."""
+    assert EDGE == Decimal("1484.74")
+    assert sized_at(price).shares[GLD] == 1
+
+
+def test_a_cent_above_the_edge_halts_rather_than_trading_nothing() -> None:
+    with pytest.raises(Halt, match="its target is zero shares in every leg"):
+        sized_at(EDGE + Decimal("0.01"))
+
+
+def test_the_risk_model_reads_the_files_limits_of_one_share_two_orders_and_200_dollars() -> None:
+    """Each limit the file's comment names, as the risk model reads it under loose caps."""
+    owners = caps(
+        stress_vintage=RECORD.vintage, stress_through=RECORD.through, stress_move=RECORD.stress_move
+    )
+    marked = snapshot({GLD: 400, USO: 75}, at=decision(HELD_ON), day=HELD_ON)
+    v = valuation(session=TABLE.before(HELD_ON).day)
+    read = LimitRisk(DRILL, RECORDS).constraints(book(), marked, owners, v)
+    assert (dict(read.max_order_qty), dict(read.max_position)) == ({GLD: 1, USO: 0},) * 2
+    assert (read.max_gross, read.max_net, read.max_open_orders, read.loss_stop) == (
+        2000,
+        2000,
+        2,
+        200,
+    )
 
 
 def test_every_decision_plans_exactly_one_order_of_one_share() -> None:
     """Held on one session, flat on the next: a buy, then a sell, each one share at the close."""
-    types = {"drill_rest": (OrderType.MARKET_ON_CLOSE, TimeInForce.CLS)}
+    # The file's own type, which shadow's simulator rests until the close.
+    assert order_type(DRILL) == (OrderType.MARKET_ON_CLOSE, TimeInForce.CLS)
+    types = {"drill_rest": order_type(DRILL)}
     day, flat_day = HELD_ON, TABLE.after(HELD_ON).day
     plans = []
     for on, holds in ((day, None), (flat_day, {GLD: 1})):
@@ -221,6 +260,18 @@ def test_a_live_account_that_lists_a_drill_strategy_is_refused_by_name(listed) -
     assert "drill_rest" in DRILL_STRATEGIES
     with pytest.raises(ValueError, match="is live and lists the drill strategy drill_rest"):
         Account("live1", "live", Mode.LIVE, "live", "us-east-1", "bucket", listed)
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_a_live_environment_that_runs_a_drill_strategy_is_refused_by_name(live) -> None:
+    """A live run takes its strategies from its environment, which needs no account row."""
+    ran = Deployment("live", "live1", {"drill_rest": (BeforeClose(20),)})
+    mode = Mode.LIVE if live else Mode.PAPER
+    if not live:
+        Environment("e", mode, "us-east-1", "b", "q", ran)
+        return
+    with pytest.raises(ValueError, match="is live and runs the drill strategy drill_rest"):
+        Environment("e", mode, "us-east-1", "b", "q", ran)
 
 
 def test_a_paper_or_shadow_account_may_list_it_and_a_live_one_of_others_is_refused_as_live() -> (

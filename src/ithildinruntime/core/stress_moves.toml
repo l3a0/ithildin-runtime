@@ -38,8 +38,10 @@ manifest = "d6b1bc2dab67329a4963fab86b4ce94b14c79c4b763a18b37c50b251b4e2d77b"
 measured_on = 2026-11-26
 
 # drill_rest lists chan_bollinger's legs and first sessions, and a measurement
-# reads only those legs' bars, so the command run for drill_rest prints the
-# record above with the strategy's name changed. It is copied from it.
+# reads only those legs' bars, so its stress move, vintage and through are the
+# record above's. No run produced this record: it is that record with the
+# strategy's name changed, so its measured_on and manifest are that run's, and
+# it names no record of splits. `tests/test_stress.py` holds the premise.
 [[record]]
 strategy = "drill_rest"
 instruments = ["GLD", "USO"]

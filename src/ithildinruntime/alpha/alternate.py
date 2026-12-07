@@ -4,8 +4,10 @@ A drill that needs an order resting at the broker after a decision cannot wait
 for a strategy that sends one only when the market moves it. On 2026-12-07
 chan_bollinger's z-score was 0.06 and the account was flat, so its decision
 sent nothing and the late-cancel drill could not run. This model's target
-changes at every session, so every decision sends exactly one order, through
-the one order path, the risk gate and the journal like any other.
+changes at every session, so each decision sends one order, through the one
+order path, the risk gate and the journal like any other. A session whose order
+was cancelled, refused or never sent leaves the book unchanged, so the next
+decision finds nothing to change and sends nothing.
 
 The section looks like this.
 
