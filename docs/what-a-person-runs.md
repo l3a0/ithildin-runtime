@@ -2224,7 +2224,7 @@ git fetch origin && git worktree add ../shadow-release-<commit> <commit> && cd .
 
 6. **Clear the holds at the next session's start.** The run's halt holds every strategy only from the next session's start, so after that start and before its decision at close−20, list the holds and clear each strategy's once. Where step 5's second clear also found no entry, first read `ithildin status --account shadow1` at or after 09:20 New York time, 14:20Z in winter and 13:20Z in summer, or 20 minutes after a later boot of the VM, so execution's start has had its 15 minutes to look the cancel up.
 
-   1. **Status shows a halt of that session's run.** The supervisor stopped there and writes no more heartbeats. Its page names what is still unsettled and who acts, so follow the page rather than clearing. On a weekday market holiday that halt does not mean a lookup failed, as step 5 says, so take this step again in the next trading session.
+   1. **Status shows a halt of that session's run.** The supervisor stopped there and writes no more heartbeats. Where its page names step 5's cancel, execution's start already looked it up and left it unsettled, so the owner rules on the account. Otherwise follow the page rather than clearing. On a weekday market holiday that halt does not mean a lookup failed, as step 5 says, so take this step again in the next trading session.
    2. **Status shows no halt, and a heartbeat stamped at or after 09:20.** Clear the holds. Where the supervisor halts that session after the clear, follow that halt's page the same way.
 
    ```bash
@@ -2451,7 +2451,7 @@ Each order is held to the hard caps alone, under the stress record of the paper 
 
    A `settled` record that says a cancel "did not settle by" its deadline belongs to a run that has its end, so `release` changes nothing. The order stays `CancelSent`, and the supervisor halts paper's session at close−11. Execution's start in the next trading session looks the cancel up. Read `ithildin status --account paper1` at or after 09:20 New York time, which status prints as 14:20Z in winter and 13:20Z in summer, or 20 minutes after a later boot of the VM. The supervisor's 15 minutes count from its first start a little after the 09:00 start timer, and it judges the cancel before each beat, so the 5 minutes more leave room for both.
 
-   1. **Status shows a halt of that session's run.** The supervisor stopped there and writes no more heartbeats. Its page names what is still unsettled and who acts, so follow the page.
+   1. **Status shows a halt of that session's run.** The supervisor stopped there and writes no more heartbeats. Where its page names the order or cancel the earlier session left, execution's start already looked it up and left it unsettled, so the owner rules on the account, apart from on a weekday market holiday, as below. Otherwise follow the page.
    2. **Status shows no halt, and a heartbeat stamped at or after 09:20.** Clear the hold with [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why) before step 6. Where the supervisor halts that session after the clear, follow that halt's page the same way.
 
    A weekday market holiday's run is the exception. Its plan holds no decision, so its start looks nothing up, yet the supervisor still halts it on the cancel once the 15 minutes pass. That halt does not mean a lookup failed, so read status again in the next trading session, as this paragraph says, once its start has looked the cancel up.
