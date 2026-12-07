@@ -58,6 +58,10 @@ ROWS = [
         "runs/paper/2026-11-02/20261102T204000Z/execution/recover/lookup-3.json",
     ),
     (
+        core.start_lookup_key("paper", RUN, AT, HELD, 2),
+        "runs/paper/2026-11-02/20261102T204000Z/execution/start/20261102T204001.123456Z-lookup-2.json",
+    ),
+    (
         core.attempt_key("paper", RUN, AT, "data", "snapshot", 2),
         "runs/paper/2026-11-02/20261102T204000Z/data/snapshot.attempt-2.json",
     ),

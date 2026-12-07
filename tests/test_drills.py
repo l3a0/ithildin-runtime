@@ -275,6 +275,7 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
         ("A send that answers anything but `Acknowledged`", ["switch-cancel-late", "stored-halt"]),
         ("A limit cut a target to less than its strategy holds", ["stored-halt"]),
         ("A cancel left `CancelSent` past its deadline", ["switch-cancel-late", "stored-halt"]),
+        ("Execution's start met a fault looking up", ["switch-cancel-late"]),
         ("Load nears the 1x limit", []),
         ("The comparison with the replay passes half the time", ["stored-halt"]),
         ("A replay's folder nears its limit", ["stored-halt"]),

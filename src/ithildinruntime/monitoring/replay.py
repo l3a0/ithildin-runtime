@@ -169,7 +169,9 @@ __all__ = [
 _FORMAT = 1
 # The fields of `OrderIntent` the comparison reads, which are all six.
 ORDER_FIELDS = ("client_order_id", "strategy", "instrument", "qty", "type", "time_in_force")
-# A stored lookup's file, which a `read` entry names beside the captures.
+# A stored lookup's file, which a `read` entry names beside the captures. A lookup of execution's
+# start or of the kill switch's pass is left out on purpose: its file name begins with a time, and
+# it answers about an earlier session's order or a pull rather than the decision's own.
 _LOOKUP = re.compile(r"lookup-[0-9]+\.json")
 # What a halt's words hold that differs between shadow and its replay, which `_plain` sets
 # aside: the alarm's fate, which only shadow sends, each time read, and a quote's age.

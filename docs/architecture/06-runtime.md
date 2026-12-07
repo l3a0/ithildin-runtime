@@ -996,7 +996,7 @@ Three steps make every lookup go by the broker's id, Alpaca's included.
 2. It returns the broker's order id from the row that carries the order's client order id.
 3. `OrderPath` looks the order up by that id and journals the answer. Its ack maps the order like any other, apart from a late order under an older lease or an answer that disagrees with the `sending` entry, which halts first.
 
-Each answer is stored as it came before anything judges it, at `lookup-<n>.json` under the recover stage's prefix with the first number left free, and a `read` entry names the file. The table below says what each answer comes to.
+Each answer is stored as it came before anything judges it, at `lookup-<n>.json` under the prefix of the stage that looks it up with the first number left free, and a `read` entry names the file. That is recover's stage. Where execution's start in a later session looks up an order an earlier session left, as [A restart before the data is ready](#a-restart-before-the-data-is-ready) says, the file is `<start time>-lookup-<n>.json` under `execution/start`, named by the start's own time so two instances that start together store at keys of their own, unless their clocks read the same microsecond, which [#557](https://github.com/l3a0/ithildin-runtime/issues/557) covers. The table below says what each answer comes to.
 
 **Table:** What each answer about an order in doubt comes to
 
@@ -1104,29 +1104,36 @@ sequenceDiagram
     participant L as Alert channel
     participant ML as marketlake's bucket
 
-    Note over V: The machine rebooted. Yesterday's execution worker died<br/>after it journaled the sending entry<br/>and before the broker answered.
+    Note over V: The machine rebooted. Yesterday's execution worker died<br/>after it journaled the sending entry<br/>and before the broker answered,<br/>so yesterday's supervisor halted that run.
     V->>F: is the kill switch blob absent?
+    V->>F: finds yesterday's run halted, with no stop
+    V->>F: holds every strategy until a person clears the hold
+    V->>F: records this start, from which<br/>the start's 15 minutes count
     V->>F: writes the run's plan once
-    F-->>X: sends an event for the plan
+    V->>V: writes the local release file
+    X->>F: polls until the plan is stored and the local<br/>release file names this run
     F-->>D: sends an event for the plan
     F-->>M: sends an event for the plan
     par
-        X->>F: is the kill switch blob absent?
-        X->>J: which send stage has planned orders and no result,<br/>and a runner that is gone?
-        J-->>X: returns yesterday's last decision, run on this VM's<br/>earlier boot, with one order sending and no answer
-        X->>F: takes the account's lease, clearing the one this<br/>VM's earlier boot left, and journals that
+        X->>X: starts its receive loop, which serves<br/>the kill switch and beats
+        X->>J: which order did an earlier session leave unsettled?
+        J-->>X: returns yesterday's order, sending with no answer
         X->>J: journals the order as in doubt
         X->>B: lists the broker's orders, starting from before that order's send
         B-->>X: returns this client order id,<br/>under the broker's order id
         X->>B: looks up by the broker's order id
         B-->>X: answers that the order is acknowledged
-        X->>J: journals the broker's answer, and journals<br/>any unsent planned order Abandoned
-        X->>F: stores a halt as that decision's send result,<br/>if none is stored
-        X->>F: releases the account's lease
+        X->>F: stores the answer
+        X->>J: journals the read that names the answer,<br/>then the broker's answer
     and
         D->>ML: lists the day's segments and reads the newest
         ML-->>D: answers with no row captured<br/>15 seconds before the decision
         D->>F: stores the snapshot, then a halt as data's result,<br/>naming each prefix and what it listed
+    and
+        loop on each tick
+            V->>J: is an earlier session's order still unsettled<br/>15 minutes after the run's first start?
+            J-->>V: answers that none is
+        end
     end
     F-->>X: sends an event: data's result is a halt
     X->>F: stores halts as execution's recover and send results,<br/>naming data's, without sending
@@ -1136,14 +1143,59 @@ sequenceDiagram
     Note over V,L: Execution never sends before the data is ready
 ```
 
+Where the start's lookup does not settle the order, the supervisor's tick finds it still unsettled once the 15 minutes have passed. It then halts the run and pages the owner, naming the order.
+
 The restart runs the same first phase as any trading day.
 
-1. On starting, execution settles the order the dead worker left half-sent, by
-   asking the broker about it rather than sending it again, and halts that old
-   decision, as [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says. Slice 1 settles it at the next decision's recover instead, once data's result is in, as [How recover settles an unfinished plan](#how-recover-settles-an-unfinished-plan) says, and settling on start is [#211](https://github.com/l3a0/ithildin-runtime/issues/211)'s.
-2. Data finds no row captured by the cut, 15 seconds before the decision time,
+1. The supervisor holds every strategy, because yesterday's run halted rather
+   than stopped. The hold stands until a person clears it with `ithildin halt
+   clear`, so nothing is sent today until then.
+2. Execution's start looks up what an earlier session left unsettled, by asking
+   the broker about each order rather than sending it again. It waits until its
+   receive loop has started the handler that serves the kill switch, so a slow
+   broker holds back neither a cancel nor the heartbeat. It looks up an order
+   left `Sending` or `InDoubt`, an order left `CancelSent`, and a cancel the
+   kill switch sent by the broker's id, and it sends nothing, clears nothing and
+   pages only a fault, such as a store that stops answering, or an order it
+   gives up as lost. An order of the run's own day is left alone, and the takeover of a send stage that dies
+   inside a session is [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage).
+3. The supervisor gives that start 15 minutes, `START_SETTLE_LIMIT`, counted
+   from the run's first start record, so a restart of the supervisor gives an
+   order no second wait. Until then it leaves out an order planned before the
+   run's day, and after it, it halts the run on one still unsettled, as on any
+   order past its deadline. An order of the run's own day keeps its own
+   deadline throughout. A decision that runs inside the 15 minutes halts
+   before it sends on most of what is left unsettled, through checks that
+   were there before the start was:
+
+   - An order of a decision left `Sending` or `InDoubt` halts recover,
+     whose own lookup leaves it unsettled. Recover settles no contract-suite
+     run's order.
+   - A contract-suite run's order left `Sending` or `InDoubt` halts the
+     send stage's check of the account's book, and the gate refuses its
+     instrument.
+   - A closing-auction order that the broker's whole list omits once its
+     time in force has run out is given up as `Lost` and pages, by the
+     start's lookup or by recover's, and halts nothing. If the order had
+     in fact filled, its fill halts as unmatched, as [What halts as
+     unmatched](#what-halts-as-unmatched) says.
+   - A cancel left `CancelSent` halts recover's comparison with the broker
+     where the broker no longer lists the order, and the send stage's check
+     for a cancel still pending where it does.
+   - A cancel by the broker's id halts nothing where the broker no longer
+     lists its order and a lookup of its id fails. The send then goes out on
+     a broker read that holds no such open order, and a fill of that order
+     halts the next read as a fill the journal did not expect.
+
+4. Data finds no row captured by the cut, 15 seconds before the decision time,
    in the segments marketlake has uploaded, stores its snapshot and halts, so execution's recover stage,
    which waits for data's result, halts too.
+
+Once the start has settled the order, `ithildin halt clear` resumes each
+strategy with no step at the broker. Where the earlier run stored its stop
+instead of halting, nothing is held. The run then goes on, a decision halts on
+what step 3 says, and the supervisor halts the run on an order still unsettled
+once the 15 minutes have passed.
 
 The order in which the processes come up no longer matters. Execution may
 start before data, as it does here, but it sends only what a target
@@ -1501,7 +1553,7 @@ Each cancel goes in four steps, under the account's lease.
 | No answer, an answer that is not plain bytes at a UTC time or is cut past the journal's limit, or an outcome that settles nothing | `open`, and the id is looked up once |
 | No such order, a refusal with no copy, a copy of another id, or a copy in no known state | `open`, and the pass names it |
 
-A `row_cancel` no answer has settled or refused is pending. Where a later whole read no longer lists its row, the pass looks the id up, stores the answer, and journals a settling `row_cancel_answer` where the copy shows the order ended. A lookup that settles nothing journals nothing. The sync at each decision looks up each pending `row_cancel` the same way, so one the switch's release left pending settles once the broker no longer lists the order, if that comes before its deadline. Past its deadline the supervisor halts each run at its first tick, before the sync runs, so where the switch was released the page tells a person to pull it again, whose pass looks the id up. A switch still pulled looks it up on its own. The pass journals no `switch_done` while any `row_cancel` is pending, and each row a read still lists is named until the broker stops listing it, apart from one whose refused cancel the next pass sends again within the limit. A pending `row_cancel` pages past the same deadline as a `cancel`, 2 minutes from its own entry or the cancel cutoff of the session its read was made for, in the pass and in the supervisor's halt on an unsettled cancel, and the page after an unclean stop names it among the cancels sent and not settled. An order in doubt whose row was cancelled by its id, and which a lookup then acknowledges, gets no cancel by client order id while that cancel is pending, and one the broker refused counts toward the pull's 3 cancels of the order. Where the broker settled it, the cancel by client order id meets the order ended and journals it `Cancelled`. A `row_cancel` of a row an `unmatched_order` keeps ends no hold, which only the release test's `clear` ends.
+A `row_cancel` no answer has settled or refused is pending. Where a later whole read no longer lists its row, the pass looks the id up, stores the answer, and journals a settling `row_cancel_answer` where the copy shows the order ended. A lookup that settles nothing journals nothing. The sync at each decision looks up each pending `row_cancel` the same way, so one the switch's release left pending settles once the broker no longer lists the order, if that comes before its deadline. Past its deadline the supervisor halts the session's run at its next tick, before the sync runs, so where the switch was released the page tells a person to pull it again, whose pass looks the id up. A switch still pulled looks it up on its own. In a later session execution's start looks the id up, as [A restart before the data is ready](#a-restart-before-the-data-is-ready) says. The pass journals no `switch_done` while any `row_cancel` is pending, and each row a read still lists is named until the broker stops listing it, apart from one whose refused cancel the next pass sends again within the limit. A pending `row_cancel` pages past the same deadline as a `cancel`, 2 minutes from its own entry or the cancel cutoff of the session its read was made for, in the pass and in the supervisor's halt on an unsettled cancel, and the page after an unclean stop names it among the cancels sent and not settled. An order in doubt whose row was cancelled by its id, and which a lookup then acknowledges, gets no cancel by client order id while that cancel is pending, and one the broker refused counts toward the pull's 3 cancels of the order. Where the broker settled it, the cancel by client order id meets the order ended and journals it `Cancelled`. A `row_cancel` of a row an `unmatched_order` keeps ends no hold, which only the release test's `clear` ends.
 
 ##### What happens when the journal cannot be read or take a write
 
@@ -1613,7 +1665,7 @@ A lookup that finds nothing, or a whole order list that does not show the order,
 
 ### What halts as unmatched
 
-An open order or a fill on an order the journal holds as `Lost` or `Abandoned` is journaled as received as unmatched and halts. A late order under an older lease halts too, named as late, at the sync's read of the broker: its stored read is journaled and no unmatched entry is, as `test_4_the_brokers_read_that_lists_a_late_order_halts_naming_it` holds.
+An open order or a fill on an order the journal holds as `Lost` or `Abandoned` is journaled as received as unmatched and halts, as `test_a_fill_on_an_order_given_up_as_lost_is_kept_as_unmatched_and_halts` holds for a `Lost` one. A late order under an older lease halts too, named as late, at the sync's read of the broker: its stored read is journaled and no unmatched entry is, as `test_4_the_brokers_read_that_lists_a_late_order_halts_naming_it` holds.
 
 ### What becomes of an order after its cancel
 

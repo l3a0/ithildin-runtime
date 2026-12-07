@@ -377,6 +377,10 @@ def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypat
         def run(self) -> None:
             pass
 
+        def wait_started(self, timeout: float) -> bool:
+            # Execution's start waits on this, and a loop that never starts has it look nothing up.
+            return False
+
     monkeypatch.setattr(entry, "ReceiveLoop", Recorder)
     entry.run_execution(
         run.worker("execution"), clock=HistoryClock(readings=None), measured=False, servers=None
@@ -419,6 +423,10 @@ def test_execution_tells_its_kill_switch_a_holidays_run_holds_no_session(
 
         def run(self) -> None:
             pass
+
+        def wait_started(self, timeout: float) -> bool:
+            # Execution's start waits on this, and a loop that never starts has it look nothing up.
+            return False
 
     monkeypatch.setattr(entry, "ReceiveLoop", Recorder)
     entry.run_execution(

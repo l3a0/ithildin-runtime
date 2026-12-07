@@ -50,6 +50,7 @@ from ithildinruntime.core import (
     TargetPortfolio,
     TimeInForce,
     caps_key,
+    day_start,
     decode,
     encode,
     heartbeats_prefix,
@@ -101,6 +102,7 @@ from ithildinruntime.runtime.supervisor.deadline import (
     IN_DOUBT_LIMIT,
     IN_FLIGHT_AFTER_CLOSE,
     STALL_AFTER_CLOSE,
+    START_SETTLE_LIMIT,
     STOP_AFTER_CLOSE,
     past_deadline,
 )
@@ -121,6 +123,7 @@ from tests.support.journals import (
     placed,
     planned,
     read,
+    rejected,
     route,
 )
 
@@ -242,6 +245,12 @@ class World:
         if stopped:
             stop = RunStop(RUN_RECORD_FORMAT, DEPLOYMENT, run, RELEASE, CLOSE)
             self.put(run_stop_key(DEPLOYMENT, run), encode(stop))
+
+    def first_start(self, at: datetime, boot: str = "boot-a") -> None:
+        """A start record of today's run on `boot`, at `at`, as an earlier start of it stores."""
+        run = TODAY.isoformat()
+        record = SupervisorStart(RUN_RECORD_FORMAT, DEPLOYMENT, run, boot, 1, RELEASE, at)
+        self.put(supervisor_start_key(DEPLOYMENT, run, boot, 1), encode(record))
 
     def held(self, strategy: str = CHAN) -> list[str]:
         folder = self.root / strategy_halts_prefix(ACCOUNT, strategy)
@@ -546,6 +555,19 @@ def test_a_deadline_that_lapses_while_the_supervisor_is_down_halts_the_run_once_
 def test_the_deadline_sits_inside_the_heartbeat_grace() -> None:
     # #200's comment on #149, item 2: the unsettled cancel's deadline joins the order in doubt's.
     assert max(IN_DOUBT_LIMIT, CANCEL_LIMIT) < HEARTBEAT_GRACE
+    # #470: the time an earlier session's order waits for execution's start sits inside it too.
+    assert START_SETTLE_LIMIT < HEARTBEAT_GRACE
+    # docs/architecture/06-runtime.md, design.md, halts-and-drills.md and what-a-person-runs.md
+    # quote it as 15 minutes.
+    assert timedelta(minutes=15) == START_SETTLE_LIMIT
+    # Its reason beside it: five orders left `Sending`, each two broker calls and six stored writes
+    # at their deadlines, fit inside it, and the 160 seconds the comment there counts are pinned.
+    from ithildinruntime.execution.brokers.alpaca import CALL_DEADLINE
+    from ithildinruntime.runtime.entry import RETRY
+
+    call = timedelta(seconds=CALL_DEADLINE)
+    assert 5 * (2 * call + 6 * RETRY.deadline) <= START_SETTLE_LIMIT
+    assert 2 * call + 6 * RETRY.deadline == timedelta(seconds=160)
 
 
 def _cancel_pending(
@@ -610,9 +632,13 @@ def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
     # The orders of a pair share the start of their client order id, written out by hand.
     assert "client order id starting ith-chan_bollinger-" in alarm
     assert f"starting {held[: -len('-01')]}-." in alarm
-    # Nothing a person runs settles the cancel yet, so the page sends no one to clear the hold.
+    # Execution's start in the next trading session looks the cancel up, so the page says what a
+    # clear then does.
     assert "Clearing this alarm settles nothing" in alarm
-    assert alarm.endswith("so the owner rules on the account until then")
+    assert "Execution's start in the next trading session looks each cancel up" in alarm
+    assert alarm.endswith(
+        "Where a later session halts on the cancel too, the owner rules on the account"
+    )
 
 
 def _suite_order(world: World, state: str, sent_at: datetime) -> str:
@@ -720,16 +746,175 @@ def test_an_unsettled_cancel_with_no_cancel_time_dates_its_page_from_the_send(
     assert f"past its deadline of {sent + IN_DOUBT_LIMIT:%Y-%m-%d %H:%M:%S} UTC" in late
 
 
-def test_an_order_left_in_doubt_by_an_earlier_session_halts_at_once(world: World) -> None:
+def _left(world: World, state: str = "Sending") -> str:
+    """An order of yesterday's decision, which an earlier session left in `state`."""
+    order = planned(1, 3)
+    world.opened(order)
+    world.ran()
+    for record in route(state, order):
+        add(world.journal, record)
+    return order.client_order_id
+
+
+def _bound_passed(world: World) -> None:
+    """A start of today's run stored long enough ago that execution's start had its bound."""
+    world.first_start(OPEN - START_SETTLE_LIMIT - timedelta(microseconds=1))
+
+
+@pytest.mark.parametrize("state", ["Sending", "InDoubt", "CancelSent"])
+@pytest.mark.parametrize("step", [0, 1])
+def test_an_order_an_earlier_session_left_halts_only_once_the_starts_bound_passes(
+    world: World, state: str, step: int
+) -> None:
+    # #470: the bound counts from the run's earliest start record, so execution's start has
+    # START_SETTLE_LIMIT to look the order up before the supervisor halts on it.
+    name = _left(world, state)
+    world.first_start(OPEN - START_SETTLE_LIMIT)
+    world.timer.at = OPEN + timedelta(microseconds=step)
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    halt = world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat()))
+    if not step:
+        assert halt is None and outcome.code == EXIT_ASKED, outcome.line
+        assert [a.cause for a in world.raised()] == ["supervisor.stop-asked:paper"]
+        return
+    assert outcome.code == EXIT_HALTED and name in outcome.line
+    assert name in decode(halt, RunHalt).reason
+
+
+@pytest.mark.parametrize("step", [0, 1])
+def test_a_cancel_by_the_brokers_id_an_earlier_session_left_waits_for_the_bound(
+    world: World, step: int
+) -> None:
+    world.opened()
+    world.ran()
+    broker = _row_pending(world, DECIDED[YESTERDAY] + timedelta(minutes=1), day=YESTERDAY)
+    world.first_start(OPEN - START_SETTLE_LIMIT)
+    world.timer.at = OPEN + timedelta(microseconds=step)
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    if not step:
+        assert outcome.code == EXIT_ASKED, outcome.line
+        return
+    assert outcome.code == EXIT_HALTED
+    assert f"the cancel by its id of the broker's {broker}" in outcome.line
+
+
+def test_a_supervisor_restarted_past_the_bound_halts_on_its_first_tick(world: World) -> None:
+    # Its own start is recorded at OPEN, yet the earliest start of the run sets the bound, so a
+    # restart cannot give the order a second bound.
+    name = _left(world)
+    _bound_passed(world)
+    world.timer.at = OPEN
+    world.most_ticks = 1
+    outcome = world.supervisor(boot="boot-b").run(TODAY)
+    assert outcome.code == EXIT_HALTED and name in outcome.line
+
+
+def test_an_order_settled_inside_the_bound_halts_nothing_after_it(world: World) -> None:
     order = planned(1, 3)
     world.opened(order)
     world.ran()
     for record in route("Sending", order):
         add(world.journal, record)
     world.timer.at = OPEN
+
+    def tick(w: World) -> None:
+        # Execution's start settles the order on the first tick, as a lookup that finds the
+        # broker refused it does, and the bound passes before the second.
+        if w.ticks == 0:
+            add(w.journal, rejected(order.client_order_id))
+            w.timer.at = OPEN + START_SETTLE_LIMIT + timedelta(seconds=1)
+
+    world.on_tick = tick
+    world.most_ticks = 3
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_ASKED, outcome.line
+    assert world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())) is None
+
+
+def test_an_order_of_the_runs_own_day_is_judged_by_its_deadline_inside_the_bound(
+    world: World,
+) -> None:
+    # Only an order planned before the run's day waits for execution's start.
+    world.opened()
+    world.ran()
+    sent = DECIDED[TODAY]
+    name = _doubtful(world, sent)
+    world.first_start(_deadline(sent))
+    world.timer.at = _deadline(sent) + timedelta(microseconds=1)
     world.most_ticks = 1
     outcome = world.supervisor().run(TODAY)
-    assert outcome.code == EXIT_HALTED and order.client_order_id in outcome.line
+    assert outcome.code == EXIT_HALTED and name in outcome.line
+
+
+@pytest.mark.parametrize(
+    ("before", "halts"),
+    [(timedelta(0), True), (timedelta(seconds=1), False)],
+    ids=["at the day's start", "a second before it"],
+)
+def test_an_order_planned_at_the_days_start_is_the_runs_own(
+    world: World, before: timedelta, halts: bool
+) -> None:
+    # The run's day starts at midnight in New York, and only an order planned before it waits.
+    at = day_start(TODAY, SESSIONS) - before
+    order = planned(1, 5, at=at)
+    world.opened()
+    world.ran()
+    add(world.journal, decision(order, at=at, read=2))
+    for record in route("InDoubt", order, decided=world.journal.head().seq):
+        world.journal.record(world.journal.view(), placed(world.journal, record), at)
+    world.first_start(OPEN)
+    world.timer.at = OPEN
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    if halts:
+        assert outcome.code == EXIT_HALTED and order.client_order_id in outcome.line
+    else:
+        assert outcome.code == EXIT_ASKED, outcome.line
+
+
+def test_start_records_that_cannot_be_read_give_no_bound(
+    world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    # With no bound, an earlier session's order halts at once, as before the start settled it.
+    name = _left(world)
+    world.first_start(OPEN)
+    prefix = starts_prefix(DEPLOYMENT, TODAY.isoformat())
+    starts = world.root / prefix
+
+    def refused(call: str, key: str) -> bool:
+        # Once this start is recorded beside the first, the start records cannot be listed.
+        armed = len(list(starts.rglob("*.json"))) > 1
+        return call == "list" and key == prefix and armed
+
+    _refusing(world, refused)
+    world.timer.at = OPEN
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HALTED and name in outcome.line
+    # The host's journal says why the halt did not wait.
+    assert (
+        "ithildin-supervisor: the run's start records could not be read, so an earlier session's "
+        "unsettled order, if any, halts at once"
+    ) in capfd.readouterr().err
+
+
+def test_a_journal_that_cannot_be_read_inside_the_bound_still_halts(world: World) -> None:
+    _left(world)
+    world.first_start(OPEN)
+    release = world.root / "local" / "release"
+
+    def refused(call: str, key: str) -> bool:
+        # Once this start has released its workers, the journal cannot be read.
+        return call == "list" and key.startswith("journal/") and release.exists()
+
+    _refusing(world, refused)
+    world.timer.at = OPEN
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HALTED
+    assert "no order in doubt can be ruled out" in outcome.line
 
 
 class _BeatFails(FolderStore):
@@ -743,6 +928,7 @@ class _BeatFails(FolderStore):
 
 def test_a_heartbeat_that_raises_stops_no_halt_on_an_order_in_doubt(world: World) -> None:
     order = planned(1, 3)
+    _bound_passed(world)
     world.opened(order)
     world.ran()
     for record in route("Sending", order):
@@ -759,6 +945,7 @@ def test_a_beat_that_raises_ends_no_tick_and_a_later_order_in_doubt_still_halts(
     world: World, capsys
 ) -> None:
     order = planned(1, 3)
+    _bound_passed(world)
     world.opened(order)
     world.ran()
     world.store = _BeatFails(world.root)
@@ -780,6 +967,7 @@ def test_a_beat_that_raises_ends_no_tick_and_a_later_order_in_doubt_still_halts(
 
 def test_a_tick_that_halts_on_an_order_in_doubt_writes_no_beat_before_it(world: World) -> None:
     order = planned(1, 3)
+    _bound_passed(world)
     world.opened(order)
     world.ran()
     for record in route("Sending", order):
@@ -927,7 +1115,7 @@ def test_a_working_adding_order_is_named_and_nothing_new_is_sent(world: World) -
     assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call(), dict) is not None
 
 
-def test_a_cancel_left_by_an_earlier_session_halts_at_once_and_dates_its_cutoff(
+def test_a_cancel_left_by_an_earlier_session_halts_past_the_bound_and_dates_its_cutoff(
     world: World,
 ) -> None:
     order = planned(1, 3)
@@ -935,6 +1123,7 @@ def test_a_cancel_left_by_an_earlier_session_halts_at_once_and_dates_its_cutoff(
     world.ran()
     for record in route("CancelSent", order):
         add(world.journal, record)
+    _bound_passed(world)
     world.timer.at = OPEN
     world.most_ticks = 1
     outcome = world.supervisor().run(TODAY)
@@ -1244,6 +1433,8 @@ def test_a_halted_runs_alarm_says_what_to_do_and_who_clears_it(world: World) -> 
     assert "Settle at the broker each order this names" in alarm
     assert "confirm the account's positions there" in alarm
     assert "Once the halt is stored, the next session's start holds every strategy" in alarm
+    # Execution's start in a later session looks each order up.
+    assert "execution's start in the next trading session looks each order up." in alarm
     assert "The operator clears it" in alarm
     (raised,) = world.raised()
     assert (raised.cause, raised.clears) == (f"supervisor.run-halted:{DEPLOYMENT}", Clears.OPERATOR)
@@ -3229,12 +3420,14 @@ def test_a_start_after_two_overdue_entries_names_both(world: World) -> None:
 # #305: a cancel by the broker's id the kill switch's pass left pending
 
 
-def _row_pending(world: World, cancel_at: datetime, client_order_id: str | None = None) -> str:
-    """A `row_cancel` of the broker's "x9", journaled at `cancel_at` on a read of today's decision.
+def _row_pending(
+    world: World, cancel_at: datetime, client_order_id: str | None = None, day: date = TODAY
+) -> str:
+    """A `row_cancel` of the broker's "x9", journaled at `cancel_at` on a read of `day`'s decision.
 
     Only the kill switch's pass sends one, so the switch is pulled.
     """
-    add(world.journal, read(DECIDED[TODAY]))
+    add(world.journal, read(DECIDED[day]))
     listed = world.journal.head().seq
     entry = RowCancelEntry("x9", client_order_id, listed, 1, listed)
     world.journal.record(world.journal.view(), entry, cancel_at)
@@ -3279,7 +3472,9 @@ def test_a_pending_cancel_by_the_brokers_id_halts_the_run_only_past_its_deadline
         "looks it up" in alarm.reason
     )
     assert "While the switch cannot be read, no pass looks it up until it can" in alarm.reason
-    assert alarm.reason.endswith("so the owner rules on the account until then")
+    assert alarm.reason.endswith(
+        "Where a later session halts on the cancel too, the owner rules on the account"
+    )
 
 
 def test_a_pending_cancel_by_the_brokers_id_of_an_order_in_doubt_says_so(world: World) -> None:

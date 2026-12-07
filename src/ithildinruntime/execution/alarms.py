@@ -1,4 +1,4 @@
-"""Each kind of alarm the order path, recover, send, the read after the close and the worker raise.
+"""Each alarm kind the order path, recover, send, the close's read, the worker and its start raise.
 
 `core.alarms` says what a `Kind` carries. Each names the opening words of its
 row in `docs/halts-and-drills.md`, which `tests/test_alarms.py` checks. A
@@ -34,6 +34,7 @@ __all__ = [
     "OTHER_PLAN",
     "PROCESS_ENDING",
     "PROCESS_ENDS",
+    "START_FAULT",
     "SWITCH_CANCEL_LATE",
     "SWITCH_NOT_DONE",
     "TAKEOVER_FAILED",
@@ -146,6 +147,14 @@ PROCESS_ENDS = Kind(
     "execution.process-ends",
     _ORDER,
     "An execution process that ends while its journal lacks an answer of the broker's",
+    STATUS,
+    Clears.BY_MODE,
+)
+# Execution's start, which looks up what an earlier session left unsettled, met a fault.
+START_FAULT = Kind(
+    "execution.start-fault",
+    _ORDER,
+    "Execution's start met a fault looking up what an earlier session left unsettled",
     STATUS,
     Clears.BY_MODE,
 )

@@ -18,6 +18,7 @@ from .halt import Halt
 from .names import (
     RECOVER_STAGE,
     SEND_STAGE,
+    START_STAGE,
     SUITE_STAGE,
     SWITCH_STAGE,
     VALUATION_OUTPUT,
@@ -91,6 +92,7 @@ __all__ = [
     "strategy_halt_key",
     "strategy_halts_prefix",
     "supervisor_start_key",
+    "start_lookup_key",
     "switch_capture_key",
     "takeover_key",
     "timestamp_part",
@@ -379,6 +381,21 @@ def lookup_key(deployment: str, run: str, decision_at: datetime, stage: str, att
     """A stored answer about one order, of a list read to find it or of a lookup by its id."""
     n = _count(attempt, "attempt")
     return f"{_stage_prefix(deployment, run, decision_at, stage)}/lookup-{n}.json"
+
+
+def start_lookup_key(
+    deployment: str, run: str, decision_at: datetime, started_at: datetime, attempt: int
+) -> str:
+    """A lookup execution's start makes, under the decision its broker is built for.
+
+    `started_at` is the start's own time, so two instances that start together
+    store under keys of their own, unless their clocks read the same
+    microsecond, and neither finds the other's answer at the key it read as
+    free. #557 covers that last case.
+    """
+    n = _count(attempt, "attempt")
+    prefix = _stage_prefix(deployment, run, decision_at, START_STAGE)
+    return f"{prefix}/{utc_time_part(started_at)}-lookup-{n}.json"
 
 
 def suite_record_key(deployment: str, run: str, started_at: datetime, count: int, step: str) -> str:

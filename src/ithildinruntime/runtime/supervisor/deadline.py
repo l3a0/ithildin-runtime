@@ -28,6 +28,17 @@ dead-man check #201 builds fires only once a deadline has had its chance.
    `row_cancel` the kill switch's pass journals for a row no cancel by client
    order id reaches, has the same deadline, counted from its own entry and
    bounded by the cutoff of the session of the decision its read was made for.
+   An order or a cancel by the broker's id that an earlier session left, one
+   planned before `core.day_start` of the run's day, is always past its
+   deadline when the next session starts. Execution's start looks each one up,
+   as `execution/start.py` says, so the supervisor halts on it only once
+   `START_SETTLE_LIMIT` has passed since the earliest start record of its run,
+   and only where it is still unsettled then. The records are stored, so a
+   restart of the supervisor cannot move that bound. Where they cannot be read
+   no bound is known, and such an order halts at the first tick, as it did
+   before the start settled anything. While the bound runs, such an order's
+   own deadline and session are not read, so a session the table cannot place
+   halts at the bound rather than at the first tick.
 2. **The stop waits for the run's end.** Outside a backtest the run's stop is
    stored no earlier than `STOP_AFTER_CLOSE` past the run's end, the later of
    the close and the plan's last ping-only entry, so execution still serves a
@@ -86,6 +97,7 @@ __all__ = [
     "PAGE_AGAIN_FIRST_FOR",
     "PAGE_AGAIN_LATER",
     "STALL_AFTER_CLOSE",
+    "START_SETTLE_LIMIT",
     "STOP_AFTER_CLOSE",
     "cancel_cutoff",
     "in_doubt_deadline",
@@ -94,6 +106,21 @@ __all__ = [
 ]
 
 IN_DOUBT_LIMIT = timedelta(minutes=30)
+# How long after its run's first supervisor start an earlier session's unsettled order may wait for
+# execution's start to look it up. The worker starts once the release file is written, and finds
+# the plan within `runtime.entry.PLAN_EVERY`, 5 seconds. The slowest order is one left `Sending`:
+# two broker calls, each ending within Alpaca's `CALL_DEADLINE` of 20 seconds, and six stored
+# writes, each given up within `runtime.entry.RETRY`'s 20 seconds, so 160 seconds. 15 minutes
+# covers five such orders, where one decision's pair and a contract-suite run's one order are three.
+# It sits below `HEARTBEAT_GRACE`, as every deadline inside a session does. A decision that runs
+# inside it halts before it sends on most of what is left unsettled. An order of a decision halts
+# recover's lookup, a contract-suite run's order in doubt halts the send stage's check of the
+# account's book while the gate refuses its instrument, and a cancel halts recover's comparison with
+# the broker or the send stage's check for a pending cancel. A closing-auction order given up as
+# lost pages and halts nothing, and neither does a cancel by the broker's id whose order the broker
+# no longer lists, as docs/architecture/06-runtime.md's `### A restart before the data is ready`
+# says.
+START_SETTLE_LIMIT = timedelta(minutes=15)
 # How long past its session's close a market-on-close order's request stays in flight, or past the
 # next session's close for one the broker still holds working, which the outcome match reads and
 # the run's stop waits for a match run after. The read after the close waits five minutes and
