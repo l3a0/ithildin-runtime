@@ -73,7 +73,7 @@ from ithildinruntime.monitoring.replay import (
     _verdicts_differ,
 )
 from ithildinruntime.runtime.execution_worker import StoredAnswers, StoredBrokers
-from ithildinruntime.runtime.replay import PAGE, _Bounded, read_by_send
+from ithildinruntime.runtime.replay import PAGE, _Bounded, in_input_order, read_by_send
 
 # A decision at 20:00 UTC on a Monday the market is open, and its session's close.
 AT = datetime(2026, 11, 2, 20, 0, tzinfo=UTC)
@@ -635,3 +635,17 @@ def test_the_replay_runs_the_send_stage_and_every_stage_it_reads_and_no_other() 
         "portfolio",
         "execution/send",
     }
+
+
+def test_the_deployments_stages_each_run_after_every_stage_they_read() -> None:
+    """The table lists risk before recover, which risk reads, and the replay reorders it (#565)."""
+    from ithildinruntime.core import RECOVER_STAGE, RISK_STAGE
+    from ithildinruntime.runtime.deployment import stage_table
+    from tests.support.trading import STRATEGY
+
+    table = stage_table([STRATEGY])
+    ordered = [row.name for row in in_input_order(table)]
+    assert sorted(ordered) == sorted(row.name for row in table.stages)
+    for index, row in enumerate(in_input_order(table)):
+        assert all(i not in ordered[index:] for i in row.inputs), row.name
+    assert ordered.index(RECOVER_STAGE) < ordered.index(RISK_STAGE)

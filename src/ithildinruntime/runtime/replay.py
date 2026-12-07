@@ -35,8 +35,9 @@ in a folder of its own. It works in this order.
    data's result lists, and the snapshot against the one the `decision` entry
    names where shadow wrote one.
 5. **The stages**: the send stage and every stage it reads, at any remove,
-   which are each model's, recover, risk and portfolio construction, in the
-   table's order. Any other stage is skipped, and a stage the send stage reads
+   which are each model's, recover, risk and portfolio construction, each after
+   every stage it reads, since the table may list a stage before one it reads.
+   Any other stage is skipped, and a stage the send stage reads
    with no handler here leaves the decision not compared. They run on the
    history clock with no time server, so each reads the decision's own time
    and waits for nothing.
@@ -109,11 +110,11 @@ from ithildinruntime.monitoring import (
 from .alpha_worker import alpha_handlers
 from .cost_worker import cost_handlers
 from .execution_worker import ExecutionWorker, StoredAnswers, StoredBrokers
-from .loop import Item, Table
+from .loop import Item, Stage, Table
 from .portfolio_worker import portfolio_handler
 from .risk_worker import risk_handler
 
-__all__ = ["PAGE", "REPLAY_LIMIT", "Reads", "Replayer", "read_by_send"]
+__all__ = ["PAGE", "REPLAY_LIMIT", "Reads", "Replayer", "in_input_order", "read_by_send"]
 
 # The most bytes one replay may write to its folder, counted in the mount's 4 KiB pages.
 # The load it is measured in is the account's journal: the folder copies every entry from
@@ -314,7 +315,7 @@ class Replayer:
     def _replay(
         self, store: _Bounded, at: datetime, answers: StoredAnswers, report: Progress
     ) -> tuple[tuple[tuple[str, str | None], ...], tuple[str, ...]]:
-        """Run each stage the replay runs, in the table's order, and give each one's halt."""
+        """Run each stage the replay runs, after the stages it reads, and give each one's halt."""
         storage = Storage(
             store,
             timer=self._timer,
@@ -361,7 +362,7 @@ class Replayer:
             handlers[SEND_STAGE] = worker.send
         needed = read_by_send(self._table)
         halts: list[tuple[str, str | None]] = []
-        for row in self._table.stages:
+        for row in in_input_order(self._table):
             if row.name not in needed or row.name == DATA_STAGE:
                 # Data's result is copied, and a stage the send stage never reads changes nothing.
                 continue
@@ -374,6 +375,26 @@ class Replayer:
             halts.append((row.name, _ran(storage, handler, row.name, at, report)))
             report()
         return tuple(halts), tuple(brokers.missing)
+
+
+def in_input_order(table: Table) -> tuple[Stage, ...]:
+    """The table's stages, each after every stage it reads, otherwise in the listed order.
+
+    Shadow runs a stage once the results it reads are stored, so the order a table lists
+    its rows in decides nothing there. The replay runs them one by one, and a stage listed
+    before one it reads, as risk is before recover, would find no result to read (#565).
+    """
+    names = {row.name for row in table.stages}
+    placed: list[Stage] = []
+    done: set[str] = set()
+    waiting = list(table.stages)
+    while waiting:
+        # A table refuses stages that read each other in a loop, so one is always ready.
+        ready = next(row for row in waiting if all(i in done or i not in names for i in row.inputs))
+        waiting.remove(ready)
+        placed.append(ready)
+        done.add(ready.name)
+    return tuple(placed)
 
 
 def read_by_send(table: Table) -> frozenset[str]:

@@ -161,6 +161,29 @@ def test_2_each_decision_of_a_run_matches_its_replay(made: Replaying) -> None:
     assert pages(made) == []
 
 
+def test_2_a_decision_replayed_in_the_deployment_tables_order_matches(made: Replaying) -> None:
+    """The deployment's table lists risk before recover, which risk reads (#565).
+
+    Shadow runs each stage once the results it reads are stored, so the listed order
+    changes nothing there, and the replay must run them the same way.
+    """
+    from ithildinruntime.core import RECOVER_STAGE, RISK_STAGE, SEND_STAGE
+    from ithildinruntime.runtime.deployment import stage_table
+    from tests.support.trading import STRATEGY, TABLE
+
+    listed = [row.name for row in stage_table([STRATEGY]).stages]
+    assert listed.index(RISK_STAGE) < listed.index(RECOVER_STAGE) < listed.index(SEND_STAGE)
+    rows = [row for row in TABLE.stages if row.name != RECOVER_STAGE]
+    rows.insert([row.name for row in rows].index(SEND_STAGE), TABLE.stage(RECOVER_STAGE))
+    deployments = replace(TABLE, stages=tuple(rows))
+    names = [row.name for row in deployments.stages]
+    assert names.index(RISK_STAGE) < names.index(RECOVER_STAGE)
+    at = made.decide(0)
+    one = only(made.compare(at, _replayer(made, table=deployments)))
+    assert one.end is Compared.MATCHED, one.why
+    assert "same 2 orders" in one.why
+
+
 def test_1_the_replay_plans_the_orders_shadow_journaled_on_all_six_fields(made: Replaying) -> None:
     looked: list[tuple[tuple, tuple]] = []
 
