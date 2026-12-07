@@ -1,0 +1,778 @@
+"""#470: execution's start looks up what an earlier session left, before the supervisor halts.
+
+Each case plants a journal in memory whose earlier session, 2026-10-01, left
+orders unsettled, and runs paper's execution worker for 2026-10-02 over it
+through `ExecutionWorker.run` and a real `ReceiveLoop`, or calls its start
+alone where only the order path's journal is read. Alpaca's adapter is replaced
+by `Scripted`, a broker that answers lookups as a case says and whose submit
+and cancel record the call and raise. The last case runs the supervisor and the
+start over one store. Every id, price and quantity is made up.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from ithildinruntime.adapters import PipeQueue
+from ithildinruntime.adapters.pipe import send
+from ithildinruntime.core import (
+    PLAN_FORMAT,
+    START_STAGE,
+    SUITE,
+    Ack,
+    BeforeClose,
+    BrokerOrder,
+    BrokerState,
+    EventKind,
+    FoundOrder,
+    Mode,
+    OrderIntent,
+    OrdersRead,
+    OrderType,
+    Outcome,
+    Plan,
+    PlanDecision,
+    ReceivedPage,
+    Retry,
+    Storage,
+    TimeInForce,
+    event_body,
+    kill_switch_key,
+    load_sessions,
+    order_id,
+    sha256_of,
+    to_utc,
+)
+from ithildinruntime.execution.alarms import START_FAULT
+from ithildinruntime.journal import (
+    Journal,
+    ReadEntry,
+    RowCancelEntry,
+    SuiteEntry,
+    SwitchDoneEntry,
+    record_of,
+)
+from ithildinruntime.runtime import execution_worker
+from ithildinruntime.runtime.deployment import Deployment, deployment_table
+from ithildinruntime.runtime.execution_worker import ExecutionWorker
+from ithildinruntime.runtime.loop import ReceiveLoop
+from tests.support.journals import (
+    ACCOUNT,
+    AT,
+    CHAN,
+    GLD,
+    USO,
+    add,
+    decision,
+    opening,
+    placed,
+    planned,
+    read,
+    route,
+)
+from tests.support.order_world import Wired
+from tests.support.queues import Alarms, SystemTimer
+from tests.test_risk import MOVES
+
+SESSIONS = load_sessions()
+DEPLOYMENT, RELEASE = "paper", "sha256:release"
+YESTERDAY, TODAY = date(2026, 10, 1), date(2026, 10, 2)
+RUN = TODAY.isoformat()
+DECIDED = to_utc(TODAY, BeforeClose(20), SESSIONS)
+OPEN = SESSIONS.session(TODAY).open
+# The start's clock, a minute after today's open.
+NOW = OPEN + timedelta(minutes=1)
+TABLE = deployment_table(Deployment(DEPLOYMENT, ACCOUNT, {CHAN: (BeforeClose(20),)}))
+KEY = json.dumps({"key_id": "k", "secret_key": "s"})
+
+# Yesterday's pair, a cancel by the broker's id, a contract-suite run's order, and today's order.
+IN_DOUBT, SENDING = planned(1, 3), planned(2, -5, USO)
+CANCELLED, LISTED = planned(3, 4), planned(4, -2, USO)
+SUITE_ORDER = OrderIntent(
+    order_id(SUITE, AT + timedelta(seconds=4), 1),
+    SUITE,
+    GLD,
+    Decimal(1),
+    OrderType.MARKET_ON_CLOSE,
+    TimeInForce.CLS,
+)
+TODAYS = planned(1, 6, at=DECIDED)
+TODAYS_SUITE = OrderIntent(
+    order_id(SUITE, DECIDED + timedelta(seconds=4), 1),
+    SUITE,
+    GLD,
+    Decimal(1),
+    OrderType.MARKET_ON_CLOSE,
+    TimeInForce.CLS,
+)
+BROKER = {
+    IN_DOUBT.client_order_id: "b-1",
+    SENDING.client_order_id: "b-2",
+    CANCELLED.client_order_id: "b-3",
+    LISTED.client_order_id: "b-4",
+    SUITE_ORDER.client_order_id: "b-5",
+    TODAYS.client_order_id: "b-6",
+    TODAYS_SUITE.client_order_id: "b-7",
+}
+ROW = "x9"
+# A row the kill switch cancelled by its id on today's decision, which the start leaves alone.
+TODAYS_ROW = "x10"
+# The one order of a decision whose only order is a cancel pending, under the broker's b-3.
+ONE = planned(1, 4)
+
+
+def copy(intent: OrderIntent, state: BrokerState) -> BrokerOrder:
+    """The broker's copy of `intent`, under its broker id, in `state`."""
+    return BrokerOrder(
+        broker_order_id=BROKER[intent.client_order_id],
+        client_order_id=intent.client_order_id,
+        instrument=intent.instrument,
+        qty=intent.qty,
+        filled=intent.qty - intent.qty,
+        type=intent.type,
+        time_in_force=intent.time_in_force,
+        state=state,
+        submitted_at=AT,
+    )
+
+
+def row_copy(state: BrokerState) -> BrokerOrder:
+    """The broker's copy of the row the kill switch cancelled by its id, which no order names."""
+    return BrokerOrder(ROW, None, GLD, Decimal(2), Decimal(0), None, None, state, AT)
+
+
+@dataclass(eq=False)
+class Scripted:
+    """A broker that answers lookups from `copies`, by the broker's id, and sends nothing.
+
+    `fail` names broker ids whose lookup raises, and `missing` client order ids
+    a list read to find them does not hold. `hold`, where set, runs before each
+    lookup on the start's own thread, so a case can stall it.
+    """
+
+    copies: dict[str, BrokerOrder]
+    fail: set[str] = field(default_factory=set)
+    missing: set[str] = field(default_factory=set)
+    calls: list[str] = field(default_factory=list)
+    hold: Callable[[], None] = lambda: None
+    alias: str = ACCOUNT
+
+    def _held(self) -> None:
+        if threading.current_thread().name == "execution-start":
+            self.hold()
+
+    def find_order(self, intent: OrderIntent, since: datetime, mapped: object) -> FoundOrder:
+        self.calls.append(f"find_order {intent.client_order_id}")
+        self._held()
+        if intent.client_order_id in self.missing:
+            return FoundOrder(Outcome.NOT_FOUND, (), True, b"[]")
+        broker = BROKER[intent.client_order_id]
+        row = replace(self.copies[broker], state=BrokerState.WORKING)
+        return FoundOrder(Outcome.ACCEPTED, (row,), True, b"[{}]")
+
+    def lookup(self, broker_order_id: str) -> Ack:
+        self.calls.append(f"lookup {broker_order_id}")
+        self._held()
+        if broker_order_id in self.fail:
+            raise TimeoutError("no answer")
+        found = self.copies[broker_order_id]
+        return Ack(Outcome.ACCEPTED, broker_order_id, found, b'{"id": "x"}', NOW)
+
+    def open_orders(self) -> OrdersRead:
+        self.calls.append("open_orders")
+        return OrdersRead((), (ReceivedPage(b"[]", NOW),), True)
+
+    def submit(self, intent: OrderIntent) -> Ack:
+        self.calls.append(f"submit {intent.client_order_id}")
+        raise RuntimeError("the start sends no order")
+
+    def cancel(self, broker_order_id: str) -> Ack:
+        self.calls.append(f"cancel {broker_order_id}")
+        raise RuntimeError("the start sends no cancel")
+
+    def clock(self) -> datetime:
+        return NOW
+
+    def sent(self) -> list[str]:
+        return [c for c in self.calls if c.startswith(("submit", "cancel"))]
+
+
+class Fixed:
+    """The worker's clock, which reads `at` and never waits."""
+
+    def __init__(self, at: datetime = NOW) -> None:
+        self.at = at
+
+    def now(self) -> datetime:
+        return self.at
+
+    def monotonic(self) -> float:
+        return time.monotonic()
+
+    def reading(self) -> object:
+        raise AssertionError("the start judges no clock")
+
+    def wait_until(self, at: datetime, report: object) -> None:
+        raise AssertionError("the start waits for no decision")
+
+
+def settled_copies() -> dict[str, BrokerOrder]:
+    """Each order's copy as a lookup that settles it answers: taken, or cancelled."""
+    return {
+        "b-1": copy(IN_DOUBT, BrokerState.FILLED),
+        "b-2": copy(SENDING, BrokerState.FILLED),
+        "b-3": copy(CANCELLED, BrokerState.CANCELLED),
+        "b-4": copy(LISTED, BrokerState.CANCELLED),
+        "b-5": copy(SUITE_ORDER, BrokerState.CANCELLED),
+        "b-6": copy(TODAYS, BrokerState.FILLED),
+        "b-7": copy(TODAYS_SUITE, BrokerState.CANCELLED),
+        ROW: row_copy(BrokerState.CANCELLED),
+    }
+
+
+class World:
+    """A journal in memory that yesterday's session left unsettled, and a paper worker over it."""
+
+    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.root = root
+        self.store = Wired()
+        self.journal = Journal(self.store, ACCOUNT, "0" * 32)
+        self.alarms = Alarms()
+        self.broker = Scripted(settled_copies())
+        self._monkeypatch = monkeypatch
+        # The last entry a case planted, after which each entry is the code's own.
+        self.planted = 0
+        monkeypatch.setattr(execution_worker, "AlpacaBroker", lambda *a, **k: self.broker)
+
+    def left(self, *, today: bool = False) -> None:
+        """Yesterday's decision with an order in doubt, one sending and two cancels pending,
+        a suite run's cancel pending, and a cancel by the broker's id. With `today`, today's
+        decision has an order mid-send on another instance, and today's suite run a cancel."""
+        add(self.journal, opening())
+        add(self.journal, read())
+        decided = add(self.journal, decision(IN_DOUBT, SENDING, CANCELLED, LISTED))
+        self.route("InDoubt", IN_DOUBT, decided)
+        self.route("Sending", SENDING, decided)
+        self.route("CancelSent", CANCELLED, decided)
+        self.route("CancelSent", LISTED, decided)
+        self.suite(SUITE_ORDER, YESTERDAY, AT + timedelta(seconds=4), decided)
+        listed = add(self.journal, read())
+        add(self.journal, RowCancelEntry(ROW, None, listed, 1, listed))
+        if today:
+            ours = add(self.journal, decision(TODAYS, at=DECIDED))
+            self.route("Sending", TODAYS, ours)
+            self.suite(TODAYS_SUITE, TODAY, DECIDED + timedelta(seconds=4), ours)
+            listed = add(self.journal, read(DECIDED))
+            add(self.journal, RowCancelEntry(TODAYS_ROW, None, listed, 1, listed))
+        self.planted = self.journal.head().seq
+
+    def one_cancel(self) -> None:
+        """Yesterday's decision whose one order, `ONE`, has a cancel pending."""
+        add(self.journal, opening())
+        add(self.journal, read())
+        decided = add(self.journal, decision(ONE))
+        for record in route("CancelSent", ONE, decided=decided, broker="b-3"):
+            add(self.journal, placed(self.journal, record))
+        self.broker.copies["b-3"] = replace(
+            copy(CANCELLED, BrokerState.CANCELLED), client_order_id=ONE.client_order_id
+        )
+        self.planted = self.journal.head().seq
+
+    def pull(self) -> None:
+        """Pull the account's kill switch, and announce it to the loop as the folder does."""
+        key = kill_switch_key(ACCOUNT)
+        self.store.create(key, b"{}", sha256_of(b"{}"))
+        body = event_body("folder", key, EventKind.CREATED, "tag", "1")
+        assert send(self.root / "queues", "execution", body)
+
+    def route(self, state: str, order: OrderIntent, decided: int) -> None:
+        broker = BROKER[order.client_order_id]
+        for record in route(state, order, decided=decided, broker=broker):
+            add(self.journal, placed(self.journal, record))
+
+    def suite(self, order: OrderIntent, day: date, started: datetime, decided: int) -> None:
+        run = SuiteEntry(DEPLOYMENT, day.isoformat(), started, decided, (order,), CHAN)
+        seq = add(self.journal, run)
+        self.route("CancelSent", order, seq)
+
+    def storage(self) -> Storage:
+        return Storage(
+            self.store,
+            timer=SystemTimer(),
+            pause=lambda s: None,
+            retry=Retry(timedelta(seconds=0.5), 0.01, 0.05),
+            alerts=self.alarms,
+            owner_step="the broker's site",
+        )
+
+    def worker(self, storage: Storage | None = None) -> ExecutionWorker:
+        return ExecutionWorker(
+            mode=Mode.PAPER,
+            store=self.store,
+            storage=storage or self.storage(),
+            account=ACCOUNT,
+            clock=Fixed(),
+            alerts=self.alarms,
+            retry=Retry(timedelta(seconds=0.5), 0.01, 0.05),
+            pause=lambda s: None,
+            deployment=DEPLOYMENT,
+            run=RUN,
+            release=RELEASE,
+            table=TABLE,
+            stress_moves=MOVES,
+            measured=False,
+            wait=lambda: None,
+            decisions=(DECIDED,),
+            key=lambda: KEY,
+        )
+
+    def states(self) -> dict[str, str]:
+        return {name: str(o.state) for name, o in self.journal.view().orders.items()}
+
+    def entries(self) -> list[tuple[int, object]]:
+        return [(e.seq, record_of(e)) for e in self.journal.read()]
+
+    def starts(self) -> list[tuple[int, ReadEntry]]:
+        """Each `read` entry the start journaled, by its number."""
+        return [
+            (seq, entry)
+            for seq, entry in self.entries()
+            if isinstance(entry, ReadEntry) and entry.stage == START_STAGE
+        ]
+
+    def kinds(self, name: str) -> list[str]:
+        return [e.kind for e in self.journal.view().orders[name].entries]
+
+    def faults(self) -> list[str]:
+        return [a.reason for a in self.alarms.alarms if a.cause.startswith(START_FAULT.cause)]
+
+    @contextmanager
+    def serving(
+        self, worker: ExecutionWorker, beat: Callable[[], None] = lambda: None
+    ) -> Iterator[ReceiveLoop]:
+        """Run `worker` through its loop on a thread of its own, and stop it on leaving."""
+        queue = PipeQueue(self.root / "queues", "execution", wait_seconds=0.1)
+        plan = Plan(
+            PLAN_FORMAT, DEPLOYMENT, RUN, Mode.PAPER, RELEASE, (PlanDecision(DECIDED, (CHAN,)),), ()
+        )
+        loop = ReceiveLoop(
+            worker="execution-1",
+            component="execution",
+            table=TABLE,
+            plan=plan,
+            queue=queue,
+            storage=worker.storage,
+            bucket="folder",
+            handlers=worker.handlers,  # type: ignore[arg-type]
+            alerts=self.alarms,
+            timer=SystemTimer(),
+            beat=beat,
+            tick=0.05,
+            extend_every=0.2,
+            stop_timeout=5.0,
+            kept=worker.kept,
+        )
+        errors: list[BaseException] = []
+
+        def run() -> None:
+            try:
+                worker.run(loop)
+            except BaseException as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=run, name="worker")
+        thread.start()
+        try:
+            yield loop
+        finally:
+            loop.stop()
+            thread.join(30)
+            queue.close()
+        assert not thread.is_alive()
+        assert errors == []
+
+
+def wait_for(check: Callable[[], bool], timeout: float = 20.0) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+@pytest.fixture
+def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
+    return World(tmp_path, monkeypatch)
+
+
+EARLIER = [IN_DOUBT, SENDING, CANCELLED, LISTED, SUITE_ORDER]
+ENDS = {
+    IN_DOUBT.client_order_id: "Acknowledged",
+    SENDING.client_order_id: "Acknowledged",
+    CANCELLED.client_order_id: "Cancelled",
+    LISTED.client_order_id: "Cancelled",
+    SUITE_ORDER.client_order_id: "Cancelled",
+}
+
+
+def settled(world: World) -> bool:
+    view = world.journal.view()
+    ended = all(view.orders[n].state == s for n, s in ENDS.items())
+    return ended and all(row.entry.broker_order_id == TODAYS_ROW for row in view.pending_rows)
+
+
+# Item 2.1: each kind an earlier session left settles, and nothing is sent
+
+
+def test_the_start_settles_each_kind_an_earlier_session_left_and_sends_nothing(
+    world: World,
+) -> None:
+    world.left()
+    # The broker still lists one cancel's order, which the start reads no list to learn.
+    world.broker.copies["b-4"] = copy(LISTED, BrokerState.CANCELLED)
+    with world.serving(world.worker()):
+        assert wait_for(lambda: settled(world)), world.states()
+    assert world.broker.sent() == []
+    assert world.faults() == []
+    # An order left `Sending` is journaled in doubt before its lookup.
+    assert world.kinds(SENDING.client_order_id)[-3:] == ["sending", "in_doubt", "ack"]
+    # Each stored answer is named by a `read` of the start's own stage before the end it settles.
+    starts = world.starts()
+    assert len(starts) == 8, "two each for the orders in doubt, and one each for the four cancels"
+    for _seq, entry in starts:
+        assert entry.decision_at == DECIDED
+        assert f"/{DECIDED:%Y%m%dT%H%M%SZ}/execution/start/lookup-" in entry.ref.key
+        assert world.store.blobs[entry.ref.key]
+    by_end = {
+        e.client_order_id: seq
+        for seq, e in world.entries()
+        if type(e).__name__ in ("AckEntry", "CancelledEntry")
+    }
+    reads = [seq for seq, _ in starts]
+    for name in ENDS:
+        assert any(r < by_end[name] for r in reads), name
+    answers = [seq for seq, e in world.entries() if type(e).__name__ == "RowCancelAnswerEntry"]
+    assert len(answers) == 1 and min(reads) < answers[0]
+    # No list of the broker's orders is read, and only lookups are asked.
+    assert {c.split()[0] for c in world.broker.calls} == {"find_order", "lookup"}
+
+
+# Item 2.2: today's orders are left as they are
+
+
+def test_the_start_leaves_todays_orders_alone(world: World) -> None:
+    world.left(today=True)
+    with world.serving(world.worker()):
+        assert wait_for(lambda: settled(world)), world.states()
+    states = world.states()
+    assert states[TODAYS.client_order_id] == "Sending"
+    assert states[TODAYS_SUITE.client_order_id] == "CancelSent"
+    asked = " ".join(world.broker.calls)
+    for name in (TODAYS.client_order_id, TODAYS_SUITE.client_order_id):
+        assert name not in asked and BROKER[name] not in asked
+    assert TODAYS_ROW not in asked
+    (row,) = world.journal.view().pending_rows
+    assert row.entry.broker_order_id == TODAYS_ROW
+
+
+# Item 2.3: a lookup that fails, or settles nothing, leaves the order as rule 6 says
+
+
+def test_a_lookup_that_fails_or_settles_nothing_journals_only_its_read_and_pages_nothing(
+    world: World,
+) -> None:
+    world.left()
+    broker = world.broker
+    broker.fail = {"b-1", "b-3"}
+    broker.missing = {SENDING.client_order_id}
+    # A cancel whose order the broker still shows working, and a row still working.
+    broker.copies["b-5"] = copy(SUITE_ORDER, BrokerState.WORKING)
+    broker.copies[ROW] = row_copy(BrokerState.WORKING)
+    with world.serving(world.worker()):
+        assert wait_for(lambda: world.states()[LISTED.client_order_id] == "Cancelled")
+        assert wait_for(lambda: f"lookup {ROW}" in broker.calls)
+        time.sleep(0.3)
+        states = world.states()
+    assert states[IN_DOUBT.client_order_id] == "InDoubt"
+    # One left `Sending` is journaled in doubt, and nothing more.
+    assert states[SENDING.client_order_id] == "InDoubt"
+    assert world.kinds(SENDING.client_order_id)[-2:] == ["sending", "in_doubt"]
+    assert states[CANCELLED.client_order_id] == "CancelSent"
+    assert world.kinds(CANCELLED.client_order_id)[-1] == "cancel"
+    assert states[SUITE_ORDER.client_order_id] == "CancelSent"
+    assert world.journal.view().pending_rows
+    assert broker.sent() == []
+    # The supervisor's page at its bound names each, so the start pages none of its own.
+    assert world.faults() == []
+
+
+# Item 2.4: a settle that raises pages once, and nothing it does holds back the switch or the beat
+
+
+class _JournalRefused(Wired):
+    """A store that refuses every journal entry once `refusing` is set."""
+
+    refusing = False
+
+    def create(self, key: str, data: bytes, sha256: str) -> str:
+        if self.refusing and key.startswith("journal/"):
+            from ithildinruntime.core import StoreUnavailable
+
+            raise StoreUnavailable(key, "no answer")
+        return super().create(key, data, sha256)
+
+
+def test_a_store_that_stops_answering_after_a_lookup_pages_once_with_its_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = World(tmp_path, monkeypatch)
+    world.store = _JournalRefused()
+    world.journal = Journal(world.store, ACCOUNT, "0" * 32)
+    world.left()
+    store = world.store
+    assert isinstance(store, _JournalRefused)
+
+    def refuse() -> None:
+        store.refusing = True
+
+    world.broker.hold = refuse
+    with world.serving(world.worker()) as loop:
+        assert wait_for(lambda: bool(world.faults()))
+        time.sleep(0.3)
+        (fault,) = world.faults()
+        assert loop.wait_started(0)
+    assert "was not stored in the journal" in fault
+    assert "the supervisor halts the run naming it once its bound passes" in fault
+    assert world.broker.sent() == []
+
+
+def test_a_start_that_raises_pages_once_and_the_loop_serves_a_pulled_switch(
+    world: World,
+) -> None:
+    world.one_cancel()
+    worker = world.worker()
+
+    def broken(ending: Callable[[], bool]) -> tuple[str, ...]:
+        raise ValueError("a bug")
+
+    worker.start = broken  # type: ignore[assignment,method-assign]
+    beats: list[float] = []
+    with world.serving(worker, beat=lambda: beats.append(time.monotonic())):
+        assert wait_for(lambda: bool(world.faults()))
+        world.pull()
+        assert wait_for(lambda: _done(world)), world.states()
+        mark = time.monotonic()
+        assert wait_for(lambda: beats[-1] > mark + 0.2)
+    (fault,) = world.faults()
+    assert "the start raised ValueError" in fault and "a bug" not in fault
+
+
+def _done(world: World) -> bool:
+    return any(isinstance(e, SwitchDoneEntry) for _, e in world.entries())
+
+
+def test_a_start_whose_lookups_outlast_the_heartbeat_limit_holds_back_no_beat_or_cancel(
+    world: World,
+) -> None:
+    world.one_cancel()
+    released = threading.Event()
+    stalled = threading.Event()
+
+    def stall() -> None:
+        stalled.set()
+        released.wait(30)
+
+    world.broker.hold = stall
+    beats: list[float] = []
+    with world.serving(world.worker(), beat=lambda: beats.append(time.monotonic())) as loop:
+        assert stalled.wait(20)
+        # The loop's heartbeat limit is 30 seconds, and a stalled lookup is no handler of it.
+        mark = time.monotonic()
+        assert wait_for(lambda: beats[-1] > mark + 0.3)
+        # A pull is served while the start's lookup still waits: the pass looks the cancels up
+        # on its own thread and journals done.
+        world.pull()
+        assert wait_for(lambda: _done(world)), world.states()
+        assert world.states()[ONE.client_order_id] == "Cancelled"
+        assert not released.is_set()
+        released.set()
+        assert loop.wait_started(0)
+        # The start's own lookup then answers for an order already ended, and journals no end.
+        time.sleep(0.3)
+    assert world.broker.sent() == []
+    assert world.faults() == []
+    assert ends(world) == [ONE.client_order_id]
+
+
+# Item 2.5: two instances, any interleaving, and a restart journal one end
+
+
+def ends(world: World) -> list[str]:
+    """The name of each end the journal holds, an order's or a row's, once per entry."""
+    kinds = ("AckEntry", "CancelledEntry", "RowCancelAnswerEntry")
+    found = []
+    for seq, entry in world.entries():
+        if seq > world.planted and type(entry).__name__ in kinds:
+            found.append(getattr(entry, "client_order_id", None) or "row")
+    return sorted(found)
+
+
+ONE_EACH = sorted([*ENDS, "row"])
+
+
+def test_two_instances_starting_together_journal_one_end_each(world: World) -> None:
+    world.left()
+    first, second = world.worker(), world.worker()
+    done: list[tuple[str, ...]] = []
+
+    def other() -> None:
+        world.broker.hold = lambda: None
+        done.append(second.start())
+
+    world.broker.hold = other
+    start = threading.Thread(target=lambda: done.append(first.start()), name="execution-start")
+    start.start()
+    start.join(30)
+    assert done == [(), ()]
+    assert ends(world) == ONE_EACH
+    assert world.broker.sent() == []
+
+
+def calls_of(world: World) -> int:
+    world.store.calls.clear()
+    assert world.worker().start() == ()
+    return len(world.store.calls)
+
+
+# The store calls one start over `World.left` makes, so the next case covers each of them.
+CALLS = 127
+
+
+def test_the_store_calls_of_one_start_are_counted(world: World) -> None:
+    world.left()
+    assert calls_of(world) == CALLS
+
+
+@pytest.mark.parametrize("at", range(1, CALLS + 1))
+def test_a_second_instance_between_any_two_store_calls_journals_one_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at: int
+) -> None:
+    """The whole of the other's start runs ahead of one store call of this one's."""
+    world = World(tmp_path, monkeypatch)
+    world.left()
+    mine, other = world.worker(), world.worker()
+    ran: list[tuple[str, ...]] = []
+
+    def hook(number: int, op: str, key: str) -> None:
+        if number == at and not ran:
+            world.store.quiet = True
+            ran.append(other.start())
+            world.store.quiet = False
+
+    world.store.calls.clear()
+    world.store.before = hook
+    assert mine.start() == ()
+    world.store.before = lambda n, op, key: None
+    assert ends(world) == ONE_EACH
+    assert ran in ([], [()])
+
+
+def test_a_restart_after_an_answer_is_stored_and_before_its_end_is_journaled(
+    world: World,
+) -> None:
+    world.left()
+
+    class Killed(BaseException):
+        pass
+
+    def kill(number: int, op: str, key: str) -> None:
+        # The first lookup's answer is stored and named, and the process dies before its end.
+        if op == "create" and key.startswith("journal/") and world.starts():
+            raise Killed()
+
+    world.store.before = kill
+    with pytest.raises(Killed):
+        world.worker().start()
+    world.store.before = lambda n, op, key: None
+    assert len(world.starts()) == 1 and ends(world) == []
+    assert world.worker().start() == ()
+    assert ends(world) == ONE_EACH
+    assert world.broker.sent() == []
+
+
+def test_a_start_with_no_earlier_order_builds_no_broker(world: World, monkeypatch) -> None:
+    add(world.journal, opening())
+    built: list[object] = []
+    monkeypatch.setattr(execution_worker, "AlpacaBroker", lambda *a, **k: built.append(a))
+    assert world.worker().start() == ()
+    assert built == []
+
+
+def test_a_backtest_looks_nothing_up() -> None:
+    assert execution_worker._run_day(Mode.BACKTEST, "2026-10-01_2026-10-02") is None
+    assert execution_worker._run_day(Mode.PAPER, RUN) == TODAY
+    assert execution_worker._run_day(Mode.SHADOW, "not-a-day") is None
+
+
+def test_the_day_starts_at_midnight_in_new_york() -> None:
+    from ithildinruntime.core import day_start
+
+    assert day_start(TODAY, SESSIONS) == datetime(2026, 10, 2, 4, tzinfo=UTC)
+    # A contract-suite run before the open of the run's day is the run's own.
+    assert day_start(TODAY, SESSIONS) < OPEN
+
+
+# Test 3: the supervisor and execution's start over one store
+
+
+@pytest.mark.parametrize(
+    "stopped", [False, True], ids=["earlier run halted", "earlier run stopped"]
+)
+def test_the_starts_settle_lands_inside_the_supervisors_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stopped: bool
+) -> None:
+    """Today's run stops, and where the earlier run halted, its hold still holds the strategy."""
+    from ithildinruntime.core import RUN_RECORD_FORMAT, RunHalt, encode, run_halt_key, run_stop_key
+    from ithildinruntime.runtime.supervisor import EXIT_STOPPED
+    from tests.test_supervisor import CLOSE as SUPERVISED_CLOSE
+    from tests.test_supervisor import World as Supervised
+
+    supervised = Supervised(tmp_path / "store", OPEN)
+    world = World(tmp_path, monkeypatch)
+    world.store, world.journal = supervised.store, supervised.journal  # type: ignore[assignment]
+    world.left()
+    supervised.ran(YESTERDAY, stopped=stopped)
+    if not stopped:
+        halt = RunHalt(RUN_RECORD_FORMAT, DEPLOYMENT, YESTERDAY.isoformat(), "a test", AT)
+        supervised.put(run_halt_key(DEPLOYMENT, YESTERDAY.isoformat()), encode(halt))
+    worker = world.worker()
+    ran: list[tuple[str, ...]] = []
+
+    def tick(s: Supervised) -> None:
+        # Execution's start runs while the supervisor waits out its bound, then the day closes.
+        if s.ticks == 0:
+            ran.append(worker.start())
+            s.results()
+            s.timer.at = SUPERVISED_CLOSE - timedelta(minutes=1)
+
+    supervised.on_tick = tick
+    outcome = supervised.supervisor().run(TODAY)
+    assert ran == [()]
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert supervised.blob(run_halt_key(DEPLOYMENT, RUN)) is None
+    assert supervised.blob(run_stop_key(DEPLOYMENT, RUN)) is not None
+    assert ends(world) == ONE_EACH
+    assert world.broker.sent() == []
+    # A halted run's hold is no order's to clear: the owner clears it once the orders settled.
+    assert bool(supervised.held()) is not stopped

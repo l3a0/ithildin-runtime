@@ -51,6 +51,7 @@ __all__ = [
     "SIGNALS_OUTPUT",
     "SIZING_OUTPUT",
     "SNAPSHOT_OUTPUT",
+    "START_STAGE",
     "SUITE",
     "SUITE_STAGE",
     "TARGET_OUTPUT",
@@ -79,6 +80,9 @@ CLOSE_STAGE = "execution/close"
 AFTER_CLOSE_OUTPUT = "after_close"
 # What the kill switch's pass stores its broker reads under. It is no stage of the table.
 SWITCH_STAGE = "execution/switch"
+# What execution's start stores its lookups of an earlier session's unsettled orders under. It is
+# no stage of the table either, and its own, so recover and the sync never read its lookups.
+START_STAGE = "execution/start"
 # A contract-suite run's orders carry this word where a strategy's name goes, so no strategy may
 # take it, and its records are stored under this stage of the session's run, where execution's
 # role may write. docs/design.md's `### Orders the platform did not send` says why.

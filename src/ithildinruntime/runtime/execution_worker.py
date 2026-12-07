@@ -54,9 +54,13 @@ from __future__ import annotations
 
 import json
 import secrets
+import sys
+import textwrap
+import threading
+import traceback
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from ithildinruntime.adapters import FolderStore, KeyUnreadable
@@ -106,6 +110,7 @@ from ithildinruntime.execution.alarms import (
     LEASE_HELD_LONG,
     PROCESS_ENDING,
     PROCESS_ENDS,
+    START_FAULT,
     SWITCH_CANCEL_LATE,
     SWITCH_NOT_DONE,
 )
@@ -118,6 +123,7 @@ from ithildinruntime.execution.close import CloseStage
 from ithildinruntime.execution.lease import MARGIN, PERIOD
 from ithildinruntime.execution.recover import RecoverStage
 from ithildinruntime.execution.send import SendStage
+from ithildinruntime.execution.start import StartSettle
 from ithildinruntime.execution.switch import KillSwitch
 from ithildinruntime.risk import Gate
 
@@ -307,6 +313,20 @@ class ExecutionWorker:
             config_hashes=dict(hashes),
             closed=closed,
         )
+        # The start's lookups of what an earlier session left, over the kill switch's broker, so a
+        # drill's faults blob that cannot be read stops no lookup either.
+        self.start = StartSettle(
+            self.account,
+            switch_brokers,
+            storage,
+            clock,
+            decisions=decisions,
+            day=_run_day(mode, run),
+            deployment=deployment,
+            run=run,
+            release=release,
+            config_hashes=dict(hashes),
+        )
 
     def _key_alarm(self, alarm: Alarm) -> None:
         """Page that paper's broker key could not be read, before the decision halts."""
@@ -377,6 +397,13 @@ class ExecutionWorker:
     def run(self, loop: ReceiveLoop) -> None:
         """Run the loop to its end, then store what the journal still lacks.
 
+        Beside the loop, on a thread of its own, execution's start looks up what
+        an earlier session left unsettled, as `execution/start.py` says. It
+        begins once `loop.wait_started` returns, so the loop's kept handler for
+        the kill switch has started and its heartbeat runs, and no lookup holds
+        either back. Any fault it meets pages once, under `START_FAULT`, and the
+        loop goes on. No lookup starts once the loop has ended.
+
         An answer of a broker's that the journal has not taken is known to this
         process alone. So the worker pages before its last tries, naming each
         entry it owes. One that still cannot be stored alarms again, naming each
@@ -391,10 +418,46 @@ class ExecutionWorker:
         where the loop holds the account's own `core.Storage`, so whatever
         builds the two builds them over one (#200).
         """
+        ending = threading.Event()
+        start = threading.Thread(
+            target=self._start, args=(loop, ending), name="execution-start", daemon=True
+        )
+        start.start()
         try:
             loop.run()
         finally:
+            ending.set()
             self._settle()
+
+    def _start(self, loop: ReceiveLoop, ending: threading.Event) -> None:
+        """Run the start's lookups once the loop has started, and page any fault they meet."""
+        while not loop.wait_started(1.0):
+            if ending.is_set():
+                return
+        if ending.is_set():
+            return
+        try:
+            faults = self.start(ending.is_set)
+        except Exception as error:
+            # Its traceback goes to the host's journal, each line behind a mark, as the kill
+            # switch's does, since a page carries no error's own words.
+            told = "".join(traceback.format_exception(error))
+            sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
+            faults = (
+                f"the start raised {error_name(error)}, whose traceback is in the host's "
+                "journal, under execution's unit",
+            )
+        if not faults:
+            return
+        self.account.alarm(
+            START_FAULT(
+                f"execution's start did not finish looking up what an earlier session left "
+                f"unsettled: {'; '.join(faults)}. An order it did not settle stays as the journal "
+                "holds it, and the supervisor halts the run naming it once its bound passes. "
+                f"The owner's step: {self._owner_step}"
+            ),
+            lambda: None,
+        )
 
     def _settle(self) -> None:
         # The loop has ended, so there is nothing left to report to, and nothing beats.
@@ -463,6 +526,20 @@ def _hold(account: str) -> str:
 def _fired(owed: tuple[str, ...]) -> bool:
     """Whether what the account owes holds a firing of the loss stop."""
     return any(one.startswith("the loss stop's firing") for one in owed)
+
+
+def _run_day(mode: Mode | str, run: str) -> date | None:
+    """The run's day, whose earlier sessions the start looks back on, or `None` for none.
+
+    A backtest's run spans its days, and a run that names no date has none, so
+    neither looks anything up.
+    """
+    try:
+        if Mode(mode) is Mode.BACKTEST:
+            return None
+        return date.fromisoformat(run)
+    except ValueError:
+        return None
 
 
 def _brokers(

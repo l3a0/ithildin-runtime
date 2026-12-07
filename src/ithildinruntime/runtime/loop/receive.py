@@ -536,7 +536,11 @@ class ReceiveLoop:
                 pass
 
     def wait_started(self, timeout: float | None = None) -> bool:
-        """Wait until the loop has made its first check, which a test waits on."""
+        """Wait until the loop has made its first check.
+
+        By then it has started the handler it keeps and beats, so execution's
+        start, `execution.start`, waits on it before its lookups, and so do tests.
+        """
         return self._ready.wait(timeout)
 
     def _request_stop(self) -> None:

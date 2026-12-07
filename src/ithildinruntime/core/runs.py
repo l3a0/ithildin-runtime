@@ -37,6 +37,12 @@ and not in a caps blob, so a caps blob that is missing or unreadable cannot
 move them. #513 measures the 2 minutes against Alpaca's own time to confirm a
 cancel.
 
+`day_start` is midnight in New York at the start of a run's day, as a UTC time.
+An order or a cancel by the broker's id planned before it belongs to an earlier
+session, which execution's start looks up and the supervisor gives that start a
+bounded time to settle. A session before the run's day ends before it, and a
+contract-suite run started on the run's day before the open is the run's own.
+
 `MATCH_EVERY` is how often the supervisor records a run of the outcome match
 while nothing new moves its position, and `MATCH_BOUND` how old the newest record
 may be when monitoring reads it at a decision or a ping-only entry. Six records
@@ -56,7 +62,7 @@ limit.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 from .codec import decode
 from .keys import match_keys, match_prefix, run_part
@@ -79,6 +85,7 @@ __all__ = [
     "SupervisorStart",
     "cancel_cutoff",
     "cancel_deadline",
+    "day_start",
     "newest_match",
 ]
 
@@ -109,6 +116,16 @@ def cancel_deadline(
     of the session of the order's decision, `decision_at`.
     """
     return min(cancel_at + CANCEL_LIMIT, cancel_cutoff(decision_at, sessions))
+
+
+def day_start(day: date, sessions: SessionTable | None = None) -> datetime:
+    """Midnight in New York at the start of `day`, a session or a weekday with none, in UTC.
+
+    The exchange's offset on `day` comes from the session table, which halts on
+    a weekend and on a date outside its range.
+    """
+    table = sessions or load_sessions()
+    return datetime.combine(day, datetime.min.time(), UTC) - table.offset_on(day)
 
 
 @dataclass(frozen=True)

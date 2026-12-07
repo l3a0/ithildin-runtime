@@ -1104,29 +1104,36 @@ sequenceDiagram
     participant L as Alert channel
     participant ML as marketlake's bucket
 
-    Note over V: The machine rebooted. Yesterday's execution worker died<br/>after it journaled the sending entry<br/>and before the broker answered.
+    Note over V: The machine rebooted. Yesterday's execution worker died<br/>after it journaled the sending entry<br/>and before the broker answered,<br/>so yesterday's supervisor halted that run.
     V->>F: is the kill switch blob absent?
+    V->>F: finds yesterday's run halted, with no stop
+    V->>F: holds every strategy until a person clears the hold
+    V->>F: records this start, from which<br/>the start's 15 minutes count
     V->>F: writes the run's plan once
-    F-->>X: sends an event for the plan
+    V->>V: writes the local release file
+    X->>F: polls until the plan is stored and the local<br/>release file names this run
     F-->>D: sends an event for the plan
     F-->>M: sends an event for the plan
     par
-        X->>F: is the kill switch blob absent?
-        X->>J: which send stage has planned orders and no result,<br/>and a runner that is gone?
-        J-->>X: returns yesterday's last decision, run on this VM's<br/>earlier boot, with one order sending and no answer
-        X->>F: takes the account's lease, clearing the one this<br/>VM's earlier boot left, and journals that
+        X->>X: starts its receive loop, which serves<br/>the kill switch and beats
+        X->>J: which order did an earlier session leave unsettled?
+        J-->>X: returns yesterday's order, sending with no answer
         X->>J: journals the order as in doubt
         X->>B: lists the broker's orders, starting from before that order's send
         B-->>X: returns this client order id,<br/>under the broker's order id
         X->>B: looks up by the broker's order id
         B-->>X: answers that the order is acknowledged
-        X->>J: journals the broker's answer, and journals<br/>any unsent planned order Abandoned
-        X->>F: stores a halt as that decision's send result,<br/>if none is stored
-        X->>F: releases the account's lease
+        X->>F: stores the answer
+        X->>J: journals the read that names the answer,<br/>then the broker's answer
     and
         D->>ML: lists the day's segments and reads the newest
         ML-->>D: answers with no row captured<br/>15 seconds before the decision
         D->>F: stores the snapshot, then a halt as data's result,<br/>naming each prefix and what it listed
+    and
+        loop on each tick
+            V->>J: is an earlier session's order still unsettled<br/>15 minutes after the run's first start?
+            J-->>V: answers that none is
+        end
     end
     F-->>X: sends an event: data's result is a halt
     X->>F: stores halts as execution's recover and send results,<br/>naming data's, without sending
@@ -1136,14 +1143,36 @@ sequenceDiagram
     Note over V,L: Execution never sends before the data is ready
 ```
 
+Where the start's lookup does not settle the order, the supervisor's tick finds it still unsettled once the 15 minutes have passed. It then halts the run and pages the owner, naming the order.
+
 The restart runs the same first phase as any trading day.
 
-1. On starting, execution settles the order the dead worker left half-sent, by
-   asking the broker about it rather than sending it again, and halts that old
-   decision, as [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says. Slice 1 settles it at the next decision's recover instead, once data's result is in, as [How recover settles an unfinished plan](#how-recover-settles-an-unfinished-plan) says, and settling on start is [#211](https://github.com/l3a0/ithildin-runtime/issues/211)'s.
-2. Data finds no row captured by the cut, 15 seconds before the decision time,
+1. The supervisor holds every strategy, because yesterday's run halted rather
+   than stopped. The hold stands until a person clears it with `ithildin halt
+   clear`, so nothing is sent today until then.
+2. Execution's start looks up what an earlier session left unsettled, by asking
+   the broker about each order rather than sending it again. It waits until its
+   receive loop has started the handler that serves the kill switch, so a slow
+   broker holds back neither a cancel nor the heartbeat. It looks up an order
+   left `Sending` or `InDoubt`, an order left `CancelSent`, and a cancel the
+   kill switch sent by the broker's id, and it sends nothing, clears nothing and
+   pages only a fault, such as a store that stops answering. An order of the
+   run's own day is left alone, and the takeover of a send stage that dies
+   inside a session is [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage).
+3. The supervisor gives that start 15 minutes, `START_SETTLE_LIMIT`, counted
+   from the run's first start record, so a restart of the supervisor gives an
+   order no second wait. Until then it leaves out an order planned before the
+   run's day, and after it, it halts the run on one still unsettled, as on any
+   order past its deadline. An order of the run's own day keeps its own
+   deadline throughout.
+4. Data finds no row captured by the cut, 15 seconds before the decision time,
    in the segments marketlake has uploaded, stores its snapshot and halts, so execution's recover stage,
    which waits for data's result, halts too.
+
+Once the start has settled the order, `ithildin halt clear` resumes each
+strategy with no step at the broker. Where the earlier run stored its stop
+instead of halting, nothing is held, and the run goes on once the order is
+settled.
 
 The order in which the processes come up no longer matters. Execution may
 start before data, as it does here, but it sends only what a target

@@ -702,6 +702,9 @@ class Looped:
         if self.error is not None:
             raise self.error
 
+    def wait_started(self, timeout: float | None = None) -> bool:
+        return self.ran > 0
+
 
 def owing(case: Case, refuse: bool) -> tuple[ExecutionWorker, Wired, list[str]]:
     """A worker that holds an answer its journal has not taken, over a store in memory.

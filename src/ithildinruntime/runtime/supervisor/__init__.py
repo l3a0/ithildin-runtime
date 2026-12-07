@@ -35,7 +35,10 @@ One start runs in this order.
 6. It writes the local release file, naming the plan's release, the run and
    this boot.
 7. On each tick, outside a backtest, it checks the deadline of each order in
-   doubt, as `deadline` says, and halts the run past it, and then stores its
+   doubt, as `deadline` says, and halts the run past it. One an earlier session
+   left halts only once `START_SETTLE_LIMIT` has passed since the run's earliest
+   start record and it is still unsettled, so execution's start has had that
+   long to look it up. It then stores its
    heartbeat, which monitoring reads, and runs the outcome match again. It also
    reports to the session-ready check every `READY_EVERY` seconds, from the first
    tick on, because the plan is stored or read by then. The check is due each
@@ -111,6 +114,7 @@ from ithildinruntime.core import (
     SwitchUnreadable,
     Timer,
     build_plan,
+    day_start,
     decode,
     encode,
     heartbeat_key,
@@ -156,6 +160,7 @@ from .alarms import (
 from .deadline import (
     IN_FLIGHT_AFTER_CLOSE,
     STALL_AFTER_CLOSE,
+    START_SETTLE_LIMIT,
     STOP_AFTER_CLOSE,
     past_deadline,
     rows_past_deadline,
@@ -600,7 +605,10 @@ class Supervisor:
         first_open = dict.fromkeys(stages, 0)
         unrecorded = list(plan.pings)
         journal = Journal(self._store, self._account)
+        # Until when an earlier session's unsettled order waits for execution's start, or `None`.
+        settles_until: datetime | None = None
         if self._trading:
+            settles_until = self._settles_until(plan.run)
             try:
                 owed = self._owed_run_halt(plan.run)
             except Exception as error:
@@ -615,7 +623,7 @@ class Supervisor:
         while True:
             now = self._timer.now()
             if self._trading:
-                late = self._late(journal, now)
+                late = self._late(journal, now, plan, settles_until)
                 if late:
                     return self._halt_run(plan, stages, decisions, late)
                 # After the check of orders in doubt, so a slow or failing beat delays no halt.
@@ -799,14 +807,30 @@ class Supervisor:
             missing += [(stage, at) for at in decisions[n:]]
         return missing
 
-    def _late(self, journal: Journal, now: datetime) -> list[str]:
-        """Each order in doubt or unsettled cancel past its deadline, or why none is ruled out."""
+    def _late(
+        self, journal: Journal, now: datetime, plan: Plan, settles_until: datetime | None
+    ) -> list[str]:
+        """Each order in doubt or unsettled cancel past its deadline, or why none is ruled out.
+
+        One planned before the run's day, which an earlier session left, is
+        left out while `now` is at or before `settles_until`, the time
+        execution's start has to look it up, and judged by its deadline after.
+        """
         try:
             view = journal.view()
+            # Read inside the check, so a day the session table cannot place halts as a journal
+            # that cannot be read does.
+            waiting = settles_until is not None and now <= settles_until
+            starts = day_start(date.fromisoformat(plan.run), self._sessions) if waiting else None
+
+            def earlier(at: datetime) -> bool:
+                return starts is not None and at < starts
+
             doubtful = [
-                (order, view.planned_at(order.decision))
+                (order, at)
                 for order in view.live.values()
                 if order.state in DOUBTFUL or order.state is OrderState.CANCEL_SENT
+                if not earlier(at := view.planned_at(order.decision))
             ]
             partners = {
                 order.intent.client_order_id: _partners(view, order)
@@ -815,7 +839,7 @@ class Supervisor:
             }
             site = partial(site_step, self._mode)
             late = past_deadline(doubtful, now, self._sessions, partners, self._switched, site)
-            rows = view.pending_rows
+            rows = [row for row in view.pending_rows if not earlier(row.decision_at)]
             return late + rows_past_deadline(rows, now, self._sessions, self._switched, site)
         except Exception as error:
             # Whatever fails, no order in doubt can be ruled out, so the run halts.
@@ -823,6 +847,26 @@ class Supervisor:
                 "the journal or an order's deadline cannot be read, so no order in doubt can be "
                 f"ruled out: {_said(error)}"
             ]
+
+    def _settles_until(self, run: str) -> datetime | None:
+        """When an earlier session's unsettled order stops waiting for execution's start.
+
+        It is `START_SETTLE_LIMIT` past the earliest start record of `run`, of
+        any boot, so a restart of the supervisor cannot move it. Where the
+        records cannot be read, or none is stored, it is `None`, and such an
+        order halts at its deadline, which has passed, as before the start
+        settled anything.
+        """
+        prefix = starts_prefix(self._deployment, run)
+        try:
+            starts = [
+                decode(self._storage.read_blob(key), SupervisorStart)
+                for key in self._store.list(prefix, None)
+            ]
+        except Exception:
+            return None
+        times = [s.started_at for s in starts if (s.deployment, s.run) == (self._deployment, run)]
+        return min(times) + START_SETTLE_LIMIT if times else None
 
     def _switched(self) -> str | None:
         """`"pulled"`, the reason the account's kill switch could not be read, or `None`.
@@ -848,15 +892,15 @@ class Supervisor:
         if cancels:
             # A cancel by the broker's id settles once a lookup of its id finds the order ended.
             # Past its deadline the supervisor halts each run before its sync, so only a pulled
-            # kill switch's pass makes that lookup then.
+            # kill switch's pass makes that lookup then, and execution's start in the next session.
             rows = [one for one in cancels if one.startswith("the cancel by its id ")]
             by_id = (
                 " A cancel by the broker's id settles once the broker no longer lists its order "
                 "and a lookup of its id finds the order ended, which a pulled kill switch's pass "
                 "makes on its own while the switch is pulled, so where it was released, pulling it "
                 "again looks it up. While the switch cannot be read, no pass looks it up until it "
-                "can. A lookup that never finds it "
-                "ended leaves it to the owner."
+                "can. Execution's start in the next session looks it up once, whether or not the "
+                "broker lists it. A lookup that never finds it ended leaves it to the owner."
                 if rows
                 else ""
             )
@@ -864,9 +908,11 @@ class Supervisor:
                 CANCEL_UNSETTLED,
                 f"{'; '.join(cancels)}. {self._deployment}: the supervisor halts {plan.run}, and "
                 "the run ends with no stop. Once the halt is stored, the next session's start "
-                f"holds every strategy.{by_id} Clearing this alarm settles nothing, and nothing "
-                "a person runs settles a cancel by client order id until a start that settles it "
-                "is built, so the owner rules on the account until then",
+                f"holds every strategy.{by_id} Clearing this alarm settles nothing. Execution's "
+                "start in the next session looks up each cancel an earlier session left, and "
+                "where that settles it, `ithildin halt clear` resumes each strategy with no step "
+                "at the broker. A cancel unsettled since an earlier session has had that lookup "
+                "and stayed unsettled, so the owner rules on the account",
             )
         if doubts:
             self._raise(
