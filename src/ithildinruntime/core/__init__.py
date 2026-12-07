@@ -106,7 +106,26 @@ from .storage import __all__ as _storage
 from .strategy import STRATEGIES, StrategyConfig, load_strategies, parse_strategy
 from .stress import *  # noqa: F403
 from .stress import __all__ as _stress
-from .switch import UNNAMED, SwitchUnreadable, is_switch_name, pull_part, read_kill_switch
+from .switch import (
+    NO_CLEAR,
+    SWITCH_ENTRIES,
+    SWITCH_FORMAT,
+    SWITCH_PULLS,
+    UNNAMED,
+    BodyUnreadable,
+    SwitchBody,
+    SwitchEntry,
+    SwitchPull,
+    SwitchUnreadable,
+    body_bytes,
+    clear_step,
+    is_nonce,
+    is_switch_name,
+    pull_part,
+    pull_step,
+    read_body,
+    read_kill_switch,
+)
 from .valuing import *  # noqa: F403
 from .valuing import __all__ as _valuing
 
@@ -161,6 +180,13 @@ __all__ = [
     "UNSTATED",
     "VALUATION_OUTPUT",
     "SwitchUnreadable",
+    "SWITCH_ENTRIES",
+    "SWITCH_FORMAT",
+    "SWITCH_PULLS",
+    "BodyUnreadable",
+    "SwitchBody",
+    "SwitchEntry",
+    "SwitchPull",
     "UNNAMED",
     "Waiting",
     "build_plan",
@@ -181,7 +207,13 @@ __all__ = [
     "parse_strategy",
     "places",
     "is_switch_name",
+    "body_bytes",
+    "is_nonce",
+    "read_body",
     "pull_part",
+    "pull_step",
+    "NO_CLEAR",
+    "clear_step",
     "read_kill_switch",
     "require_utc",
     "shows_instrument",

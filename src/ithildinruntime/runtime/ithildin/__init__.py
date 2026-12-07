@@ -7,7 +7,8 @@
         --reason <why>
     uv run --locked --extra ithildin ithildin switch pull --account <a> [--name <n>] \
         [--reason <why>]
-    uv run --locked --extra ithildin ithildin switch clear --account <a> --reason <why>
+    uv run --locked --extra ithildin ithildin switch clear --account <a> --name <n> \
+        --reason <why>
     uv run --locked --extra ithildin ithildin strategy off --account <a> --strategy <s> \
         [--reason <why>]
     uv run --locked --extra ithildin ithildin strategy on --account <a> --strategy <s> \
@@ -155,11 +156,14 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--account", required=True)
         _reason(command, needed)
         if not needed:
-            # #533's pages tell a person to pull with `--name`, so a pull takes any name it is
-            # given and never refuses on one. A value that starts with a hyphen reads as another
-            # option, which no name's form allows. Here it starts the pull's reason, and #533's
-            # tool stores it as the name of the pull's own entry.
+            # The pages tell a person to pull with `--name`, so a pull takes any name it is
+            # given and never refuses on one: a name the form refuses takes one of the run's
+            # own. A value that starts with a hyphen reads as another option, which no name's
+            # form allows.
             command.add_argument("--name", default="")
+        else:
+            # A clear removes one entry, by its name.
+            command.add_argument("--name", required=True)
     opening = groups.add_parser("account").add_subparsers(dest="command", required=True)
     opened = opening.add_parser("open", allow_abbrev=False)
     opened.add_argument("--account", required=True)
@@ -355,10 +359,9 @@ def main(
             case "stop", _:
                 stop_clear(made, place, given.fired, reason, say)
             case "switch", "pull":
-                named = given.name.strip()
-                switch_pull(made, place, f"{named}: {reason}" if named else reason, say)
+                switch_pull(made, place, given.name.strip(), reason, say)
             case "switch", _:
-                switch_clear(made, place, reason, say)
+                switch_clear(made, place, given.name.strip(), reason, say)
             case "strategy", "off":
                 strategy_off(made, place, given.strategy, reason, say)
             case _:

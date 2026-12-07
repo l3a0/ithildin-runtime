@@ -923,15 +923,13 @@ def _builders(names: set[str]) -> dict[tuple[str, str], set[str]]:
 
 
 def test_only_the_tools_pull_and_clear_build_the_kill_switchs_entries() -> None:
-    """Today's pull and clear are the only builders of a switch entry, and no module builds the
-    named kinds yet. #533's tool builds those, and extends this test to them."""
-    old = {
-        ("runtime/ithildin/switches.py", "switch_pull"),
-        ("runtime/ithildin/switches.py", "switch_clear"),
-    }
-    assert set(_builders({"SwitchPullEntry", "SwitchClearEntry"})) == old
-    assert set(_builders({"SwitchPullEntry"})) == {("runtime/ithildin/switches.py", "switch_pull")}
-    assert _builders({"SwitchPullNamedEntry", "SwitchClearNamedEntry"}) == {}
+    """The tool's pull and clear are the only builders of a named switch entry, each of its own
+    kind, and no module builds the old kinds any more, which the fold still reads."""
+    pulls = _builders({"SwitchPullNamedEntry"})
+    assert set(pulls) == {("runtime/ithildin/switches.py", "switch_pull")}
+    clears = _builders({"SwitchClearNamedEntry"})
+    assert set(clears) == {("runtime/ithildin/switches.py", "_cleared")}
+    assert _builders({"SwitchPullEntry", "SwitchClearEntry"}) == {}
 
 
 @pytest.mark.parametrize(

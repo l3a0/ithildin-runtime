@@ -130,6 +130,7 @@ from ithildinruntime.core import (
     supervisor_start_key,
 )
 from ithildinruntime.core.broker_step import leg_name, site_step
+from ithildinruntime.core.switch import clear_step, pull_step
 from ithildinruntime.journal import DOUBTFUL, Journal, View
 from ithildinruntime.runtime.loop import Table
 
@@ -201,6 +202,10 @@ RUN_HALT_CAUSE = "run_halt"
 # How a strategy's halt that stands in for the run's own begins its reason.
 OWED = "the run's halt could not be stored: "
 _COMPONENT = "supervisor"
+
+# The kill switch entry the pages on a run's halt that could not be stored tell a person to pull
+# under, so clearing it once each position is confirmed ends that cause's pull and no other.
+RUN_HALT_ENTRY = "run-halt-unstored"
 
 
 def read_release_file(path: Path) -> tuple[str, str, str] | None:
@@ -953,8 +958,10 @@ class Supervisor:
                 self._raise(
                     RUN_HALT_IN_PLACE,
                     f"{self._deployment}: the run's halt of {plan.run} could not be stored: "
-                    f"{_said(error)}. In its place {said}. Pull the account's kill switch now. "
-                    f"{after}",
+                    f"{_said(error)}. In its place {said}. Pull the account's kill switch now "
+                    f"with {pull_step(self._account, RUN_HALT_ENTRY)}, keep that entry pulled "
+                    "until each position is confirmed at the broker, then clear it with "
+                    f"{clear_step(self._account, RUN_HALT_ENTRY)}. {after}",
                 )
                 return Outcome(EXIT_FAILED, f"the run's halt of {plan.run} could not be stored")
             if asked:
@@ -968,9 +975,9 @@ class Supervisor:
                     "the supervisor's unit stopped for the rest of the session: with no stop "
                     "stored, the next session's start holds every strategy. A start in this "
                     "session judges the run afresh, and stores the run's stop unless an order "
-                    "is still late. Keep the account's kill switch pulled until each position "
-                    "is confirmed "
-                    "at the broker",
+                    "is still late. Keep the kill switch's entry "
+                    f"{RUN_HALT_ENTRY} pulled until each position is confirmed at the broker, "
+                    f"then clear it with {clear_step(self._account, RUN_HALT_ENTRY)}",
                 )
                 return Outcome(EXIT_HALTED, f"asked to stop before {plan.run}'s halt was stored")
             if not alarmed:
@@ -978,7 +985,8 @@ class Supervisor:
                     RUN_HALT_UNSTORED,
                     f"{self._deployment}: the run's halt of {plan.run} could not be stored: "
                     f"{_said(error)}, and no halt holds any strategy in its place. Pull the "
-                    "account's kill switch now. The supervisor tries the halt again on each "
+                    f"account's kill switch now with {pull_step(self._account, RUN_HALT_ENTRY)}. "
+                    "The supervisor tries the halt again on each "
                     "tick until one lands, and the store alarms on each try it fails",
                 )
                 alarmed = True
@@ -993,9 +1001,9 @@ class Supervisor:
                 self._raise(
                     RUN_HALT_STORED,
                     f"{self._deployment}: the run's halt of {plan.run} is stored now, so the "
-                    "next session's start holds every strategy. Keep the account's kill "
-                    "switch pulled "
-                    "until each position is confirmed at the broker",
+                    "next session's start holds every strategy. Keep the kill switch's entry "
+                    f"{RUN_HALT_ENTRY} pulled until each position is confirmed at the broker, "
+                    f"then clear it with {clear_step(self._account, RUN_HALT_ENTRY)}",
                 )
                 return None
 

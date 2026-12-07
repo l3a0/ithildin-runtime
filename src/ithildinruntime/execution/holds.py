@@ -48,6 +48,7 @@ from ithildinruntime.core import (
     firing_of,
     holds,
 )
+from ithildinruntime.core.switch import pull_step
 from ithildinruntime.journal import HoldEntry, Journal, NumberTaken, View
 
 from .alarms import HELD
@@ -62,10 +63,16 @@ HOLD_FORMAT = 1
 _VIEWS = 4
 # What a hold S3 has not stored adds: only this process's memory holds it, so a crash, a kill or
 # a lost machine before S3 stores it lets the next process trade.
-_LOST = (
-    ". A process that ends before S3 stores it loses the hold, so pull the account's kill switch "
-    "at once"
-)
+# The kill switch entry that pull goes under, which a person clears once S3 stores the hold.
+LOST_ENTRY = "hold-unstored"
+
+
+def _lost(account: str) -> str:
+    return (
+        ". A process that ends before S3 stores it loses the hold, so pull the account's kill "
+        f"switch at once with {pull_step(account, LOST_ENTRY)}, and clear that entry once "
+        "`ithildin status` shows the hold stored"
+    )
 
 
 @dataclass(frozen=True)
@@ -111,7 +118,10 @@ def hold(
     assert firing is not None
     who = Clears.OWNER if found.owner_only else Clears.OPERATOR
     if any(ref.key == key for ref in storage.unstored()):
-        return f". The account is held at {key}, which this process holds until S3 stores it{_LOST}"
+        return (
+            f". The account is held at {key}, which this process holds until S3 stores it"
+            f"{_lost(account)}"
+        )
     blob = HoldBlob(HOLD_FORMAT, account, cause, at, storage.halt_record(Halt(reason)))
     try:
         storage.hold_create(key, encode(blob))
@@ -119,7 +129,7 @@ def hold(
         said = error.reason if isinstance(error, Halt) else code_of(error)
         held = (
             f". The account is held at {key}, which S3 did not store, so this process holds it "
-            f"and halts each later decision until S3 stores it: {said}{_LOST}"
+            f"and halts each later decision until S3 stores it: {said}{_lost(account)}"
         )
         return f"{held}{_paged(alarm, firing, cause, who, held)}"
     held = f". The account is held at {key} until {who} clears it, as {found.why}"

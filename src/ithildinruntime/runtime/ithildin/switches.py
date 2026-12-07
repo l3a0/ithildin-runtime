@@ -21,30 +21,36 @@ say what each does for a person. Four rules hold for all four.
 3. **A blob is named by its tag and stored time**, as `core.read_kill_switch`
    names a pull, and each entry names the version it is about. Each stop is a
    version of its own: `switch pull` and `strategy off` write one on every run,
-   over any that stands, and journal that one. So a release that read an
-   earlier version deletes nothing, and a stop never rests on a version a
-   release already journaled. A release that dies between its two writes is
-   finished by a rerun, which finds its entry already journaled and only
-   deletes.
-4. **Each delete carries `If-Match`** on the tag the run read, so a pull or a
-   switch-off that lands after the read survives it, and the command says so.
+   and journal that one. `switch pull` writes its pull beside every entry
+   that stood, under its own name, as `core.switch` says. A release that dies
+   between its two writes is finished by a rerun, which finds its entry
+   already journaled and only writes.
+4. **Each write over a blob carries `If-Match`** on the tag the run read, so a
+   pull or a switch-off that lands after the read survives it. `switch clear`
+   rewrites the switch without its own entry where another stands, and
+   deletes it only where its entry is the last, so it never ends another
+   cause's pull.
 """
 
 from __future__ import annotations
 
 import json
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import NoReturn
 
 from ithildinruntime.core import (
     CANCEL_LIMIT,
+    NO_CLEAR,
+    SWITCH_ENTRIES,
+    SWITCH_PULLS,
     UNNAMED,
     Account,
     BlobMissing,
     BlobStore,
+    BodyUnreadable,
     Conflict,
     Halt,
     KeyExists,
@@ -52,9 +58,14 @@ from ithildinruntime.core import (
     StaleTag,
     StoredBlob,
     StoreError,
+    SwitchEntry,
+    SwitchPull,
+    body_bytes,
     cancel_cutoff,
+    is_switch_name,
     kill_switch_key,
     off_switch_key,
+    read_body,
     sha256_of,
     strategy_halts_prefix,
 )
@@ -66,8 +77,8 @@ from ithildinruntime.journal import (
     Record,
     StrategyOffEntry,
     StrategyOnEntry,
-    SwitchClearEntry,
-    SwitchPullEntry,
+    SwitchClearNamedEntry,
+    SwitchPullNamedEntry,
     View,
     standing_pulls,
 )
@@ -90,6 +101,8 @@ __all__ = [
 STOP_REASON = "stopped from the command line, with no reason given"
 # How many views one command's entry is tried on, since another writer can take each number.
 _VIEWS = 8
+# How much of a name the form refuses a pull's line shows.
+_SHOWN = 80
 # The modes whose runs build no broker, so no order rests there: `runtime/execution_worker.py`'s
 # `_brokers` halts on each, and tests/test_ithildin_switches.py holds the two the same. Shadow
 # builds the simulated broker and paper Alpaca's adapter, so none is left. The tool reaches no
@@ -98,195 +111,577 @@ _NO_BROKER: frozenset[Mode] = frozenset()
 # A person's steps at the broker's own console, which shadow's simulated broker has none of.
 _CONSOLE = "cancel each order still open at the broker's own console"
 _RESTING = "cancel what rests at the broker's own console"
+# The runbook's first rule for a pull by hand never writes over a standing kill switch.
+_BY_HAND = (
+    "where no kill switch stands at {key}, or whether one does cannot be told, write the kill "
+    "switch blob by hand under the owner's role, the one person's credential {env}'s bucket "
+    "admits, as the two rules docs/what-a-person-runs.md gives under `ithildin switch pull` for "
+    "when the tool cannot run say"
+)
 
 
-def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
-    """Write a new version of the kill switch, journal its pull, and say whether it was served.
+# Where a kill switch stood and nothing was written, the stop holds no entry of its own in it.
+_TELL = (
+    "tell the owner what was written, or, where a kill switch stood and nothing was written, that "
+    "this stop holds no entry in it, so a clear of the entries that stand ends this stop too"
+)
 
-    Once the session is open, the version is written before anything else is
-    asked: before STS names the
+
+def _by_hand(account: Account) -> str:
+    """The write of the kill switch by hand, owed only where none stands or that cannot be told."""
+    return _BY_HAND.format(key=kill_switch_key(account.name), env=account.environment)
+
+
+def in_force(account: str, strategy: str | None = None) -> tuple[str, str, str]:
+    """The words with which a line says a stop of `account` is in force.
+
+    The first says this run's own write landed, the second that a stop stands,
+    and the third that it goes on standing. A pull, where `strategy` is None,
+    says them of the kill switch, and a switch-off of `strategy`. Every line of
+    `switch pull` and `strategy off` that says a stop is in force builds its
+    words here, so a line about a write the run could not confirm can be checked
+    for all three. `switch clear` and `strategy on` keep words of their own,
+    since each of their lines follows a read that shows the stop standing.
+    """
+    if strategy is None:
+        return (
+            f"the kill switch of {account} is pulled",
+            "the kill switch is pulled",
+            "stays pulled",
+        )
+    return (f"{strategy} is switched off on {account}", f"{strategy} is off", "stays off")
+
+
+def switch_pull(tools: Tools, account: Account, given: str, reason: str, say: Say) -> None:
+    """Add this run's pull to the kill switch under its name, journal it, and say if it was served.
+
+    `given` is the `--name` the person gave, or empty. A name the form refuses,
+    `unnamed` and none at all each take a name of the run's own, which the run
+    prints, so a stop never refuses on its name. Once the session is open, the
+    pull is written before anything else is asked: before STS names the
     caller, before the release check and before the journal is read, so none
-    of them can keep the switch from landing. Its stored time is read back
-    with `head`, and where `head` shows another tag a later pull replaced it
-    first, so the run journals nothing for its own. Each run is a pull of its
-    own, so a version an earlier run left unjournaled is replaced and stays
-    unjournaled. Whether or not this pull is journaled, the run then reads the
-    journal once for execution's `switch_done` of its version, as `_served`
-    says.
+    of them can keep the switch from landing. It then reads back the version
+    that stands. Where that version holds this run's random value, the run
+    journals `switch_pull_named` naming it, even where another cause rewrote
+    the blob first. Where it does not, a clear took this run's entry first, and
+    the run journals nothing. Whether or not this pull is journaled, the run
+    then reads the journal once for execution's `switch_done` of its version,
+    or of a later one, as `_served` says.
     """
     key = kill_switch_key(account.name)
-    stands = "the kill switch is pulled and stays pulled"
+    name, why = _pull_name(given)
+    if why:
+        say(why)
+    pull = SwitchPull(reason[:REASON_LIMIT], tools.now(), secrets.token_hex(16))
+    landed, standing, staying = in_force(account.name)
+    stands = f"{standing} and {staying}"
     try:
-        written, replaced = _stop(
-            tools.store,
-            key,
-            lambda: _blob(account, reason),
-            _Stop(
-                "the switch is not pulled",
-                "the switch may not be pulled",
-                f"`ithildin status --account {account.name}`",
-            ),
-        )
+        written, replaced = _add(tools.store, key, account, name, pull)
     except (Refused, Unreachable) as error:
         if account.mode in _NO_BROKER:
             raise
+        if isinstance(error, _Stands):
+            # The switch stands as it was, so no write by hand is owed, and on shadow no step.
+            if account.mode is Mode.SHADOW:
+                raise
+            raise _Stands(f"{error}. Meanwhile, {_CONSOLE}") from None
         # Exit 4 means a pull stands, so a write that may not have landed keeps its own code.
         raise type(error)(f"{error}. {_meanwhile(account, None)}") from None
-    pulled = f"the kill switch of {account.name} is pulled: {key} holds a new version"
+    pulled = f"{landed}: {key} holds a new version with the entry {name}"
     if replaced is None:
         say(pulled)
     else:
-        # The guard steps of what-a-person-runs.md tell pulls apart by these times, which name
-        # the second in the form `ithildin status` prints.
-        say(f"{pulled}, beside a pull already set, stored {_at(replaced.stored_at)}")
+        say(f"{pulled}, beside the entries {', '.join(sorted(replaced))}")
     try:
-        stored = tools.store.head(key)
-    except BlobMissing:
-        raise Refused(
-            f"{key} was deleted before this run read its stored time, so the switch is clear and "
-            f"this pull is not journaled. Run `ithildin switch pull --account {account.name}` "
-            "again to pull it"
-        ) from None
+        found = _read(tools.store, key, account)
     except StoreError as error:
         said = (
             f"{stands}, but {key} could not be read back ({error.answer}), so this pull is not "
-            "journaled and its cancels cannot be read for. A rerun writes and journals a pull of "
-            "its own"
+            "journaled and its cancels cannot be read for. A rerun under the same name adds and "
+            "journals a pull of its own"
         )
         if account.mode in _NO_BROKER:
             raise _said(error, said) from None
-        raise Unserved(f"{said}. Meanwhile, {_console(account)}") from None
-    if stored.etag != written:
-        say(
-            "a later pull replaced this run's version before its stored time was read, so this "
-            "run journals nothing, and the switch stays pulled by that later version"
+        raise Unserved(f"{said}. Meanwhile, {_console(account, name=name)}") from None
+    if found is None:
+        raise Refused(
+            f"{key} was deleted before this run read it back, so the switch is clear and this "
+            f"pull is not journaled. Run `ithildin switch pull --account {account.name} --name "
+            f"{name}` again to pull it"
         )
-        return
-    pull = (stored.etag, stored.stored_at)
-    say(f"this run's version was stored {_at(stored.stored_at)}")
+    stored = found.stored
+    entry = None if found.entries is None else found.entries.get(name)
+    if entry is None or all(p.nonce != pull.nonce for p in entry.pulls):
+        raise Refused(
+            f"the version of {key} stored {_at(stored.stored_at)} no longer holds this run's pull "
+            f"under {name}, which a clear or a write by hand took first, so this pull is not "
+            f"journaled. The switch {staying} only while another entry stands, which "
+            f"`ithildin status --account {account.name}` lists. Pull again if this cause still "
+            "stands"
+        )
+    created = replaced is None and stored.etag == written
+    say(f"the version holding this pull was stored {_at(stored.stored_at)}")
     failed: Refused | Unreachable | None = None
     try:
         by = _caller(tools)
-        check(tools.store, account, ["switch_pull"], tools.github, tools.now())
-        record = SwitchPullEntry(stored.etag, stored.stored_at, reason, by)
+        check(tools.store, account, ["switch_pull_named"], tools.github, tools.now())
+        record = SwitchPullNamedEntry(
+            stored.etag, stored.stored_at, name, pull.nonce, created, reason, by
+        )
         _bounds(record)
-        seq, entry = _journal(
+        mine = (stored.etag, stored.stored_at, name, pull.nonce)
+        seq, journaled = _journal(
             tools,
             account,
             record,
-            lambda e: isinstance(e, SwitchPullEntry) and (e.switch, e.pulled_at) == pull,
+            lambda e: (
+                isinstance(e, SwitchPullNamedEntry)
+                and (e.switch, e.pulled_at, e.name, e.nonce) == mine
+            ),
             "the pull",
         )
-        say(_journaled(seq, entry, by, "the pull"))
+        say(_journaled(seq, journaled, by, "the pull"))
     except (Refused, Unreachable) as error:
         failed = _unjournaled(error, stands, _PULL_RERUN)
-    _served(tools, account, stored, say, failed)
+    _served(tools, account, stored, say, failed, name)
 
 
-def switch_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
-    """Journal `switch_clear` naming the pull that stands, then delete it on its tag.
+class _Stands(Refused):
+    """A pull that wrote nothing over a switch standing as it was: a cap, or an unreadable body."""
 
-    It refuses, and deletes nothing, where the journal's fold of the switch
-    names a pull standing under any name but `unnamed`, or where the blob's
-    body is #533's named form. Only #533's tool writes either, and a delete
-    here would end it along with every other cause, since this checkout clears
-    the whole switch and #533's clears one name at a time. The body is read
-    as well because a pull writes before it journals, so a named pull can
-    stand that no entry names yet.
+
+def _pull_name(given: str) -> tuple[str, str]:
+    """The entry's name a pull takes, and the line that says why where it is not `given`."""
+    if is_switch_name(given) and given != UNNAMED:
+        return given, ""
+    name = f"pull-{secrets.token_hex(6)}"
+    if not given:
+        return name, f"this pull takes the name {name}, since none was given"
+    shown = given if len(given) <= _SHOWN else f"{given[:_SHOWN]}..."
+    return name, (
+        f"this pull takes the name {name}, since {shown!r} is not a name an entry takes: 1 to 64 "
+        "lowercase letters, digits and hyphens, starting with a letter or a digit, other than "
+        f"{UNNAMED}"
+    )
+
+
+@dataclass(frozen=True)
+class _Switch:
+    """One read of the switch: the version `head` names, and its body's entries.
+
+    `entries` is `None` where the body is unreadable, case 2 of `core.read_body`,
+    and `why` then says why.
+    """
+
+    stored: StoredBlob
+    entries: Mapping[str, SwitchEntry] | None
+    why: str = ""
+
+
+def _read(store: BlobStore, key: str, account: Account) -> _Switch | None:
+    """The switch as `head` names it and `get` holds it, or `None` where no switch stands.
+
+    `get` returns no tag, so a body is taken only where its SHA-256 is the one
+    `head` gave, or the pair is read again. Without that, a write could land on
+    a tag whose body it never read, and drop another cause's entry. A store
+    that does not answer raises its `StoreError`.
+    """
+    for _ in range(_VIEWS):
+        try:
+            stored = store.head(key)
+        except BlobMissing:
+            return None
+        try:
+            data = store.get(key)
+        except BlobMissing:
+            continue
+        if sha256_of(data) != stored.ref.sha256:
+            continue
+        try:
+            return _Switch(stored, read_body(data, account.name))
+        except BodyUnreadable as error:
+            return _Switch(stored, None, str(error))
+    raise Unreachable(f"{key} changed between its tag and its body on each of {_VIEWS} reads")
+
+
+def _add(
+    store: BlobStore, key: str, account: Account, name: str, pull: SwitchPull
+) -> tuple[str, Mapping[str, SwitchEntry] | None]:
+    """Write the switch with this pull added, and give its tag and the entries it stood beside.
+
+    It creates first, so an absent switch is written by one call that asks
+    nothing first. Only where one already stands does it read it, and rewrite
+    it on the tag it read with this pull added under `name`. A pull over a body
+    from before named entries keeps that body's pull as `unnamed`. A pull over
+    an unreadable body, or past a cap, writes nothing and refuses, since the
+    switch stands either way.
+    """
+    _, standing, staying = in_force(account.name)
+    pulled = f"{key} stands, so {standing}"
+    status = f"`ithildin status --account {account.name}`"
+    for _ in range(_VIEWS):
+        body = body_bytes(account.name, {name: SwitchEntry((pull,))})
+        try:
+            return store.create(key, body, sha256_of(body)), None
+        except KeyExists:
+            pass
+        except Conflict:
+            # S3's 409: a conditional write raced this one, and this one did not land.
+            continue
+        except StoreError as error:
+            if (mine := _own(store, key, body)) is not None:
+                return mine, None
+            raise _unsure(store, key, _pulled(account), error, "create") from None
+        try:
+            found = _read(store, key, account)
+        except StoreError as error:
+            refused = error.answer.startswith("403")
+            answered = "refused" if refused else "gave no answer to"
+            said = (
+                f"{key} already held a version when this run tried to create it, so the kill "
+                f"switch was pulled then, but the store {answered} this login's read of it "
+                f"({error.answer}). So this pull under {name} is not recorded and nothing is "
+                "journaled. A clear already under way may have ended what stood, so the switch "
+                f"may not be pulled now. Run {status} to read whether it stands"
+            )
+            if refused:
+                raise Refused(f"{said}. A rerun under this login gets the same answer") from None
+            raise Unreachable(f"{said}. Run the command again once the store answers") from None
+        if found is None:
+            continue
+        if found.entries is None:
+            raise _Stands(
+                f"{pulled} and {staying}, but its entries cannot be read ({found.why}), so "
+                "this run wrote nothing and journals nothing. A rerun changes nothing. "
+                f"{NO_CLEAR}"
+            )
+        entries = dict(found.entries)
+        held = entries.get(name)
+        if held is None and len(entries) >= SWITCH_ENTRIES:
+            raise _Stands(
+                f"{pulled}, but it holds {SWITCH_ENTRIES} entries, the most a switch keeps, so "
+                f"this pull's reason under {name} is not kept and nothing is journaled. Run "
+                f"{status} for what stands, clear an entry whose cause has ended, or pull under a "
+                "name that stands"
+            )
+        if held is not None and len(held.pulls) >= SWITCH_PULLS:
+            raise _Stands(
+                f"{pulled}, but its entry {name} holds {SWITCH_PULLS} pulls, the most an entry "
+                f"keeps, so this pull's reason is not kept and nothing is journaled. Run {status} "
+                "for what stands, clear an entry whose cause has ended, or pull under another name"
+            )
+        entries[name] = SwitchEntry((*(held.pulls if held else ()), pull))
+        body = body_bytes(account.name, entries)
+        try:
+            tag = store.replace_if_match(key, body, sha256_of(body), found.stored.etag)
+        except (StaleTag, BlobMissing, Conflict):
+            # Another pull or a clear landed after the read, or raced this write. Read what
+            # stands and add this pull to it.
+            continue
+        except StoreError as error:
+            if (mine := _own(store, key, body)) is not None:
+                return mine, found.entries
+            raise _unsure(store, key, _pulled(account), error, "rewrite") from None
+        return tag, found.entries
+    raise _unsure(store, key, _pulled(account), None)
+
+
+def switch_clear(tools: Tools, account: Account, name: str, reason: str, say: Say) -> None:
+    """Journal `switch_clear_named` for the entry `name`, then remove that entry.
+
+    It rewrites the switch without its entry where other entries stand, and
+    deletes it where its entry is the only one, which is the one write that
+    resumes trading. Before that delete it folds the journal, and refuses where
+    the fold names a pull standing under a name the body lacks, since an older
+    checkout or a write by hand dropped it. It refuses a body whose entries
+    cannot be read, and where a pull under its name landed after its first
+    read. No command clears the switch out of the first two refusals yet, which
+    #554 carries, so their lines say to tell the owner.
     """
     by = _caller(tools)
     key = kill_switch_key(account.name)
-    check(tools.store, account, ["switch_clear"], tools.github, tools.now())
+    check(tools.store, account, ["switch_clear_named"], tools.github, tools.now())
     journal = tools.journal(account)
+    first: str | None = None
+    journaled: set[str] = set()
     for _ in range(_VIEWS):
         view = _view(journal)
-        stored = _stored(tools.store, key)
-        if stored is None:
-            last = _newest(view, SwitchClearEntry, lambda e: True)
-            said = f", and entry {last[0]} cleared the last, by {_who(last[1].by)}" if last else ""
-            say(f"nothing to do: the kill switch of {account.name} is not pulled{said}")
+        try:
+            found = _read(tools.store, key, account)
+        except StoreError as error:
+            raise _store_said(error, f"{key} could not be read") from None
+        if found is None:
+            say(f"nothing to do: the kill switch of {account.name} is not pulled")
             return
-        _no_named(view, account)
-        if _named_body(tools.store, key, account):
-            continue
-        pull = (stored.etag, stored.stored_at)
-        when = stored.stored_at.isoformat()
-        done = _newest(view, SwitchClearEntry, lambda e, pull=pull: (e.switch, e.pulled_at) == pull)
-        if done is None:
-            record = SwitchClearEntry(stored.etag, stored.stored_at, reason, by)
-            _bounds(record)
-            try:
-                ack, view = journal.record(view, record, tools.now())
-            except NumberTaken:
-                continue
-            except Halt as halt:
-                raise Refused(f"the journal refuses the clear: {halt.reason}") from None
-            except StoreError as error:
-                raise _store_said(
-                    error, "the clear may not have been journaled", "the clear was not journaled"
-                ) from None
-            say(f"entry {ack.seq} journals the clear of the pull stored at {when}, by {_who(by)}")
-        else:
-            say(
-                f"entry {done[0]} already journals the clear of the pull stored at {when}, by "
-                f"{_who(done[1].by)}, so this run only deletes it"
+        stored = found.stored
+        if found.entries is None:
+            raise Refused(
+                f"the kill switch of {account.name} is pulled, but its entries cannot be read "
+                f"({found.why}), so this run {_nothing(journaled)} and the switch stays "
+                f"pulled. A rerun changes nothing. {NO_CLEAR}"
             )
-        say(_cancels(view, account, pull))
-        _delete(
-            tools.store,
-            key,
-            stored.etag,
-            say,
-            what="the kill switch",
-            later=(
-                "a pull landed after this run's read, so the switch stays pulled. Read why that "
-                "pull was made, from its `switch_pull` entry, before you run `ithildin switch "
-                f"clear --account {account.name} --reason <why>` again"
-            ),
-            who="switch_clearer_arns",
+        entry = found.entries.get(name)
+        if entry is None:
+            say(
+                f"nothing to do: no entry named {name} stands on the kill switch of "
+                f"{account.name}, which stays pulled by {', '.join(sorted(found.entries))}"
+            )
+            return
+        newest = entry.pulls[-1].nonce
+        if first is None:
+            first = newest
+        elif newest != first:
+            raise Refused(
+                f"a pull under {name} landed after this run's first read, so this run removes "
+                "nothing more and the switch stays pulled. Read why that pull was made, from "
+                f"{_why_from(account, {name})}, before you clear {name} again"
+            )
+        ending = {name: entry.pulls}
+        remaining = {n: e for n, e in found.entries.items() if n != name}
+        if not remaining:
+            _dropped(standing_pulls(view.persons.items()), found.entries, account, journaled)
+        if not _cleared(tools, journal, view, stored, ending, reason, by, say):
+            continue
+        # Only a clear the journal holds is named on a later refusal, never one whose
+        # number another writer took.
+        journaled.add(name)
+        if not remaining:
+            say(_cancels(view, account, (stored.etag, stored.stored_at)))
+        if _write(tools.store, key, account, stored, remaining, frozenset(ending), say):
+            return
+    raise Unreachable(
+        f"other writers changed the kill switch or took the clear's number {_VIEWS} times in a row"
+    )
+
+
+def _nothing(journaled: set[str]) -> str:
+    """What a refusal by name wrote: nothing, or only the clear an earlier pass journaled."""
+    if not journaled:
+        return "journals and deletes nothing"
+    return (
+        f"deletes nothing and journals nothing more. A clear of {', '.join(sorted(journaled))} "
+        "on an earlier version stays journaled, and the journal reads it as made, though the "
+        "switch may still hold that entry"
+    )
+
+
+def _why_from(account: Account, names: set[str]) -> str:
+    """Where a person reads why a pull was made: `status`, and a hand-written body's note."""
+    status = f"`ithildin status --account {account.name}`"
+    if UNNAMED not in names:
+        return status
+    # A body written by hand keeps no reason `status` can show, so its writer's note to the
+    # owner is where its cause is read.
+    return f"{status}, or for a body written by hand, the note its writer sent the owner"
+
+
+def _dropped(
+    standing: Mapping[str, tuple[int, ...]],
+    entries: Mapping[str, SwitchEntry],
+    account: Account,
+    journaled: set[str],
+) -> None:
+    """Refuse a delete where the journal says a pull stands under a name the body lacks."""
+    lacking = sorted(set(standing) - set(entries))
+    if lacking:
+        named = "; ".join(
+            f"{n}, at {', '.join(f'entry {s}' for s in standing[n])}" for n in lacking
         )
-        return
-    raise Unreachable(f"other writers took the clear's number {_VIEWS} times in a row")
-
-
-def _no_named(view: View, account: Account) -> None:
-    """Refuse a clear of the whole switch while a pull stands under a name of #533's tool."""
-    named = [name for name in standing_pulls(view.persons.items()) if name != UNNAMED]
-    if named:
         raise Refused(
-            f"the journal holds pulls of the kill switch of {account.name} standing under the "
-            f"names {', '.join(named)}, and this checkout's clear would delete them with every "
-            "other cause, so it deleted nothing and the switch stays pulled. A rerun from this "
-            "checkout refuses the same way. Clear each name with `ithildin switch clear --name` "
-            "from a checkout that has it, which #533 adds"
+            f"the journal says pulls of the kill switch of {account.name} stand under names its "
+            f"body lacks: {named}. An older checkout or a write by hand dropped them, so this run "
+            f"{_nothing(journaled)} and the switch stays pulled. A rerun changes nothing. "
+            f"{NO_CLEAR}"
         )
 
 
-def _named_body(store: BlobStore, key: str, account: Account) -> bool:
-    """Refuse where the switch's body is #533's named form, and say whether it is gone.
+def _cleared(
+    tools: Tools,
+    journal: Journal,
+    view: View,
+    stored: StoredBlob,
+    ending: Mapping[str, tuple[SwitchPull, ...]],
+    reason: str,
+    by: str,
+    say: Say,
+) -> bool:
+    """Journal a clear of each name in `ending` on the version read, once, and say each cause.
 
-    #533's body is a JSON object holding `entries` or `format`, and no body
-    today's tool or the hand route writes holds either. The body is read after
-    `head`, so it is the version `head` named or a later one. A later one makes
-    the delete on `head`'s tag fail, so nothing is deleted over a body unread.
+    It gives `False` where another writer took an entry's number, so the
+    caller reads again. A name already journaled for this version is only
+    said, so a rerun journals nothing twice.
+    """
+    when = _at(stored.stored_at)
+    for name, pulls in sorted(ending.items()):
+        causes = "; ".join(_cause(p) for p in pulls)
+        version = (stored.etag, stored.stored_at, name)
+        done = _newest(
+            view,
+            SwitchClearNamedEntry,
+            lambda e, v=version: (e.switch, e.pulled_at, e.name) == v,
+        )
+        if done is not None:
+            say(
+                f"entry {done[0]} already journals the clear of {name} on the version stored "
+                f"{when}, by {_who(done[1].by)}, so this run only writes. It ends: {causes}"
+            )
+            continue
+        nonce = next((p.nonce for p in reversed(pulls) if p.nonce), "")
+        record = SwitchClearNamedEntry(stored.etag, stored.stored_at, name, nonce, reason, by)
+        _bounds(record)
+        try:
+            ack, view = journal.record(view, record, tools.now())
+        except NumberTaken:
+            return False
+        except Halt as halt:
+            raise Refused(f"the journal refuses the clear: {halt.reason}") from None
+        except StoreError as error:
+            raise _store_said(
+                error, "the clear may not have been journaled", "the clear was not journaled"
+            ) from None
+        say(
+            f"entry {ack.seq} journals the clear of {name} on the version stored {when}, by "
+            f"{_who(by)}. It ends: {causes}"
+        )
+    return True
+
+
+def _cause(pull: SwitchPull) -> str:
+    """One pull's cause as a clear prints it: its reason, and the tool's time where it has one."""
+    when = "" if pull.at is None else f", pulled {_at(pull.at)} by the tool's clock"
+    return f"{pull.reason or 'no reason kept'}{when}"
+
+
+def _write(
+    store: BlobStore,
+    key: str,
+    account: Account,
+    stored: StoredBlob,
+    remaining: Mapping[str, SwitchEntry],
+    ended: frozenset[str],
+    say: Say,
+    again: bool = False,
+) -> bool:
+    """Rewrite the switch without the cleared entries, or delete it where none remain.
+
+    It gives `False` where a later version stands, so the caller reads again
+    and journals a try of its own against it. A write with no answer is
+    settled by a read, as `_settle` says, and `again` marks the one write
+    that read allows, so a store that keeps giving no answer ends the run.
     """
     try:
-        body = store.get(key)
+        if remaining:
+            body = body_bytes(account.name, remaining)
+            store.replace_if_match(key, body, sha256_of(body), stored.etag)
+        else:
+            store.delete_if_match(key, stored.etag)
+    except (StaleTag, Conflict):
+        return False
     except BlobMissing:
+        if remaining:
+            raise Refused(_gone(key, remaining, "was deleted under this run")) from None
+        say(_gone(key, remaining, "was deleted under this run"))
         return True
     except StoreError as error:
-        raise _store_said(error, f"{key} could not be read") from None
-    try:
-        read = json.loads(body)
-    except ValueError:
-        return False
-    if isinstance(read, dict) and ("entries" in read or "format" in read):
-        raise Refused(
-            f"the kill switch of {account.name} holds entries of #533's tool, which this "
-            "checkout's clear would delete with every other cause, so it deleted nothing and the "
-            "switch stays pulled. A rerun from this checkout refuses the same way. Clear each name "
-            "with `ithildin switch clear --name` from a checkout that has it"
+        if error.answer.startswith("403"):
+            raise Refused(
+                f"the clear is journaled, but the kill switch at {key} still stands as it was, so "
+                f"execution still reads it: the store refused this login's write ({error.answer}), "
+                "and only a role the bucket's switch_clearer_arns names, today the owner's, may "
+                "write it. Run the same command again under that role, and it only writes"
+            ) from None
+        if again:
+            raise Unreachable(
+                f"the clear is journaled, but its write to {key} got no answer twice "
+                f"({error.answer}), and a read between them showed the switch as this run read "
+                f"it. Run `ithildin status --account {account.name}` to read what stands, then "
+                "run the command again"
+            ) from None
+        return _settle(store, key, account, stored, remaining, ended, say, error)
+    _wrote(key, remaining, say)
+    return True
+
+
+def _wrote(key: str, remaining: Mapping[str, SwitchEntry], say: Say) -> None:
+    if remaining:
+        say(
+            f"rewrote the kill switch at {key} without the cleared entry, so it stays pulled by "
+            f"{', '.join(sorted(remaining))}"
         )
+    else:
+        say(f"deleted the kill switch at {key}")
+
+
+def _gone(key: str, remaining: Mapping[str, SwitchEntry], how: str) -> str:
+    """The line for a switch another writer deleted, naming any entries the run meant to keep."""
+    if not remaining:
+        return f"the kill switch at {key} {how}, so it writes nothing"
+    return (
+        f"the kill switch at {key} {how}, since another writer deleted it, so this run writes "
+        "nothing and trading is no longer stopped by the switch. The entries this run meant to "
+        f"leave standing are gone too: {', '.join(sorted(remaining))}. Tell the owner, who reads "
+        "why each was pulled from its `switch_pull_named` entry in the journal and pulls again "
+        "under each whose cause still stands"
+    )
+
+
+def _settle(
+    store: BlobStore,
+    key: str,
+    account: Account,
+    stored: StoredBlob,
+    remaining: Mapping[str, SwitchEntry],
+    ended: frozenset[str],
+    say: Say,
+    error: StoreError,
+) -> bool:
+    """Settle a clear's write that got no answer by reading the switch, never by a blind rewrite.
+
+    The switch gone after a delete means the delete landed, and gone after a
+    rewrite means another writer deleted it, so the run refuses, naming the
+    entries it meant to keep. A later version holding none of
+    the names the clear ends means the write landed, and where it holds other
+    names, those keep the switch pulled. The same tag means the write did not
+    land, so the run writes again on that tag, once. A later version that
+    still holds a name the clear ends gives
+    `False`, so the caller reads again: where that name holds the random value
+    the run first read, it journals a try of its own against that version, and
+    where it holds another, a pull under it landed after the read, and the
+    caller leaves it and refuses.
+    """
+    try:
+        found = _read(store, key, account)
+    except StoreError as again:
+        raise Unreachable(
+            f"the clear is journaled, but its write to {key} got no answer ({error.answer}), "
+            f"and reading it again got no answer ({again.answer}). Run `ithildin status --account "
+            f"{account.name}` to read what stands, then run the command again"
+        ) from None
+    if found is None:
+        if remaining:
+            raise Refused(
+                _gone(key, remaining, "is gone, which a read after a rewrite with no answer shows")
+            )
+        else:
+            say(
+                f"deleted the kill switch at {key}, which a read after a write with no answer shows"
+            )
+        return True
+    if found.stored.etag == stored.etag:
+        return _write(store, key, account, stored, remaining, ended, say, again=True)
+    if found.entries is not None and not ended & set(found.entries):
+        names = ", ".join(sorted(found.entries))
+        if remaining:
+            say(
+                f"the clear's write to {key} landed, which a read after a write with no answer "
+                f"shows. The switch stays pulled by {names}"
+            )
+        else:
+            say(
+                f"the clear's delete of {key} landed, which a read after a write with no answer "
+                f"shows, and a later write pulled the switch again, so it is pulled by {names}"
+            )
+        return True
     return False
 
 
@@ -303,7 +698,8 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     """
     _named(account, strategy, stopping=True)
     key = off_switch_key(account.name, strategy)
-    stays = f"{strategy} is off and stays off"
+    landed, standing, staying = in_force(account.name, strategy)
+    stays = f"{standing} and {staying}"
     try:
         written, replaced = _stop(
             tools.store,
@@ -320,7 +716,7 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
             raise
         step = _meanwhile(account, strategy, refused=isinstance(error, Refused))
         raise type(error)(f"{error}. {step}") from None
-    off = f"{strategy} is switched off on {account.name}: {key} holds a new version"
+    off = f"{landed}: {key} holds a new version"
     say(f"{off}, beside a switch-off already set" if replaced else off)
     try:
         stored = tools.store.head(key)
@@ -339,7 +735,7 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     if stored.etag != written:
         say(
             "a later switch-off replaced this run's version before it was read back, so this run "
-            f"journals nothing, and {strategy} stays off by that later version"
+            f"journals nothing, and {strategy} {staying} by that later version"
         )
         return
     version = (strategy, stored.etag, stored.stored_at)
@@ -454,6 +850,15 @@ class _Stop:
     off: str
     maybe: str
     status: str
+
+
+def _pulled(account: Account) -> _Stop:
+    """What a pull whose write is not confirmed says, as `_unsure` words it."""
+    return _Stop(
+        "the switch is not pulled",
+        "the switch may not be pulled",
+        f"`ithildin status --account {account.name}`",
+    )
 
 
 def _stop(
@@ -630,7 +1035,7 @@ def _unjournaled(error: Refused | Unreachable, stands: str, rerun: str) -> Refus
 
 def _journaled(seq: int, entry: Record, by: str, what: str) -> str:
     """Say which entry journals the stop, and who wrote it where another run did."""
-    who = entry.by if isinstance(entry, SwitchPullEntry | StrategyOffEntry) else by
+    who = entry.by if isinstance(entry, SwitchPullNamedEntry | StrategyOffEntry) else by
     if who == by:
         return f"entry {seq} journals {what}, by {_who(by)}"
     return f"entry {seq} already journals {what}, by {_who(who)}, so this run journals nothing more"
@@ -714,6 +1119,7 @@ def _served(
     pull: StoredBlob,
     say: Say,
     failed: Refused | Unreachable | None = None,
+    name: str | None = None,
 ) -> None:
     """Read the journal once for the `switch_done` of this pull, at the cancels' deadline.
 
@@ -723,7 +1129,7 @@ def _served(
     entry is not found, it raises `Unserved`, and where the pull's own entry
     was not journaled, it raises that failure after saying what the read found.
     """
-    console = _console(account)
+    console = _console(account, name=name)
     if account.mode in _NO_BROKER:
         say(
             f"{account.environment} builds no broker yet, so no order rests there. Execution's "
@@ -760,7 +1166,7 @@ def _served(
         view = tools.journal(account).view()
     except (StoreError, Halt):
         _end(failed, f"the journal could not be read for execution's entry, so {console}")
-    seq = view.switched.get((pull.etag, pull.stored_at))
+    seq = _done(view, pull)
     if seq is None:
         _end(
             failed,
@@ -769,6 +1175,23 @@ def _served(
     say(f"entry {seq} says execution's cancels for this pull are done")
     if failed is not None:
         raise failed
+
+
+def _done(view: View, pull: StoredBlob) -> int | None:
+    """The `switch_done` that covers `pull`'s cancels: its own version's, or a later one's.
+
+    Execution journals `switch_done` only on a broker read made after it read
+    the version it names, so one for a version stored strictly later covers
+    this pull's cancels too. Stored times have a grain of one second, so a
+    version in the same second, under another tag, may be older, and counts
+    for nothing. A rewrite by another cause makes a new version, so without
+    this a pull's wait would be defeated by any other cause's pull or clear.
+    """
+    own = view.switched.get((pull.etag, pull.stored_at))
+    if own is not None:
+        return own
+    later = [seq for (_, at), seq in view.switched.items() if at > pull.stored_at]
+    return min(later) if later else None
 
 
 def _end(failed: Refused | Unreachable | None, said: str) -> NoReturn:
@@ -810,12 +1233,19 @@ def _meanwhile(account: Account, strategy: str | None, *, refused: bool = False)
 
     Where the store `refused` a strategy's switch-off on an account with a
     broker, a pull under the same login meets the same refusal, so the step is
-    the switch written by hand first, then the broker's console. Shadow's line
-    keeps the pull, as before #153, and the pull's own refusal names the
-    switch written by hand.
+    the kill switch written by hand first, where none stands or whether one
+    does cannot be told, then the broker's console. A switch-off reads no kill
+    switch, so its step first sends the person to read it. Shadow's line keeps
+    the pull, as before #153, and the pull's own refusal names the kill switch
+    written by hand on the same condition.
     """
-    if strategy is None or (refused and account.mode is not Mode.SHADOW):
+    if strategy is None:
         return f"Meanwhile, {_console(account, stands=False)}"
+    if refused and account.mode is not Mode.SHADOW:
+        read = (
+            f"read whether the kill switch stands with `ithildin status --account {account.name}`"
+        )
+        return f"Meanwhile, {read}, and {_console(account, stands=False)}"
     stop = f"stop the whole account with `ithildin switch pull --account {account.name}`"
     rest = (
         f". {NO_SITE[0].upper()}{NO_SITE[1:]}"
@@ -825,7 +1255,7 @@ def _meanwhile(account: Account, strategy: str | None, *, refused: bool = False)
     return f"Meanwhile, {stop}{rest}"
 
 
-def _console(account: Account, stands: bool = True) -> str:
+def _console(account: Account, stands: bool = True, name: str | None = None) -> str:
     """A person's step where a pull's cancels are not confirmed, as `account`'s broker has it.
 
     Shadow's simulated broker has no console. Where a pull `stands`, its step
@@ -833,28 +1263,33 @@ def _console(account: Account, stands: bool = True) -> str:
     to tell the owner where that fails the same way. Where the pull's own write
     was refused or may not have landed, a rerun meets the same store, so its
     step is to write the switch by hand under the owner's role, the one
-    person's credential the bucket admits, and to tell the owner. On an account
-    with a broker that step comes first and the console after it, since
-    cancelling at the console stops no new order.
+    person's credential the bucket admits, and to tell the owner. That write is
+    owed only where no kill switch stands or whether one does cannot be told,
+    because the runbook's first rule for a pull by hand never writes over a
+    standing switch. A pull's line says first what its read of the kill switch
+    showed, and a switch-off's sends the person to read it. The console on an
+    account with a broker, and the word to the owner, follow in every case,
+    since cancelling at the console stops no new order. Where a kill switch
+    stood and nothing was written, the stop holds no entry in it, so the word
+    to the owner says a clear of the entries that stand ends it too. A pull again names `name`,
+    the entry of the pull it repeats, so its step's clear ends it.
     """
     if account.mode is not Mode.SHADOW:
         if stands:
             return _CONSOLE
         return (
-            "write the switch blob by hand under the owner's role, the one person's credential "
-            f"{account.environment}'s bucket admits, as docs/what-a-person-runs.md's steps under "
-            f"`ithildin switch pull` for when the tool cannot run say, then {_CONSOLE}, and tell "
-            "the owner"
+            f"{_by_hand(account)}. Then, whether or not the kill switch stands, {_CONSOLE}, "
+            f"and {_TELL}"
         )
     if not stands:
         return (
-            "write the switch blob by hand under the owner's role, the one person's credential "
-            "shadow's bucket admits, as docs/what-a-person-runs.md's steps under `ithildin "
-            f"switch pull` for when the tool cannot run say, and tell the owner, since {NO_SITE}"
+            f"{_by_hand(account)}. Then, whether or not the kill switch stands, {_TELL}, since "
+            f"{NO_SITE}"
         )
+    again = f" --name {name}" if name else ""
     return (
-        f"pull the switch again with `ithildin switch pull --account {account.name}`, and tell "
-        f"the owner if it fails the same way, since {NO_SITE}"
+        f"pull the switch again with `ithildin switch pull --account {account.name}{again}`, "
+        f"and tell the owner if it fails the same way, since {NO_SITE}"
     )
 
 
