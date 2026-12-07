@@ -557,8 +557,13 @@ def test_the_deadline_sits_inside_the_heartbeat_grace() -> None:
     assert max(IN_DOUBT_LIMIT, CANCEL_LIMIT) < HEARTBEAT_GRACE
     # #470: the time an earlier session's order waits for execution's start sits inside it too.
     assert START_SETTLE_LIMIT < HEARTBEAT_GRACE
-    # Its reason beside it covers five orders at the per-call deadlines, which this value pins.
-    assert timedelta(minutes=15) == START_SETTLE_LIMIT
+    # Its reason beside it: five orders left `Sending`, each two broker calls and six stored writes
+    # at their deadlines, fit inside it, so a longer deadline on either fails here.
+    from ithildinruntime.execution.brokers.alpaca import CALL_DEADLINE
+    from ithildinruntime.runtime.entry import RETRY
+
+    call = timedelta(seconds=CALL_DEADLINE)
+    assert 5 * (2 * call + 6 * RETRY.deadline) <= START_SETTLE_LIMIT
 
 
 def _cancel_pending(

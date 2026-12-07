@@ -1034,3 +1034,40 @@ def test_the_broker_is_built_for_the_newest_decision_at_or_before_now(
     assert worker.start() == ()
     assert {entry.decision_at for _, entry in world.starts()} == {built_for}
     assert ends(world) == ONE_EACH
+
+
+def test_a_stage_decision_that_cannot_be_read_pages_once_with_its_cause(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.core import StageRun
+
+    world.left()
+
+    def unreadable(self: StageRun, at: datetime, report: object) -> object:
+        raise Halt("the start's stage cannot be read")
+
+    monkeypatch.setattr(StageRun, "decision", unreadable)
+    with world.serving(world.worker()):
+        assert wait_for(lambda: bool(world.faults()))
+    (fault,) = world.faults()
+    assert fault == f"{PAGE_OPENS}the start's stage cannot be read. {PAGE_ENDS}"
+    assert world.broker.calls == [] and ends(world) == []
+
+
+def test_a_plan_entry_that_cannot_be_read_is_a_fault_and_its_order_is_not_looked_up(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.journal import View
+
+    world.left()
+
+    def unread(self: View, decision: int) -> datetime:
+        raise KeyError(decision)
+
+    monkeypatch.setattr(View, "planned_at", unread)
+    faults = world.worker().start()
+    names = sorted(o.client_order_id for o in EARLIER)
+    assert faults == tuple(f"the plan entry of {n} cannot be read from the journal" for n in names)
+    # No order is looked up, and the cancel by the broker's id, read from its own entry, still is.
+    assert world.broker.calls == [f"lookup {ROW}"]
+    assert ends(world) == ["row"]
