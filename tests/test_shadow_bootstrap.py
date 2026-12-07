@@ -698,6 +698,32 @@ def test_each_paper_role_may_make_only_the_calls_rule_5_gives_it(role, action, r
         assert not allowed(role, action, resource, even_if_conditional=True, folder=PAPER_POLICIES)
 
 
+# OpenTofu reads back each session-ready resource the apply role writes, and a refused read
+# fails the apply after the write has landed. Shadow's apply role reads every alarm through
+# the VM's managed grants, which paper's apply role lacks, so the rows paper takes from
+# shadow's cannot ask this, and it is asked of paper's role here.
+@pytest.mark.parametrize(
+    ("action", "resource", "expected"),
+    [
+        ("cloudwatch:DescribeAlarms", alarm(READY), True),
+        ("cloudwatch:DescribeAlarms", alarm(f"{READY}-schedule"), True),
+        ("scheduler:GetSchedule", schedule(f"schedule/{READY}/{READY}-due"), True),
+        ("scheduler:GetScheduleGroup", schedule(f"schedule-group/{READY}"), True),
+        ("cloudwatch:DescribeAlarms", alarm("ithildin-shadow-other"), False),
+    ],
+)
+def test_papers_apply_role_reads_back_each_session_ready_resource_it_writes(
+    action, resource, expected
+) -> None:
+    resource = as_paper(resource)
+    if expected:
+        assert allowed("apply", action, resource, folder=PAPER_POLICIES)
+    else:
+        assert not allowed(
+            "apply", action, resource, even_if_conditional=True, folder=PAPER_POLICIES
+        )
+
+
 def _managed_alone(role: str, action: str, resource: str) -> bool:
     """Shadow's answer from `role`'s managed policy alone, without its inline one."""
     statements = json.loads((POLICIES / f"{ATTACHED[role]}.json").read_text())["Statement"]
