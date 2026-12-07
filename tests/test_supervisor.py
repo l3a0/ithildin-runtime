@@ -557,13 +557,17 @@ def test_the_deadline_sits_inside_the_heartbeat_grace() -> None:
     assert max(IN_DOUBT_LIMIT, CANCEL_LIMIT) < HEARTBEAT_GRACE
     # #470: the time an earlier session's order waits for execution's start sits inside it too.
     assert START_SETTLE_LIMIT < HEARTBEAT_GRACE
+    # docs/architecture/06-runtime.md, design.md, halts-and-drills.md and what-a-person-runs.md
+    # quote it as 15 minutes.
+    assert timedelta(minutes=15) == START_SETTLE_LIMIT
     # Its reason beside it: five orders left `Sending`, each two broker calls and six stored writes
-    # at their deadlines, fit inside it, so a longer deadline on either fails here.
+    # at their deadlines, fit inside it, and the 160 seconds the comment there counts are pinned.
     from ithildinruntime.execution.brokers.alpaca import CALL_DEADLINE
     from ithildinruntime.runtime.entry import RETRY
 
     call = timedelta(seconds=CALL_DEADLINE)
     assert 5 * (2 * call + 6 * RETRY.deadline) <= START_SETTLE_LIMIT
+    assert 2 * call + 6 * RETRY.deadline == timedelta(seconds=160)
 
 
 def _cancel_pending(
@@ -1428,7 +1432,7 @@ def test_a_halted_runs_alarm_says_what_to_do_and_who_clears_it(world: World) -> 
     assert "Settle at the broker each order this names" in alarm
     assert "confirm the account's positions there" in alarm
     assert "Once the halt is stored, the next session's start holds every strategy" in alarm
-    # Execution's start in a later session looks each order up, and the page says when it does not.
+    # Execution's start in a later session looks each order up.
     assert "execution's start in the next trading session looks each order up." in alarm
     assert "The operator clears it" in alarm
     (raised,) = world.raised()

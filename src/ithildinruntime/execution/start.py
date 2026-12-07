@@ -40,6 +40,10 @@ One start runs in five steps.
    goes out, no halt or hold is cleared, and an order not settled stays as its
    lookup left it, for the supervisor's page at its bound. The reason a lookup
    left it unsettled goes to standard error, which reaches the host's journal.
+   A closing-auction order that the broker's whole list omits once its time
+   in force has run out is given up as `Lost`, which settles it, so no
+   supervisor page names it. That pages under `NOT_SETTLED`, as recover's
+   lookup of a lost order does, and its reason goes to standard error too.
 5. **It returns each fault it met**, an `Outage`, a journal it cannot read, a
    broker it cannot build, or any error that is not a halt of one order's
    lookup, which the worker pages once. A lookup that
@@ -73,6 +77,7 @@ from ithildinruntime.core import (
 from ithildinruntime.journal import RowCancel
 
 from .account import Account, broker_at
+from .alarms import NOT_SETTLED
 from .sync import keep_at
 
 __all__ = ["FORMAT", "StartSettle"]
@@ -183,7 +188,12 @@ class StartSettle:
             else:
 
                 def look(n: str = name) -> str | None:
-                    path.settle(n, keep, START_STAGE, at)
+                    settled = path.settle(n, keep, START_STAGE, at)
+                    if settled.state is not OrderState.LOST:
+                        return None
+                    # A lost order is settled, so the supervisor's page never names it.
+                    account.alarm(NOT_SETTLED(settled.said, scope=n), report)
+                    print(f"ithildin-execution: {settled.said}", file=sys.stderr)
                     return None
 
             _looked(look, f"the lookup of {name}", faults)

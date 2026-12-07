@@ -898,7 +898,8 @@ class Supervisor:
         if cancels:
             # A cancel by the broker's id settles once a lookup of its id finds the order ended.
             # Past its deadline the supervisor halts each run before its sync, so only a pulled
-            # kill switch's pass makes that lookup then, and execution's start in the next session.
+            # kill switch's pass makes that lookup then, and execution's start in the next trading
+            # session.
             rows = [one for one in cancels if one.startswith("the cancel by its id ")]
             by_id = (
                 " A cancel by the broker's id settles once the broker no longer lists its order "

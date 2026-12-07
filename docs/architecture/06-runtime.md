@@ -996,7 +996,7 @@ Three steps make every lookup go by the broker's id, Alpaca's included.
 2. It returns the broker's order id from the row that carries the order's client order id.
 3. `OrderPath` looks the order up by that id and journals the answer. Its ack maps the order like any other, apart from a late order under an older lease or an answer that disagrees with the `sending` entry, which halts first.
 
-Each answer is stored as it came before anything judges it, at `lookup-<n>.json` under the prefix of the stage that looks it up with the first number left free, and a `read` entry names the file. That is recover's stage. Where execution's start in a later session looks up an order an earlier session left, as [A restart before the data is ready](#a-restart-before-the-data-is-ready) says, the file is `<start time>-lookup-<n>.json` under `execution/start`, named by the start's own time so two instances that start together store at keys of their own. The table below says what each answer comes to.
+Each answer is stored as it came before anything judges it, at `lookup-<n>.json` under the prefix of the stage that looks it up with the first number left free, and a `read` entry names the file. That is recover's stage. Where execution's start in a later session looks up an order an earlier session left, as [A restart before the data is ready](#a-restart-before-the-data-is-ready) says, the file is `<start time>-lookup-<n>.json` under `execution/start`, named by the start's own time so two instances that start together store at keys of their own, unless their clocks read the same microsecond, which [#557](https://github.com/l3a0/ithildin-runtime/issues/557) covers. The table below says what each answer comes to.
 
 **Table:** What each answer about an order in doubt comes to
 
@@ -1156,8 +1156,8 @@ The restart runs the same first phase as any trading day.
    broker holds back neither a cancel nor the heartbeat. It looks up an order
    left `Sending` or `InDoubt`, an order left `CancelSent`, and a cancel the
    kill switch sent by the broker's id, and it sends nothing, clears nothing and
-   pages only a fault, such as a store that stops answering. An order of the
-   run's own day is left alone, and the takeover of a send stage that dies
+   pages only a fault, such as a store that stops answering, or an order it
+   gives up as lost. An order of the run's own day is left alone, and the takeover of a send stage that dies
    inside a session is [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage).
 3. The supervisor gives that start 15 minutes, `START_SETTLE_LIMIT`, counted
    from the run's first start record, so a restart of the supervisor gives an
@@ -1171,6 +1171,14 @@ The restart runs the same first phase as any trading day.
    - An order of a decision left `Sending` or `InDoubt` halts recover,
      whose own lookup leaves it unsettled. Recover settles no contract-suite
      run's order.
+   - A contract-suite run's order left `Sending` or `InDoubt` halts the
+     send stage's check of the account's book, and the gate refuses its
+     instrument.
+   - A closing-auction order that the broker's whole list omits once its
+     time in force has run out is given up as `Lost` and pages, by the
+     start's lookup or by recover's, and halts nothing. The sync's
+     comparison of positions with the broker then holds the account if
+     the order had in fact filled.
    - A cancel left `CancelSent` halts recover's comparison with the broker
      where the broker no longer lists the order, and the send stage's check
      for a cancel still pending where it does.

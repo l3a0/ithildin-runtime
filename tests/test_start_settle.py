@@ -57,7 +57,7 @@ from ithildinruntime.core import (
     to_utc,
     utc_time_part,
 )
-from ithildinruntime.execution.alarms import START_FAULT
+from ithildinruntime.execution.alarms import NOT_SETTLED, START_FAULT
 from ithildinruntime.execution.order_path import OrderPath
 from ithildinruntime.journal import (
     Journal,
@@ -489,7 +489,7 @@ def settled(world: World) -> bool:
 
 
 def test_the_start_settles_each_kind_an_earlier_session_left_and_sends_nothing(
-    world: World,
+    world: World, capfd: pytest.CaptureFixture[str]
 ) -> None:
     world.left()
     # The broker still lists one cancel's order, which the start reads no list to learn.
@@ -520,6 +520,8 @@ def test_the_start_settles_each_kind_an_earlier_session_left_and_sends_nothing(
     assert len(answers) == 1 and min(reads) < answers[0]
     # No list of the broker's orders is read, and only lookups are asked.
     assert {c.split()[0] for c in world.broker.calls} == {"find_order", "lookup"}
+    # A lookup that settles its order or its row says nothing on standard error.
+    assert "left it unsettled" not in capfd.readouterr().err
 
 
 # Item 2.2: today's orders are left as they are
@@ -570,11 +572,43 @@ def test_a_lookup_that_fails_or_settles_nothing_journals_only_its_read_and_pages
     # The supervisor's page at its bound names each, so the start pages none of its own.
     assert world.faults() == []
     # Each one left unsettled says why on standard error, which reaches the host's journal.
-    told = capfd.readouterr().err
-    for name in (IN_DOUBT, SENDING, CANCELLED, SUITE_ORDER):
-        assert f"ithildin-execution: the lookup of {name.client_order_id} left it unsettled" in told
-    assert f"ithildin-execution: the lookup of the broker's {ROW} left it unsettled" in told
-    assert LISTED.client_order_id not in told
+    told = capfd.readouterr().err.splitlines()
+    # Each line carries the reason its lookup gave, in the order path's own words.
+    reasons = {
+        IN_DOUBT.client_order_id: "failed with TimeoutError, so it stays in doubt",
+        SENDING.client_order_id: "is in no row of the broker's whole order list",
+        CANCELLED.client_order_id: "so its cancel stays unsettled and is not sent again",
+        SUITE_ORDER.client_order_id: "found it working, so the cancel is pending",
+        f"the broker's {ROW}": "found it working, so the cancel is pending",
+    }
+    for name, reason in reasons.items():
+        opens = f"ithildin-execution: the lookup of {name} left it unsettled: "
+        (line,) = [t for t in told if t.startswith(opens)]
+        assert reason in line.removeprefix(opens), line
+    assert not any(LISTED.client_order_id in t for t in told)
+
+
+def test_a_closing_auction_order_the_whole_list_omits_is_given_up_as_lost_and_pages(
+    world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    # A lost order is settled, so no supervisor page at the bound names it, and the start's page
+    # is the only one the owner gets, as recover's lookup of a lost order sends.
+    closing = replace(IN_DOUBT, type=OrderType.MARKET_ON_CLOSE, time_in_force=TimeInForce.CLS)
+    add(world.journal, opening())
+    got = add(world.journal, read())
+    world.route("InDoubt", closing, add(world.journal, decision(closing, read=got)))
+    world.planted = world.journal.head().seq
+    world.broker.missing = {closing.client_order_id}
+    name = closing.client_order_id
+    with world.serving(world.worker()):
+        assert wait_for(lambda: world.states()[name] == "Lost"), world.states()
+        assert wait_for(start_ended)
+    assert world.broker.sent() == []
+    assert world.faults() == []
+    (page,) = [a for a in world.alarms.alarms if a.cause.startswith(NOT_SETTLED.cause)]
+    assert f"the order {name} is lost: " in page.reason
+    assert page.reason.endswith("Whether it was sent is unproved")
+    assert f"ithildin-execution: the order {name} is lost: " in capfd.readouterr().err
 
 
 # The start's page opens and ends with these words, so the owner reads its cause and their step.
@@ -707,7 +741,8 @@ ONE_EACH = sorted([*ENDS, "row"])
 
 def test_two_instances_starting_together_journal_one_end_each(world: World) -> None:
     world.left()
-    # Two instances' clocks never read the same microsecond, so each stores under its own keys.
+    # Each instance's clock reads its own microsecond here, since one shared microsecond is #557's
+    # case, so each stores under its own keys.
     first = world.worker()
     second = world.worker(clock=Fixed(NOW + timedelta(microseconds=1)))
     done: list[tuple[str, ...]] = []
@@ -748,7 +783,8 @@ def test_a_second_instance_between_any_two_store_calls_journals_one_end(
     """The whole of the other's start runs ahead of one store call of this one's."""
     world = World(tmp_path, monkeypatch)
     world.left()
-    # Two instances' clocks never read the same microsecond, so each stores under its own keys.
+    # Each instance's clock reads its own microsecond here, since one shared microsecond is #557's
+    # case, so each stores under its own keys.
     kept, held = world.storage(), world.storage()
     mine = world.worker(kept)
     other = world.worker(held, clock=Fixed(NOW + timedelta(microseconds=1)))
@@ -1052,6 +1088,30 @@ def test_a_stage_decision_that_cannot_be_read_pages_once_with_its_cause(
     (fault,) = world.faults()
     assert fault == f"{PAGE_OPENS}the start's stage cannot be read. {PAGE_ENDS}"
     assert world.broker.calls == [] and ends(world) == []
+
+
+def test_a_stage_decision_that_cannot_be_read_keeps_a_fault_met_before_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.core import StageRun
+    from ithildinruntime.journal import View
+
+    world.left()
+    planned_at = View.planned_at
+
+    def one_unread(self: View, decision: int) -> datetime:
+        if decision == self.orders[IN_DOUBT.client_order_id].decision:
+            raise KeyError(decision)
+        return planned_at(self, decision)
+
+    def unreadable(self: StageRun, at: datetime, report: object) -> object:
+        raise Halt("the start's stage cannot be read")
+
+    monkeypatch.setattr(View, "planned_at", one_unread)
+    monkeypatch.setattr(StageRun, "decision", unreadable)
+    faults = world.worker().start()
+    assert faults[-1] == "the start's stage cannot be read"
+    assert any("cannot be read from the journal" in f for f in faults[:-1]), faults
 
 
 def test_a_plan_entry_that_cannot_be_read_is_a_fault_and_its_order_is_not_looked_up(
