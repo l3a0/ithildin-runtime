@@ -21,8 +21,7 @@ instrument of the strategy is a leg of zero shares. `held_on` is a session on
 which the target holds the basket. The target then holds none on the session
 after it, holds the basket again on the one after that, and so on, before and
 after `held_on` alike. The model counts sessions in the exchange's calendar,
-so a weekend or a holiday between two sessions changes nothing: each decision
-sends one order whatever the days between.
+so a weekend or a holiday between two sessions changes nothing.
 
 A section halts the model, naming the strategy and the key, on each of these.
 
