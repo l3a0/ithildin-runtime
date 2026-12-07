@@ -10,12 +10,13 @@ from types import MappingProxyType
 
 from ithildinruntime.core import AlphaModel, Halt, StrategyConfig
 
+from .alternate import Alternate
 from .bollinger import SECTION, BollingerSpread
 
 __all__ = ["MODELS", "build_model"]
 
 MODELS: Mapping[str, Callable[[StrategyConfig], AlphaModel]] = MappingProxyType(
-    {"bollinger_spread": BollingerSpread}
+    {"alternate": Alternate, "bollinger_spread": BollingerSpread}
 )
 
 

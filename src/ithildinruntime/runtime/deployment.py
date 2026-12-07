@@ -230,8 +230,9 @@ class Environment:
 _SHADOW = ACCOUNTS["shadow1"]
 _PAPER = ACCOUNTS["paper1"]
 # Paper runs shadow's strategies on shadow's schedules, to confirm the release shadow ran, so
-# both rows read these two values and cannot drift apart.
-_SHADOWS_SCHEDULES = {"chan_bollinger": (BeforeClose(20),)}
+# both rows read these two values and cannot drift apart. Both run the drill strategy alone
+# until #11 lifts the risk stage's halt on two strategies, as `core.accounts` says.
+_SHADOWS_SCHEDULES = {"drill_rest": (BeforeClose(20),)}
 _SHADOWS_CHECK_CRON = "40 15 * * 1-5"
 
 ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(

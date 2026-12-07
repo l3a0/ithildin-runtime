@@ -402,6 +402,32 @@
       }
     },
     {
+      "name": "monitoring-6a3b62c002e1",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/alpha/drill_rest/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "monitoring-d639e8d93e0b",
       "reader": "monitoring",
       "pattern": {
@@ -421,6 +447,32 @@
             "key": [
               {
                 "suffix": "/cost/chan_bollinger/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "monitoring-0f26c624cbda",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/cost/drill_rest/result.json"
               }
             ]
           }
@@ -662,6 +714,32 @@
       }
     },
     {
+      "name": "portfolio-3ac0bc2d6228",
+      "reader": "portfolio",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/alpha/drill_rest/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "portfolio-525909b9d43f",
       "reader": "portfolio",
       "pattern": {
@@ -681,6 +759,32 @@
             "key": [
               {
                 "suffix": "/cost/chan_bollinger/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "portfolio-2c0917688315",
+      "reader": "portfolio",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/cost/drill_rest/result.json"
               }
             ]
           }

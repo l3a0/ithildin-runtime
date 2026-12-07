@@ -92,10 +92,7 @@ def spaced(day: date, count: int, seconds: float) -> list[datetime]:
 
 def deployments(count: int) -> tuple[Deployment, ...]:
     return tuple(
-        Deployment(
-            f"d{n}", f"a{n}", {"chan_bollinger": SHADOW.deployment.schedules["chan_bollinger"]}
-        )
-        for n in range(count)
+        Deployment(f"d{n}", f"a{n}", dict(SHADOW.deployment.schedules)) for n in range(count)
     )
 
 

@@ -1,0 +1,104 @@
+# A drill strategy: one share of GLD on every second session and none between,
+# so every decision sends one market-on-close order, which rests at the broker
+# until the close. The late-cancel drill needs such an order, and so does paper's
+# first order, which can then be sent on a session known in advance. It trades
+# no edge. Each module that reads a setting of this strategy adds a section of
+# its own.
+#
+# It lists chan_bollinger's two instruments and holds only GLD, so its stress
+# record measures the same bars as chan_bollinger's and names the vintage the
+# accounts' caps already hold.
+instruments = ["GLD", "USO"]
+
+# The bars each decision reads, written exactly as chan_bollinger writes them,
+# because a measurement of the stress move starts each leg at its first session
+# here, and two strategies that list one instrument must agree on every key or
+# every decision halts. `data/settings.py` holds the form.
+[data]
+lookback = 60
+stale_lag = 0
+spike_multiple = 10
+
+[data.first_sessions]
+GLD = 2006-04-26
+USO = 2006-04-26
+
+[data.quotes]
+max_age_seconds = 180
+max_spread_share = 0.001
+
+# A one-share drill charges no modelled cost, so every term is a written zero.
+# `cost/model.py` holds the form.
+[[cost.GLD]]
+kind = "charge"
+side = "both"
+fixed = 0
+per_share = 0
+per_dollar = 0
+source = "placeholder: a drill of one share models no transaction cost"
+
+[[cost.GLD]]
+kind = "gap"
+side = "both"
+fixed = 0
+per_share = 0
+per_dollar = 0
+source = "placeholder: a drill of one share models no transaction cost"
+
+[[cost.USO]]
+kind = "charge"
+side = "both"
+fixed = 0
+per_share = 0
+per_dollar = 0
+source = "placeholder: a drill of one share models no transaction cost"
+
+[[cost.USO]]
+kind = "gap"
+side = "both"
+fixed = 0
+per_share = 0
+per_dollar = 0
+source = "placeholder: a drill of one share models no transaction cost"
+
+# The target holds one share of GLD on 2026-12-08 and on every second session
+# before and after it, counted in the exchange's calendar, and none on the
+# sessions between. `alpha/alternate.py` holds the form.
+[alpha]
+model = "alternate"
+instrument = "GLD"
+held_on = 2026-12-08
+
+# The type every order of this strategy takes. `execution/orders.py` holds the form.
+[execution]
+order = "market_on_close"
+
+# G, the gross dollars a position is sized to. It is set above one share of GLD
+# with room, so that max_position's one share is the limit that cuts every
+# target. `portfolio/sizing.py` holds the form.
+[portfolio]
+gross = 2000
+
+# The limits that hold the drill to one share. `risk/model.py` holds the form.
+# - max_gross and max_net are G. Sizing reads them less room for one stress
+#   move, so one share fits while GLD is below G ÷ (1 + m), about 1,484 dollars
+#   at the m of 0.34703196 that the record holds.
+# - max_open_orders is 2, a resting order and the one that replaces it.
+# - loss_stop is a tenth of G, 200 dollars, the loss of one share of GLD only
+#   if it fell by half in a day. The account's caps can lower it and never raise it.
+# - moc_cutoff is 0, and an account's caps set its own.
+[risk]
+max_gross = 2000
+max_net = 2000
+max_open_orders = 2
+loss_stop = 200
+moc_cutoff = 0
+
+# One share of GLD in any order, and none of USO, which the drill never trades.
+[risk.max_order_qty]
+GLD = 1
+USO = 0
+
+[risk.max_position]
+GLD = 1
+USO = 0

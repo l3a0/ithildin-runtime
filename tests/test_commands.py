@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from ithildinruntime.core import Alarm, Mode
+from ithildinruntime.core import Alarm, BeforeClose, Mode
 from ithildinruntime.runtime import entry
 from ithildinruntime.runtime.alarms import SETTING
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS
@@ -638,7 +638,7 @@ def test_each_command_wires_its_environments_adapters(
     assert worker.store._bucket == "ithildin-runtime-shadow"
     assert worker.release_file == tmp_path / "local" / "release" and worker.stop is stop
     assert worker.boot == settings.boot
-    assert [s.name for s in worker.table.strategies] == ["chan_bollinger"]
+    assert [s.name for s in worker.table.strategies] == ["drill_rest"]
     worker.beat()
     assert (tmp_path / "beat").exists()
     assert parts.measured is True and parts.mirror == tmp_path / "mirror"
@@ -751,9 +751,7 @@ def test_the_supervisors_command_wires_its_environment(tmp_path: Path, boot: Pat
     assert made._release_file == tmp_path / "local" / "release"
     assert made._store._bucket == "ithildin-runtime-shadow" and made._timer is timer
     assert made._wait == stop.wait
-    assert dict(made._schedules) == {
-        "chan_bollinger": ENVIRONMENTS["shadow"].deployment.schedules["chan_bollinger"]
-    }
+    assert dict(made._schedules) == {"drill_rest": (BeforeClose(20),)}
     # It reports to its own deployment's session-ready check.
     assert made._ready._deployment == "shadow"
 
