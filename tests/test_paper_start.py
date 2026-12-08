@@ -57,9 +57,10 @@ def test_the_session_ready_check_reads_papers_own_supervisor() -> None:
         assert f":policy/ithildin-paper-session-ready-{role}-boundary" in READY
 
 
-def test_papers_group_keeps_the_one_vm_its_module_test_pins() -> None:
+def test_papers_group_keeps_the_capacity_its_module_test_pins() -> None:
+    # 0 until the first promotion writes paper's pin, #574, and 1 once it has.
     (capacity,) = re.findall(r"^\s*vm_capacity\s*=\s*(\d+)\s*$", VM, re.MULTILINE)
-    assert capacity == "1"
+    assert capacity == "0"
     assert re.search(rf"output\.vm\.capacity\s*==\s*{capacity}\b", VM_TEST)
 
 
