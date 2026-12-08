@@ -327,7 +327,7 @@ def test_a_process_handed_no_runner_halts_on_another_calls_claim_and_never_waits
 
 
 def test_a_claim_naming_no_runner_reads_as_alive(tmp_path: Path) -> None:
-    """Such as one an older release wrote."""
+    """Such as one a runner missing a fact wrote."""
     made = ready()
     made.claimed_by(None)
     stage = made.sender(runner=ONE, stops=stops_of(tmp_path))
@@ -436,13 +436,19 @@ def long_page(made: SendWorld, stage) -> str:
     return page
 
 
-STEP = "pull the account's kill switch if a planned leg may rest unhedged"
+STEP = (
+    "storing nothing. Pull the account's kill switch if a planned leg may rest unhedged, which "
+    "cancels every order resting in the account, other strategies' included, and stops the "
+    "runner before its next order, and look each planned order up in the broker's console. "
+    "The platform's cancel cutoff is "
+)
 
 
 def test_the_long_wait_names_a_live_runner_on_this_vm(tmp_path: Path) -> None:
     made = ready()
     page = long_page(made, waiting(made, stops_of(tmp_path)))
     assert "in ithildin-execution-2 on this VM" in page and str(TWO.invocation) in page
+    assert f"the claim of handler {'f' * 32} in" in page
     assert "whose runner reads as alive" in page and STEP in page
 
 
@@ -484,7 +490,11 @@ def test_the_long_wait_names_none_of_a_claims_fields_that_are_not_well_formed(
     assert "names no runner" in page
 
 
-@pytest.mark.parametrize("handler", ["x" * 500, "planted\nALARM line"], ids=["long", "newline"])
+@pytest.mark.parametrize(
+    "handler",
+    ["x" * 500, "planted\nALARM line", "e" * 32 + "\nplanted"],
+    ids=["long", "newline", "writer-then-more"],
+)
 def test_the_long_wait_leaves_out_a_malformed_handler_and_still_names_the_runner(
     tmp_path: Path, handler: str
 ) -> None:

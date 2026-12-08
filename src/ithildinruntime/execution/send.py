@@ -520,7 +520,7 @@ class SendStage:
             waited = self._clock.monotonic() - started
             if waited > WAITED_LONG and (alarmed is None or waited - alarmed >= REPEAT):
                 alarmed = waited
-                said = _waiting(key, read, claim, self._runner, waited)
+                said = _waiting(key, at, read, claim, self._runner, waited)
                 self._account.alarm(CLAIM_WAIT_LONG(said, scope=key), report)
             report()
             if report.wait_for_stop(POLL):
@@ -1017,7 +1017,14 @@ class _Stored(Exception):  # noqa: N818 - not an error: a result to return
 _HANDLER = re.compile(r"[0-9a-f]{32}")
 
 
-def _waiting(key: str, read: bool, claim: Claim | None, here: Runner | None, waited: float) -> str:
+def _waiting(
+    key: str,
+    at: datetime,
+    read: bool,
+    claim: Claim | None,
+    here: Runner | None,
+    waited: float,
+) -> str:
     """What the alarm on a long wait says: whose claim, whether it can be judged, and the step.
 
     A claim is read from the store, so it names the claim's container, VM and
@@ -1049,8 +1056,10 @@ def _waiting(key: str, read: bool, claim: Claim | None, here: Runner | None, wai
             )
     return (
         f"{key} holds {whose}. This call has waited {waited:.0f} seconds for its send result, "
-        "storing nothing. Where that runner may be gone, pull the account's kill switch if a "
-        "planned leg may rest unhedged, and look each planned order up in the broker's console"
+        "storing nothing. Pull the account's kill switch if a planned leg may rest unhedged, "
+        "which cancels every order resting in the account, other strategies' included, and "
+        "stops the runner before its next order, and look each planned order up in the "
+        f"broker's console{_cutoff(at)}"
     )
 
 

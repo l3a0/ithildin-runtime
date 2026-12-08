@@ -1361,4 +1361,6 @@ def test_both_docker_calls_fit_inside_every_stop_timeout_that_runs_the_stop_hand
         # Ten seconds are left for `systemctl show` and `journalctl`, which the record reads too.
         assert longest + 10 <= int(seconds), unit
         checked += 1
-    assert checked >= 3
+    # Each of ci, shadow and paper runs it from nine units, so a unit that spells the call
+    # another way drops out of the filter and fails here.
+    assert checked == 27

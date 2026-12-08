@@ -105,8 +105,14 @@ def test_a_mention_is_not_a_use() -> None:
     assert not uses(ast.parse('"""It calls `wait_until`."""\nfrom core import Stopped\n'))
 
 
-def _counted(tree: ast.AST, names: set[str]) -> int:
-    """How many times `tree` reads any of `names`, as `uses` counts a read."""
+def _counted(tree: ast.AST, names: set[str], module: ast.AST | None = None) -> int:
+    """How many times `tree` reads any of `names`, or a name `module` imports one of them as."""
+    renamed = {
+        node.asname
+        for node in ast.walk(module or tree)
+        if isinstance(node, ast.alias) and node.name in names and node.asname
+    }
+    names = names | renamed
     count = 0
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id in names:
@@ -127,6 +133,6 @@ def test_the_send_stage_ends_on_a_stop_only_inside_its_wait_on_a_claim() -> None
         for node in ast.walk(tree)
         if isinstance(node, ast.FunctionDef) and node.name == "_wait_on"
     ]
-    inside = _counted(wait, names)
+    inside = _counted(wait, names, tree)
     assert inside >= 2
     assert _counted(tree, names) == inside
