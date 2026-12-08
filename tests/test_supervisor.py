@@ -98,6 +98,7 @@ from ithildinruntime.runtime.supervisor import (
 )
 from ithildinruntime.runtime.supervisor.deadline import (
     CANCEL_LIMIT,
+    DAY_ORDER_WINDOW,
     HEARTBEAT_GRACE,
     IN_DOUBT_LIMIT,
     IN_FLIGHT_AFTER_CLOSE,
@@ -554,7 +555,7 @@ def test_a_deadline_that_lapses_while_the_supervisor_is_down_halts_the_run_once_
 
 def test_the_deadline_sits_inside_the_heartbeat_grace() -> None:
     # #200's comment on #149, item 2: the unsettled cancel's deadline joins the order in doubt's.
-    assert max(IN_DOUBT_LIMIT, CANCEL_LIMIT) < HEARTBEAT_GRACE
+    assert max(IN_DOUBT_LIMIT, CANCEL_LIMIT, DAY_ORDER_WINDOW) < HEARTBEAT_GRACE
     # #470: the time an earlier session's order waits for execution's start sits inside it too.
     assert START_SETTLE_LIMIT < HEARTBEAT_GRACE
     # docs/architecture/06-runtime.md, design.md, halts-and-drills.md and what-a-person-runs.md
@@ -1727,6 +1728,8 @@ def test_the_release_file_is_never_written_through_a_planted_link(world: World) 
 def test_the_deadlines_are_the_values_the_issues_wrote() -> None:
     # #147 item 6, and the two margins past the close #200's plan wrote.
     assert IN_DOUBT_LIMIT == timedelta(minutes=30)
+    # #578's ruling of 2026-12-08: a day order's window is 5 minutes.
+    assert DAY_ORDER_WINDOW == timedelta(minutes=5)
     # #149's ruling of 2026-11-29, which #513 measures against Alpaca.
     assert CANCEL_LIMIT == timedelta(minutes=2)
     assert STOP_AFTER_CLOSE == timedelta(minutes=5)

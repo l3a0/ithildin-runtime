@@ -88,6 +88,7 @@ if TYPE_CHECKING:
 __all__ = [
     "CANCEL_LIMIT",
     "CAUSE_ENDS_AFTER",
+    "DAY_ORDER_WINDOW",
     "HEARTBEAT_GRACE",
     "IN_DOUBT_LIMIT",
     "IN_FLIGHT_AFTER_CLOSE",
@@ -126,6 +127,13 @@ START_SETTLE_LIMIT = timedelta(minutes=15)
 # the run's stop waits for a match run after. The read after the close waits five minutes and
 # the stop five, so this leaves the close's fills room to post, and the stall at 60 comes after it.
 IN_FLIGHT_AFTER_CLOSE = timedelta(minutes=30)
+# How long a day order's request stays in flight, counted from the later of its decision's last
+# acknowledgement and the time the store stored the decision's send result, which the outcome match
+# reads. A market order fills in seconds, and the window has to cover one pass of the read that
+# journals its fill, which #581 builds and which runs nowhere yet. The times come from the journal
+# writer's clock and the store's. A decision with no acknowledged order keeps `IN_DOUBT_LIMIT`
+# from its decision instead.
+DAY_ORDER_WINDOW = timedelta(minutes=5)
 STOP_AFTER_CLOSE = timedelta(minutes=5)
 STALL_AFTER_CLOSE = timedelta(minutes=60)
 # The dead-man check's grace, which #201 reads. It exceeds every deadline above

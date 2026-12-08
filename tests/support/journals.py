@@ -142,10 +142,10 @@ def _md5(data: bytes) -> str:
     return f'"{hashlib.md5(data).hexdigest()}"'
 
 
-def add(journal: Journal, record: Record) -> int:
-    """Plant a record as the next entry, with none of the fold's checks."""
+def add(journal: Journal, record: Record, at: datetime = AT) -> int:
+    """Plant a record as the next entry, built at `at`, with none of the fold's checks."""
     record = placed(journal, record)
-    return journal._append(journal._build(body_of(record, WRITER), AT)).seq
+    return journal._append(journal._build(body_of(record, WRITER), at)).seq
 
 
 def plant_body(journal: Journal, body: dict[str, object], at: datetime) -> int:

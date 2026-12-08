@@ -549,6 +549,8 @@ def test_a_hold_waits_for_the_match_to_judge_every_decision_made_before_it() -> 
             "when the hold was written",
         ),
         ({"through": 1}, "the hold's pause at entry 2"),
+        # The refusal names a day order's send result not stored among what holds the match.
+        ({"through": 1}, "a day order whose decision has an acknowledged order and no stored send"),
         # With two pauses of the hold's run, the newer decides.
         (
             {"pauses": (("chan_bollinger", "2026-11-30"),) * 2, "through": 2},
