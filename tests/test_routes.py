@@ -192,6 +192,13 @@ def test_queue_settings_take_sqss_limits(timeout, count) -> None:
         ((Stage("a", D, ("b",)),), "no row declares"),
         ((Stage("a", D, ("a",)),), "its own result"),
         ((Stage("a", D, ("b",)), Stage("b", D, ("a",))), "cycle"),
+        ((Stage("a", D, ("b",)), Stage("b", D)), "a is listed before b, which it reads"),
+        ((Stage("b", D), Stage("a", D, ("b", "c")), Stage("c", D)), "a is listed before c"),
+        ((Stage("b", D), Stage("a", D, ("c", "b")), Stage("c", D)), "a is listed before c"),
+        (
+            (Stage("b", D), Stage("c", D), Stage("a", D, ("b", "c", "d")), Stage("d", D)),
+            "a is listed before d",
+        ),
         ((Stage("send", D), Stage("execution/send", D)), "ends with stage"),
     ],
 )

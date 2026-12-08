@@ -97,6 +97,9 @@ class Table:
     `strategies` holds each strategy the deployment runs, as its reader
     loaded it. A stage that names a strategy belongs to it, and every other
     stage is shared by them all.
+
+    Each row is listed after every stage it reads, because the replay and
+    test 1 run the rows one at a time in that order.
     """
 
     stages: tuple[Stage, ...]
@@ -161,6 +164,18 @@ class Table:
                 raise ValueError(f"{heard.component} hears a blob and runs no stage")
         object.__setattr__(self, "_by_name", by_name)
         self._refuse_cycles()
+        self._refuse_rows_before_their_inputs()
+
+    def _refuse_rows_before_their_inputs(self) -> None:
+        # The listed order is the order the replay and test 1 run the stages in, one at a
+        # time, so a row listed before a stage it reads would run before that result exists.
+        # The live loop runs a stage once its inputs are stored, so it agrees (#565).
+        listed: set[str] = set()
+        for stage in self.stages:
+            for name in stage.inputs:
+                if name not in listed:
+                    raise ValueError(f"stage {stage.name} is listed before {name}, which it reads")
+            listed.add(stage.name)
 
     def _refuse_cycles(self) -> None:
         done: set[str] = set()

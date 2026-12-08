@@ -161,6 +161,56 @@ def test_2_each_decision_of_a_run_matches_its_replay(made: Replaying) -> None:
     assert pages(made) == []
 
 
+def test_2_a_decision_replayed_with_the_deployments_own_table_matches(made: Replaying) -> None:
+    """The replay runs the deployment's table in its listed order, as shadow runs it (#565).
+
+    Shadow's replay once listed risk before recover, which risk reads, and so replayed risk
+    with no recovery result and mismatched every decision. The 2 is the count of orders test
+    1's first decision journals on shadow, which `test_2_each_decision_of_a_run_matches_its_replay`
+    pins too.
+    """
+    from ithildinruntime.runtime.deployment import stage_table
+
+    at = made.decide(0)
+    one = only(made.compare(at, _replayer(made, table=stage_table([STRATEGY]))))
+    assert one.end is Compared.MATCHED, one.why
+    assert "same 2 orders" in one.why
+
+
+def test_2_the_table_refuses_the_order_that_hid_565() -> None:
+    """The deployment's table as it stood before #565, with risk and portfolio before recover."""
+    from ithildinruntime.runtime.alpha_worker import alpha_rows
+    from ithildinruntime.runtime.cost_worker import cost_rows
+    from ithildinruntime.runtime.data_worker import DATA_ROW
+    from ithildinruntime.runtime.execution_worker import CLOSE_ROW, RECOVER_ROW, SEND_ROW
+    from ithildinruntime.runtime.loop.table import Table
+    from ithildinruntime.runtime.portfolio_worker import portfolio_row
+    from ithildinruntime.runtime.risk_worker import RISK_ROW
+
+    rows = (
+        DATA_ROW,
+        *alpha_rows([STRATEGY]),
+        *cost_rows([STRATEGY]),
+        RISK_ROW,
+        portfolio_row([STRATEGY]),
+        RECOVER_ROW,
+        SEND_ROW,
+        CLOSE_ROW,
+    )
+    with pytest.raises(ValueError, match="risk is listed before execution/recover, which it reads"):
+        Table(stages=rows, strategies=(STRATEGY,))
+
+
+def test_2_the_test_table_lists_its_stages_in_the_deployments_order() -> None:
+    """Test 1 and the replay tests run TABLE, so it must not hide an order the deployment uses."""
+    from ithildinruntime.runtime.deployment import stage_table
+    from tests.support.trading import TABLE
+
+    ours = [row.name for row in TABLE.stages]
+    theirs = [row.name for row in stage_table([STRATEGY]).stages if row.name in ours]
+    assert ours == theirs
+
+
 def test_1_the_replay_plans_the_orders_shadow_journaled_on_all_six_fields(made: Replaying) -> None:
     looked: list[tuple[tuple, tuple]] = []
 

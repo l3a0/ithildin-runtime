@@ -2,8 +2,8 @@
 
 Test 1 of #4 runs here. Each of the 1,461 decisions of
 `tests/support/replication.py` has its snapshot cut and stored as data's result,
-and then the cost, alpha, recover, risk, portfolio and send handlers run in that
-order over one folder store, the history clock and the simulated broker. Each
+and then the alpha, cost, recover, risk, portfolio and send handlers run in the
+order `TABLE` lists them over one folder store, the history clock and the simulated broker. Each
 handler's result is stored as the receive loop stores it. One more recover runs
 at the close−20 of 2012-04-10, the session after the last, over a snapshot whose
 newest bar is 2012-04-09's, so the last decision's orders fill.
@@ -160,8 +160,8 @@ def caps_on(day: date) -> HardCaps:
 TABLE = Table(
     stages=(
         DATA_ROW,
-        *cost_rows([STRATEGY]),
         *alpha_rows([STRATEGY]),
+        *cost_rows([STRATEGY]),
         RECOVER_ROW,
         RISK_ROW,
         portfolio_row([STRATEGY]),
@@ -311,8 +311,13 @@ def _caps(store: FolderStore, caps: HardCaps, written: list[HardCaps]) -> None:
 
 
 def stage_order(models: Mapping[str, Callable]) -> list[str]:
-    """Every stage after data in the order test 1 runs them: each model's, then execution's."""
-    return [*models, RECOVER_STAGE, RISK_STAGE, PORTFOLIO_STAGE, SEND_STAGE]
+    """Every stage after data that test 1 runs, in the order its table lists them.
+
+    The table lists each stage after every stage it reads, so the order is the one the
+    deployment's table and the replay use too (#565).
+    """
+    run = {*models, RECOVER_STAGE, RISK_STAGE, PORTFOLIO_STAGE, SEND_STAGE}
+    return [row.name for row in TABLE.stages if row.name in run]
 
 
 def _data(storage: Storage, held: Snapshot, halt: HaltRecord | None = None) -> None:
