@@ -29,7 +29,9 @@ from botocore.credentials import Credentials
 from ithildinruntime.adapters import clients, time_servers
 from ithildinruntime.core import Mode, Plan, PlanDecision, keys
 from ithildinruntime.core.codec import encode
+from ithildinruntime.execution.runner import Runner
 from ithildinruntime.runtime import deployment, entry, settings, units
+from ithildinruntime.runtime.deployment import ENVIRONMENTS
 
 ROOT = Path(__file__).resolve().parent.parent
 _SPEC = importlib.util.spec_from_file_location(
@@ -340,7 +342,7 @@ def test_every_worker_and_the_forwarder_name_a_heartbeat_and_the_supervisor_none
     tmp_path: Path,
 ) -> None:
     root = provisioned(tmp_path)
-    provision.write_settings(MACHINE, aws(Fake()), USERS, root)
+    provision.write_settings(MACHINE, aws(Fake()), USERS, root, instance=INSTANCE)
     for component in USERS:
         written = (root / "own" / component / "settings.toml").read_text()
         beats = 'heartbeat = "/run/ithildin/beat/heartbeat"' in written.splitlines()
@@ -350,7 +352,7 @@ def test_every_worker_and_the_forwarder_name_a_heartbeat_and_the_supervisor_none
 @pytest.mark.parametrize("component", [c for c in USERS if c not in ("forwarder", "monitoring")])
 def test_a_workers_file_is_one_runtime_settings_reads(tmp_path: Path, component: str) -> None:
     root = provisioned(tmp_path)
-    provision.write_settings(MACHINE, aws(Fake()), USERS, root)
+    provision.write_settings(MACHINE, aws(Fake()), USERS, root, instance=INSTANCE)
     boot = tmp_path / "boot_id"
     boot.write_text("boot-1\n")
     path = root / "own" / component / "settings.toml"
@@ -359,13 +361,46 @@ def test_a_workers_file_is_one_runtime_settings_reads(tmp_path: Path, component:
     assert read.credentials == Path("/run/ithildin/own/credentials")
     assert (read.lake_bucket, read.lake_prefix) == ("lake-bucket", "lake")
     assert path.stat().st_mode & 0o777 == 0o400
+    # The runner's facts come from the environment, which an older host hands none of.
+    assert read.runner == Runner(None, "boot-1", None, None, None)
+    handed = {
+        settings.SETTINGS_VARIABLE: str(path),
+        "ITHILDIN_VM": INSTANCE,
+        "ITHILDIN_CONTAINER": f"ithildin-{component}-1",
+        "INVOCATION_ID": "a" * 32,
+        "ITHILDIN_RESTARTS": "4",
+    }
+    read = settings.read_settings(handed, boot_id=boot)
+    assert read.runner == Runner(INSTANCE, "boot-1", f"ithildin-{component}-1", "a" * 32, 4)
+
+
+def test_the_instance_id_goes_where_only_root_reads_and_no_container_mounts(
+    tmp_path: Path,
+) -> None:
+    root = provisioned(tmp_path)
+    provision.write_settings(MACHINE, aws(Fake()), USERS, root, instance=INSTANCE)
+    written = root / "host" / "instance"
+    assert written.read_text() == INSTANCE + "\n"
+    assert written.stat().st_mode & 0o777 == 0o400
+    assert units.INSTANCE_FILE == "/run/ithildin/host/instance"
+    for mounts in units.container_mounts(ENVIRONMENTS["shadow"]).values():
+        assert not any(units.INSTANCE_FILE.startswith(target + "/") for target in mounts)
+
+
+def test_an_instance_id_of_any_other_form_is_refused_before_anything_is_written(
+    tmp_path: Path,
+) -> None:
+    root = provisioned(tmp_path)
+    with pytest.raises(provision.Failed, match="no instance id of EC2's form"):
+        provision.write_settings(MACHINE, aws(Fake()), USERS, root, instance="i-0; touch made")
+    assert not list(root.rglob("*.toml")) and not (root / "host" / "instance").exists()
 
 
 def test_monitorings_and_the_forwarders_files_hold_the_keys_their_readers_read(
     tmp_path: Path,
 ) -> None:
     root = provisioned(tmp_path)
-    provision.write_settings(MACHINE, aws(Fake()), USERS, root)
+    provision.write_settings(MACHINE, aws(Fake()), USERS, root, instance=INSTANCE)
 
     def keys(component: str) -> set[str]:
         text = (root / "own" / component / "settings.toml").read_text()
@@ -387,7 +422,7 @@ def test_an_address_that_is_not_one_https_address_writes_nothing(tmp_path: Path)
     fake = Fake()
     fake.parameters["/ithildin/shadow/heartbeat/dead_man"] = "http://hc-ping.example/uuid"
     with pytest.raises(provision.Failed, match="dead_man holds no one https address"):
-        provision.write_settings(MACHINE, aws(fake), USERS, root)
+        provision.write_settings(MACHINE, aws(fake), USERS, root, instance=INSTANCE)
     assert not list(root.rglob("*.toml"))
 
 
@@ -395,7 +430,9 @@ def test_a_parameter_the_store_lacks_fails(tmp_path: Path) -> None:
     fake = Fake()
     del fake.parameters["/ithildin/shadow/heartbeat/push_topic"]
     with pytest.raises(provision.Failed, match="holds no /ithildin/shadow/heartbeat/push_topic"):
-        provision.write_settings(MACHINE, aws(fake), USERS, provisioned(tmp_path))
+        provision.write_settings(
+            MACHINE, aws(fake), USERS, provisioned(tmp_path), instance=INSTANCE
+        )
 
 
 # -- 2. credentials ----------------------------------------------------------------------
@@ -908,6 +945,8 @@ def test_the_settings_command_writes_the_hosts_settings(
     assert provision.main(["settings"], clock=lambda: NOW, opener=Fake(), runner=Commands()) == 0
     host = provision.RUN / "host" / "settings.toml"
     assert host.read_text().startswith('environment = "shadow"\n')
+    # The instance id the metadata service gave, for execution's start command to read.
+    assert (provision.RUN / "host" / "instance").read_text() == INSTANCE + "\n"
 
 
 def test_a_fault_outside_the_steps_own_ends_in_one_line(
@@ -939,7 +978,7 @@ def test_each_file_belongs_to_its_own_user_and_the_hosts_to_root(
     monkeypatch.setattr(
         provision.os, "fchown", lambda fd, uid, gid: owners.update({names[fd]: uid})
     )
-    provision.write_settings(MACHINE, aws(Fake()), USERS, root)
+    provision.write_settings(MACHINE, aws(Fake()), USERS, root, instance=INSTANCE)
     provision.write_credentials(MACHINE, IDENTITY, aws(Fake()), USERS, root)
     provision.write_pin(MACHINE, aws(Fake()), Commands(), root)
     for component, uid in USERS.items():
@@ -951,7 +990,7 @@ def test_each_file_belongs_to_its_own_user_and_the_hosts_to_root(
 
 def test_each_folder_holds_exactly_its_own_files(tmp_path: Path) -> None:
     root = provisioned(tmp_path)
-    provision.write_settings(MACHINE, aws(Fake()), USERS, root)
+    provision.write_settings(MACHINE, aws(Fake()), USERS, root, instance=INSTANCE)
     provision.write_credentials(MACHINE, IDENTITY, aws(Fake()), USERS, root)
     held = {c: sorted(p.name for p in (root / "own" / c).iterdir()) for c in USERS}
     for component, names in held.items():

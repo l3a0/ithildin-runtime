@@ -18,8 +18,11 @@ writes fetches every host file from GitHub at one commit, checks each against it
 SHA-256, and installs them with item 6.
 
 1. `settings` writes each unit's settings file, with the keys runtime/settings.py
-   reads, the host's settings, and the files holding the push topic's address and the
-   dead-man check's ping address, which it reads from Parameter Store. Each goes to
+   reads, the host's settings, the VM's instance id, and the files holding the push
+   topic's address and the dead-man check's ping address, which it reads from Parameter
+   Store. The instance id goes to `/run/ithildin/host/instance`, which only root reads,
+   where execution's start command reads it to name the claim's runner. Never under
+   `/run/ithildin/pin`, which every container mounts. Each goes to
    memory-backed storage under /run/ithildin, never to the start-up data. Every
    worker's file and the forwarder's names `heartbeat`, because runtime/settings.py
    makes the key optional and a worker without it never beats. The supervisor's names
@@ -654,15 +657,27 @@ def _address(name: str, value: str) -> str:
     return value
 
 
+# An EC2 instance id, which runtime/units.py's start command and the send stage check again.
+INSTANCE = re.compile(r"i-[0-9a-f]{8,17}")
+
+
 def write_settings(
-    machine: Machine, aws: Aws, users: Mapping[str, int], root: Path | None = None
+    machine: Machine,
+    aws: Aws,
+    users: Mapping[str, int],
+    root: Path | None = None,
+    *,
+    instance: str,
 ) -> None:
+    if not INSTANCE.fullmatch(instance):
+        raise Failed("the instance metadata service gave no instance id of EC2's form")
     root = root or RUN
     topic_name = f"{machine.parameters}/push_topic"
     dead_name = f"{machine.parameters}/dead_man"
     found = aws.parameters([topic_name, dead_name])
     topic, dead_man = _address(topic_name, found[topic_name]), _address(dead_name, found[dead_name])
     host = root / "host"
+    write_file(host / "instance", instance + "\n")
     write_file(host / "push_topic", topic + "\n")
     write_file(
         host / "settings.toml",
@@ -1157,7 +1172,7 @@ def main(
         identity, own = metadata(opener)
         aws = Aws(identity.region, own, opener=opener, clock=clock, pause=pause)
         if command == "settings":
-            write_settings(machine, aws, components())
+            write_settings(machine, aws, components(), instance=identity.instance)
         elif command == "credentials":
             failed = write_credentials(machine, identity, aws, components())
             if failed:

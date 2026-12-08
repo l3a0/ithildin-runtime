@@ -59,7 +59,8 @@ from ithildinruntime.journal import (
 )
 from tests.support import gates
 from tests.support.journals import BY
-from tests.support.send_world import CHAN, SendWorld, strategy
+from tests.support.recover_world import Polls
+from tests.support.send_world import BEFORE_BOOT, CHAN, ONE, RESTARTED, SendWorld, strategy
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
 from tests.support.watched_broker import watch_submits
 
@@ -203,25 +204,31 @@ def test_the_broker_moving_between_recover_and_send_halts_before_any_plan(event)
     assert made.submits() == []
 
 
-def test_a_claim_another_call_holds_halts_naming_every_planned_order() -> None:
+def test_a_claim_whose_runner_is_gone_halts_naming_every_planned_order() -> None:
     made = world()
-    sent(made, FULL)
-    again = made.send_attempt(made.sender(writer="f" * 32))
+    made.ready(close_of(FULL), PAIR)
+    # Execution@2 sent the plan on the boot before this one.
+    made.send_stage(made.sender(runner=BEFORE_BOOT))
+    made.store.drop(made.result_key(SEND_STAGE))
+    again = made.send_attempt(made.sender(writer="f" * 32, runner=ONE))
     assert again.halt is not None
     reason = again.halt.reason
-    assert "holds another call's claim" in reason
+    assert "holds another call's claim, whose runner is gone, so this one sends nothing" in reason
     for name in names(made):
         assert f"{name} is Acknowledged" in reason
     assert len(made.submits()) == 2
 
 
-def test_a_second_call_in_one_process_does_not_read_its_own_claim() -> None:
+def test_a_second_call_in_one_process_returns_the_first_ones_stored_result() -> None:
+    """Its token differs, so it reads the claim as another call's, whose runner is alive."""
     made = world()
     made.ready(close_of(FULL), PAIR)
-    stage = made.sender()
-    assert stage(*_item(made)).halt is None
-    again = stage(*_item(made))
-    assert again.halt is not None and "holds another call's claim" in again.halt.reason
+    stage = made.sender(runner=ONE)
+    first = made.send_stage(stage)
+    assert first.halt is None
+    polls = Polls(made.clock)
+    again = made.send_attempt(stage, polls)
+    assert again == first and polls.polls == 0
     assert len(made.submits()) == 2
 
 
@@ -229,11 +236,12 @@ def test_a_claim_names_an_order_in_doubt_and_alarms_on_it() -> None:
     first = order_id(CHAN, close_of(FULL), 1)
     made = world(faults=Faults(orders={first: OrderFault.LOSE_ANSWER}))
     made.ready(close_of(FULL), PAIR)
-    result = made.send_attempt()
+    result = made.send_attempt(made.sender(runner=ONE))
     assert result.halt is not None
     made.alarms.sent.clear()
     made.alarms.alarms.clear()
-    again = made.send_attempt(made.sender(writer="f" * 32))
+    # Systemd started execution@1 again after the halt, as a crash would.
+    again = made.send_attempt(made.sender(writer="f" * 32, runner=RESTARTED))
     assert again.halt is not None and "in doubt" in again.halt.reason
     assert any("in doubt" in reason for reason in made.alarms.sent)
     # Each order in doubt pages under a cause of its own, scoped to the claim and its place.
@@ -521,10 +529,11 @@ def test_a_kill_after_any_write_and_a_rerun_send_each_order_once_at_most() -> No
 
         made.store.after = after
         with pytest.raises(_Killed):
-            made.send_attempt()
+            made.send_attempt(made.sender(runner=ONE))
         made.store.after = lambda number, op, key: None
         made.restart()
-        again = made.send_attempt(made.sender(writer="f" * 32))
+        # Systemd starts the killed unit again, under a new invocation.
+        again = made.send_attempt(made.sender(writer="f" * 32, runner=RESTARTED))
         placed = made.submits()
         assert len(placed) == len(set(placed)) <= 2, n
         assert again.halt is not None, n
@@ -615,8 +624,7 @@ def test_a_loss_stop_that_fired_refuses_the_next_sessions_order_until_a_clear() 
 
 
 def _claimed_by_a_dead_call(made: SendWorld) -> None:
-    key = claim_key(DEPLOYMENT, made.run, made.at)
-    made.store.put(key, b'{"token":"dead","writer":"' + b"f" * 32 + b'"}')
+    made.claimed_by(BEFORE_BOOT)
 
 
 def test_a_claim_with_no_plan_whose_loss_cannot_be_read_fires_the_stop_and_pages() -> None:
@@ -625,7 +633,7 @@ def test_a_claim_with_no_plan_whose_loss_cannot_be_read_fires_the_stop_and_pages
     made.ready(close_of(FULL), PAIR)
     _claimed_by_a_dead_call(made)
     made.store.drop(made.key(VALUATION_OUTPUT))
-    result = made.send_attempt()
+    result = made.send_attempt(made.sender(runner=ONE))
     assert result.halt is not None
     said = "the loss stop fired with no reading"
     assert said in result.halt.reason and any(said in sent for sent in made.alarms.sent)
@@ -637,9 +645,10 @@ def test_a_claim_on_a_decision_the_journal_holds_a_plan_of_fires_nothing() -> No
     made = world()
     made.ready(close_of(FULL), PAIR)
     made.send_stage()
+    made.store.drop(made.result_key(SEND_STAGE))
     _claimed_by_a_dead_call(made)
     made.store.drop(made.key(VALUATION_OUTPUT))
-    result = made.send_attempt(made.sender(writer="f" * 32))
+    result = made.send_attempt(made.sender(writer="f" * 32, runner=ONE))
     assert result.halt is not None and "the loss stop fired" not in result.halt.reason
     assert not [k for k in made.kinds() if k.startswith("stop_")]
 
@@ -780,18 +789,18 @@ def test_a_claim_alarms_on_a_leg_a_kill_left_sending() -> None:
 
     made.store.before = before
     with pytest.raises(_Killed):
-        made.send_attempt()
+        made.send_attempt(made.sender(runner=ONE))
     made.store.before = lambda number, op, key: None
     first = gates_names(made)[0]
     assert made.states() == {first: "Sending"} and made.submits() == [first]
     made.alarms.sent.clear()
     made.restart()
-    again = made.send_attempt(made.sender(writer="f" * 32))
+    again = made.send_attempt(made.sender(writer="f" * 32, runner=RESTARTED))
     assert again.halt is not None and f"{first} is in doubt" in again.halt.reason
     assert f"{first} of {CHAN} went and its partner" in again.halt.reason
     assert any(first in reason and "in doubt" in reason for reason in made.alarms.sent)
     assert made.submits() == [first]
-    # The other call may still be sending, so a stage that finds its claim cancels nothing.
+    # Execution@1's runner is gone, and until #571's takeover the halt cancels nothing.
     assert "cancel" not in made.kinds()
 
 

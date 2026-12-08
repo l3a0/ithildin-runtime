@@ -18,6 +18,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 from ithildinruntime.core import (
     CONSTRAINTS_OUTPUT,
@@ -51,6 +52,7 @@ from ithildinruntime.core import (
     TargetPortfolio,
     Valuation,
     Verdict,
+    claim_key,
     decode,
     decode_output,
     encode,
@@ -61,6 +63,7 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.execution.account import Account
+from ithildinruntime.execution.runner import Runner, claim_of
 from ithildinruntime.execution.send import OUTCOME_OUTPUT, SendStage
 from ithildinruntime.journal import Journal, VerdictEntry, record_of
 from ithildinruntime.risk import Gate
@@ -70,6 +73,15 @@ from tests.support.recover_world import HASHES, RecoverWorld, Waits
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT
 
 CHAN = gates.CHAN
+# The runners of two execution instances on one VM, and of earlier starts of them.
+VM = "i-0123456789abcdef0"
+BOOT = "6b1e3c2a-0d4f-4a5b-9c8d-7e6f5a4b3c2d"
+ONE = Runner(VM, BOOT, "ithildin-execution-1", "a" * 32, 0)
+TWO = Runner(VM, BOOT, "ithildin-execution-2", "b" * 32, 0)
+# Execution@1 started again by systemd, after a crash.
+RESTARTED = replace(ONE, invocation="c" * 32, restart_count=1)
+# Execution@2 on the boot before this one.
+BEFORE_BOOT = replace(TWO, boot="0" * 8 + BOOT[8:])
 EXECUTION = '[execution]\norder = "market_on_close"\n'
 
 
@@ -149,7 +161,7 @@ class SendWorld(RecoverWorld):
         self.keeper = Gatekeeper(self.gate)
         self.account = self.fresh_account()
 
-    def fresh_account(self, writer: str | None = None) -> Account:
+    def fresh_account(self, writer: str | None = None, runner: Runner | None = None) -> Account:
         """An `Account` as a new process builds it, over the same store and the planted gate."""
         made = Account(
             store=self.store,  # type: ignore[arg-type]
@@ -163,6 +175,7 @@ class SendWorld(RecoverWorld):
             pause=self.clock.wait,
             measured=self.measured,
             mode=self.mode,
+            runner=runner,
         )
         return made
 
@@ -282,6 +295,8 @@ class SendWorld(RecoverWorld):
         account: Account | None = None,
         brokers: Callable[[datetime], Broker] | Halt | None = None,
         writer: str = "e" * 32,
+        runner: Runner | None = None,
+        stops: Path | None = None,
     ) -> SendStage:
         inputs = {name: HASHES for name in (DATA_STAGE, RECOVER_STAGE, RISK_STAGE, PORTFOLIO_STAGE)}
         return SendStage(
@@ -299,6 +314,8 @@ class SendWorld(RecoverWorld):
             release=self.release,
             config_hashes=self.hashes,
             wait=self._waited,
+            runner=runner,
+            stops=stops,
         )
 
     def _waited(self) -> None:
@@ -306,15 +323,24 @@ class SendWorld(RecoverWorld):
         if self.on_wait is not None:
             self.on_wait()
 
-    def send_attempt(self, stage: SendStage | None = None) -> DecisionResult:
+    def send_attempt(
+        self, stage: SendStage | None = None, report: Waits | None = None
+    ) -> DecisionResult:
         """One attempt of the send stage at the newest decision, unstored."""
-        return (stage or self.sender())(Item(self.at, SEND_STAGE), Waits())
+        return (stage or self.sender())(Item(self.at, SEND_STAGE), report or Waits())
 
-    def send_stage(self, stage: SendStage | None = None) -> DecisionResult:
+    def send_stage(
+        self, stage: SendStage | None = None, report: Waits | None = None
+    ) -> DecisionResult:
         """The send stage at the newest decision, its result stored as the loop stores it."""
-        result = self.send_attempt(stage)
+        result = self.send_attempt(stage, report)
         self.store.put(result_key(DEPLOYMENT, self.run, self.at, SEND_STAGE), encode(result))
         return result
+
+    def claimed_by(self, runner: Runner | None, token: str = "dead") -> None:
+        """Store the claim another call of `runner` wrote on the newest decision."""
+        claim = claim_of(token, "f" * 32, runner)
+        self.store.put(claim_key(DEPLOYMENT, self.run, self.at), encode(claim))
 
     def outcome(self, result: DecisionResult) -> SendOutcome:
         assert result.halt is None, result.halt.reason
@@ -382,4 +408,16 @@ class SendWorld(RecoverWorld):
         return found
 
 
-__all__ = ["CHAN", "Gatekeeper", "SendWorld", "risked", "strategy"]
+__all__ = [
+    "BEFORE_BOOT",
+    "BOOT",
+    "CHAN",
+    "ONE",
+    "RESTARTED",
+    "TWO",
+    "VM",
+    "Gatekeeper",
+    "SendWorld",
+    "risked",
+    "strategy",
+]

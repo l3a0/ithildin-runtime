@@ -151,6 +151,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import NO_SITE, site_step
 from ithildinruntime.data.reference import QuoteKinds
 from ithildinruntime.data.splits import SplitRecord
+from ithildinruntime.execution.runner import Runner
 from ithildinruntime.monitoring import LoadFinding
 
 from .alarms import PLAN_UNRUN, SETTING
@@ -165,6 +166,7 @@ from .monitoring_worker import MonitoringWorker
 from .portfolio_worker import portfolio_handler
 from .risk_worker import risk_handler
 from .settings import (
+    STOPS,
     ForwarderSettings,
     MonitoringSettings,
     SettingError,
@@ -482,12 +484,16 @@ def run_execution(
     measured: bool,
     servers: TimeServers | None,
     key: Callable[[], str] | None = None,
+    runner: Runner | None = None,
+    stops: Path | None = None,
 ) -> int:
     """Execution's worker, which settles its account once the loop has ended.
 
     `measured` says whether the clock is judged, and the send stage waits up to
     `SERVERS_WAIT` for `servers`' first answers before each decision where it
-    is. `servers` is started before the loop and stopped after it.
+    is. `servers` is started before the loop and stopped after it. `runner` and
+    `stops` are what the worker's claim and lease name and read, as
+    `ExecutionWorker` says.
     """
     made: list[ExecutionWorker] = []
 
@@ -519,6 +525,8 @@ def run_execution(
                 decisions=tuple(decision.at for decision in plan.decisions),
                 closed=closed[plan.run],
                 key=key,
+                runner=runner,
+                stops=stops,
             )
         )
         return made[0].handlers
@@ -761,6 +769,10 @@ class Parts:
     host: Host | None = None
     # The reader of the broker key, for execution on paper alone.
     key: Callable[[], str] | None = None
+    # The process's runner as the host handed it in, for execution alone, and the folder
+    # of each execution instance's stop records.
+    runner: Runner | None = None
+    stops: Path | None = None
 
 
 # The workers whose clock is the machine's, judged against the time servers.
@@ -844,7 +856,19 @@ def parts_for(
     if component == "execution" and place.mode is Mode.PAPER and clients is not None:
         # Read at each build of the broker, so a rotated key needs no restart.
         key = clients.secret(key_name(place.name)).read
-    return Parts(worker, clock, servers, lake, settings.mirror, measures(place.mode), host, key)
+    runner, stops = (settings.runner, STOPS) if component == "execution" else (None, None)
+    return Parts(
+        worker,
+        clock,
+        servers,
+        lake,
+        settings.mirror,
+        measures(place.mode),
+        host,
+        key,
+        runner,
+        stops,
+    )
 
 
 def supervisor_for(
@@ -957,6 +981,8 @@ def serve(
             measured=parts.measured,
             servers=parts.servers,
             key=parts.key,
+            runner=parts.runner,
+            stops=parts.stops,
         )
     cores = {"alpha": run_alpha, "cost": run_cost, "risk": run_risk, "portfolio": run_portfolio}
     return cores[component](worker)

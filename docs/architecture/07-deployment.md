@@ -58,7 +58,7 @@ flowchart TB
         wd -. "kernel file change events" .-> creds
 
         
-        creds -. "each container mounts only its own" .-> ctrs
+        creds -. "each container mounts only its own credentials" .-> ctrs
         mirror --> data
     end
     asg["Auto Scaling group"]
@@ -454,7 +454,7 @@ The `ci` row of the release's table, which only CI's units check runs, names a f
 
 The provisioning step is `host/ithildin_provision.py`, which also uses the standard library alone. It signs each AWS call itself under the VM's own role, read from the instance metadata service. Its `settings`, `credentials`, `pin` and `hook` commands read the environment's values, its name, deployment, bucket, group, launch hook and parameter path, from `/usr/lib/ithildin/machine.toml`, the file `runtime/units.py` writes from the release's table as `host/<environment>/machine.toml`. They read marketlake's bucket and prefix, which no tracked file holds and which are no secret, from `/etc/ithildin/provision.toml`. [Where the host's files come from](#where-the-hosts-files-come-from) and [Where the VM's image comes from](#where-the-vms-image-comes-from) say how Docker, the verifier, both scripts and those files reach a VM. Six units run it on an environment on AWS, and none of them runs on CI's one machine.
 
-1. `ithildin-settings.service`, once a boot, writes each container's settings file, the host's settings, and the files holding the push topic's address and the dead-man check's ping address, which it reads from Parameter Store. Every worker's file and the forwarder's name `heartbeat`. The supervisor's names none, because its unit mounts no heartbeat folder.
+1. `ithildin-settings.service`, once a boot, writes each container's settings file, the host's settings, and the files holding the push topic's address and the dead-man check's ping address, which it reads from Parameter Store. It also writes the VM's instance id, from the instance metadata service, to `/run/ithildin/host/instance`, root's alone, which execution's unit reads at each start, and it fails on an id of any other form. Every worker's file and the forwarder's name `heartbeat`. The supervisor's names none, because its unit mounts no heartbeat folder.
 2. `ithildin-firewall.service`, once a boot after Docker starts, lets only root reach the instance metadata service, and drops traffic from Docker's bridges to the service's two addresses and to no other link-local address, because data, execution and monitoring ask `169.254.169.123` for the time.
 3. `ithildin-clock.service`, once a boot after the settings step and beside the firewall step, makes Amazon Time Sync at `169.254.169.123` chrony's one source, and waits up to about two minutes for chrony to report the clock synchronised to it, as [The time servers](03-context-and-scope.md#the-time-servers) says. The hook requires it, so at a launch a VM whose clock never synchronises is never put in service, and the clock step pages why. At a reboot that is no launch, the run starts all the same and the runtime's own clock check halts each decision the clock would misdate, and the hook's release checks do not run, so the pin check alone pages a release that fails them.
 4. `ithildin-credentials.service` assumes each process's role and writes that process's user a credential file only that user reads. Its timer runs it every 15 minutes, against one-hour sessions. A failure that repeats each run pages once an hour, and a run that writes every file clears that hold, so the next failure pages at once. A client reads its file again every 5 minutes and trusts what it read for 15 more, so after one failed run a file still holds 30 minutes, past the 20 a client may sign with it. `tests/test_provision.py` holds those values together.
@@ -515,7 +515,7 @@ A watchdog on the host watches each worker's local heartbeat file with the kerne
 
 #### What happens when a container fails or is killed
 
-The flowchart below draws a unit that has a start limit. Each unit's stop handler, `ExecStopPost`, runs on the host and records why the container stopped, for the restart record [Each blob names what made it](../design.md#rule-5-each-blob-names-what-made-it) describes. It writes the unit's result, its exit code, its count of restarts and the last 40 lines of that start's journal, which hold the end of the container's error output, to `/run/ithildin/stops/<unit>/`. Root owns that folder and each record, and only the component's group reads them, and the handler writes through no link, so nothing the component's user plants there can turn root's write onto another file. Uploading that as the restart record under `restarts/` has no reader yet, so it stays with [#11](https://github.com/l3a0/ithildin-runtime/issues/11). The flowchart leaves out the alarm a restarted supervisor sends, which [How a failure reaches the owner](#how-a-failure-reaches-the-owner) names.
+The flowchart below draws a unit that has a start limit. Each unit's stop handler, `ExecStopPost`, runs on the host and records why the container stopped, for the restart record [Each blob names what made it](../design.md#rule-5-each-blob-names-what-made-it) describes. It first removes the container with `docker rm --force` and asks `docker inspect` whether Docker still holds it. It then writes the unit's result, its exit code, systemd's invocation id of that start, its count of restarts, whether the container is removed and the last 40 lines of that start's journal, which hold the end of the container's error output, to `/run/ithildin/stops/<unit>/`. The record says the container is removed only where both answers say Docker holds no such container, so a record of a container a hung Docker left running says it is not. Each of the two calls is given 20 seconds, and `timeout` kills a call 5 seconds after that, so both fit inside the shortest stop timeout of any unit, the forwarder's 60 seconds. A Docker that does not answer still leaves a record, which says the container is not removed. Execution mounts every execution instance's folder read-only, because the send stage reads it to tell whether another instance's runner is gone, as [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says. Root owns that folder and each record, and only the component's group reads them, and the handler writes through no link, so nothing the component's user plants there can turn root's write onto another file. Uploading that as the restart record under `restarts/` has no reader yet, so it stays with [#11](https://github.com/l3a0/ithildin-runtime/issues/11). The flowchart leaves out the alarm a restarted supervisor sends, which [How a failure reaches the owner](#how-a-failure-reaches-the-owner) names.
 
 The figure below is a C4 dynamic diagram.
 
@@ -687,6 +687,8 @@ Five things follow.
    refreshes inside that directory before the credentials expire, so a
    mounted directory sees each new file. Only execution's credential
    reads the broker key, which is fetched into memory and never mounted.
+   Execution also mounts each execution instance's folder of stop
+   records, read-only, which holds no credential.
    Each container's error output reaches the journal under its own unit,
    and the stop handler keeps the end of it in a directory of the
    container's user, readable by that user alone.
@@ -907,7 +909,7 @@ Slice 1 runs each environment's one VM in an Auto Scaling group of one, which re
 The items below describe the cluster. These parts of them hold for the group of one as well:
 
 - The first, second, fourth, sixth and seventh items.
-- The third's test of whether a runner's VM has gone.
+- The third's test of whether a runner's VM has gone, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) rules on it. Until then a send stage reads a claim from another VM as alive, which in a group of one is a VM the group replaced, so its replacement waits on that claim rather than take the stage over.
 - The third's self-fence, a VM stopping its own units when its supervisor instances find their own last heartbeat past the limit.
 
 #### Item 1: how a lost VM is replaced

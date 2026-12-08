@@ -12,6 +12,7 @@ import importlib.util
 import inspect
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -45,7 +46,9 @@ class Runner:
     handler read. Every other command answers by its first two words.
     """
 
-    def __init__(self, answers: dict[tuple[str, ...], tuple[int, str]] | None = None) -> None:
+    def __init__(
+        self, answers: dict[tuple[str, ...], tuple[int, str] | tuple[int, str, str]] | None = None
+    ) -> None:
         self.calls: list[list[str]] = []
         # The target always names its services, none of them running unless a test says so.
         members = ("systemctl", "show", "--property=ConsistsOf")
@@ -58,9 +61,12 @@ class Runner:
 
     def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
+        # A call the host bounds with `timeout` answers by the command it bounds.
+        if argv[:1] == ["timeout"]:
+            argv = argv[3:]
         key = tuple(argv[:3]) if argv[:2] == ["systemctl", "show"] else tuple(argv[:2])
-        code, out = self.answers.get(key, (0, ""))
-        return subprocess.CompletedProcess(argv, code, out, "")
+        code, out, *err = self.answers.get(key, (0, ""))
+        return subprocess.CompletedProcess(argv, code, out, err[0] if err else "")
 
 
 def new_york(year: int, month: int, day: int, hour: int, minute: int = 0) -> datetime:
@@ -297,6 +303,7 @@ def test_a_stop_records_why_with_the_restarts_and_the_errors_end(
                 0,
                 "NRestarts=2\nActiveState=deactivating\n",
             ),
+            ("docker", "inspect"): GONE,
         }
     )
     environ = {
@@ -330,6 +337,7 @@ def test_a_stop_records_why_with_the_restarts_and_the_errors_end(
         "exit_code": "exited",
         "exit_status": "137",
         "restarts": 2,
+        "removed": True,
         "error_tail": [f"line {n}" for n in range(20, 60)],
     }
     # Root owns it, and the group that owns the folder, the component's, reads it.
@@ -338,9 +346,15 @@ def test_a_stop_records_why_with_the_restarts_and_the_errors_end(
     assert owners == [(0 if os.geteuid() == 0 else -1, gid)]
     assert written.stat().st_gid == gid
     assert not list((stops / "ithildin-data@1").glob("*.part"))
-    # The watchdog stops watching, and the container a killed client left is removed.
+    # The watchdog stops watching, and the container a killed client left is removed, and
+    # checked gone, before anything is read for the record.
     assert not (beats / "ithildin-data@1" / "heartbeat").exists()
-    assert runner.calls[-1] == ["docker", "rm", "--force", "ithildin-data-1"]
+    # Each Docker call is bounded, so a hung Docker still leaves the record.
+    bound = ["timeout", "--kill-after=5", "20"]
+    assert runner.calls[:2] == [
+        [*bound, "docker", "rm", "--force", "ithildin-data-1"],
+        [*bound, "docker", "inspect", "--type", "container", "ithildin-data-1"],
+    ]
 
 
 def test_a_link_planted_where_the_record_is_written_is_refused_and_its_target_untouched(
@@ -378,7 +392,54 @@ def test_a_stop_with_no_record_folder_still_forgets_the_beat_and_removes_the_con
         beats=tmp_path / "beat",
     )
     assert written is None
-    assert runner.calls[-1] == ["docker", "rm", "--force", "ithildin-supervisor"]
+    assert runner.calls[0][3:] == ["docker", "rm", "--force", "ithildin-supervisor"]
+
+
+# Docker's answer to an inspect of a container it does not hold.
+GONE = (1, "", "Error: No such container: ithildin-data-1\n")
+
+
+@pytest.mark.parametrize(
+    ("removal", "inspected", "gone", "inspects"),
+    [
+        ((0, ""), GONE, True, True),
+        # `docker run --rm` removed a container that ended, so the removal finds none.
+        ((1, "", "Error response from daemon: No such container: x\n"), GONE, True, True),
+        # A Docker that refuses the removal for another reason leaves the container.
+        ((1, "", "Error response from daemon: cannot remove container\n"), GONE, False, False),
+        # The inspect still finds it, as a removal that raced a start can leave.
+        ((0, ""), (0, "[{}]"), False, True),
+        # A Docker that does not answer the inspect proves nothing.
+        ((0, ""), (1, "", "Cannot connect to the Docker daemon\n"), False, True),
+        # A removal or an inspect that `timeout` ended proves nothing either.
+        ((124, ""), GONE, False, False),
+        ((0, ""), (124, ""), False, True),
+    ],
+    ids=[
+        "removed",
+        "already-gone",
+        "refused",
+        "still-there",
+        "inspect-fails",
+        "removal-timed-out",
+        "inspect-timed-out",
+    ],
+)
+def test_a_stop_record_says_removed_only_once_docker_holds_no_such_container(
+    tmp_path: Path, removal, inspected, gone: bool, inspects: bool
+) -> None:
+    stops, beats = _stop_folders(tmp_path)
+    runner = Runner({("docker", "rm"): removal, ("docker", "inspect"): inspected})
+    written = host.stopped(
+        "ithildin-data@1.service",
+        environ={"INVOCATION_ID": "abcdef0123"},
+        runner=runner,
+        stops=stops,
+        beats=beats,
+    )
+    assert written is not None
+    assert json.loads(written.read_text())["removed"] is gone
+    assert any(call[3:5] == ["docker", "inspect"] for call in runner.calls) is inspects
 
 
 # 2. The OnFailure handler
@@ -1286,3 +1347,20 @@ def test_the_credential_writer_pages_once_an_hour_while_its_timer_keeps_failing(
     assert cleared == f"ExecStartPost=/bin/rm -f {host.ALARMS}/{unit}.json"
     (tmp_path / "alarms" / f"{unit}.json").unlink()
     assert len(provisioning_page(tmp_path, unit, runs, now=1000.0 + host.REPEAT + 900)) == 1
+
+
+def test_both_docker_calls_fit_inside_every_stop_timeout_that_runs_the_stop_handler() -> None:
+    """A stop handler that systemd kills writes no record, so both calls end well before it does."""
+    longest = 2 * (host.DOCKER_WAIT + host.DOCKER_KILL_AFTER)
+    checked = 0
+    for unit in sorted((ROOT / "host").glob("*/systemd/*.service")):
+        text = unit.read_text()
+        if "ithildin_host.py stopped" not in text:
+            continue
+        (seconds,) = re.findall(r"^TimeoutStopSec=(\d+)s$", text, re.MULTILINE)
+        # Ten seconds are left for `systemctl show` and `journalctl`, which the record reads too.
+        assert longest + 10 <= int(seconds), unit
+        checked += 1
+    # Each of ci, shadow and paper runs it from nine units, so a unit that spells the call
+    # another way drops out of the filter and fails here.
+    assert checked == 27

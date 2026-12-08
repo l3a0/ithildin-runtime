@@ -68,6 +68,7 @@ from .latch import Latch
 from .lease import AccountLease, Holder
 from .order_path import Named, OrderPath, Shared, Unread, Unstored, judged, quietly, read_loss
 from .patience import Patience, Tries, code_of
+from .runner import Runner
 
 __all__ = ["Account", "Drilled", "StageRecord", "broker_at"]
 
@@ -122,6 +123,21 @@ StageRecord = (
 )
 
 
+def _holder(writer: str, release: str | None, run: str | None, runner: Runner | None) -> Holder:
+    """The lease's holder: the handler, its release and run, and its runner where it is whole."""
+    if runner is None or not runner.whole:
+        return Holder(writer, release=release, run=run)
+    return Holder(
+        writer,
+        release=release,
+        run=run,
+        vm=runner.vm,
+        boot=runner.boot,
+        container=runner.container,
+        restart_count=runner.restart_count,
+    )
+
+
 class Account:
     """The journal of one account, what its paths share, and the answers it still owes the journal.
 
@@ -131,7 +147,8 @@ class Account:
     waits between two tries of a store. `measured` is whether the clock is
     measured against the time servers, false for a backtest alone, and has no
     default, as `order_path.judged` says. `release` and `run` are what the
-    lease's holder records of the process.
+    lease's holder records of the process, and so is `runner` where the host
+    handed in every fact of it.
     """
 
     def __init__(
@@ -149,6 +166,7 @@ class Account:
         release: str | None = None,
         run: str | None = None,
         mode: Mode | str | None = None,
+        runner: Runner | None = None,
     ) -> None:
         self.alias = account
         self._mode = mode
@@ -177,7 +195,7 @@ class Account:
                 unstored=Unstored(journal, named, patience, storage.owner_step),
                 latch=Latch(account, journal, store, storage, patience, clock, lock),
                 lease=lease,
-                holder=Holder(writer, release=release, run=run),
+                holder=_holder(writer, release, run, runner),
                 measured=measured,
                 lock=lock,
             )

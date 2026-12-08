@@ -143,8 +143,10 @@ class LeaseLost(Halt):
 class Holder:
     """Who takes the lease: the handler, and what of its host and run it knows.
 
-    The VM, boot, container and restart count are `None` until the worker's
-    entry point hands them in (#200).
+    The VM, boot, container and restart count are the process's runner, as
+    `execution.runner.Runner` holds it, where the host handed in every fact of
+    it, and `None` otherwise, as in a backtest. The lease keeps no invocation,
+    which only the send stage's claim names.
     """
 
     handler: str

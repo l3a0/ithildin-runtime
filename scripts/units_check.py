@@ -41,6 +41,9 @@ Then it checks, in order, and stops at the first that fails.
    restarts and once at its limit. A stop record is written for each stop, root's
    and readable by the worker's group alone.
 6. Execution, which has no start limit, is crashed as many times and still runs.
+   Each start hands its container the VM, its name, its systemd invocation and
+   its restart count, and each crash leaves a stop record naming that
+   invocation, which says the container is removed.
 7. A supervised restart: the supervisor is crashed, its unit restarts it under
    its cap, and the store holds two start records of one boot.
 8. A worker whose settings are broken ends with 2, is not restarted, and its
@@ -83,6 +86,8 @@ REPOSITORY = "localhost:5000/ithildin-runtime"
 # The release table's `ci` row asks these two, and the host's pages go to the third.
 TIME_SERVERS = ("192.0.2.1", "192.0.2.2")
 PUSH = "192.0.2.3"
+# A stand-in EC2 instance id, of the form the provisioning step checks.
+VM = "i-0123456789abcdef0"
 WORKERS = ("data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring")
 INSTANCES = (1, 2)
 USERS = {
@@ -340,6 +345,8 @@ def provision(release: str) -> None:
     topic = f"https://{PUSH}/ithildin-ci"
     host = RUN / "host"
     (host / "push_topic").write_text(topic + "\n")
+    # The instance id the provisioning step reads from the metadata service, as a stand-in.
+    write(host / "instance", VM + "\n", 0)
     (host / "settings.toml").write_text(
         toml({"environment": "ci", "push_topic": str(host / "push_topic")})
     )
@@ -522,9 +529,29 @@ def cap_fails_the_unit(push: PushServer) -> None:
     say(f"5. restart {cap} of alpha@1 ran, crash {cap + 1} failed it, and its handler paged twice")
 
 
+def runner_facts(container: str) -> dict[str, str]:
+    """The four facts of its runner the unit handed `container`, by their variables' names."""
+    names = ("ITHILDIN_VM", "ITHILDIN_CONTAINER", "INVOCATION_ID", "ITHILDIN_RESTARTS")
+    env = json.loads(sh("docker", "inspect", container).stdout)[0]["Config"]["Env"] or []
+    pairs = dict(line.split("=", 1) for line in env if "=" in line)
+    return {name: pairs.get(name, "") for name in names}
+
+
 def execution_keeps_on() -> None:
     unit, container = "ithildin-execution@1.service", "ithildin-execution-1"
     for crashed in range(1, 5):
+        wait(f"{container} to run", lambda: running(container), 90)
+        facts = runner_facts(container)
+        expected = {
+            "ITHILDIN_VM": VM,
+            "ITHILDIN_CONTAINER": container,
+            "ITHILDIN_RESTARTS": str(crashed - 1),
+        }
+        if any(facts[name] != value for name, value in expected.items()):
+            raise CheckFailed(f"{container} was handed the wrong runner: {facts}")
+        invocation = facts["INVOCATION_ID"]
+        if len(invocation) != 32 or invocation != state_of(unit, "InvocationID"):
+            raise CheckFailed(f"{container}'s invocation is not its unit's: {facts}")
         crash(container)
         wait(
             f"restart {crashed} of execution@1",
@@ -533,8 +560,16 @@ def execution_keeps_on() -> None:
         )
         if state(unit)["ActiveState"] == "failed":
             raise CheckFailed(f"execution@1 failed after {crashed} crashes")
+        records = [r for r in stop_records(unit) if r.get("invocation") == invocation]
+        if len(records) != 1 or records[0].get("removed") is not True:
+            raise CheckFailed(
+                f"execution@1's stop of {invocation} left no removed record: {records}"
+            )
     wait("execution@1 to run again", lambda: active(unit) and running(container), 120)
-    say("6. execution@1 crashed 4 times, past every other unit's cap, and still runs")
+    say(
+        "6. execution@1 crashed 4 times, past every other unit's cap, and still runs, "
+        "and each stop record names its start and says its container is removed"
+    )
 
 
 def supervised_restart() -> None:

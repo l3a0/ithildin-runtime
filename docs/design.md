@@ -1242,22 +1242,42 @@ each counted limit.
 **No instance sends more for a send stage whose runner died.** Before
 its broker fetch, a send stage writes a create-only claim at
 `runs/<deployment>/<run>/<decision>/execution/send/claim.json` naming
-the handler running it: its VM, boot, container, restart count and
-handler. The entry that journals its planned orders names the same
+the handler running it: its VM, boot, container, systemd invocation,
+restart count and handler. The entry that journals its planned orders names the same
 handler. A send stage that finds a claim or a planned entry it did not
 write never syncs or plans for that decision, so two instances that
 both receive its event never both plan. Another instance, or the same
 one restarted, reads the claim rather than the planned entry to find
 the runner, and takes that send stage over only once its runner is
-gone. On the runner's own VM that means the host
-shows its container gone or restarted. From another VM it means the
-runner's VM counts as gone: no supervisor instance on it has written a
-heartbeat within the limit, or the Auto Scaling group reports it
-terminated, as [An environment scales out to a cluster of three VMs](architecture/07-deployment.md#rule-11-an-environment-scales-out-to-a-cluster-of-three-vms) says. Each worker instance runs under one fixed container name, its
+gone. On the runner's own VM, the runner is gone in three cases.
+
+1. The claim names this VM and another boot, since a VM runs one boot at a time.
+2. The claim names this VM, this boot and this container, and another
+   systemd invocation, since Docker refuses a second container of one name.
+3. The claim names this VM and this boot and another container, and that
+   unit's folder of stop records holds a record of the claim's invocation
+   that says the container is removed. The host writes that only once
+   `docker rm --force` has answered and Docker holds no such container, so
+   a record of a container a hung Docker left running reads as alive.
+
+From another VM it means the runner's VM counts as gone: no supervisor
+instance on it has written a heartbeat within the limit, or the Auto
+Scaling group reports it terminated, as [An environment scales out to a cluster of three VMs](architecture/07-deployment.md#rule-11-an-environment-scales-out-to-a-cluster-of-three-vms) says. Until
+[#11](https://github.com/l3a0/ithildin-runtime/issues/11) rules on that test, a claim from another VM reads as alive, and so
+does a claim with no runner fields, a missing record and a folder that
+cannot be read. The claim and the stop record keep their formats as the group
+grows past one VM, since that test matches on the VM and boot the claim
+already names. Each worker instance runs under one fixed container name, its
 component and its number, removed when it stops, so a gone container is a fact the host reports, not a guess
 from a stopped heartbeat. A send stage whose runner is alive is left to
 it, which also covers SQS handing a second instance a copy of the
-runner's message. An instance that starts, and one that receives a
+runner's message. The instance that finds that claim stores nothing. It
+reads the day's loss once and fires the stop only on a reading past it,
+then polls every 2 seconds for the stage's result and for whether the
+runner is gone. It returns a stored result unchanged, and it alarms once
+it has waited past 70 seconds and again each hour. A process built with
+no runner, such as a backtest, a replay or a test, never waits, since it
+runs one instance, and sends no alarm for a claim with no runner. An instance that starts, and one that receives a
 send stage's event, acts in this order:
 
 1. Check the kill switch, and if it is set take the account's lease and cancel every resting order in the account, stamped or not, journaling each cancel first. Then resume or start each sort that has no `sort_done` entry, as [How a sort runs](halts-and-drills.md#how-a-sort-runs) proposes.
@@ -1266,7 +1286,7 @@ send stage's event, acts in this order:
    cancel any accepted leg of a pair whose partner is not accepted,
    and write a halt as that send stage's
    result. It does this whether or not the supervisor has already
-   written a halt there. The leg's cancel aims to land before the cancel cutoff, and one that goes late is still sent and its refusal journaled. [#211](https://github.com/l3a0/ithildin-runtime/issues/211) builds this takeover and the leg's cancel in it. Until then a send stage that finds another call's claim cancels nothing and halts naming each leg, because the other call may still be sending. The replacements and planned cancels this step settles are [#272](https://github.com/l3a0/ithildin-runtime/issues/272)'s, since no plan holds one yet.
+   written a halt there. The leg's cancel aims to land before the cancel cutoff, and one that goes late is still sent and its refusal journaled. [#571](https://github.com/l3a0/ithildin-runtime/issues/571) builds this takeover and the leg's cancel in it. Until then a send stage that finds a gone runner's claim cancels nothing and halts naming each leg. The replacements and planned cancels this step settles are [#272](https://github.com/l3a0/ithildin-runtime/issues/272)'s, since no plan holds one yet.
 3. Write its restart record, if it restarted, and carry on with the
    next decision, which plans again from the book.
 
@@ -1780,8 +1800,8 @@ describes, and [#237](https://github.com/l3a0/ithildin-runtime/issues/237) build
 7. **Stopping drains the pool.** When the host stops the container, the loop
    stops receiving and lets each handler finish within the unit's stop
    timeout, beating while every busy handler reports, or whatever they do while the process holds a halt or a capture S3 has not stored. A loop that ends on a failure drains the same way.
-   1. A stop ends a handler's wait on the clock at once, so a handler waits that way only before it has written anything, as data's does for its decision time. It stores no result, not even a halt, because a stop is no fault in the decision, and any message the handler holds returns to the queue. A check, on another instance or when this one next starts, starts the decision again where it finds no result stored for it. The price is a decision due within the stop timeout, which this instance could have finished.
-   2. A handler that has written anything, a send stage's claim included, gets the stop timeout. A progress report never ends a handler on a stop, because that could fall between a broker's answer and its journal entry. `tests/test_stop_rule.py` lists the modules that wait on the clock, so a stage that adds a wait meets this rule in review. How a send stage waits after its claim is [#10](https://github.com/l3a0/ithildin-runtime/issues/10)'s.
+   1. A stop ends a handler's wait on the clock at once, so a handler waits that way only before it has written anything, as data's does for its decision time. The one exception is the send stage's wait on a live runner's claim, as [Who takes over a dead send stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says. That wait sends nothing, and before it has written only the answers the journal was owed and a loss stop's firing, which a rerun finds stored and does not repeat. It stores no result, not even a halt, because a stop is no fault in the decision, and any message the handler holds returns to the queue. A check, on another instance or when this one next starts, starts the decision again where it finds no result stored for it. The price is a decision due within the stop timeout, which this instance could have finished.
+   2. A handler that has written anything, a send stage's claim included, gets the stop timeout, apart from the wait on a live runner's claim that item 1 names. A progress report never ends a handler on a stop, because that could fall between a broker's answer and its journal entry. `tests/test_stop_rule.py` lists the modules that wait on the clock, so a stage that adds a wait meets this rule in review.
    3. A message whose handler did not finish, or whose item ended with no
       result stored or held, returns to the queue, and an execution send stage left unfinished is taken over as [Who takes over a dead send
       stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says.
@@ -2249,7 +2269,7 @@ Five rules keep a day of decisions safe.
       unfinished, the host restarts it within seconds, and the restarted
       execution sends nothing more for that decision, cancels any accepted leg whose
       partner was not accepted, and halts the decision, as [Who takes over a
-      dead send stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says. That cancel aims to land before the cancel cutoff, and one that goes late is still sent and its refusal journaled. [#211](https://github.com/l3a0/ithildin-runtime/issues/211) builds the restarted execution's cancel. Until then the restarted send stage cancels nothing and halts naming each leg, for a person to cancel at the broker.
+      dead send stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says. That cancel aims to land before the cancel cutoff, and one that goes late is still sent and its refusal journaled. [#571](https://github.com/l3a0/ithildin-runtime/issues/571) builds the restarted execution's cancel. Until then the restarted send stage cancels nothing and halts naming each leg, for a person to cancel at the broker.
    4. **What stays open is bounded, not undone.** A cancel that arrives after
       the cancel cutoff, or a closing auction that fills a leg only in part,
       can leave a pair with one leg filled. The risk gate checks each leg
@@ -4142,6 +4162,7 @@ withdrawal or transfer permission and how that was checked.
 | `GITHUB_RUN_NUMBER` and `GITHUB_RUN_ATTEMPT` | No | Every step of the `aws` job, set by GitHub, which the job passes into the test image's container | `tests/support/queues.py`, for the queue suite | Name each queue suite case's keys, as a run date the key builders accept |
 | Each environment's bucket, queue prefix, region, deployment, account alias and each strategy's schedule | No, names | The release's table, `ENVIRONMENTS` in `runtime/deployment.py`, which holds `shadow` and `ci` and takes each AWS environment's bucket, region, deployment and account alias from `ACCOUNTS` in `core/accounts.py`, the one copy the `ithildin` tool reads too. A row that names `OnOneMachine`, as `ci` does, keeps its store, queues and lake in folders its settings name, with no AWS, and names its own image repository. The mode follows from the environment. A schedule there stays outside its strategy's hash until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) folds it into the strategy's file | Every entry point, in `runtime/entry.py` | Name where an environment's blobs and events are, and when each strategy decides |
 | A VM's machine settings, the file `ITHILDIN_SETTINGS` names | No. It names the unit user's credential file and holds no credential | Memory-backed storage the VM's provisioning step writes, never a tracked file or a unit's settings: the environment's name, the mirror's directory, marketlake's bucket and prefix, the resolved release pin file, the local release file, the unit user's credential file, which is required on AWS, and the optional heartbeat file. A row on one machine takes a folder, pipes and lake in place of the credential and marketlake's bucket and prefix | Every entry point, through `runtime/settings.py`, once at its start | Say which environment the VM is in and where its machine paths are |
+| Execution's runner: `ITHILDIN_VM`, `ITHILDIN_CONTAINER`, `INVOCATION_ID` and `ITHILDIN_RESTARTS`, and the instance file `/run/ithildin/host/instance` | No. They name the VM, the container and its start, and hold no credential or account number | The instance file is memory-backed storage the provisioning step writes, root's alone, mode 0400, from the instance id the metadata service gives, and the settings step fails on an id of any other form. Execution's unit reads it, the restart count and systemd's invocation id at each start, empties any that fails its pattern, and hands the four to the container as environment variables | Execution, through `runtime/settings.py`, once at its start | Name the runner on the send stage's claim and the account's lease, so another instance can tell whether that runner is gone |
 | Each strategy's configuration, `<strategy>.toml` | No. It holds no secret and no hard cap. A limit in its `[risk]` section only tightens | `src/ithildinruntime/strategies/`, a tracked folder the release carries | `core`'s strategy reader, at each worker's start, for the strategies its deployment names | Set the strategy's instruments and each module's settings for it. The SHA-256 of its bytes is the hash every blob of the strategy records |
 
 ## Decisions
@@ -4786,7 +4807,7 @@ once rather than re-argued.
 | One hash combining every strategy's in a blob's header | A change to one strategy's file would name a new version on every strategy's blobs. The owner accepted one map from each strategy to its hash, as `## Decisions` records for 2026-11-22 |
 | Portfolio construction calling the cost model for each candidate trade | Each component is a process of its own, so every call would cross a process boundary. The owner accepted a cost schedule per strategy, as `## Decisions` records for 2026-11-22 |
 | A forecast per instrument, with the pair logic in portfolio construction | Two modules would have to know the legs are a pair, and could disagree on the hedge. The owner ruled for one basket per forecast, as `## Decisions` records for 2026-11-24 |
-| Planning again on a rerun of the send stage in one decision | A rerun could plan on a target the first attempt never saw, and send orders under ids the first plan used for others. The send stage journals its plan whole before anything is asked, and a rerun reuses that plan, as `## Decisions` records for 2026-11-25. Until [#211](https://github.com/l3a0/ithildin-runtime/issues/211) builds a takeover of a send stage that sends, a rerun halts at the claim |
+| Planning again on a rerun of the send stage in one decision | A rerun could plan on a target the first attempt never saw, and send orders under ids the first plan used for others. The send stage journals its plan whole before anything is asked, and a rerun reuses that plan, as `## Decisions` records for 2026-11-25. Until [#211](https://github.com/l3a0/ithildin-runtime/issues/211) builds a takeover of a send stage that sends, a rerun waits or halts at the claim |
 | Matching a fill by its order and quantity alone | Two real fills of one size would read as one repeat. Execution journals each fill under the broker's own fill id, as `## Decisions` records for 2026-11-25 |
 | Order ids from an order's place in a fresh plan | A rerun's fresh plan could give a place, and so an id, to another order than the first plan did. The ids come from the journaled plan, as `## Decisions` records for 2026-11-25 |
 | Planning on recover's read of the broker | The broker can move between recover and send. The send stage reads it afresh and halts on a difference, as `## Decisions` records for 2026-11-25 |

@@ -122,6 +122,7 @@ from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.close import CloseStage
 from ithildinruntime.execution.lease import MARGIN, PERIOD
 from ithildinruntime.execution.recover import RecoverStage
+from ithildinruntime.execution.runner import Runner
 from ithildinruntime.execution.send import SendStage
 from ithildinruntime.execution.start import StartSettle
 from ithildinruntime.execution.switch import KillSwitch
@@ -164,7 +165,8 @@ CLOSE_ROW = Stage(CLOSE_STAGE, StageKind.CAPTURING, inputs=(SEND_STAGE,), keeps_
 
 # How long the account's lease may be held while the kill switch's cancels wait on it, before
 # the wait alarms: twice the lease's period and its margin. That is one broker call for a live
-# send, and at most 35 seconds before a dead holder's lease can be taken over, twice over.
+# send, and at most 35 seconds before a dead holder's lease can be taken over, twice over. The
+# send stage's wait on a live call's claim alarms past the same bound, as its `WAITED_LONG`.
 HELD_AFTER = 2 * (PERIOD + MARGIN).total_seconds()
 
 # Alpaca's paper API. A live key pasted into paper's parameter reaches no live account here.
@@ -179,6 +181,10 @@ class ExecutionWorker:
     default. Two of these for one run draw two writers. `measured` says whether
     the clock is judged against the time servers, and `wait` waits for their
     first answers before each decision of the send stage. Neither has a default.
+    `runner` is the process's runner as the host handed it in, which the send
+    stage's claim and the account's lease name, and `stops` the folder of each
+    execution instance's stop records. A process built with neither, such as
+    a replay, has a send stage that never waits on another call's claim.
     """
 
     def __init__(
@@ -204,6 +210,8 @@ class ExecutionWorker:
         closed: bool = False,
         brokers: StoredBrokers | None = None,
         key: Callable[[], str] | None = None,
+        runner: Runner | None = None,
+        stops: Path | None = None,
     ) -> None:
         if brokers is not None and (
             Mode(mode) is not Mode.SHADOW or type(brokers) is not StoredBrokers
@@ -227,8 +235,11 @@ class ExecutionWorker:
             release=release,
             run=run,
             mode=mode,
+            runner=runner,
         )
         self._wait = wait
+        self._runner = runner
+        self._stops = stops
         made = (store, storage, account, clock, deployment, run, faults or Faults())
         # The replay's broker is chosen by this argument alone, on shadow alone.
         self._brokers: Callable[[datetime], Broker] | Halt = (
@@ -370,6 +381,8 @@ class ExecutionWorker:
             release=release,
             config_hashes=table.hashes_for(stage.name),
             wait=self._wait,
+            runner=self._runner,
+            stops=self._stops,
         )
 
     @property
@@ -416,7 +429,8 @@ class ExecutionWorker:
 
         A loss stop's blob that S3 has not stored keeps the process alive only
         where the loop holds the account's own `core.Storage`, so whatever
-        builds the two builds them over one (#200).
+        builds the two builds them over one, which `runtime.entry.one_storage`
+        checks.
         """
         ending = threading.Event()
         start = threading.Thread(
