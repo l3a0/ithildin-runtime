@@ -891,12 +891,18 @@ def test_a_broker_that_does_not_answer_halts_and_journals_nothing() -> None:
     assert made.store.blobs == before
 
 
-def test_an_error_a_pass_did_not_expect_is_caught_and_its_traceback_written(monkeypatch) -> None:
+@pytest.mark.parametrize("chained", [False, True], ids=["alone", "chained"])
+def test_an_error_a_pass_did_not_expect_is_caught_and_its_traceback_written(
+    monkeypatch, chained: bool
+) -> None:
+    """Every line of the traceback carries the mark, the blank lines of a chained one included."""
     err = io.StringIO()
     monkeypatch.setattr("sys.stderr", err)
     watch = SyncWatch(lambda alarm: pytest.fail(alarm.reason), "one", "step")
 
     def broken(ending: Callable[[], bool]) -> str:
+        if chained:
+            raise KeyError("a bug") from ValueError("its cause")
         raise KeyError("a bug")
 
     waits: list[float] = []
@@ -913,6 +919,7 @@ def test_an_error_a_pass_did_not_expect_is_caught_and_its_traceback_written(monk
     lines = err.getvalue().splitlines()
     assert lines and all(line.startswith("| ") for line in lines)
     assert "KeyError" in lines[-1]
+    assert ("| " in lines and "| ValueError: its cause" in lines) is chained
 
 
 # The alarm
