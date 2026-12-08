@@ -58,7 +58,6 @@ from ithildinruntime.runtime.supervisor.deadline import (
     DAY_ORDER_WINDOW,
     IN_DOUBT_LIMIT,
     IN_FLIGHT_AFTER_CLOSE,
-    STALL_AFTER_CLOSE,
 )
 from ithildinruntime.runtime.supervisor.match import (
     MATCH_CAUSE,
@@ -77,6 +76,7 @@ from tests.support.journals import (
     WRITER,
     Memory,
     add,
+    expired,
     opening,
     planned,
     read,
@@ -359,7 +359,8 @@ def test_an_ended_orders_later_acknowledgement_still_moves_the_window(case: Case
     case.match().run()
     (alarm,) = case.raised
     start, end = later, later + DAY_ORDER_WINDOW
-    assert f"past its window from {start:%H:%M:%S}Z to {end:%H:%M:%S}Z" in alarm.reason
+    window = f"window from {start:%Y-%m-%dT%H:%M:%S}Z to {end:%Y-%m-%dT%H:%M:%S}Z"
+    assert window in alarm.reason
 
 
 def test_a_send_result_stored_after_the_last_acknowledgement_moves_the_window(case: Case) -> None:
@@ -383,8 +384,7 @@ def test_a_decision_whose_send_result_is_not_stored_stays_in_flight_until_one_is
     order = planned(1, 5)
     case.decide(order, ref=case.publish())
     case.route("Acknowledged", order, acked=ACKED)
-    stall = CLOSE + STALL_AFTER_CLOSE
-    case.at = stall - timedelta(seconds=1)
+    case.at = AT + timedelta(days=1)
     match = case.match()
     match.run()
     assert case.halts() == [] and case.raised == []
@@ -400,36 +400,32 @@ def test_a_decision_whose_send_result_is_not_stored_stays_in_flight_until_one_is
     assert len(case.halts()) == 1
 
 
-STALLED = [(timedelta(seconds=-1), False), (timedelta(0), True)]
-
-
-@pytest.mark.parametrize(("after", "halted"), STALLED)
-def test_a_send_result_still_not_stored_an_hour_past_the_close_holds_the_decision_no_longer(
-    case: Case, after: timedelta, halted: bool
+def test_a_decision_whose_send_result_is_never_stored_is_judged_once_its_orders_end(
+    case: Case,
 ) -> None:
     order = planned(1, 5)
     case.decide(order, ref=case.publish())
     case.route("Acknowledged", order, acked=ACKED)
-    # The supervisor's stall an hour past the close stores no result, so nothing else will.
-    case.at = CLOSE + STALL_AFTER_CLOSE + after
+    # The supervisor's stall stores no result, and the next session's recover journals the end.
+    case.at = AT + timedelta(days=1)
+    add(case.journal, expired(order.client_order_id, 0), case.at)
     match = case.match()
     match.run()
-    assert bool(case.halts()) is halted
-    assert match.through == (case.journal.head().seq if halted else DECIDED - 1)
-    if halted:
-        (alarm,) = case.raised
-        assert SENT in alarm.reason and "was never stored" in alarm.reason
+    assert case.halts() == [] and case.raised == []
+    assert match.through == case.journal.head().seq
 
 
-def test_a_send_result_stored_in_time_names_no_missing_result(case: Case) -> None:
-    order = planned(1, 5)
-    case.decide(order, ref=case.publish())
-    case.route("Acknowledged", order, acked=ACKED)
+def test_a_strategy_whose_orders_are_all_on_the_close_names_no_window(case: Case) -> None:
+    day, close = planned(1, 5), _moc(2, 3, strategy=OTHER)
+    case.decide(day, close, ref=case.publish())
     case.sent(ACKED)
-    case.at = CLOSE + STALL_AFTER_CLOSE
+    case.route("Acknowledged", day, acked=ACKED)
+    case.at = CLOSE + IN_FLIGHT_AFTER_CLOSE
     case.match().run()
-    (alarm,) = case.raised
-    assert "never stored" not in alarm.reason
+    reasons = {alarm.reason for alarm in case.raised}
+    (on_close,) = (reason for reason in reasons if close.client_order_id in reason)
+    (daily,) = (reason for reason in reasons if day.client_order_id in reason)
+    assert "day order's window" in daily and "day order's window" not in on_close
 
 
 def test_a_store_that_cannot_say_when_it_stored_the_result_stops_the_match(case: Case) -> None:

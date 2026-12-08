@@ -39,11 +39,10 @@ in flight for `DAY_ORDER_WINDOW` from the later of its decision's last
 acknowledgement, the newest `acked_at` of any order the decision planned, and
 the time the store stored the decision's send result, which `head` gives. While
 that result is not stored, the decision stays in flight. A takeover of the send
-stage or the supervisor's halt of the run stores one, and the supervisor's stall
-an hour past the close stores none. So from `STALL_AFTER_CLOSE` past the
-decision's session's close, a result still not stored no longer holds the
-decision, the window counts from its last acknowledgement alone, and each
-unmatched request's reason names the result. The window counts from the
+stage or the supervisor's halt of the run stores one. The supervisor's stall an
+hour past the close stores none, and its page names the missing result. Then
+the next session's recover journals each order's end, and a decision whose
+orders have all ended is judged without its send result. The window counts from the
 decision's last acknowledgement rather than each order's own, because the match
 judges nothing while any order of the decision is pending, so an order
 acknowledged at once would run out its window while a second order's lookup ran.
@@ -127,12 +126,7 @@ from ithildinruntime.core.broker_step import site_step
 from ithildinruntime.journal import DOUBTFUL, ENDED, OPEN, DecisionEntry, Journal, View
 
 from .alarms import OUTCOME_MISMATCH
-from .deadline import (
-    DAY_ORDER_WINDOW,
-    IN_DOUBT_LIMIT,
-    IN_FLIGHT_AFTER_CLOSE,
-    STALL_AFTER_CLOSE,
-)
+from .deadline import DAY_ORDER_WINDOW, IN_DOUBT_LIMIT, IN_FLIGHT_AFTER_CLOSE
 from .hold import who, write_halts
 
 __all__ = [
@@ -154,6 +148,8 @@ _PENDING = DOUBTFUL | {OrderState.CANCEL_SENT}
 # The states of an order the broker acknowledged and holds working, whose request on the close stays
 # in flight to the next session's close.
 _WORKING = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED})
+# How a mismatch's reason writes a day order's window.
+_UTC = "%Y-%m-%dT%H:%M:%SZ"
 
 
 @dataclass(frozen=True)
@@ -201,25 +197,16 @@ def window_start(
     the store stored the decision's send result. `head`'s `BlobMissing`, a
     result not stored yet, is raised, and so is any other error.
     """
-    acked = _acked(entry, view)
-    if not acked:
-        return None
-    return max(*acked, head(_send_result(entry)).stored_at)
-
-
-def _acked(entry: DecisionEntry, view: View) -> list[datetime]:
-    """The `acked_at` of each of the entry's orders the broker acknowledged."""
-    return [
+    acked = [
         order.acked_at
         for intent in entry.orders
         if (order := view.orders.get(intent.client_order_id)) is not None
         and order.acked_at is not None
     ]
-
-
-def _send_result(entry: DecisionEntry) -> str:
-    """The key of the decision's send result."""
-    return result_key(entry.deployment, entry.run, entry.decision_at, SEND_STAGE)
+    if not acked:
+        return None
+    key = result_key(entry.deployment, entry.run, entry.decision_at, SEND_STAGE)
+    return max(*acked, head(key).stored_at)
 
 
 def judge(
@@ -240,12 +227,10 @@ def judge(
     `read` gets a blob's bytes. Its `BlobMissing` reads as a file not stored, and any other
     error is raised, since the match cannot judge what it cannot read. `head` gives
     when a blob was stored, which a day order's window reads as `window_start` says,
-    and its `BlobMissing` holds the decision in flight until `STALL_AFTER_CLOSE` past
-    its session's close, when the window counts from the last acknowledgement alone.
+    and its `BlobMissing` holds the decision in flight.
     """
     started: datetime | None = None
     read_start = False
-    unstored: str | None = None
     for intent in entry.orders:
         order = view.orders.get(intent.client_order_id)
         if order is not None and order.state in ENDED:
@@ -258,13 +243,8 @@ def judge(
             try:
                 started = window_start(entry, view, head)
             except BlobMissing:
-                # The send result is not stored yet, so the window has not started. An hour
-                # past the close the supervisor stalls, which stores no result, so nothing is
-                # left to wait for and the window counts from the last acknowledgement.
-                if now < sessions.opened_by(entry.decision_at).close + STALL_AFTER_CLOSE:
-                    return None
-                started = max(_acked(entry, view))
-                unstored = _send_result(entry)
+                # The send result is not stored yet, so the window has not started.
+                return None
         if now < in_flight_until(
             intent.time_in_force, entry.decision_at, sessions, working=working, started=started
         ):
@@ -272,19 +252,20 @@ def judge(
     published, everyone = _published(entry, read)
     copied = {target.strategy: target for target in entry.targets}
     planned: dict[str, list[str]] = defaultdict(list)
+    daily: set[str] = set()
     for intent in entry.orders:
         planned[intent.strategy].append(intent.client_order_id)
+        if intent.time_in_force is not TimeInForce.CLS:
+            daily.add(intent.strategy)
     strategies = sorted(
         set(copied) | set(planned) | set(published or {}) | (set(table) if everyone else set())
     )
     found = []
     for strategy in strategies:
         why = everyone or _why(strategy, copied, planned[strategy], published or {}, view)
-        if why is not None and started is not None and planned[strategy]:
+        if why is not None and started is not None and strategy in daily:
             ended = started + DAY_ORDER_WINDOW
-            why = f"{why}, past its window from {started:%H:%M:%S}Z to {ended:%H:%M:%S}Z"
-        if why is not None and unstored is not None and planned[strategy]:
-            why = f"{why}, and the decision's send result {unstored} was never stored"
+            why = f"{why}, past its day order's window from {started:{_UTC}} to {ended:{_UTC}}"
         if why is not None:
             found.append(Unmatched(seq, entry.run, entry.decision_at, strategy, why))
     return len(strategies), found
