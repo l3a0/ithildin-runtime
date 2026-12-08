@@ -38,11 +38,9 @@ until `IN_FLIGHT_AFTER_CLOSE` past its session's close. A day order's request is
 in flight for `DAY_ORDER_WINDOW` from the later of its decision's last
 acknowledgement, the newest `acked_at` of any order the decision planned, and
 the time the store stored the decision's send result, which `head` gives. While
-that result is not stored, the decision stays in flight. A takeover of the send
-stage or the supervisor's halt of the run stores one. The supervisor's stall an
-hour past the close stores none, and its page names the missing result. Then
-the next session's recover journals each order's end, and a decision whose
-orders have all ended is judged without its send result. The window counts from the
+that result is not stored, the decision stays in flight, unless every order of it
+has ended. The supervisor's stall an hour past the close stores none, and its
+page names the missing result. The window counts from the
 decision's last acknowledgement rather than each order's own, because the match
 judges nothing while any order of the decision is pending, so an order
 acknowledged at once would run out its window while a second order's lookup ran.
