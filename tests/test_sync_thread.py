@@ -313,7 +313,8 @@ def test_a_pass_looks_up_no_cancel_by_the_brokers_id_left_pending() -> None:
         switch(made)(lambda: None)
     (row,) = made.view().pending_rows
     made.faults = Faults()
-    made.broker().cancel(foreign)
+    sim = made.broker()
+    sim.cancel(foreign)
     del made.store.blobs[kill_switch_key(ACCOUNT)]
     made.clock.at = DECIDED + timedelta(seconds=90)
     fee = BrokerRecord("sim-r-1", RecordKind.FEE, Decimal("-0.05"), None, DECIDED, DECIDED, ())
@@ -327,7 +328,8 @@ def test_a_pass_looks_up_no_cancel_by_the_brokers_id_left_pending() -> None:
 def stray_cancel() -> SendWorld:
     """A resting order the broker cancelled where no cancel of the platform's asked it to."""
     made = world(order='[execution]\norder = "market_on_close"\n')
-    made.broker().cancel(made.view().orders[order_id(CHAN, DECIDED, 1)].broker_order_id)
+    sim = made.broker()
+    sim.cancel(made.view().orders[order_id(CHAN, DECIDED, 1)].broker_order_id)
     return made
 
 

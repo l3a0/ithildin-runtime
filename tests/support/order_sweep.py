@@ -90,6 +90,10 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     # The simulated broker's cancel, which a test calls by hand as a person at the broker's site
     # would, so the pass's next read no longer lists a row whose cancel by its id is unsettled.
     ("tests/test_row_cancel.py", "call"): frozenset({"sim.cancel"}),
+    # The simulated broker's cancel, which a test calls by hand as a person at the broker's site
+    # would, so the sync thread's pass meets an order cancelled where no cancel of the platform's
+    # asked, and a row whose cancel by its id is still pending.
+    ("tests/test_sync_thread.py", "call"): frozenset({"sim.cancel"}),
     # The path's own cancel of one leg of a whole pair, which a test calls as a kill switch's pass
     # leaves a pair whose other cancel the broker refused, so a later start finds a lone leg.
     ("tests/test_send_takeover.py", "call"): frozenset({"path.cancel"}),
