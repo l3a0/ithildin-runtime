@@ -8,11 +8,12 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
    it is handed and none by default. Test 2 of #4 hands it the ones it replays.
 2. Shadow trades through the same simulated broker, over the store the entry
    point hands it, which is `S3Store`. It takes its faults at each build of the
-   broker, for each decision and each kill switch pass, from the run's own
-   faults blob, which `_drilled` reads and only the owner writes. An absent
-   blob names no fault. A blob that cannot be read or names a fault wrongly
-   halts the decision it is read for, and the kill switch's pass runs with no
-   fault instead on any error, so a drill never stops a cancel. Each decision a blob shaped
+   broker, for each decision, each kill switch pass and each sync thread pass,
+   from the run's own faults blob, which `_drilled` reads and only the owner
+   writes. An absent blob names no fault. A blob that cannot be read or names a
+   fault wrongly halts the decision it is read for, and the kill switch's pass
+   and the sync thread's pass run with no fault instead on any error, so a
+   drill never stops a cancel. Each decision a blob shaped
    names it by its SHA-256 in every header it writes. A shadow run handed
    faults through the constructor halts instead, so a fault meant for a test
    never reaches shadow by that route.
@@ -28,7 +29,8 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
    no live account. It reads the broker key at each build of the broker, so a
    key rotated between sessions needs no restart. A build, and so a read,
    comes at recover and at send of each decision, at the read after the
-   close, and at each pass of a pulled kill switch. A
+   close, at each pass of a pulled kill switch, and at each pass of the sync
+   thread that finds its decision's send result stored, about once a minute. A
    key that cannot be read, or that is not the JSON object of `key_id` and
    `secret_key`, halts the decision it is read for under `KEY_UNREADABLE`,
    naming the error's code alone and no part of the value. A run handed no
@@ -126,9 +128,10 @@ from ithildinruntime.execution.runner import Runner
 from ithildinruntime.execution.send import SendStage
 from ithildinruntime.execution.start import StartSettle
 from ithildinruntime.execution.switch import KillSwitch
+from ithildinruntime.execution.sync_thread import SyncPass, SyncThread, SyncWatch
 from ithildinruntime.risk import Gate
 
-from .loop import Kept, ReceiveLoop, Stage, Table
+from .loop import Beside, Kept, ReceiveLoop, Stage, Table
 
 __all__ = [
     "CLOSE_ROW",
@@ -172,6 +175,9 @@ HELD_AFTER = 2 * (PERIOD + MARGIN).total_seconds()
 
 # Alpaca's paper API. A live key pasted into paper's parameter reaches no live account here.
 PAPER_URL = "https://paper-api.alpaca.markets"
+# How long the process waits for the sync thread once the loop has ended, in seconds, before its
+# last settle. `run` says why it stays well under the watchdog's 30 seconds.
+_SYNC_JOIN = 10.0
 
 
 class ExecutionWorker:
@@ -342,6 +348,30 @@ class ExecutionWorker:
             stops=stops,
             strategies=table.strategies if self.send is not None else None,
         )
+        # The sync thread, over the kill switch's broker too, so a drill's faults blob that cannot
+        # be read stops no pass. A run with no send stage stores no send result to sync after.
+        sync_brokers: Callable[[datetime], Broker] | Halt = switch_brokers
+        if self.send is None:
+            sync_brokers = Halt("the stage table runs no send stage")
+        self.sync = SyncPass(
+            self.account,
+            sync_brokers,
+            storage,
+            clock,
+            decisions=decisions,
+            deployment=deployment,
+            run=run,
+            release=release,
+            config_hashes=dict(hashes),
+        )
+        named = runner.container if runner is not None and runner.container else None
+        self._watch = SyncWatch(
+            lambda alarm: self.account.alarm(alarm, lambda: None),
+            named or f"the instance whose writer is {writer[:8]}",
+            self._owner_step,
+        )
+        # Set when this worker stores a send result, or when the process ends, so the sync wakes.
+        self._wake = threading.Event()
 
     def _key_alarm(self, alarm: Alarm) -> None:
         """Page that paper's broker key could not be read, before the decision halts."""
@@ -411,6 +441,17 @@ class ExecutionWorker:
             held_after=HELD_AFTER,
         )
 
+    @property
+    def beside(self) -> Beside:
+        """What the loop runs beside its handlers: the sync's alarm, and its wake on a result."""
+        return Beside(tick=self._watch.tick, stored=self._stored)
+
+    def _stored(self, stage: str, at: datetime) -> None:
+        """Wake the sync once the loop has stored a send result, so a fill reaches the journal at
+        once."""
+        if stage == SEND_STAGE:
+            self._wake.set()
+
     def run(self, loop: ReceiveLoop) -> None:
         """Run the loop to its end, then store what the journal still lacks.
 
@@ -420,6 +461,12 @@ class ExecutionWorker:
         the kill switch has started and its heartbeat runs, and no lookup holds
         either back. Any fault it meets pages once, under `START_FAULT`, and the
         loop goes on. No lookup starts once the loop has ended.
+
+        Beside it too, on a thread of its own from the same moment, the sync
+        thread journals the broker's fills about once a minute between a
+        decision's send result and the next decision, as
+        `execution/sync_thread.py` says. Once the loop ends, the worker waits
+        for it at most `_SYNC_JOIN` seconds before the last settle.
 
         An answer of a broker's that the journal has not taken is known to this
         process alone. So the worker pages before its last tries, naming each
@@ -441,11 +488,34 @@ class ExecutionWorker:
             target=self._start, args=(loop, ending), name="execution-start", daemon=True
         )
         start.start()
+        sync = threading.Thread(
+            target=self._sync, args=(loop, ending), name="execution-sync", daemon=True
+        )
+        sync.start()
         try:
             loop.run()
         finally:
             ending.set()
+            self._wake.set()
+            # Nothing beats once the loop has ended, and the host's watchdog kills a worker whose
+            # heartbeat is 30 seconds old, so the wait stays well under that. A pass still running
+            # then starts no further step, a journal write lands whole or not at all, and the
+            # settle's own writes take entry numbers beside it.
+            sync.join(_SYNC_JOIN)
             self._settle()
+
+    def _sync(self, loop: ReceiveLoop, ending: threading.Event) -> None:
+        """Run the sync thread's passes once the loop has started, until the process ends."""
+        while not loop.wait_started(1.0):
+            if ending.is_set():
+                return
+
+        def wait(seconds: float) -> bool:
+            self._wake.wait(seconds)
+            self._wake.clear()
+            return ending.is_set()
+
+        SyncThread(self.sync, self._watch, wait=wait, ending=ending.is_set).run()
 
     def _start(self, loop: ReceiveLoop, ending: threading.Event) -> None:
         """Run the start's lookups once the loop has started, and page any fault they meet."""
@@ -729,17 +799,20 @@ class _Shadow:
     """Shadow's broker for each decision, with the faults its run's faults blob names then.
 
     The blob is read at each build, so one the owner writes while the worker
-    runs reaches the next decision and the next pass of the kill switch. An
-    absent blob names no fault. `drilled` gives the blob's key and SHA-256
-    with the broker, so each decision it shaped names it in its headers.
+    runs reaches the next decision and the next pass of the kill switch or the
+    sync thread. An absent blob names no fault. `drilled` gives the blob's key
+    and SHA-256 with the broker, so each decision it shaped names it in its
+    headers.
     Where the blob cannot be read or names a fault wrongly, a strict build
-    halts the decision, and a lenient one, the kill switch's, builds the
-    broker with no fault on any error, because nothing a drill writes may stop
-    a cancel.
+    halts the decision, and a lenient one, the kill switch's and the sync
+    thread's, builds the broker with no fault on any error, because nothing a
+    drill writes may stop a cancel.
 
-    The blob names only lost cancel confirmations, each ending at its own
-    time, as `read_drill` says, so a restarted worker, whose log has a new writer,
-    reads the same faults and ends them at the same time.
+    The blob names lost cancel confirmations and a failure of every read of the
+    fills, each ending at its own time, and orders that rest unfilled, as
+    `read_drill` says, so a restarted
+    worker, whose log has a new writer, reads the same faults and ends them at
+    the same time.
     """
 
     def __init__(
@@ -801,10 +874,11 @@ class StoredAnswers:
       order the stages read the broker: recover's `account.json`, then the
       `broker-read-<n>.json` the send stage's sync used.
     - `lookups` holds each `lookup-<n>.json` either stage stored, in the order
-      they were stored. A lookup of execution's start or of the kill switch's
-      pass is not one of them, because its file name begins with the time of
-      the start or the pass, as `core.start_lookup_key` and
-      `core.switch_capture_key` build it.
+      they were stored. A lookup of execution's start, of the kill switch's
+      pass or of the sync thread's pass is not one of them, because its file
+      name begins with the time of the start or the pass, as
+      `core.start_lookup_key`, `core.switch_capture_key` and
+      `core.sync_capture_key` build it.
     """
 
     account: str

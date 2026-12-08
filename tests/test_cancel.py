@@ -307,7 +307,7 @@ def test_a_cancel_that_finds_the_lease_absent_stores_its_halt_takes_over_and_goe
 
 def _record(state: OrderState = OrderState.CANCEL_SENT, filled: str = "0") -> OrderRecord:
     intent = OrderIntent(FIRST, CHAN, GLD, Decimal(3), OrderType.MARKET_ON_CLOSE, TimeInForce.CLS)
-    return OrderRecord(intent, 3, state, "b-1", Decimal(filled), (), close_of(FULL), None)
+    return OrderRecord(intent, 3, state, "b-1", Decimal(filled), (), close_of(FULL), None, None)
 
 
 def _copy(order: OrderRecord, **changes: object) -> BrokerOrder:

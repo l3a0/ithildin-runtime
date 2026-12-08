@@ -34,9 +34,19 @@ entry for one order never reaches the match, because the journal's fold refuses
 it and every reader's view halts.
 
 **When a request leaves flight.** A market-on-close order's request is in flight
-until `IN_FLIGHT_AFTER_CLOSE` past its session's close, and any other order's
-until its decision plus `IN_DOUBT_LIMIT`. A market-on-close order the broker
-acknowledged and has not ended, `Acknowledged` or `PartlyFilled`, stays in
+until `IN_FLIGHT_AFTER_CLOSE` past its session's close. A day order's request is
+in flight for `DAY_ORDER_WINDOW` from the later of its decision's last
+acknowledgement, the newest `acked_at` of any order the decision planned, and
+the time the store stored the decision's send result, which `head` gives. While
+that result is not stored, a decision with an acknowledged order stays in flight,
+unless every day order of it has ended. The supervisor's stall an hour past the close
+stores none, and its page names the missing result. The window counts from the
+decision's last acknowledgement rather than each order's own, because the match
+judges nothing while any order of the decision is pending, so an order
+acknowledged at once would run out its window while a second order's lookup ran.
+A day order of a decision that has no acknowledged order is in flight until its
+decision plus `IN_DOUBT_LIMIT`. A market-on-close order the broker acknowledged
+and has not ended, `Acknowledged` or `PartlyFilled`, stays in
 flight until `IN_FLIGHT_AFTER_CLOSE` past the next session's close, in every
 mode. The simulated broker fills one only at the first call after the close
 that reads the close's price, which on shadow is the next decision's recover,
@@ -88,6 +98,7 @@ from ithildinruntime.core import (
     MATCH_EVERY,
     PORTFOLIO_STAGE,
     RUN_RECORD_FORMAT,
+    SEND_STAGE,
     TARGET_OUTPUT,
     BlobMissing,
     BlobStore,
@@ -98,6 +109,7 @@ from ithildinruntime.core import (
     OrderState,
     SessionTable,
     Storage,
+    StoredBlob,
     TargetPortfolio,
     TimeInForce,
     decode_output,
@@ -105,13 +117,14 @@ from ithildinruntime.core import (
     match_key,
     newest_match,
     output_key,
+    result_key,
     sha256_of,
 )
 from ithildinruntime.core.broker_step import site_step
 from ithildinruntime.journal import DOUBTFUL, ENDED, OPEN, DecisionEntry, Journal, View
 
 from .alarms import OUTCOME_MISMATCH
-from .deadline import IN_DOUBT_LIMIT, IN_FLIGHT_AFTER_CLOSE
+from .deadline import DAY_ORDER_WINDOW, IN_DOUBT_LIMIT, IN_FLIGHT_AFTER_CLOSE
 from .hold import who, write_halts
 
 __all__ = [
@@ -121,6 +134,7 @@ __all__ = [
     "Unmatched",
     "in_flight_until",
     "judge",
+    "window_start",
 ]
 
 # The cause a strategy's halt on a mismatch names, in its key and its blob.
@@ -132,6 +146,8 @@ _PENDING = DOUBTFUL | {OrderState.CANCEL_SENT}
 # The states of an order the broker acknowledged and holds working, whose request on the close stays
 # in flight to the next session's close.
 _WORKING = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED})
+# How a mismatch's reason writes a day order's window.
+_UTC = "%Y-%m-%dT%H:%M:%SZ"
 
 
 @dataclass(frozen=True)
@@ -146,18 +162,49 @@ class Unmatched:
 
 
 def in_flight_until(
-    tif: TimeInForce, decided: datetime, sessions: SessionTable, *, working: bool = False
+    tif: TimeInForce,
+    decided: datetime,
+    sessions: SessionTable,
+    *,
+    working: bool = False,
+    started: datetime | None = None,
 ) -> datetime:
     """When a request whose order stands for `tif` leaves flight, for a decision at `decided`.
 
     `working` says the broker acknowledged the order and holds it working.
+    `started` is when a day order's window starts, the later of the decision's
+    last acknowledgement and the time its send result was stored, or `None`
+    where no order of the decision was acknowledged.
     """
     if tif is TimeInForce.CLS:
         session = sessions.opened_by(decided)
         if working:
             session = sessions.after(session.day)
         return session.close + IN_FLIGHT_AFTER_CLOSE
+    if started is not None:
+        return started + DAY_ORDER_WINDOW
     return decided + IN_DOUBT_LIMIT
+
+
+def window_start(
+    entry: DecisionEntry, view: View, head: Callable[[str], StoredBlob]
+) -> datetime | None:
+    """When a day order's window starts for the `decision` entry, or `None` with no order acked.
+
+    It is the later of the newest `acked_at` of the entry's orders and the time
+    the store stored the decision's send result. `head`'s `BlobMissing`, a
+    result not stored yet, is raised, and so is any other error.
+    """
+    acked = [
+        order.acked_at
+        for intent in entry.orders
+        if (order := view.orders.get(intent.client_order_id)) is not None
+        and order.acked_at is not None
+    ]
+    if not acked:
+        return None
+    key = result_key(entry.deployment, entry.run, entry.decision_at, SEND_STAGE)
+    return max(*acked, head(key).stored_at)
 
 
 def judge(
@@ -168,6 +215,7 @@ def judge(
     sessions: SessionTable,
     read: Callable[[str], bytes],
     table: Sequence[str],
+    head: Callable[[str], StoredBlob],
 ) -> tuple[int, list[Unmatched]] | None:
     """How many strategy targets the `decision` entry `seq` holds, and each with no outcome.
 
@@ -175,8 +223,12 @@ def judge(
     deployment's strategies, each judged where the entry names no file portfolio
     wrote, since the entry is execution's and cannot vouch for what it left out.
     `read` gets a blob's bytes. Its `BlobMissing` reads as a file not stored, and any other
-    error is raised, since the match cannot judge what it cannot read.
+    error is raised, since the match cannot judge what it cannot read. `head` gives
+    when a blob was stored, which a day order's window reads as `window_start` says,
+    and its `BlobMissing` holds the decision in flight.
     """
+    started: datetime | None = None
+    read_start = False
     for intent in entry.orders:
         order = view.orders.get(intent.client_order_id)
         if order is not None and order.state in ENDED:
@@ -184,21 +236,34 @@ def judge(
         if order is not None and order.state in _PENDING:
             return None
         working = order is not None and order.state in _WORKING
+        if intent.time_in_force is not TimeInForce.CLS and not read_start:
+            read_start = True
+            try:
+                started = window_start(entry, view, head)
+            except BlobMissing:
+                # The send result is not stored yet, so the window has not started.
+                return None
         if now < in_flight_until(
-            intent.time_in_force, entry.decision_at, sessions, working=working
+            intent.time_in_force, entry.decision_at, sessions, working=working, started=started
         ):
             return None
     published, everyone = _published(entry, read)
     copied = {target.strategy: target for target in entry.targets}
     planned: dict[str, list[str]] = defaultdict(list)
+    daily: set[str] = set()
     for intent in entry.orders:
         planned[intent.strategy].append(intent.client_order_id)
+        if intent.time_in_force is not TimeInForce.CLS:
+            daily.add(intent.strategy)
     strategies = sorted(
         set(copied) | set(planned) | set(published or {}) | (set(table) if everyone else set())
     )
     found = []
     for strategy in strategies:
         why = everyone or _why(strategy, copied, planned[strategy], published or {}, view)
+        if why is not None and started is not None and strategy in daily:
+            ended = started + DAY_ORDER_WINDOW
+            why = f"{why}, past its day order's window from {started:{_UTC}} to {ended:{_UTC}}"
         if why is not None:
             found.append(Unmatched(seq, entry.run, entry.decision_at, strategy, why))
     return len(strategies), found
@@ -318,7 +383,16 @@ class Match:
         found: list[Unmatched] = []
         for seq in sorted(s for s in view.decisions if s > self._through):
             entry = view.decisions[seq]
-            judged = judge(seq, entry, view, now, self._sessions, self._store.get, self._strategies)
+            judged = judge(
+                seq,
+                entry,
+                view,
+                now,
+                self._sessions,
+                self._store.get,
+                self._strategies,
+                self._store.head,
+            )
             if judged is None:
                 through = seq - 1
                 break

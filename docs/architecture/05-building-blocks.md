@@ -242,10 +242,14 @@ never shares the paper account's lease.
    will. A fault changes an order as it enters, or what the account does, and
    none holds randomness. The account's own checks answer a repeated id, a wrong
    type and zero shares, and `reject` gives a fixed rejection. On shadow a drill
-   hands it one fault alone, a cancel whose confirmation is lost, through the
-   run's faults blob, ending at a UTC time no later than its order's cancel
-   cutoff, as
+   hands it three faults alone, through the run's faults blob. One is a cancel
+   whose confirmation is lost, ending at a UTC time no later than its order's
+   cancel cutoff, as
    [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch)
+   says. Another rests one decision's orders unfilled, as
+   [Drill the day order's window on shadow](../what-a-person-runs.md#drill-the-day-orders-window-on-shadow)
+   says. The third fails every read of the broker's fills until a UTC time, as
+   [Drill the sync thread's alarm on shadow](../what-a-person-runs.md#drill-the-sync-threads-alarm-on-shadow)
    says.
 5. **It is reached as any broker is.** `OrderPath` alone submits to it, in `src/`
    and in the tests, through a relay where a test needs the clock to move first,
@@ -639,6 +643,7 @@ classDiagram
         +list entries
         +datetime or None sent_at
         +datetime or None cancel_at
+        +datetime or None acked_at
     }
     class OrderEntry {
         +int seq
@@ -1554,7 +1559,7 @@ A fill that carries a correction identifier is refused as a `fill`, and recover 
 
 ##### How a broker's record and what the platform did not send are kept
 
-A broker moves cash on its own, and an order or a fill can reach the account that the platform never sent. Recover, the send stage and the read after the close each sort them into entries with `execution/outside.py`, through `execution/sync.py`'s one read, and the fold reads four kinds for them.
+A broker moves cash on its own, and an order or a fill can reach the account that the platform never sent. Recover, the send stage, the sync thread and the read after the close each sort them into entries with `execution/outside.py`, through `execution/sync.py`'s one read, and the fold reads four kinds for them.
 
 1. `outside_record` holds a fee, debit interest or a dividend inside its range, which moves the book's cash by its amount. `View.records` holds each by the broker's record id, and an identical repeat is skipped.
 2. `unmatched_record`, `unmatched_fill` and `unmatched_order` each hold what no rule lets reach a book, kept as it came, with the platform's own words for why. `View.unmatched` holds each, and the book halts while any stands, naming each one.
@@ -2287,10 +2292,10 @@ An arrow means "may import". The diagram draws four rules.
    - `CANCEL_LIMIT`, `cancel_cutoff` and `cancel_deadline`, the one deadline of a cancel left pending, because the supervisor's halt on an unsettled cancel and the kill switch's page on a late cancel fire at it together;
    - `pair_step`, `leg_name` and `pulled_step`, the person's step at the broker for one strategy's pair, how it names a leg, and the step under a pulled kill switch, which the kill switch's page on a late cancel gives too, because the send stage's page and the supervisor's page for an unsettled cancel give the same step, apart from a kill switch the supervisor, or a takeover of a dead send stage for a leg whose cancel has no answer, finds pulled or cannot read, where its step is to cancel every order still open;
    - the names of data's stage and its snapshot, of the alpha and cost components and their output files, of the risk stage and its constraints, of execution's recover stage, its capture and the three files risk and portfolio construction read, of the portfolio stage and its two files, of the daily interval and of a price kind no source states, so a stage that reads them imports no other worker's module;
-   - `StageRun` and `StageDecision`, the steps a model's stage takes to read another stage's result, hold it to the stage table's configuration hashes, read the files it lists, write its own files under one header, and turn a halt into its result. A capturing stage also stores a capture before it judges it, and goes on from its own stored files in a second attempt;
+   - `StageRun` and `StageDecision`, the steps a model's stage takes to read another stage's result, hold it to the stage table's configuration hashes, read the files it lists, write its own files under one header, and turn a halt into its result. A capturing stage also stores a capture before it judges it, and goes on from its own stored files in a second attempt. A stage may read what a stage stored for an earlier decision of the run, and never for a later one, which a replay of this decision would not copy;
    - `parse_caps`, `check_constraints`, `require_current` and `tighten`, which read the hard caps blob, the share step included, check each field of a strategy's limits, refuse a V or a stress move a decision may not use, and take the tighter of each limit and its cap, and the decimal arithmetic limits are compared in, which is exact or halts;
    - `moves`, `largest_move`, `stress_vintage` and `STRESS_WINDOW`, which measure the stress move, name the bars it read and give the two sessions it spans, the tracked stress records and their reader, and `hold_to_record`, which holds the caps to them, because the gate, the risk model and portfolio construction each call it;
-   - `mark`, `exposure`, `classify`, `held`, `value_book`, `worst_loss` and `fall_from_peak`, the one price, range, adding-or-reducing, list of what is held, valuation, loss under the stress move and fall from the peak, so the gate, the daily report, the risk model, portfolio construction and execution each count a book one way, and the alpha model's signal reads the price its position is sized at, `quote_faults`, `require_quote`, `readable_until` and `midpoint`, the one judge of a quote, the last moment one can be read and the price read of one, because data judges the quote the mark values at, and `series_of` and `unstated_fields`, which data reads too, because no worker may import another;
+   - `mark`, `exposure`, `classify`, `held`, `value_book`, `session_bar`, `worst_loss` and `fall_from_peak`, the one price, range, adding-or-reducing, list of what is held, valuation, bar of the session a valuation is of, loss under the stress move and fall from the peak, so the gate, the daily report, the risk model, portfolio construction and execution each count a book one way, and the alpha model's signal reads the price its position is sized at, `quote_faults`, `require_quote`, `readable_until` and `midpoint`, the one judge of a quote, the last moment one can be read and the price read of one, because data judges the quote the mark values at, and `series_of` and `unstated_fields`, which data reads too, because no worker may import another;
    - `clock_faults`, the one rule that halts on a reading of the machine's clock, with `CLOCK_BOUND`, which is also added to every quote's age, `SYNC_BOUND`, `ANSWER_BOUND` and `DRIFT_PPM`, because data, execution and monitoring each judge a clock;
    - `reconcile`, the one comparison of a book and the journal's records of its open orders with the broker's account.
 

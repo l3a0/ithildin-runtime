@@ -34,6 +34,7 @@ from ithildinruntime.core import (
     BrokerState,
     CashRead,
     Constraints,
+    Correction,
     DecisionResult,
     Fill,
     FillsRead,
@@ -53,6 +54,7 @@ from ithildinruntime.core import (
     PositionsRead,
     ReceivedPage,
     RecordsRead,
+    Snapshot,
     StageKind,
     StoreUnavailable,
     TimeInForce,
@@ -64,12 +66,15 @@ from ithildinruntime.core import (
     encode,
     encode_output,
     journal_entry_key,
+    load_sessions,
     lookup_key,
     output_key,
     parse_strategy,
     result_key,
+    series_of,
     sha256_of,
     sim_account_key,
+    value_book,
 )
 from ithildinruntime.core.broker_step import NO_SITE
 from ithildinruntime.execution.account import Account
@@ -84,7 +89,7 @@ from ithildinruntime.execution.brokers.faults import (
 )
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.recover import RecoverStage, differences, fills_since
-from ithildinruntime.execution.sync import Keep
+from ithildinruntime.execution.sync import keeper
 from ithildinruntime.journal import (
     AbandonedEntry,
     AckEntry,
@@ -98,6 +103,7 @@ from ithildinruntime.journal import (
     record_of,
 )
 from ithildinruntime.risk import LimitRisk, RiskStage
+from ithildinruntime.risk.gate import _check_book
 from ithildinruntime.runtime.loop import Item
 from tests.support import gates
 from tests.support.book_oracle import flattened, oracle, row
@@ -1917,7 +1923,7 @@ def test_2_a_decision_at_the_close_of_the_session_an_order_rests_in_alarms_nothi
     world.day(DAYS[1], [(10, GLD)], early=60)
     world.prepare(close_of(DAYS[1]))
     result = world.attempt()
-    assert result.halt is not None and "a second decision in the session of" in result.halt.reason
+    assert result.halt is None, result.halt.reason
     assert world.alarms.sent == []
 
 
@@ -2235,19 +2241,12 @@ def test_6_an_entry_stamped_at_the_prior_close_and_one_microsecond_after_it(
     assert result.halt is not None
     sent = (at + MICRO).isoformat()
     assert result.halt.reason == (
-        f"an order was sent at {sent}, after the close of {days[0].isoformat()}, so this is a "
-        f"second decision in the session of {days[1].isoformat()}, whose valuation #183 copies "
-        "from the first"
+        f"an order was sent at {sent}, after the close of {days[0].isoformat()}, and no earlier "
+        f"decision in the session of {days[1].isoformat()} stored the valuation that order was "
+        "checked against"
     )
-    assert list(world.stored()) == ["account.json", "caps.json"]
-
-
-def test_6_a_second_decision_in_one_session_halts() -> None:
-    world = RecoverWorld(flat_prices())
-    world.day(DAYS[1], [(10, GLD)], early=60)
-    world.prepare(close_of(DAYS[1]) - timedelta(minutes=20))
-    result = world.attempt()
-    assert result.halt is not None and "a second decision in the session of" in result.halt.reason
+    # The search reads ahead of the first file kept.
+    assert list(world.stored()) == ["account.json"]
 
 
 @pytest.mark.parametrize(
@@ -2275,6 +2274,327 @@ def test_6_a_resumed_recover_past_an_append_values_the_stored_book() -> None:
     assert world.attempt().halt is None
     value = world.entry(VALUATION_OUTPUT)
     assert value.replayed_through == stored.replayed_through == len(world.rows()) - 1
+
+
+# #183: a later decision in one session copies the session's valuation
+
+# The session's two decisions, an hour and forty minutes before its close.
+FIRST = close_of(DAYS[2]) - timedelta(minutes=60)
+LATER = close_of(DAYS[2]) - timedelta(minutes=40)
+
+
+def two_decisions(
+    held: int = 0, orders: list[tuple[object, InstrumentId]] | None = None
+) -> RecoverWorld:
+    """`held` shares of GLD bought at DAYS[1]'s close, then a first decision of DAYS[2].
+
+    The first sends `orders`, five shares of GLD on the close where none are given. The
+    later decision is made ready and not run.
+    """
+    world = RecoverWorld(flat_prices())
+    world.day(DAYS[1], [(held, GLD)] if held else [])
+    world.day(DAYS[2], [(5, GLD)] if orders is None else orders, early=60)
+    world.prepare(LATER)
+    return world
+
+
+def recover_key(at: datetime, name: str | None = None) -> str:
+    run = DAYS[2].isoformat()
+    if name is None:
+        return result_key(DEPLOYMENT, run, at, RECOVER_STAGE)
+    return output_key(DEPLOYMENT, run, at, RECOVER_STAGE, name)
+
+
+def first_value(world: RecoverWorld) -> Valuation:
+    (found,) = decode_output(
+        world.store.blobs[recover_key(FIRST, VALUATION_OUTPUT)], Valuation
+    ).entries
+    return found
+
+
+@pytest.mark.parametrize("held", [0, 10, -10], ids=["flat", "long", "short"])
+def test_183_a_later_decision_copies_the_first_decisions_valuation(held: int) -> None:
+    world = two_decisions(held)
+    first = first_value(world)
+    assert first.positions == ({GLD: D(held)} if held else {})
+    # The first decision sent an order after the prior close, which halted here before.
+    assert world.view().sent_at is not None and world.view().sent_at > close_of(DAYS[1])
+    result = world.recover()
+    assert result.halt is None, result.halt.reason
+    assert world.entry(VALUATION_OUTPUT) == first
+    # The copy names what it was copied from.
+    named = world.file(VALUATION_OUTPUT).header.inputs
+    assert named[recover_key(FIRST)] == sha256_of(world.store.blobs[recover_key(FIRST)])
+    assert named[recover_key(FIRST, VALUATION_OUTPUT)] == sha256_of(
+        world.store.blobs[recover_key(FIRST, VALUATION_OUTPUT)]
+    )
+    # A second attempt goes on from the first attempt's file.
+    again = world.attempt()
+    assert again.halt is None and again.outputs == result.outputs
+
+
+def test_183_the_source_is_the_sessions_earliest_decision_that_stored_v() -> None:
+    world = two_decisions(10)
+    world.recover()
+    world.plan(())
+    first = first_value(world)
+    third = close_of(DAYS[2]) - timedelta(minutes=20)
+    world.prepare(third)
+    assert world.recover().halt is None
+    assert world.entry(VALUATION_OUTPUT) == first
+    named = world.file(VALUATION_OUTPUT).header.inputs
+    assert recover_key(FIRST, VALUATION_OUTPUT) in named
+    assert recover_key(LATER, VALUATION_OUTPUT) not in named
+
+
+def other_series(world: RecoverWorld, at: datetime, session: date | None = None) -> Snapshot:
+    """The decision's snapshot with GLD's bar of DAYS[1] of another series, or with none."""
+    bars = []
+    for bar in world.bars(GLD, at):
+        if bar.session != DAYS[1]:
+            bars.append(bar)
+        elif session is None:
+            bars.append(replace(bar, basis="adjusted", source="a-vendor", source_as_of=DAYS[1]))
+    snapshot = world.snapshot(at)
+    return replace(snapshot, bars={**snapshot.bars, GLD: {"1d": tuple(bars)}})
+
+
+def test_183_a_change_of_series_between_the_two_halts_beside_a_run_with_none() -> None:
+    beside = two_decisions(10)
+    assert beside.recover().halt is None
+    world = two_decisions(10)
+    world.stored_snapshot(other_series(world, LATER))
+    result = world.recover()
+    assert result.halt is not None
+    (bar,) = [b for b in world.bars(GLD, LATER) if b.session == DAYS[1]]
+    assert result.halt.reason == (
+        f"GLD's bar for {DAYS[1].isoformat()} is of {series_of(bar)} in the snapshot of the "
+        f"decision at {FIRST.isoformat()}, whose valuation this decision copies, and of adjusted "
+        f"from a-vendor as of {DAYS[1].isoformat()} in this decision's, so the two are of two "
+        "series"
+    )
+    assert list(world.stored()) == ["account.json"]
+    # Every later decision of the session compares with the same source.
+    later = close_of(DAYS[2]) - timedelta(minutes=20)
+    world.prepare(later, other_series(world, later))
+    again = world.attempt()
+    assert again.halt is not None and "so the two are of two series" in again.halt.reason
+
+
+CHANGES: dict[str, Callable[[D], D]] = {
+    "doubled": lambda c: c * 2,
+    "one cent up": lambda c: c + D("0.01"),
+    "one cent down": lambda c: c - D("0.01"),
+}
+
+
+@pytest.mark.parametrize("change", list(CHANGES))
+def test_183_a_close_of_vs_session_replaced_since_halts(change: str) -> None:
+    world = two_decisions(10)
+    step = CHANGES[change]
+    bars = tuple(
+        replace(bar, close=step(bar.close)) if bar.session == DAYS[1] else bar
+        for bar in world.bars(GLD, LATER)
+    )
+    snapshot = world.snapshot(LATER)
+    world.stored_snapshot(replace(snapshot, bars={**snapshot.bars, GLD: {"1d": bars}}))
+    result = world.recover()
+    assert result.halt is not None
+    (bar,) = [b for b in bars if b.session == DAYS[1]]
+    assert result.halt.reason == (
+        f"GLD's close for {DAYS[1].isoformat()} is {bar.close} in this decision's snapshot and "
+        f"{first_value(world).marks[GLD]} in the valuation of the decision at "
+        f"{FIRST.isoformat()}, which this decision copies"
+    )
+    assert list(world.stored()) == ["account.json"]
+
+
+@pytest.mark.parametrize("where", ["source", "this"])
+def test_183_a_missing_bar_of_vs_session_in_either_snapshot_halts(where: str) -> None:
+    world = two_decisions(10)
+    if where == "source":
+        # Data's result is stored again with it, as data would have stored it.
+        snapshot = other_series(world, FIRST, session=DAYS[1])
+        world._file(FIRST, DATA_STAGE, SNAPSHOT_OUTPUT, Snapshot, snapshot)
+    else:
+        world.stored_snapshot(other_series(world, LATER, session=DAYS[1]))
+    result = world.attempt()
+    assert result.halt is not None
+    when = FIRST if where == "source" else LATER
+    assert result.halt.reason == (
+        f"GLD has 0 daily bars for {DAYS[1].isoformat()} in the snapshot of {when.isoformat()}, "
+        "not one"
+    )
+
+
+def test_183_two_bars_of_vs_session_in_a_snapshot_halt() -> None:
+    world = two_decisions(10)
+    bars = world.bars(GLD, LATER)
+    (bar,) = [b for b in bars if b.session == DAYS[1]]
+    snapshot = world.snapshot(LATER)
+    world.stored_snapshot(replace(snapshot, bars={**snapshot.bars, GLD: {"1d": (*bars, bar)}}))
+    result = world.recover()
+    assert result.halt is not None
+    assert result.halt.reason == (
+        f"GLD has 2 daily bars for {DAYS[1].isoformat()} in the snapshot of {LATER.isoformat()}, "
+        "not one"
+    )
+
+
+def test_183_an_instrument_the_book_holds_and_v_does_not_is_compared_too() -> None:
+    world = RecoverWorld(flat_prices())
+    world.day(DAYS[1], [])
+    (made,) = world.orders(FIRST, [(10, GLD)])
+    day = replace(made, type=OrderType.MARKET, time_in_force=TimeInForce.DAY)
+    world.decide(FIRST, (day,))
+    # It fills as it is taken, and the next read of the broker finds the fill.
+    assert world.send(day) is OrderState.ACKNOWLEDGED
+    first = first_value(world)
+    assert first.positions == {}
+    world.prepare(LATER)
+    beside = world.attempt()
+    assert beside.halt is None, beside.halt.reason
+    # Acceptance 4: the first decision's order filled between the two, and V is still its.
+    assert world.entry(BOOK_OUTPUT).positions_by_strategy == {gates.CHAN: {GLD: D(10)}}
+    assert world.entry(VALUATION_OUTPUT) == first
+    world.store.drop(world.key(BOOK_OUTPUT))
+    world.store.drop(world.key(VALUATION_OUTPUT))
+    world.stored_snapshot(other_series(world, LATER))
+    result = world.attempt()
+    assert result.halt is not None and result.halt.reason.startswith("GLD's bar for")
+
+
+def test_183_an_instrument_v_holds_and_the_book_sold_is_compared_too() -> None:
+    def sold(change: bool) -> tuple[RecoverWorld, DecisionResult]:
+        world = RecoverWorld(flat_prices())
+        world.day(DAYS[1], [(10, GLD)])
+        (made,) = world.orders(FIRST, [(-10, GLD)])
+        day = replace(made, type=OrderType.MARKET, time_in_force=TimeInForce.DAY)
+        world.decide(FIRST, (day,))
+        assert world.send(day) is OrderState.ACKNOWLEDGED
+        world.prepare(LATER)
+        if change:
+            world.stored_snapshot(other_series(world, LATER))
+        return world, world.attempt()
+
+    world, beside = sold(False)
+    assert beside.halt is None, beside.halt.reason
+    # The sale filled between the two, so V holds GLD and the later book does not.
+    assert first_value(world).positions == {GLD: D(10)}
+    assert world.entry(BOOK_OUTPUT).positions_by_strategy == {}
+    _, result = sold(True)
+    assert result.halt is not None and result.halt.reason.startswith("GLD's bar for")
+
+
+def test_183_a_second_attempt_past_an_append_keeps_the_copy() -> None:
+    world = two_decisions(10)
+    assert world.recover().halt is None
+    # A journal entry lands between the two attempts, and the book the second keeps is the first's.
+    world._record(ReadEntry(SEND_STAGE, world.at, BlobRef("r-2", "b" * 64), world.at))
+    again = world.attempt()
+    assert again.halt is None, again.halt.reason
+    assert world.entry(VALUATION_OUTPUT) == first_value(world)
+
+
+def test_183_the_search_passes_over_a_halted_decision_to_the_next_that_stored_v() -> None:
+    world = RecoverWorld(flat_prices())
+    world.day(DAYS[1], [(10, GLD)])
+    world.prepare(FIRST)
+    caps = world.store.blobs[caps_key(ACCOUNT)]
+    world.store.drop(caps_key(ACCOUNT))
+    assert world.recover().halt is not None
+    world.store.create(caps_key(ACCOUNT), caps, sha256_of(caps))
+    world.prepare(LATER)
+    assert world.recover().halt is None
+    world.plan(())
+    second = world.entry(VALUATION_OUTPUT)
+    third = close_of(DAYS[2]) - timedelta(minutes=20)
+    world.prepare(third)
+    third_result = world.recover()
+    assert third_result.halt is None, third_result.halt.reason
+    assert world.entry(VALUATION_OUTPUT) == second
+    named = world.file(VALUATION_OUTPUT).header.inputs
+    assert recover_key(FIRST) in named and recover_key(LATER, VALUATION_OUTPUT) in named
+
+
+def test_183_a_first_decision_that_halted_before_v_leaves_the_next_to_build_it() -> None:
+    world = RecoverWorld(flat_prices())
+    world.day(DAYS[1], [(10, GLD)])
+    world.prepare(FIRST)
+    world.store.drop(caps_key(ACCOUNT))
+    halted = world.recover()
+    assert halted.halt is not None
+    assert VALUATION_OUTPUT not in world.stored() and "valuation.json" not in world.stored()
+    world.prepare(LATER)
+    result = world.recover()
+    assert result.halt is None, result.halt.reason
+    # 1,000,000 − 10 × 100, and at DAYS[1]'s closes + 10 × 100, through the later book.
+    value = world.entry(VALUATION_OUTPUT)
+    assert (value.session, value.value, value.cash) == (DAYS[1], D(1_000_000), D(999_000))
+    assert (value.positions, value.marks) == ({GLD: D(10)}, {GLD: D(100)})
+    assert value.replayed_through == world.entry(BOOK_OUTPUT).replayed_through
+    # The search read the halted result on its way, and copied nothing from it.
+    named = world.file(VALUATION_OUTPUT).header.inputs
+    assert recover_key(FIRST) in named and recover_key(FIRST, VALUATION_OUTPUT) not in named
+
+
+def test_183_a_copy_keeps_an_entry_journaled_after_v_in_front_of_the_gate() -> None:
+    """Acceptance 5: what the journal holds after V reaches the gate, and is not folded into V.
+
+    The journal writes no correction of its own yet, so one is put on the stored book by
+    hand, at an entry journaled between the two decisions.
+    """
+    world = two_decisions(10, orders=[])
+    first = first_value(world)
+    assert world.recover().halt is None
+    copied, book = world.entry(VALUATION_OUTPUT), world.entry(BOOK_OUTPUT)
+    assert copied == first and copied.replayed_through < book.replayed_through
+    corrected = replace(
+        book, corrections=(Correction(book.replayed_through, close_of(DAYS[1]), False),)
+    )
+    prior = load_sessions().session(DAYS[1])
+    with pytest.raises(Halt, match="corrected the book after the valuation"):
+        _check_book(corrected, copied, prior)
+    # V built again from the later book, as before #183, would have hidden it.
+    _check_book(corrected, value_book(book, world.snapshot(LATER), DAYS[1]), prior)
+
+
+def test_183_an_earlier_result_that_cannot_be_read_halts() -> None:
+    world = two_decisions(10)
+    world.store.drop(recover_key(FIRST))
+    result = world.attempt()
+    assert result.halt is not None
+    assert result.halt.reason == (
+        f"{recover_key(FIRST)} is not stored, and stage {RECOVER_STAGE} reads it"
+    )
+
+
+@pytest.mark.parametrize("orders", [None, []], ids=["sent", "none sent"])
+def test_183_an_earlier_result_that_holds_no_halt_and_lists_no_v_halts(orders: list | None) -> None:
+    world = two_decisions(10, orders=orders)
+    key = recover_key(FIRST)
+    stored = world.result_of(FIRST)
+    assert stored.halt is None
+    damaged = replace(
+        stored,
+        outputs=tuple(r for r in stored.outputs if r.key != recover_key(FIRST, VALUATION_OUTPUT)),
+    )
+    world.store.drop(key)
+    world.storage().put_result(key, damaged)
+    result = world.attempt()
+    assert result.halt is not None
+    assert result.halt.reason == (
+        f"{key} lists {recover_key(FIRST, VALUATION_OUTPUT)} 0 times, not once"
+    )
+
+
+def test_183_an_earlier_valuation_that_cannot_be_read_halts() -> None:
+    world = two_decisions(10)
+    world.store.drop(recover_key(FIRST, VALUATION_OUTPUT))
+    result = world.attempt()
+    assert result.halt is not None
+    assert "is missing" in result.halt.reason
+    assert recover_key(FIRST, VALUATION_OUTPUT) in result.halt.reason
 
 
 # Acceptance 7: two instances
@@ -2593,7 +2913,7 @@ def test_3_a_stored_valuation_other_than_its_books_halts() -> None:
     result = world.attempt()
     assert result.halt is not None
     assert result.halt.reason == (
-        f"{world.key(VALUATION_OUTPUT)} holds another valuation than its book's"
+        f"{world.key(VALUATION_OUTPUT)} holds another valuation than this attempt built or copied"
     )
 
 
@@ -2725,7 +3045,7 @@ def test_a_keep_lists_only_a_lookup_of_its_own_stage_and_decision() -> None:
     at, other = close_of(DAYS[1]), close_of(DAYS[2])
     decision = _Decision()
     run, later = "2026-11-04", "2026-11-05"
-    keep = Keep(decision, DEPLOYMENT, run, RECOVER_STAGE, at)  # type: ignore[arg-type]
+    keep = keeper(decision, DEPLOYMENT, run, RECOVER_STAGE, at)  # type: ignore[arg-type]
     mine = lookup_key(DEPLOYMENT, run, at, RECOVER_STAGE, 3)
     folder = mine.rpartition("/")[0]
     refs = [

@@ -161,7 +161,7 @@ from .data_worker import DataBuckets, data_buckets, data_handler
 from .deployment import deployment_table, key_name, release_load
 from .execution_worker import ExecutionWorker
 from .forwarder import FileDayCount, Forwarder, ForwarderState, Journalctl
-from .loop import Handler, Kept, ReceiveLoop, Table, routes
+from .loop import Beside, Handler, Kept, ReceiveLoop, Table, routes
 from .monitoring_worker import MonitoringWorker
 from .portfolio_worker import portfolio_handler
 from .risk_worker import risk_handler
@@ -338,6 +338,7 @@ def _serve(
     run: Callable[[ReceiveLoop], None] | None = None,
     kept_for: Callable[[], Kept] | None = None,
     check: Callable[[Plan], None] | None = None,
+    beside_for: Callable[[], Beside] | None = None,
 ) -> int:
     try:
         plan = wait_for_plan(worker)
@@ -374,6 +375,7 @@ def _serve(
         pool_size=worker.pool_size,
         stop_key=run_stop_key(worker.deployment, plan.run),
         kept=None if kept_for is None else kept_for(),
+        beside=None if beside_for is None else beside_for(),
     )
     done = threading.Event()
 
@@ -542,8 +544,14 @@ def run_execution(
     def check(plan: Plan) -> None:
         closed[plan.run] = closed_day(plan)
 
+    def beside() -> Beside:
+        # The sync thread's alarm on the loop's ticker, and its wake on a stored send result.
+        return made[0].beside
+
     return _with_servers(
-        servers, lambda: _serve(worker, "execution", handlers, run, kept, check), wait=False
+        servers,
+        lambda: _serve(worker, "execution", handlers, run, kept, check, beside),
+        wait=False,
     )
 
 

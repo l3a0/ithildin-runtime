@@ -34,7 +34,14 @@ in a folder of its own. It works in this order.
 4. **Data's result and its snapshot**, each output checked against the SHA-256
    data's result lists, and the snapshot against the one the `decision` entry
    names where shadow wrote one.
-5. **The stages**: the send stage and every stage it reads, at any remove,
+5. **What recover reads of the session's valuation.** A later decision of a
+   session copies the valuation its earliest decision stored, so its recover
+   reads each earlier decision's recover result, oldest first and halted ones
+   included, up to that source. The replay copies each of those results, then
+   the source's `valuation.json`, data's result and its snapshot, each output
+   checked against the SHA-256 its result lists. Storage reads an output only
+   through the result that lists it, so each file goes with its result.
+6. **The stages**: the send stage and every stage it reads, at any remove,
    which are each model's, recover, risk and portfolio construction, in the
    table's order. The table lists each stage after every stage it reads, so
    each one runs after its inputs are stored, as shadow runs it (#565). Any
@@ -47,7 +54,7 @@ in a folder of its own. It works in this order.
    compared. Each stage is handed the row's own `report`, and the copies above
    report between their reads, because the receive loop stops the heartbeat
    once a handler goes 30 seconds without reporting.
-6. **The comparison's `judge`**, handed the folder and each stage's halt while
+7. **The comparison's `judge`**, handed the folder and each stage's halt while
    the folder still exists.
 
 Nothing here writes to shadow's bucket. The replayer reads it through the
@@ -73,6 +80,7 @@ from ithildinruntime.core import (
     RECOVER_STAGE,
     RISK_STAGE,
     SEND_STAGE,
+    VALUATION_OUTPUT,
     AccountRead,
     Alarm,
     BlobMissing,
@@ -96,6 +104,7 @@ from ithildinruntime.core import (
     encode,
     journal_entry_key,
     off_switch_key,
+    output_key,
     release_key,
     result_key,
     sha256_of,
@@ -260,6 +269,43 @@ class Replayer:
         lease = encode(free_lease(1, False))
         store.create(account_lease_key(account), lease, sha256_of(lease))
         self._data(store, at, inputs.snapshot, report)
+        self._session_value(store, inputs.earlier, report)
+
+    def _session_value(
+        self, store: _Bounded, earlier: Sequence[datetime], report: Progress
+    ) -> None:
+        """Copy each earlier recover result up to the session's source of V, and the source's files.
+
+        It reads what recover's search reads, in its order, so a replayed later
+        decision copies the same V shadow's did. A decision with no source copies
+        the results alone, and its recover then builds V or halts as shadow's did.
+        """
+        for at in earlier:
+            key = result_key(self._deployment, self._run, at, RECOVER_STAGE)
+            raw = self._read(key)
+            try:
+                result = decode(raw, DecisionResult)
+            except CodecError as error:
+                raise ReplayUnreadable(f"{key} holds no result the codec reads: {error}") from None
+            store.create(key, raw, sha256_of(raw))
+            report()
+            if result.halt is not None:
+                continue
+            value = output_key(self._deployment, self._run, at, RECOVER_STAGE, VALUATION_OUTPUT)
+            listed = [ref for ref in result.outputs if ref.key == value]
+            if len(listed) != 1:
+                # The replayed recover halts on it, as shadow's did.
+                return
+            (ref,) = listed
+            data = self._read(ref.key)
+            if sha256_of(data) != ref.sha256:
+                raise ReplayUnreadable(
+                    f"{ref.key} has another SHA-256 than the {ref.sha256} {key} lists"
+                )
+            store.create(ref.key, data, ref.sha256)
+            report()
+            self._data(store, at, None, report)
+            return
 
     def _data(
         self, store: _Bounded, at: datetime, snapshot: BlobRef | None, report: Progress

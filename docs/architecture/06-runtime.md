@@ -13,6 +13,7 @@ This page is section 6 of [the architecture](00-README.md), in the order of the 
   - [Phase 1: read the data and recover](#phase-1-read-the-data-and-recover)
   - [Phase 2: decide](#phase-2-decide)
   - [Phase 3: send](#phase-3-send)
+  - [What the sync thread does between decisions](#what-the-sync-thread-does-between-decisions)
   - [After the close](#after-the-close)
   - [What a missing daily report pages](#what-a-missing-daily-report-pages)
   - [The comparison with a replay of the same day](#the-comparison-with-a-replay-of-the-same-day)
@@ -386,6 +387,7 @@ sequenceDiagram
     X->>F: stores each answer as it came
     X->>J: journals a read naming each stored answer,<br/>then each order that expired or was rejected
     X->>X: does the book from the journal<br/>agree with the broker?
+    X->>F: reads the stored valuation and snapshot<br/>of the session's earliest decision that stored V
     X->>F: reads the hard caps blob
     X->>F: stores the reconciled book, the hard caps as read,<br/>the session's valuation and execution's recover result
     F-->>M: sends an event for execution's recover result
@@ -544,8 +546,9 @@ The stage is `execution/recover.py`, and its reads of the broker and what the jo
     An unmatched entry moves nothing and is kept as it came. The book halts while one stands, so it holds the account until a `clear` naming its entry number, journaled after it, passes the release test in `core/release.py`, which `Journal.view` reads for each such entry. That clear moves nothing into the book, so recover's comparison with the broker still halts on what the entry stands for until the book takes it in, which [#333](https://github.com/l3a0/ithildin-runtime/issues/333) builds for a cash record and defers, since no cash record has been held on shadow or paper. Nothing is kept as unmatched while an order is `Sending` or `InDoubt`, because that order could own it, so the read halts instead. A record or a fill whose own id the journal refuses halts and is kept only in the capture.
 7. It looks up, by the broker's id, each order the broker no longer lists and whose fills do not explain it, and each pending `row_cancel` whose id the broker no longer lists, through `OrderPath.row_lookup`, which journals an answer only where it settles the cancel. Each answer is stored as it came, and a `read` entry names it, before anything judges it. An order that `expired` or was `rejected` is journaled so. Any other answer halts, naming where the answer is stored. An order whose cancel is unsettled is judged by the cancel's own rule instead, and where its answer settles nothing the comparison in step 8 halts. Where that answer halts, its `cancel_answer` lands in the journal once. A rerun after a kill, or a second instance, that gets the same answer at the same time finds it there and adds none. A journal that does not answer that check pages an outage naming the order and the stored answer, and journals no `cancel_answer`. Every stored answer the journal names is listed in the result in the journal's order, then any this attempt stored that the journal does not name. That holds on a halt too, and on an outage. Either lists from the journal as the lookups last read it, and reads it no more, so the halt or outage that stopped them is the one told. So a rerun, or a second instance, that finds an order already ended gives the result the run that asked gives.
 8. It takes a second reading of the journal and compares it with the capture through `core.reconcile`. Any difference halts, with every one of them in the reason, and holds the account.
-9. It reads the owner's hard caps.
-10. It stores `caps.json`, `book.json` and `valuation.json`, each with one entry. The loop then stores its result.
+9. It reads the session's valuation where an earlier decision of the session stored one, and that decision's snapshot, as [When the session's valuation is built](#when-the-sessions-valuation-is-built) says. These reads come before the first file is stored, because a stage reads nothing after it writes.
+10. It reads the owner's hard caps.
+11. It stores `caps.json`, `book.json` and `valuation.json`, each with one entry. The loop then stores its result.
 
 A record the broker dates before the time the records are asked from is never fetched. That time is one day before the newest read a decision followed, or before the `sending` of the oldest order not yet ended where that is earlier, as `fills_since` says. So a record posted up to a day late is fetched again and skipped by its id, and one dated earlier is never captured and halts as a difference in cash. A split halts until [#191](https://github.com/l3a0/ithildin-runtime/issues/191) reconciles one. An order that both sides still hold open past its session's close alarms once in a process, and again after a restart, and halts nothing, because the comparison agrees.
 
@@ -586,13 +589,22 @@ A crash, or a second instance, can run one decision's recover twice. A second at
 1. A read that differs is stored at the capture's next attempt number, with an alarm that says what differs. The first capture is the one that counts. Where the account moved between the two, in its positions, its open orders compared by the broker's id, its cash or a fill the first lacks, the attempt halts, because files made from the first would be stale. So does a later read that did not come whole, or that lacks a fill the first held without asking from after that fill's time. A read whose pages alone came later, or whose fills from a later time leave out one the first held, goes on.
 2. A fill or an end another attempt journaled is seen on a new reading of the journal and not repeated.
 3. `caps.json`, `book.json` and `valuation.json` are each read back where they are stored, and only a missing one is built. So the owner can rewrite the caps and the journal can grow between two attempts, and both attempts end in the same files. The caps' key and SHA-256 come from the stored file's header.
-4. Where `book.json` is stored, the valuation is of that book and never of a new replay. A stored book that differs from this attempt's in anything but the journal entry it replayed through halts, and so does a stored valuation other than its book's.
+4. Where `book.json` is stored, the valuation is of that book and never of a new replay, unless an earlier decision of the session stored V, which the attempt then copies. A stored book that differs from this attempt's in anything but the journal entry it replayed through halts, and so does a stored valuation other than the one the attempt built from that book or copied.
 
 A file of another release, format or configuration halts, because this release did not write its fields.
 
 ##### When the session's valuation is built
 
-The first recover of a session values the book at the official closes of the session before, through `core.value_book`. A recover is the first where the journal's newest `sending` was not stored strictly after that session closed, because an order sent at the close itself belongs to the session that closed. A second decision in one session halts until [#183](https://github.com/l3a0/ithildin-runtime/issues/183) copies the first one's valuation, since no strategy decides twice a day.
+V is the book at the official closes of the session before, worked out by `core.value_book`. The session's earliest recover that stores V builds it. Each later decision's recover copies it under its own decision. So a fee or a broker's correction journaled between two decisions reaches the day's loss and the gate's check on the book, which halts on a correction after V, and is never folded into a V built again. Recover finds the source in four steps.
+
+1. **It lists the session's earlier decisions.** Each recover journals its `read` entry before it stores V, so the journal's recover `read` entries name every earlier decision of the session whose recover got that far. `journal.earlier_in_session` lists them, oldest first. A decision belongs to the latest session whose open is at or before it.
+2. **It reads their recover results, oldest first.** The first that holds no halt is the source, and it must list its `valuation.json` exactly once, or the recover halts. A halted result is read and passed over. A result or a file that cannot be read halts, naming its key, and so does the source's data result or snapshot.
+3. **It compares the two snapshots.** V was worked out from the source's snapshot, and this decision's marks come from its own. A change of series between the two is in neither snapshot's lookback, so it would read as a gain or a loss. So each instrument V holds, and each the book holds or works, must be of one series at its bar of V's session in both snapshots, and a bar missing from either halts too. The halt names the instrument and both series. A close of V's session in this decision's snapshot other than the mark V holds halts too, because data replaced that close after the source read it, and the copy would measure the day's loss from the old one. Every later decision of the session compares with the same source, so either halt stops the rest of the session.
+4. **It copies or builds.** With a source, `valuation.json` holds the source's V, and its header names the source's result and file. With none, the recover builds V from its own book and snapshot, unless the journal's newest `sending` was stamped strictly after the prior session's close. That order was checked against a V no decision of the session stored, so the recover halts rather than build another. An order sent at the close itself belongs to the session that closed.
+
+Each halt in steps 2 to 4 stops every later decision of the session the same way, because each later decision reads the same earlier results and the same journal. No clear applies, since a recover's halt ends with its decision. The next session's first recover builds a new V, and no decision reads the day's loss until then, as [When the stop is tested](#when-the-stop-is-tested) says.
+
+The daily report reads the same source, so the V it shows is the one the gate checked against.
 
 #### Which modes build a broker
 
@@ -603,8 +615,8 @@ The first recover of a session values the book at the official closes of the ses
 | Mode | What it builds | What lifts the halt |
 | --- | --- | --- |
 | A backtest over a folder | The simulated broker, with no fault | Nothing halts, unless the stage table's row of recover is not the one the worker declares, which halts every stage of execution, or its row of send is not, which halts send alone, or its row of the read after the close is not, which halts that read alone |
-| Shadow | The simulated broker, over the shadow bucket's `sim/` prefix, built afresh for each decision and each pass of the kill switch with the lost cancel confirmations the run's faults blob names, `runs/shadow/<run>/drills/faults.json`, and none where it holds none. A blob that cannot be read or names a fault wrongly halts each decision that reads it, and the kill switch's pass then cancels with no fault. Each decision a blob shaped names it by its SHA-256 in its headers. A shadow run handed faults directly halts every decision, since only a backtest takes them that way | Nothing halts once `ithildin account open` has opened the account |
-| Paper | Alpaca's adapter, `execution/brokers/alpaca.py`, at Alpaca's paper address, fixed as `PAPER_URL` in `runtime/execution_worker.py`, built afresh at recover and at send of each decision, at the read after the close and at each pass of a pulled kill switch, under the broker key read from `/ithildin/paper/broker/key` at that build, with at most two tries, each waiting at most 2 seconds to connect and 2 seconds for each next part of the answer. A key that cannot be read, or that is not the key's JSON form, halts the decision with the error's code alone, under the row The broker key cannot be read | Nothing halts once `ithildin account open` has opened the account and the key can be read |
+| Shadow | The simulated broker, over the shadow bucket's `sim/` prefix, built afresh for each decision, each pass of the kill switch and each pass of the sync thread. It carries the faults the run's faults blob names, `runs/shadow/<run>/drills/faults.json`, which are lost cancel confirmations, orders that rest unfilled and a failure of every read of the fills until a time, and none where the blob holds none. A blob that cannot be read or names a fault wrongly halts each decision that reads it, and the kill switch's pass then cancels with no fault, and the sync thread's pass reads with none. Each decision a blob shaped names it by its SHA-256 in its headers. A shadow run handed faults directly halts every decision, since only a backtest takes them that way | Nothing halts once `ithildin account open` has opened the account |
+| Paper | Alpaca's adapter, `execution/brokers/alpaca.py`, at Alpaca's paper address, fixed as `PAPER_URL` in `runtime/execution_worker.py`, built afresh at recover and at send of each decision, at the read after the close, at each pass of a pulled kill switch and at each pass of the sync thread that finds its decision's send result stored, under the broker key read from `/ithildin/paper/broker/key` at that build, with at most two tries, each waiting at most 2 seconds to connect and 2 seconds for each next part of the answer. A key that cannot be read, or that is not the key's JSON form, halts the decision with the error's code alone, under the row The broker key cannot be read | Nothing halts once `ithildin account open` has opened the account and the key can be read |
 | Live | No broker. Every decision of recover and send halts, and so does the read after the close at a session's last decision | Only the owner switches an account to live |
 | An unknown mode, and a backtest over any other store | The same | The configuration |
 
@@ -770,6 +782,92 @@ No cutoff, kill switch, stored halt, loss stop or off switch stops a cancel, and
 2. **Store the send's outcome** and execution's send result.
 3. **Read each job's age, then ping.** Monitoring reads the age of the jobs that run apart from a decision, the daily report first, and pages on one past its bound, as [Faults are expected](../design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs) says. It pings the heartbeat service last, so a decision that dies or hangs never pings.
 
+### What the sync thread does between decisions
+
+A market order is journaled `Acknowledged`, and becomes `Filled` only when something reads the broker's fills. Recover, the send stage and the read after the close read them, so without more a decision's fill would reach the journal at the next decision's recover. The outcome match judges a day order within minutes of its decision, so execution's worker runs a sync thread that reads the fills about once a minute between decisions, as entry 3 of [2026-12-08](../design.md#2026-12-08) records. `execution/sync_thread.py` builds it. `OrderPath` is the only holder of a broker, so the thread lives in execution's worker, beside the receive loop, as execution's start does. The loop's only handler in execution is the kill switch's, so the thread has none. A backtest runs no pass, because its wall clock is past every session's close.
+
+#### When a pass runs
+
+The thread starts once the loop has started, and runs a pass at once, then waits a minute. It wakes at once when its own worker stores a send result, so the fill of that decision's order reaches the journal within one pass. A decision another instance took over is caught by the next minute's pass.
+
+A pass reads the newest decision whose time has passed, and journals only between that decision's send result and the next decision, or the session's close after its last. Each bound has a reader that halts on an entry written across it.
+
+1. **Before the send result.** The send stage halts on any entry but a `read` written between recover's book and its own read of the broker.
+2. **After the next decision.** The replay copies shadow's journal only up to the decision's time, so a fill journaled after it would move shadow's read and not the replay's.
+3. **From the close.** The read after the close compares the book with the broker, and a difference halts and pages.
+
+So a pass holds three limits. Every write but a lookup's own two entries starts and ends before the next decision, a write that retries for its 20 seconds and overruns by one try included.
+
+1. **It starts only where 4 minutes remain** before the next decision or the close. Four minutes is `PASS_LIMIT`, the longest a pass's reads and writes run at their limits, counted on the process's monotonic clock from the pass's start.
+2. **No write to the journal and no lookup starts within a minute** of the next decision or the close.
+3. **No write starts where it could end past those 4 minutes, and a lookup starts only where 260 seconds remain** before the next decision or the close. A lookup of an order the broker no longer lists comes after every fill is journaled, and takes up to 260 seconds at its limits, so the 4 minutes do not apply to it.
+
+A pass that meets a bound stops there, and the next reader reads the rest. The price of the third limit is two things.
+
+1. A pass that looks up orders on a slow broker can run past 6 minutes, and pages under the alarm below while it does.
+2. A lookup's own two entries, its `read` and the entry of its end, try again with no check of the time when another writer takes their number, so one may land just after the next decision. Each entry still claims its own number, so the journal holds it once.
+
+**Table:** The sync thread's times around one decision of the drill strategy, on a full December day
+
+| When | UTC | What happens |
+| --- | --- | --- |
+| close−20 | 20:40 | The decision. Recover, then the send stage, which stores the send result |
+| Right after the send result | about 20:41 | The worker wakes the thread, and its pass journals any fill already posted |
+| Each minute after | 20:42 onward | A pass reads the broker again, and writes nothing where nothing is new |
+| close−4 | 20:56 | The last pass that may start, 4 minutes before the close |
+| close | 21:00 | No pass starts from here until the run ends |
+
+#### What one pass does
+
+The figure below is a C4 dynamic diagram of one pass that finds a fill.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Recv as Receive loop
+    participant Sync as Sync thread
+    participant Store as S3 store and journal
+    participant Broker as Broker
+    Recv->>Sync: wakes it once the send result is stored
+    Sync->>Store: reads the send result and the journal
+    Sync->>Broker: reads positions, open orders, cash, records and fills
+    Sync->>Store: reads the journal again after the broker
+    Note over Sync: stops here, writing nothing, where the read holds nothing new
+    Sync->>Store: stores the broker's answer under execution/sync
+    Sync->>Store: journals a read entry that names the stored answer
+    Sync->>Store: journals the fill
+```
+
+1. **It skips while no pass may run**: before a decision's send result is stored, near the next decision, from the close, or while any order is `Sending` or `InDoubt`, which the journal could neither map a broker row to nor keep as unmatched.
+2. **It builds its broker** from the lenient builder the kill switch uses, so a drill's faults blob that shadow refuses does not also stop it. On paper that reads the broker key once a pass.
+3. **It reads the broker** from the time the journal gives the next recover, and reads the journal after the broker, so a cancel the kill switch journals between the two does not halt it.
+4. **It writes nothing where nothing is new.** It stores the broker's answer and journals its `read` entry only where a record, a fill or an open order is new to the journal, or an order the journal holds at the broker is gone from the broker's list. It looks up no `CancelSent` order and no cancel by the broker's id, whose cancels keep their own deadline, and which recover, the kill switch's pass and execution's start look up. An account on hold looks nothing up, so there only a new record, fill or open order counts. A quiet pass leaves no file and no entry, and the next pass reads again from the same time.
+5. **It journals what is new** through the same code recover runs, `journal_read`, and compares no holdings, because a fill can post before the broker's position catches up. Its answers are stored under `execution/sync`, each named by the pass's time, so the replay counts none of its lookups as a decision's own.
+
+Two instances run all day on shadow and paper, so two threads run at once. They journal nothing twice, because a writer that finds an entry's number taken reads the journal again, and a lookup that finds its answer held journals nothing more. The price on paper is about one read of the broker key a minute for each instance, between a decision's send result and close−4, which is under 390 a session. Each pass makes five reads of the broker, so the two instances make about 10 calls a minute, and up to 15 in a minute when a send result wakes a thread beside its minute's pass. A lookup of each journaled order the broker no longer lists adds one more. Alpaca [allows 200 requests a minute](https://alpaca.markets/support/usage-limit-api-calls) for each account, and [How the broker's rate limit is shared](05-building-blocks.md#how-the-brokers-rate-limit-is-shared) gives each instance's share.
+
+#### When a pass halts
+
+A pass's halt halts no run. A hold the pass journals, such as an unmatched entry, holds the account as it does under recover. The pass sends no page of its own for it. The next recover meets the hold and halts that decision, and the read after the close meets it too, and each of those pages.
+
+Any other halt counts as a pass that did not finish, such as these three.
+
+1. **A fill in dispute.** The pass journals the `disputed_fill` it found, and every reader of the book halts on it until a person settles it.
+2. **A broker or a store that did not answer.** The pass stores and journals nothing more, and the next pass reads again, even where an earlier lookup of the same pass stored its answer.
+3. **A lookup whose own stored answer halts it**, such as one that says cancelled where the journal holds no cancel of the platform's. Each later pass of that decision's span halts on it and writes nothing, so the journal does not gain the same lookup each minute. The next recover meets it and halts that decision. An answer that shows more shares filled than the journal holds, on the order's side and within its size, may only be ahead of the broker's fills. So the first such halt at a decision leaves the next pass free to read again, and a second stops the writes the same way. Any other answer stops them at once, such as one with fewer shares filled, since no wait explains it. The thread keeps this in memory, so an instance started again looks the order up once more before its writes stop, or twice more where the answer is ahead.
+
+The loop's ticker checks, each second, when the thread last finished a pass. Past 6 minutes, which is a minute's wait, a pass at its 4 minutes and a minute to spare, it pages under the row "Execution's sync thread has finished no pass for 6 minutes" in [Alarms on a fill and a quote](../halts-and-drills.md#alarms-on-a-fill-and-a-quote). A pass that skips, finds nothing new, stops near the next decision, or halts only on a hold already journaled has finished. The page names one of three causes.
+
+1. **A pass still running**, once it has run its 4 minutes or where no pass halted before it. The page gives how long it has run, and says one still running past the next decision or the close is likely stuck.
+2. **The last pass's halt**, the thread's own death included, where no pass is running or the one running is younger than 4 minutes.
+3. **No pass running**, where no pass has halted either, so the thread may have stopped or never started.
+
+A thread that died writes its traceback to the host's journal. For a stuck pass or a dead thread the page gives one step: a restart of that instance's execution unit, but only before the close and once the send result of the latest decision whose time has passed is stored, so the restart stops no send. After the close nothing is restarted, because the read after the close journals the fills. [Restart an execution instance whose sync thread stopped](../what-a-person-runs.md#restart-an-execution-instance-whose-sync-thread-stopped) gives the steps.
+
+A hung process is the host's watchdog's, which kills a worker whose heartbeat is 30 seconds old. Once the loop ends nothing beats, so the worker waits for the thread at most 10 seconds, well inside the watchdog's 30, before its last settle. A pass still running then starts no further step, and an entry of the settle and one of the pass never share a number.
+
+The window [#585](https://github.com/l3a0/ithildin-runtime/issues/585) gives the outcome match counts 5 minutes from the later of the decision's last acknowledgement and the time the store stored its send result, so it starts no earlier than the stored result. The thread wakes once its worker's write of that result returns, and every fill is journaled before any lookup, so a pass journals the fill within its 4 minutes, inside the window. `tests/test_sync_thread.py` pins that the pass's limit stays under the window.
+
 ### After the close
 
 Once the send stage has a result for a session's last decision, the day ends in five steps. Execution's stage `execution/close` takes the first two, monitoring's stage `monitoring/report` the third, and the supervisor the last two.
@@ -832,7 +930,9 @@ sequenceDiagram
     Cmp->>S3: reads the account's journal once
     Cmp->>Rep: hands over the decision's inputs and how to judge them
     Rep->>S3: reads the caps, the release blobs, data's files and the broker's answers
+    Rep->>S3: reads the session's earlier recover results and the files of its valuation
     Rep->>Dir: writes the journal as it stood, the account's blobs and data's files
+    Rep->>Dir: writes the earlier recover results and the files of the session's valuation
     Rep->>St: runs each model, recover, risk, portfolio construction and send
     St->>Dir: write results and journal entries here alone
     Rep->>Cmp: hands the comparison the folder and each stage's halt
@@ -840,22 +940,23 @@ sequenceDiagram
     Rep->>Dir: removes the folder
 ```
 
-The replayer works in six steps.
+The replayer works in seven steps.
 
 1. **A folder of its own.** It makes an empty folder for each attempt under monitoring's state directory, `/run/ithildin/state`, and first removes any folder an earlier attempt left. The container's root is read-only and its `/tmp` holds 16 MB, so the state mount is the one place it can write. That mount is memory, shared with every container on the VM, so the folder takes at most `REPLAY_LIMIT`, 64 MiB, counted in whole 4 KiB pages as the mount allocates them. Two replays at once, as `ithildin-monitoring@1` and `@2` can run after a restart, then hold at most 128 MiB of the VM's 4 GiB. A write past the limit, or any other fault of the folder itself such as a full mount, leaves the decision not compared. The folder copies the account's journal from its first entry, so the load the limit is measured in is the account's history: the folder grows with each decision the account has made. A replay that reaches the comparison with its folder past three quarters of the limit, `NEAR` in `monitoring/load.py`, pages once per session, the share at which every written limit counts as near. That page is the 1x alarm. The step to 10x it starts is configuration and infrastructure: a disk-backed mount of the replay's own, with a larger limit. The same page on that larger limit starts the rewrite's planning, for a replay that starts from a folded copy of the journal rather than its first entry. Either keeps the comparison's result, its format and its key. The folder is removed when the replay returns or raises, and a process killed before then leaves it for the next attempt to remove.
-2. **Shadow's journal as it stood at the decision.** The folder takes every entry up to the first one built at or after the decision's time, as the entries' own bytes. That is every entry built before the decision while each entry's time follows the one before. Recover writes nothing before then, and every view folds from entry 1. So each decision starts from what shadow held, and neither a difference nor the replay's own acknowledgements carry into the next decision. The comparison reads the journal from S3 once a session and hands each decision its part. Recover halts a second decision in one session until [#183](https://github.com/l3a0/ithildin-runtime/issues/183) copies the first's valuation, so today each session replays one decision. Once [#183](https://github.com/l3a0/ithildin-runtime/issues/183) lands, a later decision also needs the session's first `valuation.json` from shadow's run.
+2. **Shadow's journal as it stood at the decision.** The folder takes every entry up to the first one built at or after the decision's time, as the entries' own bytes. That is every entry built before the decision while each entry's time follows the one before. Recover writes nothing before then, and every view folds from entry 1. So each decision starts from what shadow held, and neither a difference nor the replay's own acknowledgements carry into the next decision. The comparison reads the journal from S3 once a session and hands each decision its part.
 3. **The account's own blobs.** Most blobs under `accounts/<account>/` hold today's state rather than the decision's, and on shadow monitoring's role reads only the caps and the release blobs there, so the folder holds four kinds alone.
    1. The owner's caps blob, `accounts/<account>/caps.json`, read from shadow's bucket and checked against the `caps_sha256` each of the decision's `verdict` entries names. A blob rewritten since leaves the decision not compared. The caps recover stores cannot stand in for it, because they leave out `release_needs_blob` and `holding_causes`, and without the first a clear in shadow's journal would release nothing in the replay.
    2. Each release blob a `clear` in the journal copy names, by its key under `accounts/<account>/releases/`, which names its SHA-256, checked against it. One that is not stored is skipped, since it releases nothing on shadow either, and one that cannot be read leaves the decision not compared.
    3. An off switch for each strategy the decision's `decision` entry names as off.
    4. A free account lease, with no holder and no takeover owed. Where the journal holds a `sending` or a `cancel` entry, an absent lease halts new orders, so every decision after shadow's first send would halt without it. A takeover shadow made is journaled and explains its difference.
 4. **Data's result and its snapshot.** Each output data's result lists is checked against its SHA-256, and the snapshot against the one the `decision` entry names, where shadow wrote one.
-5. **The stages.** The replay runs the send stage and every stage it reads, at any remove: each model's stage, then recover, risk, portfolio construction and send, in the stage table's order. The table refuses a row listed before a stage it reads, so each stage runs after its inputs are stored, as it does on shadow. It skips any other stage, and a stage the send stage reads that the replay has no handler for leaves the decision not compared.
+5. **What recover reads of the session's valuation.** A later decision of a session copies the valuation of the session's earliest decision that stored one, as [When the session's valuation is built](#when-the-sessions-valuation-is-built) says. So the replay copies, from shadow's run, each earlier decision's recover result up to that source, halted ones included, then the source's `valuation.json`, data's result and its snapshot. Storage reads a file only through the result that lists it, so each file goes with its result and is checked against the SHA-256 that result lists. The comparison lists the earlier decisions from the journal copy, by the rule recover reads. On shadow's run of 2026-12-07 a snapshot was 177,717 bytes and recover's result 1,490, so at the 18th of the 18 decisions a full session that [#578](https://github.com/l3a0/ithildin-runtime/issues/578) sets for the drill strategy, these copies take at most about 250 KiB in whole 4 KiB pages, under half of one percent of the folder's limit.
+6. **The stages.** The replay runs the send stage and every stage it reads, at any remove: each model's stage, then recover, risk, portfolio construction and send, in the stage table's order. The table refuses a row listed before a stage it reads, so each stage runs after its inputs are stored, as it does on shadow. It skips any other stage, and a stage the send stage reads that the replay has no handler for leaves the decision not compared.
    1. They run on the history clock with no time server, as test 1 of [#4](https://github.com/l3a0/ithildin-runtime/issues/4) runs them. That test is the replication of a known strategy traded through every stage, in `tests/support/trading.py`. So each stage reads the decision's own time and waits for nothing.
    2. The execution worker keeps shadow's mode, so each owner step its stages write names shadow's. It takes its broker through an explicit argument, `StoredBrokers`, which it accepts on shadow alone.
    3. That broker answers recover's five reads from the `account.json` its `read` entry names, the send stage's from the `broker-read-<n>.json` its sync used, and each lookup from the stage's `lookup-<n>.json`. It acknowledges each order it is sent and fills none. A call with no stored answer leaves the decision not compared.
    4. Each stage gets the row's own `report`, and the copies report between their reads, because the receive loop stops the heartbeat once a handler goes 30 seconds without reporting.
-6. **The judgement.** The replayer hands the comparison the folder and each stage's halt while the folder still exists, so the comparison can read the replay's journal, and removes the folder after.
+7. **The judgement.** The replayer hands the comparison the folder and each stage's halt while the folder still exists, so the comparison can read the replay's journal, and removes the folder after.
 
 Nothing in the replay writes to shadow's bucket. The replayer reads that bucket through the store it is handed, and builds every writer over its own folder alone.
 
@@ -921,10 +1022,10 @@ A strategy whose target the entry copies and that planned no order, such as a ch
 
 #### When a request leaves flight
 
-A request is in flight until a written time past its decision, in `runtime/supervisor/deadline.py`.
+A request is in flight until a written time, counted as each item below says, in `runtime/supervisor/deadline.py`.
 
 1. A market-on-close order's request, until thirty minutes after its session's close, `IN_FLIGHT_AFTER_CLOSE`. The read after the close waits five minutes, so its fills have posted by then.
-2. Any other order's request, until its decision plus `IN_DOUBT_LIMIT`, thirty minutes.
+2. A day order's request, for `DAY_ORDER_WINDOW`, five minutes, counted from the later of two times. One is the decision's last acknowledgement, the newest `acked_at` of any order the decision planned. The other is when the store stored the decision's send result, which the match reads with `head`. While that result is not stored, a decision with an acknowledged order stays in flight, unless every day order of it has ended. The supervisor's stall an hour past the close stores none, and its page names the missing result. The window counts from the decision's last acknowledgement rather than each order's own, because the match judges nothing while any order of the decision is pending. Counted from each order's own, an order acknowledged at once would run out its window while a second order's lookup ran. A market order fills in seconds, and the window has to cover one pass of the read that journals its fill, which the sync thread runs about once a minute, as [What the sync thread does between decisions](#what-the-sync-thread-does-between-decisions) says. A decision with none of its orders acknowledged keeps its decision plus `IN_DOUBT_LIMIT`, thirty minutes, for each day order. The price is one `head` read on each supervisor tick while a day order's decision is in flight, and that a send result not stored, at a decision with an acknowledged order, holds back judging every later decision of the account until one is stored or every day order of the decision has ended.
 3. A market-on-close order the broker acknowledged and still holds working, `Acknowledged` or `PartlyFilled`, until thirty minutes after the next session's close. This holds in every mode. The simulated broker fills an order on the close only at the first call after the close that reads the close's price, and on shadow that is the next decision's recover, because no snapshot holds the close until marketlake's 18:30 sweep. So on shadow every order on the close is still working at the read after the close, and the next decision's recover ends it. The match walks decisions oldest first and stops at a request in flight, so until then it judges no later decision of the account. A broker that fills at the close has ended its order by the read after the close, so on paper and live this time matters only for an order the broker left working, which recover's alarm on an order open past its close pages at the next decision. The price of holding the order in flight is that this page comes about 23 hours after the match would have paged, and about three days after across a weekend or a holiday, since a Friday order's next session is Monday's. The price also covers the rest of the account: while the order waits, a dropped outcome of any later decision of the account, on any strategy, pages no earlier than the order leaves flight, and nothing else pages it before then.
 
 A request exactly at its time counts as unmatched. A decision whose orders have all ended is judged at once. An order in doubt, or one with a cancel sent and not settled, stays pending under the supervisor's own deadline for it, and holds its request in flight.
@@ -957,7 +1058,7 @@ The stale halt, which stops a strategy's orders while its match is older than a 
 
 #### Clearing a hold waits for the match
 
-`ithildin halt clear` runs under a person's role and runs no match of its own, so the match keeps one writer. It refuses to clear the hold after a stop with no clean-shutdown record until the newest `MatchRecord` ran at or after the time the hold's blob says it was written, and has judged past every `decision` entry made by then and the hold's own `pause` entry, where one names it. So the clear waits while a request of the stopped run is still in flight, such as an order in doubt, a cancel not settled or an order on the close before thirty minutes after the close, and while the match cannot run, whose own alarm names why. An order on the close the broker still holds working is in flight to the next session's close, and on shadow every one is until the next decision's recover fills it. So on shadow a strategy held after an unclean stop cannot be cleared before that decision's send, and skips that session.
+`ithildin halt clear` runs under a person's role and runs no match of its own, so the match keeps one writer. It refuses to clear the hold after a stop with no clean-shutdown record until the newest `MatchRecord` ran at or after the time the hold's blob says it was written, and has judged past every `decision` entry made by then and the hold's own `pause` entry, where one names it. So the clear waits while a request of the stopped run is still in flight, such as an order in doubt, a cancel not settled, an order on the close before thirty minutes after the close, or a day order whose decision has an acknowledged order and no stored send result, and while the match cannot run, whose own alarm names why. An order on the close the broker still holds working is in flight to the next session's close, and on shadow every one is until the next decision's recover fills it. So on shadow a strategy held after an unclean stop cannot be cleared before that decision's send, and skips that session.
 
 ### If an instance dies in the middle of a send
 
@@ -998,7 +1099,7 @@ Three steps make every lookup go by the broker's id, Alpaca's included.
 2. It returns the broker's order id from the row that carries the order's client order id.
 3. `OrderPath` looks the order up by that id and journals the answer. Its ack maps the order like any other, apart from a late order under an older lease or an answer that disagrees with the `sending` entry, which halts first.
 
-Each answer is stored as it came before anything judges it, at `lookup-<n>.json` under the prefix of the stage that looks it up with the first number left free, and a `read` entry names the file. That is recover's stage. Where execution's start in a later session looks up an order an earlier session left, as [A restart before the data is ready](#a-restart-before-the-data-is-ready) says, the file is `<start time>-lookup-<n>.json` under `execution/start`, named by the start's own time so two instances that start together store at keys of their own, unless their clocks read the same microsecond, which [#557](https://github.com/l3a0/ithildin-runtime/issues/557) covers. The table below says what each answer comes to.
+Each answer is stored as it came before anything judges it, at `lookup-<n>.json` under the prefix of the stage that looks it up with the first number left free, and a `read` entry names the file. That is recover's stage. Where execution's start in a later session looks up an order an earlier session left, as [A restart before the data is ready](#a-restart-before-the-data-is-ready) says, the file is `<start time>-lookup-<n>.json` under `execution/start`, named by the start's own time so two instances that start together store at keys of their own, unless their clocks read the same microsecond, which [#557](https://github.com/l3a0/ithildin-runtime/issues/557) covers. A lookup of the sync thread's pass is `<pass time>-lookup-<n>.json` under `execution/sync`, named by the pass's own time, so the replay counts none of them as a decision's own. The table below says what each answer comes to.
 
 **Table:** What each answer about an order in doubt comes to
 
@@ -1520,7 +1621,7 @@ Monitoring's report of each decision, which [#11](https://github.com/l3a0/ithild
 
 ##### What is built of the pull
 
-[#237](https://github.com/l3a0/ithildin-runtime/issues/237) builds the pass with [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s first two items, in `execution/switch.py`, and [#305](https://github.com/l3a0/ithildin-runtime/issues/305) adds steps 3 and 5. The receive loop keeps one handler of each execution instance for it, runs it at every start before the run's stop and on each event of the switch's key, holds the event's message until a pass is done, and runs the pass again on its ticker: 2 seconds after a wait on a held lease, a pass that met a fault before that wait included, and 10 seconds after any other pass that is not done or that met a fault, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says. One pass goes in seven steps.
+[#237](https://github.com/l3a0/ithildin-runtime/issues/237) builds the pass with [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s first two items, in `execution/switch.py`, and [#305](https://github.com/l3a0/ithildin-runtime/issues/305) adds steps 3 and 5. The receive loop keeps one handler of each execution instance for it, and for nothing else, so the sync thread runs beside the loop instead, as [What the sync thread does between decisions](#what-the-sync-thread-does-between-decisions) says. The loop runs the pass at every start before the run's stop and on each event of the switch's key, holds the event's message until a pass is done, and runs the pass again on its ticker: 2 seconds after a wait on a held lease, a pass that met a fault before that wait included, and 10 seconds after any other pass that is not done or that met a fault, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says. One pass goes in seven steps.
 
 1. It reads the switch's blob, whose tag and stored time name the pull, since two pulls of the same bytes can share a tag, and an absent switch ends the pass with nothing journaled. Where the run's plan holds no decision, no broker can be built. On paper, a pass whose read of the broker key fails builds no broker either, so it cancels nothing, and the loop runs it again on its ticker, as [Keep the order path isolated](../design.md#keep-the-order-path-isolated) says. `ithildin switch pull` then finds no done entry when it reads the journal, and names the broker's own console. On a day with no session, such as a weekday market holiday, a pull the journal already holds done, with no order open since, ends the pass done. Any other pull, and any pull on an open day whose plan holds no decision, halts with "the run's plan holds no decision".
 2. It reads the broker's open orders, stores them under `execution/switch` of the decision the broker is built for, in a folder named for the pull, at the pass's own time, and journals a `read` naming them.

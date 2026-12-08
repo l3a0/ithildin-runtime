@@ -144,6 +144,7 @@ from ithildinruntime.journal import (
     UnmatchedOrderEntry,
     UnmatchedRecordEntry,
     abandonment,
+    earlier_in_session,
     gate_answer,
     record_of,
     standing_pulls,
@@ -170,8 +171,9 @@ _FORMAT = 1
 # The fields of `OrderIntent` the comparison reads, which are all six.
 ORDER_FIELDS = ("client_order_id", "strategy", "instrument", "qty", "type", "time_in_force")
 # A stored lookup's file, which a `read` entry names beside the captures. A lookup of execution's
-# start or of the kill switch's pass is left out on purpose: its file name begins with a time, and
-# it answers about an earlier session's order or a pull rather than the decision's own.
+# start, of the kill switch's pass or of the sync thread's pass is left out on purpose: its file
+# name begins with a time, and it answers about an earlier session's order, a pull or a fill
+# between decisions rather than the decision's own.
 _LOOKUP = re.compile(r"lookup-[0-9]+\.json")
 # What a halt's words hold that differs between shadow and its replay, which `_plain` sets
 # aside: the alarm's fate, which only shadow sends, each time read, and a quote's age.
@@ -306,6 +308,9 @@ class ReplayInputs:
       off.
     - `snapshot` is the snapshot the `decision` entry names, or `None` where
       shadow wrote no `decision` entry.
+    - `earlier` holds each earlier decision of the session whose recover reached
+      its read in `journal`, oldest first, which the replayed recover reads on
+      its way to the session's valuation.
     """
 
     decision_at: datetime
@@ -316,6 +321,7 @@ class ReplayInputs:
     releases: tuple[str, ...]
     off: tuple[str, ...]
     snapshot: BlobRef | None
+    earlier: tuple[datetime, ...]
 
 
 @dataclass(frozen=True)
@@ -635,6 +641,7 @@ class _Comparing:
             releases=tuple(dict.fromkeys(c.release for c in clears if c.release is not None)),
             off=planned.off if planned is not None else (),
             snapshot=planned.inputs.get("snapshot") if planned is not None else None,
+            earlier=earlier_in_session(records[: len(prefix)], RECOVER_STAGE, at),
         )
 
     def _judged(self, at: datetime, shadow: _Shadow, made: Replayed) -> DecisionCompared:

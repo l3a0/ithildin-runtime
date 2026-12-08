@@ -62,6 +62,14 @@ ROWS = [
         "runs/paper/2026-11-02/20261102T204000Z/execution/start/20261102T204001.123456Z-lookup-2.json",
     ),
     (
+        core.sync_capture_key("paper", RUN, AT, HELD, "account", 1),
+        "runs/paper/2026-11-02/20261102T204000Z/execution/sync/20261102T204001.123456Z-account-1.json",
+    ),
+    (
+        core.sync_capture_key("paper", RUN, AT, HELD, "lookup", 2),
+        "runs/paper/2026-11-02/20261102T204000Z/execution/sync/20261102T204001.123456Z-lookup-2.json",
+    ),
+    (
         core.attempt_key("paper", RUN, AT, "data", "snapshot", 2),
         "runs/paper/2026-11-02/20261102T204000Z/data/snapshot.attempt-2.json",
     ),

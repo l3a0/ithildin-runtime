@@ -110,6 +110,9 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
         "named-pulls": Drill(
             "Two named pulls on `shadow1`", "Before paper relies on a clear by name", push=False
         ),
+        "outcome-window": Drill(
+            "A strategy's outcome match found a dropped or duplicated outcome", "paper", push=True
+        ),
         "switch-cancel-late": Drill(
             "A cancel the kill switch's pass waits on, left pending past its deadline",
             "paper",
@@ -120,6 +123,9 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
             "too old, a server has given no answer, or no time server was asked",
             "paper",
             push=True,
+        ),
+        "sync-late": Drill(
+            "Execution's sync thread has finished no pass for 6 minutes", "paper", push=True
         ),
         "clock-near": Drill(
             "The machine's clock nears its bound of a time server, which halts nothing",

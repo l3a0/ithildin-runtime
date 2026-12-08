@@ -336,7 +336,8 @@ class SimulatedBroker:
         with log.lock:
             log.reads[name] = log.reads.get(name, 0) + 1
             fault = self._faults.reads.get((name, log.reads[name]))
-        if fault is ReadFault.FAILS:
+        until = self._faults.reads_until.get(name)
+        if fault is ReadFault.FAILS or (until is not None and self._clock.now() < until):
             raise BrokerUnavailable(name, TimeoutError)
         now, found = self._call(
             lambda now, events: (events, lambda: (now, part(log))), name in _OF_ORDERS
