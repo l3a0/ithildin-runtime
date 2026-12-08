@@ -2380,8 +2380,27 @@ timeout runs out, as AWS's
 describes. An instance that dies mid-message lets the message return to the
 queue for another. Two instances that both compute one decision write the
 same bytes, which the create-only write and the comparison in [Two kinds of stage](#rule-2-two-kinds-of-stage-declared-in-one-place)
-turn into one result. So a second instance of data, alpha, risk, cost, portfolio
+turn into one result. So a second instance of alpha, risk, cost, portfolio
 construction or monitoring needs nothing new.
+
+Data is the exception among the stages that do not send. No event starts
+it, so every data instance waits for each decision and wakes at its time
+together with the others. A capture holds its own read time and clock
+reading, so two instances that both read store two captures that differ,
+and the second pages as a later capture. So each call writes a claim on the
+decision at `data/claim.json`, with a token drawn for the call, through
+the create-only write. The call that holds it reads. A call that finds
+another's claim waits on the clock until 60 seconds past the decision time,
+`HANDOFF` in `data/stage.py`, and returns data's result where one is stored,
+reading nothing. Where none is stored by then, the claim's holder died or
+is slow, so the call reads as a redelivery does, the first capture counts,
+and a later one that differs pages. Shadow's captures took 12 to 13 seconds
+from the decision time to the stored result on each of its first decisions,
+so the wait is about four and a half times the slowest. The price is a
+decision whose claim's holder dies: its result comes a minute late. A
+process restarted after a crash finds its own earlier claim and waits the
+same minute, because the token tells no process apart. Execution's read
+after the close waits on the clock too, and [#597](https://github.com/l3a0/ithildin-runtime/issues/597) gives it the same rule.
 
 Execution is the exception, because sends on one account happen one at a
 time. The risk gate checks each order against every order in the account's

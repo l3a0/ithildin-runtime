@@ -10,6 +10,7 @@ wall clock and returns at once under the history clock.
 from __future__ import annotations
 
 import dataclasses
+import threading
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -31,9 +32,10 @@ from ithildinruntime.core import (
     decode_output,
     output_key,
     parse_strategy,
+    result_key,
     sha256_of,
 )
-from ithildinruntime.data import DataStage, LakeSource, Mirror, differences, spikes
+from ithildinruntime.data import HANDOFF, DataStage, LakeSource, Mirror, differences, spikes
 from ithildinruntime.data.reference import PriceKinds
 from ithildinruntime.runtime.data_worker import DATA_ROW, data_buckets, data_handler
 from ithildinruntime.runtime.loop import Item, Table
@@ -540,6 +542,92 @@ def test_18_a_redelivery_halts_on_a_first_session_written_late_since_the_first_c
         again(Item(close(LAST), "data"), Reports())
     assert (tmp_path / "store" / key()).read_bytes() == held
     assert not (tmp_path / "store" / key(2)).exists()
+
+
+class Together(Clock):
+    """Two instances' clocks: both wake at the decision time together, as on shadow's VM.
+
+    A wait past the decision time is a standby's, which ends once a result is
+    stored, as the wall clock's would end at the handoff long after it.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.woke = threading.Barrier(2)
+        self.stored = threading.Event()
+        self.waits: list[datetime] = []
+
+    def wait_until(self, at, report) -> None:
+        self.waits.append(at)
+        if at == close(LAST):
+            self.woke.wait(timeout=10)
+        else:
+            assert self.stored.wait(timeout=10), "no result was stored"
+
+
+def test_two_instances_that_wake_together_read_once_and_store_one_capture(
+    lake: Path, tmp_path: Path
+) -> None:
+    """#596: both data instances on shadow's VM read at every decision, and the second paged."""
+    clock = Together()
+    made, storage, alarms = stage(lake, tmp_path, clock=clock)
+    other = _again(lake, tmp_path, storage, clock)
+    reads: list[datetime] = []
+    for each in (made, other):
+        read = each._source.read
+        each._source.read = lambda at, report, read=read: reads.append(at) or read(at, report)
+    results: list[object] = []
+
+    def instance(handler: DataStage) -> None:
+        # As the receive loop does: run the handler, then store its result.
+        result = handler(Item(close(LAST), "data"), Reports())
+        storage.put_result(result_key(DEPLOYMENT, RUN, close(LAST), "data"), result)
+        clock.stored.set()
+        results.append(result)
+
+    threads = [threading.Thread(target=instance, args=(h,)) for h in (made, other)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert len(results) == 2
+    assert reads == [close(LAST)]
+    assert results[0] == results[1]
+    stored = sorted(str(p.relative_to(tmp_path / "store")) for p in (tmp_path / "store").rglob("*"))
+    assert key(2) not in stored and key() in stored
+    assert alarms.reasons == []
+
+
+def test_a_standby_that_finds_no_result_at_the_handoff_reads_as_a_redelivery_does(
+    lake: Path, tmp_path: Path
+) -> None:
+    """The claim's holder died or is slow, so the standby reads at the decision time again."""
+    waits: list[datetime] = []
+
+    class Spy(Ticking):
+        def wait_until(self, at, report) -> None:
+            waits.append(at)
+
+    made, _, alarms = stage(lake, tmp_path, clock=Spy())
+    first = made(Item(close(LAST), "data"), Reports())
+    assert waits == [close(LAST)]
+    waits.clear()
+    # The loop never stored the first call's result, as when its process died.
+    second = made(Item(close(LAST), "data"), Reports())
+    assert waits == [close(LAST), close(LAST) + HANDOFF, close(LAST)]
+    assert second.outputs[0] == first.outputs[0] and second.outputs[1].key == key(2)
+    (reason,) = alarms.reasons
+    assert key(2) in reason
+
+
+def test_a_standby_returns_the_stored_result_and_reads_nothing(lake: Path, tmp_path: Path) -> None:
+    made, storage, alarms = stage(lake, tmp_path, clock=Ticking())
+    first = made(Item(close(LAST), "data"), Reports())
+    storage.put_result(result_key(DEPLOYMENT, RUN, close(LAST), "data"), first)
+    reads: list[datetime] = []
+    made._source.read = lambda at, report: reads.append(at)
+    assert made(Item(close(LAST), "data"), Reports()) == first
+    assert reads == [] and alarms.reasons == []
 
 
 def test_18_a_reread_under_the_history_clock_stores_the_same_bytes(

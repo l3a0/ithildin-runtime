@@ -41,6 +41,7 @@ __all__ = [
     "drill_move_key",
     "caps_key",
     "checkpoint_key",
+    "capture_claim_key",
     "claim_key",
     "comparison_key",
     "decision_part",
@@ -430,6 +431,11 @@ def takeover_key(deployment: str, run: str, at: datetime, attempt: int = 1) -> s
 
 def claim_key(deployment: str, run: str, decision_at: datetime) -> str:
     return f"{_stage_prefix(deployment, run, decision_at, SEND_STAGE)}/claim.json"
+
+
+def capture_claim_key(deployment: str, run: str, decision_at: datetime, stage: str) -> str:
+    """A capturing stage's claim on a decision, so one instance alone reads it."""
+    return f"{_stage_prefix(deployment, run, decision_at, stage)}/claim.json"
 
 
 def journal_entry_key(account: str, seq: int) -> str:
