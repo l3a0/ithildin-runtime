@@ -659,7 +659,7 @@ def test_a_half_day_skips_a_time_past_its_close_and_moves_close_20(
     ) in shown
 
 
-def test_the_cutoff_judges_only_a_session_at_or_after_its_close_20(
+def test_the_cutoff_judges_only_a_session_from_its_close_20(
     half_lake: Path, tmp_path: Path
 ) -> None:
     m = measure_at(half_lake, tmp_path, ExchangeTime(time(12, 40)))
@@ -698,6 +698,11 @@ def test_several_times_print_a_row_each_then_a_section_each(half_lake: Path) -> 
     # Each section carries its own count and bound: one session allows 95%, two 77.7%.
     assert "1 sessions is a short record" in out and "as high as 95.0%" in out
     assert "2 sessions is a short record" in out and "as high as 77.7%" in out
+    assert (
+        "Each step holds only for the sessions read at the times run, and it is fitted to "
+        "them. A limit above the one a strategy writes lets quotes up to that age or spread "
+        "through at every decision."
+    ) in lines[2]
 
 
 def test_a_time_every_session_skips_reads_none(half_lake: Path) -> None:
@@ -769,7 +774,9 @@ def test_a_time_outside_a_session_halts_as_a_plan_does() -> None:
 @pytest.mark.parametrize(
     ("when", "judged"),
     [
-        (BeforeClose(12), [FULL, HALF]),
+        (BeforeClose(13), [FULL, HALF]),
+        # The send, 30 seconds after the decision, falls past the cutoff.
+        (BeforeClose(12), []),
         (BeforeClose(11), []),
         # The half day's close, eight minutes past its cutoff, and before the full day's close−20.
         (ExchangeTime(time(13, 0)), []),
@@ -841,3 +848,19 @@ def test_a_step_wider_than_one_that_refuses_more_is_not_narrowest(
         days.append(d)
     row = qr._row(replace(measured, days=tuple(days)))
     assert row.split(" | ")[5:7] == ["900", "900"]
+
+
+def test_a_step_that_lifts_a_floor_session_is_still_narrowest(measured: qr.Measurement) -> None:
+    # PLAIN refuses at 900 seconds alone, so it joins the floor, and every narrower step passes
+    # it. Refusing fewer than the floor is no refusal past it, so the age still narrows to 600,
+    # where UNSHARED's quote eight minutes old first passes.
+    days = []
+    for d in measured.days:
+        if d.session.day == PLAIN:
+            broken = replace(
+                d.reads[900], quotes={}, faults=("q/GLD is quarantined in marketlake",)
+            )
+            d = replace(d, reads={**d.reads, 900: broken})
+        days.append(d)
+    row = qr._row(replace(measured, days=tuple(days)))
+    assert row.split(" | ")[3:7] == ["4 of 5", "4 of 5", "600", "600"]
