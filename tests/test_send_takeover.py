@@ -27,6 +27,7 @@ from ithildinruntime.core import (
     Halt,
     HaltRecord,
     Lease,
+    Mode,
     OrderState,
     Overdue,
     StageKind,
@@ -40,9 +41,10 @@ from ithildinruntime.core import (
     order_id,
     result_key,
 )
+from ithildinruntime.core.broker_step import NO_SITE
 from ithildinruntime.execution.alarms import TAKEN_OVER, TAKEOVER_WAIT_LONG
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults, OrderFault, ReadFault
-from ithildinruntime.execution.order_path import LOOKUPS_FOR
+from ithildinruntime.execution.order_path import LOOKUPS_FOR, OrderPath
 from ithildinruntime.execution.send import POLL, REPEAT, WAITED_LONG
 from ithildinruntime.execution.start import StartSettle
 from ithildinruntime.execution.switch import KillSwitch
@@ -212,7 +214,9 @@ def test_a_leg_whose_cancel_is_unanswered_leaves_its_accepted_partner_lone(
     assert f"{TAKEN_OVER.cause}:{key}#{CHAN}:{ACCOUNT}" in taken(made)
 
 
-@pytest.mark.parametrize("switch", ["pulled", "unreadable", "cleared"])
+@pytest.mark.parametrize(
+    "switch", ["pulled", "unreadable", "cleared", "pulled, journal down", "pulled, on shadow"]
+)
 def test_a_pair_the_kill_switch_left_unanswered_pages_the_switchs_own_step(switch: str) -> None:
     made = world()
     # Execution@1 has both legs acknowledged, and dies before its send result is stored.
@@ -245,8 +249,27 @@ def test_a_pair_the_kill_switch_left_unanswered_pages_the_switchs_own_step(switc
         made.store.refuse(("head", kill_switch_key(ACCOUNT)))
     elif switch == "cleared":
         del made.store.blobs[kill_switch_key(ACCOUNT)]
+    elif switch == "pulled, on shadow":
+        # The takeover's process runs on shadow.
+        made.mode = Mode.SHADOW
+        made.restart()
+    hooked = made.store.before
+    down: list[bool] = []
+    if switch == "pulled, journal down":
+
+        def before(number: int, op: str, key: str) -> None:
+            hooked(number, op, key)
+            # The journal stops answering once the takeover holds the lease, so it never sees
+            # the switch's cancels, and stays down.
+            if key.startswith("journal/") and down:
+                raise StoreUnavailable(key, "the store did not answer")
+            if "lease" in key and op not in ("get", "head"):
+                down.append(True)
+
+        made.store.before = before
     seen = len(made.alarms.alarms)
     result = made.send_attempt(restarted(made))
+    made.store.before = hooked
     assert result.halt is not None
     (page,) = [a.reason for a in made.alarms.alarms[seen:] if a.cause.startswith(TAKEN_OVER.cause)]
     # Under a switch that is pulled, or reads as pulled, the page gives the switch's own step for
@@ -255,19 +278,35 @@ def test_a_pair_the_kill_switch_left_unanswered_pages_the_switchs_own_step(switc
     if switch == "cleared":
         assert every not in page and "leave the rest to fill" in page
     else:
-        said = "is pulled" if switch == "pulled" else "could not be read (kill switch unreadable"
+        unread = "could not be read (kill switch unreadable"
+        said = unread if switch == "unreadable" else "is pulled"
         assert f"The account's kill switch {said}" in page
+        assert "The platform's cancel cutoff is " in page
+        if switch == "pulled, on shadow":
+            # Shadow has no site to act at, and its page still says what the switch reads.
+            assert f"The account's kill switch is pulled, so {NO_SITE}" in page
+            return
         assert every in page and "leave the rest to fill" not in page
-        assert "sim-o-1 to buy 3 GLD and sim-o-2 to sell 5 USO" in page
+        if down:
+            # The journal held no answer, so every leg is named by the platform's own id.
+            assert "the journal could not be read after the takeover" in page
+            assert f"{first} to buy 3 GLD and {second} to sell 5 USO" in page
+        else:
+            assert "sim-o-1 to buy 3 GLD and sim-o-2 to sell 5 USO" in page
 
 
-def test_a_failed_lookup_still_cancels_the_lone_leg_and_pages_the_order_in_doubt() -> None:
+@pytest.mark.parametrize("pulled", [False, True])
+def test_a_failed_lookup_still_cancels_the_lone_leg_and_pages_the_order_in_doubt(
+    pulled: bool,
+) -> None:
     made = world()
     # The first leg is acknowledged, and execution@1 dies once the broker placed the second.
     killed_when(made, lambda kinds: kinds.count("sending") == 2 and len(made.submits()) == 2)
     first, second = legs(made)
     assert made.states() == {first: "Acknowledged", second: "Sending"}
     unlisted(made)
+    if pulled:
+        made.store.put(kill_switch_key(ACCOUNT), b'{"pulled": "drill"}')
     result = made.send_attempt(restarted(made))
     assert result.halt is not None
     assert f"the order list that maps {second} could not be read" in result.halt.reason
@@ -278,6 +317,30 @@ def test_a_failed_lookup_still_cancels_the_lone_leg_and_pages_the_order_in_doubt
         f"{TAKEN_OVER.cause}:{key}#0:{ACCOUNT}",
         f"{TAKEN_OVER.cause}:{key}#{CHAN}:{ACCOUNT}",
     ]
+    # Every cancel was answered, so even under a pulled kill switch the pair gets the pair's rule.
+    page = made.alarms.alarms[-1].reason
+    assert "every other order still open" not in page and "kill switch" not in page
+
+
+def test_a_cancel_the_takeover_tried_with_no_answer_gets_the_switchs_step(monkeypatch) -> None:
+    made = world()
+    first_leg_sending(made)
+    first, second = legs(made)
+    made.store.put(kill_switch_key(ACCOUNT), b'{"pulled": "drill"}')
+
+    def halted(self, name, *args, **kwargs):  # type: ignore[no-untyped-def]
+        raise Halt(f"the answer to the cancel of {name} could not be told")
+
+    # The takeover's cancel of the lone leg halts, so the journal holds no answer for it.
+    monkeypatch.setattr(OrderPath, "_cancel", halted)
+    result = made.send_attempt(restarted(made))
+    assert result.halt is not None
+    assert made.states()[first] == "Acknowledged"
+    (page,) = [a.reason for a in made.alarms.alarms if a.cause.startswith(TAKEN_OVER.cause)]
+    # A cancel the takeover tried, with no answer, gets the switch's step as one the switch sent.
+    broker = made.view().orders[first].broker_order_id
+    assert f"The account's kill switch is pulled, so on the broker's site cancel {broker}" in page
+    assert "every other order still open" in page and "leave the rest to fill" not in page
 
 
 def test_no_lookup_starts_once_the_hold_passes_its_bound() -> None:
@@ -541,8 +604,8 @@ def test_the_start_pages_the_partner_it_cancels_after_a_person_cancelled_a_leg(c
     first, second = legs(made)
     assert result.halt is None
     made.store.put(made.result_key(SEND_STAGE), encode(result))
-    # The second leg of a pair the stage left whole is cancelled through the path, as a kill
-    # switch's pass leaves it where the broker refused its cancel of the first leg.
+    # The second leg of a pair the stage left whole is cancelled, as a person's cancel leaves it.
+    # It goes through the path here, so the journal holds the cancel as the start reads it.
     path = made.path()
     path.cancel(second, made.view().through.seq, lambda look: None, START_STAGE, made.at)
     made.restart()
@@ -556,6 +619,27 @@ def test_the_start_pages_the_partner_it_cancels_after_a_person_cancelled_a_leg(c
     err = capsys.readouterr().err
     assert "the stage's result is stored, so the start sends no new order" in err
     assert "another call's claim" not in err
+
+
+def test_a_stop_the_starts_takeover_fires_names_the_stored_result(monkeypatch) -> None:
+    made = world()
+    first_leg_sending(made)
+    made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
+    real = made.keeper.loss_against
+
+    def past(book, snapshot, stop, valuation, state, now):  # type: ignore[no-untyped-def]
+        read = real(book, snapshot, stop, valuation, state, now)
+        return replace(read, loss=read.bound + 1, past=True)
+
+    # The day's loss at the clock's time reads past its stop once the takeover has cancelled.
+    monkeypatch.setattr(made.keeper, "loss_against", past)
+    start(made)()
+    key = claim_key(DEPLOYMENT, made.run, made.at)
+    # The firing names the start's own case, a runner gone after the stage's result was stored.
+    reason = made.view().stop.standing.entry.reason
+    assert reason.endswith(
+        f"read after {key} named a runner that is gone, after the stage's result was stored"
+    )
 
 
 def test_the_start_abandons_a_planned_order_with_no_entry() -> None:
@@ -678,10 +762,15 @@ def test_a_store_that_stops_answering_ends_the_takeover_and_pages_each_leg_unrea
     assert first in paged and second in paged
 
 
-def test_a_store_that_stops_answering_after_a_cancel_pages_that_cancel_as_unanswered() -> None:
+@pytest.mark.parametrize("pulled", [False, True])
+def test_a_store_that_stops_answering_after_a_cancel_pages_that_cancel_as_unanswered(
+    pulled: bool,
+) -> None:
     made = world()
     first_leg_sending(made)
     first, second = legs(made)
+    if pulled:
+        made.store.put(kill_switch_key(ACCOUNT), b'{"pulled": "drill"}')
     hooked = made.store.before
     down: list[bool] = []
 
@@ -700,8 +789,15 @@ def test_a_store_that_stops_answering_after_a_cancel_pages_that_cancel_as_unansw
     assert made.kinds().count("cancel") == 1
     # The cancel reached the broker and its answer was never journaled, so the page says so.
     (paged,) = [a.reason for a in made.alarms.alarms if a.cause.startswith(TAKEN_OVER.cause)]
-    assert f"sent or tried to send a cancel of {first}, and this page holds no answer" in paged
-    assert second in paged
+    if pulled:
+        # Only the journal stopped answering, so the switch reads as pulled, and its step names
+        # every leg, since where none stands can be read.
+        assert "The account's kill switch is pulled" in paged
+        assert f"cancel {first} to buy 3 GLD and {second} to sell 5 USO and every other" in paged
+        assert "leave the rest to fill" not in paged
+    else:
+        assert f"sent or tried to send a cancel of {first}, and this page holds no answer" in paged
+        assert second in paged
 
 
 def test_a_store_that_stops_answering_pages_a_lone_order_for_a_lookup() -> None:

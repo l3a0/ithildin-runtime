@@ -1262,13 +1262,13 @@ def _took_over(
         ]
         unanswered = _unanswered(plan, view, strategy, took.tried) if step else []
         state = switch() if unanswered else None
-        if state is not None:
-            # A cancel with no answer may be the kill switch's, of a leg of a whole pair, so the
-            # step is the switch's own, as the supervisor's page for a late cancel gives it.
-            step = _pulled(unanswered, state, at)
         if step:
+            # Under a pulled kill switch, or one that cannot be read, a leg whose cancel has no
+            # answer gets the switch's own step, whoever sent the cancel, as the supervisor's page
+            # for a late cancel gives it, since the switch cancels legs of a whole pair on purpose.
+            said = account.site(step) if state is None else _pulled(unanswered, state, at, account)
             alarm = TAKEN_OVER(
-                f"{account.site(step)}. After the takeover of {key}, whose runner is gone, "
+                f"{said}. After the takeover of {key}, whose runner is gone, "
                 f"{strategy}'s legs stand so: {standing}",
                 scope=f"{key}#{strategy}",
             )
@@ -1456,7 +1456,9 @@ def _unanswered(
     """Each leg of `strategy` whose cancel has no answer, as a step names it.
 
     A leg counts where the journal holds it `CancelSent`, or where the takeover
-    tried its cancel and holds no answer, as `_step` counts them.
+    tried its cancel and holds no answer, as `_step` counts them. Where the
+    journal could not be read, every leg counts, since a cancel the kill switch
+    sent before the takeover may be among them unseen.
     """
     names = []
     for order in orders:
@@ -1464,14 +1466,18 @@ def _unanswered(
             continue
         found = None if view is None else view.orders.get(order.client_order_id)
         pending = found is not None and found.state is OrderState.CANCEL_SENT
-        if pending or order.client_order_id in tried:
+        if view is None or pending or order.client_order_id in tried:
             names.append(_what(order, _shown(view, order)))
     return names
 
 
-def _pulled(names: list[str], state: str, at: datetime) -> str:
-    """The kill switch's step for the legs `names`, whose cancels have no answer."""
-    every = pulled_step(" and ".join(names))
+def _pulled(names: list[str], state: str, at: datetime, account: Account) -> str:
+    """The kill switch's step for the legs `names`, whose cancels have no answer.
+
+    Only the step goes through `account.site`, as the supervisor's page has it,
+    so a page on shadow still says what the switch reads.
+    """
+    every = account.site(pulled_step(" and ".join(names)))
     if state == "pulled":
         said = f"The account's kill switch is pulled, so {every}"
     else:
