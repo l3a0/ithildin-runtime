@@ -38,12 +38,21 @@ from .sessions import (
     BeforeClose,
     ExchangeTime,
     ScheduleTime,
+    Session,
     SessionTable,
     load_sessions,
     to_utc,
 )
 
-__all__ = ["PLAN_FORMAT", "BuiltPlan", "build_plan", "check_cron", "check_times", "ping_times"]
+__all__ = [
+    "PLAN_FORMAT",
+    "BuiltPlan",
+    "build_plan",
+    "check_cron",
+    "check_times",
+    "decision_on",
+    "ping_times",
+]
 
 # 2 adds the plan's ping-only entries, `Plan.pings`.
 PLAN_FORMAT = 2
@@ -84,19 +93,10 @@ def build_plan(
     for session in sessions:
         for strategy, times in schedules.items():
             for when in times:
-                at = to_utc(session.day, when, table)
-                if session.open <= at <= session.close:
+                what = f"{strategy} decides at {when!r}"
+                at = decision_on(session, when, table, what, regular_close=regular_close)
+                if at is not None:
                     deciding.setdefault(at, set()).add(strategy)
-                    continue
-                within_a_regular_day = (
-                    isinstance(when, ExchangeTime) and when.local <= regular_close
-                )
-                if at > session.close and within_a_regular_day:
-                    continue
-                raise Halt(
-                    f"{strategy} decides at {when!r} on {session.day.isoformat()}, "
-                    f"outside that session's {session.open:%H:%M} to {session.close:%H:%M} UTC"
-                )
     decisions = tuple(
         PlanDecision(at=at, strategies=tuple(sorted(deciding[at]))) for at in sorted(deciding)
     )
@@ -115,6 +115,30 @@ def build_plan(
         pings=pings,
     )
     return BuiltPlan(plan=plan, sessions_left=table.sessions_after(last))
+
+
+def decision_on(
+    session: Session, when: ScheduleTime, table: SessionTable, what: str, *, regular_close: time
+) -> datetime | None:
+    """`when` on `session` as a UTC time, or None where an early close drops it.
+
+    A time inside the session, its open and its close included, is a decision.
+    A time on the exchange's clock past an early close and not past the regular
+    close is dropped, as a half day drops 13:00 to 15:40. Any other time outside
+    the session halts, naming `what`, because a schedule that names one is wrong.
+    The plan builder and the quote-refusal command both decide by this rule.
+    `regular_close` is `table.regular_close()`, which a caller reads once,
+    because it scans the whole table.
+    """
+    at = to_utc(session.day, when, table)
+    if session.open <= at <= session.close:
+        return at
+    if at > session.close and isinstance(when, ExchangeTime) and when.local <= regular_close:
+        return None
+    raise Halt(
+        f"{what} on {session.day.isoformat()}, "
+        f"outside that session's {session.open:%H:%M} to {session.close:%H:%M} UTC"
+    )
 
 
 def check_times(

@@ -8,7 +8,7 @@ broker hold afterwards, never only what the stage returned.
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -19,14 +19,17 @@ from ithildinruntime.core import (
     SEND_STAGE,
     VALUATION_OUTPUT,
     Ack,
+    BeforeClose,
     Halt,
     Lease,
     OrderLookup,
     OrderState,
+    OrderType,
     Outcome,
     Stopped,
     StoreUnavailable,
     StrategyEnd,
+    TimeInForce,
     account_lease_key,
     caps_key,
     claim_key,
@@ -38,6 +41,7 @@ from ithildinruntime.core import (
     off_switch_key,
     order_id,
     output_key,
+    to_utc,
 )
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.brokers.faults import (
@@ -180,6 +184,35 @@ def test_a_strategy_with_no_execution_section_halts_before_any_entry() -> None:
     result = sent(made, FULL)
     assert result.halt is not None and "[execution]" in result.halt.reason
     assert "decision" not in made.kinds(made.before)
+
+
+TIMED = 'order = "market"\nclose_order = "market_on_close"\nclose_minutes = 20\n'
+
+
+def planned_types(at: datetime, clock: datetime) -> set[tuple[OrderType, TimeInForce]]:
+    """The types the `decision` entry plans for a decision at `at` whose send starts at `clock`."""
+    made = world(strategies=(strategy(execution=f"[execution]\n{TIMED}"),))
+    made.clock.at = clock
+    made.ready(at, PAIR)
+    assert made.clock.at == clock
+    made.send_stage()
+    (entry,) = made.view().decisions.values()
+    assert len(entry.orders) == 2
+    return {(o.type, o.time_in_force) for o in entry.orders}
+
+
+def test_a_decision_before_close_less_20_plans_a_market_order_sent_after_it() -> None:
+    """The type reads the decision's own time, never the clock's when the send starts (#582)."""
+    # A second before, since a decision's time holds no fraction of a second.
+    at = to_utc(FULL, BeforeClose(20)) - timedelta(seconds=1)
+    planned = planned_types(at, at + timedelta(minutes=5))
+    assert planned == {(OrderType.MARKET, TimeInForce.DAY)}
+
+
+def test_a_decision_at_close_less_20_plans_the_market_on_close_order() -> None:
+    at = to_utc(FULL, BeforeClose(20))
+    planned = planned_types(at, at)
+    assert planned == {(OrderType.MARKET_ON_CLOSE, TimeInForce.CLS)}
 
 
 def test_a_strategy_that_is_off_gets_no_order_and_is_named() -> None:
@@ -768,9 +801,39 @@ def test_another_writers_plan_for_this_decision_is_never_sent_as_this_ones() -> 
     assert done and result.halt is not None and "another plan" in result.halt.reason
     first, second = gates_names(made)
     # Both plans are named, theirs at ten times this one's first leg.
-    assert f"it plans {first} for 30, {second} for -5" in result.halt.reason
-    assert f"this stage planned {first} for 3, {second} for -5" in result.halt.reason
+    moc = "as market_on_close"
+    assert f"it plans {first} for 30 {moc}, {second} for -5 {moc}" in result.halt.reason
+    assert f"this stage planned {first} for 3 {moc}, {second} for -5 {moc}" in result.halt.reason
     assert any("another plan" in reason for reason in made.alarms.sent)
+    assert made.submits() == []
+
+
+def test_another_plan_that_differs_only_in_an_orders_type_halts_naming_both_types() -> None:
+    """A plan whose ids and quantities match still differs, so its words name each type."""
+    made = world()
+    made.ready(close_of(FULL), PAIR)
+    planned = world()
+    planned.ready(close_of(FULL), PAIR)
+    assert planned.send_attempt().halt is None
+    (theirs,) = planned.view().decisions.values()
+    done = []
+
+    def before(number: int, op: str, key: str) -> None:
+        if done or op != "create" or not key.startswith("journal/"):
+            return
+        if made.kinds().count("read") >= 2:
+            done.append(True)
+            read = max(made.view().reads)
+            gld, uso = theirs.orders
+            market = replace(gld, type=OrderType.MARKET, time_in_force=TimeInForce.DAY)
+            made._record(replace(theirs, orders=(market, uso), read=read, synced=read))
+
+    made.store.before = before
+    result = made.send_attempt()
+    assert done and result.halt is not None and "another plan" in result.halt.reason
+    first, _ = gates_names(made)
+    assert f"it plans {first} for 3 as market," in result.halt.reason
+    assert f"this stage planned {first} for 3 as market_on_close," in result.halt.reason
     assert made.submits() == []
 
 

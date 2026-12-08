@@ -74,7 +74,15 @@ from .names import (
     is_sha256,
     shows_instrument,
 )
-from .plan import PLAN_FORMAT, BuiltPlan, build_plan, check_cron, check_times, ping_times
+from .plan import (
+    PLAN_FORMAT,
+    BuiltPlan,
+    build_plan,
+    check_cron,
+    check_times,
+    decision_on,
+    ping_times,
+)
 from .ports import *  # noqa: F403
 from .ports import __all__ as _ports
 from .queue import *  # noqa: F403
@@ -196,6 +204,7 @@ __all__ = [
     "build_plan",
     "check_cron",
     "check_times",
+    "decision_on",
     "decode",
     "encode",
     "error_name",

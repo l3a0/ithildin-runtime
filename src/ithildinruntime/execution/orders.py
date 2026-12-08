@@ -13,16 +13,21 @@ it as a target of zero (hard limit 3).
    remainder. It is rounded toward zero to the account's share step, and a
    quantity of zero plans no order. What the rounding leaves is a `Remainder`.
 3. An open order in an instrument whose planned quantity is not zero halts,
-   because cancelling and replacing an order is #272's. In slice 1 every order
-   ends at its session's close, so none rests across a decision.
+   because cancelling and replacing an order is #272's. A market order for the
+   day sent at one decision can still be working at a later decision of its
+   session, and a broker may hold one that arrived after the close for the next
+   session's open. This halt stops a later decision from trading more of it.
 4. The orders are sorted by strategy and then instrument and numbered from 01.
    A plan of more than 99 orders halts, since an order id holds two digits.
 
-`order_type` reads the type a strategy's orders take from its `[execution]`
-section, whose one key is `order`: `market_on_close` for the closing auction or
-`market` for a market order for the day. A `market` order needs a decision
-before the close, because the risk gate halts on a market order whose
-instrument the snapshot holds no quote of.
+`order_type` reads the type a decision's orders take from its strategy's
+`[execution]` section, which holds `order` and may hold `close_order` and
+`close_minutes` together. Each type is `market_on_close` for the closing
+auction or `market` for a market order for the day. A decision at or after
+close−`close_minutes` of its own session takes `close_order`, and every other
+decision takes `order`. With neither close key, every decision takes `order`.
+A `market` order needs a decision before the close, because the risk gate halts
+on a market order whose instrument the snapshot holds no quote of.
 """
 
 from __future__ import annotations
@@ -34,27 +39,34 @@ from fractions import Fraction
 from typing import NamedTuple
 
 from ithildinruntime.core import (
+    BeforeClose,
     Book,
     Halt,
     InstrumentId,
     OrderIntent,
     OrderType,
     Remainder,
+    SessionTable,
     StrategyConfig,
     TargetPortfolio,
     TimeInForce,
+    load_sessions,
     order_id,
+    to_utc,
 )
 
 __all__ = ["MOST_ORDERS", "Plan", "order_type", "plan_orders"]
 
 # The most orders one decision may plan, since an order id numbers its place in two digits.
 MOST_ORDERS = 99
-# The order types a strategy's `[execution] order` may name, and what each sends.
+# The order types a strategy's `[execution] order` and `close_order` may name, and what each sends.
 _TYPES = {
     "market_on_close": (OrderType.MARKET_ON_CLOSE, TimeInForce.CLS),
     "market": (OrderType.MARKET, TimeInForce.DAY),
 }
+# The keys an `[execution]` section may hold, and the two that come together or not at all.
+_KEYS = ("order", "close_order", "close_minutes")
+_CLOSE_KEYS = ("close_order", "close_minutes")
 _ZERO = Decimal(0)
 
 
@@ -65,23 +77,61 @@ class Plan(NamedTuple):
     remainders: tuple[Remainder, ...]
 
 
-def order_type(strategy: StrategyConfig) -> tuple[OrderType, TimeInForce]:
-    """The type and time in force of a strategy's orders, as its `[execution]` section names them.
+def order_type(
+    strategy: StrategyConfig, decision_at: datetime, sessions: SessionTable | None = None
+) -> tuple[OrderType, TimeInForce]:
+    """The type and time in force of the orders `strategy` plans at `decision_at`.
 
-    A missing or empty section, a key other than `order`, and a type other than
-    `market_on_close` and `market` halt naming the strategy.
+    A decision at or after close−`close_minutes` of the session it belongs to
+    takes `close_order`, and every other decision takes `order`. The section is
+    read whole before the time, so a section it cannot read halts at every
+    decision, naming the strategy: a missing or empty section, a key other than
+    the three, one close key without the other, a type other than
+    `market_on_close` and `market`, and a `close_minutes` that is not a whole
+    number of 0 or more. With the close keys, a time the session table cannot
+    place halts as `opened_by` does. Without them, the table is not read.
     """
     section = strategy.section("execution")
     where = f"strategy {strategy.name}'s configuration {strategy.source}"
-    if odd := sorted(key for key in section if key != "order"):
-        raise Halt(f"{where} holds {', '.join(odd)} in [execution], whose one key is order")
-    named = section.get("order")
+    if odd := sorted(key for key in section if key not in _KEYS):
+        raise Halt(
+            f"{where} holds {', '.join(odd)} in [execution], whose keys are order, close_order "
+            "and close_minutes"
+        )
+    found = _named(section, "order", where)
+    held = [key for key in _CLOSE_KEYS if key in section]
+    if not held:
+        return found
+    if len(held) == 1:
+        (other,) = set(_CLOSE_KEYS) - set(held)
+        raise Halt(
+            f"{where} names {held[0]} in [execution] without {other}, and the two come together"
+        )
+    late = _named(section, "close_order", where)
+    minutes = section["close_minutes"]
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes < 0:
+        raise Halt(
+            f"{where} names close_minutes {minutes!r} in [execution], and it is a whole number "
+            "of 0 or more"
+        )
+    table = sessions if sessions is not None else load_sessions()
+    day = table.opened_by(decision_at).day
+    try:
+        close_less = to_utc(day, BeforeClose(minutes), table)
+    except Halt as halt:
+        raise Halt(f"{where} names close_minutes {minutes} in [execution]: {halt.reason}") from halt
+    return late if decision_at >= close_less else found
+
+
+def _named(section: Mapping[str, object], key: str, where: str) -> tuple[OrderType, TimeInForce]:
+    """The type `key` names in an `[execution]` section, which halts unless it is one sent."""
+    named = section.get(key)
     if named is None:
-        raise Halt(f"{where} names no order in [execution]")
+        raise Halt(f"{where} names no {key} in [execution]")
     found = _TYPES.get(named) if isinstance(named, str) else None
     if found is None:
         raise Halt(
-            f"{where} names the order {named!r} in [execution], and only market_on_close and "
+            f"{where} names the {key} {named!r} in [execution], and only market_on_close and "
             "market are sent"
         )
     return found

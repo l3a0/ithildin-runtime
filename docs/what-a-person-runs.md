@@ -714,23 +714,36 @@ A decision before the close halts unless its strategy writes, under `[data.quote
 It reads a folder that holds a copy of marketlake's lake, so it needs no credential, and it writes nothing but what it prints.
 
 ```bash
-uv run python -m ithildinruntime.runtime.quote_refusals --lake <folder> --instruments <ticker> <ticker> --from <YYYY-MM-DD> --through <YYYY-MM-DD> [--normal-status <status>]
+uv run python -m ithildinruntime.runtime.quote_refusals --lake <folder> --instruments <ticker> <ticker> --from <YYYY-MM-DD> --through <YYYY-MM-DD> [--decision <time> ...] [--normal-status <status>]
 ```
 
 1. The folder needs `manifest.jsonl`, `quarantine.jsonl`, `actions/corporate_actions.jsonl`, each file under `reference/` that the manifest lists, and each instrument's sealed quotes, `quotes/ticker=<ticker>/date=<YYYY-MM-DD>.parquet`, for every session from `--from` to `--through`. Each file must have the SHA-256 the manifest records.
 2. `--normal-status` is needed only for a session no row of `data/quote_kinds.csv` covers, and a run without it stops naming the first such session. It is the security status a stand-in row states for each such session. The stand-in also holds a placeholder for the price kind, the last sale's kind, the venues and the volume, so no session it covers is refused for an unstated kind. Once a row covers every session, leave it out.
-3. A run reads each session once for each age, so it takes a minute or more.
-4. A run that refuses prints one line to stderr, nothing to stdout, and exits nonzero. A session the manifest lists no quotes for, a file the manifest lists and the folder lacks, and a file whose bytes differ from the manifest, each refuse the run, because none is a refusal a decision would meet.
+3. `--decision` takes one or more times to read at, each written `HH:MM` on New York's clock, such as `10:00`, or `close-N` for N minutes before the close, such as `close-20`. These are the two forms a strategy's schedule holds. Without it a run reads at close−20. A time places on each session as a plan places it, so a time such as 15:40 that falls past a half day's close skips that session, and what it prints counts the skip. A time before the open or past 16:00, a time that is neither form, and a time given twice each refuse the run before anything is read.
+4. A run reads each session once for each age at each time. One time takes a minute or more, and each further time adds about as long again.
+5. A run that refuses prints one line to stderr, nothing to stdout, and exits nonzero. A session the manifest lists no quotes for, a file the manifest lists and the folder lacks, and a file whose bytes differ from the manifest, each refuse the run, because none is a refusal a decision would meet.
 
 #### Read what it prints
 
-Every table is exploratory, and none holds a price.
+Every table is exploratory, and none holds a price. A run of one time prints the tables below. A run of several times first prints a table with one row per time, then the tables below once for each time, each section with its own count of sessions and its own bound.
 
-1. **What refuses a session at every step** lists the reasons no choice of age or spread lifts, such as a crossed quote or a status that is not normal, or says that none does. A reason a quote gives counts once for each instrument and session it refuses, and each kind of fault of the read once for each session.
-2. **Refusals by age** counts the sessions refused at each age, at the decision, at a send 30 seconds after it and at the market-on-close cutoff design.md proposes, close−12. No send has been measured, so a quote refused at a send t seconds after the decision under an age a is refused at the decision under a − t. The cutoff bounds a market-on-close order under caps of close−12. Another order, or one on a simulated account, can meet the gate up to the close, where the gate refuses a quote past its age.
+**Table:** What each column of the first table of a run of several times holds
+
+| Column | What it holds |
+| --- | --- |
+| Sessions read | The sessions a decision at that time falls in. |
+| Skipped, closed early | The half days that closed before that time. |
+| Refused at the widest steps, and at the send | The sessions refused at 900 seconds and 0.01 of the midpoint, at the decision and at a send 30 seconds after. No step the command counts at lifts these. |
+| Narrowest age, and at the send | The smallest age at which, and at every larger one, no session outside those is refused, with the spread at its widest. |
+| Narrowest spread, and at the send | The same for the spread, with the age at its widest. |
+
+In the sessions read, at each time run, a limit at or above the narrowest step in every row refuses no session that 900 seconds and 0.01 of the midpoint would pass. Each step is counted with the other at its widest, and it is fitted to those sessions, so a session not read can still be refused. Its price is that a limit above the one a strategy writes lets quotes up to that age or spread through at every decision, not only in the sessions it rescues. The table also leaves out the cutoff, and its send columns count every instrument listed, including one the gate at the send does not judge, such as USO for the drill strategy, which orders only GLD. A session counts once at a time however many of its decisions a schedule holds, because a session's decisions share its quotes' conditions.
+
+1. **What refuses a session at every step** lists the reasons no step the command counts at lifts, such as a crossed quote or a status that is not normal, or says that none does. A reason a quote gives counts once for each instrument and session it refuses, and each kind of fault of the read once for each session.
+2. **Refusals by age** counts the sessions refused at each age, at the decision, at a send 30 seconds after it and at the market-on-close cutoff design.md proposes, close−12. Under the rule [#582](https://github.com/l3a0/ithildin-runtime/issues/582) proposes, a decision at or after close−20 of its own session sends a market-on-close order, and the cutoff refuses one sent after it. So the cutoff column counts only the sessions where the decision falls at or after close−20 and its send, 30 seconds later, at or before close−12, with their own bound, and is left out, with a line saying why, at a time where none does. No send has been measured, so a quote refused at a send t seconds after the decision under an age a is refused at the decision under a − t. The cutoff bounds a market-on-close order under caps of close−12. Another order, or one on a simulated account, can meet the gate up to the close, where the gate refuses a quote past its age.
 3. **Refusals by spread** counts the sessions refused at each spread, at the decision. In both tables a cell gives every session refused, then those refused for that step's own reason, which can include sessions refused for another reason too, then those reasons by instrument and session, or by session for a fault of the read.
 4. **What the quotes read hold** counts, over each quote read at the widest age, stamps later than their capture, sides whose size is zero or missing, and the status and realtime flag of each, which the row of `data/quote_kinds.csv` states.
-5. **Ages at the decision** gives the least, median and most age of each instrument's quote and of its capture at close−20.
+5. **Ages at the decision** gives the least, median and most age of each instrument's quote and of its capture at the decision's time.
 6. **Faults of the read** lists each fault of the sealed read, by session and by the ages it fell at.
 
 ### Measure the capture lag
@@ -2463,9 +2476,44 @@ A note cannot name the public server by its host name, because the command refus
 
 ### Send paper's first order
 
-The first paper order measures what Alpaca does with an order the platform sends, cancels and closes, as [#513](https://github.com/l3a0/ithildin-runtime/issues/513) lists. The command that sends it runs inside execution's container on paper's VM, because only that container's user can read the broker key. It sends each order through `OrderPath`, so the risk gate checks it, the journal holds it before it is sent, and the account's lease covers each send and cancel. Its orders belong to no strategy, so they stay out of every strategy's book, and reconciliation still counts them.
+Paper's first orders measure what Alpaca does with an order the platform sends, cancels and closes, as [#513](https://github.com/l3a0/ithildin-runtime/issues/513) lists. Two runs send them, in this order.
+
+1. **The drill strategy's order comes first.** Paper's own decision sends it once the owner switches `drill_rest` on, as [Send the first order with the drill strategy](#send-the-first-order-with-the-drill-strategy) says. It measures what Alpaca does with a strategy's order from the decision to the next session's recover, and sends no cancel.
+2. **The contract-suite command follows, on a later day with `drill_rest` off.** It sends, cancels and times its own order, which the measurements of a cancel need.
+
+The command runs inside execution's container on paper's VM, because only that container's user can read the broker key. It sends each order through `OrderPath`, so the risk gate checks it, the journal holds it before it is sent, and the account's lease covers each send and cancel. Its orders belong to no strategy, so they stay out of every strategy's book, and reconciliation still counts them.
 
 The command runs inside paper's session, on a day every paper strategy is off. It refuses to start on any account but paper's, while any paper strategy is on, while an earlier run has no record of its end, before the open, and once close−16 has passed. It reads each strategy's switch again just before its order goes out.
+
+#### Send the first order with the drill strategy
+
+`drill_rest` holds one share of GLD on every second session, counted from the `held_on` date in `src/ithildinruntime/strategies/drill_rest.toml`, and none between. Paper's setup switched it off before the broker key was written. Once it is on, each decision moves the account to that session's target through `OrderPath`, so the strategy sends one market-on-close order of one share at every decision, a buy on a session whose target holds the share and a sale on the next. The first order passes data, the alpha model, sizing, the risk gate, the journal and Alpaca's adapter, as any strategy's order does. Alpaca's staff say its paper account fills a market-on-close order on receipt, as [How each mode fills a market-on-close order](architecture/09-decisions.md#how-each-mode-fills-a-market-on-close-order) says, and the fill time step 6 records shows whether it did.
+
+1. **Wait for every item under [#513](https://github.com/l3a0/ithildin-runtime/issues/513)'s "Waits on"**, and for step 7 of [Give paper its broker key and open its account](#give-paper-its-broker-key-and-open-its-account) to show a recover with no halt.
+2. **Pick a session on which the target holds a share.** From the `main` checkout, check the day, with its New York date. `True` means that day's decision buys one share while the account holds none, and `False` means it sends nothing. A day with no session prints a halt naming it.
+
+   ```bash
+   uv run --locked python -c 'import sys, tomllib; from datetime import date; from ithildinruntime.alpha.alternate import held; h = tomllib.load(open("src/ithildinruntime/strategies/drill_rest.toml", "rb"))["alpha"]["held_on"]; print(held(h, date.fromisoformat(sys.argv[1])))' <YYYY-MM-DD>
+   ```
+
+   The check reads `main`'s copy of the file. Where paper's release holds another `held_on`, the picked session can send nothing, and step 4 then stops.
+3. **Check the session's release, then switch the strategy on**, after that day's 09:00 New York start and before its decision at close−20, which is 15:40 New York on a full day and 12:40 on a half day. Read `ithildin status --account paper1`, and take the digest from its line that starts `run <YYYY-MM-DD>` with the session's New York date and ends `Its supervisor's starts used <digest>`, because status also prints yesterday's run. Then read the newest passing record of [#514](https://github.com/l3a0/ithildin-runtime/issues/514)'s drills `clock` and `clock-near`, as condition 1 of [Drill shadow before paper's gate](#drill-shadow-before-papers-gate) reads shadow's, with `--profile ithildin-paper` and `s3://ithildin-runtime-paper/drills/<drill>/`. A passing record prints `true` for both `held` and `push`. That drill counts only on the digest the first order runs, so switch the strategy on only where the line names exactly one digest and it equals the `.digest` of a passing `clock` record and of a passing `clock-near` record. Otherwise leave it off and pick a later session. Switch it on, and check that status no longer shows it off.
+
+   ```bash
+   uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy drill_rest --reason "paper's first order"
+   ```
+
+4. **Read the order** after the decision. Status names the decision on the session's line `run <YYYY-MM-DD> stage execution/send: decision <decision>`, as a UTC time `YYYYMMDDTHHMMSSZ`. The first lines printed name each strategy, how its send ended and why, and the rest name each order and its state.
+
+   ```bash
+   aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/runs/paper/<YYYY-MM-DD>/<decision>/execution/send/outcome.json - | jq -r '(.body.entries[0].strategies[] | .strategy + " " + .end + " " + .reason), (.body.entries[0].orders[] | .client_order_id + " " + .state)'
+   ```
+
+   Expect `ith-drill_rest-<decision>-01 Acknowledged`, and Alpaca's paper dashboard shows the order. Where `aws` says to reauthenticate using `aws login`, sign in with `aws login --profile ithildin-owner` and read again. Any other reading, no send line for the session, or any other error from `aws`, means stop, and none of them proves that nothing was sent. Switch `drill_rest` off, read why from that read, or with the command status prints on a line that halted, look the order up on Alpaca's dashboard, and record what both show on [#513](https://github.com/l3a0/ithildin-runtime/issues/513).
+5. **Read the next session's recover** with `ithildin status --account paper1` after that session's decision at close−20, because recover runs at the decision. No halt means the journal's share of GLD and Alpaca's agree. Any halt means stop: switch `drill_rest` off, read the halt with the command status prints on its line, and raise it on [#513](https://github.com/l3a0/ithildin-runtime/issues/513) before any clear.
+6. **Record the run on [#513](https://github.com/l3a0/ithildin-runtime/issues/513)**: the order's id, its state, the time Alpaca shows it filled against the decision's time, and the status of the session after it.
+
+While the strategy is on, paper sends one order every session. Before the contract-suite command runs, switch `drill_rest` off once the account holds none of its share: after a decision whose step 4 read shows the drill's order `Acknowledged`, once Alpaca's dashboard shows that order as a sale, filled, and no GLD held, and before the next session's decision, with `ithildin strategy off` as step 1 of [Run a step](#run-a-step) says. A switch-off while the drill holds its share leaves that share held, and Alpaca's GLD then counts it beside a run's. So start no `buy` while Alpaca's dashboard shows any GLD held.
 
 #### What the command does
 
@@ -2482,7 +2530,7 @@ Each order is held to the hard caps alone, under the stress record of the paper 
 
 #### Run a step
 
-1. **Switch every paper strategy off** before the session's first decision, from a checkout at or after [PR #544](https://github.com/l3a0/ithildin-runtime/pull/544), because an older `ithildin` halts on a journal that holds a run, with `uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <strategy> --reason "the first paper order"` for each, and check with `uv run --locked --extra ithildin ithildin status --account paper1`. Leave them off until the account holds no suite position.
+1. **Switch every paper strategy off** before the session's first decision, from a checkout at or after [PR #544](https://github.com/l3a0/ithildin-runtime/pull/544), because an older `ithildin` halts on a journal that holds a run, with `uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <strategy> --reason "the contract suite's run"` for each, and check with `uv run --locked --extra ithildin ithildin status --account paper1`. Leave them off until the account holds no suite position.
 2. **Open a session on paper's VM**, as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, with `--profile ithildin-paper` and the group `ithildin-paper-vm` in place of shadow's. Check that paper runs a release that holds the command, because a step started with `-d` on an older one fails with no line at all. `sudo docker exec ithildin-execution-1 python -m ithildinruntime.runtime.suite --help` prints a usage line naming `buy`, `sell`, `pages` and `release`. A line ending `No module named ithildinruntime.runtime.suite` means paper's release predates [PR #544](https://github.com/l3a0/ithildin-runtime/pull/544), so wait for a promotion to bring it, as [Run the promotion job now](#run-the-promotion-job-now) says.
 3. **Start the step detached**, so a Session Manager session that drops after 20 idle minutes does not stop it. Start `buy` or `sell` after the 9:30 open, since a step started before it is refused. On a full day the close is 16:00 New York time, so start it before 15:40. On a half day the close is 13:00, so start it before 12:40.
 
@@ -2522,7 +2570,7 @@ Each order is held to the hard caps alone, under the stress record of the paper 
    A weekday market holiday's run is the exception. Its plan holds no decision, so its start looks nothing up, yet the supervisor still halts it on the cancel once the 15 minutes pass. That halt does not mean a lookup failed, so read status again in the next trading session, as this paragraph says, once its start has looked the cancel up.
 
 5. **Sell what a fill left.** After every `buy` whose order did not end `Cancelled`, run `sell` in a later session, the same way, before any strategy is switched on. No `ithildin` command shows a run's share. Alpaca's paper dashboard shows the account's GLD, and `sell` itself refuses with code 2, naming no share to sell, where no run holds one.
-6. **Switch the strategies back on** once the account holds no share a run bought. Check that a session after the sale has run its recover with no halt, which `ithildin status --account paper1` shows, since recover halts where the journal's GLD, a run's share included, differs from Alpaca's. Then switch each back on with `uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy <strategy> --reason "the first paper order is done"` for each.
+6. **Switch the strategies back on** once the account holds no share a run bought. Check that a session after the sale has run its recover with no halt, which `ithildin status --account paper1` shows, since recover halts where the journal's GLD, a run's share included, differs from Alpaca's. Then switch each back on with `uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy <strategy> --reason "the contract suite's run is done"` for each.
 
 #### What each exit code means
 

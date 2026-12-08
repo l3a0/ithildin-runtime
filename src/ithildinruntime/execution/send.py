@@ -401,7 +401,7 @@ class SendStage:
         decision.entry(RECOVER_STAGE, VALUATION_OUTPUT, Valuation)
         caps = decision.entry(RECOVER_STAGE, CAPS_OUTPUT, HardCaps)
         named = self._named(decision, at, report)
-        types = {s.name: order_type(s) for s in self._strategies}
+        types = {s.name: order_type(s, at) for s in self._strategies}
 
         # Step 3
         account.settle(report)
@@ -1340,13 +1340,18 @@ def _planned(view: View, at: datetime, entry: DecisionEntry) -> DecisionEntry | 
         return entry
     held = view.decisions[seq]
     if held != entry:
-        planned = ", ".join(f"{o.client_order_id} for {o.qty}" for o in entry.orders) or "none"
-        found = ", ".join(f"{o.client_order_id} for {o.qty}" for o in held.orders) or "none"
+        planned = ", ".join(_said(o) for o in entry.orders) or "none"
+        found = ", ".join(_said(o) for o in held.orders) or "none"
         raise _OtherPlan(
             f"entry {seq} holds another plan of the decision at {at.isoformat()}, so nothing is "
             f"sent: it plans {found}, and this stage planned {planned}"
         )
     return None
+
+
+def _said(order: OrderIntent) -> str:
+    """One order of a plan as a halt names it: its id, quantity and type."""
+    return f"{order.client_order_id} for {order.qty} as {order.type}"
 
 
 class _Pair(NamedTuple):
