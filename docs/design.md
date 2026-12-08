@@ -2393,10 +2393,15 @@ the create-only write. The call that holds it reads. A call that finds
 another's claim waits on the clock until 60 seconds past the decision time,
 `HANDOFF` in `data/stage.py`, and returns data's result where one is stored,
 reading nothing. Where none is stored by then, the claim's holder died or
-is slow, so the call reads as a redelivery does, the first capture counts,
-and a later one that differs pages. Shadow's captures took 12 to 13 seconds
-from the decision time to the stored result on each of its first decisions,
-so the wait is about four and a half times the slowest. The price is a
+is slow, so the call claims again at `data/claim.attempt-2.json`, and so on
+one minute apart. The one call that holds the later claim reads as a
+redelivery does, and the others stand by again, so two instances restarted
+together during a capture still read once. The first capture counts, and a
+later one that differs pages. Shadow's captures took 12 to 13 seconds from
+the decision time to the stored result, by S3's time on data's result, on
+each of 2026-12-03, 12-04, 12-07 and 12-08, so the wait is about four and a
+half times the slowest. The wait is a limit on how long a capture may take,
+and the only sign of nearing it today is the page when it is passed, which [#599](https://github.com/l3a0/ithildin-runtime/issues/599) gives a warning at 75% of it. The price is a
 decision whose claim's holder dies: its result comes a minute late. A
 process restarted after a crash finds its own earlier claim and waits the
 same minute, because the token tells no process apart. Execution's read

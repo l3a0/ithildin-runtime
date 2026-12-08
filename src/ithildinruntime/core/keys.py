@@ -430,12 +430,15 @@ def takeover_key(deployment: str, run: str, at: datetime, attempt: int = 1) -> s
 
 
 def claim_key(deployment: str, run: str, decision_at: datetime) -> str:
-    return f"{_stage_prefix(deployment, run, decision_at, SEND_STAGE)}/claim.json"
+    return capture_claim_key(deployment, run, decision_at, SEND_STAGE)
 
 
-def capture_claim_key(deployment: str, run: str, decision_at: datetime, stage: str) -> str:
-    """A capturing stage's claim on a decision, so one instance alone reads it."""
-    return f"{_stage_prefix(deployment, run, decision_at, stage)}/claim.json"
+def capture_claim_key(
+    deployment: str, run: str, decision_at: datetime, stage: str, attempt: int = 1
+) -> str:
+    """A stage's claim on a decision, so one call alone works it, and a later claim after one."""
+    later = "" if attempt == 1 else f".attempt-{_count(attempt, 'attempt', 2)}"
+    return f"{_stage_prefix(deployment, run, decision_at, stage)}/claim{later}.json"
 
 
 def journal_entry_key(account: str, seq: int) -> str:

@@ -408,7 +408,10 @@ def test_8_the_entry_point_hands_measured_to_the_read_and_to_a_redelivery(
 
 
 BOUND = "These differ: whether the clock was past a bound"
-ONLY = "Only the read time or the clock's reading differs, as on a redelivery after a crash"
+ONLY = (
+    "Only the read time or the clock's reading differs, as on a redelivery after a crash, "
+    "or a standby's read after the claim's holder took past the handoff"
+)
 
 
 @pytest.mark.parametrize(

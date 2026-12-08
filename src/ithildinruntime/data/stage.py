@@ -21,9 +21,12 @@ says. Its handler does six things, in order.
    by: it waits on the clock until `HANDOFF` past the decision time, and then
    returns data's result for the decision where one is stored, reading and
    storing nothing, because the loop keeps what is stored. Where none is
-   stored by then, the claim's holder died or is slow, so the call waits
-   until the decision time again, which sets a history clock's read time
-   back, and goes on to step 3 as a redelivery does. A stop ends the wait
+   stored by then, the claim's holder died or is slow, so the call claims
+   again at `claim.attempt-2.json`, and so on, so that of several standbys
+   one alone reads. The one that holds the later claim waits until the
+   decision time again, which sets a history clock's read time back, and
+   goes on to step 3 as a redelivery does. The others stand by for another
+   `HANDOFF`. A stop ends the wait
    with `Stopped`, as in step 1, since the call has stored nothing of its
    own. The price is a decision whose holder dies after its claim: its
    result comes `HANDOFF` late, and a restarted process that finds its own
@@ -48,7 +51,8 @@ says. Its handler does six things, in order.
    provisional mark or read of the record of splits, and whether the clock
    was past a bound, or says that a capture holds other than one
    snapshot, that the first capture is no snapshot the codec reads, or that only
-   the read time or the clock's reading differs, as on a redelivery after a crash.
+   the read time or the clock's reading differs, as on a redelivery after a crash,
+   or a standby's read after the claim's holder took past the handoff.
    Where only the segments and their rows differ, the later capture names one
    the first lacks, and every segment both name kept its version and SHA-256,
    it says so, and that a later listing adds them where it names all the first does.
@@ -122,7 +126,9 @@ _FORMAT = 5
 _READ_TIME = datetime(2000, 1, 1, tzinfo=UTC)
 # How long past the decision time a call that finds another's claim stands by before it reads.
 # Shadow's captures took 12 to 13 seconds from the decision time to the stored result on
-# each of 2026-12-03, 12-04, 12-07 and 12-08, so this is about 4.6 times the slowest.
+# each of 2026-12-03, 12-04, 12-07 and 12-08, read from S3's time on data/result.json, so this
+# is about 4.6 times the slowest. 2026-12-02's result was stored 67 minutes after its
+# decision, so its time measures something other than a capture's.
 HANDOFF = timedelta(seconds=60)
 _CLAIM_FORMAT = 1
 # The fields of a snapshot `differences` compares by value, besides its bars, which it
@@ -260,21 +266,28 @@ class DataStage:
         """Claim the decision, or stand by while another call reads, as step 2 says.
 
         It returns the stored result a standby finds, and `None` where this
-        call is to read, having waited until the decision time again.
+        call is to read, having waited until the decision time again. Each
+        handoff that finds no result opens the next claim, so of two standbys
+        whose holder died, one reads and the other stands by again.
         """
-        key = capture_claim_key(self._deployment, self._run, at, STAGE)
-        claim = _Claim(_CLAIM_FORMAT, secrets.token_hex(16))
-        claimed = self._storage.claim(key, encode(claim))
-        report()
-        if claimed:
-            return None
-        self._clock.wait_until(at + HANDOFF, report)
-        found = self._storage.read_result(result_key(self._deployment, self._run, at, STAGE), at)
-        report()
-        if found is not None:
-            return found
-        self._clock.wait_until(at, report)
-        return None
+        attempt = 1
+        while True:
+            key = capture_claim_key(self._deployment, self._run, at, STAGE, attempt)
+            claim = _Claim(_CLAIM_FORMAT, secrets.token_hex(16))
+            claimed = self._storage.claim(key, encode(claim))
+            report()
+            if claimed:
+                if attempt > 1:
+                    self._clock.wait_until(at, report)
+                return None
+            self._clock.wait_until(at + HANDOFF * attempt, report)
+            found = self._storage.read_result(
+                result_key(self._deployment, self._run, at, STAGE), at
+            )
+            report()
+            if found is not None:
+                return found
+            attempt += 1
 
 
 def _counted_inputs(counts: BlobRef, first: Sequence[bytes], reading: Reading) -> dict[str, str]:
@@ -379,7 +392,10 @@ def differences(first: bytes, later: bytes, *, measured: bool) -> str:
         snapshot.append("whether the clock was past a bound")
     named = ", ".join(header + snapshot)
     if not named:
-        return "Only the read time or the clock's reading differs, as on a redelivery after a crash"
+        return (
+            "Only the read time or the clock's reading differs, as on a redelivery after a crash, "
+            "or a standby's read after the claim's holder took past the handoff"
+        )
     if not header and set(snapshot) <= {"segments", "rows"}:
         return f"These differ: {named}{_listings(a, b)}"
     return f"These differ: {named}"

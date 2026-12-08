@@ -29,6 +29,7 @@ from ithildinruntime.core import (
     Stopped,
     Storage,
     attempt_key,
+    capture_claim_key,
     decode_output,
     output_key,
     parse_strategy,
@@ -206,7 +207,8 @@ def test_18_a_reread_keeps_the_first_capture_and_says_only_the_read_time_differs
     (reason,) = alarms.reasons
     assert key(2) in reason
     assert reason.endswith(
-        "Only the read time or the clock's reading differs, as on a redelivery after a crash"
+        "Only the read time or the clock's reading differs, as on a redelivery after a crash, "
+        "or a standby's read after the claim's holder took past the handoff"
     )
 
 
@@ -544,6 +546,13 @@ def test_18_a_redelivery_halts_on_a_first_session_written_late_since_the_first_c
     assert not (tmp_path / "store" / key(2)).exists()
 
 
+SLOWEST = timedelta(seconds=13)
+
+
+def test_the_handoff_outlasts_the_slowest_capture_shadow_measured() -> None:
+    assert HANDOFF >= 4 * SLOWEST
+
+
 class Together(Clock):
     """Two instances' clocks: both wake at the decision time together, as on shadow's VM.
 
@@ -562,6 +571,9 @@ class Together(Clock):
         if at == close(LAST):
             self.woke.wait(timeout=10)
         else:
+            # Shadow's slowest capture took 13 seconds from the decision to its stored result,
+            # on 2026-12-03 to 12-08, so a shorter wait reads before the holder stores.
+            assert at - close(LAST) > SLOWEST, "the standby reads before a healthy capture ends"
             assert self.stored.wait(timeout=10), "no result was stored"
 
 
@@ -624,10 +636,111 @@ def test_a_standby_returns_the_stored_result_and_reads_nothing(lake: Path, tmp_p
     made, storage, alarms = stage(lake, tmp_path, clock=Ticking())
     first = made(Item(close(LAST), "data"), Reports())
     storage.put_result(result_key(DEPLOYMENT, RUN, close(LAST), "data"), first)
+
+    def read(at, report):
+        raise AssertionError("the standby read")
+
+    made._source.read = read
+    assert made(Item(close(LAST), "data"), Reports()) == first
+    assert alarms.reasons == []
+
+
+def test_a_standby_returns_a_stored_halt_and_reads_nothing(lake: Path, tmp_path: Path) -> None:
+    """A holder whose read halted had its halt stored as data's result, which the standby keeps."""
+    made, storage, alarms = stage(lake, tmp_path, clock=Ticking())
+    made._source.read = lambda at, report: (_ for _ in ()).throw(Halt("the lake did not answer"))
+    with pytest.raises(Halt):
+        made(Item(close(LAST), "data"), Reports())
+    first, _, _ = stage(lake, tmp_path / "other")
+    halted = dataclasses.replace(
+        first(Item(close(LAST), "data"), Reports()),
+        outputs=(),
+        halt=storage.halt_record(Halt("the lake did not answer")),
+    )
+    storage.put_result(result_key(DEPLOYMENT, RUN, close(LAST), "data"), halted)
     reads: list[datetime] = []
     made._source.read = lambda at, report: reads.append(at)
-    assert made(Item(close(LAST), "data"), Reports()) == first
+    assert made(Item(close(LAST), "data"), Reports()) == halted
     assert reads == [] and alarms.reasons == []
+
+
+@pytest.mark.parametrize("stops_at", ["handoff", "back to the decision"])
+def test_a_stop_while_a_standby_waits_reads_and_stores_nothing(
+    lake: Path, tmp_path: Path, stops_at: str
+) -> None:
+    waits: list[datetime] = []
+
+    class Stops(Clock):
+        def wait_until(self, at, report) -> None:
+            waits.append(at)
+            if stops_at == "handoff" and at > close(LAST):
+                raise Stopped("asked to stop")
+            if stops_at != "handoff" and len(waits) == 3:
+                raise Stopped("asked to stop")
+
+    made, _, alarms = stage(lake, tmp_path, clock=Stops())
+    claim = capture_claim_key(DEPLOYMENT, RUN, close(LAST), "data")
+    (tmp_path / "store" / claim).parent.mkdir(parents=True)
+    (tmp_path / "store" / claim).write_bytes(b'{"format":1,"token":"another"}')
+    reads: list[datetime] = []
+    made._source.read = lambda at, report: reads.append(at)
+    with pytest.raises(Stopped):
+        made(Item(close(LAST), "data"), Reports())
+    stored = sorted(p for p in (tmp_path / "store").rglob("*") if p.is_file())
+    claims = [claim]
+    if stops_at != "handoff":
+        claims.append(capture_claim_key(DEPLOYMENT, RUN, close(LAST), "data", 2))
+    assert stored == sorted(tmp_path / "store" / c for c in claims)
+    assert reads == [] and alarms.reasons == []
+
+
+def test_two_standbys_whose_holder_died_read_once(lake: Path, tmp_path: Path) -> None:
+    """Both instances restarted after a claim and before its result, so neither holds it."""
+    woke = threading.Barrier(2)
+    stored_event = threading.Event()
+    seen = threading.local()
+    waits: list[datetime] = []
+
+    class Restarted(Clock):
+        def wait_until(self, at, report) -> None:
+            waits.append(at)
+            first = not getattr(seen, "woke", False)
+            seen.woke = True
+            if at == close(LAST) + HANDOFF or (at == close(LAST) and first):
+                woke.wait(timeout=10)
+            elif at > close(LAST) + HANDOFF:
+                assert stored_event.wait(timeout=10), "no result was stored"
+
+    clock = Restarted()
+    made, storage, alarms = stage(lake, tmp_path, clock=clock)
+    other = _again(lake, tmp_path, storage, clock)
+    claim = capture_claim_key(DEPLOYMENT, RUN, close(LAST), "data")
+    (tmp_path / "store" / claim).parent.mkdir(parents=True)
+    (tmp_path / "store" / claim).write_bytes(b'{"format":1,"token":"the dead holder"}')
+    reads: list[datetime] = []
+    for each in (made, other):
+        read = each._source.read
+        each._source.read = lambda at, report, read=read: reads.append(at) or read(at, report)
+    results: list[object] = []
+
+    def instance(handler: DataStage) -> None:
+        result = handler(Item(close(LAST), "data"), Reports())
+        storage.put_result(result_key(DEPLOYMENT, RUN, close(LAST), "data"), result)
+        stored_event.set()
+        results.append(result)
+
+    threads = [threading.Thread(target=instance, args=(h,)) for h in (made, other)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    assert len(results) == 2 and results[0] == results[1]
+    assert reads == [close(LAST)]
+    assert not (tmp_path / "store" / key(2)).exists()
+    assert (
+        tmp_path / "store" / capture_claim_key(DEPLOYMENT, RUN, close(LAST), "data", 2)
+    ).exists()
+    assert alarms.reasons == []
 
 
 def test_18_a_reread_under_the_history_clock_stores_the_same_bytes(
