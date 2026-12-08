@@ -761,3 +761,30 @@ def test_a_takeover_of_a_journaled_plan_fires_no_stop_on_a_loss_it_cannot_read()
     # fires nothing, as a claim's halt with a plan fires nothing.
     assert "The day's loss could not be read" in result.halt.reason
     assert not [k for k in made.kinds() if k.startswith("stop_")]
+
+
+def test_a_takeover_of_a_plan_never_journaled_fires_the_stop_on_a_loss_it_cannot_read() -> None:
+    made = world()
+    # Execution@1 dies as its plan is to be journaled, so the journal holds no plan for it.
+    killed_when(made, lambda kinds: True)
+    assert made.view().decided.get(made.at) is None
+    made.store.refuse(("get", made.key(VALUATION_OUTPUT)))
+    result = made.send_attempt(restarted(made))
+    assert result.halt is not None and "its stage was taken over" in result.halt.reason
+    # No plan shows the dead runner never read the loss, so an unread loss fires the stop.
+    assert [k for k in made.kinds() if k.startswith("stop_")]
+
+
+def test_a_halt_storing_the_takeovers_result_passes_through_unworded(monkeypatch) -> None:
+    made = world()
+    first_leg_sending(made)
+    first, second = legs(made)
+
+    def refused(self, key, result):
+        raise Halt("the store refused the result")
+
+    monkeypatch.setattr(type(made.storage()), "put_result", refused)
+    result = made.send_attempt(restarted(made))
+    # The takeover cancelled its lone leg, so its halt never reads as one that cancelled nothing.
+    assert result.halt is not None and result.halt.reason == "the store refused the result"
+    assert made.states() == {first: "Cancelled", second: "Abandoned"}
