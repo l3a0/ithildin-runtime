@@ -47,6 +47,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.execution.account import broker_at
 from ithildinruntime.execution.brokers.faults import (
+    DRILL_FORMAT,
     CancelFault,
     CancelUntil,
     Faults,
@@ -143,6 +144,13 @@ def test_a_format_3_blob_fails_the_fills_until_its_end_beside_the_other_faults()
         cancels={FIRST: CancelUntil(CancelFault.LOSE_CONFIRMATION, END)},
         reads_until={"fills": END},
     )
+    # The newest format, which the sync drill's steps check for by name, is the one that reads the
+    # fills, and no later format is read.
+    fills = {"fault": "read_fails", "until": stamp(END)}
+    newest = json.dumps({"format": DRILL_FORMAT, "fills": fills}).encode()
+    assert read_drill(newest) == Faults(reads_until={"fills": END})
+    with pytest.raises(ValueError, match=f"its format is {DRILL_FORMAT + 1}, not "):
+        read_drill(json.dumps({"format": DRILL_FORMAT + 1, "fills": fills}).encode())
     # Format 3 reads what format 2 holds as format 2 does.
     assert read_drill(blob(format=3)) == read_drill(blob())
     assert read_drill(json.dumps({"format": 3, "orders": {NEXT: "fill_none"}}).encode()) == (
@@ -198,6 +206,10 @@ REFUSED = {
         'it is not an object of exactly "format" and "cancels"',
     ),
     "no format": (json.dumps({"cancels": {}}).encode(), 'it is not an object with a "format"'),
+    "format 1 with nothing": (
+        json.dumps({"format": 1}).encode(),
+        'it is not an object of exactly "format" and "cancels"',
+    ),
     "format 4": (blob(format=4), "its format is 4, not 1, 2 or 3"),
     "format true": (blob(format=True), "its format is True, not 1, 2 or 3"),
     "format 1.0": (blob(format=1.0), "its format is 1.0, not 1, 2 or 3"),
@@ -231,6 +243,12 @@ REFUSED = {
         ).encode(),
         'a blob of format 3 holds "format" and one or more of "cancels", "orders" and "fills", '
         "not open_orders",
+    ),
+    "another member of the fills": (
+        json.dumps(
+            {"format": 3, "fills": {"fault": "read_fails", "until": stamp(END), "by": "owner"}}
+        ).encode(),
+        'its "fills" is not an object of exactly "fault" and "until"',
     ),
     "fills cut short": (
         fills_blob(fault="read_short"),

@@ -63,6 +63,7 @@ from ithildinruntime.monitoring import replay
 from ithildinruntime.runtime.entry import RETRY
 from ithildinruntime.runtime.execution_worker import _SYNC_JOIN
 from ithildinruntime.runtime.loop import Beside, ReceiveLoop
+from ithildinruntime.runtime.supervisor.deadline import DAY_ORDER_WINDOW
 from tests.support.send_world import CHAN, SendWorld, strategy
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
 from tests.test_kill_switch import pull, resting, switch
@@ -76,8 +77,6 @@ TICK = timedelta(microseconds=1)
 # The decision every case sends at, 20 minutes before the second session's close.
 CLOSE = close_of(DAYS[1])
 DECIDED = CLOSE - timedelta(minutes=20)
-# The #585 window a day order's fill is judged in, which one pass at its limit fits inside.
-DAY_ORDER_WINDOW = timedelta(minutes=5)
 
 
 def world(order: str = MARKET, send: bool = True, faults: Faults | None = None) -> SendWorld:
