@@ -575,6 +575,46 @@ PAPER_ROLES = sorted(
 PAPER_REFUSING_ROLES = [r for r in PAPER_ROLES if r != "promotion-route"]
 
 
+# The push and ping addresses are read by the VM's role alone, at boot, and written into the
+# host's own file and the forwarder's and monitoring's, which test_provision.py's
+# test_each_folder_holds_exactly_its_own_files holds. So no other role in either account
+# holds a read of either, and the push topic's shadow drill reads the same on the account.
+HEARTBEAT_READS = (
+    "ssm:GetParameter",
+    "ssm:GetParameters",
+    "ssm:GetParameterHistory",
+    "ssm:GetParametersByPath",
+)
+
+
+@pytest.mark.parametrize(
+    ("environment", "folder", "roles"),
+    [
+        (SHADOW.name, POLICIES, sorted(p.stem for p in POLICIES.glob("*.json"))),
+        (PAPER.name, PAPER_POLICIES, PAPER_ROLES),
+    ],
+)
+def test_no_role_but_the_vms_reads_the_push_or_ping_address(environment, folder, roles) -> None:
+    roles = [r for r in roles if r not in {*ATTACHED.values(), *PAPER_ATTACHED.values()}]
+    assert "vm" in roles
+    names = [f"/ithildin/{environment}/heartbeat/{n}" for n in ("push_topic", "dead_man")]
+    resources = [
+        f"arn:aws:ssm:{REGION_ACCOUNT}:parameter{n}"
+        for n in (*names, f"/ithildin/{environment}/heartbeat")
+    ]
+    readers = {
+        role
+        for role in roles
+        for action in HEARTBEAT_READS
+        for resource in resources
+        if allowed(role, action, resource, even_if_conditional=True, folder=folder)
+    }
+    assert readers == {"vm"}
+    for name in names:
+        resource = f"arn:aws:ssm:{REGION_ACCOUNT}:parameter{name}"
+        assert allowed("vm", "ssm:GetParameter", resource, folder=folder)
+
+
 def test_the_promotion_checks_route_role_may_only_send_its_page() -> None:
     statements = _policy("promotion-route", PAPER_POLICIES)
     destination = (
