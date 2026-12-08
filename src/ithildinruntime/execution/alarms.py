@@ -1,4 +1,4 @@
-"""Each alarm kind the order path, recover, send, the close's read, the worker and its start raise.
+"""Each alarm kind execution's order path, stages, worker, start and sync thread raise.
 
 `core.alarms` says what a `Kind` carries. Each names the opening words of its
 row in `docs/halts-and-drills.md`, which `tests/test_alarms.py` checks. A
@@ -39,6 +39,7 @@ __all__ = [
     "START_FAULT",
     "SWITCH_CANCEL_LATE",
     "SWITCH_NOT_DONE",
+    "SYNC_LATE",
     "TAKEN_OVER",
     "TAKEOVER_FAILED",
     "TAKEOVER_WAIT_LONG",
@@ -183,6 +184,12 @@ START_FAULT = Kind(
     "Execution's start met a fault looking up what an earlier session left unsettled",
     STATUS,
     Clears.BY_MODE,
+)
+# It halts nothing, so nobody needs to clear it. It pages per execution instance.
+SYNC_LATE = Kind(
+    "execution.sync-late",
+    _FILL,
+    "Execution's sync thread has finished no pass for 6 minutes",
 )
 LEASE_TAKEN = Kind(
     "execution.lease-taken",

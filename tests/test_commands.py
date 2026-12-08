@@ -1331,7 +1331,7 @@ def test_run_execution_hands_each_worker_its_runner_and_the_stop_records(monkeyp
         def __init__(self, **given: object) -> None:
             built.update(given)
 
-    def serve(worker, component, handlers, run=None, kept=None, check=None) -> int:
+    def serve(worker, component, handlers, run=None, kept=None, check=None, beside=None) -> int:
         plan = types.SimpleNamespace(run="2026-11-30", release="r", decisions=(), mode="backtest")
         check(plan)
         handlers(plan)
@@ -1371,7 +1371,7 @@ def test_the_send_stages_wait_asks_the_servers_only_where_the_clock_is_measured(
         def __init__(self, **given: object) -> None:
             built.update(given)
 
-    def serve(worker, component, handlers, run=None, kept=None, check=None) -> int:
+    def serve(worker, component, handlers, run=None, kept=None, check=None, beside=None) -> int:
         plan = types.SimpleNamespace(run="2026-11-30", release="r", decisions=(), mode="backtest")
         check(plan)
         handlers(plan)

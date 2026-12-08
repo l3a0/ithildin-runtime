@@ -580,12 +580,13 @@ A blob that cannot be read halts every order, naming what is wrong: bytes that a
 
 #### The drill faults blob
 
-A drill's faults for one run are a blob at `runs/<deployment>/<run>/drills/faults.json`, which a person writes by hand. So `read_drill` reads it rather than the codec, and takes each time written with a `Z`, to the second or with up to six fractional digits. It reads two formats.
+A drill's faults for one run are a blob at `runs/<deployment>/<run>/drills/faults.json`, which a person writes by hand. So `read_drill` reads it rather than the codec, and takes each time written with a `Z`, to the second or with up to six fractional digits. It reads three formats.
 
 1. Format 1 holds `cancels` alone, the lost cancel confirmations [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch) writes.
 2. Format 2 holds `cancels`, `orders` or both. `orders` names one decision's orders that the simulated broker rests unfilled, which [Drill the day order's window on shadow](../what-a-person-runs.md#drill-the-day-orders-window-on-shadow) writes.
+3. Format 3 holds one or more of `cancels`, `orders` and `fills`. `fills` fails every read of the broker's fills until a UTC time, which [Drill the sync thread's alarm on shadow](../what-a-person-runs.md#drill-the-sync-threads-alarm-on-shadow) writes.
 
-A run's faults blob is written once, so two drills that need it in one run share one blob of format 2.
+A run's faults blob is written once, so each drill that writes one runs in a session where no other drill writes one, as the run order in [Drill shadow before paper's gate](../what-a-person-runs.md#drill-shadow-before-papers-gate) says.
 
 #### The move drill blob
 
@@ -678,7 +679,7 @@ The `body` holds a `kind`, the `writer` that built the entry, and that kind's fi
 | Kind | Fields | Written by | What it records |
 | --- | --- | --- | --- |
 | `opening` | `account`, `cash` | Execution for a backtest, by [#146](https://github.com/l3a0/ithildin-runtime/issues/146). A person on shadow and paper | The account's opening cash, flat. An account's entry 1 and no other |
-| `read` | `stage`, `decision_at`, `ref`, `at` | Execution | The stored file that holds a broker read, named before any value in it is used, and when the read was made |
+| `read` | `stage`, `decision_at`, `ref`, `at` | Execution | The stored file that holds a broker read, named before any value in it changes the journal, and when the read was made |
 | `decision` | `deployment`, `run`, `decision_at`, `targets`, `orders`, `off`, `inputs`, `read`, `synced` | Execution | Every strategy's whole target, the planned orders in order, each strategy that was off, each input by name, and the entries it was planned on and synced through |
 | `intent` | `decision`, `order` | Execution's order path | One planned order, under the number of the `decision` or `suite` entry that plans it |
 | `verdict` | `client_order_id`, `verdict`, `now`, `stop`, `close_entry`, `book`, `caps`, `caps_sha256`, `snapshot`, `constraints`, `valuation` | Execution's order path | The gate's answer, with the stress move it used, and all it was handed but the order, which the `intent` holds, and the stress records |
@@ -781,7 +782,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | A run's plan, which only the supervisor's role may create | `runs/<deployment>/<run>/plan.json` |
 | The session-start comparison's result, holding the sequence number and hash it compared | `runs/<deployment>/<run>/comparison.json` |
 | A halt of the run, such as the supervisor's on an order in doubt or a cancel unsettled past its deadline, and the run's stop | `runs/<deployment>/<run>/halt.json`, `runs/<deployment>/<run>/stop.json` |
-| The faults a drill hands shadow's simulated broker for one run, which the owner writes and execution reads at each build of the broker, as [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch) and [Drill the day order's window on shadow](../what-a-person-runs.md#drill-the-day-orders-window-on-shadow) say | `runs/<deployment>/<run>/drills/faults.json` |
+| The faults a drill hands shadow's simulated broker for one run, which the owner writes and execution reads at each build of the broker, as [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch), [Drill the day order's window on shadow](../what-a-person-runs.md#drill-the-day-orders-window-on-shadow) and [Drill the sync thread's alarm on shadow](../what-a-person-runs.md#drill-the-sync-threads-alarm-on-shadow) say | `runs/<deployment>/<run>/drills/faults.json` |
 | The move flag a drill plants in shadow's data at one decision of a run, which the owner writes and data reads at each decision, as [Drill the move flag on shadow](../what-a-person-runs.md#drill-the-move-flag-on-shadow) says | `runs/<deployment>/<run>/drills/move.json` |
 | A supervisor's start record, one per start of the supervisor on a boot of its machine whose hold finished | `runs/<deployment>/<run>/starts/<boot>/<count>.json`, with the count padded to six digits |
 | The supervisor's record of one run of the outcome match and the retiring check, which only its role may create | `runs/<deployment>/<run>/match/<UTC time>.json` |
@@ -801,6 +802,8 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | A step's record of a contract-suite run: what the step found, as JSON with `step`, `at` and `said`, and on the `end` record the exit code as `code` | `runs/<deployment>/<run>/<run start>/execution/suite/<nn>-<step>.json`, under the session's run, numbered from `01` in the order the run took its steps |
 | A lookup a contract-suite run makes of its own order, an `OrderLookup` stored as it came | `runs/<deployment>/<run>/<run start>/execution/suite/lookup-<n>.json` |
 | A lookup execution's start makes of an order or a cancel by the broker's id an earlier session left unsettled, an `OrderLookup` stored afresh before it is judged and named by a `read` entry, under the decision its broker is built for and in a file named by the start's own time, so two instances that start together store at keys of their own, unless their clocks read the same microsecond, which [#557](https://github.com/l3a0/ithildin-runtime/issues/557) covers | `runs/<deployment>/<run>/<decision>/execution/start/<start time>-lookup-<n>.json` |
+| The sync thread's read of the broker between decisions, an `AccountRead` stored afresh only where it would journal something, before a `read` entry names it, under the newest decision whose time has passed and in a file named by the pass's own time, so the replay counts none of it as the decision's own | `runs/<deployment>/<run>/<decision>/execution/sync/<pass time>-account-<n>.json` |
+| A lookup the sync thread's pass makes of an order the broker no longer lists, an `OrderLookup` stored afresh before it is judged and named by a `read` entry, in a file named by the pass's own time | `runs/<deployment>/<run>/<decision>/execution/sync/<pass time>-lookup-<n>.json` |
 | A send stage's claim, naming its process's writer, a token of the call that wrote it, and the runner that call ran in: its VM, boot, container, systemd invocation and restart count, all empty unless the process knew every one of them | `runs/<deployment>/<run>/<decision>/execution/send/claim.json` |
 | A journal entry | `journal/<account>/<seq>.json`, with `seq` padded to twelve digits |
 | A journal checkpoint | `journal/<account>/checkpoints/<seq>.json`, with `seq` padded to twelve digits |

@@ -52,6 +52,7 @@ __all__ = [
     "SIZING_OUTPUT",
     "SNAPSHOT_OUTPUT",
     "START_STAGE",
+    "SYNC_STAGE",
     "SUITE",
     "SUITE_STAGE",
     "TARGET_OUTPUT",
@@ -83,6 +84,10 @@ SWITCH_STAGE = "execution/switch"
 # What execution's start stores its lookups of an earlier session's unsettled orders under. It is
 # no stage of the table either, and its own, so recover and the sync never read its lookups.
 START_STAGE = "execution/start"
+# What execution's sync thread stores its reads of the broker and its lookups under, between one
+# decision's send result and the next decision. It is no stage of the table either, and its files
+# begin with the pass's time, so the replay counts none of its lookups as a decision's own.
+SYNC_STAGE = "execution/sync"
 # A contract-suite run's orders carry this word where a strategy's name goes, so no strategy may
 # take it, and its records are stored under this stage of the session's run, where execution's
 # role may write. docs/design.md's `### Orders the platform did not send` says why.

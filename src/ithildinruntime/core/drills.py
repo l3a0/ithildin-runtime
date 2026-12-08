@@ -124,6 +124,9 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
             "paper",
             push=True,
         ),
+        "sync-late": Drill(
+            "Execution's sync thread has finished no pass for 6 minutes", "paper", push=True
+        ),
         "clock-near": Drill(
             "The machine's clock nears its bound of a time server, which halts nothing",
             "paper",
