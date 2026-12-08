@@ -1804,7 +1804,7 @@ While it is detached, nothing refuses the broker path to the account's administr
 
 ### Work on shadow's VM
 
-Some steps run on shadow's VM itself: the reads after a memory or CPU page, clearing a marker its reader rejects, reading a unit that failed, measuring the session timer's start, the drills that run from inside a container, the sync drill's count of its alarm lines, and the clock's drill, which changes the host's firewall, chrony and clock. Only the owner's role on shadow may open a session on the VM, through AWS Systems Manager's Session Manager, and every other principal is refused remote sessions and remote commands, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says. Every AWS command here names the profile that assumes shadow's `OrganizationAccountAccessRole`, called `ithildin-shadow` on this page, which [Reach the shadow account](#reach-the-shadow-account) sets up.
+Some steps run on shadow's VM itself: the reads after a memory or CPU page, clearing a marker its reader rejects, reading a unit that failed, restarting an execution instance whose sync thread stopped, measuring the session timer's start, the drills that run from inside a container, the sync drill's count of its alarm lines, and the clock's drill, which changes the host's firewall, chrony and clock. Only the owner's role on shadow may open a session on the VM, through AWS Systems Manager's Session Manager, and every other principal is refused remote sessions and remote commands, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says. Every AWS command here names the profile that assumes shadow's `OrganizationAccountAccessRole`, called `ithildin-shadow` on this page, which [Reach the shadow account](#reach-the-shadow-account) sets up.
 
 #### Open a session on shadow's VM
 
@@ -1864,6 +1864,27 @@ sudo ls -l /run/ithildin/stops/<unit without .service>/
 ```
 
 Only a unit that runs a container has a folder under `/run/ithildin/stops/`, named like `ithildin-data@1`, so a unit such as `ithildin-start.service` has none there.
+
+#### Restart an execution instance whose sync thread stopped
+
+A page of the row "Execution's sync thread has finished no pass for 6 minutes" in [Alarms on a fill and a quote](halts-and-drills.md#alarms-on-a-fill-and-a-quote) that names a stuck pass or a dead thread asks for a restart of that instance's execution unit. A restart while the instance sends would hand its send to the other instance, so it waits until no send can run. The page's container, `ithildin-execution-<n>`, names the instance `<n>`.
+
+1. **Check that no send can run.** From the laptop, with the session's New York date, list the session's send results. Each key names its decision's UTC time as `YYYYMMDDTHHMMSSZ`. Go on where the latest decision whose time has passed has its result, or where the session has closed. Otherwise wait for that result.
+
+   ```bash
+   aws s3 ls --profile ithildin-shadow --region us-east-1 --recursive s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/ | grep 'execution/send/result.json'
+   ```
+
+2. **Restart the unit,** in a session on the VM opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, and expect `ActiveState=active`.
+
+   ```bash
+   sudo systemctl restart ithildin-execution@<n>
+   sudo systemctl show -p ActiveState ithildin-execution@<n>
+   ```
+
+3. **Expect no new page.** The restarted thread passes at once, and the forwarder holds a repeat of the cause for 15 minutes, so a page after that names a cause the restart did not end. Read it as the row says.
+
+On paper the steps on the VM are the owner's, and step 1 reads `s3://ithildin-runtime-paper/runs/paper/` with the `ithildin-paper` profile.
 
 #### Measure the session timer's start
 
