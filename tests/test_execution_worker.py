@@ -66,6 +66,7 @@ from ithildinruntime.runtime.loop import Item, ReceiveLoop, Stage, Table, routes
 from tests.support import gates
 from tests.support.order_world import Wired, caps_blob, order
 from tests.support.queues import Alarms, SystemTimer, running
+from tests.support.send_world import ONE
 from tests.support.sim_world import ACCOUNT as SIM_ACCOUNT
 from tests.support.sim_world import CASH, SimWorld, after, close_of
 from tests.support.sim_world import DEPLOYMENT as SIM_DEPLOYMENT
@@ -580,6 +581,24 @@ def test_the_worker_hands_its_account_whether_it_measures_and_its_send_stage_the
     assert worker.send is not None
     worker.send._wait()
     assert waits == ["waited"]
+
+
+def test_the_worker_hands_its_send_stage_and_its_lease_the_runner_and_the_stop_records(
+    case: Case, tmp_path: Path
+) -> None:
+    """The deployed send stage waits on a live runner only where these reach it."""
+    case.opened()
+    stops = tmp_path / "stops"
+    worker = case.worker(runner=ONE, stops=stops)
+    assert worker.send is not None
+    assert (worker.send._runner, worker.send._stops) == (ONE, stops)
+    holder = worker.account._shared.holder  # type: ignore[union-attr]
+    assert (holder.vm, holder.boot, holder.container, holder.restart_count) == (
+        ONE.vm,
+        ONE.boot,
+        ONE.container,
+        ONE.restart_count,
+    )
 
 
 @pytest.mark.parametrize("mode", [Mode.BACKTEST, Mode.PAPER, Mode.SHADOW])

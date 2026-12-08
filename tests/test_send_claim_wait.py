@@ -24,6 +24,7 @@ from ithildinruntime.core import (
     claim_key,
     decode,
     encode,
+    result_key,
 )
 from ithildinruntime.execution.alarms import CLAIM_NO_RUNNER, CLAIM_WAIT_LONG
 from ithildinruntime.execution.runner import claim_of, read_claim
@@ -95,6 +96,26 @@ def test_the_lease_names_the_runner_but_its_invocation() -> None:
         )
 
 
+def test_a_runner_missing_a_fact_takes_the_lease_naming_no_runner() -> None:
+    made = ready()
+    made.account = made.fresh_account(runner=replace(ONE, vm=None))
+    key = account_lease_key(ACCOUNT)
+    held: list[Lease] = []
+    hooked = made.store.after
+
+    def kept(number: int, op: str, at: str) -> None:
+        hooked(number, op, at)
+        if at == key and op in ("create", "replace"):
+            held.append(decode(made.store.blobs[key], Lease))
+
+    made.store.after = kept
+    assert made.send_stage(made.sender(runner=replace(ONE, vm=None))).halt is None
+    taken = [lease for lease in held if lease.handler is not None]
+    assert taken
+    for lease in taken:
+        assert (lease.vm, lease.boot, lease.container, lease.restart_count) == (None,) * 4
+
+
 @pytest.mark.parametrize("fact", ["vm", "boot", "container", "invocation", "restart_count"])
 def test_a_runner_missing_a_fact_claims_with_no_runner_and_alarms_naming_the_fact(
     fact: str,
@@ -146,7 +167,8 @@ def test_two_instances_send_each_order_once_and_return_the_same_result(tmp_path:
     polls = Polls(step=step, limit=50)
 
     def run_second() -> None:
-        results["second"] = made.send_attempt(second, polls)
+        # Stored as the loop stores it, so a halt here would reach execution@1 mid-send.
+        results["second"] = made.send_stage(second, polls)
 
     thread = threading.Thread(target=run_second)
     started: list[int] = []
@@ -179,16 +201,27 @@ def test_two_instances_send_each_order_once_and_return_the_same_result(tmp_path:
     assert [o.state for o in outcome.orders] == [OrderState.ACKNOWLEDGED] * 2
 
 
-def test_a_wait_stores_nothing_and_a_stop_ends_it(tmp_path: Path) -> None:
+def test_a_wait_stores_nothing_reports_each_poll_and_a_stop_ends_it(tmp_path: Path) -> None:
     made = ready()
     stage = waiting(made, stops_of(tmp_path))
+    key = claim_key(DEPLOYMENT, made.run, made.at)
     blobs = dict(made.store.blobs)
-    polls = Polls(made.clock, step=lambda number: number == 3)
+    reported: list[int] = []
+
+    def step(number: int) -> bool:
+        reported.append(polls.reports)
+        return number == 3
+
+    polls = Polls(made.clock, step=step)
     with pytest.raises(Stopped):
         made.send_attempt(stage, polls)
     assert polls.polls == 3 and polls.timeouts == [POLL] * 3
+    # Each poll tells the loop the handler is alive, so its heartbeat keeps going.
+    assert reported[0] >= 1 and all(b > a for a, b in zip(reported, reported[1:], strict=False))
     assert made.store.blobs == blobs
     assert made.submits() == []
+    # A claim is written once, so the wait reads it once.
+    assert [op for op, at in made.store.calls if at == key] == ["create", "head", "get"]
 
 
 def test_a_result_stored_while_waiting_is_returned_unchanged(tmp_path: Path) -> None:
@@ -202,6 +235,51 @@ def test_a_result_stored_while_waiting_is_returned_unchanged(tmp_path: Path) -> 
     polls = Polls(made.clock)
     assert made.send_attempt(stage, polls) == theirs
     assert polls.polls == 0
+
+
+def test_a_store_that_cannot_answer_during_the_wait_keeps_the_wait(tmp_path: Path) -> None:
+    """A store blip while reading the claim or the result never halts a live runner's decision."""
+    made = ready()
+    stage = waiting(made, stops_of(tmp_path))
+    theirs = made.send_stage(made.sender(writer=OTHER))
+    made.claimed_by(TWO)
+    key = claim_key(DEPLOYMENT, made.run, made.at)
+    result = result_key(DEPLOYMENT, made.run, made.at, SEND_STAGE)
+    # The claim's write still answers, and only the reads fail.
+    made.store.refuse(("get", key), ("get", result))
+    blobs = dict(made.store.blobs)
+
+    def step(number: int) -> bool:
+        if number == 3:
+            made.store.before = lambda number, op, at: None
+        return False
+
+    polls = Polls(made.clock, step=step, limit=10)
+    assert made.send_attempt(stage, polls) == theirs
+    assert polls.polls == 3
+    assert made.store.blobs == blobs
+
+
+def test_a_claim_unreadable_at_first_is_read_again_and_its_gone_runner_halts(
+    tmp_path: Path,
+) -> None:
+    made = ready()
+    stops = stops_of(tmp_path)
+    stage = waiting(made, stops)
+    key = claim_key(DEPLOYMENT, made.run, made.at)
+    made.store.refuse(("get", key))
+
+    def step(number: int) -> bool:
+        if number == 2:
+            made.store.before = lambda number, op, at: None
+            stopped(stops, 2, TWO.invocation)  # type: ignore[arg-type]
+        return False
+
+    polls = Polls(made.clock, step=step, limit=10)
+    result = made.send_attempt(stage, polls)
+    assert polls.polls == 2
+    assert result.halt is not None and "whose runner is gone" in result.halt.reason
+    assert made.submits() == []
 
 
 def test_a_runner_gone_during_the_wait_halts_and_cancels_nothing(tmp_path: Path) -> None:

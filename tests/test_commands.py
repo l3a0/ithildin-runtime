@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import Alarm, BeforeClose, Mode
+from ithildinruntime.execution.runner import Runner
 from ithildinruntime.runtime import entry
 from ithildinruntime.runtime.alarms import SETTING
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS
@@ -106,6 +107,57 @@ def test_good_settings_read_the_environment_from_the_release_table(
     assert settings.boot == "0f3c9b8e-1d2a-4c5b-9e6f-7a8b9c0d1e2f"
     assert settings.release() == "sha256:abc"
     assert (settings.credentials, settings.heartbeat) == (Path("/tmp/credentials"), None)
+
+
+RUNNER_VM = "i-0123456789abcdef0"
+RUNNER_FACTS = {
+    "ITHILDIN_VM": RUNNER_VM,
+    "ITHILDIN_CONTAINER": "ithildin-execution-1",
+    "INVOCATION_ID": "a" * 32,
+    "ITHILDIN_RESTARTS": "3",
+}
+
+
+def _environment(monkeypatch, handed: dict[str, str]) -> None:
+    for name in RUNNER_FACTS:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in handed.items():
+        monkeypatch.setenv(name, value)
+
+
+def test_settings_read_with_no_variables_take_the_runner_from_the_process_environment(
+    tmp_path: Path, boot: Path, monkeypatch
+) -> None:
+    """As `entry.py` calls it, with no variables handed in."""
+    _environment(monkeypatch, _write(tmp_path, GOOD) | RUNNER_FACTS)
+    runner = read_settings(boot_id=boot).runner
+    booted = boot.read_text().strip()
+    assert runner == Runner(RUNNER_VM, booted, "ithildin-execution-1", "a" * 32, 3)
+    assert runner.whole
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "missing"),
+    [
+        ("ITHILDIN_RESTARTS", "3x", "restart_count"),
+        ("ITHILDIN_RESTARTS", "\u0663", "restart_count"),
+        ("ITHILDIN_RESTARTS", "-1", "restart_count"),
+        ("ITHILDIN_RESTARTS", "", "restart_count"),
+        ("ITHILDIN_VM", "i-xyz", "vm"),
+        ("ITHILDIN_VM", "", "vm"),
+        ("INVOCATION_ID", "", "invocation"),
+    ],
+)
+def test_a_runner_fact_that_fails_its_pattern_reads_as_missing_and_raises_nothing(
+    tmp_path: Path, boot: Path, monkeypatch, name: str, value: str, missing: str
+) -> None:
+    _environment(monkeypatch, _write(tmp_path, GOOD) | RUNNER_FACTS | {name: value})
+    settings = read_settings(boot_id=boot)
+    assert settings.runner.missing == (missing,)
+    if value == "":
+        # An empty value is no fact at all.
+        field = {"ITHILDIN_VM": "vm", "INVOCATION_ID": "invocation"}.get(name, "restarts")
+        assert getattr(settings, field) is None
 
 
 @pytest.mark.parametrize(
@@ -1254,6 +1306,56 @@ def test_serve_hands_execution_whether_it_measures_its_clock(measured: bool, mon
     assert entry.serve(object(), "execution", threading.Event()) == 0  # type: ignore[arg-type]
     assert handed["measured"] is measured
     assert handed["key"] is parts.key
+
+
+def test_serve_hands_execution_its_runner_and_the_stop_records(monkeypatch) -> None:
+    import dataclasses
+    import threading
+
+    handed: dict[str, object] = {}
+    runner = Runner(RUNNER_VM, "b" * 32, "ithildin-execution-1", "a" * 32, 0)
+    parts = entry.Parts(types.SimpleNamespace(), object(), None, None, Path("m"), True)  # type: ignore[arg-type]
+    parts = dataclasses.replace(parts, runner=runner, stops=STOPS)
+    monkeypatch.setattr(entry, "parts_for", lambda *a, **k: parts)
+    monkeypatch.setattr(entry, "run_execution", lambda worker, **given: handed.update(given) or 0)
+    assert entry.serve(object(), "execution", threading.Event()) == 0  # type: ignore[arg-type]
+    assert (handed["runner"], handed["stops"]) == (runner, STOPS)
+
+
+def test_run_execution_hands_each_worker_its_runner_and_the_stop_records(monkeypatch) -> None:
+    built: dict[str, object] = {}
+
+    class Made:
+        handlers: dict[str, object] = {}
+
+        def __init__(self, **given: object) -> None:
+            built.update(given)
+
+    def serve(worker, component, handlers, run=None, kept=None, check=None) -> int:
+        plan = types.SimpleNamespace(run="2026-11-30", release="r", decisions=(), mode="backtest")
+        check(plan)
+        handlers(plan)
+        return 0
+
+    monkeypatch.setattr(entry, "ExecutionWorker", Made)
+    monkeypatch.setattr(entry, "_serve", serve)
+    monkeypatch.setattr(entry, "_with_servers", lambda servers, call, wait=True: call())
+    worker = types.SimpleNamespace(
+        mode="backtest",
+        store=None,
+        storage=None,
+        account="a",
+        alerts=None,
+        pause=None,
+        deployment="d",
+        table=None,
+        stress_moves=None,
+    )
+    runner = Runner(RUNNER_VM, "b" * 32, "ithildin-execution-1", "a" * 32, 0)
+    entry.run_execution(  # type: ignore[arg-type]
+        worker, clock=object(), measured=False, servers=None, runner=runner, stops=STOPS
+    )
+    assert (built["runner"], built["stops"]) == (runner, STOPS)
 
 
 @pytest.mark.parametrize("measured", [True, False])

@@ -79,6 +79,30 @@ def test_an_older_releases_claim_reads_as_none() -> None:
     assert read_claim(b"not json") is None
 
 
+def test_a_claim_of_another_format_reads_as_none() -> None:
+    """A later release's claim may mean its runner's fields otherwise."""
+    assert read_claim(encode(replace(claimed(ONE), format=CLAIM_FORMAT + 1))) is None
+
+
+@pytest.mark.parametrize(
+    ("fact", "value", "whole"),
+    [
+        ("vm", "i-" + "0" * 7, False),
+        ("vm", "i-" + "0" * 8, True),
+        ("vm", "i-" + "0" * 17, True),
+        ("vm", "i-" + "0" * 18, False),
+        ("container", "ithildin-execution-0", False),
+        ("container", "ithildin-execution-999", True),
+        ("container", "ithildin-execution-1000", False),
+        ("container", "ithildin-execution-01", False),
+        ("restart_count", True, False),
+        ("restart_count", 0, True),
+    ],
+)
+def test_each_fact_is_whole_only_inside_its_pattern(fact: str, value: object, whole: bool) -> None:
+    assert replace(ONE, **{fact: value}).whole is whole
+
+
 # Gone
 
 
@@ -139,18 +163,30 @@ def test_a_record_of_another_container_reads_as_alive(tmp_path: Path) -> None:
     assert not gone(claimed(TWO), ONE, stops)
 
 
-def test_a_record_over_the_cap_reads_as_alive(tmp_path: Path) -> None:
+def padded(written: Path, size: int) -> None:
+    """Rewrite the record at `written` to exactly `size` bytes, keeping what it says."""
+    record = json.loads(written.read_text())
+    record["error_tail"] = [""]
+    short = len(json.dumps(record).encode())
+    record["error_tail"] = ["x" * (size - short)]
+    written.write_text(json.dumps(record))
+    assert written.stat().st_size == size
+
+
+def test_a_record_at_the_cap_reads_and_one_byte_over_it_reads_as_alive(tmp_path: Path) -> None:
     stops = stops_of(tmp_path)
     written = stopped(stops, 2, TWO.invocation)  # type: ignore[arg-type]
-    record = json.loads(written.read_text())
-    filler = "x" * (RECORD_CAP - len(json.dumps(record)) - 20)
-    record["error_tail"] = [filler]
-    written.write_text(json.dumps(record))
-    assert written.stat().st_size <= RECORD_CAP
+    padded(written, RECORD_CAP)
     assert gone(claimed(TWO), ONE, stops)
-    record["error_tail"] = [filler + "x" * 40]
-    written.write_text(json.dumps(record))
-    assert written.stat().st_size > RECORD_CAP
+    padded(written, RECORD_CAP + 1)
+    assert not gone(claimed(TWO), ONE, stops)
+
+
+@pytest.mark.parametrize("text", ["[]", '"x"', "3", "null"])
+def test_a_record_that_holds_no_json_object_reads_as_alive(tmp_path: Path, text: str) -> None:
+    stops = stops_of(tmp_path)
+    written = stopped(stops, 2, TWO.invocation)  # type: ignore[arg-type]
+    written.write_text(text)
     assert not gone(claimed(TWO), ONE, stops)
 
 
