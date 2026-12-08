@@ -38,7 +38,13 @@ from ithildinruntime.execution.brokers.faults import (
     read_drill,
 )
 from ithildinruntime.execution.switch import KillSwitch
-from ithildinruntime.execution.sync_thread import ALARM_AFTER, SyncPass, SyncThread, SyncWatch
+from ithildinruntime.execution.sync_thread import (
+    ALARM_AFTER,
+    INTERVAL,
+    SyncPass,
+    SyncThread,
+    SyncWatch,
+)
 from ithildinruntime.journal import ReadEntry, SwitchDoneEntry, record_of
 from ithildinruntime.runtime import execution_worker
 from tests.support.send_world import CHAN, SendWorld
@@ -556,13 +562,15 @@ def done_entries(made: SendWorld) -> list[SwitchDoneEntry]:
 def test_the_sync_drill_pages_while_the_fills_fail_and_stops_at_the_faults_end() -> None:
     """#581: the runbook's drill of the sync thread's alarm, on a backtest's clock.
 
-    The owner writes a format 2 blob that fails every read of the fills until
-    END. Each pass halts on the broker's answer, so none finishes, and the
-    alarm pages once no pass has finished for 6 minutes. From END the reads
-    answer, a pass finishes, and the pages stop.
+    The owner writes a format 2 blob, once a pass has finished, that fails
+    every read of the fills until close−8, as the runbook's steps say. Each
+    pass from the write halts on the broker's answer, so none finishes, and
+    the alarm pages within 7 minutes of the write, which is no more than 6
+    minutes from the last finished pass and one interval. From close−8 the
+    reads answer, a pass finishes, and the pages stop.
     """
     made = faulted()
-    drilled(made, fills_blob())
+    ends = CLOSE - timedelta(minutes=8)
     paged: list[tuple[datetime, str]] = []
     watch = SyncWatch(lambda alarm: paged.append((made.clock.at, alarm.reason)), "one", "step")
     one = SyncPass(
@@ -577,6 +585,7 @@ def test_the_sync_drill_pages_while_the_fills_fail_and_stops_at_the_faults_end()
         config_hashes=dict(made.hashes),
     )
     first = DECIDED + timedelta(seconds=60)
+    written = CLOSE - timedelta(minutes=17)
     made.clock.at = first
     told: list[tuple[datetime, str]] = []
 
@@ -586,8 +595,10 @@ def test_the_sync_drill_pages_while_the_fills_fail_and_stops_at_the_faults_end()
     def wait(seconds: float) -> bool:
         for _ in range(int(seconds)):
             made.clock.at += timedelta(seconds=1)
+            if made.clock.at == written:
+                drilled(made, fills_blob(until=stamp(ends)))
             watch.tick(elapsed())
-        return made.clock.at >= END + timedelta(minutes=4)
+        return made.clock.at >= ends + timedelta(minutes=3)
 
     def passed(ending) -> str:
         at = made.clock.at
@@ -601,13 +612,13 @@ def test_the_sync_drill_pages_while_the_fills_fail_and_stops_at_the_faults_end()
 
     watch.tick(elapsed())
     SyncThread(passed, watch, wait=wait, ending=lambda: False).run()
-    halted = [at for at, said in told if said.startswith("halted: ")]
-    assert halted and max(halted) < END
-    assert all("the broker's fills failed" in said for at, said in told if at < END)
-    assert all(said == "quiet" for at, said in told if at >= END)
-    # The first page comes 6 minutes after the watch started, names the halt, and the
-    # pages stop once a pass finishes at the fault's end.
-    assert paged and paged[0][0] == first + timedelta(seconds=ALARM_AFTER)
+    assert all(said == "quiet" for at, said in told if at < written or at >= ends)
+    assert all("the broker's fills failed" in said for at, said in told if written <= at < ends)
+    last = max(at for at, said in told if at < written)
+    # The first page names the halt and comes 6 minutes after the last finished pass, within 7
+    # minutes of the write, and the pages stop once a pass finishes at the fault's end.
+    assert paged and last + timedelta(seconds=ALARM_AFTER) <= paged[0][0]
+    assert paged[0][0] <= written + timedelta(seconds=ALARM_AFTER + INTERVAL)
     assert "The last pass halted: the broker's fills failed with TimeoutError" in paged[0][1]
-    assert max(at for at, _ in paged) <= END
+    assert max(at for at, _ in paged) <= ends
     assert made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}

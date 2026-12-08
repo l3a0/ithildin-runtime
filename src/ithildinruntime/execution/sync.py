@@ -103,9 +103,12 @@ __all__ = [
 # The longest one write to the store takes: its retry's deadline, 20 seconds, and one try's
 # overrun past it, as `core.Retry` says.
 WRITE_LIMIT = timedelta(seconds=40)
-# The longest one lookup of an order takes: the broker's call, its answer stored, and the entry
-# of its end journaled.
-LOOKUP_LIMIT = timedelta(seconds=20) + 2 * WRITE_LIMIT
+# The longest one lookup of an order the broker no longer lists takes, as the sync thread makes
+# it: the broker's call, and three writes, each after a read of the journal at the same limit as a
+# write. The three are its answer stored, the `read` entry that names it and the entry of its end,
+# as `OrderPath._kept` and `_journaled` make them. A cancel's lookup takes longer, and the sync
+# makes none.
+LOOKUP_LIMIT = timedelta(seconds=20) + 6 * WRITE_LIMIT
 # How many numbers one entry may lose to another writer.
 _NUMBERS = 100
 _ZERO = Decimal(0)
@@ -281,6 +284,7 @@ def journal_read(
     keep: Keep,
     report: Callable[[], None],
     guard: Callable[[timedelta], None] = lambda limit: None,
+    cancels: bool = True,
 ) -> tuple[View, int]:
     """Journal one stored read of the broker, and return the view after it and its entry's number.
 
@@ -300,14 +304,14 @@ def journal_read(
     `guard` is called before each write to the journal, with `WRITE_LIMIT`,
     and before each lookup, with `LOOKUP_LIMIT`, and raises to stop there, as
     the sync thread's does near the next decision. A guard's halt goes on as
-    any other, the lookups listed first.
+    any other, the lookups listed first. A write retried after another writer
+    took its number is guarded again.
+
+    `cancels` false looks up no `CancelSent` order and no cancel by the
+    broker's id, as the sync thread asks: their cancels keep their own
+    deadline, and recover, the kill switch's pass and execution's start look
+    them up.
     """
-    guard(WRITE_LIMIT)
-    view = recorded(account, view, lambda v: _read_entry(v, stage, ref, read, at, clock), report)
-    seq = next(n for n, entry in view.reads.items() if entry.ref == ref)
-    if short := read.short:
-        raise Halt(f"the broker's {', '.join(short)} did not come whole, as {ref.key}")
-    ranges = load_ranges()
 
     def guarded(
         decide: Callable[[View], StageRecord | None],
@@ -321,6 +325,13 @@ def journal_read(
 
         return decided
 
+    view = recorded(
+        account, view, guarded(lambda v: _read_entry(v, stage, ref, read, at, clock)), report
+    )
+    seq = next(n for n, entry in view.reads.items() if entry.ref == ref)
+    if short := read.short:
+        raise Halt(f"the broker's {', '.join(short)} did not come whole, as {ref.key}")
+    ranges = load_ranges()
     for one in read.records.records:
         made = guarded(lambda v, r=one: record_entry(v, r, seq, ranges))
         view = recorded(account, view, made, report)
@@ -335,6 +346,8 @@ def journal_read(
     try:
         for name, order in view.live.items():
             if order.state is OrderState.CANCEL_SENT and order.broker_order_id not in listed:
+                if not cancels:
+                    continue
                 # A cancel's lookup is stored before it is judged, by the cancel's own rule.
                 guard(LOOKUP_LIMIT)
                 path.cancel_lookup(name, keep.quietly, stage, at)
@@ -342,7 +355,7 @@ def journal_read(
             elif order.state in AT_THE_BROKER and order.broker_order_id not in listed:
                 guard(LOOKUP_LIMIT)
                 view = _ended(account, name, order, path, report, keep, stage, at)
-        for row in view.pending_rows:
+        for row in view.pending_rows if cancels else ():
             if row.entry.broker_order_id not in listed:
                 guard(LOOKUP_LIMIT)
                 # A cancel by the broker's id the kill switch's pass left pending, whose lookup
@@ -376,10 +389,12 @@ def changes(view: View, read: AccountRead) -> bool:
     """Whether journaling `read` on `view` would write any entry past its own `read`.
 
     That is a record, a fill or an open order `execution/outside.py` turns into
-    an entry the view does not hold, or an order or a cancel by the broker's
-    id that `journal_read` would look up because the broker no longer lists
-    it. It halts where `journal_read` would halt on one of them, as on a fill
-    of an order under an id the journal refuses. A read that did not come
+    an entry the view does not hold, or an order at the broker that
+    `journal_read` would look up because the broker no longer lists it, unless
+    the book halts on a hold, ahead of every lookup, as `journal_read`'s does.
+    A `CancelSent` order and a cancel by the broker's id are not news, because
+    the sync passes `cancels` false. It halts where `journal_read` would halt on one of
+    the entries, as on a fill of an order under an id the journal refuses. A read that did not come
     whole changes nothing here, and its caller says so.
     """
     ranges = load_ranges()
@@ -391,13 +406,18 @@ def changes(view: View, read: AccountRead) -> bool:
         return True
     if any(order_entry(view, o, unwritten) for o in read.open_orders.orders):
         return True
+    try:
+        _ = view.book
+    except Halt:
+        # `journal_read` halts at the book ahead of every lookup, so a held account looks nothing
+        # up, and a pass that would only have looked up writes nothing.
+        return False
     listed = {order.broker_order_id for order in read.open_orders.orders}
-    for order in view.live.values():
-        if order.broker_order_id in listed:
-            continue
-        if order.state is OrderState.CANCEL_SENT or order.state in AT_THE_BROKER:
-            return True
-    return any(row.entry.broker_order_id not in listed for row in view.pending_rows)
+    return any(
+        order.state in AT_THE_BROKER - {OrderState.CANCEL_SENT}
+        and order.broker_order_id not in listed
+        for order in view.live.values()
+    )
 
 
 def recorded(

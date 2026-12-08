@@ -21,19 +21,29 @@ import pytest
 from ithildinruntime.core import (
     SEND_STAGE,
     SYNC_STAGE,
+    BrokerRecord,
     FillsRead,
     Halt,
     InstrumentId,
     PositionsRead,
     ReceivedPage,
+    RecordKind,
+    RecordsRead,
     lookup_key,
     order_id,
     sync_capture_key,
 )
 from ithildinruntime.execution.alarms import SYNC_LATE
-from ithildinruntime.execution.brokers.faults import Faults, OrderFault
-from ithildinruntime.execution.sync import LOOKUP_LIMIT, WRITE_LIMIT
+from ithildinruntime.execution.brokers.alpaca import CALL_DEADLINE
+from ithildinruntime.execution.brokers.faults import (
+    CancelFault,
+    CancelUntil,
+    Faults,
+    OrderFault,
+)
+from ithildinruntime.execution.sync import LOOKUP_LIMIT, WRITE_LIMIT, changes, read_broker
 from ithildinruntime.execution.sync_thread import (
+    _BROKER_CALL,
     ALARM_AFTER,
     INTERVAL,
     NEAR,
@@ -43,7 +53,10 @@ from ithildinruntime.execution.sync_thread import (
     SyncThread,
     SyncWatch,
 )
+from ithildinruntime.journal.chain import NumberTaken
+from ithildinruntime.journal.entries import ReadEntry
 from ithildinruntime.monitoring import replay
+from ithildinruntime.runtime.entry import RETRY
 from ithildinruntime.runtime.loop import Beside
 from tests.support.send_world import CHAN, SendWorld, strategy
 from tests.support.sim_world import DEPLOYMENT, FULL, GLD, USO, after, close_of
@@ -163,6 +176,221 @@ def test_a_resting_order_reads_as_quiet() -> None:
     assert set(made.states().values()) == {"Acknowledged"}
 
 
+# A pass that looks an order up
+
+
+def rejected_later() -> SendWorld:
+    """A pair whose first leg the broker takes and rejects later, so it no longer lists it."""
+    return world(faults=Faults(orders={order_id(CHAN, DECIDED, 1): OrderFault.REJECT_LATER}))
+
+
+def test_a_pass_looks_up_an_order_the_broker_no_longer_lists_and_stores_it_as_its_own() -> None:
+    made = rejected_later()
+    first, second = order_id(CHAN, DECIDED, 1), order_id(CHAN, DECIDED, 2)
+    passed = DECIDED + timedelta(seconds=60)
+    made.clock.at = passed
+    rows = len(made.rows())
+    assert sync(made)().startswith("journaled ")
+    assert made.states() == {first: "Rejected", second: "Filled"}
+    looked = sync_capture_key(DEPLOYMENT, made.run, DECIDED, passed, "lookup", 1)
+    assert synced(made) == sorted(
+        [sync_capture_key(DEPLOYMENT, made.run, DECIDED, passed, "account", 1), looked]
+    )
+    # The lookup's own `read` entry names its stored answer, ahead of the order's end.
+    kinds = made.kinds(rows)
+    assert kinds[:2] == ["read", "fill"] and kinds[-2:] == ["read", "rejected"]
+    assert made.rows()[rows + len(kinds) - 2]["body"]["ref"]["key"] == looked
+    # The replay counts it as no decision's own.
+    assert not replay._LOOKUP.fullmatch(looked.rpartition("/")[2])
+    # The next pass finds nothing new.
+    made.clock.at += timedelta(seconds=60)
+    assert sync(made)() == "quiet"
+
+
+def test_a_lookup_starts_only_where_it_ends_before_the_next_decision() -> None:
+    """The fill lands, and the lookup that would end past the next decision is not started."""
+    made = rejected_later()
+    first, second = order_id(CHAN, DECIDED, 1), order_id(CHAN, DECIDED, 2)
+    later = DECIDED + timedelta(minutes=6)
+    made.clock.at = later - LOOKUP_LIMIT + TICK
+    told = sync(made, (DECIDED, later))()
+    assert told.startswith("stopped: the sync thread stopped within 60 seconds of "), told
+    assert made.states() == {first: "Acknowledged", second: "Filled"}
+    assert not [k for k in synced(made) if "-lookup-" in k]
+    # Where the lookup ends before the next decision, it runs.
+    made = rejected_later()
+    made.clock.at = later - LOOKUP_LIMIT
+    assert sync(made, (DECIDED, later))().startswith("journaled ")
+    assert made.states() == {first: "Rejected", second: "Filled"}
+
+
+def test_a_held_account_looks_nothing_up_and_a_pass_on_it_writes_nothing() -> None:
+    """`journal_read` halts at the book ahead of every lookup, so `changes` reads that as quiet."""
+    made = rejected_later()
+    made.clock.at = DECIDED + timedelta(seconds=60)
+    fills = made.broker().fills(DECIDED).fills
+    stranger = replace(fills[0], broker_order_id="b-unknown", fill_id="sim-f-9")
+    read = FillsRead((*fills, stranger), page(), True)
+    told = sync(made, brokers=doctored(made, fills=lambda since: read))()
+    assert ", and the account is held: " in told
+    first = order_id(CHAN, DECIDED, 1)
+    assert made.states()[first] == "Acknowledged"
+    before = dict(made.store.blobs)
+    for _ in range(3):
+        made.clock.at += timedelta(seconds=60)
+        assert sync(made)() == "quiet"
+    assert made.store.blobs == before
+
+
+def test_each_kind_of_news_changes_the_journal_and_a_read_of_nothing_new_does_not() -> None:
+    """`changes` answers as `journal_read` writes: a fill, an order the platform did not send, and
+    an order the broker no longer lists are each news, and the read the journal holds is not."""
+    made = world(order='[execution]\norder = "market_on_close"\n')
+    made.clock.at = DECIDED + timedelta(seconds=60)
+    path = made.path()
+    view = made.account.view(lambda: None)
+    whole = read_broker(path, DECIDED - timedelta(days=1))
+    assert not changes(view, whole)
+    listed = whole.open_orders
+    stranger = replace(listed.orders[0], broker_order_id="b-unknown", client_order_id="x-1")
+    cases = {
+        "an order the platform did not send": replace(
+            whole, open_orders=replace(listed, orders=(*listed.orders, stranger))
+        ),
+        "an order the broker no longer lists": replace(
+            whole, open_orders=replace(listed, orders=listed.orders[1:])
+        ),
+    }
+    for name, read in cases.items():
+        assert changes(view, read), name
+
+
+def test_a_pass_looks_up_no_cancel_whose_answer_the_broker_lost() -> None:
+    """A `CancelSent` order the broker no longer lists keeps its cancel's own deadline, and
+    recover, the kill switch's pass and execution's start look it up, so the pass is quiet."""
+    first, second = order_id(CHAN, DECIDED, 1), order_id(CHAN, DECIDED, 2)
+    lost = CancelUntil(CancelFault.LOSE_CONFIRMATION, DECIDED + timedelta(seconds=30))
+    faults = Faults(orders={second: OrderFault.REJECT}, cancels={first: lost})
+    made = world(order='[execution]\norder = "market_on_close"\n', faults=faults)
+    assert made.states()[first] == "CancelSent"
+    made.clock.at = DECIDED + timedelta(seconds=60)
+    view = made.account.view(lambda: None)
+    read = read_broker(made.path(), DECIDED - timedelta(days=1))
+    cancelled = view.orders[first].broker_order_id
+    assert cancelled not in {o.broker_order_id for o in read.open_orders.orders}
+    assert not changes(view, read)
+    before = dict(made.store.blobs)
+    assert sync(made)() == "quiet"
+    assert made.store.blobs == before
+    assert made.states()[first] == "CancelSent"
+    # Beside other news, a fee the broker booked, the pass journals the fee and still looks up
+    # neither the cancel nor any cancel by the broker's id.
+    made.clock.at += timedelta(seconds=60)
+    fee = BrokerRecord("sim-r-1", RecordKind.FEE, Decimal("-0.05"), None, DECIDED, DECIDED, ())
+    booked = RecordsRead((fee,), page(), True)
+    told = sync(made, brokers=doctored(made, activities=lambda since: booked))()
+    assert told.startswith("journaled "), told
+    assert made.states()[first] == "CancelSent"
+    assert not [k for k in synced(made) if "-lookup-" in k]
+
+
+def stray_cancel() -> SendWorld:
+    """A resting order the broker cancelled where no cancel of the platform's asked it to."""
+    made = world(order='[execution]\norder = "market_on_close"\n')
+    made.broker().cancel(made.view().orders[order_id(CHAN, DECIDED, 1)].broker_order_id)
+    return made
+
+
+def test_a_lookup_that_halts_ends_the_threads_writes_until_the_next_decision() -> None:
+    """The same halting lookup is not journaled each minute: later passes of the span halt on it
+    and write nothing, and the next decision's span looks again."""
+    made = stray_cancel()
+    later = DECIDED + timedelta(minutes=10)
+    passes = sync(made, (DECIDED, later))
+    made.clock.at = DECIDED + timedelta(seconds=60)
+    with pytest.raises(Halt) as first:
+        passes()
+    assert [k for k in synced(made) if "-lookup-" in k]
+    rows = len(made.rows())
+    before = dict(made.store.blobs)
+    for _ in range(3):
+        made.clock.at += timedelta(seconds=60)
+        with pytest.raises(Halt) as again:
+            passes()
+        assert again.value.reason.startswith("a lookup at this decision halted, ")
+        assert again.value.reason.endswith(first.value.reason)
+    assert made.store.blobs == before and len(made.rows()) == rows
+    # The halt belongs to its decision's span, so the next decision's pass goes its own way, here
+    # waiting for that decision's send result.
+    made.clock.at = later + timedelta(seconds=60)
+    assert passes().startswith("skipped: "), "the next span still halts on the last one's lookup"
+
+
+def test_a_broker_that_does_not_answer_a_lookup_is_read_again_next_pass() -> None:
+    """A lookup that stored no answer leaves the next pass free to look again."""
+    made = rejected_later()
+    first = order_id(CHAN, DECIDED, 1)
+    made.clock.at = DECIDED + timedelta(seconds=60)
+
+    def lookup(broker_order_id: str) -> object:
+        raise TimeoutError("the broker did not answer")
+
+    answers = {"lookup": lookup}
+    passes = sync(made, brokers=lambda at: Doctored(made.broker(), answers))
+    with pytest.raises(Halt):
+        passes()
+    assert not [k for k in synced(made) if "-lookup-" in k]
+    answers.clear()
+    made.clock.at += timedelta(seconds=60)
+    assert passes().startswith("journaled ")
+    assert made.states()[first] == "Rejected"
+
+
+def test_no_write_starts_within_a_minute_of_the_next_decision_however_short() -> None:
+    """A write of 40 seconds that would end 20 seconds before the next decision is not started."""
+    made = world()
+    later = DECIDED + timedelta(minutes=6)
+    made.clock.at = later - PASS_LIMIT
+    rows = len(made.rows())
+
+    def slow(at: datetime) -> object:
+        made.clock.at = later - 2 * WRITE_LIMIT
+        return made.broker()
+
+    def capture(number: int, op: str, key: str) -> None:
+        if op == "create" and f"/{SYNC_STAGE}/" in key:
+            made.clock.at = later - NEAR + TICK
+
+    made.store.before = capture
+    told = sync(made, (DECIDED, later), brokers=slow)()
+    made.store.before = lambda n, op, key: None
+    assert told.startswith("stopped: "), told
+    assert made.rows()[rows:] == []
+
+
+def test_a_read_entry_retried_after_another_writer_took_its_number_is_guarded_again(
+    monkeypatch,
+) -> None:
+    """Another writer takes the number of the pass's `read` entry while the clock reaches the next
+    decision's minute, so the retry is not started."""
+    made = world()
+    later = DECIDED + timedelta(minutes=6)
+    made.clock.at = later - PASS_LIMIT
+    rows = len(made.rows())
+    record = made.account.record
+
+    def taken(view, entry, report):  # type: ignore[no-untyped-def]
+        if isinstance(entry, ReadEntry) and made.clock.at < later - NEAR:
+            made.clock.at = later - NEAR + TICK
+            raise NumberTaken("sim-1", view.through.seq + 1)
+        return record(view, entry, report)
+
+    monkeypatch.setattr(made.account, "record", taken)
+    told = sync(made, (DECIDED, later))()
+    assert told.startswith("stopped: "), told
+    assert made.rows()[rows:] == []
+
+
 def test_the_replay_counts_no_lookup_the_sync_thread_stored() -> None:
     """The replay counts a decision's own lookups by their file's name, which a sync's never has."""
     for name in ("account", "lookup"):
@@ -223,7 +451,21 @@ def skipped_with_no_broker() -> tuple[SendWorld, SyncPass]:
     return made, sync(made, brokers=Halt("the stage table runs no send stage"))
 
 
+def skipped_in_doubt() -> tuple[SendWorld, SyncPass]:
+    made = world(faults=Faults(orders={order_id(CHAN, DECIDED, 1): OrderFault.LOSE_ANSWER}))
+    made.clock.at = DECIDED + timedelta(seconds=60)
+    return made, sync(made)
+
+
+def skipped_near_the_close() -> tuple[SendWorld, SyncPass]:
+    made = world()
+    made.clock.at = CLOSE - PASS_LIMIT + TICK
+    return made, sync(made)
+
+
 SKIPS = {
+    "in doubt": (skipped_in_doubt, "may be with the broker under no id"),
+    "near the close": (skipped_near_the_close, f"a pass could not end before {CLOSE.isoformat()}"),
     "before any decision": (skipped_before_any_decision, "no decision's time has passed"),
     "before the send result": (skipped_before_the_send_result, "is not stored"),
     "from the close": (skipped_from_the_close, f"the session closed at {CLOSE.isoformat()}"),
@@ -323,12 +565,26 @@ def test_a_pass_past_its_limit_halts_before_it_writes() -> None:
     before = dict(made.store.blobs)
 
     def slow(at: datetime) -> object:
-        made.clock.at = started + PASS_LIMIT - 2 * WRITE_LIMIT + TICK
+        # The pass's limit is elapsed time, so the monotonic reading moves, and the time of day
+        # stays far from the close.
+        made.clock.elapsed += (PASS_LIMIT - 2 * WRITE_LIMIT).total_seconds() + 1e-6
         return made.broker()
 
     with pytest.raises(Halt, match="reached its limit of 240 seconds"):
         sync(made, brokers=slow)()
     assert made.store.blobs == before
+
+
+def test_the_pass_limit_counts_elapsed_time_and_not_the_time_of_day() -> None:
+    """A clock stepped forward, with no time elapsed, leaves the pass inside its limit."""
+    made = world()
+    made.clock.at = DECIDED + timedelta(seconds=60)
+
+    def stepped(at: datetime) -> object:
+        made.clock.at += PASS_LIMIT
+        return made.broker()
+
+    assert sync(made, brokers=stepped)().startswith("journaled ")
 
 
 def test_a_pass_stops_between_steps_once_the_process_ends() -> None:
@@ -355,8 +611,15 @@ def test_the_limits_fit_one_another() -> None:
     assert INTERVAL + PASS_LIMIT.total_seconds() < ALARM_AFTER
     # One pass at its limit fits inside the window #585 judges a day order in.
     assert PASS_LIMIT < DAY_ORDER_WINDOW
-    # A lookup starts only where it ends before the next decision.
-    assert LOOKUP_LIMIT < PASS_LIMIT
+    # A lookup is the broker's call and three writes, each after a read of the journal.
+    assert LOOKUP_LIMIT == _BROKER_CALL + 6 * WRITE_LIMIT
+
+
+def test_the_limits_hold_the_deadlines_they_copy() -> None:
+    """A write's limit is the store's retry deadline and one try past it, and a broker call's is
+    the broker's own deadline, so raising either source fails here."""
+    assert WRITE_LIMIT >= 2 * RETRY.deadline
+    assert _BROKER_CALL.total_seconds() >= CALL_DEADLINE
 
 
 # When a pass halts
@@ -387,6 +650,29 @@ def test_a_hold_the_pass_journals_counts_as_finished_and_a_dispute_does_not() ->
     SyncThread(one, watch, wait=lambda s: True, ending=lambda: False).run()
     assert watch._finished == 1
     assert watch._halt is not None and "is in dispute" in watch._halt
+
+
+def test_a_halt_beside_a_hold_that_is_not_the_holds_own_does_not_finish() -> None:
+    """With an unmatched fill held, a pass whose journal write fails has not finished."""
+    made = world()
+    made.clock.at = DECIDED + timedelta(seconds=60)
+    assert sync(made)().startswith("journaled ")
+    first, second = made.broker().fills(DECIDED).fills
+    stranger = replace(second, broker_order_id="b-unknown", fill_id="sim-f-9")
+    held = FillsRead((first, second, stranger), page(), True)
+    made.clock.at += timedelta(seconds=60)
+    assert (
+        ", and the account is held: " in sync(made, brokers=doctored(made, fills=lambda s: held))()
+    )
+    another = replace(stranger, fill_id="sim-f-10")
+    more = FillsRead((first, second, stranger, another), page(), True)
+    made.clock.at += timedelta(seconds=60)
+    made.store.refuse(("create", "journal/"))
+    watch = SyncWatch(lambda alarm: None, "one", "step")
+    one = sync(made, brokers=doctored(made, fills=lambda s: more))
+    SyncThread(one, watch, wait=lambda s: True, ending=lambda: False).run()
+    assert watch._finished == 0
+    assert watch._halt is not None and "keeps an unmatched fill" not in watch._halt
 
 
 def test_a_fill_in_dispute_halts_the_pass_and_it_does_not_finish() -> None:
@@ -463,7 +749,8 @@ def test_the_alarm_pages_once_no_pass_has_finished_for_6_minutes() -> None:
     assert alarm.cause == f"{SYNC_LATE.cause}:ithildin-execution-1"  # type: ignore[attr-defined]
     assert alarm.reason.startswith(  # type: ignore[attr-defined]
         "execution's sync thread on ithildin-execution-1 has finished no pass for 6 minutes. "
-        "No pass has ended, so the thread may have died or be stuck in one call. "
+        "No pass has ended, so the thread may have died, be stuck in one call, or be looking "
+        "orders up on a slow broker, which only the next decision bounds. "
     )
     assert alarm.reason.endswith("The owner's step: restart it")  # type: ignore[attr-defined]
     # It is sent again each minute while no pass finishes, and not between.
@@ -485,9 +772,11 @@ def test_the_alarm_names_the_last_halt_and_stops_once_a_pass_finishes() -> None:
     for now in (ALARM_AFTER + 60, ALARM_AFTER + 120, 2 * ALARM_AFTER - 0.001):
         watch.tick(now)
     assert len(pages.sent) == 1
-    # Counting starts again from the tick that saw the finish.
+    # Counting starts again from the tick that saw the finish, and the halt it cleared is gone.
     watch.tick(ALARM_AFTER + 60 + ALARM_AFTER)
     assert len(pages.sent) == 2
+    assert "No pass has ended" in pages.sent[1].reason  # type: ignore[attr-defined]
+    assert "The last pass halted" not in pages.sent[1].reason  # type: ignore[attr-defined]
 
 
 def test_the_alarm_waits_longer_than_an_interval_and_a_pass_at_its_limit() -> None:
