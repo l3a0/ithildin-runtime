@@ -1867,11 +1867,11 @@ Only a unit that runs a container has a folder under `/run/ithildin/stops/`, nam
 
 #### Restart an execution instance whose sync thread stopped
 
-A page of the row "Execution's sync thread has finished no pass for 6 minutes" in [Alarms on a fill and a quote](halts-and-drills.md#alarms-on-a-fill-and-a-quote) asks for a restart of that instance's execution unit in three cases: a pass still running past the next decision, "the thread died of", and "No pass is running". The page's container, `ithildin-execution-<n>`, names the instance `<n>`. Where it names a writer instead, read both units' journals for the page's line first.
+A page of the row "Execution's sync thread has finished no pass for 6 minutes" in [Alarms on a fill and a quote](halts-and-drills.md#alarms-on-a-fill-and-a-quote) asks for a restart of that instance's execution unit in three cases: a pass still running past the next decision, "the thread died of", and "No pass is running". On shadow and paper a pass runs only from the session's send result until the close, so a pass still running is likely stuck only after the close, when nothing is restarted. Before the close, only the other two cases call for these steps. The page's container, `ithildin-execution-<n>`, names the instance `<n>`. Where the page names a writer rather than a container, it does not say which instance sent it, so search both units' journals for the page's line and restart the instance whose journal holds it.
 
 Restart only before the close. After it, restart nothing, because the read after the close journals the fills. From the run's stop, at or after close+30, execution's units exit and restart on their own, and a restart after the host's stop at 17:30 New York time fails the next morning's start, as [After the stop timer's 17:30](#after-the-stop-timers-1730) says.
 
-1. **Check that no send can run.** Shadow and paper decide once a session, at close−20. Before close−25, go on. From close−25, wait until this prints that decision's send result, with the session's New York date and the decision's UTC time as `YYYYMMDDTHHMMSSZ`.
+1. **Check that no send can run,** from the laptop. Shadow and paper decide once a session, at close−20. Before close−25, go on. From close−25, wait until this prints that decision's send result, with the session's New York date and the decision's UTC time as `YYYYMMDDTHHMMSSZ`.
 
    ```bash
    aws s3 ls --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/result.json
@@ -1883,14 +1883,14 @@ Restart only before the close. After it, restart nothing, because the read after
    sudo systemctl try-restart ithildin-execution@<n> && date -u +%T
    ```
 
-3. **Check the thread passes,** 7 minutes later, in the same session. Expect `ActiveState=active` and `0`, since a thread that passes sends no alarm line. A quiet phone shows nothing, because the forwarder holds a repeat of the cause for 15 minutes in its first hour and an hour after that.
+3. **Check the thread passes,** 7 minutes later, in the same session. Expect `ActiveState=active` and `0`, since a thread that passes sends no alarm line. Where it prints anything else, read the next page as the row says, and leave the other instance alone. A quiet phone shows nothing, because the forwarder holds a repeat of the cause for 15 minutes in its first hour and an hour after that.
 
    ```bash
    sudo systemctl show -p ActiveState ithildin-execution@<n>
    sudo journalctl -u ithildin-execution@<n> --since "<YYYY-MM-DD> <time step 2 printed> UTC" --output short-iso | grep -c 'execution.sync-late'
    ```
 
-Where both instances page, restart one, and the other only once step 3 passes on the first, so one instance always serves cancels and the kill switch. On paper the steps are the owner's: step 1 reads `s3://ithildin-runtime-paper/runs/paper/` with the `ithildin-paper` profile, and the session opens with `--profile ithildin-paper` and the group `ithildin-paper-vm`, as step 2 of [Send paper's first order](#send-papers-first-order) says.
+Where both instances page, restart one, and the other only once step 3 passes on the first, so one instance always serves cancels and the kill switch. On paper the steps are the owner's: step 1 reads `s3://ithildin-runtime-paper/runs/paper/` with the `ithildin-paper` profile, and the session opens with `--profile ithildin-paper` and the group `ithildin-paper-vm`, as step 2 of [Run a step](#run-a-step) says.
 
 #### Measure the session timer's start
 
@@ -2297,8 +2297,8 @@ Steps 1 to 4 run from the laptop, and step 5 runs in a session on shadow's VM, o
 | close−20 | 20:40 UTC | 17:40 UTC | The session's decision, whose send result wakes the thread |
 | close−17 | 20:43 UTC | 17:43 UTC | The last moment to write the blob, so the page comes before the fault's end |
 | close−8 | 20:52 UTC | 17:52 UTC | The fault's end |
-| close−6 | 20:54 UTC | 17:54 UTC | Step 5's window opens |
-| close−4 | 20:56 UTC | 17:56 UTC | The last pass that may start |
+| close−6 | 20:54 UTC | 17:54 UTC | Step 5's count of alarm lines starts |
+| close−4 | 20:56 UTC | 17:56 UTC | The last pass that may start, and step 5's count of alarm lines ends |
 | close+30 | 21:30 UTC | 18:30 UTC | The earliest the run's stop comes, which ends step 5's time |
 
 Before close−20, make a worktree of the commit shadow's release was built from, as that drill's opening steps say, and run step 2's check from it, so the check reads the blob as shadow will. Run the drill only where that commit's `read_drill` takes format 2, which `grep -c 'DRILL_FORMAT = 2' ../shadow-release-<commit>/src/ithildinruntime/execution/brokers/faults.py` shows by printing 1. However the drill ends, remove the worktree from the `main` checkout once it is over.

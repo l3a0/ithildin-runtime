@@ -70,7 +70,7 @@ before its writes stop, or twice more where the answer is ahead.
 receive loop's ticker. The page names a pass still running, with how long it
 has run, once it has run `PASS_LIMIT` or where no pass halted before it.
 Otherwise it names the last pass's halt, the thread's death among them, or says
-no pass is running. Every page ends with one restart step for a stuck pass or a
+no pass is running. Every page carries one restart step for a stuck pass or a
 dead thread, taken only before the close and while no send can run.
 
 Two instances of execution run all day on shadow and paper, so two threads run
@@ -389,7 +389,7 @@ def _write_traceback(error: BaseException) -> None:
     switch's is, since a page carries no error's own words. A journal that cannot be written
     loses the traceback and nothing else."""
     told = "".join(traceback.format_exception(error))
-    with suppress(OSError):
+    with suppress(OSError, ValueError):
         sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
 
 

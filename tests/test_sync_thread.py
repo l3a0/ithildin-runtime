@@ -1067,19 +1067,28 @@ def test_a_thread_that_dies_pages_its_death_and_not_a_pass_still_running(
 
 
 class Unwritable:
-    """A host's journal that refuses every write."""
+    """A host's journal that refuses every write, as a full disk does with `OSError` and a
+    closed stream with `ValueError`."""
+
+    def __init__(self, refusal: Exception) -> None:
+        self.refusal = refusal
 
     def write(self, text: str) -> int:
-        raise OSError("the journal cannot be written")
+        raise self.refusal
 
 
+@pytest.mark.parametrize(
+    "refusal",
+    [OSError("the journal cannot be written"), ValueError("I/O operation on closed file.")],
+    ids=["full", "closed"],
+)
 @pytest.mark.parametrize("raised", [KeyError("a bug"), SystemExit(3)])
 def test_a_journal_that_cannot_be_written_loses_only_the_traceback(
-    monkeypatch, raised: BaseException
+    monkeypatch, raised: BaseException, refusal: Exception
 ) -> None:
     """The halt is kept, a pass's error leaves the thread passing again, and a death still ends
     it, so the page names what happened rather than a pass still running."""
-    monkeypatch.setattr("sys.stderr", Unwritable())
+    monkeypatch.setattr("sys.stderr", Unwritable(refusal))
     watch = SyncWatch(lambda alarm: None, "one", "step")
     waits: list[float] = []
 
