@@ -21,6 +21,7 @@ from ithildinruntime.core import (
     MATCH_LOOK_BACK,
     PORTFOLIO_STAGE,
     RUN_RECORD_FORMAT,
+    SEND_STAGE,
     TARGET_OUTPUT,
     Alarm,
     BlobHeader,
@@ -32,6 +33,7 @@ from ithildinruntime.core import (
     OutputFile,
     Retry,
     Storage,
+    StoredBlob,
     StoreUnavailable,
     StrategyHalt,
     TargetPortfolio,
@@ -44,19 +46,25 @@ from ithildinruntime.core import (
     match_prefix,
     newest_match,
     output_key,
+    result_key,
     sha256_of,
     strategy_halts_prefix,
 )
 from ithildinruntime.core.broker_step import NO_SITE
-from ithildinruntime.journal import DecisionEntry, Journal
+from ithildinruntime.journal import AckEntry, DecisionEntry, Journal
 from ithildinruntime.monitoring import MATCH_LATE, JobAges, MatchJob, Unread
 from ithildinruntime.runtime.supervisor.alarms import OUTCOME_MISMATCH, raised
-from ithildinruntime.runtime.supervisor.deadline import IN_DOUBT_LIMIT, IN_FLIGHT_AFTER_CLOSE
+from ithildinruntime.runtime.supervisor.deadline import (
+    DAY_ORDER_WINDOW,
+    IN_DOUBT_LIMIT,
+    IN_FLIGHT_AFTER_CLOSE,
+)
 from ithildinruntime.runtime.supervisor.match import (
     MATCH_CAUSE,
     RETIRING,
     Match,
     in_flight_until,
+    window_start,
 )
 from tests.support.journals import (
     ACCOUNT,
@@ -82,6 +90,11 @@ TODAY = date(2026, 10, 2)
 KEY = output_key("paper", RUN, AT, PORTFOLIO_STAGE, TARGET_OUTPUT)
 # The decision entry's number: an opening and a read come first.
 DECIDED = 3
+# The send stage's result of the decision, whose stored time a day order's window reads.
+SENT = result_key("paper", RUN, AT, SEND_STAGE)
+# When an order's acknowledgement is journaled, later than its decision, so a window counted from
+# the decision runs out first.
+ACKED = AT + timedelta(minutes=2)
 
 
 def _target(strategy: str = CHAN, **shares: object) -> TargetPortfolio:
@@ -98,16 +111,25 @@ def _moc(place: int, qty: object, strategy: str = CHAN) -> object:
 
 
 class _Refusing(Memory):
-    """A store that refuses to create any key holding `refused`, as an outage would."""
+    """A store that refuses to create any key holding `refused`, as an outage would.
+
+    `stored` names a time for a key, which `head` gives as when the store stored
+    it, since `Memory` stamps every blob at the decision's time.
+    """
 
     def __init__(self) -> None:
         super().__init__()
         self.refused: str | None = None
+        self.stored: dict[str, datetime] = {}
 
     def create(self, key: str, data: bytes, sha256: str) -> str:
         if self.refused is not None and self.refused in key:
             raise StoreUnavailable(key, "the store did not answer")
         return super().create(key, data, sha256)
+
+    def head(self, key: str) -> StoredBlob:
+        found = super().head(key)
+        return replace(found, stored_at=self.stored.get(key, found.stored_at))
 
 
 class Case:
@@ -193,9 +215,18 @@ class Case:
         )
         return add(self.journal, entry)
 
-    def route(self, state: str, order: object) -> None:
-        for record in route(state, order, decided=DECIDED):
-            add(self.journal, record)
+    def route(self, state: str, order: object, acked: datetime = AT, broker: str = "b1") -> None:
+        """The entries that bring `order` to `state`, its ack and each after it built at `acked`."""
+        at = AT
+        for record in route(state, order, decided=DECIDED, broker=broker):
+            if isinstance(record, AckEntry):
+                at = acked
+            add(self.journal, record, at)
+
+    def sent(self, at: datetime = AT) -> None:
+        """The decision's send result, stored at `at`. The match reads only when it was stored."""
+        self.store.create(SENT, b"{}", sha256_of(b"{}"))
+        self.store.stored[SENT] = at
 
     def halts(self, strategy: str = CHAN) -> list[StrategyHalt]:
         keys = self.store.list(strategy_halts_prefix(ACCOUNT, strategy), None)
@@ -216,13 +247,20 @@ def case() -> Case:
 # When a request leaves flight
 
 
-def test_a_market_order_is_in_flight_for_its_limit_and_one_on_close_to_close_plus_thirty() -> None:
+def test_a_market_order_is_in_flight_for_its_window_and_one_on_close_to_close_plus_thirty() -> None:
+    # A day order of a decision with no acknowledged order keeps its decision plus the limit.
     assert in_flight_until(TimeInForce.DAY, AT, SESSIONS) == AT + IN_DOUBT_LIMIT
+    # One whose window has started runs 5 minutes from that start, as #585's ruling says.
+    assert DAY_ORDER_WINDOW == timedelta(minutes=5)
+    assert in_flight_until(TimeInForce.DAY, AT, SESSIONS, started=ACKED) == (
+        ACKED + DAY_ORDER_WINDOW
+    )
     assert in_flight_until(TimeInForce.CLS, AT, SESSIONS) == CLOSE + IN_FLIGHT_AFTER_CLOSE
     assert IN_FLIGHT_AFTER_CLOSE == timedelta(minutes=30)
-    # One the broker holds working on the close waits for the next session's close.
+    # One the broker holds working on the close waits for the next session's close, whatever the
+    # day order's window.
     following = SESSIONS.after(AT.date()).close
-    assert in_flight_until(TimeInForce.CLS, AT, SESSIONS, working=True) == (
+    assert in_flight_until(TimeInForce.CLS, AT, SESSIONS, working=True, started=ACKED) == (
         following + IN_FLIGHT_AFTER_CLOSE
     )
     assert in_flight_until(TimeInForce.DAY, AT, SESSIONS, working=True) == AT + IN_DOUBT_LIMIT
@@ -237,13 +275,172 @@ def test_a_request_counts_as_unmatched_from_exactly_its_written_time(
 ) -> None:
     order = planned(1, 5)
     case.decide(order, ref=case.publish())
-    case.route("Acknowledged", order)
-    case.at = AT + IN_DOUBT_LIMIT + after
+    case.route("Acknowledged", order, acked=ACKED)
+    case.sent()
+    case.at = ACKED + DAY_ORDER_WINDOW + after
     match = case.match()
     match.run()
     assert bool(case.halts()) is halted
     # A request still in flight holds the position below its own entry.
     assert match.through == (case.journal.head().seq if halted else DECIDED - 1)
+
+
+@pytest.mark.parametrize(
+    ("after", "halted"),
+    [(timedelta(seconds=-1), False), (timedelta(0), True), (timedelta(seconds=1), True)],
+)
+def test_a_day_order_no_broker_acknowledged_leaves_flight_at_its_decision_plus_the_limit(
+    case: Case, after: timedelta, halted: bool
+) -> None:
+    # No order of the decision was acknowledged, so the send result is not read at all.
+    order = planned(1, 5)
+    case.decide(order, ref=case.publish())
+    case.route("Approved", order)
+    case.at = AT + IN_DOUBT_LIMIT + after
+    match = case.match()
+    match.run()
+    assert bool(case.halts()) is halted
+    assert match.through == (case.journal.head().seq if halted else DECIDED - 1)
+
+
+# A day order's window
+
+
+@pytest.mark.parametrize(("fill", "matched"), [(timedelta(minutes=4), True), (None, False)])
+def test_a_fill_4_minutes_into_the_window_matches_and_one_after_it_does_not(
+    case: Case, fill: timedelta | None, matched: bool
+) -> None:
+    order = planned(1, 5)
+    case.decide(order, ref=case.publish())
+    case.sent(ACKED)
+    if fill is None:
+        # Its fill comes 6 minutes in, after the match has judged it at 5.
+        case.route("Acknowledged", order, acked=ACKED)
+    else:
+        case.route("Acknowledged", order, acked=ACKED)
+        for record in route("Filled", order, decided=DECIDED)[len(route("Acknowledged", order)) :]:
+            add(case.journal, record, ACKED + fill)
+    case.at = ACKED + DAY_ORDER_WINDOW
+    case.match().run()
+    assert (case.halts() == []) is matched
+    assert (case.raised == []) is matched
+
+
+def test_a_second_orders_later_acknowledgement_moves_the_window(case: Case) -> None:
+    first, second = planned(1, 5), planned(2, -3, instrument=USO)
+    case.decide(first, second, ref=case.publish())
+    case.sent(AT)
+    case.route("Acknowledged", first, acked=ACKED)
+    later = ACKED + timedelta(minutes=2)
+    case.route("Acknowledged", second, acked=later, broker="b2")
+    # The first order's own window has run out, and the decision's has not.
+    case.at = ACKED + DAY_ORDER_WINDOW + timedelta(seconds=1)
+    match = case.match()
+    match.run()
+    assert case.halts() == [] and match.through == DECIDED - 1
+    case.at = later + DAY_ORDER_WINDOW
+    case.match().run()
+    assert len(case.halts()) == 1
+
+
+def test_a_send_result_stored_after_the_last_acknowledgement_moves_the_window(case: Case) -> None:
+    order = planned(1, 5)
+    case.decide(order, ref=case.publish())
+    case.route("Acknowledged", order, acked=ACKED)
+    stored = ACKED + timedelta(minutes=3)
+    case.sent(stored)
+    case.at = ACKED + DAY_ORDER_WINDOW + timedelta(seconds=1)
+    match = case.match()
+    match.run()
+    assert case.halts() == [] and match.through == DECIDED - 1
+    case.at = stored + DAY_ORDER_WINDOW
+    case.match().run()
+    assert len(case.halts()) == 1
+
+
+def test_a_decision_whose_send_result_is_not_stored_stays_in_flight_until_one_is(
+    case: Case,
+) -> None:
+    order = planned(1, 5)
+    case.decide(order, ref=case.publish())
+    case.route("Acknowledged", order, acked=ACKED)
+    case.at = AT + timedelta(days=1)
+    match = case.match()
+    match.run()
+    assert case.halts() == [] and case.raised == []
+    assert match.through == DECIDED - 1
+    # The supervisor's halt of the run stores a result for each missing stage, which ends it.
+    halted = case.at
+    case.sent(halted)
+    case.at = halted + DAY_ORDER_WINDOW - timedelta(seconds=1)
+    case.match().run()
+    assert case.halts() == []
+    case.at = halted + DAY_ORDER_WINDOW
+    case.match().run()
+    assert len(case.halts()) == 1
+
+
+def test_a_store_that_cannot_say_when_it_stored_the_result_stops_the_match(case: Case) -> None:
+    order = planned(1, 5)
+    case.decide(order, ref=case.publish())
+    case.route("Acknowledged", order, acked=ACKED)
+    case.sent()
+
+    def unanswered(key: str) -> StoredBlob:
+        raise StoreUnavailable(key, "the store did not answer")
+
+    case.store.head = unanswered  # type: ignore[method-assign]
+    case.at = AT + timedelta(days=1)
+    with pytest.raises(StoreUnavailable):
+        case.match().run()
+    assert case.halts() == []
+
+
+def test_a_decision_that_ended_every_order_reads_no_send_result(case: Case) -> None:
+    order = planned(1, 5)
+    case.decide(order, ref=case.publish())
+    case.route("Filled", order, acked=ACKED)
+    case.at = ACKED
+    match = case.match()
+    match.run()
+    assert case.halts() == [] and match.through == case.journal.head().seq
+
+
+def test_the_window_starts_at_the_later_of_the_last_acknowledgement_and_the_stored_result(
+    case: Case,
+) -> None:
+    first, second = planned(1, 5), planned(2, -3, instrument=USO)
+    case.decide(first, second, ref=case.publish())
+    entry = case.journal.view().decisions[DECIDED]
+    # Nothing acknowledged reads no result, so a result not stored raises nothing.
+    case.route("Approved", first)
+    assert window_start(entry, case.journal.view(), case.store.head) is None
+    case.route("Acknowledged", second, acked=ACKED)
+    with pytest.raises(BlobMissing):
+        window_start(entry, case.journal.view(), case.store.head)
+    case.sent(ACKED - timedelta(seconds=1))
+    assert window_start(entry, case.journal.view(), case.store.head) == ACKED
+    case.store.stored[SENT] = ACKED + timedelta(seconds=1)
+    assert window_start(entry, case.journal.view(), case.store.head) == (
+        ACKED + timedelta(seconds=1)
+    )
+
+
+def test_an_order_on_close_keeps_its_window_beside_a_day_order_of_its_decision(
+    case: Case,
+) -> None:
+    day, close = planned(1, 5), _moc(2, 3)
+    case.decide(day, close, ref=case.publish())
+    case.sent(AT)
+    case.route("Acknowledged", day, acked=ACKED)
+    case.route("Acknowledged", close, acked=ACKED, broker="b2")
+    case.at = ACKED + DAY_ORDER_WINDOW + timedelta(seconds=1)
+    match = case.match()
+    match.run()
+    assert case.halts() == [] and match.through == DECIDED - 1
+    case.at = SESSIONS.after(AT.date()).close + IN_FLIGHT_AFTER_CLOSE
+    case.match().run()
+    assert len(case.halts()) == 1
 
 
 @pytest.mark.parametrize("state", ["none", "Intended", "Approved"])
@@ -334,6 +531,7 @@ def test_a_dropped_outcome_halts_that_strategy_alone_and_pages(case: Case) -> No
     ref = case.publish(_target(), _target(OTHER))
     case.decide(dropped, ended, targets=(_target(), _target(OTHER)), ref=ref)
     case.route("Acknowledged", dropped)
+    case.sent()
     for record in route("Rejected", ended, decided=DECIDED)[:-1]:
         add(case.journal, record)
     add(case.journal, rejected(ended.client_order_id))
@@ -363,6 +561,7 @@ def test_a_mismatchs_page_names_no_site_on_shadow_for_the_working_orders(
     ref = case.publish(_target(), _target(OTHER))
     case.decide(dropped, targets=(_target(), _target(OTHER)), ref=ref)
     case.route("Acknowledged", dropped)
+    case.sent()
     case.at = AT + timedelta(hours=1)
     case.match(mode=mode).run()
     [page] = case.raised
@@ -545,6 +744,7 @@ def test_the_page_names_only_the_working_orders_that_add_to_a_position() -> None
     for order in (adds, reduces):
         for record in route("Acknowledged", order, decided=seq, broker=f"b{order.qty}"):
             add(case.journal, record)
+    case.sent()
     case.started_at(seq - 1)
     case.match().run()
     [page] = case.raised

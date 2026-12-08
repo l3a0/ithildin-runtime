@@ -1188,7 +1188,7 @@ def _ack(step: Step, record: AckEntry) -> None:
             f"is {other}'s"
         )
     step.add(step.view._shared.brokers, broker, record.client_order_id)
-    step.order("ack", order, state, broker_order_id=broker)
+    step.order("ack", order, state, broker_order_id=broker, acked_at=step.at)
 
 
 def _lost(step: Step, record: LostEntry) -> None:

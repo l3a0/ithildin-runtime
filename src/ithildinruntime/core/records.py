@@ -855,6 +855,9 @@ class OrderRecord(_Record):
       left `CancelSent`, or `None` before one, which the unsettled cancel's
       deadline counts from. A cancel the broker refused lends a later cancel
       none of its age.
+    - `acked_at` is its `ack` entry's `built_at`, or `None` before one, which
+      the outcome match counts a day order's window from. A refused cancel's
+      return to `Acknowledged` leaves it as it was.
     """
 
     intent: OrderIntent
@@ -865,6 +868,7 @@ class OrderRecord(_Record):
     entries: tuple[OrderEntry, ...]
     sent_at: datetime | None
     cancel_at: datetime | None
+    acked_at: datetime | None = None
 
 
 class FillBasis(StrEnum):
