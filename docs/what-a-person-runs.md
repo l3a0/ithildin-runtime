@@ -1909,7 +1909,7 @@ Run them in this order, and record each run, a failed one included, apart from t
 9. [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch), in a session of its own, since it cancels that session's orders and holds every strategy at the next session's start until the holds are cleared.
 10. [Drill the move flag on shadow](#drill-the-move-flag-on-shadow).
 11. [Drill the clock's halts on shadow](#drill-the-clocks-halts-on-shadow), in a session where no other drill acts on the decision, since it halts that session's decision.
-12. [Drill the day order's window on shadow](#drill-the-day-orders-window-on-shadow), once shadow sends a market order for the day, in a session where no other drill acts on the drill strategy, since it halts that strategy.
+12. [Drill the day order's window on shadow](#drill-the-day-orders-window-on-shadow), once [#578](https://github.com/l3a0/ithildin-runtime/issues/578) has shadow send a market order for the day, as [#589](https://github.com/l3a0/ithildin-runtime/issues/589) first runs and records it, in a session where no other drill acts on the drill strategy, since it halts that strategy.
 
 The records of drills 7, 8, 9 and 10 also carry the push of every row that runs in test alone and whose page takes the same path, so those rows need no shadow drill of their own, as [Which shadow record carries each page's path](halts-and-drills.md#which-shadow-record-carries-each-pages-path) says. A record carries them only while shadow's VM in service is the one the drill ran on, because part of each path ships with the host's files, which reach a VM only at its first boot. Before counting such a record, check that each condition below holds. Where one does not, the drill runs again, in a session that condition 3 passes. A refresh or a replacement under way is the one exception, and condition 2 says to wait for it to end and read again.
 
@@ -2435,14 +2435,14 @@ Before step 2, make a worktree at the commit shadow's release was built from, wi
    aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/drills/faults.json --body "$f" --if-none-match '*'
    ```
 
-4. **Read when the window started**, once the decision has run. Expect the send stage's outcome to show the order `Acknowledged`. None means the decision sent no order, so nothing rests, the session is no drill, and nothing is recorded. Then read when the store stored the send result. The window starts at that time or at the order's acknowledgement, whichever is later, and the result is stored after the acknowledgement it holds.
+4. **Read when the window started**, once the decision has run. Expect the send stage's outcome to show the order `Acknowledged`. None means the decision sent no order, so nothing rests, the session is no drill, and nothing is recorded. Then read when the store stored the send result. The window starts at that time or at the order's acknowledgement, whichever is later, and step 5's page names both ends of the window the match used.
 
    ```bash
    aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/outcome.json - | jq -r '.body.entries[0].orders[] | select(.state == "Acknowledged") | .client_order_id'
    aws s3api head-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/result.json --query LastModified --output text
    ```
 
-5. **Expect the page** within the supervisor's 10-second tick after 5 minutes past that time, and none before it. Its body says the outcome match found no recorded outcome for `drill_rest`'s request, and names the decision, the order's client order id and that it "is Acknowledged". `ithildin halt explain --account shadow1` shows one halt of `drill_rest` with the cause `outcome_match`.
+5. **Expect the page** within the supervisor's 10-second tick after 5 minutes past that time, and none before it. Its body says the outcome match found no recorded outcome for `drill_rest`'s request, and names the decision, the order's client order id, that it "is Acknowledged", and the window's start and end in UTC. `ithildin halt explain --account shadow1` shows one halt of `drill_rest` with the cause `outcome_match`.
 6. **Clear the halt after the close and before the next session's first decision.** The simulated broker expires the rested order at the close, and the next read of the account journals that, so the strategy's next decision starts from a book with no order working.
 
    ```bash
@@ -2450,7 +2450,7 @@ Before step 2, make a worktree at the commit shadow's release was built from, wi
    uv run --locked --extra ithildin ithildin halt clear --account shadow1 <haltid> --reason "drill of the day order's window"
    ```
 
-Record with `--drill outcome-window --session <YYYY-MM-DD> --outcome held --push arrived` where step 5's page came after the window's end and not before, and with `--outcome failed` otherwise, with `--push missing` where the page never arrived. The note says when the result was stored and when the page came. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
+Record with `--drill outcome-window --session <YYYY-MM-DD> --outcome held --push arrived` where step 5's page came after the window's end and not before, and with `--outcome failed` otherwise, with `--push missing` where the page never arrived. The note says when the result was stored, the window the page named, and when the page came. The record covers the day order's window alone, and the paper steps in the outcome match's row still stand. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
 
 ### Send paper's first order
 

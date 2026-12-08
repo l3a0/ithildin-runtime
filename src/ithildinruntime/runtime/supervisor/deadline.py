@@ -129,9 +129,11 @@ START_SETTLE_LIMIT = timedelta(minutes=15)
 IN_FLIGHT_AFTER_CLOSE = timedelta(minutes=30)
 # How long a day order's request stays in flight, counted from the later of its decision's last
 # acknowledgement and the time the store stored the decision's send result, which the outcome match
-# reads. A market order fills in seconds, and the sync that journals its fill wakes on that stored
-# result, so the window covers one of its passes. A decision with no acknowledged order keeps
-# `IN_DOUBT_LIMIT` from its decision instead.
+# reads. A market order fills in seconds, and the window has to cover one pass of the read that
+# journals its fill, which #581 builds and which runs nowhere yet. The times come from the journal
+# writer's clock and the store's. A decision with no acknowledged order keeps `IN_DOUBT_LIMIT`
+# from its decision instead, and one whose send result is still not stored at `STALL_AFTER_CLOSE`
+# past its close counts from its last acknowledgement alone.
 DAY_ORDER_WINDOW = timedelta(minutes=5)
 STOP_AFTER_CLOSE = timedelta(minutes=5)
 STALL_AFTER_CLOSE = timedelta(minutes=60)

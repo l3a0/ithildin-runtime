@@ -641,6 +641,7 @@ classDiagram
         +list entries
         +datetime or None sent_at
         +datetime or None cancel_at
+        +datetime or None acked_at
     }
     class OrderEntry {
         +int seq

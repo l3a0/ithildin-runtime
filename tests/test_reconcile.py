@@ -62,6 +62,7 @@ def record(place: int = 1, broker: str | None = "b-1", **changes: object) -> Ord
         "entries": (),
         "sent_at": DECISION,
         "cancel_at": None,
+        "acked_at": None,
     }
     return OrderRecord(**fields | changes)  # type: ignore[arg-type]
 

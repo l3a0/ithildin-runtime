@@ -868,7 +868,7 @@ class OrderRecord(_Record):
     entries: tuple[OrderEntry, ...]
     sent_at: datetime | None
     cancel_at: datetime | None
-    acked_at: datetime | None = None
+    acked_at: datetime | None
 
 
 class FillBasis(StrEnum):

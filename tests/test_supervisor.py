@@ -1728,7 +1728,7 @@ def test_the_release_file_is_never_written_through_a_planted_link(world: World) 
 def test_the_deadlines_are_the_values_the_issues_wrote() -> None:
     # #147 item 6, and the two margins past the close #200's plan wrote.
     assert IN_DOUBT_LIMIT == timedelta(minutes=30)
-    # #585's ruling of 2026-12-08: a day order's window is 5 minutes.
+    # #578's ruling of 2026-12-08: a day order's window is 5 minutes.
     assert DAY_ORDER_WINDOW == timedelta(minutes=5)
     # #149's ruling of 2026-11-29, which #513 measures against Alpaca.
     assert CANCEL_LIMIT == timedelta(minutes=2)

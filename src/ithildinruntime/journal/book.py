@@ -988,7 +988,9 @@ def _intent(step: Step, record: IntentEntry) -> None:
     if order not in planned.orders:
         raise Halt(f"entry {seq}'s order {name} is not one entry {record.decision} plans")
     step.order(
-        "intent", OrderRecord(order, record.decision, state, None, _ZERO, (), None, None), state
+        "intent",
+        OrderRecord(order, record.decision, state, None, _ZERO, (), None, None, None),
+        state,
     )
 
 

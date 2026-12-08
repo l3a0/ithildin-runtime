@@ -58,6 +58,7 @@ from ithildinruntime.runtime.supervisor.deadline import (
     DAY_ORDER_WINDOW,
     IN_DOUBT_LIMIT,
     IN_FLIGHT_AFTER_CLOSE,
+    STALL_AFTER_CLOSE,
 )
 from ithildinruntime.runtime.supervisor.match import (
     MATCH_CAUSE,
@@ -250,7 +251,7 @@ def case() -> Case:
 def test_a_market_order_is_in_flight_for_its_window_and_one_on_close_to_close_plus_thirty() -> None:
     # A day order of a decision with no acknowledged order keeps its decision plus the limit.
     assert in_flight_until(TimeInForce.DAY, AT, SESSIONS) == AT + IN_DOUBT_LIMIT
-    # One whose window has started runs 5 minutes from that start, as #585's ruling says.
+    # One whose window has started runs 5 minutes from that start, as #578's and #581's rulings say.
     assert DAY_ORDER_WINDOW == timedelta(minutes=5)
     assert in_flight_until(TimeInForce.DAY, AT, SESSIONS, started=ACKED) == (
         ACKED + DAY_ORDER_WINDOW
@@ -314,7 +315,7 @@ def test_a_fill_4_minutes_into_the_window_matches_and_one_after_it_does_not(
     case.decide(order, ref=case.publish())
     case.sent(ACKED)
     if fill is None:
-        # Its fill comes 6 minutes in, after the match has judged it at 5.
+        # No fill is journaled when the match runs at 5 minutes.
         case.route("Acknowledged", order, acked=ACKED)
     else:
         case.route("Acknowledged", order, acked=ACKED)
@@ -343,6 +344,24 @@ def test_a_second_orders_later_acknowledgement_moves_the_window(case: Case) -> N
     assert len(case.halts()) == 1
 
 
+def test_an_ended_orders_later_acknowledgement_still_moves_the_window(case: Case) -> None:
+    working, done = planned(1, 5), planned(2, -3, instrument=USO)
+    case.decide(working, done, ref=case.publish())
+    case.sent(AT)
+    case.route("Acknowledged", working, acked=ACKED)
+    later = ACKED + timedelta(minutes=2)
+    case.route("Filled", done, acked=later, broker="b2")
+    case.at = ACKED + DAY_ORDER_WINDOW + timedelta(seconds=1)
+    match = case.match()
+    match.run()
+    assert case.halts() == [] and match.through == DECIDED - 1
+    case.at = later + DAY_ORDER_WINDOW
+    case.match().run()
+    (alarm,) = case.raised
+    start, end = later, later + DAY_ORDER_WINDOW
+    assert f"past its window from {start:%H:%M:%S}Z to {end:%H:%M:%S}Z" in alarm.reason
+
+
 def test_a_send_result_stored_after_the_last_acknowledgement_moves_the_window(case: Case) -> None:
     order = planned(1, 5)
     case.decide(order, ref=case.publish())
@@ -364,12 +383,13 @@ def test_a_decision_whose_send_result_is_not_stored_stays_in_flight_until_one_is
     order = planned(1, 5)
     case.decide(order, ref=case.publish())
     case.route("Acknowledged", order, acked=ACKED)
-    case.at = AT + timedelta(days=1)
+    stall = CLOSE + STALL_AFTER_CLOSE
+    case.at = stall - timedelta(seconds=1)
     match = case.match()
     match.run()
     assert case.halts() == [] and case.raised == []
     assert match.through == DECIDED - 1
-    # The supervisor's halt of the run stores a result for each missing stage, which ends it.
+    # A takeover of the send stage, or the supervisor's halt of the run, stores one late.
     halted = case.at
     case.sent(halted)
     case.at = halted + DAY_ORDER_WINDOW - timedelta(seconds=1)
@@ -378,6 +398,38 @@ def test_a_decision_whose_send_result_is_not_stored_stays_in_flight_until_one_is
     case.at = halted + DAY_ORDER_WINDOW
     case.match().run()
     assert len(case.halts()) == 1
+
+
+STALLED = [(timedelta(seconds=-1), False), (timedelta(0), True)]
+
+
+@pytest.mark.parametrize(("after", "halted"), STALLED)
+def test_a_send_result_still_not_stored_an_hour_past_the_close_holds_the_decision_no_longer(
+    case: Case, after: timedelta, halted: bool
+) -> None:
+    order = planned(1, 5)
+    case.decide(order, ref=case.publish())
+    case.route("Acknowledged", order, acked=ACKED)
+    # The supervisor's stall an hour past the close stores no result, so nothing else will.
+    case.at = CLOSE + STALL_AFTER_CLOSE + after
+    match = case.match()
+    match.run()
+    assert bool(case.halts()) is halted
+    assert match.through == (case.journal.head().seq if halted else DECIDED - 1)
+    if halted:
+        (alarm,) = case.raised
+        assert SENT in alarm.reason and "was never stored" in alarm.reason
+
+
+def test_a_send_result_stored_in_time_names_no_missing_result(case: Case) -> None:
+    order = planned(1, 5)
+    case.decide(order, ref=case.publish())
+    case.route("Acknowledged", order, acked=ACKED)
+    case.sent(ACKED)
+    case.at = CLOSE + STALL_AFTER_CLOSE
+    case.match().run()
+    (alarm,) = case.raised
+    assert "never stored" not in alarm.reason
 
 
 def test_a_store_that_cannot_say_when_it_stored_the_result_stops_the_match(case: Case) -> None:
