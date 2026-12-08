@@ -266,10 +266,9 @@ _NOT_SENT = NOT_SENT
 _DOUBTFUL = DOUBTFUL
 # The states an order can be cancelled from, and the one a cancel that settles nothing leaves.
 _CANCELLABLE = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED})
-# A leg that keeps its pair whole: taken, filled or with a cancel pending.
-_WHOLE = frozenset(
-    {OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED, OrderState.FILLED, OrderState.CANCEL_SENT}
-)
+# A leg that keeps its pair whole: taken or filled. A leg whose cancel has no answer does not, since
+# the broker may have cancelled it while its partner works on.
+_WHOLE = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED, OrderState.FILLED})
 # How long a takeover of a dead runner's send stage holds the account's lease before it starts no
 # more lookups: the lease's period, 30 seconds. That keeps an ordinary hold under the 70 seconds the
 # kill switch's wait alarms at, twice the period and the margin. It bounds only when a lookup
@@ -3386,9 +3385,9 @@ def unhedged_legs(
     """Each accepted leg whose partner was not accepted, by strategy, with its cancel's cause.
 
     A leg is accepted where it is `Acknowledged` or `PartlyFilled`, so a cancel
-    can reach it. Its pair is whole where every leg of its strategy is accepted,
-    filled or has a cancel pending, so a partner in doubt, rejected, lost,
-    abandoned or never sent reads as not accepted. The cause is the newest
+    can reach it. Its pair is whole where every leg of its strategy is accepted
+    or filled, so a partner in doubt, rejected, lost, abandoned, never sent or
+    with a cancel unanswered reads as not accepted. The cause is the newest
     entry of a partner that was not accepted, or the journal's last where none
     has one. The send stage keeps a pair whole by it, and so does a takeover of
     a dead runner's stage.

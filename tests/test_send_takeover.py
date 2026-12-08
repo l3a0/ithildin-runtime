@@ -161,6 +161,40 @@ def test_a_cancel_the_dead_runner_left_unanswered_is_looked_up_and_not_sent_agai
     assert made.kinds().count("cancel") == 1
 
 
+def test_a_leg_whose_cancel_is_unanswered_leaves_its_accepted_partner_lone() -> None:
+    made = world(Faults(orders={order_id(CHAN, close_of(FULL), 2): OrderFault.LOSE_ANSWER}))
+    # The second leg's answer is lost and the order list cannot be read, so execution@1 holds it
+    # in doubt and cancels the first leg. It dies as the journal is to take that cancel's answer,
+    # once the broker has cancelled the first leg.
+    count = read(made, "orders")
+    failed = {("orders", count + n): ReadFault.FAILS for n in range(1, 20)}
+    made.faults = replace(made.faults, reads=failed)
+    killed_when(made, lambda kinds: kinds[-1:] == ["cancel"])
+    made.faults = replace(made.faults, reads={})
+    first, second = legs(made)
+    assert made.states() == {first: "CancelSent", second: "InDoubt"}
+    hooked = made.store.after
+
+    def after_(number: int, op: str, key: str) -> None:
+        hooked(number, op, key)
+        # The partner is found accepted, and the hold then passes 30s, so no lookup settles the
+        # first leg's cancel.
+        found = made.states()[second] == "Acknowledged"
+        if op == "create" and key.startswith("journal/") and found:
+            made.store.after = hooked
+            made.clock.elapsed += LOOKUPS_FOR
+
+    made.store.after = after_
+    result = made.send_attempt(restarted(made))
+    assert result.halt is not None
+    assert f"the order {first} was not looked up" in result.halt.reason
+    # A leg whose cancel has no answer may still fill, so the pair is not whole, and the
+    # accepted partner is cancelled rather than left working alone.
+    assert made.states() == {first: "CancelSent", second: "Cancelled"}
+    key = claim_key(DEPLOYMENT, made.run, made.at)
+    assert f"{TAKEN_OVER.cause}:{key}#{CHAN}:{ACCOUNT}" in taken(made)
+
+
 def test_a_failed_lookup_still_cancels_the_lone_leg_and_pages_the_order_in_doubt() -> None:
     made = world()
     # The first leg is acknowledged, and execution@1 dies once the broker placed the second.
@@ -409,6 +443,30 @@ def test_the_start_takes_over_a_stage_whose_halt_the_supervisor_stored(capsys) -
     assert start(made, AGAIN)() == ()
     assert made.kinds() == kinds
     assert capsys.readouterr().err == ""
+
+
+def test_the_start_cancels_an_accepted_leg_whose_partner_was_rejected() -> None:
+    made = world(Faults(orders={order_id(CHAN, close_of(FULL), 2): OrderFault.REJECT}))
+    # The second leg is rejected, and execution@1 dies before it cancels the first.
+    killed_when(made, lambda kinds: kinds[-1:] == ["rejected"])
+    first, second = legs(made)
+    assert made.states() == {first: "Acknowledged", second: "Rejected"}
+    made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
+    # Every order is settled, so only the lone leg makes the start take the stage over.
+    assert start(made)() == ()
+    assert made.states() == {first: "Cancelled", second: "Rejected"}
+    assert made.kinds().count("cancel") == 1
+
+
+def test_the_start_abandons_a_planned_order_with_no_entry() -> None:
+    made = world()
+    # Execution@1 dies once its plan is journaled, before any order has an entry.
+    killed_when(made, lambda kinds: kinds[-1:] == ["decision"])
+    first, second = legs(made)
+    made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
+    assert start(made)() == ()
+    assert made.states() == {first: "Abandoned", second: "Abandoned"}
+    assert made.submits() == []
 
 
 def test_the_start_leaves_a_stage_whose_runner_is_alive_or_whose_result_is_not_stored() -> None:

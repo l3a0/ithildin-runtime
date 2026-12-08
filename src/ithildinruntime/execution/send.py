@@ -1317,10 +1317,9 @@ _NOT_THERE = frozenset(
         OrderState.CANCELLED,
     }
 )
-# A leg that keeps the pair whole: taken, filled or with a cancel pending.
-_WHOLE = frozenset(
-    {OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED, OrderState.FILLED, OrderState.CANCEL_SENT}
-)
+# A leg that keeps the pair whole: taken or filled. A leg whose cancel has no answer does not, as
+# the person's rule at the broker does not count it.
+_WHOLE = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED, OrderState.FILLED})
 
 
 def _no_cancel_pending(view: View) -> None:
@@ -1367,10 +1366,8 @@ def _step(
     own deadline, nor where the journal holds the pair whole, nor where no leg
     is working or in doubt. Otherwise each leg is named by its broker's id, or
     by its client order id where the journal holds none, and `_by_hand` says
-    what to do. The journal's test, `_WHOLE`, counts a leg with the platform's
-    own cancel pending as whole, though the person's rule does not. They differ
-    on no pair this stage leaves, because `_kept_whole` cancels a leg only where
-    its partner was not accepted.
+    what to do. The journal's test, `_WHOLE`, counts a leg whose cancel has no
+    answer as not whole, as the person's rule does.
     """
     legs = [order for order in orders if order.strategy == strategy]
     found = [view.orders.get(order.client_order_id) for order in legs]
