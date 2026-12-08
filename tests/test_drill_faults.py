@@ -38,6 +38,7 @@ from ithildinruntime.execution.brokers.faults import (
     read_drill,
 )
 from ithildinruntime.execution.switch import KillSwitch
+from ithildinruntime.execution.sync_thread import ALARM_AFTER, SyncPass, SyncThread, SyncWatch
 from ithildinruntime.journal import ReadEntry, SwitchDoneEntry, record_of
 from ithildinruntime.runtime import execution_worker
 from tests.support.send_world import CHAN, SendWorld
@@ -75,7 +76,24 @@ def blob(cancels: dict[str, object] | None = None, **top: object) -> bytes:
     return json.dumps({**made, **top}).encode()
 
 
+def fills_blob(fault: str = "read_fails", until: object = None) -> bytes:
+    """A format 2 faults blob failing every read of the fills until END, or `until`."""
+    ends = stamp(END) if until is None else until
+    return json.dumps({"format": 2, "fills": {"fault": fault, "until": ends}}).encode()
+
+
 # The blob's reader
+
+
+def test_a_format_2_blob_fails_the_fills_until_its_end_and_may_lose_confirmations_too() -> None:
+    assert read_drill(fills_blob()) == Faults(reads_until={"fills": END})
+    both = blob(format=2, fills={"fault": "read_fails", "until": stamp(END)})
+    assert read_drill(both) == Faults(
+        cancels={FIRST: CancelUntil(CancelFault.LOSE_CONFIRMATION, END)},
+        reads_until={"fills": END},
+    )
+    # Format 2 reads a blob of lost confirmations alone as format 1 does.
+    assert read_drill(blob(format=2)) == read_drill(blob())
 
 
 def test_a_drill_blob_names_each_lost_confirmation_with_its_end() -> None:
@@ -98,14 +116,51 @@ def test_a_drill_blob_names_each_lost_confirmation_with_its_end() -> None:
 REFUSED = {
     "not JSON": (b"{", "it is not JSON"),
     "not UTF-8": (b"\xff", "it is not JSON"),
-    "a list": (b"[]", 'it is not an object of exactly "format" and "cancels"'),
+    "a list": (b"[]", 'it is not an object with a "format"'),
     "a list of the member names": (
         json.dumps(["cancels", "format"]).encode(),
-        'it is not an object of exactly "format" and "cancels"',
+        'it is not an object with a "format"',
     ),
-    "another member": (blob(by="owner"), 'it is not an object of exactly "format" and "cancels"'),
-    "no format": (json.dumps({"cancels": {}}).encode(), "exactly"),
-    "format 2": (blob(format=2), "its format is 2, not 1"),
+    "another member": (
+        blob(by="owner"),
+        'it is format 1 and not an object of exactly "format" and "cancels"',
+    ),
+    "fills in format 1": (
+        blob(fills={"fault": "read_fails", "until": stamp(END)}),
+        'it is format 1 and not an object of exactly "format" and "cancels"',
+    ),
+    "no format": (json.dumps({"cancels": {}}).encode(), 'it is not an object with a "format"'),
+    "format 3": (blob(format=3), "its format is 3, not 1 or 2"),
+    "format 2 naming nothing": (
+        json.dumps({"format": 2}).encode(),
+        'it is format 2 and not an object of "format" and one or both of "cancels" and "fills"',
+    ),
+    "format 2 with another member": (
+        blob(format=2, by="owner"),
+        'it is format 2 and not an object of "format" and one or both of "cancels" and "fills"',
+    ),
+    "format 2 failing another read": (
+        json.dumps(
+            {"format": 2, "open_orders": {"fault": "read_fails", "until": stamp(END)}}
+        ).encode(),
+        'it is format 2 and not an object of "format" and one or both of "cancels" and "fills"',
+    ),
+    "fills cut short": (
+        fills_blob(fault="read_short"),
+        "the fault of the fills is 'read_short', and a drill takes read_fails alone",
+    ),
+    "fills with no end": (
+        json.dumps({"format": 2, "fills": {"fault": "read_fails"}}).encode(),
+        'its "fills" is not an object of exactly "fault" and "until"',
+    ),
+    "fills a list": (
+        json.dumps({"format": 2, "fills": []}).encode(),
+        'its "fills" is not an object of exactly "fault" and "until"',
+    ),
+    "fills ending at an offset": (
+        fills_blob(until="2026-11-03T20:48:00+00:00"),
+        "the fault of the fills ends at '2026-11-03T20:48:00+00:00', not a UTC time",
+    ),
     "format true": (blob(format=True), "its format is True, not 1"),
     "format 1.0": (blob(format=1.0), "its format is 1.0, not 1"),
     "no cancel": (blob({}), 'its "cancels" names no order'),
@@ -289,7 +344,7 @@ def test_a_drill_blob_shapes_the_broker_and_is_named_by_its_hash() -> None:
     assert named == [ref]
 
 
-@pytest.mark.parametrize("data", [b"{", blob(format=2), b"[" * 100_000 + b"]" * 100_000])
+@pytest.mark.parametrize("data", [b"{", blob(format=3), b"[" * 100_000 + b"]" * 100_000])
 def test_a_bad_drill_blob_halts_a_decision_and_never_the_kill_switch(data: bytes) -> None:
     made = faulted()
     key = drilled(made, data).key
@@ -496,3 +551,63 @@ def test_the_drill_pages_a_cancel_left_unconfirmed_late_and_settles_it_at_the_fa
 
 def done_entries(made: SendWorld) -> list[SwitchDoneEntry]:
     return [e for e in entries(made) if isinstance(e, SwitchDoneEntry)]
+
+
+def test_the_sync_drill_pages_while_the_fills_fail_and_stops_at_the_faults_end() -> None:
+    """#581: the runbook's drill of the sync thread's alarm, on a backtest's clock.
+
+    The owner writes a format 2 blob that fails every read of the fills until
+    END. Each pass halts on the broker's answer, so none finishes, and the
+    alarm pages once no pass has finished for 6 minutes. From END the reads
+    answer, a pass finishes, and the pages stop.
+    """
+    made = faulted()
+    drilled(made, fills_blob())
+    paged: list[tuple[datetime, str]] = []
+    watch = SyncWatch(lambda alarm: paged.append((made.clock.at, alarm.reason)), "one", "step")
+    one = SyncPass(
+        made.account,
+        shadow(made, strict=False),
+        made.storage(),
+        made.clock,  # type: ignore[arg-type]
+        decisions=(DECIDED,),
+        deployment=DEPLOYMENT,
+        run=made.run,
+        release=made.release,
+        config_hashes=dict(made.hashes),
+    )
+    first = DECIDED + timedelta(seconds=60)
+    made.clock.at = first
+    told: list[tuple[datetime, str]] = []
+
+    def elapsed() -> float:
+        return (made.clock.at - first).total_seconds()
+
+    def wait(seconds: float) -> bool:
+        for _ in range(int(seconds)):
+            made.clock.at += timedelta(seconds=1)
+            watch.tick(elapsed())
+        return made.clock.at >= END + timedelta(minutes=4)
+
+    def passed(ending) -> str:
+        at = made.clock.at
+        try:
+            said = one(ending)
+        except Halt as halt:
+            told.append((at, f"halted: {halt.reason}"))
+            raise
+        told.append((at, said))
+        return said
+
+    watch.tick(elapsed())
+    SyncThread(passed, watch, wait=wait, ending=lambda: False).run()
+    halted = [at for at, said in told if said.startswith("halted: ")]
+    assert halted and max(halted) < END
+    assert all("the broker's fills failed" in said for at, said in told if at < END)
+    assert all(said == "quiet" for at, said in told if at >= END)
+    # The first page comes 6 minutes after the watch started, names the halt, and the
+    # pages stop once a pass finishes at the fault's end.
+    assert paged and paged[0][0] == first + timedelta(seconds=ALARM_AFTER)
+    assert "The last pass halted: the broker's fills failed with TimeoutError" in paged[0][1]
+    assert max(at for at, _ in paged) <= END
+    assert made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}

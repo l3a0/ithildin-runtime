@@ -2,16 +2,23 @@
 
 Recover reads the broker before any model runs, the send stage reads it again
 right before it plans, and the read after the close reads it once a session's
-close has passed. Each does the same four things, from here, so they never
-drift apart. Recover and the read after the close also store the read as a
-capture first and reconcile after it, through `checked_read`, so a second
-attempt at either halts the same way where the account moved.
+close has passed. Between one decision's send result and the next decision,
+execution's sync thread reads it about once a minute, as
+`execution/sync_thread.py` says, so a fill reaches the journal within minutes
+rather than at the next recover. Each does the same four things, from here, so
+they never drift apart. Recover and the read after the close also store the
+read as a capture first and reconcile after it, through `checked_read`, so a
+second attempt at either halts the same way where the account moved. The sync
+thread compares no holdings, because a fill can post before the broker's
+position catches up.
 
 1. `read_broker` asks for the positions, the open orders, the cash, the records
    the broker booked on its own and the fills since a time, in that order, so a
    record or a fill that lands between two reads is a difference and never a match.
 2. `journal_read` records the `read` entry that names the stored capture, before
-   any value in it is used, and halts on a read that did not come whole.
+   any value in it changes the journal, and halts on a read that did not come
+   whole. `changes` says whether a read would change the journal at all, so the
+   sync thread stores and journals nothing for a read that would not.
 3. It records an entry for each new record, fill and open order the broker
    lists, as `execution/outside.py` sorts them, and halts on a fill in dispute
    or anything kept as unmatched, ahead of any lookup.
@@ -34,7 +41,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from ithildinruntime.core import (
@@ -77,9 +84,12 @@ from .outside import fill_entry, load_ranges, order_entry, record_entry
 
 __all__ = [
     "AT_THE_BROKER",
+    "LOOKUP_LIMIT",
+    "WRITE_LIMIT",
     "UNSETTLED",
     "Keep",
     "account_moved",
+    "changes",
     "checked_read",
     "differences",
     "journal_read",
@@ -90,6 +100,12 @@ __all__ = [
     "same_cause",
 ]
 
+# The longest one write to the store takes: its retry's deadline, 20 seconds, and one try's
+# overrun past it, as `core.Retry` says.
+WRITE_LIMIT = timedelta(seconds=40)
+# The longest one lookup of an order takes: the broker's call, its answer stored, and the entry
+# of its end journaled.
+LOOKUP_LIMIT = timedelta(seconds=20) + 2 * WRITE_LIMIT
 # How many numbers one entry may lose to another writer.
 _NUMBERS = 100
 _ZERO = Decimal(0)
@@ -118,14 +134,14 @@ class Keep:
     Called, it stores the answer and names it in every later header. The sync
     stores through `quietly` instead, which leaves naming to `listed`, so each
     stored answer's bytes, and the result and headers that follow, are the
-    same whichever attempt or instance asked the broker.
+    same whichever attempt or instance asked the broker. `key_of` gives the
+    key of the answer numbered `n`, such as `keeper`'s `lookup-<n>.json` under
+    a stage's prefix, or the sync thread's key under its pass's time.
     """
 
-    def __init__(
-        self, decision: StageDecision, deployment: str, run: str, stage: str, at: datetime
-    ) -> None:
+    def __init__(self, decision: StageDecision, key_of: Callable[[int], str]) -> None:
         self._decision = decision
-        self._key: Callable[[int], str] = lambda n: lookup_key(deployment, run, at, stage, n)
+        self._key = key_of
         self._folder = self._key(1).rpartition("/")[0]
         # What `quietly` stored, in order, which no read of the store is needed to list.
         self.made: list[BlobRef] = []
@@ -146,13 +162,13 @@ class Keep:
 
     def _mine(self, key: str) -> bool:
         folder, _, name = key.rpartition("/")
-        number = name.removeprefix("lookup-").removesuffix(".json")
+        number = name.removesuffix(".json").rpartition("-")[2]
         return folder == self._folder and number.isdigit() and self._key(int(number)) == key
 
 
 def keeper(decision: StageDecision, deployment: str, run: str, stage: str, at: datetime) -> Keep:
     """Store each lookup of a decision afresh, at `lookup-<n>.json` under the stage's prefix."""
-    return Keep(decision, deployment, run, stage, at)
+    return Keep(decision, lambda n: lookup_key(deployment, run, at, stage, n))
 
 
 def keep_at(
@@ -264,6 +280,7 @@ def journal_read(
     clock: Clock,
     keep: Keep,
     report: Callable[[], None],
+    guard: Callable[[timedelta], None] = lambda limit: None,
 ) -> tuple[View, int]:
     """Journal one stored read of the broker, and return the view after it and its entry's number.
 
@@ -279,18 +296,39 @@ def journal_read(
     lookups last read, so a halt or an outage that stopped them goes on
     unchanged. Another instance's lookup journaled after that view is left to
     its own result.
+
+    `guard` is called before each write to the journal, with `WRITE_LIMIT`,
+    and before each lookup, with `LOOKUP_LIMIT`, and raises to stop there, as
+    the sync thread's does near the next decision. A guard's halt goes on as
+    any other, the lookups listed first.
     """
+    guard(WRITE_LIMIT)
     view = recorded(account, view, lambda v: _read_entry(v, stage, ref, read, at, clock), report)
     seq = next(n for n, entry in view.reads.items() if entry.ref == ref)
     if short := read.short:
         raise Halt(f"the broker's {', '.join(short)} did not come whole, as {ref.key}")
     ranges = load_ranges()
+
+    def guarded(
+        decide: Callable[[View], StageRecord | None],
+    ) -> Callable[[View], StageRecord | None]:
+        # Asked only where there is something to write, so a held entry costs no guard.
+        def decided(v: View) -> StageRecord | None:
+            made = decide(v)
+            if made is not None:
+                guard(WRITE_LIMIT)
+            return made
+
+        return decided
+
     for one in read.records.records:
-        view = recorded(account, view, lambda v, r=one: record_entry(v, r, seq, ranges), report)
+        made = guarded(lambda v, r=one: record_entry(v, r, seq, ranges))
+        view = recorded(account, view, made, report)
     for fill in read.fills.fills:
-        view = recorded(account, view, lambda v, f=fill: fill_entry(v, f, seq), report)
+        view = recorded(account, view, guarded(lambda v, f=fill: fill_entry(v, f, seq)), report)
     for listed_order in read.open_orders.orders:
-        view = recorded(account, view, lambda v, o=listed_order: order_entry(v, o, seq), report)
+        made = guarded(lambda v, o=listed_order: order_entry(v, o, seq))
+        view = recorded(account, view, made, report)
     # A fill in dispute, and anything kept as unmatched, halts here, ahead of any lookup.
     _ = view.book
     listed = {order.broker_order_id for order in read.open_orders.orders}
@@ -298,12 +336,15 @@ def journal_read(
         for name, order in view.live.items():
             if order.state is OrderState.CANCEL_SENT and order.broker_order_id not in listed:
                 # A cancel's lookup is stored before it is judged, by the cancel's own rule.
+                guard(LOOKUP_LIMIT)
                 path.cancel_lookup(name, keep.quietly, stage, at)
                 view = account.view(report)
             elif order.state in AT_THE_BROKER and order.broker_order_id not in listed:
+                guard(LOOKUP_LIMIT)
                 view = _ended(account, name, order, path, report, keep, stage, at)
         for row in view.pending_rows:
             if row.entry.broker_order_id not in listed:
+                guard(LOOKUP_LIMIT)
                 # A cancel by the broker's id the kill switch's pass left pending, whose lookup
                 # settles it once the broker no longer lists the order, whatever the switch reads.
                 path.row_lookup(row, keep.quietly, stage, at)
@@ -329,6 +370,34 @@ def _lookups(keep: Keep, view: View, seq: int, stage: str, at: datetime) -> None
         if n > seq and entry.stage == stage and entry.decision_at == at
     ]
     keep.listed([*named, *(ref for ref in keep.made if ref not in named)])
+
+
+def changes(view: View, read: AccountRead) -> bool:
+    """Whether journaling `read` on `view` would write any entry past its own `read`.
+
+    That is a record, a fill or an open order `execution/outside.py` turns into
+    an entry the view does not hold, or an order or a cancel by the broker's
+    id that `journal_read` would look up because the broker no longer lists
+    it. It halts where `journal_read` would halt on one of them, as on a fill
+    of an order under an id the journal refuses. A read that did not come
+    whole changes nothing here, and its caller says so.
+    """
+    ranges = load_ranges()
+    # The number of the read's own entry, which no entry asked of here is written under.
+    unwritten = view.through.seq + 1
+    if any(record_entry(view, r, unwritten, ranges) for r in read.records.records):
+        return True
+    if any(fill_entry(view, f, unwritten) for f in read.fills.fills):
+        return True
+    if any(order_entry(view, o, unwritten) for o in read.open_orders.orders):
+        return True
+    listed = {order.broker_order_id for order in read.open_orders.orders}
+    for order in view.live.values():
+        if order.broker_order_id in listed:
+            continue
+        if order.state is OrderState.CANCEL_SENT or order.state in AT_THE_BROKER:
+            return True
+    return any(row.entry.broker_order_id not in listed for row in view.pending_rows)
 
 
 def recorded(

@@ -84,7 +84,7 @@ from ithildinruntime.execution.brokers.faults import (
 )
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.recover import RecoverStage, differences, fills_since
-from ithildinruntime.execution.sync import Keep
+from ithildinruntime.execution.sync import keeper
 from ithildinruntime.journal import (
     AbandonedEntry,
     AckEntry,
@@ -2725,7 +2725,7 @@ def test_a_keep_lists_only_a_lookup_of_its_own_stage_and_decision() -> None:
     at, other = close_of(DAYS[1]), close_of(DAYS[2])
     decision = _Decision()
     run, later = "2026-11-04", "2026-11-05"
-    keep = Keep(decision, DEPLOYMENT, run, RECOVER_STAGE, at)  # type: ignore[arg-type]
+    keep = keeper(decision, DEPLOYMENT, run, RECOVER_STAGE, at)  # type: ignore[arg-type]
     mine = lookup_key(DEPLOYMENT, run, at, RECOVER_STAGE, 3)
     folder = mine.rpartition("/")[0]
     refs = [

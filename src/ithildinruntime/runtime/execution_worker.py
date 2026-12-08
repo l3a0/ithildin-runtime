@@ -28,7 +28,8 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
    no live account. It reads the broker key at each build of the broker, so a
    key rotated between sessions needs no restart. A build, and so a read,
    comes at recover and at send of each decision, at the read after the
-   close, and at each pass of a pulled kill switch. A
+   close, at each pass of a pulled kill switch, and at each pass of the sync
+   thread that finds its decision's send result stored, about once a minute. A
    key that cannot be read, or that is not the JSON object of `key_id` and
    `secret_key`, halts the decision it is read for under `KEY_UNREADABLE`,
    naming the error's code alone and no part of the value. A run handed no
@@ -126,9 +127,11 @@ from ithildinruntime.execution.runner import Runner
 from ithildinruntime.execution.send import SendStage
 from ithildinruntime.execution.start import StartSettle
 from ithildinruntime.execution.switch import KillSwitch
+from ithildinruntime.execution.sync import LOOKUP_LIMIT
+from ithildinruntime.execution.sync_thread import SyncPass, SyncThread, SyncWatch
 from ithildinruntime.risk import Gate
 
-from .loop import Kept, ReceiveLoop, Stage, Table
+from .loop import Beside, Kept, ReceiveLoop, Stage, Table
 
 __all__ = [
     "CLOSE_ROW",
@@ -342,6 +345,30 @@ class ExecutionWorker:
             stops=stops,
             strategies=table.strategies if self.send is not None else None,
         )
+        # The sync thread, over the kill switch's broker too, so a drill's faults blob that cannot
+        # be read stops no pass. A run with no send stage stores no send result to sync after.
+        sync_brokers: Callable[[datetime], Broker] | Halt = switch_brokers
+        if self.send is None:
+            sync_brokers = Halt("the stage table runs no send stage")
+        self.sync = SyncPass(
+            self.account,
+            sync_brokers,
+            storage,
+            clock,
+            decisions=decisions,
+            deployment=deployment,
+            run=run,
+            release=release,
+            config_hashes=dict(hashes),
+        )
+        named = runner.container if runner is not None and runner.container else None
+        self._watch = SyncWatch(
+            lambda alarm: self.account.alarm(alarm, lambda: None),
+            named or f"the instance whose writer is {writer[:8]}",
+            self._owner_step,
+        )
+        # Set when this worker stores a send result, or when the process ends, so the sync wakes.
+        self._wake = threading.Event()
 
     def _key_alarm(self, alarm: Alarm) -> None:
         """Page that paper's broker key could not be read, before the decision halts."""
@@ -411,6 +438,17 @@ class ExecutionWorker:
             held_after=HELD_AFTER,
         )
 
+    @property
+    def beside(self) -> Beside:
+        """What the loop runs beside its handlers: the sync's alarm, and its wake on a result."""
+        return Beside(tick=self._watch.tick, stored=self._stored)
+
+    def _stored(self, stage: str, at: datetime) -> None:
+        """Wake the sync once the loop has stored a send result, so a fill reaches the journal at
+        once."""
+        if stage == SEND_STAGE:
+            self._wake.set()
+
     def run(self, loop: ReceiveLoop) -> None:
         """Run the loop to its end, then store what the journal still lacks.
 
@@ -420,6 +458,12 @@ class ExecutionWorker:
         the kill switch has started and its heartbeat runs, and no lookup holds
         either back. Any fault it meets pages once, under `START_FAULT`, and the
         loop goes on. No lookup starts once the loop has ended.
+
+        Beside it too, on a thread of its own from the same moment, the sync
+        thread journals the broker's fills about once a minute between a
+        decision's send result and the next decision, as
+        `execution/sync_thread.py` says. Once the loop ends, the worker waits
+        for it at most one lookup's length before the last settle.
 
         An answer of a broker's that the journal has not taken is known to this
         process alone. So the worker pages before its last tries, naming each
@@ -441,11 +485,31 @@ class ExecutionWorker:
             target=self._start, args=(loop, ending), name="execution-start", daemon=True
         )
         start.start()
+        sync = threading.Thread(
+            target=self._sync, args=(loop, ending), name="execution-sync", daemon=True
+        )
+        sync.start()
         try:
             loop.run()
         finally:
             ending.set()
+            self._wake.set()
+            # It stops between two steps, so the longest step is the longest wait.
+            sync.join(LOOKUP_LIMIT.total_seconds())
             self._settle()
+
+    def _sync(self, loop: ReceiveLoop, ending: threading.Event) -> None:
+        """Run the sync thread's passes once the loop has started, until the process ends."""
+        while not loop.wait_started(1.0):
+            if ending.is_set():
+                return
+
+        def wait(seconds: float) -> bool:
+            self._wake.wait(seconds)
+            self._wake.clear()
+            return ending.is_set()
+
+        SyncThread(self.sync, self._watch, wait=wait, ending=ending.is_set).run()
 
     def _start(self, loop: ReceiveLoop, ending: threading.Event) -> None:
         """Run the start's lookups once the loop has started, and page any fault they meet."""

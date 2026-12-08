@@ -8,7 +8,8 @@ one that has to hold across two processes is handed to both.
 A count is of the calls made on one `SimulatedAccount` in one process, from 1.
 A cancel fault with an end, `CancelUntil`, is judged by time instead, so it
 holds across a restart and ends with no one deleting it. Shadow reads its
-lost cancel confirmations from a run's faults blob, which `read_drill` reads.
+lost cancel confirmations, and a failure of its fills read until a time, from a
+run's faults blob, which `read_drill` reads.
 """
 
 from __future__ import annotations
@@ -197,6 +198,9 @@ class Faults:
     - `cancels` maps a client order id to what happens to a cancel of it, apart
       from `orders`, so an order can both strand and lose its cancel's answer.
       A `CancelUntil` ends the fault at a time.
+    - `reads_until` maps a read's name to a UTC time before which every call
+      of that read fails, judged by the broker's clock, so it holds across a
+      restart and ends with no one deleting it, as a `CancelUntil` does.
     """
 
     orders: Mapping[str, OrderFault | Late | FillPart] = field(default_factory=dict)
@@ -204,6 +208,7 @@ class Faults:
     events: Mapping[int, AccountEvent] = field(default_factory=dict)
     # Last, so a caller that names the others by place is unchanged.
     cancels: Mapping[str, CancelFault | CancelUntil] = field(default_factory=dict)
+    reads_until: Mapping[str, datetime] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name, order in self.orders.items():
@@ -219,6 +224,12 @@ class Faults:
         object.__setattr__(self, "cancels", MappingProxyType(dict(self.cancels)))
         object.__setattr__(self, "reads", MappingProxyType(dict(self.reads)))
         object.__setattr__(self, "events", MappingProxyType(dict(self.events)))
+        object.__setattr__(self, "reads_until", MappingProxyType(dict(self.reads_until)))
+        for read, until in self.reads_until.items():
+            if read not in READS:
+                raise ValueError(f"no read {read!r} of the simulated broker can fail until a time")
+            if not isinstance(until, datetime) or until.utcoffset() != timedelta(0):
+                raise ValueError(f"a fault of {read} ends at {until!r}, not a UTC time")
         for (read, count), fault in self.reads.items():
             _count(count, f"a fault of {read} is at")
             if not isinstance(fault, ReadFault):
@@ -229,27 +240,46 @@ class Faults:
             _count(count, "an account event is at")
 
 
-# The one format of a faults blob, which `read_drill` reads.
-DRILL_FORMAT = 1
+# The newest format of a faults blob, which `read_drill` reads, and the first, which it still
+# reads, so the late-cancel drill's steps that write format 1 keep working.
+DRILL_FORMAT = 2
+_FIRST_FORMAT = 1
+# The one read a format 2 blob may fail, and the one way it fails.
+_DRILLED_READ = "fills"
+_READ_FAILS = "read_fails"
 _UTC_SECOND = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def read_drill(data: bytes) -> Faults:
     """The faults a run's faults blob names, or `ValueError` saying why it names none.
 
-    The blob is a JSON object of two members, `format`, which is 1, and
-    `cancels`, which maps one client order id or more, each one the platform
-    writes, to an object of two members: `fault`, which is
-    `lose_confirmation`, and `until`, a UTC time written with a `Z`, to the
-    second, such as `2026-12-04T20:48:00Z`, or with up to six fractional digits
-    as the codec writes one. A fault that ends later than the cancel cutoff of its
-    order's own session is refused, so no fault outlives the session its order
-    was sent in. Every other fault is refused, because the late-cancel drill
-    needs no other. Under `lose_request` a lost cancel never lands and nothing
-    sends it again, so the order's cancel would stay unsettled into later
-    sessions, and under `refuse` the pull's cancels are spent and the order
-    stays working under a pulled switch. Nothing else is read, and any other
-    member is refused.
+    The blob is a JSON object of `format` and the faults it names. Format 1
+    names `cancels` and nothing else. Format 2 names one or both of `cancels`
+    and `fills`, and nothing else.
+
+    `cancels` maps one client order id or more, each one the platform writes,
+    to an object of two members: `fault`, which is `lose_confirmation`, and
+    `until`, a UTC time written with a `Z`, to the second, such as
+    `2026-12-04T20:48:00Z`, or with up to six fractional digits as the codec
+    writes one. A fault that ends later than the cancel cutoff of its order's
+    own session is refused, so no fault outlives the session its order was
+    sent in. The late-cancel drill needs no other cancel fault. Under
+    `lose_request` a lost cancel never lands and nothing sends it again, so
+    the order's cancel would stay unsettled into later sessions, and under
+    `refuse` the pull's cancels are spent and the order stays working under a
+    pulled switch.
+
+    `fills` is an object of two members: `fault`, which is `read_fails`, and
+    `until`, a UTC time written as `cancels` writes one. Every read of the
+    broker's fills fails before it, whoever reads, so the sync thread's
+    passes halt and its alarm pages. A fault on any other read is refused,
+    because the kill switch's pass reads the open orders and looks orders up,
+    and a drill never stops a cancel. The blob names no decision, so this
+    reader cannot bound `until`. The drill's steps set it inside one gap
+    between two decisions, because recover's and the send stage's reads of
+    the fills fail too while it acts.
+
+    Nothing else is read, and any other member is refused.
     """
     try:
         body = json.loads(data.decode("utf-8"))
@@ -257,11 +287,25 @@ def read_drill(data: bytes) -> Faults:
         raise ValueError(f"it is not JSON: {error}") from None
     except RecursionError:
         raise ValueError("it is not JSON this reader can take, since it nests too deeply") from None
-    if not isinstance(body, dict) or set(body) != {"format", "cancels"}:
-        raise ValueError('it is not an object of exactly "format" and "cancels"')
-    if body["format"] != DRILL_FORMAT or type(body["format"]) is not int:
-        raise ValueError(f"its format is {body['format']!r}, not {DRILL_FORMAT}")
-    named = body["cancels"]
+    if not isinstance(body, dict) or "format" not in body:
+        raise ValueError('it is not an object with a "format"')
+    form = body["format"]
+    if type(form) is not int or form not in (_FIRST_FORMAT, DRILL_FORMAT):
+        raise ValueError(f"its format is {form!r}, not {_FIRST_FORMAT} or {DRILL_FORMAT}")
+    if form == _FIRST_FORMAT and set(body) != {"format", "cancels"}:
+        raise ValueError('it is format 1 and not an object of exactly "format" and "cancels"')
+    named = set(body) - {"format"}
+    if form == DRILL_FORMAT and (not named or not named <= {"cancels", _DRILLED_READ}):
+        raise ValueError(
+            'it is format 2 and not an object of "format" and one or both of "cancels" and "fills"'
+        )
+    cancels = _cancels(body["cancels"]) if "cancels" in body else {}
+    reads = {_DRILLED_READ: _fills(body[_DRILLED_READ])} if _DRILLED_READ in body else {}
+    return Faults(cancels=cancels, reads_until=reads)
+
+
+def _cancels(named: object) -> dict[str, CancelUntil]:
+    """The lost cancel confirmations a blob's `cancels` names, each ending at its own time."""
     if not isinstance(named, dict) or not named:
         raise ValueError('its "cancels" names no order')
     cancels: dict[str, CancelUntil] = {}
@@ -298,7 +342,18 @@ def read_drill(data: bytes) -> Faults:
                 f"at {cutoff.strftime(_UTC_SECOND)}"
             )
         cancels[order] = CancelUntil(fault, until)
-    return Faults(cancels=cancels)
+    return cancels
+
+
+def _fills(what: object) -> datetime:
+    """The end of the failure a blob's `fills` names."""
+    if not isinstance(what, dict) or set(what) != {"fault", "until"}:
+        raise ValueError('its "fills" is not an object of exactly "fault" and "until"')
+    if what["fault"] != _READ_FAILS:
+        raise ValueError(
+            f"the fault of the fills is {what['fault']!r}, and a drill takes read_fails alone"
+        )
+    return _utc_second(what["until"], "the fills")
 
 
 def _utc_second(value: object, order: str) -> datetime:

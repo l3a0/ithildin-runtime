@@ -1886,7 +1886,7 @@ A change to either is a pull request of its own. The timer's unit reads `SESSION
 
 ### Drill shadow before paper's gate
 
-Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Five drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel and the move flag. Three mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run and the clock's halts. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from four that change it on purpose: the supervisor's restart, the stored halt's drill, which halts the session's decision, the late cancel's drill, which pulls the kill switch and halts the run, and the clock's drill, which halts the session's decision and then steps the host's clock before the close. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
+Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Six drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel, the move flag and the sync thread's alarm. Three mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run and the clock's halts. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from four that change it on purpose: the supervisor's restart, the stored halt's drill, which halts the session's decision, the late cancel's drill, which pulls the kill switch and halts the run, and the clock's drill, which halts the session's decision and then steps the host's clock before the close. The sync thread's drill fails the broker's fills for twelve minutes after the decision, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
 
 Before the first drill is recorded, the owner applies `infra/shadow/bucket` from a checkout of `main`, once [PR #433](https://github.com/l3a0/ithildin-runtime/pull/433), which made `drills/` create-only, has merged, with the `init` and `apply` of step 4 of [Set up the shadow environment](#set-up-the-shadow-environment). Until then nothing in the bucket refuses a rewrite or a delete of a record. Then read the policy back and expect `2`, one for each refusal that names the prefix:
 
@@ -1909,6 +1909,7 @@ Run them in this order, and record each run, a failed one included, apart from t
 9. [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch), in a session of its own, since it cancels that session's orders and holds every strategy at the next session's start until the holds are cleared.
 10. [Drill the move flag on shadow](#drill-the-move-flag-on-shadow).
 11. [Drill the clock's halts on shadow](#drill-the-clocks-halts-on-shadow), in a session where no other drill acts on the decision, since it halts that session's decision.
+12. [Drill the sync thread's alarm on shadow](#drill-the-sync-threads-alarm-on-shadow), in a session of its own, since a run's faults blob is written once and the late-cancel drill writes one too.
 
 The records of drills 7, 8, 9 and 10 also carry the push of every row that runs in test alone and whose page takes the same path, so those rows need no shadow drill of their own, as [Which shadow record carries each page's path](halts-and-drills.md#which-shadow-record-carries-each-pages-path) says. A record carries them only while shadow's VM in service is the one the drill ran on, because part of each path ships with the host's files, which reach a VM only at its first boot. Before counting such a record, check that each condition below holds. Where one does not, the drill runs again, in a session that condition 3 passes. A refresh or a replacement under way is the one exception, and condition 2 says to wait for it to end and read again.
 
@@ -1939,7 +1940,7 @@ uv run --locked --extra ithildin ithildin drill record --account shadow1 --drill
 1. `--drill` names the drill by the short name in the table below.
 2. `--session` is the New York date of the session the drill ran in. Record the drill that day, while what it showed is fresh. Run a drill only once the session's plan is stored, since the record takes its digest from the plan. The command refuses a session with no plan, a plan that names no digest, a plan of another deployment, session or mode, a session with no supervisor start on the plan's release, and one where a start from the first on the plan's release on ran another release. A start before that first one released no worker, so the command passes it over. A failure that a refused session shows goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) as a dated comment, in the same form as a record, leaving out `by` and naming nothing item 5 rules out of a note.
 3. `--outcome` is `held` only where every expectation of the drill held, and `failed` otherwise.
-4. `--push arrived` or `--push missing` is needed on the seven drills that page, and refused on the others.
+4. `--push arrived` or `--push missing` is needed on the eight drills that page, and refused on the others.
 5. `--note` says what the drill showed in one line, naming no address, account id, ARN, queue URL, instance id, the push topic's name, the dead-man check's ping id or a boot id, because a note may be quoted on this public repository's issues. The command refuses a note that holds what has the form of one of these, and names what it found. It allows the session's own release digest, the one its plan names, and checks any other digest like the rest of the note, so a registry's host in front of the digest is refused like any other address. It checks the note of a session it refuses or whose plan it cannot read too, so a failure posted on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) has passed the check. Where it accepted no plan of the session, it passes over no digest, so leave the digest out of that note. A name with no fixed form, such as the push topic's, it cannot tell from other words, so leave it out.
 
 The command takes the digest from the session's plan, names the deployment whose plan it read, names the caller by the ARN STS gives the login, and writes the record create-only at `drills/<drill>/<UTC time>.json`, as `core/drills.py` says. It prints where the record went and what it holds. The caller's ARN names the account, so a record quoted on an issue leaves out its `by`.
@@ -1961,6 +1962,7 @@ The command takes the digest from the session's plan, names the deployment whose
 | `move-flag` | A close, or a quote's midpoint, past the written multiple of the lookback's standard deviation, which alerts and halts nothing | Yes |
 | `clock` | The machine's clock is past its bound of a time server, a server's last answer is too old, a server has given no answer, or no time server was asked | Yes |
 | `clock-near` | The machine's clock nears its bound of a time server, which halts nothing | Yes |
+| `sync-late` | Execution's sync thread has finished no pass for 6 minutes | Yes |
 
 #### Drill the metadata fence
 
@@ -2241,6 +2243,49 @@ git fetch origin && git worktree add ../shadow-release-<commit> <commit> && cd .
    ```
 
 Record with `--drill switch-cancel-late --session <YYYY-MM-DD> --outcome held --push arrived` where every page of step 4 came in that order and the first clear of step 5 said an entry says the cancels were done, and with `--outcome failed` otherwise, with `--push missing` where the late-cancel page never arrived. The note says which pages came and when the order settled, or where it never settled, the order's client order id and the second clear's line, as step 5 says. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
+
+#### Drill the sync thread's alarm on shadow
+
+Execution's sync thread journals the broker's fills about once a minute between a decision's send result and the next decision, and pages once no pass has finished for 6 minutes, as [What the sync thread does between decisions](architecture/06-runtime.md#what-the-sync-thread-does-between-decisions) says. The paper gate needs that page seen on a phone from a running worker. Alpaca's paper account cannot fail its fills on demand, so the drill runs on shadow, whose simulated broker reads a fault from the run's own faults blob at each build. The fault `read_fails` on the fills fails every read of the broker's fills until an end the blob names, so each pass halts and the alarm pages, and from the end the next pass finishes. [The sync thread's row](halts-and-drills.md#alarms-on-a-fill-and-a-quote) says what the page holds, and `tests/test_drill_faults.py` runs these steps in a backtest.
+
+The drill runs from the laptop, in a weekday session where no other drill writes the run's faults blob, since a blob under `runs/` is written once. Shadow decides once a session, at close−20, so the thread's passes run from the send result until close−4. Recover's read and the send stage's read come before the write, and the read after the close comes after the fault's end, so no decision halts on it. Its times are counted from the close, as [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch) counts them.
+
+**Table:** The sync drill's times in December
+
+| When | Full day | Half day, such as 24 December | What happens |
+| --- | --- | --- | --- |
+| close−20 | 20:40 UTC | 17:40 UTC | The session's decision, whose send result wakes the thread |
+| close−17 | 20:43 UTC | 17:43 UTC | The last moment to write the blob, so the page comes before the fault's end |
+| close−8 | 20:52 UTC | 17:52 UTC | The fault's end |
+| close−4 | 20:56 UTC | 17:56 UTC | The last pass that may start |
+
+Before close−20, make a worktree of the commit shadow's release was built from, as that drill's opening steps say, and run step 2's check from it, so the check reads the blob as shadow will. Run the drill only where that commit's `read_drill` takes format 2, which `grep -c 'DRILL_FORMAT = 2' ../shadow-release-<commit>/src/ithildinruntime/execution/brokers/faults.py` shows by printing 1. However the drill ends, remove the worktree from the `main` checkout once it is over.
+
+1. **Wait for the send result.** After the decision, with the session's New York date and the decision's UTC time as `YYYYMMDDTHHMMSSZ`, expect this to print the result's key. Where it prints nothing by close−17, the session is no drill, and nothing is recorded.
+
+   ```bash
+   aws s3 ls --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/result.json
+   ```
+
+2. **Write the fault in a file and check it.** The end is close−8 from the table, as a UTC time such as `20:52:00` on a full December day. The check prints the fault, or why the blob would be refused. A blob under `runs/` cannot be rewritten, and one shadow refuses halts each later decision of that run, so check before writing.
+
+   ```bash
+   f=$(mktemp); printf '{"format": 2, "fills": {"fault": "read_fails", "until": "<YYYY-MM-DD>T<close−8 as HH:MM:SS>Z"}}' > "$f"
+   uv run --locked python -c 'import sys; from ithildinruntime.execution.brokers.faults import read_drill; print(read_drill(open(sys.argv[1], "rb").read()))' "$f"
+   ```
+
+3. **Write the blob by close−17.** The write is create-only, so `PreconditionFailed` means the run holds a blob already, and the session is no drill.
+
+   ```bash
+   aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/drills/faults.json --body "$f" --if-none-match '*'
+   ```
+
+4. **Expect the pages in this order.**
+   1. Within 7 minutes of the write, from each of shadow's two execution instances, the page that execution's sync thread on that instance's container has finished no pass, naming the last pass's halt, that the broker's fills failed with `TimeoutError`. The two pages carry the containers `ithildin-execution-1` and `ithildin-execution-2`.
+   2. The page again each minute while the fault acts, which the forwarder sends on at its own interval.
+   3. From the fault's end, no new page, once a pass finishes within a minute of it.
+
+Record with `--drill sync-late --session <YYYY-MM-DD> --outcome held --push arrived` where both instances paged in step 4's order and stopped after the fault's end, and with `--outcome failed` otherwise, with `--push missing` where no page arrived. The note says when each page came and when the pages stopped. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
 
 #### Drill the move flag on shadow
 
