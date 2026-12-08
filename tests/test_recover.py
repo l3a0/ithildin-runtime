@@ -2381,10 +2381,12 @@ def test_183_a_change_of_series_between_the_two_halts_beside_a_run_with_none() -
     assert again.halt is not None and "so the two are of two series" in again.halt.reason
 
 
-def test_183_a_close_of_vs_session_replaced_since_halts() -> None:
+@pytest.mark.parametrize("change", ["doubled", "one cent"])
+def test_183_a_close_of_vs_session_replaced_since_halts(change: str) -> None:
     world = two_decisions(10)
+    step = (lambda c: c * 2) if change == "doubled" else (lambda c: c + D("0.01"))
     bars = tuple(
-        replace(bar, close=bar.close * 2) if bar.session == DAYS[1] else bar
+        replace(bar, close=step(bar.close)) if bar.session == DAYS[1] else bar
         for bar in world.bars(GLD, LATER)
     )
     snapshot = world.snapshot(LATER)
@@ -2480,7 +2482,7 @@ def test_183_an_instrument_v_holds_and_the_book_sold_is_compared_too() -> None:
 def test_183_a_second_attempt_past_an_append_keeps_the_copy() -> None:
     world = two_decisions(10)
     assert world.recover().halt is None
-    # A fill lands between the two attempts, and the book the second keeps is the first's.
+    # A journal entry lands between the two attempts, and the book the second keeps is the first's.
     world._record(ReadEntry(SEND_STAGE, world.at, BlobRef("r-2", "b" * 64), world.at))
     again = world.attempt()
     assert again.halt is None, again.halt.reason
