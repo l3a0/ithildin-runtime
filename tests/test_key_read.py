@@ -1642,13 +1642,11 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     # A run from a checkout older than the user listing ends `exit 0` with every line
     # held, so each general rule and step 4 of a change count it as checking nothing.
     assert (
-        "a step 1 that prints no `unrun` line and no line starting "
+        "a step 1 that ends `exit 0` with no line starting "
         "`held: every IAM user is simulated` too" in nothing
     )
     assert "lists users gives, so pull `main` before the next run" in nothing
-    assert "or the step is a step 1 with no users line, as the last item below says." in (
-        drill_section
-    )
+    assert "so a read let through from an old checkout still fails the step." in drill_section
     assert "- A step held where it ends `exit 0` and the last item below does not cover it." in (
         drill_section
     )
