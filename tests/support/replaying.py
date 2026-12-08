@@ -3,8 +3,10 @@
 `tests/support/trading.py` runs each decision's handlers in order over one
 folder store, the history clock and the simulated broker, and writes the files
 shadow writes: data's result, `account.json`, `broker-read-<n>.json`, the
-journal's `decision` and `verdict` entries. Here each decision of the run is
-followed at once by the comparison's stage, `monitoring/replay`, with a
+journal's `decision` and `verdict` entries. `Replaying.receive` runs a decision
+through a receive loop for each component instead, as shadow runs it, where
+each stage starts once the results it reads are stored (#567). Here each
+decision of the run is followed at once by the comparison's stage, `monitoring/replay`, with a
 `runtime.replay.Replayer` over that store, as monitoring runs it after each
 shadow session. So the replay is tested on real stage output with no shadow
 data.
@@ -21,19 +23,27 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from ithildinruntime.adapters import FolderStore, PipeQueue
 from ithildinruntime.core import (
+    DATA_STAGE,
     RECOVER_STAGE,
     REPLAY_OUTPUT,
     REPLAY_STAGE,
     SEND_STAGE,
     HardCaps,
+    Mode,
+    Plan,
+    PlanDecision,
     Snapshot,
     StageKind,
     decode_output,
     output_key,
+    result_key,
 )
 from ithildinruntime.monitoring import Pages, ReplayResult, ReplayStage
-from ithildinruntime.runtime.replay import REPLAY_LIMIT, Replayer
+from ithildinruntime.runtime.loop import Item, ReceiveLoop, Table, routes
+from ithildinruntime.runtime.replay import REPLAY_LIMIT, Replayer, read_by_send
+from tests.support import queues
 from tests.support.replication import LOOKBACK, cut
 from tests.support.trading import (
     ACCOUNT,
@@ -65,11 +75,31 @@ class Run:
 
 
 class Replaying:
-    """Test 1's run, one decision at a time, each compared with its replay."""
+    """Test 1's run, one decision at a time, each compared with its replay.
 
-    def __init__(self, every_session: Snapshot, root: Path, *, limit: int = REPLAY_LIMIT) -> None:
+    `table` is the stage table the run, its replay and the comparison use, test
+    1's own unless given. `pipes` is the queue folder `receive` needs, where the
+    store announces each write to the components that read it.
+    """
+
+    def __init__(
+        self,
+        every_session: Snapshot,
+        root: Path,
+        *,
+        limit: int = REPLAY_LIMIT,
+        table: Table = TABLE,
+        pipes: Path | None = None,
+    ) -> None:
         self.every_session = every_session
-        self.made: SetUp = set_up(every_session, root)
+        self.table = table
+        self.pipes = pipes
+        # The folder `set_up` makes the run's store in.
+        self.store_root = root / "store"
+        store = None
+        if pipes is not None:
+            store = FolderStore(self.store_root, routes=routes(table, DEPLOYMENT), pipes=pipes)
+        self.made: SetUp = set_up(every_session, root, store, table)
         self.worker = execution_worker(self.made, Alarms())
         self.handlers = {
             **self.made.handlers,
@@ -94,7 +124,7 @@ class Replaying:
             deployment=DEPLOYMENT,
             run=RUN,
             release=RELEASE,
-            table=TABLE,
+            table=table,
             stress_moves=self.made.records,
             timer=self.timer,
             limit=limit,
@@ -110,6 +140,80 @@ class Replaying:
             _run(self.made.storage, self.handlers[name], name, held.decision_at)
         return held.decision_at
 
+    def receive(self, n: int, caps: HardCaps | None = None, timeout: float = 60.0) -> datetime:
+        """Run the decision `n` sessions after the first through the receive loop, giving its time.
+
+        Each component holding a stage the send stage reads runs its own loop
+        on a thread, over the table, a plan of this one decision, its named pipe
+        and the run's store, as shadow runs them. Data's result is stored as
+        `decide` stores it, and the store's announcement of it starts the rest.
+        So each stage runs once the results it reads are stored, whatever order
+        the table lists them in. The loops stop once every stage of theirs has
+        stored a result, and each stage must have run once, with no alarm.
+        """
+        if self.pipes is None:
+            raise ValueError("a decision through the receive loop needs the queue folder")
+        days, first, table = self.made.days, self.made.first, self.table
+        held = cut(self.every_session, first + n, LOOKBACK)
+        at = held.decision_at
+        _caps(self.made.store, caps or caps_on(days[first + n]), self.written)
+        plan = Plan(
+            1,
+            DEPLOYMENT,
+            RUN,
+            Mode.BACKTEST,
+            RELEASE,
+            (PlanDecision(at, tuple(s.name for s in table.strategies)),),
+            (),
+        )
+        calls = queues.Calls()
+        handlers = {**self.made.handlers, **self.worker.handlers}
+
+        def counted(handler: Callable) -> Callable:
+            def run(item: Item, report) -> object:
+                calls.add(item)
+                return handler(item, report)
+
+            return run
+
+        read = read_by_send(table)
+        components = sorted({table.stage(name).component for name in read} - {DATA_STAGE})
+        alarms = queues.Alarms()
+        pipes = {c: PipeQueue(self.pipes, c, wait_seconds=0.2) for c in components}
+        loops = {
+            c: ReceiveLoop(
+                worker=f"{c}-1",
+                component=c,
+                table=table,
+                plan=plan,
+                queue=pipes[c],
+                storage=self.made.storage,
+                bucket="folder",
+                handlers={s.name: counted(handlers[s.name]) for s in table.stages_of(c)},
+                alerts=alarms,
+                timer=queues.SystemTimer(),
+                beat=lambda: None,
+                tick=0.05,
+                stop_timeout=5.0,
+            )
+            for c in components
+        }
+        stages = [s.name for c in components for s in table.stages_of(c)]
+        keys = [self.store_root / result_key(DEPLOYMENT, RUN, at, s) for s in stages]
+        running = queues.start(loops)
+        try:
+            _data(self.made.storage, held)
+            done = running.wait_for(lambda: all(key.exists() for key in keys), timeout)
+        finally:
+            running.stop()
+            for pipe in pipes.values():
+                pipe.close()
+        assert done, f"the loops stored no result for {[k for k in keys if not k.exists()]}"
+        assert alarms.reasons == []
+        assert sorted(calls.counts) == sorted(Item(at, s) for s in stages)
+        assert set(calls.counts.values()) == {1}
+        return at
+
     def compare(self, at: datetime, replayer: Callable | None = None) -> ReplayResult:
         """Run the comparison's stage at `at`, its session's one decision, and read its result."""
         stage = ReplayStage(
@@ -119,11 +223,11 @@ class Replaying:
             kind=StageKind.DETERMINISTIC,
             decisions=(at,),
             send=SEND_STAGE,
-            send_inputs=TABLE.stage(SEND_STAGE).inputs,
+            send_inputs=self.table.stage(SEND_STAGE).inputs,
             deployment=DEPLOYMENT,
             run=RUN,
             release=RELEASE,
-            config_hashes=TABLE.hashes_for(SEND_STAGE),
+            config_hashes=self.table.hashes_for(SEND_STAGE),
             now=self.timer.now,
             monotonic=self.timer.monotonic,
             slow_after=REPLAY_SLOW,

@@ -5,8 +5,10 @@
 explained. Most tests here run test 1's handlers decision by decision through
 `tests/support/replaying.py`, which writes the files shadow writes, and then
 run the comparison's stage on each, so the replay is tested on real stage
-output. Each test runs its own decisions in a folder of its own, since a
-record one test journals would change every later decision of another.
+output. One runs its decision through the receive loop instead, as shadow does,
+so the replay is compared with the order the loop runs stages in. Each test
+runs its own decisions in a folder of its own, since a record one test
+journals would change every later decision of another.
 
 A difference is made by handing the comparison a replayer that changes one
 input on its way in, such as a strategy switched off in the replay alone, so
@@ -173,6 +175,27 @@ def test_2_a_decision_replayed_with_the_deployments_own_table_matches(made: Repl
 
     at = made.decide(0)
     one = only(made.compare(at, _replayer(made, table=stage_table([STRATEGY]))))
+    assert one.end is Compared.MATCHED, one.why
+    assert "same 2 orders" in one.why
+
+
+def test_2_a_decision_the_receive_loop_ran_matches_its_replay(every_session, tmp_path) -> None:
+    """Shadow's side comes from the receive loop over the deployment's table, as on shadow (#567).
+
+    The loop starts each stage once the results it reads are stored, while the replay runs the
+    table's rows one at a time in their listed order. Test 1's runner, which makes shadow's side
+    in every other test here, runs them in their listed order too. So a table that lists a stage
+    before one it reads halts both of those sides alike, and their comparison matches. The loop
+    runs risk after recover whatever the order, so such a table halts the replay alone here, and
+    the comparison differs as shadow's did in #565. The 2 is the count of orders test 1's first
+    decision journals on shadow, as in the test above.
+    """
+    from ithildinruntime.runtime.deployment import stage_table
+
+    table = stage_table([STRATEGY])
+    made = Replaying(every_session, tmp_path, table=table, pipes=tmp_path / "queues")
+    at = made.receive(0)
+    one = only(made.compare(at))
     assert one.end is Compared.MATCHED, one.why
     assert "same 2 orders" in one.why
 

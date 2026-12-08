@@ -216,10 +216,17 @@ class SetUp:
     first: int
     handlers: dict[str, Callable]
     order: list[str]
+    # The stage table every handler is built over, test 1's own unless a test hands another.
+    table: Table = TABLE
 
 
-def set_up(every_session: Snapshot, root: Path, store: FolderStore | None = None) -> SetUp:
-    """Open test 1's account in a folder store, and build every handler but execution's."""
+def set_up(
+    every_session: Snapshot, root: Path, store: FolderStore | None = None, table: Table = TABLE
+) -> SetUp:
+    """Open test 1's account in a folder store, and build every handler but execution's.
+
+    `table` is the stage table the handlers are built over, test 1's own unless given.
+    """
     store = FolderStore(root / "store") if store is None else store
     storage = storage_of(store)
     records = root / "stress_moves.toml"
@@ -228,14 +235,15 @@ def set_up(every_session: Snapshot, root: Path, store: FolderStore | None = None
     first = days.index(FIRST_DECISION)
     opened = SESSIONS.session(days[first - 1]).close
     open_simulated(Mode.BACKTEST, store, ACCOUNT, CASH, opened)
-    made = dict(storage=storage, deployment=DEPLOYMENT, run=RUN, release=RELEASE, table=TABLE)
+    made = dict(storage=storage, deployment=DEPLOYMENT, run=RUN, release=RELEASE, table=table)
     models: dict[str, Callable] = {**cost_handlers(**made), **alpha_handlers(**made)}
     handlers = {
         **models,
         RISK_STAGE: risk_handler(**made, stress_moves=records),
         PORTFOLIO_STAGE: portfolio_handler(**made, stress_moves=records),
     }
-    return SetUp(store, storage, records, days, first, handlers, stage_order(models))
+    order = stage_order(models, table)
+    return SetUp(store, storage, records, days, first, handlers, order, table)
 
 
 def execution_worker(made: SetUp, alerts: Alarms, faults: Faults | None = None) -> ExecutionWorker:
@@ -252,7 +260,7 @@ def execution_worker(made: SetUp, alerts: Alarms, faults: Faults | None = None) 
         deployment=DEPLOYMENT,
         run=RUN,
         release=RELEASE,
-        table=TABLE,
+        table=made.table,
         stress_moves=made.records,
         measured=False,
         wait=lambda: None,
@@ -310,14 +318,14 @@ def _caps(store: FolderStore, caps: HardCaps, written: list[HardCaps]) -> None:
     written.append(caps)
 
 
-def stage_order(models: Mapping[str, Callable]) -> list[str]:
-    """Every stage after data that test 1 runs, in the order its table lists them.
+def stage_order(models: Mapping[str, Callable], table: Table = TABLE) -> list[str]:
+    """Every stage after data that test 1 runs, in the order `table` lists them.
 
     The table lists each stage after every stage it reads, so the order is the one the
     deployment's table and the replay use too (#565).
     """
     run = {*models, RECOVER_STAGE, RISK_STAGE, PORTFOLIO_STAGE, SEND_STAGE}
-    return [row.name for row in TABLE.stages if row.name in run]
+    return [row.name for row in table.stages if row.name in run]
 
 
 def _data(storage: Storage, held: Snapshot, halt: HaltRecord | None = None) -> None:
