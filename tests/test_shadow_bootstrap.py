@@ -576,16 +576,18 @@ PAPER_REFUSING_ROLES = [r for r in PAPER_ROLES if r != "promotion-route"]
 
 
 # The VM's role alone reads the push and ping addresses, at boot. It writes the push address
-# into the host's own file and the forwarder's, and both into monitoring's, which
-# test_provision.py's test_each_folder_holds_exactly_its_own_files holds. The push address
+# into the host's own file and the forwarder's, and both into monitoring's, which the
+# tests in test_provision.py on each file's owner and each folder's files hold. The push address
 # also sits in EventBridge's API destination, and CloudTrail records the call that set it.
 # So no other role the bootstrap writes holds a read of either parameter, of a folder above
 # them, of the destination or of CloudTrail's events, and the push topic's shadow drill asks
-# IAM the same of every role and user in the account. The session-ready module's two roles
+# IAM the same of every role and user in the account, apart from the owner's role and the
+# roles AWS keeps for its own services. The session-ready module's two roles
 # sit outside this folder, and their grants put a metric and invoke the destination alone.
 # This covers direct reads only: a role that chooses what the VM runs reaches what it reads,
 # by design, as apply and the VM change role do by launching an instance with the VM's role,
 # and deploy and promotion by writing the pin.
+DESTINATION_ID = "11111111-2222-3333-4444-555555555555"
 ADDRESS_READS = (
     "ssm:GetParameter",
     "ssm:GetParameters",
@@ -611,7 +613,10 @@ def test_no_role_but_the_vms_reads_the_push_or_ping_address(environment, folder,
     folders = [f"/ithildin/{environment}/heartbeat", f"/ithildin/{environment}", "/ithildin", "/"]
     resources = [
         *(f"arn:aws:ssm:{REGION_ACCOUNT}:parameter{n}" for n in (*names, *folders)),
-        f"arn:aws:events:{REGION_ACCOUNT}:api-destination/ithildin-{environment}-push/a1",
+        # The destination's ARN as paper's fixture writes it, and without its id, the form
+        # AWS's list of resource types gives the read.
+        f"arn:aws:events:{REGION_ACCOUNT}:api-destination/ithildin-{environment}-push/{DESTINATION_ID}",
+        f"arn:aws:events:{REGION_ACCOUNT}:api-destination/ithildin-{environment}-push",
         "*",
     ]
     readers = {
