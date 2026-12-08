@@ -1,9 +1,10 @@
 """Paper's VM group and its session-ready check.
 
-`infra/paper/vm/vm.tf` keeps no VM until the first promotion writes paper's pin, #574, and one
-VM after it, and `infra/paper/session_ready.tf` pages where no VM is ready by the due time. The plan-mode tests under `infra/paper/` check each configuration's
-resources. These hold what the configurations repeat from elsewhere to its source: the due
-time from the release, the capacity from the module test's pin, and the workflow's secret.
+`infra/paper/vm/vm.tf` keeps no VM until the first promotion writes paper's pin, #574, and
+one VM after it. `infra/paper/session_ready.tf` pages where no VM is ready by the due time.
+The plan-mode tests under `infra/paper/` check each configuration's resources. These hold
+what the configurations repeat from elsewhere to its source: the due time from the release,
+the capacity from the module test's pin, and the workflow's secret.
 """
 
 from __future__ import annotations
