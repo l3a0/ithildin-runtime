@@ -433,6 +433,8 @@ def test_an_answer_ahead_of_the_brokers_fills_leaves_one_more_pass_free(said: st
         "past its size",
         "expired past its size",
         "a sale fewer",
+        "cancelled with the journal's fills",
+        "rejected fewer",
         "no such order",
         "another order",
     ],
@@ -463,6 +465,12 @@ def test_an_answer_no_wait_explains_ends_the_spans_writes_at_its_first_halt(said
         if said == "expired fewer":
             none = replace(ack.order, filled=ack.order.filled * 0, state=BrokerState.EXPIRED)
             return replace(ack, order=none)
+        if said == "cancelled with the journal's fills":
+            held = replace(ack.order, filled=ack.order.filled / 3, state=BrokerState.CANCELLED)
+            return replace(ack, order=held)
+        if said == "rejected fewer":
+            none = replace(ack.order, filled=ack.order.filled * 0, state=BrokerState.REJECTED)
+            return replace(ack, order=none)
         if said == "a sale fewer":
             return replace(ack, order=replace(ack.order, filled=ack.order.filled / 5))
         if said == "the other side":
@@ -480,7 +488,8 @@ def test_an_answer_no_wait_explains_ends_the_spans_writes_at_its_first_halt(said
         sold
         if said == "a sale fewer"
         else partly
-        if said in ("fewer filled", "expired fewer")
+        if said
+        in ("fewer filled", "expired fewer", "cancelled with the journal's fills", "rejected fewer")
         else empty
     )
     reads = {"fills": lambda since: fills, "lookup": lookup}
@@ -784,6 +793,8 @@ def test_the_limits_fit_one_another() -> None:
     assert PASS_LIMIT < DAY_ORDER_WINDOW
     # A lookup is the broker's call and three writes, each after a read of the journal.
     assert LOOKUP_LIMIT == _BROKER_CALL + 6 * WRITE_LIMIT
+    # The docs quote it as 260 seconds.
+    assert LOOKUP_LIMIT == timedelta(seconds=260)
     # The alarm's title says 6 minutes, and the drill expects its page within 7 of a fault.
     assert ALARM_AFTER == 360 and ALARM_AFTER + INTERVAL <= 420
     # The worker's wait for the thread at shutdown fits well inside the watchdog's 30 seconds,
@@ -974,12 +985,23 @@ def test_the_alarm_names_a_pass_still_running_and_not_the_halt_before_it() -> No
         assert ("TimeoutError" in reason) == (named == "TimeoutError")
 
 
-def test_the_alarm_names_a_running_pass_from_the_pass_limit_and_never_an_ended_one() -> None:
+def test_the_alarm_names_a_running_pass_from_the_pass_limit_and_never_an_ended_one(
+    monkeypatch,
+) -> None:
     """A pass that has run exactly its limit is named over an earlier halt, one a second short is
     not, a pass with no halt before it is named however short, and a pass that halted or finished
     and started no other is never named."""
     limit = PASS_LIMIT.total_seconds()
     halt = "the broker's fills failed with TimeoutError"
+    # The page reads the lookup's seconds from the limit, so a limit moved moves the page.
+    monkeypatch.setattr(
+        "ithildinruntime.execution.sync_thread.LOOKUP_LIMIT", timedelta(seconds=300)
+    )
+    restart = (
+        "For a stuck pass or a dead thread, restart this instance's execution unit, but only once "
+        "the send result of the latest decision whose time has passed is stored, or the session "
+        "has closed, so the restart stops no send. "
+    )
     cases = {
         "at the limit": (True, "running", ALARM_AFTER - limit, "A pass has run for 4 "),
         "a second short": (True, "running", ALARM_AFTER - limit + 1, "The last pass halted: "),
@@ -1006,10 +1028,10 @@ def test_the_alarm_names_a_running_pass_from_the_pass_limit_and_never_an_ended_o
         reason = alarm.reason  # type: ignore[attr-defined]
         assert named in reason, (name, reason)
         if named.startswith("A pass has run for 4 "):
-            assert f"where {int(LOOKUP_LIMIT.total_seconds())} seconds remain" in reason, reason
-        # Each restart the page gives waits until no send can be running.
-        restart = "restart this instance's execution unit, but only once the decision's send "
-        assert reason.count(restart) == (2 if named.startswith("A pass") else 1), (name, reason)
+            assert "where 300 seconds remain" in reason, reason
+            assert "past the next decision or the close is likely stuck. " in reason, reason
+        # The one restart the page gives waits until no send can be running.
+        assert reason.count(restart) == 1, (name, reason)
 
 
 def test_a_thread_that_dies_pages_its_death_and_not_a_pass_still_running(monkeypatch) -> None:
@@ -1031,6 +1053,8 @@ def test_a_thread_that_dies_pages_its_death_and_not_a_pass_still_running(monkeyp
     assert "The last pass halted: the thread died of SystemExit. " in alarm.reason  # type: ignore[attr-defined]
     lines = err.getvalue().splitlines()
     assert lines and all(line.startswith("| ") for line in lines)
+    assert lines[0] == "| Traceback (most recent call last):", lines
+    assert any("in dies" in line for line in lines), lines
     assert "SystemExit" in lines[-1]
 
 

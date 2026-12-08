@@ -25,8 +25,8 @@ One pass goes in these steps, and a pass that finds nothing new writes nothing.
    journaled and takes up to `LOOKUP_LIMIT`, so it starts only where that much
    remains before the next decision, and `PASS_LIMIT` does not bound it. A
    pass that looks up orders on a slow broker can run long enough to page. So
-   every write starts before the next decision, and every entry but a
-   lookup's lands before it, a write retried to its limit included. A lookup's
+   every write but a lookup's own two entries starts and ends before the next
+   decision, a write retried to its limit included. A lookup's
    own two entries, its `read` and its end, try again with no check when
    another writer takes their number, so one may land just after the next
    decision. Each append still claims its number, so the journal holds each
@@ -244,8 +244,9 @@ class SyncPass:
         # later pass of its span halts on it, so the same lookup is not journaled again each minute.
         self._stuck: tuple[datetime, str] | None = None
         # The decision whose pass last halted on an answer showing more shares filled than the
-        # journal holds, which the broker's fills may only be slow to show, so the next pass reads
-        # again. A run is one session, and slice 1 decides once a session.
+        # journal holds, on the order's side and within its size, which the broker's fills may
+        # only be slow to show, so the next pass reads again. A run is one session, and slice 1
+        # decides once a session.
         self._ahead: datetime | None = None
 
     def __call__(self, ending: Callable[[], bool] = lambda: False) -> str:
@@ -376,8 +377,9 @@ def _quiet() -> None:
 
 # A restart while this instance sends would hand its send to the other instance.
 _RESTART = (
-    "restart this instance's execution unit, but only once the decision's send result is stored "
-    "or the session has closed, so the restart stops no send"
+    "restart this instance's execution unit, but only once the send result of the latest "
+    "decision whose time has passed is stored, or the session has closed, so the restart stops "
+    "no send"
 )
 
 
@@ -453,8 +455,7 @@ class SyncWatch:
                 f"A pass has run for {int(ran // 60)} minutes, so it may be stuck in one call, or "
                 "be looking orders up on a slow broker, each lookup starting only where "
                 f"{int(LOOKUP_LIMIT.total_seconds())} seconds remain before the next decision. "
-                "One still running past the next "
-                f"decision or the close is likely stuck: {_RESTART}"
+                "One still running past the next decision or the close is likely stuck"
             )
         elif halt is not None:
             last = f"The last pass halted: {halt}"
@@ -465,8 +466,8 @@ class SyncWatch:
                 f"execution's sync thread on {self._instance} has finished no pass for "
                 f"{minutes} minutes. {last}. Fills now wait for the next recover, so the outcome "
                 "match may halt a strategy whose order filled. A thread that died left its "
-                "traceback in the host's journal, under execution's unit, and a restart starts "
-                f"it again: {_RESTART}. A halt "
+                "traceback in the host's journal, under execution's unit. For a stuck pass or a "
+                f"dead thread, {_RESTART}. A halt "
                 "on the broker's answer waits for the next recover, which halts that decision. "
                 f"The owner's step: {self._owner_step}",
                 scope=self._instance,
@@ -511,18 +512,20 @@ class SyncThread:
             except Exception as error:
                 # Its traceback goes to the host's journal, each line behind a mark, as the kill
                 # switch's does, since a page carries no error's own words.
-                told = "".join(traceback.format_exception(error))
-                sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
+                # The halt is kept first, so a journal that cannot be written hides nothing.
                 self._watch.halted(
                     f"the pass raised {error_name(error)}, whose traceback is in the host's "
                     "journal, under execution's unit"
                 )
-            except BaseException as error:
-                # The thread dies here, so the page names it rather than a pass still running. Its
-                # traceback is written here too, since Python's own hook writes none for SystemExit.
                 told = "".join(traceback.format_exception(error))
                 sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
+            except BaseException as error:
+                # The thread dies here, so the page names it rather than a pass still running.
+                # Python's own hook writes every traceback but SystemExit's, which is written here.
                 self._watch.halted(f"the thread died of {error_name(error)}")
+                if isinstance(error, SystemExit):
+                    told = "".join(traceback.format_exception(error))
+                    sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
                 raise
             else:
                 self._watch.finished()

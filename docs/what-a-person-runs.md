@@ -2275,10 +2275,10 @@ Before close−20, make a worktree of the commit shadow's release was built from
    uv run --locked python -c 'import sys; from ithildinruntime.execution.brokers.faults import read_drill; print(read_drill(open(sys.argv[1], "rb").read()))' "$f"
    ```
 
-3. **Write the blob by close−17.** The write is create-only, so `PreconditionFailed` means the run holds a blob already, and the session is no drill.
+3. **Write the blob by close−17.** The write is create-only, so `PreconditionFailed` means the run holds a blob already, and the session is no drill. The last line prints the write's time in UTC. Keep it for steps 4 and 5.
 
    ```bash
-   aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/drills/faults.json --body "$f" --if-none-match '*'
+   aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/drills/faults.json --body "$f" --if-none-match '*' && date -u +%T
    ```
 
 4. **Expect the pages in this order.**
@@ -2286,18 +2286,18 @@ Before close−20, make a worktree of the commit shadow's release was built from
    2. No second page from either instance while the fault acts. The thread sends its alarm again each minute, and the forwarder pages one cause again only after 15 minutes, longer than the fault lasts.
    3. From the fault's end, no new page. The forwarder holds a repeat for 15 minutes, and from close−4 every pass skips, so a quiet phone does not by itself show that the thread recovered.
 
-5. **Count the thread's own alarm lines after the fault's end.** The thread sends its alarm again each minute while no pass finishes, and each send is an `ALARM` line in its execution unit's journal. A thread that recovered finishes a pass within a minute of close−8 and sends none from close−6. One whose reads still fail sends one a minute until close−4, when its passes start to skip. After close−4, in a session on the VM, run this with the time of step 3's write and the close−8, close−6 and close−4 times from the table, all in UTC. For each instance it prints three things.
-   1. The unit's last start, which must come before the blob's write. A unit started later counts its 6 minutes from its own start, so it can send no line in the window even where its reads still fail.
+5. **Count the thread's own alarm lines after the fault's end.** The thread sends its alarm again each minute while no pass finishes, and each send is an `ALARM` line in its execution unit's journal. A thread that recovered finishes a pass within a minute of close−8 and sends none from close−6. One whose reads still fail sends one a minute until close−4, when its passes start to skip. After close−4 and before the host's stop at 17:30 New York time, in a session on the VM, run this with the time step 3 printed and the close−8, close−6 and close−4 times from the table, all in UTC. The VM's clock is UTC. For each instance it prints three things.
+   1. The unit's state, which must be `active`, its last start, which must come before the write, and its last stop, which must be empty or come before that start. A unit that stopped or started again after the write counts its 6 minutes afresh, or runs no thread at all, so it may send no line from close−6 to close−4 even where its reads still fail.
    2. Its alarm lines from the write to close−8, at least 1, which shows the count reads the right journal.
    3. Its alarm lines from close−6 to close−4, expected `0`.
 
    ```bash
-   for i in 1 2; do u="ithildin-execution@$i"; echo "== $u"; systemctl show -p ActiveEnterTimestamp "$u"
+   for i in 1 2; do u="ithildin-execution@$i"; echo "== $u"; sudo systemctl show -p ActiveState -p ActiveEnterTimestamp -p ActiveExitTimestamp "$u"
      sudo journalctl -u "$u" --since "<YYYY-MM-DD> <write as HH:MM:SS> UTC" --until "<YYYY-MM-DD> <close−8 as HH:MM:SS> UTC" --output short-iso | grep -c 'execution.sync-late'
      sudo journalctl -u "$u" --since "<YYYY-MM-DD> <close−6 as HH:MM:SS> UTC" --until "<YYYY-MM-DD> <close−4 as HH:MM:SS> UTC" --output short-iso | grep -c 'execution.sync-late'; done
    ```
 
-Record with `--drill sync-late --session <YYYY-MM-DD> --outcome held --push arrived` where each instance paged once in step 4's time and step 5 printed, for both instances, a start before the write, at least 1 line and then `0`. Record `--outcome failed` otherwise, with `--push missing` where no page arrived. The note says when each page came and the three things step 5 printed for each instance. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
+Record with `--drill sync-late --session <YYYY-MM-DD> --outcome held --push arrived` where each instance paged once in step 4's time and step 5 printed, for both instances, `active` with a start before the write and no stop after it, at least 1 line and then `0`. Record `--outcome failed` otherwise, with `--push missing` where no page arrived. The note says when each page came and the three things step 5 printed for each instance. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
 
 #### Drill the move flag on shadow
 

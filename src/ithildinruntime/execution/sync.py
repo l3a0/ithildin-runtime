@@ -135,10 +135,10 @@ def same_cause(reason: str) -> str:
 class Answered(Halt):
     """A halt on a lookup's own stored answer, which the same lookup would give again.
 
-    `ahead` says the answer shows more shares filled than the journal holds, on
-    the order's side and no more than its size, whichever way the order trades,
-    which the broker's fills may only be slow to show. Fewer, the other side or
-    past the order's size is a conflict no wait explains.
+    `ahead` says the answer may only be ahead of the broker's fills: for a buy or
+    a sale alike, it shows more shares filled than the journal holds, on the
+    order's own side and no more than its size. Any other answer, such as fewer
+    shares filled, is a conflict no wait explains.
     """
 
     def __init__(self, reason: str, *, ahead: bool) -> None:
@@ -494,7 +494,8 @@ def _ended(
         raise
     except Halt as halt:
         # A refused entry is never stored, so the fold's halt cannot name the answer itself. An
-        # expiry whose fills the journal does not yet hold is refused, and is ahead of them.
+        # expiry whose fills the journal does not yet hold is refused, and is ahead of them where
+        # its fill is on the order's side and within its size.
         ahead = isinstance(record, ExpiredEntry) and _ahead(record.filled, order)
         raise Answered(f"{halt.reason}, as {ref.key}", ahead=ahead) from None
 
