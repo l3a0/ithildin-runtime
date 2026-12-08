@@ -300,7 +300,7 @@ def test_a_runner_gone_during_the_wait_is_taken_over_and_nothing_is_cancelled(
     result = made.send_attempt(stage, polls)
     assert polls.polls == 3
     assert result.halt is not None
-    assert "holds another call's claim, whose runner is gone, so this one sends nothing" in (
+    assert "holds another call's claim, whose runner is gone, so this one sends no new order" in (
         result.halt.reason
     )
     assert "its stage was taken over" in result.halt.reason

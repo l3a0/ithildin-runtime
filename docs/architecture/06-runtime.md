@@ -407,7 +407,7 @@ sequenceDiagram
     X->>X: waits for both time servers' first answers,<br/>then judges one reading of the clock
     X->>F: writes a create-only claim on the send stage,<br/>naming its process's writer, its runner<br/>and a token of this call
     Note over X,F: An instance that finds a live runner's claim<br/>stores nothing and waits for that runner's result
-    Note over X,F: An instance that finds a gone runner's claim<br/>takes its stage over and sends nothing
+    Note over X,F: An instance that finds a gone runner's claim<br/>takes its stage over and sends no new order
     X->>B: reads positions, open orders, cash,<br/>the broker's records and fills since recover
     B-->>X: returns its state now
     X->>F: stores that read of the broker
@@ -1161,7 +1161,8 @@ The restart runs the same first phase as any trading day.
    pages only a fault, such as a store that stops answering, or an order it
    gives up as lost. An order of the run's own day is left to its decision. Once those lookups end,
    the start takes over each of the run's own send stages whose result is already
-   stored and whose claim names a runner that is gone, sending nothing, as
+   stored and whose claim names a runner that is gone, sending no new order and
+   cancelling only an accepted leg whose partner was not accepted, as
    [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage)
    says. That covers a halt the supervisor stored first, which the loop never
    hands out again.

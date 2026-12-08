@@ -40,7 +40,13 @@ from ithildinruntime.core import (
     output_key,
 )
 from ithildinruntime.execution.account import Account
-from ithildinruntime.execution.brokers.faults import EditCash, EditPosition, Faults, OrderFault
+from ithildinruntime.execution.brokers.faults import (
+    EditCash,
+    EditPosition,
+    Faults,
+    OrderFault,
+    ReadFault,
+)
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.order_path import Asked, OrderPath
 from ithildinruntime.execution.send import SendStage
@@ -221,7 +227,8 @@ def test_a_claim_whose_runner_is_gone_halts_naming_every_planned_order() -> None
     again = made.send_attempt(made.sender(writer="f" * 32, runner=ONE))
     assert again.halt is not None
     reason = again.halt.reason
-    assert "holds another call's claim, whose runner is gone, so this one sends nothing" in reason
+    gone = "holds another call's claim, whose runner is gone, so this one sends no new order"
+    assert gone in reason
     for name in names(made):
         assert f"{name} is Acknowledged" in reason
     assert len(made.submits()) == 2
@@ -250,8 +257,9 @@ def test_an_order_a_takeover_cannot_settle_stays_in_doubt_and_alarms_on_it() -> 
     made.alarms.alarms.clear()
     # Systemd started execution@1 again after the halt, as a crash would, and the broker's
     # order list cannot be read, so the takeover's lookup settles nothing.
-    unlisted = lambda at: _Unlisted(made.broker())  # noqa: E731
-    again = made.send_attempt(made.sender(brokers=unlisted, writer="f" * 32, runner=RESTARTED))
+    listed = made.log.reads.get("orders", 0) + 1
+    made.faults = replace(made.faults, reads={("orders", listed): ReadFault.FAILS})
+    again = made.send_attempt(made.sender(writer="f" * 32, runner=RESTARTED))
     assert again.halt is not None and f"{first} is in doubt" in again.halt.reason
     assert f"the order list that maps {first} could not be read" in again.halt.reason
     assert any("in doubt" in reason for reason in made.alarms.sent)
@@ -264,19 +272,6 @@ def test_an_order_a_takeover_cannot_settle_stays_in_doubt_and_alarms_on_it() -> 
         f"execution.taken-over:{key}#{CHAN}:{ACCOUNT}",
     ]
     assert "cancel" not in made.kinds()
-
-
-class _Unlisted:
-    """A broker whose order list cannot be read, so no order in doubt is found."""
-
-    def __init__(self, broker: SimulatedBroker) -> None:
-        self._broker = broker
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._broker, name)
-
-    def find_order(self, *args: object) -> object:
-        raise ConnectionError("the order list did not answer")
 
 
 # Asking about the whole plan

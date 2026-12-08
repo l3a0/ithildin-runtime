@@ -469,8 +469,11 @@ class ExecutionWorker:
         self.account.alarm(
             START_FAULT(
                 f"execution's start did not finish looking up what an earlier session left "
-                f"unsettled: {'; '.join(faults)}. An order it did not settle stays as the journal "
-                "holds it, and the supervisor halts the run naming it once its bound passes. "
+                f"unsettled, or taking over a send stage whose runner is gone: "
+                f"{'; '.join(faults)}. An order it did not settle stays as the journal holds it, "
+                "and the supervisor halts the run naming it once its bound passes. A stage it "
+                "did not take over may hold a leg resting unhedged, so look the decision's legs "
+                "up at the broker's site. "
                 f"The owner's step: {self._owner_step}"
             ),
             lambda: None,

@@ -21,13 +21,16 @@ import pytest
 from ithildinruntime.core import (
     SEND_STAGE,
     START_STAGE,
+    VALUATION_OUTPUT,
     BlobHeader,
     DecisionResult,
+    Halt,
     HaltRecord,
     Lease,
     OrderState,
     StageKind,
     Stopped,
+    StoreUnavailable,
     account_lease_key,
     claim_key,
     decode,
@@ -36,10 +39,9 @@ from ithildinruntime.core import (
     result_key,
 )
 from ithildinruntime.execution.alarms import TAKEN_OVER, TAKEOVER_WAIT_LONG
-from ithildinruntime.execution.brokers.faults import Faults, OrderFault
-from ithildinruntime.execution.brokers.simulated import SimulatedBroker
+from ithildinruntime.execution.brokers.faults import Faults, OrderFault, ReadFault
 from ithildinruntime.execution.order_path import LOOKUPS_FOR
-from ithildinruntime.execution.send import POLL, WAITED_LONG
+from ithildinruntime.execution.send import POLL, REPEAT, WAITED_LONG
 from ithildinruntime.execution.start import StartSettle
 from tests.support.recover_world import HASHES, Polls
 from tests.support.send_world import CHAN, ONE, RESTARTED, TWO, SendWorld, lapsing
@@ -96,33 +98,15 @@ def restarted(made: SendWorld, runner=RESTARTED, **changes):
     return made.sender(writer="f" * 32, runner=runner, **changes)
 
 
-class _Watched:
-    """A broker that counts each call by name, and can fail or hold the order list's read."""
+def read(made: SendWorld, name: str) -> int:
+    """How many times this process has read `name` at the simulated broker."""
+    return made.log.reads.get(name, 0)
 
-    def __init__(self, broker: SimulatedBroker, unlisted: bool = False, held=None) -> None:
-        self._broker = broker
-        self._unlisted = unlisted
-        self._held = held
-        self.calls: list[str] = []
 
-    def __getattr__(self, name: str) -> object:
-        found = getattr(self._broker, name)
-        if not callable(found):
-            return found
-
-        def call(*args: object, **kwargs: object) -> object:
-            self.calls.append(name)
-            return found(*args, **kwargs)
-
-        return call
-
-    def find_order(self, *args: object) -> object:
-        self.calls.append("find_order")
-        if self._held is not None:
-            self._held()
-        if self._unlisted:
-            raise ConnectionError("the order list did not answer")
-        return self._broker.find_order(*args)
+def unlisted(made: SendWorld) -> None:
+    """The broker's next read of its order list fails, as a takeover's lookup meets it."""
+    failed = {("orders", read(made, "orders") + 1): ReadFault.FAILS}
+    made.faults = replace(made.faults, reads=failed)
 
 
 # The handler's takeover
@@ -135,7 +119,8 @@ def test_a_leg_a_kill_left_sending_is_settled_its_lone_leg_cancelled_and_the_hal
     result = made.send_attempt(restarted(made))
     assert result.halt is not None
     reason = result.halt.reason
-    assert "holds another call's claim, whose runner is gone, so this one sends nothing" in reason
+    gone = "holds another call's claim, whose runner is gone, so this one sends no new order"
+    assert gone in reason
     assert "its stage was taken over" in reason
     assert made.states() == {first: "Cancelled", second: "Abandoned"}
     assert made.submits() == [first]
@@ -167,12 +152,12 @@ def test_a_cancel_the_dead_runner_left_unanswered_is_looked_up_and_not_sent_agai
     killed_when(made, lambda kinds: kinds[-1:] == ["cancel"])
     first, second = legs(made)
     assert made.states()[first] == "CancelSent"
-    watched = _Watched(made.broker())
-    result = made.send_attempt(restarted(made, brokers=lambda at: watched))
+    lookups = read(made, "lookup")
+    result = made.send_attempt(restarted(made))
     assert result.halt is not None
     assert made.states() == {first: "Cancelled", second: "Rejected"}
     # The cancel is looked up by the broker's id, and never sent a second time.
-    assert "cancel" not in watched.calls and "lookup" in watched.calls
+    assert read(made, "lookup") > lookups
     assert made.kinds().count("cancel") == 1
 
 
@@ -182,8 +167,8 @@ def test_a_failed_lookup_still_cancels_the_lone_leg_and_pages_the_order_in_doubt
     killed_when(made, lambda kinds: kinds.count("sending") == 2 and len(made.submits()) == 2)
     first, second = legs(made)
     assert made.states() == {first: "Acknowledged", second: "Sending"}
-    watched = _Watched(made.broker(), unlisted=True)
-    result = made.send_attempt(restarted(made, brokers=lambda at: watched))
+    unlisted(made)
+    result = made.send_attempt(restarted(made))
     assert result.halt is not None
     assert f"the order list that maps {second} could not be read" in result.halt.reason
     # The partner stays in doubt, and the lone leg is cancelled all the same.
@@ -208,13 +193,13 @@ def test_no_lookup_starts_once_the_hold_passes_its_bound() -> None:
             made.clock.elapsed += LOOKUPS_FOR
 
     made.store.after = after_
-    watched = _Watched(made.broker())
-    result = made.send_attempt(restarted(made, brokers=lambda at: watched))
+    listed = read(made, "orders")
+    result = made.send_attempt(restarted(made))
     assert result.halt is not None
     assert f"the order {first} was not looked up, since the takeover had held" in (
         result.halt.reason
     )
-    assert "find_order" not in watched.calls
+    assert read(made, "orders") == listed
     assert made.states() == {first: "Sending", second: "Abandoned"}
 
 
@@ -233,11 +218,11 @@ def test_the_takeover_renews_the_lease_before_each_lookup() -> None:
             made.store.put(key, encode(replace(lease, handler="9" * 32, count=lease.count + 1)))
 
     made.store.after = after_
-    watched = _Watched(made.broker())
-    result = made.send_attempt(restarted(made, brokers=lambda at: watched))
+    listed, lookups = read(made, "orders"), read(made, "lookup")
+    result = made.send_attempt(restarted(made))
     assert result.halt is not None
     assert f"the order {first} was not looked up" in result.halt.reason
-    assert "find_order" not in watched.calls and "lookup" not in watched.calls
+    assert (read(made, "orders"), read(made, "lookup")) == (listed, lookups)
     assert made.states() == {first: "Sending", second: "Abandoned"}
 
 
@@ -270,15 +255,18 @@ def test_two_takers_cancel_once_and_return_the_first_ones_result(tmp_path: Path)
     # Execution@1's first start is gone for execution@2 too, whose host removed its container.
     stopped(stops, 1, ONE.invocation or "")
     entered, go = threading.Event(), threading.Event()
-
-    def hold() -> None:
-        entered.set()
-        go.wait(10)
-
-    watched = _Watched(made.broker(), held=hold)
-    one = restarted(made, brokers=lambda at: watched)
+    one = restarted(made)
     results: list[DecisionResult] = []
     thread = threading.Thread(target=lambda: results.append(made.send_attempt(one)))
+
+    def before(number: int, op: str, key: str) -> None:
+        # Execution@1's restart holds the lease as it abandons the partner, and waits there.
+        if threading.current_thread() is thread and op == "create" and key.startswith("journal/"):
+            if not entered.is_set():
+                entered.set()
+                go.wait(10)
+
+    made.store.before = before
     thread.start()
     assert entered.wait(10)
 
@@ -416,10 +404,11 @@ def test_the_start_takes_over_a_stage_whose_halt_the_supervisor_stored(capsys) -
     # Its lookups are stored as the start's own, at the decision taken over.
     prefix = result_key(DEPLOYMENT, made.run, made.at, START_STAGE).rsplit("/", 1)[0]
     assert any(k.startswith(prefix) and "lookup" in k for k in made.store.blobs)
-    # A second start finds nothing left and journals nothing more.
+    # A second start finds nothing left, so it takes nothing over and journals nothing more.
     kinds = made.kinds()
     assert start(made, AGAIN)() == ()
     assert made.kinds() == kinds
+    assert capsys.readouterr().err == ""
 
 
 def test_the_start_leaves_a_stage_whose_runner_is_alive_or_whose_result_is_not_stored() -> None:
@@ -453,14 +442,224 @@ def test_a_partner_with_no_entry_leaves_its_accepted_leg_lone() -> None:
     from types import SimpleNamespace
 
     from ithildinruntime.core import OrderIntent
-    from ithildinruntime.execution.order_path import lone_legs
+    from ithildinruntime.execution.order_path import unhedged_legs
 
     def leg(name: str) -> OrderIntent:
         return SimpleNamespace(client_order_id=name, strategy=CHAN)  # type: ignore[return-value]
 
     accepted = SimpleNamespace(state=OrderState.ACKNOWLEDGED, entries=[SimpleNamespace(seq=7)])
     view = SimpleNamespace(orders={"a": accepted}, through=SimpleNamespace(seq=9))
-    assert lone_legs(view, [leg("a"), leg("b")]) == [("a", 9)]  # type: ignore[arg-type]
+    assert unhedged_legs(view, [leg("a"), leg("b")]) == [("a", 9)]  # type: ignore[arg-type]
     whole = SimpleNamespace(state=OrderState.FILLED, entries=[SimpleNamespace(seq=8)])
     view.orders["b"] = whole
-    assert lone_legs(view, [leg("a"), leg("b")]) == []  # type: ignore[arg-type]
+    assert unhedged_legs(view, [leg("a"), leg("b")]) == []  # type: ignore[arg-type]
+
+
+# What a takeover that cannot finish leaves
+
+
+def test_a_process_with_no_runner_names_an_order_in_doubt_and_alarms_on_it() -> None:
+    first = order_id(CHAN, close_of(FULL), 1)
+    made = world(Faults(orders={first: OrderFault.LOSE_ANSWER}))
+    result = made.send_attempt(made.sender(runner=ONE))
+    assert result.halt is not None
+    made.alarms.alarms.clear()
+    # A process the host handed no runner cannot tell a dead runner from a live one, so it only
+    # halts, and each order in doubt pages under a cause of its own.
+    again = made.send_attempt(made.sender(writer="f" * 32, runner=None))
+    assert again.halt is not None and "in doubt" in again.halt.reason
+    assert "its stage was taken over" not in again.halt.reason
+    key = claim_key(DEPLOYMENT, made.run, made.at)
+    claimed = [a.cause for a in made.alarms.alarms if a.cause.startswith("execution.claim")]
+    assert claimed == [f"execution.claim-taken:{key}#0:{ACCOUNT}"]
+    assert taken(made) == [] and "cancel" not in made.kinds()
+
+
+def test_a_takeover_whose_broker_cannot_be_built_halts_and_cancels_nothing() -> None:
+    made = world()
+    first_leg_sending(made)
+    first, second = legs(made)
+
+    def built(at):
+        raise Halt("the broker's key could not be read")
+
+    result = made.send_attempt(restarted(made, brokers=built))
+    assert result.halt is not None
+    assert "Its stage was not taken over, and nothing is cancelled" in result.halt.reason
+    assert "no broker was built: the broker's key could not be read" in result.halt.reason
+    assert made.states() == {first: "Sending"} and "cancel" not in made.kinds()
+    key = claim_key(DEPLOYMENT, made.run, made.at)
+    claimed = [a.cause for a in made.alarms.alarms if a.cause.startswith("execution.claim")]
+    assert claimed == [f"execution.claim-taken:{key}#0:{ACCOUNT}"]
+
+
+def test_a_store_that_stops_answering_ends_the_takeover_and_pages_each_leg_unread() -> None:
+    made = world()
+    first_leg_sending(made)
+    first, second = legs(made)
+    hooked = made.store.before
+
+    def before(number: int, op: str, key: str) -> None:
+        hooked(number, op, key)
+        # The journal stops answering as the takeover is to abandon the partner.
+        if op == "create" and key.startswith("journal/") and made.kinds()[-1:] == ["sending"]:
+            raise StoreUnavailable(key, "the store did not answer")
+
+    made.store.before = before
+    result = made.send_attempt(restarted(made))
+    made.store.before = hooked
+    assert result.halt is not None
+    assert "the journal could not be read after the takeover" in result.halt.reason
+    # No cancel goes out that the journal could not take, and the store's outage paged.
+    assert "cancel" not in made.kinds() and made.submits() == [first]
+    assert any(a.cause.startswith("storage.outage") for a in made.alarms.alarms)
+    # Where each leg stands is not known, so the pair pages with both named for the broker's site.
+    key = claim_key(DEPLOYMENT, made.run, made.at)
+    assert taken(made) == [f"{TAKEN_OVER.cause}:{key}#{CHAN}:{ACCOUNT}"]
+    (paged,) = [a.reason for a in made.alarms.alarms if a.cause.startswith(TAKEN_OVER.cause)]
+    assert first in paged and second in paged
+
+
+def test_the_start_journals_its_lookups_under_its_own_stage() -> None:
+    made = world()
+    first_leg_sending(made)
+    made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
+    before = set(made.view().reads)
+    assert start(made)() == ()
+    added = [entry for n, entry in made.view().reads.items() if n not in before]
+    assert added and {(e.stage, e.decision_at) for e in added} == {(START_STAGE, made.at)}
+    prefix = result_key(DEPLOYMENT, made.run, made.at, START_STAGE).rsplit("/", 1)[0]
+    assert all(e.ref.key.startswith(prefix) for e in added)
+
+
+def test_the_handler_journals_its_lookups_under_the_send_stage() -> None:
+    made = world()
+    first_leg_sending(made)
+    before = set(made.view().reads)
+    made.send_attempt(restarted(made))
+    added = [entry for n, entry in made.view().reads.items() if n not in before]
+    assert added and {(e.stage, e.decision_at) for e in added} == {(SEND_STAGE, made.at)}
+
+
+def test_a_takeover_fault_at_the_start_is_returned_for_its_page(capsys) -> None:
+    made = world()
+    first_leg_sending(made)
+    made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
+    settle = start(made)
+    settle._brokers = lambda at: (_ for _ in ()).throw(Halt("no key"))  # type: ignore[assignment]
+    (fault,) = settle()
+    assert fault.startswith(f"the takeover of the send stage at {made.at.isoformat()}")
+    hooked = made.store.before
+
+    def before(number: int, op: str, key: str) -> None:
+        hooked(number, op, key)
+        if op == "create" and key.startswith("journal/"):
+            raise StoreUnavailable(key, "the store did not answer")
+
+    made.store.before = before
+    made.alarms.alarms.clear()
+    # A takeover the store ends still pages each leg it could not read, as the handler's does.
+    assert start(made)() == ()
+    key = claim_key(DEPLOYMENT, made.run, made.at)
+    assert taken(made) == [f"{TAKEN_OVER.cause}:{key}#{CHAN}:{ACCOUNT}"]
+
+
+def test_the_start_ends_its_wait_on_a_held_lease_when_the_process_ends() -> None:
+    made = world()
+    first_leg_sending(made)
+    first, _ = legs(made)
+    made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
+    key = account_lease_key(ACCOUNT)
+    lease = decode(made.store.blobs[key], Lease)
+    ahead = made.clock.at + timedelta(days=1)
+    made.store.put(
+        key,
+        encode(replace(lease, handler="9" * 32, taken=made.clock.at, expires=ahead, count=99)),
+    )
+    pauses: list[float] = []
+
+    def pause(seconds: float) -> bool:
+        pauses.append(seconds)
+        return len(pauses) >= 3
+
+    assert start(made)(lambda: False, pause) == ()
+    assert pauses == [POLL] * 3
+    assert made.states() == {first: "Sending"}
+
+
+def test_the_start_takes_over_no_decision_after_its_clock() -> None:
+    made = world()
+    first_leg_sending(made)
+    first, _ = legs(made)
+    made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
+    made.clock.at = made.at - timedelta(seconds=1)
+    assert start(made)() == ()
+    assert made.states() == {first: "Sending"}
+
+
+def test_the_wait_alarms_only_past_70_seconds_and_again_each_hour() -> None:
+    made = world()
+    first_leg_sending(made)
+    key = account_lease_key(ACCOUNT)
+    lease = decode(made.store.blobs[key], Lease)
+    ahead = made.clock.at + timedelta(days=2)
+    made.store.put(
+        key,
+        encode(replace(lease, handler="9" * 32, taken=made.clock.at, expires=ahead, count=99)),
+    )
+    seen: list[int] = []
+    started = made.clock.monotonic()
+
+    def step(number: int) -> bool:
+        waits = [a for a in made.alarms.alarms if a.cause.startswith(TAKEOVER_WAIT_LONG.cause)]
+        seen.append(len(waits))
+        return made.clock.monotonic() - started > WAITED_LONG + REPEAT + POLL
+
+    with pytest.raises(Stopped):
+        made.send_attempt(restarted(made), Polls(made.clock, step))
+    polls_to_70 = int(WAITED_LONG // POLL)
+    # No alarm by the poll at 70 seconds, one at the next, and a second an hour later.
+    # Each poll records the alarms after the check made before it, two seconds earlier.
+    assert seen[polls_to_70] == 0 and seen[polls_to_70 + 1] == 1
+    assert seen[-1] == 2
+
+
+def test_a_lone_leg_is_read_within_its_own_strategy_and_cites_its_newest_broken_partner() -> None:
+    from types import SimpleNamespace
+
+    from ithildinruntime.execution.order_path import unhedged_legs
+
+    def leg(name: str, strategy: str) -> object:
+        return SimpleNamespace(client_order_id=name, strategy=strategy)
+
+    def order(state: OrderState, seq: int) -> object:
+        return SimpleNamespace(state=state, entries=[SimpleNamespace(seq=seq)])
+
+    view = SimpleNamespace(
+        orders={
+            # Strategy a: one leg accepted, two partners refused at entries 7 and 8.
+            "a1": order(OrderState.ACKNOWLEDGED, 3),
+            "a2": order(OrderState.REFUSED, 7),
+            "a3": order(OrderState.REFUSED, 8),
+            # Strategy b: both legs accepted, so whole.
+            "b1": order(OrderState.ACKNOWLEDGED, 4),
+            "b2": order(OrderState.ACKNOWLEDGED, 5),
+        },
+        through=SimpleNamespace(seq=9),
+    )
+    legs = [leg("a1", "a"), leg("a2", "a"), leg("a3", "a"), leg("b1", "b"), leg("b2", "b")]
+    # Only strategy a's accepted leg is lone, and its cancel cites the newer refusal.
+    assert unhedged_legs(view, legs) == [("a1", 8)]  # type: ignore[arg-type]
+
+
+def test_a_takeover_of_a_journaled_plan_fires_no_stop_on_a_loss_it_cannot_read() -> None:
+    made = world()
+    # Execution@1 dies once its plan is journaled, so the takeover finds the plan in the journal.
+    killed_when(made, lambda kinds: kinds[-1:] == ["decision"])
+    made.store.refuse(("get", made.key(VALUATION_OUTPUT)))
+    result = made.send_attempt(restarted(made))
+    assert result.halt is not None and "its stage was taken over" in result.halt.reason
+    # A journaled plan shows the dead runner read the loss before it planned, so an unread loss
+    # fires nothing, as a claim's halt with a plan fires nothing.
+    assert "The day's loss could not be read" in result.halt.reason
+    assert not [k for k in made.kinds() if k.startswith("stop_")]

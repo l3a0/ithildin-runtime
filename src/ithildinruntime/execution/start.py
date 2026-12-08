@@ -57,7 +57,7 @@ One start runs in six steps.
    accepted. A send result stored first, such as the supervisor's halt once
    an order in doubt passed its deadline, is never handed out again, so no
    handler would reach that plan. `execution.send.take_over` settles it,
-   sending nothing, as the send handler's takeover does, and stores its
+   sending no new order, as the send handler's takeover does, and stores its
    lookups as this start's own, at the decision taken over. It stores no
    result, since one is stored. Its halt goes to standard error, its alarms
    page as the handler's do, and a fault it meets is returned as step 5
@@ -103,7 +103,7 @@ from ithildinruntime.journal import NOT_SENT, RowCancel
 
 from .account import Account, broker_at
 from .alarms import NOT_SETTLED
-from .order_path import lone_legs
+from .order_path import unhedged_legs
 from .runner import Runner, gone, read_claim
 from .send import take_over
 from .sync import keep_at
@@ -310,7 +310,7 @@ class StartSettle:
             found = view.orders.get(order.client_order_id)
             if found is None or found.state in _LEFT:
                 return True
-        return bool(lone_legs(view, plan))
+        return bool(unhedged_legs(view, plan))
 
     def _take(
         self,

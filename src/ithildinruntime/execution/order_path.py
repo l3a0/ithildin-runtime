@@ -248,7 +248,7 @@ __all__ = [
     "cancel_entry",
     "copy_differs",
     "judged",
-    "lone_legs",
+    "unhedged_legs",
     "quietly",
     "read_loss",
     "row_answer",
@@ -271,8 +271,10 @@ _WHOLE = frozenset(
     {OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED, OrderState.FILLED, OrderState.CANCEL_SENT}
 )
 # How long a takeover of a dead runner's send stage holds the account's lease before it starts no
-# more lookups: the lease's period, 30 seconds. Its cancels still run after it, so the whole hold
-# stays under the 70 seconds the kill switch's wait alarms at, twice the period and the margin.
+# more lookups: the lease's period, 30 seconds. That keeps an ordinary hold under the 70 seconds the
+# kill switch's wait alarms at, twice the period and the margin. It bounds only when a lookup
+# starts: one that started before it, and the cancels after it, still run, so a slow broker or
+# store can hold the lease longer, and the kill switch's wait alarm then names the holder.
 LOOKUPS_FOR = PERIOD.total_seconds()
 _CANCEL_PENDING = frozenset({OrderState.CANCEL_SENT})
 # What a broker's copy shows of an order nothing of which is left open.
@@ -957,13 +959,14 @@ class TakenOver(NamedTuple):
     - `view` is the journal read after the last step, or `None` where it could not be read.
     - `tried` names each lone leg whose cancel may have reached the broker with no answer this
       takeover holds.
-    - `down` says a store stopped answering, which paged once, so no later step was tried.
+    - `plan` is each order planned at the decision, as the journal held it before the lease was
+      taken, so a takeover whose last read failed still names every leg it took over.
     """
 
     said: tuple[str, ...]
     view: View | None
     tried: tuple[str, ...]
-    down: bool
+    plan: tuple[OrderIntent, ...]
 
 
 class RowOutcome(NamedTuple):
@@ -2120,7 +2123,7 @@ class OrderPath:
         Under the lease it journals each planned order with no `sending` entry
         `Abandoned`, then settles each order in doubt by lookup with `settle`,
         then each order left `CancelSent` with `cancel_lookup`, and then cancels
-        each accepted leg whose partner was not accepted, as `lone_legs` reads
+        each accepted leg whose partner was not accepted, as `unhedged_legs` reads
         them, whatever the kill switch reads. Abandons touch no broker, so they
         come first. No lookup starts once the lease has been held for
         `LOOKUPS_FOR` seconds, and the one it skips is named. A step that fails
@@ -2147,7 +2150,7 @@ class OrderPath:
         view = self._view()
         plan = _plan(view, at)
         if not plan:
-            return end(TakenOver(tuple(said), view, (), False))
+            return end(TakenOver(tuple(said), view, (), ()))
         try:
             said += self._take(plan[0].client_order_id, cancel=True)
         except LeaseHeld:
@@ -2180,7 +2183,7 @@ class OrderPath:
 
         def down(reason: str, tried: tuple[str, ...] = ()) -> TakenOver:
             said.append(reason)
-            return TakenOver(tuple(said), None, tried, True)
+            return TakenOver(tuple(said), None, tried, plan)
 
         try:
             view = self._view()
@@ -2244,7 +2247,7 @@ class OrderPath:
         except Halt as halt:
             return down(halt.reason)
         tried: list[str] = []
-        for name, cause in lone_legs(view, plan):
+        for name, cause in unhedged_legs(view, plan):
             try:
                 outcome = self._cancel(name, cause, keep, stage, at)
             except Outage as outage:
@@ -2265,7 +2268,7 @@ class OrderPath:
             view = self._view()
         except Halt as halt:
             return down(halt.reason, tuple(tried))
-        return TakenOver(tuple(said), view, tuple(tried), False)
+        return TakenOver(tuple(said), view, tuple(tried), plan)
 
     # The account's lease
 
@@ -3377,7 +3380,7 @@ def _plan(view: View, at: datetime) -> tuple[OrderIntent, ...]:
     return () if seq is None else view.decisions[seq].orders
 
 
-def lone_legs(
+def unhedged_legs(
     view: View, legs: tuple[OrderIntent, ...] | list[OrderIntent]
 ) -> list[tuple[str, int]]:
     """Each accepted leg whose partner was not accepted, by strategy, with its cancel's cause.

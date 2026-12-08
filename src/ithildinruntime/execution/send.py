@@ -22,7 +22,7 @@ this order. docs/architecture/06-runtime.md's
       the runner is gone, alarming once its wait passes `WAITED_LONG` and again
       each hour. A result stored is returned unchanged, so the loop keeps the
       result the runner stored.
-   2. **A gone runner's stage is taken over**, sending nothing, by `take_over`.
+   2. **A gone runner's stage is taken over**, sending no new order, by `take_over`.
       Under one hold of the account's lease, `OrderPath.take_over` abandons
       each planned order never sent, settles each order in doubt and each
       cancel left unanswered by lookup, and cancels each accepted leg whose
@@ -197,7 +197,7 @@ from .alarms import (
 from .inputs import read_inputs
 from .lease import MARGIN as LEASE_MARGIN
 from .lease import PERIOD, LeaseHeld
-from .order_path import ClockFault, OrderPath, Outage, TakenOver, Unread, lone_legs
+from .order_path import ClockFault, OrderPath, Outage, TakenOver, Unread, unhedged_legs
 from .orders import order_type, plan_orders
 from .recover import fills_since
 from .runner import Claim, Runner, claim_of, gone, read_claim
@@ -562,7 +562,7 @@ class SendStage:
             return None
 
     def _take_over(self, decision: StageDecision, key: str, at: datetime, report: Progress) -> None:
-        """Take the stage of a runner that is gone over, sending nothing, and end with its halt.
+        """Take a gone runner's stage over, sending no new order, and end with its halt.
 
         `take_over` settles the plan under the account's lease and stores the
         halt as this decision's send result before it lets the lease go. The
@@ -1029,7 +1029,8 @@ class SendStage:
             if read is None:
                 return view, False, []
             view = read
-        lone = [name for name, _ in lone_legs(view, [o for o in orders if o.strategy == strategy])]
+        mine = [o for o in orders if o.strategy == strategy]
+        lone = [name for name, _ in unhedged_legs(view, mine)]
         if not lone:
             return view, True, []
         failing = view.orders.get(orders[place].client_order_id)
@@ -1206,13 +1207,13 @@ def _took_over(
     """The halt a takeover ends with, after its alarms and the day's loss."""
     view = took.view
     if view is None:
-        standing, doubts, plan = "the journal could not be read after the takeover", [], ()
+        standing, doubts, plan = "the journal could not be read after the takeover", [], took.plan
     else:
         standing, doubts = _standing(view, at)
         seq = view.decided.get(at)
         plan = () if seq is None else view.decisions[seq].orders
     reason = (
-        f"{key} holds another call's claim, whose runner is gone, so this one sends nothing, "
+        f"{key} holds another call's claim, whose runner is gone, so this one sends no new order, "
         f"and its stage was taken over: {standing}"
     )
     if took.said:
@@ -1225,8 +1226,10 @@ def _took_over(
         )
         added = account.alarm(alarm, report) or added
     for strategy in sorted({order.strategy for order in plan}):
-        assert view is not None
-        step = _step(plan, view, at, strategy, took.tried)
+        if view is None:
+            step = _unread_step(plan, at, strategy, took.tried)
+        else:
+            step = _step(plan, view, at, strategy, took.tried)
         if step:
             alarm = TAKEN_OVER(
                 f"{account.site(step)}. After the takeover of {key}, whose runner is gone, "
@@ -1394,6 +1397,28 @@ def _step(
         and one.broker_order_id
         and (one.state is OrderState.CANCEL_SENT or one.intent.client_order_id in tried)
     ]
+    return _by_hand(names, at, unanswered)
+
+
+def _unread_step(
+    orders: tuple[OrderIntent, ...], at: datetime, strategy: str, tried: tuple[str, ...]
+) -> str:
+    """The person's step for a strategy's orders where a takeover could not read its journal.
+
+    Where each order stands is not known, so every one is named by its client
+    order id for the person to find on the broker's site. A pair gets the pair's
+    rule, with each leg whose cancel may have reached the broker counted as
+    unanswered. A lone order gets a lookup.
+    """
+    legs = [order for order in orders if order.strategy == strategy]
+    if len(legs) < 2:
+        (one,) = legs
+        return (
+            f"On the broker's site, look up {_what(one, one.client_order_id)}, since the journal "
+            "could not be read after the takeover and where it stands is not known"
+        )
+    names = [_what(order, order.client_order_id) for order in legs]
+    unanswered = [order.client_order_id for order in legs if order.client_order_id in tried]
     return _by_hand(names, at, unanswered)
 
 

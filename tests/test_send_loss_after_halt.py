@@ -401,29 +401,31 @@ def test_an_upstream_outage_passes_through_with_no_reading() -> None:
     assert FIRED not in " ".join(made.alarms.sent[paged:])
 
 
-@pytest.mark.parametrize("path", ["a-halt", "a-claim", "the-off-switch"])
+@pytest.mark.parametrize("path", ["a-halt", "a-claim", "a-claim-no-runner", "the-off-switch"])
 def test_an_outage_during_the_reading_fires_only_on_a_claim_with_no_plan(path: str) -> None:
     """An outage fires nothing, but on the claim's halt of a decision with no plan.
 
     The call that claimed it may have read the loss past its stop and died, and the latch holds
     a firing whose writes fail, so there the stop fires with no reading, as before #247.
     """
-    made = short_then(Decimal(1000) if path == "a-claim" else Decimal(1))
+    claimed = path.startswith("a-claim")
+    made = short_then(Decimal(1000) if claimed else Decimal(1))
     valuation = made.key(VALUATION_OUTPUT)
     if path == "a-halt":
         made.portfolio_halted(made.at, MISSING)
         made.store.refuse(("get", valuation))
-    elif path == "a-claim":
-        # Execution@2 claimed it on the boot before this one.
+    elif claimed:
+        # Execution@2 claimed it on the boot before this one. A process with a runner takes the
+        # stage over, and one with none only halts, and either reads the loss the same way.
         made.claimed_by(BEFORE_BOOT)
         made.store.refuse(("get", valuation))
     else:
         made.store.refuse(("get", off_switch_key(ACCOUNT, CHAN)))
     paged = len(made.alarms.sent)
-    result = made.send_attempt(made.sender(runner=ONE))
+    result = made.send_attempt(made.sender(runner=None if path == "a-claim-no-runner" else ONE))
     assert result.halt is not None
     sent = made.alarms.sent[paged:]
-    if path == "a-claim":
+    if claimed:
         assert stop_kinds(made) == ["stop_fired", "stop_stored"]
         assert made.view().stop.standing.entry.reading is None
         assert "the loss stop fired with no reading" in result.halt.reason
@@ -724,7 +726,8 @@ def test_a_settle_that_halts_reads_as_unread_and_fires_nothing(path: str) -> Non
         # Execution@2 claimed it on the boot before this one.
         made.claimed_by(BEFORE_BOOT)
         upstream = (
-            f"{key} holds another call's claim, whose runner is gone, so this one sends nothing"
+            f"{key} holds another call's claim, whose runner is gone, "
+            "so this one sends no new order"
         )
     calls: list[int] = []
 

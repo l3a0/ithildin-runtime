@@ -4,8 +4,9 @@
 for the decision, as docs/design.md's `### How a component learns of a change`
 says in item 7. A handler that had already written, such as a send stage
 between two orders, would be cut off there. So a stage may wait on the clock
-only before it writes, with one exception: the send stage's wait on a live
-runner's claim, which sends nothing and has written only what a rerun repeats
+only before it writes, with two exceptions in the send stage: its wait on a
+live runner's claim, and a takeover's wait on the account's lease another
+handler holds. Each sends nothing and has written only what a rerun repeats
 safely. Each module that waits is listed here, where a change that adds one
 meets the rule in review. The list names modules and not
 the order of their calls, so each listed stage's own tests hold that it waits
@@ -31,18 +32,20 @@ MAY_USE = {
         "execution/recover.py",
         "execution/send.py",
     },
-    # The wall clock waits on it, and so does the send stage's wait on a live runner's claim.
-    # That wait sends nothing, and before it has written only the answers the journal was owed
-    # and a loss stop's firing, which a rerun finds stored and does not repeat. The loop's
-    # `_Progress` defines it.
+    # The wall clock waits on it, and so do the send stage's wait on a live runner's claim and a
+    # takeover's wait on the account's lease. Neither wait sends anything, and before it each has
+    # written only the answers the journal was owed and a loss stop's firing, which a rerun finds
+    # stored and does not repeat. The loop's `_Progress` defines it.
     "wait_for_stop": {"adapters/clocks.py", "execution/send.py"},
-    # `core` exports it, the wall clock and the send stage's wait on a claim raise it, and the
-    # loop catches it.
+    # `core` exports it, the wall clock and the send stage's two waits raise it, and the loop
+    # catches it, as does execution's start, which runs a takeover in its own thread and stops
+    # its pass on it.
     "Stopped": {
         "adapters/clocks.py",
         "core/__init__.py",
         "core/halt.py",
         "execution/send.py",
+        "execution/start.py",
         "runtime/loop/receive.py",
     },
     # #237 item 4: only the kill switch's pass ends with a wait, and only at a take that found
@@ -134,15 +137,19 @@ def test_a_count_takes_in_a_name_imported_under_another_name() -> None:
     assert _counted(body, {"Stopped"}) == 0
 
 
-def test_the_send_stage_ends_on_a_stop_only_inside_its_wait_on_a_claim() -> None:
-    """The exception is the wait alone, so a stop never falls between two orders."""
+@pytest.mark.parametrize("wait", ["_wait_on", "take_over"])
+def test_the_send_stage_ends_on_a_stop_only_inside_its_two_waits(wait: str) -> None:
+    """The exceptions are the two waits alone, so a stop never falls between two orders.
+
+    `_wait_on` waits on a live runner's claim, and `take_over` on the account's
+    lease before its takeover acts.
+    """
     tree = ast.parse((SOURCE / "execution" / "send.py").read_text())
     names = {"wait_for_stop", "Stopped"}
-    (wait,) = [
-        node
+    waits = {
+        node.name: node
         for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "_wait_on"
-    ]
-    inside = _counted(wait, names, tree)
-    assert inside >= 2
-    assert _counted(tree, names) == inside
+        if isinstance(node, ast.FunctionDef) and node.name in ("_wait_on", "take_over")
+    }
+    assert _counted(waits[wait], names, tree) >= 2
+    assert _counted(tree, names) == sum(_counted(node, names, tree) for node in waits.values())
