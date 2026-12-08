@@ -19,6 +19,7 @@ from __future__ import annotations
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -30,6 +31,7 @@ from ithildinruntime.core import (
     VALUATION_OUTPUT,
     DecisionResult,
     Halt,
+    Stopped,
     StopState,
     caps_key,
     claim_key,
@@ -43,8 +45,11 @@ from ithildinruntime.journal import VerdictEntry
 from tests.support import gates
 from tests.support.order_world import CASH, RUN, World, caps_blob
 from tests.support.order_world import DEPLOYMENT as PAPER
-from tests.support.send_world import CHAN, SendWorld, risked, strategy
+from tests.support.recover_world import Polls
+from tests.support.send_world import BEFORE_BOOT, CHAN, ONE, SendWorld, risked, strategy
+from tests.support.send_world import TWO as EXECUTION_2
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
+from tests.support.stop_records import stops_of
 
 DAYS = [FULL, after(FULL), after(FULL, 2)]
 CLOSES = {GLD: dict(zip(DAYS, (100, 101, 100), strict=True)), USO: dict.fromkeys(DAYS, 20)}
@@ -409,13 +414,13 @@ def test_an_outage_during_the_reading_fires_only_on_a_claim_with_no_plan(path: s
         made.portfolio_halted(made.at, MISSING)
         made.store.refuse(("get", valuation))
     elif path == "a-claim":
-        key = claim_key(DEPLOYMENT, made.run, made.at)
-        made.store.put(key, b'{"token":"dead","writer":"' + b"f" * 32 + b'"}')
+        # Execution@2 claimed it on the boot before this one.
+        made.claimed_by(BEFORE_BOOT)
         made.store.refuse(("get", valuation))
     else:
         made.store.refuse(("get", off_switch_key(ACCOUNT, CHAN)))
     paged = len(made.alarms.sent)
-    result = made.send_attempt()
+    result = made.send_attempt(made.sender(runner=ONE))
     assert result.halt is not None
     sent = made.alarms.sent[paged:]
     if path == "a-claim":
@@ -434,6 +439,50 @@ def test_an_outage_during_the_reading_fires_only_on_a_claim_with_no_plan(path: s
         assert "The day's loss could not be read" in result.halt.reason
         # The outage alone pages, once.
         assert len(sent) == 1 and "did not answer" in sent[0]
+
+
+@pytest.mark.parametrize(("stop", "fires"), [(Decimal(1), True), (Decimal(1000), False)])
+def test_a_call_waiting_on_a_live_claim_reads_the_loss_once_and_fires_only_past_its_stop(
+    tmp_path: Path, stop: Decimal, fires: bool
+) -> None:
+    """Execution@2 may be sending well, so a reading inside the stop leaves it be, for #570."""
+    made = short_then(stop)
+    sent = made.submits()
+    made.claimed_by(EXECUTION_2)
+    paged = len(made.alarms.sent)
+    stage = made.sender(runner=ONE, stops=stops_of(tmp_path))
+    polls = Polls(made.clock, step=lambda number: number == 3)
+    with pytest.raises(Stopped):
+        made.send_attempt(stage, polls)
+    # One reading over three polls. Inside its stop it asks the gate at the decision's time and
+    # again at the clock's, and past it the first answer fires.
+    assert made.keeper.losses == [made.at] * (1 if fires else 2) and polls.polls == 3
+    assert made.submits() == sent
+    if fires:
+        assert stop_kinds(made) == ["stop_fired", "stop_stored"]
+        entry = made.view().stop.standing.entry
+        assert (entry.reading.loss, entry.reading.bound) == (Decimal("3.0000"), Decimal("1.0000"))
+        assert [s for s in made.alarms.sent[paged:] if FIRED in s]
+    else:
+        assert stop_kinds(made) == []
+        assert not any("loss stop" in s for s in made.alarms.sent[paged:])
+
+
+def test_a_call_waiting_on_a_live_claim_fires_nothing_on_a_loss_it_cannot_read(
+    tmp_path: Path,
+) -> None:
+    """Unlike the claim's halt with no plan, since the runner is alive and holds the plan."""
+    made = short_then()
+    made.claimed_by(EXECUTION_2)
+    made.store.refuse(("get", made.key(VALUATION_OUTPUT)))
+    paged = len(made.alarms.sent)
+    stage = made.sender(runner=ONE, stops=stops_of(tmp_path))
+    polls = Polls(made.clock, step=lambda number: number == 2)
+    with pytest.raises(Stopped):
+        made.send_attempt(stage, polls)
+    made.store.before = lambda number, op, key: None
+    assert stop_kinds(made) == []
+    assert not any("loss stop fired" in s or FIRED in s for s in made.alarms.sent[paged:])
 
 
 # 15 and 16. A wrong send row builds no broker, and the loss is read all the same.
@@ -664,8 +713,11 @@ def test_a_settle_that_halts_reads_as_unread_and_fires_nothing(path: str) -> Non
         upstream = f"{made.result_key(PORTFOLIO_STAGE)} holds a halt: {MISSING}"
     else:
         key = claim_key(DEPLOYMENT, made.run, made.at)
-        made.store.put(key, b'{"token":"dead","writer":"' + b"f" * 32 + b'"}')
-        upstream = f"{key} holds another call's claim, so this one sends nothing"
+        # Execution@2 claimed it on the boot before this one.
+        made.claimed_by(BEFORE_BOOT)
+        upstream = (
+            f"{key} holds another call's claim, whose runner is gone, so this one sends nothing"
+        )
     calls: list[int] = []
 
     def refused(report) -> None:
@@ -675,7 +727,7 @@ def test_a_settle_that_halts_reads_as_unread_and_fires_nothing(path: str) -> Non
             raise Halt("the journal still does not take the answer of order X")
 
     made.account._shared.unstored.settle = refused  # type: ignore[method-assign]
-    result = made.send_attempt()
+    result = made.send_attempt(made.sender(runner=ONE))
     suffix = (
         ". The day's loss could not be read: the journal still does not take the answer of order X"
     )
@@ -720,11 +772,10 @@ def test_step_5_still_halts_on_caps_an_order_could_not_use(rewrite, why: str) ->
 def test_a_journal_that_does_not_answer_at_the_claim_fires_nothing() -> None:
     """The claim cannot tell whether a plan exists, so it halts as an outage, as before #247."""
     made = short_then()
-    key = claim_key(DEPLOYMENT, made.run, made.at)
-    made.store.put(key, b'{"token":"dead","writer":"' + b"f" * 32 + b'"}')
+    made.claimed_by(BEFORE_BOOT)
     made.store.refuse(("*", "journal/"))
     paged = len(made.alarms.sent)
-    result = made.send_attempt()
+    result = made.send_attempt(made.sender(runner=ONE))
     assert result.halt is not None and "the journal could not be read" in result.halt.reason
     assert "fired with no reading" not in result.halt.reason
     assert made.keeper.losses == []

@@ -1,0 +1,298 @@
+"""The send stage's claim names its runner, and a live runner keeps its stage, for #570.
+
+Shadow and paper each run two execution instances, and both start each
+decision's send. The one that claims it sends, and the other waits while the
+claim's runner is alive. Every runner here is made up, on one VM and one boot.
+`ONE` is execution@1 and `TWO` is execution@2, each at its first start.
+"""
+
+from __future__ import annotations
+
+import threading
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from ithildinruntime.core import (
+    DecisionResult,
+    Lease,
+    OrderState,
+    Stopped,
+    account_lease_key,
+    claim_key,
+    decode,
+)
+from ithildinruntime.execution.alarms import CLAIM_NO_RUNNER, CLAIM_WAIT_LONG
+from ithildinruntime.execution.runner import read_claim
+from ithildinruntime.execution.send import POLL, WAITED_LONG
+from ithildinruntime.runtime.execution_worker import HELD_AFTER
+from tests.support.recover_world import Polls
+from tests.support.send_world import BOOT, CHAN, ONE, TWO, VM, SendWorld
+from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
+from tests.support.stop_records import stopped, stops_of
+
+DAYS = [FULL, after(FULL)]
+CLOSES = {GLD: {day: 100 + n for n, day in enumerate(DAYS)}, USO: {day: 20 for day in DAYS}}
+PAIR = {CHAN: {GLD: 3, USO: -5}}
+# The handler execution@2 journals under, which differs from execution@1's.
+OTHER = "f" * 32
+
+
+def ready() -> SendWorld:
+    made = SendWorld(CLOSES)
+    made.ready(close_of(FULL), PAIR)
+    return made
+
+
+def waiting(made: SendWorld, stops: Path):
+    """Execution@1's send stage, while execution@2 holds the decision's claim."""
+    made.claimed_by(TWO)
+    return made.sender(runner=ONE, stops=stops)
+
+
+def causes(made: SendWorld, kind: str) -> list[str]:
+    return [a.cause for a in made.alarms.alarms if a.cause.startswith(kind)]
+
+
+# The claim names its runner
+
+
+def test_the_claim_names_the_runner_and_the_handler_that_wrote_it() -> None:
+    made = ready()
+    result = made.send_stage(made.sender(runner=ONE))
+    assert result.halt is None
+    claim = read_claim(made.store.blobs[claim_key(DEPLOYMENT, made.run, made.at)])
+    assert claim is not None and claim.runner == ONE
+    assert claim.handler == "e" * 32
+    assert causes(made, CLAIM_NO_RUNNER.cause) == []
+
+
+def test_the_lease_names_the_runner_but_its_invocation() -> None:
+    made = ready()
+    made.account = made.fresh_account(runner=ONE)
+    key = account_lease_key(ACCOUNT)
+    held: list[Lease] = []
+    hooked = made.store.after
+
+    def kept(number: int, op: str, at: str) -> None:
+        hooked(number, op, at)
+        if at == key and op in ("create", "replace"):
+            held.append(decode(made.store.blobs[key], Lease))
+
+    made.store.after = kept
+    assert made.send_stage(made.sender(runner=ONE)).halt is None
+    taken = [lease for lease in held if lease.handler is not None]
+    assert taken
+    for lease in taken:
+        assert (lease.vm, lease.boot, lease.container, lease.restart_count) == (
+            VM,
+            BOOT,
+            "ithildin-execution-1",
+            0,
+        )
+
+
+@pytest.mark.parametrize("fact", ["vm", "boot", "container", "invocation", "restart_count"])
+def test_a_runner_missing_a_fact_claims_with_no_runner_and_alarms_naming_the_fact(
+    fact: str,
+) -> None:
+    made = ready()
+    partial = replace(ONE, **{fact: None})
+    result = made.send_stage(made.sender(runner=partial))
+    # It still sends: the claim stops a second call all the same.
+    assert result.halt is None and len(made.submits()) == 2
+    key = claim_key(DEPLOYMENT, made.run, made.at)
+    claim = read_claim(made.store.blobs[key])
+    assert claim is not None
+    assert (claim.vm, claim.boot, claim.container, claim.invocation, claim.restart_count) == (
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    assert causes(made, CLAIM_NO_RUNNER.cause) == [f"{CLAIM_NO_RUNNER.cause}:{key}:{ACCOUNT}"]
+    (page,) = [s for s in made.alarms.sent if "is claimed with no runner" in s]
+    assert fact in page
+
+
+# A live runner keeps its stage
+
+
+def test_two_instances_send_each_order_once_and_return_the_same_result(tmp_path: Path) -> None:
+    """Execution@2 starts while execution@1 sends, waits, and returns execution@1's result."""
+    made = ready()
+    stops = stops_of(tmp_path)
+    first = made.sender(runner=ONE, stops=stops)
+    second = made.sender(
+        account=made.fresh_account(writer=OTHER, runner=TWO),
+        writer=OTHER,
+        runner=TWO,
+        stops=stops,
+    )
+    key = claim_key(DEPLOYMENT, made.run, made.at)
+    polled, stored = threading.Event(), threading.Event()
+    results: dict[str, DecisionResult] = {}
+
+    def step(number: int) -> bool:
+        polled.set()
+        # Execution@2 polls until execution@1's result is stored, as two seconds apart.
+        stored.wait(10)
+        return False
+
+    polls = Polls(step=step, limit=50)
+
+    def run_second() -> None:
+        results["second"] = made.send_attempt(second, polls)
+
+    thread = threading.Thread(target=run_second)
+    started: list[int] = []
+    hooked = made.store.after
+
+    def after_claim(number: int, op: str, at: str) -> None:
+        hooked(number, op, at)
+        if op == "create" and at == key and not started:
+            # Execution@1 has its claim, and execution@2 starts before it sends.
+            started.append(number)
+            thread.start()
+            while not polled.wait(0.05) and thread.is_alive():
+                pass
+
+    made.store.after = after_claim
+    try:
+        results["first"] = made.send_stage(first)
+    finally:
+        made.store.after = hooked
+        stored.set()
+        thread.join(10)
+    assert not thread.is_alive()
+    assert results["first"].halt is None
+    assert polls.polls >= 1
+    assert results["second"] == results["first"]
+    first_leg, second_leg = sorted(made.states())
+    assert made.submits() == [first_leg, second_leg]
+    assert made.states() == {first_leg: "Acknowledged", second_leg: "Acknowledged"}
+    outcome = made.outcome(results["second"])
+    assert [o.state for o in outcome.orders] == [OrderState.ACKNOWLEDGED] * 2
+
+
+def test_a_wait_stores_nothing_and_a_stop_ends_it(tmp_path: Path) -> None:
+    made = ready()
+    stage = waiting(made, stops_of(tmp_path))
+    blobs = dict(made.store.blobs)
+    polls = Polls(made.clock, step=lambda number: number == 3)
+    with pytest.raises(Stopped):
+        made.send_attempt(stage, polls)
+    assert polls.polls == 3 and polls.timeouts == [POLL] * 3
+    assert made.store.blobs == blobs
+    assert made.submits() == []
+
+
+def test_a_result_stored_while_waiting_is_returned_unchanged(tmp_path: Path) -> None:
+    made = ready()
+    stage = waiting(made, stops_of(tmp_path))
+    # Execution@2's result, which names no outcome of this process's.
+    theirs = made.send_stage(made.sender(writer=OTHER))
+    assert theirs.halt is not None
+    made.claimed_by(TWO)
+
+    polls = Polls(made.clock)
+    assert made.send_attempt(stage, polls) == theirs
+    assert polls.polls == 0
+
+
+def test_a_runner_gone_during_the_wait_halts_and_cancels_nothing(tmp_path: Path) -> None:
+    made = ready()
+    stops = stops_of(tmp_path)
+    stage = waiting(made, stops)
+
+    def step(number: int) -> bool:
+        if number == 3:
+            # Execution@2 crashed, and the host removed its container.
+            stopped(stops, 2, TWO.invocation)  # type: ignore[arg-type]
+        return False
+
+    polls = Polls(made.clock, step=step, limit=10)
+    result = made.send_attempt(stage, polls)
+    assert polls.polls == 3
+    assert result.halt is not None
+    assert "holds another call's claim, whose runner is gone, so this one sends nothing" in (
+        result.halt.reason
+    )
+    # Nothing was sent, so there is nothing to cancel, and the halt cancels nothing of its own.
+    assert made.submits() == []
+
+
+def test_a_record_that_does_not_say_removed_keeps_the_wait(tmp_path: Path) -> None:
+    made = ready()
+    stops = stops_of(tmp_path)
+    stage = waiting(made, stops)
+    stopped(stops, 2, TWO.invocation, removed=False)  # type: ignore[arg-type]
+    polls = Polls(made.clock, step=lambda number: number == 5)
+    with pytest.raises(Stopped):
+        made.send_attempt(stage, polls)
+    assert polls.polls == 5
+
+
+def test_a_process_handed_no_runner_halts_on_another_calls_claim_and_never_waits() -> None:
+    """A backtest or a replay runs one instance, and a wait there would never end."""
+    made = ready()
+    made.claimed_by(TWO)
+    polls = Polls(made.clock)
+    result = made.send_attempt(made.sender(), polls)
+    assert result.halt is not None and polls.polls == 0
+    reason = result.halt.reason
+    assert "holds another call's claim, so this one sends nothing" in reason
+
+
+def test_a_claim_naming_no_runner_reads_as_alive(tmp_path: Path) -> None:
+    """Such as one an older release wrote."""
+    made = ready()
+    made.claimed_by(None)
+    stage = made.sender(runner=ONE, stops=stops_of(tmp_path))
+    polls = Polls(made.clock, step=lambda number: number == 2)
+    with pytest.raises(Stopped):
+        made.send_attempt(stage, polls)
+    assert polls.polls == 2
+
+
+# How long it waits before it alarms
+
+
+def test_the_wait_alarms_at_the_same_bound_as_a_held_lease() -> None:
+    assert WAITED_LONG == HELD_AFTER == 70.0
+
+
+@pytest.mark.parametrize(
+    ("polled", "alarms"),
+    [
+        # One poll below the bound: the last check reads 68 seconds waited.
+        (35, 0),
+        # At it: the last check reads 70 seconds waited, which is not past the bound.
+        (36, 0),
+        # 72 seconds is past it, and the alarm comes before the next poll.
+        (37, 1),
+        # Each hour past the first alarm alarms again, at 72 + 3600 seconds.
+        (1836, 1),
+        (1837, 2),
+    ],
+)
+def test_a_wait_alarms_past_70_seconds_and_again_each_hour(
+    tmp_path: Path, polled: int, alarms: int
+) -> None:
+    made = ready()
+    stage = waiting(made, stops_of(tmp_path))
+    start = made.clock.elapsed
+    polls = Polls(made.clock, step=lambda number: number == polled, limit=polled)
+    with pytest.raises(Stopped):
+        made.send_attempt(stage, polls)
+    assert made.clock.elapsed - start == polled * POLL
+    key = claim_key(DEPLOYMENT, made.run, made.at)
+    assert (
+        causes(made, CLAIM_WAIT_LONG.cause) == [f"{CLAIM_WAIT_LONG.cause}:{key}:{ACCOUNT}"] * alarms
+    )
+    pages = [s for s in made.alarms.sent if "has waited" in s]
+    assert len(pages) == alarms
+    for page in pages:
+        assert "ithildin-execution-2" in page and VM in page and str(TWO.invocation) in page

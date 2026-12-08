@@ -45,6 +45,18 @@ The boot id is read from `/proc/sys/kernel/random/boot_id`, which Linux writes
 fresh at each boot. A key that is missing, empty or of the wrong type, or a
 file that cannot be read, raises `SettingError`, which each command turns into
 one line and the exit code 2.
+
+Four more facts of the process's runner, which `execution.runner.Runner` holds,
+come from the environment rather than the file, so an older release, which
+refuses a key it does not know, still starts on a host that hands them in.
+Execution's unit hands in each one it checked against its pattern, and none of
+them is required, since a fact missing reads as a runner that is alive.
+
+1. `ITHILDIN_VM`, the VM's instance id, which the provisioning step writes to a
+   file only root reads.
+2. `ITHILDIN_CONTAINER`, the container's name.
+3. `INVOCATION_ID`, systemd's id of this start of the unit.
+4. `ITHILDIN_RESTARTS`, the unit's count of restarts at this start.
 """
 
 from __future__ import annotations
@@ -56,11 +68,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ithildinruntime.core import is_name
+from ithildinruntime.execution.runner import Runner
 
 from .deployment import ENVIRONMENTS, Environment, environment
 
 __all__ = [
     "BOOT_ID",
+    "RUNNER_VARIABLES",
+    "STOPS",
     "SETTINGS_VARIABLE",
     "ForwarderSettings",
     "SettingError",
@@ -72,7 +87,17 @@ __all__ = [
 ]
 
 SETTINGS_VARIABLE = "ITHILDIN_SETTINGS"
+# The environment's variables that name the process's runner, by the field each fills.
+RUNNER_VARIABLES: Mapping[str, str] = {
+    "vm": "ITHILDIN_VM",
+    "container": "ITHILDIN_CONTAINER",
+    "invocation": "INVOCATION_ID",
+    "restart_count": "ITHILDIN_RESTARTS",
+}
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+# Where execution's container sees each execution instance's folder of stop records, which
+# `runtime/units.py`'s `CONTAINER_PATHS` names too and a test holds equal.
+STOPS = Path("/run/ithildin/stops")
 _REQUIRED = (
     "environment",
     "mirror",
@@ -104,6 +129,25 @@ class Settings:
     store: Path | None = None
     pipes: Path | None = None
     lake: Path | None = None
+    # The runner's facts the environment handed in, each as given, or `None` where absent.
+    vm: str | None = None
+    container: str | None = None
+    invocation: str | None = None
+    restarts: str | None = None
+
+    @property
+    def runner(self) -> Runner:
+        """The process's runner, whose facts `Runner.whole` checks against their patterns."""
+        count = self.restarts
+        return Runner(
+            vm=self.vm,
+            boot=self.boot,
+            container=self.container,
+            invocation=self.invocation,
+            restart_count=int(count)
+            if count is not None and count.isascii() and count.isdigit()
+            else None,
+        )
 
     def release(self) -> str:
         """The session's release, as the VM resolved its pin. Read when it is needed."""
@@ -171,10 +215,21 @@ def _environment(name: str) -> Environment:
 
 def read_settings(variables: Mapping[str, str] | None = None, boot_id: Path = BOOT_ID) -> Settings:
     """The settings the file `ITHILDIN_SETTINGS` names, or a `SettingError` saying what is wrong."""
-    return _settings(_values(variables, _REQUIRED, _OPTIONAL, by_place=True), boot_id)
+    values = _values(variables, _REQUIRED, _OPTIONAL, by_place=True)
+    return _settings(values, boot_id, os.environ if variables is None else variables)
 
 
-def _settings(values: Mapping[str, str], boot_id: Path) -> Settings:
+def _runner_facts(variables: Mapping[str, str]) -> dict[str, str | None]:
+    """Each runner fact the environment holds, by its field, or `None` where absent or empty."""
+    named = {field: variables.get(variable) for field, variable in RUNNER_VARIABLES.items()}
+    facts = {field: value or None for field, value in named.items()}
+    facts["restarts"] = facts.pop("restart_count")
+    return facts
+
+
+def _settings(
+    values: Mapping[str, str], boot_id: Path, variables: Mapping[str, str] | None = None
+) -> Settings:
     place = _environment(values["environment"])
     try:
         boot = boot_id.read_text().strip()
@@ -193,6 +248,7 @@ def _settings(values: Mapping[str, str], boot_id: Path) -> Settings:
         boot=boot,
         credentials=Path(values["credentials"]) if "credentials" in values else None,
         **paths,
+        **_runner_facts(variables or {}),
     )
 
 
@@ -312,6 +368,7 @@ def read_monitoring_settings(
     worker = _settings(
         {k: v for k, v in values.items() if k not in _MONITORING_REQUIRED + _MONITORING_OPTIONAL},
         boot_id,
+        os.environ if variables is None else variables,
     )
     state = Path(values["state"])
     if not state.is_dir():

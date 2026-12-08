@@ -6,12 +6,17 @@ installs it at /usr/lib/ithildin/ithildin_host.py, which runtime/units.py's
 `HOST_SCRIPT` names. Nothing it prints starts with `ALARM `, so the forwarder
 pages none of it.
 
-1. `stopped <unit>` is every container unit's `ExecStopPost`. It records why
-   the container stopped, the unit's count of restarts and the end of that
-   start's journal, in a file root writes and only the component's group reads,
-   removes the heartbeat file, so the watchdog stops watching, and removes the
-   container by name, which a killed `docker run` client leaves running. It
-   writes through no link, since it runs as root.
+1. `stopped <unit>` is every container unit's `ExecStopPost`. It removes the
+   heartbeat file, so the watchdog stops watching, and removes the container by
+   name, which a killed `docker run` client leaves running. Only then does it
+   record why the container stopped, the unit's count of restarts and the end
+   of that start's journal, in a file root writes and only the component's
+   group reads, through no link, since it runs as root. The record says whether
+   the container is removed: true only where `docker rm --force` succeeded, or
+   found no such container, and `docker inspect` then finds none. Execution's
+   send stage reads that field, with the record's invocation and container, to
+   learn that the instance which claimed a decision has gone. A hung Docker
+   that never answers leaves no record, which reads as a runner still alive.
 2. `alarm <unit>` is every unit's `OnFailure` handler, and `docker.service`'s.
    It pages the environment's push topic with the unit, whether it restarts,
    stays down, reached its start limit or could not be read, its result and its
@@ -134,9 +139,17 @@ def unit_state(unit: str, runner: Run = run) -> dict[str, str]:
 
 
 def stop_record(
-    unit: str, environ: Mapping[str, str], restarts: str, tail: list[str], at: datetime
+    unit: str,
+    environ: Mapping[str, str],
+    restarts: str,
+    tail: list[str],
+    at: datetime,
+    removed: bool,
 ) -> dict[str, object]:
-    """What a stop record holds: why the container stopped, the restarts and the error's end."""
+    """What a stop record holds: why the container stopped, the restarts and the error's end.
+
+    `removed` says the container is gone, as `removed` checks.
+    """
     return {
         "unit": unit,
         "container": container_of(unit),
@@ -146,8 +159,29 @@ def stop_record(
         "exit_code": environ.get("EXIT_CODE", ""),
         "exit_status": environ.get("EXIT_STATUS", ""),
         "restarts": int(restarts) if restarts.isdigit() else None,
+        "removed": removed,
         "error_tail": tail,
     }
+
+
+def _none(answer: subprocess.CompletedProcess[str]) -> bool:
+    """Whether Docker's answer says it holds no such container."""
+    return "no such" in (answer.stderr or "").lower()
+
+
+def removed(container: str, runner: Run = run) -> bool:
+    """Remove `container` by name, and say whether Docker then holds none of that name.
+
+    A removal that finds no such container succeeded, since `docker run --rm`
+    removes a container that ended on its own. Docker's other answers, an
+    inspect that finds the container, and one that fails for any other reason
+    each read as not removed.
+    """
+    removal = runner(["docker", "rm", "--force", container])
+    if removal.returncode != 0 and not _none(removal):
+        return False
+    inspected = runner(["docker", "inspect", "--type", "container", container])
+    return inspected.returncode != 0 and _none(inspected)
 
 
 def write_private(path: Path, text: str, *, group: Path) -> None:
@@ -179,8 +213,10 @@ def stopped(
     beats: Path = BEATS,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> Path | None:
-    """Record why `unit`'s container stopped, then forget its heartbeat and remove its container."""
+    """Forget `unit`'s heartbeat and remove its container, then record why it stopped."""
     name = instance_of(unit)
+    (beats / name / "heartbeat").unlink(missing_ok=True)
+    gone = removed(container_of(unit), runner)
     invocation = environ.get("INVOCATION_ID", "")
     tail: list[str] = []
     if invocation:
@@ -196,7 +232,7 @@ def stopped(
         tail = read.stdout.splitlines()[-TAIL:]
     restarts = unit_state(unit, runner).get("NRestarts", "")
     at = now()
-    record = stop_record(unit, environ, restarts, tail, at)
+    record = stop_record(unit, environ, restarts, tail, at, gone)
     written: Path | None = None
     folder = stops / name
     try:
@@ -205,9 +241,7 @@ def stopped(
     except OSError as error:
         say(f"{unit}: no stop record written in {folder}: {type(error).__name__}: {error}")
         written = None
-    (beats / name / "heartbeat").unlink(missing_ok=True)
-    runner(["docker", "rm", "--force", container_of(unit)])
-    said = {k: record[k] for k in ("result", "exit_code", "exit_status", "restarts")}
+    said = {k: record[k] for k in ("result", "exit_code", "exit_status", "restarts", "removed")}
     say(f"{unit} stopped: {json.dumps(said, sort_keys=True)}, recorded in {written}")
     return written
 

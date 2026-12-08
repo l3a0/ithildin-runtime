@@ -25,7 +25,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from ithildinruntime.core import check_times, load_sessions
-from ithildinruntime.runtime import units
+from ithildinruntime.runtime import settings, units
 from ithildinruntime.runtime.deployment import (
     ENVIRONMENTS,
     SESSION_STOP,
@@ -34,6 +34,7 @@ from ithildinruntime.runtime.deployment import (
     timer_calendar,
 )
 from ithildinruntime.runtime.forwarder import RUNTIME_UNIT
+from ithildinruntime.runtime.settings import RUNNER_VARIABLES
 from ithildinruntime.runtime.supervisor.deadline import PAGE_AGAIN_LATER, STALL_AFTER_CLOSE
 from ithildinruntime.runtime.units import (
     BEATS,
@@ -274,6 +275,13 @@ def test_each_container_is_fenced_and_mounts_only_its_own(component: str) -> Non
     owns = re.findall(r"source=/run/ithildin/own/([a-z]+),target=/run/ithildin/own,readonly", start)
     assert owns == [component]
     assert start.count("source=/run/ithildin/own/") == 1
+    # Execution alone reads stop records: every execution instance's, read-only, and no other's.
+    stops = re.findall(r"source=/run/ithildin/stops/([^, ]+),target=([^, ]+)(,readonly)?", start)
+    if component == "execution":
+        expected = [f"ithildin-execution@{n}" for n in INSTANCES]
+        assert stops == [(e, f"/run/ithildin/stops/{e}", ",readonly") for e in expected]
+    else:
+        assert stops == []
     instance = "ithildin-" + component + ("-%i" if component in WORKERS else "")
     assert f"--name {instance} " in start
     assert setting(text, "ExecStartPre")[0] == f"-/usr/bin/docker rm --force {instance}"
@@ -285,15 +293,106 @@ def test_each_container_is_fenced_and_mounts_only_its_own(component: str) -> Non
     # Each worker runs the release file's digest, and the supervisor and forwarder the pin's,
     # each read and checked before `docker run`.
     source = "release/release" if component in WORKERS else "pin/pin"
+    facts = (
+        "v=$$(/usr/bin/cat /run/ithildin/host/instance 2>/dev/null); "
+        'case "$$v" in i-*[!0-9a-f]*) v=;; i-[0-9a-f]*) ;; *) v=;; esac; '
+        "n=$$(/usr/bin/systemctl show -P NRestarts %n 2>/dev/null); "
+        'case "$$n" in *[!0-9]*|"") n=;; esac; '
+        'case "$$INVOCATION_ID" in *[!0-9a-f]*|"") unset INVOCATION_ID;; esac; '
+    )
     assert start.startswith(
         "/bin/sh -c 'd=$$(/usr/bin/timeout 10 /usr/bin/python3 "
         "/usr/lib/ithildin/ithildin_host.py digest "
         f'/run/ithildin/{source}) || {{ echo "ithildin: no one sha256 digest was read '
-        f'from /run/ithildin/{source} in time" >&2; exit 2; }}; exec /usr/bin/docker run '
+        f'from /run/ithildin/{source} in time" >&2; exit 2; }}; '
+        f"{facts if component == 'execution' else ''}exec /usr/bin/docker run "
     )
     assert ' "ghcr.io/l3a0/ithildin-runtime@$$d" ' in start
     assert "--tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m" in start
     assert start.endswith(f" ithildin-{component}'")
+
+
+@pytest.mark.parametrize("component", CONTAINERS)
+def test_execution_alone_hands_its_container_its_runners_four_facts(component: str) -> None:
+    (start,) = setting(unit_file(component), "ExecStart")
+    handed = [
+        '--env "ITHILDIN_VM=$$v"',
+        '--env "ITHILDIN_CONTAINER=ithildin-execution-%i"',
+        "--env INVOCATION_ID",
+        '--env "ITHILDIN_RESTARTS=$$n"',
+    ]
+    for flag in handed:
+        assert (f" {flag} " in start) is (component == "execution"), flag
+    # Each is a variable runtime/settings.py reads, from the environment.
+    named = [flag.split()[1].strip('"').split("=")[0] for flag in handed]
+    assert named == list(RUNNER_VARIABLES.values())
+
+
+def _facts_shell(tmp_path: Path, instance: str | None, restarts: str) -> str:
+    """Execution's shell that reads its runner's facts, over a stand-in file and `systemctl`."""
+    file = tmp_path / "instance"
+    if instance is not None:
+        file.write_text(instance + "\n")
+    told = tmp_path / "restarts"
+    told.write_text(restarts + "\n")
+    systemctl = tmp_path / "systemctl"
+    systemctl.write_text(f"#!/bin/sh\nexec cat {told}\n")
+    systemctl.chmod(0o755)
+    shell = " ".join(units._runner_facts())
+    shell = shell.replace(units.INSTANCE_FILE, str(file))
+    shell = shell.replace("/usr/bin/systemctl", str(systemctl)).replace("%n", "unit")
+    shell = shell.replace("/usr/bin/cat", shutil.which("cat") or "/bin/cat")
+    return shell + ' echo "[$v][$n][${INVOCATION_ID-unset}]"'
+
+
+WHOLE = "i-0123456789abcdef0"
+
+
+@pytest.mark.parametrize(
+    ("instance", "restarts", "invocation", "said"),
+    [
+        (WHOLE, "3", "a" * 32, f"[{WHOLE}][3][{'a' * 32}]"),
+        ("i-0123; touch made", "3", "a" * 32, f"[][3][{'a' * 32}]"),
+        ('i-0"$(touch made)"', "3", "a" * 32, f"[][3][{'a' * 32}]"),
+        ("i-", "3", "a" * 32, f"[][3][{'a' * 32}]"),
+        ("x-0123", "3", "a" * 32, f"[][3][{'a' * 32}]"),
+        (None, "3", "a" * 32, f"[][3][{'a' * 32}]"),
+        (WHOLE, "3x", "a" * 32, f"[{WHOLE}][][{'a' * 32}]"),
+        (WHOLE, "", "a" * 32, f"[{WHOLE}][][{'a' * 32}]"),
+        (WHOLE, "3", "A" * 32, f"[{WHOLE}][3][unset]"),
+        (WHOLE, "3", "", f"[{WHOLE}][3][unset]"),
+    ],
+    ids=[
+        "whole",
+        "vm-with-a-command",
+        "vm-with-a-substitution",
+        "vm-prefix-alone",
+        "vm-of-another-form",
+        "no-instance-file",
+        "count-not-digits",
+        "no-count",
+        "invocation-not-hex",
+        "no-invocation",
+    ],
+)
+def test_executions_shell_hands_in_empty_each_fact_that_fails_its_pattern(
+    tmp_path: Path, instance: str | None, restarts: str, invocation: str, said: str
+) -> None:
+    shell = _facts_shell(tmp_path, instance, restarts)
+    environ = {k: v for k, v in os.environ.items() if k != "INVOCATION_ID"}
+    if invocation:
+        environ["INVOCATION_ID"] = invocation
+    done = subprocess.run(
+        ["/bin/sh", "-c", shell],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        env=environ,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == said + "\n"
+    assert not (tmp_path / "made").exists()
 
 
 def test_the_release_file_is_the_supervisors_to_write_and_every_workers_to_read() -> None:
@@ -523,7 +622,8 @@ def _load(path: Path):  # type: ignore[no-untyped-def]
 def test_the_host_script_reads_the_paths_and_names_the_units_write() -> None:
     host = _load(HOST / "ithildin_host.py")
     assert str(host.BEATS) == BEATS
-    assert str(host.STOPS) == units._STOPS
+    assert str(host.STOPS) == units._STOPS == CONTAINER_PATHS["stops"]
+    assert settings.STOPS == Path(CONTAINER_PATHS["stops"])
     assert str(host.RELEASE_FILE) == CONTAINER_PATHS["release_file"]
     assert str(host.HOST_SETTINGS.parent) == units._HOST
     assert str(host.ALARMS) == f"{units._HOST}/alarms"

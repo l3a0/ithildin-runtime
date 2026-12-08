@@ -1242,22 +1242,42 @@ each counted limit.
 **No instance sends more for a send stage whose runner died.** Before
 its broker fetch, a send stage writes a create-only claim at
 `runs/<deployment>/<run>/<decision>/execution/send/claim.json` naming
-the handler running it: its VM, boot, container, restart count and
-handler. The entry that journals its planned orders names the same
+the handler running it: its VM, boot, container, systemd invocation,
+restart count and handler. The entry that journals its planned orders names the same
 handler. A send stage that finds a claim or a planned entry it did not
 write never syncs or plans for that decision, so two instances that
 both receive its event never both plan. Another instance, or the same
 one restarted, reads the claim rather than the planned entry to find
 the runner, and takes that send stage over only once its runner is
-gone. On the runner's own VM that means the host
-shows its container gone or restarted. From another VM it means the
-runner's VM counts as gone: no supervisor instance on it has written a
-heartbeat within the limit, or the Auto Scaling group reports it
-terminated, as [An environment scales out to a cluster of three VMs](architecture/07-deployment.md#rule-11-an-environment-scales-out-to-a-cluster-of-three-vms) says. Each worker instance runs under one fixed container name, its
+gone. On the runner's own VM, the runner is gone in three cases.
+
+1. The claim names this VM and another boot, since a VM runs one boot at a time.
+2. The claim names this VM, this boot and this container, and another
+   systemd invocation, since Docker refuses a second container of one name.
+3. The claim names this VM and this boot and another container, and that
+   unit's folder of stop records holds a record of the claim's invocation
+   that says the container is removed. The host writes that only once
+   `docker rm --force` has answered and Docker holds no such container, so
+   a record of a container a hung Docker left running reads as alive.
+
+From another VM it means the runner's VM counts as gone: no supervisor
+instance on it has written a heartbeat within the limit, or the Auto
+Scaling group reports it terminated, as [An environment scales out to a cluster of three VMs](architecture/07-deployment.md#rule-11-an-environment-scales-out-to-a-cluster-of-three-vms) says. Until
+[#11](https://github.com/l3a0/ithildin-runtime/issues/11) rules on that test, a claim from another VM reads as alive, and so
+does a claim with no runner fields, a missing record and a folder that
+cannot be read. The claim and the stop record keep their formats as the group
+grows past one VM, since that test matches on the VM and boot the claim
+already names. Each worker instance runs under one fixed container name, its
 component and its number, removed when it stops, so a gone container is a fact the host reports, not a guess
 from a stopped heartbeat. A send stage whose runner is alive is left to
 it, which also covers SQS handing a second instance a copy of the
-runner's message. An instance that starts, and one that receives a
+runner's message. The instance that finds that claim stores nothing. It
+reads the day's loss once and fires the stop only on a reading past it,
+then polls every 2 seconds for the stage's result and for whether the
+runner is gone. It returns a stored result unchanged, and it alarms once
+it has waited past 70 seconds and again each hour. A process the host
+did not start, such as a backtest or a replay, is handed no runner and
+never waits, since it runs one instance. An instance that starts, and one that receives a
 send stage's event, acts in this order:
 
 1. Check the kill switch, and if it is set take the account's lease and cancel every resting order in the account, stamped or not, journaling each cancel first. Then resume or start each sort that has no `sort_done` entry, as [How a sort runs](halts-and-drills.md#how-a-sort-runs) proposes.
@@ -1266,7 +1286,7 @@ send stage's event, acts in this order:
    cancel any accepted leg of a pair whose partner is not accepted,
    and write a halt as that send stage's
    result. It does this whether or not the supervisor has already
-   written a halt there. The leg's cancel aims to land before the cancel cutoff, and one that goes late is still sent and its refusal journaled. [#211](https://github.com/l3a0/ithildin-runtime/issues/211) builds this takeover and the leg's cancel in it. Until then a send stage that finds another call's claim cancels nothing and halts naming each leg, because the other call may still be sending. The replacements and planned cancels this step settles are [#272](https://github.com/l3a0/ithildin-runtime/issues/272)'s, since no plan holds one yet.
+   written a halt there. The leg's cancel aims to land before the cancel cutoff, and one that goes late is still sent and its refusal journaled. [#571](https://github.com/l3a0/ithildin-runtime/issues/571) builds this takeover and the leg's cancel in it. Until then a send stage that finds a gone runner's claim cancels nothing and halts naming each leg. The replacements and planned cancels this step settles are [#272](https://github.com/l3a0/ithildin-runtime/issues/272)'s, since no plan holds one yet.
 3. Write its restart record, if it restarted, and carry on with the
    next decision, which plans again from the book.
 
@@ -2249,7 +2269,7 @@ Five rules keep a day of decisions safe.
       unfinished, the host restarts it within seconds, and the restarted
       execution sends nothing more for that decision, cancels any accepted leg whose
       partner was not accepted, and halts the decision, as [Who takes over a
-      dead send stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says. That cancel aims to land before the cancel cutoff, and one that goes late is still sent and its refusal journaled. [#211](https://github.com/l3a0/ithildin-runtime/issues/211) builds the restarted execution's cancel. Until then the restarted send stage cancels nothing and halts naming each leg, for a person to cancel at the broker.
+      dead send stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says. That cancel aims to land before the cancel cutoff, and one that goes late is still sent and its refusal journaled. [#571](https://github.com/l3a0/ithildin-runtime/issues/571) builds the restarted execution's cancel. Until then the restarted send stage cancels nothing and halts naming each leg, for a person to cancel at the broker.
    4. **What stays open is bounded, not undone.** A cancel that arrives after
       the cancel cutoff, or a closing auction that fills a leg only in part,
       can leave a pair with one leg filled. The risk gate checks each leg

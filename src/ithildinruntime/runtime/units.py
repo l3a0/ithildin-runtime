@@ -23,26 +23,36 @@ writes, so the timers, the restart caps and the mounts have one source.
    root, no privilege gain, `--init` so a signal reaches its process, and no
    host network, process ids or IPC. It mounts its own directories and no
    other's, and `--pull never` runs only an image the pin check already pulled.
-4. **Which image.** The supervisor's and the forwarder's units run the digest
+   The one exception is execution's, which mounts every execution instance's
+   folder of stop records read-only, so its send stage can read whether the
+   instance that claimed a decision has gone.
+4. **Execution's runner.** Execution's start command hands its container four
+   facts of the process, each checked against a pattern and double-quoted, so
+   its send stage's claim names its runner: the VM's instance id, read from
+   the file under `/run/ithildin/host` the provisioning step writes and only
+   root reads, the container's name, systemd's `INVOCATION_ID` passed through
+   by name, and the unit's count of restarts. A fact that fails its check is
+   handed in empty, and the claim then names no runner.
+5. **Which image.** The supervisor's and the forwarder's units run the digest
    in the pin file. Each worker's runs the digest on the first line of the local
    release file, which the supervisor writes once its hold check is done. Root
    reads each through the host script's `digest`, which ends the unit with 2 on
    anything but one `sha256:` digest in a regular file.
-5. **Restarts.** Every unit with a cap restarts on failure, which includes an
+6. **Restarts.** Every unit with a cap restarts on failure, which includes an
    exit by a signal, since `docker run` then ends with 128 and the signal's
    number. `RESTARTS` holds each cap N, and `StartLimitBurst` is N + 1, because
    the burst counts the first start. Execution's units have no start limit,
    restart on any exit, and back off from 5 seconds to 5 minutes, so a crash
    loop restarts about 12 times an hour, which the handler pages once an hour
    while each read of its state gets the same answer.
-6. **The handlers.** Every unit and `docker.service` start
+7. **The handlers.** Every unit and `docker.service` start
    `ithildin-alarm@<unit>.service` on each failure, a restarted one included,
    and each container's unit records why it stopped through its
    `ExecStopPost`. Both run `HOST_SCRIPT`, which `host/ithildin_host.py` is.
-7. **The timers and the boot.** The start timer runs at `timer_calendar()`,
+8. **The timers and the boot.** The start timer runs at `timer_calendar()`,
    the stop timer at `stop_calendar()`, and a boot inside that window on a
    weekday starts the run's units.
-8. **The provisioning step, on AWS alone.** An environment on AWS gets seven
+9. **The provisioning step, on AWS alone.** An environment on AWS gets seven
    more units, which run `PROVISION_SCRIPT`, `host/ithildin_provision.py`:
    the settings writer, the firewall rules, the credential writer and its
    timer every `CREDENTIAL_INTERVAL`, the pin check, the launch hook, and the
@@ -77,6 +87,7 @@ __all__ = [
     "CREDENTIAL_INTERVAL",
     "HOST_SCRIPT",
     "INSTANCES",
+    "INSTANCE_FILE",
     "PROVISION_SCRIPT",
     "PROVISION_TIMEOUTS",
     "RESTARTS",
@@ -173,7 +184,10 @@ CONTAINER_PATHS: Mapping[str, str] = {
     "store": f"{_LOCAL}/store",
     "pipes": f"{_LOCAL}/pipes",
     "lake": f"{_LOCAL}/lake",
+    "stops": _STOPS,
 }
+# The file the provisioning step writes the VM's instance id to, which only root reads.
+INSTANCE_FILE = f"{_HOST}/instance"
 
 HOST_SCRIPT = "/usr/lib/ithildin/ithildin_host.py"
 PROVISION_SCRIPT = "/usr/lib/ithildin/ithildin_provision.py"
@@ -209,6 +223,8 @@ class _Container:
     mounts: tuple[_Mount, ...]
     groups: tuple[str, ...] = field(default=())
     beats: bool = True
+    # Whether the start command hands the container its runner's facts, execution's alone.
+    runner: bool = False
 
     @property
     def unit(self) -> str:
@@ -256,7 +272,21 @@ def _containers(place: Environment) -> tuple[_Container, ...]:
             mounts.append(_Mount(f"{_STATE}/ithildin-monitoring@%i", _STATE, writes=True))
             mounts.append(_Mount(_FORWARDER, _FORWARDER))
             groups = (str(USERS["forwarder"]),)
-        made.append(_Container(component, True, f"{_RELEASE}/release", (*mounts, *local), groups))
+        if component == "execution":
+            # Every instance's stop records, which say a claim's runner was removed.
+            for n in INSTANCES:
+                folder = f"{_STOPS}/ithildin-execution@{n}"
+                mounts.append(_Mount(folder, folder))
+        made.append(
+            _Container(
+                component,
+                True,
+                f"{_RELEASE}/release",
+                (*mounts, *local),
+                groups,
+                runner=component == "execution",
+            )
+        )
     made.append(
         _Container(
             "forwarder",
@@ -325,11 +355,39 @@ def _digest_check(path: str, command: str = "", bound: str = "/usr/bin/timeout 1
     return [f'd=$({limit}{command or _COMMAND} digest {path}) || {{ echo "{said}" >&2; exit 2; }};']
 
 
+def _runner_facts() -> list[str]:
+    """Shell that reads execution's runner facts, each emptied where it fails its pattern.
+
+    `v` is the VM's instance id, `n` the unit's count of restarts, and a malformed
+    `INVOCATION_ID` is unset, so `--env INVOCATION_ID` hands in none. The send
+    stage checks each fact's whole pattern again, so this check keeps only a
+    value of the right characters out of the container's environment.
+    """
+    return [
+        f"v=$(/usr/bin/cat {INSTANCE_FILE} 2>/dev/null);",
+        'case "$v" in i-*[!0-9a-f]*) v=;; i-[0-9a-f]*) ;; *) v=;; esac;',
+        "n=$(/usr/bin/systemctl show -P NRestarts %n 2>/dev/null);",
+        'case "$n" in *[!0-9]*|"") n=;; esac;',
+        'case "$INVOCATION_ID" in *[!0-9a-f]*|"") unset INVOCATION_ID;; esac;',
+    ]
+
+
 def _docker_run(place: Environment, box: _Container) -> str:
     """The shell line that runs `box`'s container attached, by `exec`, as the unit's process."""
     uid = USERS[box.component]
+    facts = (
+        [
+            '--env "ITHILDIN_VM=$v"',
+            f'--env "ITHILDIN_CONTAINER={box.container}"',
+            "--env INVOCATION_ID",
+            '--env "ITHILDIN_RESTARTS=$n"',
+        ]
+        if box.runner
+        else []
+    )
     words = [
         *_digest_check(box.image_file),
+        *(_runner_facts() if box.runner else []),
         "exec",
         _DOCKER,
         "run",
@@ -348,6 +406,7 @@ def _docker_run(place: Environment, box: _Container) -> str:
         "--tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m",
         "--env HOME=/tmp",
         f"--env ITHILDIN_SETTINGS={CONTAINER_PATHS['settings']}",
+        *facts,
         *(mount.flag() for mount in box.mounts),
         f'"{place.image}@$d"',
         f"ithildin-{box.component}",

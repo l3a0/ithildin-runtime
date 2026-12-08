@@ -45,7 +45,9 @@ class Runner:
     handler read. Every other command answers by its first two words.
     """
 
-    def __init__(self, answers: dict[tuple[str, ...], tuple[int, str]] | None = None) -> None:
+    def __init__(
+        self, answers: dict[tuple[str, ...], tuple[int, str] | tuple[int, str, str]] | None = None
+    ) -> None:
         self.calls: list[list[str]] = []
         # The target always names its services, none of them running unless a test says so.
         members = ("systemctl", "show", "--property=ConsistsOf")
@@ -59,8 +61,8 @@ class Runner:
     def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
         key = tuple(argv[:3]) if argv[:2] == ["systemctl", "show"] else tuple(argv[:2])
-        code, out = self.answers.get(key, (0, ""))
-        return subprocess.CompletedProcess(argv, code, out, "")
+        code, out, *err = self.answers.get(key, (0, ""))
+        return subprocess.CompletedProcess(argv, code, out, err[0] if err else "")
 
 
 def new_york(year: int, month: int, day: int, hour: int, minute: int = 0) -> datetime:
@@ -297,6 +299,7 @@ def test_a_stop_records_why_with_the_restarts_and_the_errors_end(
                 0,
                 "NRestarts=2\nActiveState=deactivating\n",
             ),
+            ("docker", "inspect"): GONE,
         }
     )
     environ = {
@@ -330,6 +333,7 @@ def test_a_stop_records_why_with_the_restarts_and_the_errors_end(
         "exit_code": "exited",
         "exit_status": "137",
         "restarts": 2,
+        "removed": True,
         "error_tail": [f"line {n}" for n in range(20, 60)],
     }
     # Root owns it, and the group that owns the folder, the component's, reads it.
@@ -338,9 +342,13 @@ def test_a_stop_records_why_with_the_restarts_and_the_errors_end(
     assert owners == [(0 if os.geteuid() == 0 else -1, gid)]
     assert written.stat().st_gid == gid
     assert not list((stops / "ithildin-data@1").glob("*.part"))
-    # The watchdog stops watching, and the container a killed client left is removed.
+    # The watchdog stops watching, and the container a killed client left is removed, and
+    # checked gone, before anything is read for the record.
     assert not (beats / "ithildin-data@1" / "heartbeat").exists()
-    assert runner.calls[-1] == ["docker", "rm", "--force", "ithildin-data-1"]
+    assert runner.calls[:2] == [
+        ["docker", "rm", "--force", "ithildin-data-1"],
+        ["docker", "inspect", "--type", "container", "ithildin-data-1"],
+    ]
 
 
 def test_a_link_planted_where_the_record_is_written_is_refused_and_its_target_untouched(
@@ -378,7 +386,43 @@ def test_a_stop_with_no_record_folder_still_forgets_the_beat_and_removes_the_con
         beats=tmp_path / "beat",
     )
     assert written is None
-    assert runner.calls[-1] == ["docker", "rm", "--force", "ithildin-supervisor"]
+    assert runner.calls[0] == ["docker", "rm", "--force", "ithildin-supervisor"]
+
+
+# Docker's answer to an inspect of a container it does not hold.
+GONE = (1, "", "Error: No such container: ithildin-data-1\n")
+
+
+@pytest.mark.parametrize(
+    ("removal", "inspected", "gone", "inspects"),
+    [
+        ((0, ""), GONE, True, True),
+        # `docker run --rm` removed a container that ended, so the removal finds none.
+        ((1, "", "Error response from daemon: No such container: x\n"), GONE, True, True),
+        # A Docker that refuses the removal for another reason leaves the container.
+        ((1, "", "Error response from daemon: cannot remove container\n"), GONE, False, False),
+        # The inspect still finds it, as a removal that raced a start can leave.
+        ((0, ""), (0, "[{}]"), False, True),
+        # A Docker that does not answer the inspect proves nothing.
+        ((0, ""), (1, "", "Cannot connect to the Docker daemon\n"), False, True),
+    ],
+    ids=["removed", "already-gone", "refused", "still-there", "inspect-fails"],
+)
+def test_a_stop_record_says_removed_only_once_docker_holds_no_such_container(
+    tmp_path: Path, removal, inspected, gone: bool, inspects: bool
+) -> None:
+    stops, beats = _stop_folders(tmp_path)
+    runner = Runner({("docker", "rm"): removal, ("docker", "inspect"): inspected})
+    written = host.stopped(
+        "ithildin-data@1.service",
+        environ={"INVOCATION_ID": "abcdef0123"},
+        runner=runner,
+        stops=stops,
+        beats=beats,
+    )
+    assert written is not None
+    assert json.loads(written.read_text())["removed"] is gone
+    assert any(call[:2] == ["docker", "inspect"] for call in runner.calls) is inspects
 
 
 # 2. The OnFailure handler

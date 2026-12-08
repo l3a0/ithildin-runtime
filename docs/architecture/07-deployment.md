@@ -58,7 +58,7 @@ flowchart TB
         wd -. "kernel file change events" .-> creds
 
         
-        creds -. "each container mounts only its own" .-> ctrs
+        creds -. "each container mounts only its own credentials" .-> ctrs
         mirror --> data
     end
     asg["Auto Scaling group"]
@@ -515,7 +515,7 @@ A watchdog on the host watches each worker's local heartbeat file with the kerne
 
 #### What happens when a container fails or is killed
 
-The flowchart below draws a unit that has a start limit. Each unit's stop handler, `ExecStopPost`, runs on the host and records why the container stopped, for the restart record [Each blob names what made it](../design.md#rule-5-each-blob-names-what-made-it) describes. It writes the unit's result, its exit code, its count of restarts and the last 40 lines of that start's journal, which hold the end of the container's error output, to `/run/ithildin/stops/<unit>/`. Root owns that folder and each record, and only the component's group reads them, and the handler writes through no link, so nothing the component's user plants there can turn root's write onto another file. Uploading that as the restart record under `restarts/` has no reader yet, so it stays with [#11](https://github.com/l3a0/ithildin-runtime/issues/11). The flowchart leaves out the alarm a restarted supervisor sends, which [How a failure reaches the owner](#how-a-failure-reaches-the-owner) names.
+The flowchart below draws a unit that has a start limit. Each unit's stop handler, `ExecStopPost`, runs on the host and records why the container stopped, for the restart record [Each blob names what made it](../design.md#rule-5-each-blob-names-what-made-it) describes. It first removes the container with `docker rm --force` and asks `docker inspect` whether Docker still holds it. It then writes the unit's result, its exit code, systemd's invocation id of that start, its count of restarts, whether the container is removed and the last 40 lines of that start's journal, which hold the end of the container's error output, to `/run/ithildin/stops/<unit>/`. The record says the container is removed only where both answers say Docker holds no such container, so a record of a container a hung Docker left running says it is not. Execution mounts every execution instance's folder read-only, because the send stage reads it to tell whether another instance's runner is gone, as [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says. Root owns that folder and each record, and only the component's group reads them, and the handler writes through no link, so nothing the component's user plants there can turn root's write onto another file. Uploading that as the restart record under `restarts/` has no reader yet, so it stays with [#11](https://github.com/l3a0/ithildin-runtime/issues/11). The flowchart leaves out the alarm a restarted supervisor sends, which [How a failure reaches the owner](#how-a-failure-reaches-the-owner) names.
 
 The figure below is a C4 dynamic diagram.
 
@@ -687,6 +687,8 @@ Five things follow.
    refreshes inside that directory before the credentials expire, so a
    mounted directory sees each new file. Only execution's credential
    reads the broker key, which is fetched into memory and never mounted.
+   Execution also mounts each execution instance's folder of stop
+   records, read-only, which holds no credential.
    Each container's error output reaches the journal under its own unit,
    and the stop handler keeps the end of it in a directory of the
    container's user, readable by that user alone.
@@ -907,7 +909,7 @@ Slice 1 runs each environment's one VM in an Auto Scaling group of one, which re
 The items below describe the cluster. These parts of them hold for the group of one as well:
 
 - The first, second, fourth, sixth and seventh items.
-- The third's test of whether a runner's VM has gone.
+- The third's test of whether a runner's VM has gone, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) rules on it. Until then a send stage reads a claim from another VM as alive, which in a group of one is a VM the group replaced, so its replacement waits on that claim rather than take the stage over.
 - The third's self-fence, a VM stopping its own units when its supervisor instances find their own last heartbeat past the limit.
 
 #### Item 1: how a lost VM is replaced

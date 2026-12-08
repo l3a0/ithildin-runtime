@@ -31,7 +31,7 @@ from ithildinruntime.core import Alarm, BeforeClose, Mode
 from ithildinruntime.runtime import entry
 from ithildinruntime.runtime.alarms import SETTING
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS
-from ithildinruntime.runtime.settings import SettingError, read_settings
+from ithildinruntime.runtime.settings import STOPS, SettingError, read_settings
 
 COMMANDS = {f"ithildin-{w}": f"{w}_main" for w in (*WORKERS, "supervisor", "forwarder")}
 BIN = Path(sys.executable).parent
@@ -827,6 +827,12 @@ def test_a_command_on_one_machine_builds_a_folder_pipes_and_its_rows_time_server
     assert (tmp_path / "pipes" / f"{component}.pipe").is_fifo()
     assert (worker.mode, worker.deployment, worker.account) == (Mode.SHADOW, "ci", "ci1")
     assert parts.measured is True
+    # Execution alone names its runner on its claim, and reads the host's stop records.
+    if component == "execution":
+        assert (parts.runner, parts.stops) == (settings.runner, STOPS)
+        assert parts.runner is not None and parts.runner.boot == settings.boot
+    else:
+        assert (parts.runner, parts.stops) == (None, None)
     if component in ("data", "execution", "monitoring"):
         names = [server.name for server in parts.servers._servers]  # type: ignore[union-attr]
         assert names == ["192.0.2.1", "192.0.2.2"]

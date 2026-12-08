@@ -76,6 +76,40 @@ class Waits:
         raise AssertionError("a clock in a test waits for nothing")
 
 
+class Polls(Waits):
+    """The report a handler that waits on another call's claim is handed, which counts its polls.
+
+    Each poll moves `clock`'s elapsed reading by the poll's timeout, as a wait
+    of that long would, then runs `step` with the poll's number. `step` returns
+    whether a stop was asked. A wait past `limit` polls fails the test rather
+    than running for ever.
+    """
+
+    def __init__(
+        self,
+        clock: object | None = None,
+        step: Callable[[int], bool | None] | None = None,
+        limit: int = 10_000,
+    ) -> None:
+        super().__init__()
+        self.clock = clock
+        self.step = step
+        self.limit = limit
+        self.timeouts: list[float] = []
+
+    @property
+    def polls(self) -> int:
+        return len(self.timeouts)
+
+    def wait_for_stop(self, timeout: float) -> bool:
+        self.timeouts.append(timeout)
+        if self.polls > self.limit:
+            raise AssertionError(f"the handler polled more than {self.limit} times")
+        if self.clock is not None:
+            self.clock.elapsed += timeout  # type: ignore[attr-defined]
+        return bool(self.step(self.polls)) if self.step is not None else False
+
+
 @dataclass
 class RecoverWorld(SimWorld):
     # The release and the strategy configuration the stage runs under.
@@ -227,4 +261,4 @@ class RecoverWorld(SimWorld):
         self.store.put(caps_key(ACCOUNT), caps_blob(caps, ACCOUNT, self.caps_top))
 
 
-__all__ = ["FILES", "HASHES", "RELEASE", "RecoverWorld", "Waits"]
+__all__ = ["FILES", "HASHES", "RELEASE", "Polls", "RecoverWorld", "Waits"]

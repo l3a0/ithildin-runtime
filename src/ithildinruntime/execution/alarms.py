@@ -13,7 +13,9 @@ from ithildinruntime.core import EXPLAIN, STATUS, Clears, Kind
 
 __all__ = [
     "ANSWER_REFUSED",
+    "CLAIM_NO_RUNNER",
     "CLAIM_TAKEN",
+    "CLAIM_WAIT_LONG",
     "CLOSE_READ",
     "HELD",
     "IN_DOUBT",
@@ -97,6 +99,20 @@ CLAIM_TAKEN = Kind(
     "execution.claim-taken",
     _ORDER,
     "The send stage's claim on a decision is another call's",
+    EXPLAIN,
+    Clears.BY_MODE,
+)
+CLAIM_WAIT_LONG = Kind(
+    "execution.claim-wait-long",
+    _ORDER,
+    "The send stage waits more than 70 seconds on a live call's claim",
+    STATUS,
+    Clears.BY_MODE,
+)
+CLAIM_NO_RUNNER = Kind(
+    "execution.claim-no-runner",
+    _ORDER,
+    "The send stage's claim names no runner",
     EXPLAIN,
     Clears.BY_MODE,
 )

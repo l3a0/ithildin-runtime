@@ -9,19 +9,36 @@ plan, and the day's loss still read at the decision's own time. Then it works in
 this order. docs/architecture/06-runtime.md's
 `### Phase 3: send` says why each step comes where it does.
 
-1. **The claim**, at `core.claim_key`, naming this process's writer and a token
-   of this call. A claim already there that this call did not write halts, after
-   the answers this process owes the journal, a view of the journal, an alarm for
-   each order in doubt, and the day's loss, so the halt names where each planned
-   order stands and the loss. That view comes before any input is read, so an
-   unreadable snapshot hides no order. Where the loss cannot be read and the
-   journal holds no plan of the decision, the stop fires with no reading,
-   since the call that claimed it may have read the loss past its stop and
-   died before its firing was stored, and so does a store that does not
-   answer that reading, since the latch holds a firing whose writes fail. A
-   journal that does not answer halts the claim as an outage, and a settle
-   that halts fires nothing. A run that builds no broker for this stage writes
-   no claim, since it sends nothing.
+1. **The claim**, at `core.claim_key`, an `execution.runner.Claim` naming this
+   process's writer, a token of this call, and the runner the host handed in:
+   its VM, boot, container, systemd invocation and restart count. A process
+   that knows some of those facts and not all writes a claim with no runner
+   fields, and alarms. A claim already there that this call did not write is
+   another call's, and `execution.runner.gone` reads whether its runner is
+   gone.
+   1. **A live runner keeps its stage.** This call stores nothing. It reads the
+      day's loss once and fires the stop only on a reading past it. It then
+      polls every `POLL` seconds for the decision's send result and for whether
+      the runner is gone, alarming once its wait passes `WAITED_LONG` and again
+      each hour. A result stored is returned unchanged, so the loop keeps the
+      result the runner stored.
+   2. **A gone runner's decision halts**, after the answers this process owes
+      the journal, a view of the journal, an alarm for each order in doubt,
+      and the day's loss, so the halt names where each planned order stands
+      and the loss. It cancels nothing. That view comes before any input is
+      read, so an unreadable snapshot hides no order. Where the loss cannot be
+      read and the journal holds no plan of the decision, the stop fires with
+      no reading, since the call that claimed it may have read the loss past
+      its stop and died before its firing was stored, and so does a store that
+      does not answer that reading, since the latch holds a firing whose writes
+      fail. A journal that does not answer halts the claim as an outage, and a
+      settle that halts fires nothing. #571 replaces this halt with a takeover.
+   3. **A process the host did not start**, a backtest, a replay or a test,
+      is handed no runner, and halts on another call's claim as on a gone
+      runner's. It runs one instance, so it never waits.
+
+   A run that builds no broker for this stage writes no claim, since it sends
+   nothing.
 2. Each input's result in the row's order, each halt passed on, and then the
    snapshot, the constraints, the targets, and recover's book, valuation and
    caps, all read before any file of this stage's is stored.
@@ -83,10 +100,10 @@ A result holds a halt or an outcome, never both.
 
 from __future__ import annotations
 
-import json
 import secrets
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import NamedTuple, Protocol
 
 from ithildinruntime.core import (
@@ -128,6 +145,7 @@ from ithildinruntime.core import (
     StageDecision,
     StageKind,
     StageRun,
+    Stopped,
     Storage,
     StrategyConfig,
     StrategyEnd,
@@ -137,6 +155,7 @@ from ithildinruntime.core import (
     Valuation,
     broker_read_key,
     claim_key,
+    encode,
     error_name,
     held,
     load_sessions,
@@ -150,15 +169,24 @@ from ithildinruntime.core.broker_step import leg_name, pair_step
 from ithildinruntime.journal import DOUBTFUL, NOT_SENT, DecisionEntry, View
 
 from .account import Account, broker_at
-from .alarms import CLAIM_TAKEN, LEGS_STAND, NOTHING_SENT, OTHER_PLAN
+from .alarms import (
+    CLAIM_NO_RUNNER,
+    CLAIM_TAKEN,
+    CLAIM_WAIT_LONG,
+    LEGS_STAND,
+    NOTHING_SENT,
+    OTHER_PLAN,
+)
 from .inputs import read_inputs
-from .lease import LeaseHeld
+from .lease import MARGIN as LEASE_MARGIN
+from .lease import PERIOD, LeaseHeld
 from .order_path import ClockFault, OrderPath, Outage, Unread
 from .orders import order_type, plan_orders
 from .recover import fills_since
+from .runner import Claim, Runner, claim_of, gone, read_claim
 from .sync import Keep, journal_read, keeper, read_broker, recorded
 
-__all__ = ["MARGIN", "OUTCOME_OUTPUT", "SendStage"]
+__all__ = ["MARGIN", "OUTCOME_OUTPUT", "POLL", "WAITED_LONG", "SendStage"]
 
 # The format of the stage's outcome file, its broker read and its result header. Format 2's
 # broker read holds the records read, which format 1's does not.
@@ -168,6 +196,14 @@ OUTCOME_OUTPUT = "outcome"
 # leg's gate check comes after every earlier leg's send, and this is the order path's own bound
 # on one pass of a submit's checks. Nothing has measured a send yet, as #133's ruling says.
 MARGIN = timedelta(seconds=5)
+# The seconds between two polls of a call that waits on a live runner's claim.
+POLL = 2.0
+# How long a call waits on a live runner's claim before it alarms: twice the lease's period
+# and its margin, 70 seconds, as `runtime.execution_worker.HELD_AFTER` is. That is one broker
+# call for a live send, and at most 35 seconds before a dead holder's lease can be taken
+# over, twice over. It alarms again each `REPEAT` it goes on waiting.
+WAITED_LONG = 2 * (PERIOD + LEASE_MARGIN).total_seconds()
+REPEAT = 3600.0
 
 
 class _Item(Protocol):
@@ -197,6 +233,9 @@ class SendStage:
     the row reads to the configuration hashes the stage table gives it.
     `wait` waits for both time servers' first answers, up to its own bound,
     and does nothing where the clock is not measured. It has no default.
+    `runner` is the process's runner as the host handed it in, and `None` for
+    a process the host did not start, which never waits on another call's
+    claim. `stops` is the folder of each execution instance's stop records.
     """
 
     def __init__(
@@ -216,8 +255,12 @@ class SendStage:
         release: str,
         config_hashes: Mapping[str, str],
         wait: Callable[[], object],
+        runner: Runner | None = None,
+        stops: Path | None = None,
     ) -> None:
         self._account = account
+        self._runner = runner
+        self._stops = stops
         self._brokers = brokers
         self._wait = wait
         self._storage = storage
@@ -244,13 +287,14 @@ class SendStage:
         try:
             outcome = self._sent(decision, item.decision_at, report)
             ref = decision.put(OUTCOME_OUTPUT, SendOutcome, (outcome,))
+        except _Stored as stored:
+            # A live runner's result, which the loop keeps as it is stored.
+            return stored.result
         except Halt as halt:
             return decision.halted(halt)
         return decision.done(ref)
 
-    def _sent(
-        self, decision: StageDecision, at: datetime, report: Callable[[], None]
-    ) -> SendOutcome:
+    def _sent(self, decision: StageDecision, at: datetime, report: Progress) -> SendOutcome:
         account, brokers = self._account, self._brokers
         fault = self._clock_fault(report)
         if not isinstance(brokers, Halt) and fault is None:
@@ -399,14 +443,93 @@ class SendStage:
 
     # Step 1
 
-    def _claim(self, at: datetime, report: Callable[[], None]) -> None:
+    def _claim(self, at: datetime, report: Progress) -> None:
+        """Write this call's claim, or wait on a live runner's, or halt on a gone runner's.
+
+        A live runner's stored result ends the wait by `_Stored`, which only
+        `__call__` catches.
+        """
         key = claim_key(self._deployment, self._run.run, at)
-        mark = {"token": secrets.token_hex(16), "writer": self._writer}
-        data = json.dumps(mark, sort_keys=True, separators=(",", ":")).encode()
-        claimed = self._storage.claim(key, data)
+        runner = self._runner
+        claim = claim_of(secrets.token_hex(16), self._writer, runner)
+        if runner is not None and not runner.whole:
+            # Only the names of the facts, never their values.
+            missing = ", ".join(runner.missing)
+            self._account.alarm(
+                CLAIM_NO_RUNNER(
+                    f"{key} is claimed with no runner, since the host handed in no well formed "
+                    f"{missing}. Another instance reads the claim's runner as alive and waits",
+                    scope=key,
+                ),
+                report,
+            )
+        claimed = self._storage.claim(key, encode(claim))
         report()
         if claimed:
             return
+        if runner is not None:
+            self._wait_on(key, at, report)
+        self._taken(key, at, report, ended=runner is not None)
+
+    def _found(self, key: str) -> tuple[bool, Claim | None]:
+        """Whether the claim at `key` was read, and the claim it holds where it names a runner."""
+        try:
+            data = self._storage.find_blob(key)
+        except Halt:
+            return False, None
+        return data is not None, None if data is None else read_claim(data)
+
+    def _wait_on(self, key: str, at: datetime, report: Progress) -> None:
+        """Wait while the claim's runner is alive, and return once it is gone.
+
+        A runner gone at once returns before anything is read. Otherwise it
+        stores nothing. It reads the day's loss once, firing the stop only on a
+        reading past it, since a live runner may be sending well. A result
+        stored ends the wait with `_Stored`, whether or not the runner lives, as
+        the loop keeps what is stored. A stop asked ends it with `Stopped`.
+        """
+        read, claim = self._found(key)
+        if gone(claim, self._runner, self._stops):
+            return
+        where = (self._deployment, self._run.run, at)
+        try:
+            self._account.settle(report)
+            self._account.loss(
+                where, self._strategies, report, after=f"{key} holds a live call's claim"
+            )
+        except Halt:
+            # An unread loss, an outage and a firing each page or are journaled where they
+            # need to, and the runner reads the fired stop before its next order.
+            pass
+        result = result_key(self._deployment, self._run.run, at, self._run.stage)
+        started = self._clock.monotonic()
+        alarmed: float | None = None
+        while True:
+            stored = self._stored(result, at)
+            if stored is not None:
+                raise _Stored(stored)
+            if not read:
+                read, claim = self._found(key)
+            if gone(claim, self._runner, self._stops):
+                return
+            waited = self._clock.monotonic() - started
+            if waited > WAITED_LONG and (alarmed is None or waited - alarmed >= REPEAT):
+                alarmed = waited
+                long = CLAIM_WAIT_LONG(_waiting(key, claim, waited), scope=key)
+                self._account.alarm(long, report)
+            report()
+            if report.wait_for_stop(POLL):
+                raise Stopped(f"asked to stop while waiting on the claim at {key}")
+
+    def _stored(self, key: str, at: datetime) -> DecisionResult | None:
+        """The send result stored at `key`, or `None` where none is, or it cannot be read yet."""
+        try:
+            return self._storage.read_result(key, at)
+        except Halt:
+            return None
+
+    def _taken(self, key: str, at: datetime, report: Progress, *, ended: bool) -> None:
+        """Halt on another call's claim, naming where each planned order stands and the loss."""
         account = self._account
         account.settle(report)
         view = account.view(report)
@@ -417,7 +540,8 @@ class SendStage:
                 f"{doubt}, and {key} holds another call's claim", scope=f"{key}#{number}"
             )
             added = account.alarm(alarm, report) or added
-        reason = f"{key} holds another call's claim, so this one sends nothing: {said}"
+        whose = ", whose runner is gone" if ended else ""
+        reason = f"{key} holds another call's claim{whose}, so this one sends nothing: {said}"
         loss = self._loss_after(
             reason,
             at,
@@ -870,6 +994,29 @@ class SendStage:
             return None
 
 
+class _Stored(Exception):  # noqa: N818 - not an error: a result to return
+    """A live runner's send result, which ends a wait and is returned as it is stored."""
+
+    def __init__(self, result: DecisionResult) -> None:
+        super().__init__("a live runner stored the decision's send result")
+        self.result = result
+
+
+def _waiting(key: str, claim: Claim | None, waited: float) -> str:
+    """What the alarm on a long wait says: the claim and how long this call has waited."""
+    if claim is None:
+        named = "a claim that names no runner"
+    else:
+        named = (
+            f"the claim of handler {claim.handler} in {claim.container} on {claim.vm}, "
+            f"invocation {claim.invocation}"
+        )
+    return (
+        f"{key} holds {named}, whose runner reads as alive, and this call has waited "
+        f"{waited:.0f} seconds for its send result, storing nothing"
+    )
+
+
 class _OtherPlan(Exception):
     """A plan of this decision in the journal that is not this stage's."""
 
@@ -1042,7 +1189,7 @@ def _standing(view: View, at: datetime) -> tuple[str, list[str]]:
 
     A leg whose partner did not go is named too. The stage that finds another
     call's claim cancels nothing, since that call may still be sending, and
-    #211's takeover of a stage that ended cancels such a leg.
+    #571's takeover of a stage that ended cancels such a leg.
     """
     seq = view.decided.get(at)
     if seq is None:
