@@ -164,7 +164,8 @@ def test_2_each_decision_of_a_run_matches_its_replay(made: Replaying) -> None:
 
 
 def test_2_a_decision_replayed_with_the_deployments_own_table_matches(made: Replaying) -> None:
-    """The replay runs the deployment's table in its listed order, as shadow runs it (#565).
+    """The replay runs the deployment's table in its listed order, which lists each stage after
+    the stages it reads, the order shadow's receive loop runs them in (#565).
 
     Shadow's replay once listed risk before recover, which risk reads, and so replayed risk
     with no recovery result and mismatched every decision. The 2 is the count of orders test

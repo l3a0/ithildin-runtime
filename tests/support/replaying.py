@@ -100,7 +100,9 @@ class Replaying:
         if pipes is not None:
             store = FolderStore(self.store_root, routes=routes(table, DEPLOYMENT), pipes=pipes)
         self.made: SetUp = set_up(every_session, root, store, table)
-        self.worker = execution_worker(self.made, Alarms())
+        # The execution worker's alarms, which `receive` expects none of.
+        self.worker_alarms = Alarms()
+        self.worker = execution_worker(self.made, self.worker_alarms)
         self.handlers = {
             **self.made.handlers,
             RECOVER_STAGE: self.worker.recover,
@@ -145,11 +147,18 @@ class Replaying:
 
         Each component holding a stage the send stage reads runs its own loop
         on a thread, over the table, a plan of this one decision, its named pipe
-        and the run's store, as shadow runs them. Data's result is stored as
-        `decide` stores it, and the store's announcement of it starts the rest.
-        So each stage runs once the results it reads are stored, whatever order
-        the table lists them in. The loops stop once every stage of theirs has
-        stored a result, and each stage must have run once, with no alarm.
+        and the run's store. Data's result is stored as `decide` stores it, and
+        the store's announcement of it starts the rest. So each stage runs once
+        the results it reads are stored, whatever order the table lists them in,
+        as on shadow. The loops stop once every stage of theirs has stored a
+        result, and each stage must have run once, with no alarm from the loops
+        or the execution worker.
+
+        The loops are built here rather than by `runtime/entry.py`, so execution's
+        start runs none of what shadow's does around its loop: the kill switch's
+        kept handler, the lookups that settle what an earlier session left, and
+        the plan's decision times. None of them changes the order stages run in
+        at a freshly opened account's first decision, which is what this runs.
         """
         if self.pipes is None:
             raise ValueError("a decision through the receive loop needs the queue folder")
@@ -179,6 +188,7 @@ class Replaying:
         read = read_by_send(table)
         components = sorted({table.stage(name).component for name in read} - {DATA_STAGE})
         alarms = queues.Alarms()
+        raised = len(self.worker_alarms.reasons)
         pipes = {c: PipeQueue(self.pipes, c, wait_seconds=0.2) for c in components}
         loops = {
             c: ReceiveLoop(
@@ -210,6 +220,7 @@ class Replaying:
                 pipe.close()
         assert done, f"the loops stored no result for {[k for k in keys if not k.exists()]}"
         assert alarms.reasons == []
+        assert self.worker_alarms.reasons[raised:] == []
         assert sorted(calls.counts) == sorted(Item(at, s) for s in stages)
         assert set(calls.counts.values()) == {1}
         return at
