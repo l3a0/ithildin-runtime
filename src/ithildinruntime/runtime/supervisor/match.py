@@ -39,7 +39,7 @@ in flight for `DAY_ORDER_WINDOW` from the later of its decision's last
 acknowledgement, the newest `acked_at` of any order the decision planned, and
 the time the store stored the decision's send result, which `head` gives. While
 that result is not stored, a decision with an acknowledged order stays in flight,
-unless every order of it has ended. The supervisor's stall an hour past the close
+unless every day order of it has ended. The supervisor's stall an hour past the close
 stores none, and its page names the missing result. The window counts from the
 decision's last acknowledgement rather than each order's own, because the match
 judges nothing while any order of the decision is pending, so an order
