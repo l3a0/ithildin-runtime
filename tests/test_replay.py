@@ -165,7 +165,9 @@ def test_2_a_decision_replayed_with_the_deployments_own_table_matches(made: Repl
     """The replay runs the deployment's table in its listed order, as shadow runs it (#565).
 
     Shadow's replay once listed risk before recover, which risk reads, and so replayed risk
-    with no recovery result and mismatched every decision.
+    with no recovery result and mismatched every decision. The 2 is the count of orders test
+    1's first decision journals on shadow, which `test_2_each_decision_of_a_run_matches_its_replay`
+    pins too.
     """
     from ithildinruntime.runtime.deployment import stage_table
 

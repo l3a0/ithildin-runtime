@@ -97,6 +97,9 @@ class Table:
     `strategies` holds each strategy the deployment runs, as its reader
     loaded it. A stage that names a strategy belongs to it, and every other
     stage is shared by them all.
+
+    Each row is listed after every stage it reads, because the replay and
+    test 1 run the rows one at a time in that order.
     """
 
     stages: tuple[Stage, ...]
