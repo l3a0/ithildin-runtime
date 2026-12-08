@@ -687,7 +687,7 @@ def test_183_a_copied_valuation_rewritten_since_is_not_compared(made: Replaying)
 
 
 @pytest.mark.parametrize("times", [0, 2])
-def test_183_an_earlier_result_with_no_halt_and_no_v_halts_the_replayed_recover(
+def test_183_an_earlier_result_with_no_halt_listing_v_other_than_once_halts_the_replayed_recover(
     made: Replaying, times: int
 ) -> None:
     from ithildinruntime.core import DecisionResult, decode, result_key

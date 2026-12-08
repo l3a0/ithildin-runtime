@@ -526,17 +526,29 @@ def test_the_report_reads_the_earliest_v_of_a_session(world: World) -> None:
     assert report.fall is not None and report.fall.peak.value == D(102_000)
 
 
-def test_a_recover_result_with_no_halt_and_no_v_leaves_the_fall_missing(world: World) -> None:
+@pytest.mark.parametrize("times", [0, 2])
+def test_a_recover_result_with_no_halt_listing_v_other_than_once_leaves_the_fall_missing(
+    world: World, times: int
+) -> None:
     monday, early = two_decisions(world)
     monday.stored(value=101_000)
-    stored_at(monday, early)
+    v = gates.valuation(102_000, session=gates.TABLE.before(MON).day)
+    stored: list[BlobRef] = []
+
+    def once() -> BlobRef:
+        # The same reference each time, so the result lists one stored valuation twice.
+        if not stored:
+            stored.append(monday.output(RECOVER_STAGE, VALUATION_OUTPUT, Valuation, v))
+        return stored[0]
+
+    stored_at(monday, early, *[once] * times)
     key = result_key(monday.runs.plan.deployment, monday.runs.run, early, RECOVER_STAGE)
     want = output_key(
         monday.runs.plan.deployment, monday.runs.run, early, RECOVER_STAGE, VALUATION_OUTPUT
     )
     report = monday.report()
     (fall,) = [m for m in report.missing if m.figure == FALL]
-    assert fall.pages and fall.why == f"{key} lists {want} 0 times, not once"
+    assert fall.pages and fall.why == f"{key} lists {want} {times} times, not once"
 
 
 def test_a_valuation_the_store_refuses_leaves_the_fall_missing_and_pages(world: World) -> None:
