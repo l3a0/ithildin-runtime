@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -450,6 +451,9 @@ def test_the_long_wait_names_a_live_runner_on_this_vm(tmp_path: Path) -> None:
     assert "in ithildin-execution-2 on this VM" in page and str(TWO.invocation) in page
     assert f"the claim of handler {'f' * 32} in" in page
     assert "whose runner reads as alive" in page and STEP in page
+    # The cutoff of the decision's own session, ten minutes before its close.
+    cutoff = close_of(FULL) - timedelta(minutes=10)
+    assert f"{STEP}{cutoff:%Y-%m-%d %H:%M} UTC" in page
 
 
 def test_the_long_wait_on_another_vms_claim_names_both_vms(tmp_path: Path) -> None:
@@ -514,3 +518,4 @@ def test_the_long_wait_on_a_claim_it_cannot_read_says_so(tmp_path: Path) -> None
     made.store.refuse(("get", claim_key(DEPLOYMENT, made.run, made.at)))
     page = long_page(made, made.sender(runner=ONE, stops=stops_of(tmp_path)))
     assert "a claim this call could not read" in page and "names no runner" not in page
+    assert STEP in page

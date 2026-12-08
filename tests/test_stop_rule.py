@@ -124,6 +124,13 @@ def _counted(tree: ast.AST, names: set[str], module: ast.AST | None = None) -> i
     return count
 
 
+def test_a_count_takes_in_a_name_imported_under_another_name() -> None:
+    module = ast.parse("from core import Stopped as Ended\n\ndef f():\n    raise Ended('now')\n")
+    body = next(node for node in ast.walk(module) if isinstance(node, ast.FunctionDef))
+    assert _counted(body, {"Stopped"}, module) == 1
+    assert _counted(body, {"Stopped"}) == 0
+
+
 def test_the_send_stage_ends_on_a_stop_only_inside_its_wait_on_a_claim() -> None:
     """The exception is the wait alone, so a stop never falls between two orders."""
     tree = ast.parse((SOURCE / "execution" / "send.py").read_text())
