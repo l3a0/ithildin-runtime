@@ -450,7 +450,8 @@ def test_a_call_waiting_on_a_live_claim_reads_the_loss_once_and_fires_only_past_
     sent = made.submits()
     made.claimed_by(EXECUTION_2)
     paged = len(made.alarms.sent)
-    stage = made.sender(runner=ONE, stops=stops_of(tmp_path))
+    stops = stops_of(tmp_path)
+    stage = made.sender(runner=ONE, stops=stops)
     polls = Polls(made.clock, step=lambda number: number == 3)
     with pytest.raises(Stopped):
         made.send_attempt(stage, polls)
@@ -463,6 +464,13 @@ def test_a_call_waiting_on_a_live_claim_reads_the_loss_once_and_fires_only_past_
         entry = made.view().stop.standing.entry
         assert (entry.reading.loss, entry.reading.bound) == (Decimal("3.0000"), Decimal("1.0000"))
         assert [s for s in made.alarms.sent[paged:] if FIRED in s]
+        # The stop ended the wait, and a rerun in a new process finds the firing stored and
+        # writes no second one, which is why the stop rule lets this wait end on a stop.
+        made.account = made.fresh_account()
+        again = made.sender(runner=ONE, stops=stops)
+        with pytest.raises(Stopped):
+            made.send_attempt(again, Polls(made.clock, step=lambda number: True))
+        assert stop_kinds(made) == ["stop_fired", "stop_stored"]
     else:
         assert stop_kinds(made) == []
         assert not any("loss stop" in s for s in made.alarms.sent[paged:])

@@ -37,8 +37,8 @@ record `host/ithildin_host.py stopped` writes once it has removed a container.
    is #11's to rule.
 
 The reader lists only the files whose names end in the claim's first 8
-invocation characters, reads at most `RECORD_CAP` bytes of each, and decodes
-only the invocation, the container and whether it was removed. A file over the
+invocation characters, reads at most `RECORD_CAP` bytes of each, parses it as
+JSON, and uses only the invocation, the container and whether it was removed. A file over the
 cap reads as alive. No field of a record goes into a halt, an alarm, a log line
 or the claim.
 """

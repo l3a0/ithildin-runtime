@@ -33,8 +33,8 @@ this order. docs/architecture/06-runtime.md's
       does not answer that reading, since the latch holds a firing whose writes
       fail. A journal that does not answer halts the claim as an outage, and a
       settle that halts fires nothing. #571 replaces this halt with a takeover.
-   3. **A process the host did not start**, a backtest, a replay or a test,
-      is handed no runner, and halts on another call's claim as on a gone
+   3. **A process built with no runner**, a backtest, a replay or a test,
+      halts on another call's claim as on a gone
       runner's. It runs one instance, so it never waits.
 
    A run that builds no broker for this stage writes no claim, since it sends
@@ -158,6 +158,7 @@ from ithildinruntime.core import (
     encode,
     error_name,
     held,
+    is_name,
     load_sessions,
     output_key,
     reconcile,
@@ -234,8 +235,10 @@ class SendStage:
     `wait` waits for both time servers' first answers, up to its own bound,
     and does nothing where the clock is not measured. It has no default.
     `runner` is the process's runner as the host handed it in, and `None` for
-    a process the host did not start, which never waits on another call's
-    claim. `stops` is the folder of each execution instance's stop records.
+    a process built with no runner, such as a backtest, a replay or a test,
+    which never waits on another call's claim and sends no alarm for a claim
+    with no runner. `stops` is the folder of each execution instance's stop
+    records.
     """
 
     def __init__(
@@ -488,8 +491,11 @@ class SendStage:
         stored ends the wait with `_Stored`, whether or not the runner lives, as
         the loop keeps what is stored. A stop asked ends it with `Stopped`.
         """
+        result = result_key(self._deployment, self._run.run, at, self._run.stage)
         read, claim = self._found(key)
         if gone(claim, self._runner, self._stops):
+            # A runner that stored its result and then ended left the decision finished.
+            self._if_stored(result, at)
             return
         where = (self._deployment, self._run.run, at)
         try:
@@ -501,25 +507,30 @@ class SendStage:
             # An unread loss, an outage and a firing each page or are journaled where they
             # need to, and the runner reads the fired stop before its next order.
             pass
-        result = result_key(self._deployment, self._run.run, at, self._run.stage)
         started = self._clock.monotonic()
         alarmed: float | None = None
         while True:
-            stored = self._stored(result, at)
-            if stored is not None:
-                raise _Stored(stored)
+            self._if_stored(result, at)
             if not read:
                 read, claim = self._found(key)
             if gone(claim, self._runner, self._stops):
+                # The runner may have stored its result between the read above and this one.
+                self._if_stored(result, at)
                 return
             waited = self._clock.monotonic() - started
             if waited > WAITED_LONG and (alarmed is None or waited - alarmed >= REPEAT):
                 alarmed = waited
-                long = CLAIM_WAIT_LONG(_waiting(key, claim, waited), scope=key)
-                self._account.alarm(long, report)
+                said = _waiting(key, claim, self._runner, waited)
+                self._account.alarm(CLAIM_WAIT_LONG(said, scope=key), report)
             report()
             if report.wait_for_stop(POLL):
                 raise Stopped(f"asked to stop while waiting on the claim at {key}")
+
+    def _if_stored(self, key: str, at: datetime) -> None:
+        """End the wait with `_Stored` where the send result at `key` is stored."""
+        stored = self._stored(key, at)
+        if stored is not None:
+            raise _Stored(stored)
 
     def _stored(self, key: str, at: datetime) -> DecisionResult | None:
         """The send result stored at `key`, or `None` where none is, or it cannot be read yet."""
@@ -1002,18 +1013,39 @@ class _Stored(Exception):  # noqa: N818 - not an error: a result to return
         self.result = result
 
 
-def _waiting(key: str, claim: Claim | None, waited: float) -> str:
-    """What the alarm on a long wait says: the claim and how long this call has waited."""
-    if claim is None:
-        named = "a claim that names no runner"
-    else:
-        named = (
+def _waiting(key: str, claim: Claim | None, here: Runner | None, waited: float) -> str:
+    """What the alarm on a long wait says: whose claim, whether it can be judged, and the step.
+
+    It names the claim's handler, container, VM and invocation only where every one is well
+    formed, since a claim is read from the store.
+    """
+    named = claim is not None and claim.runner.whole and is_name(claim.handler)
+    if not named:
+        whose = (
+            "a claim that names no runner, as an older release's does, so no instance can tell "
+            "whether its runner is gone"
+        )
+    elif here is None or not here.whole:
+        whose = (
             f"the claim of handler {claim.handler} in {claim.container} on {claim.vm}, "
-            f"invocation {claim.invocation}"
+            "and this process misses some of its own runner's facts, so it cannot tell "
+            "whether that runner is gone"
+        )
+    elif claim.vm != here.vm:
+        whose = (
+            f"the claim of handler {claim.handler} in {claim.container} on another VM, "
+            f"{claim.vm}, not this one, {here.vm}, so no instance here can tell whether its "
+            "runner is gone"
+        )
+    else:
+        whose = (
+            f"the claim of handler {claim.handler} in {claim.container} on this VM, "
+            f"invocation {claim.invocation}, whose runner reads as alive"
         )
     return (
-        f"{key} holds {named}, whose runner reads as alive, and this call has waited "
-        f"{waited:.0f} seconds for its send result, storing nothing"
+        f"{key} holds {whose}. This call has waited {waited:.0f} seconds for its send result, "
+        "storing nothing. Where that runner may be gone, pull the account's kill switch if a "
+        "planned leg may rest unhedged, and look each planned order up in the broker's console"
     )
 
 
@@ -1187,9 +1219,9 @@ def _leg(name: str, order: object) -> str:
 def _standing(view: View, at: datetime) -> tuple[str, list[str]]:
     """Where each order of the decision's plan stands, in words, and each in doubt.
 
-    A leg whose partner did not go is named too. The stage that finds another
-    call's claim cancels nothing, since that call may still be sending, and
-    #571's takeover of a stage that ended cancels such a leg.
+    A leg whose partner did not go is named too. The stage that halts on a gone
+    runner's claim cancels nothing, and #571's takeover of a stage that ended
+    cancels such a leg.
     """
     seq = view.decided.get(at)
     if seq is None:

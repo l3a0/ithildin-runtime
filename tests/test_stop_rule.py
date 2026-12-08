@@ -4,8 +4,10 @@
 for the decision, as docs/design.md's `### How a component learns of a change`
 says in item 7. A handler that had already written, such as a send stage
 between two orders, would be cut off there. So a stage may wait on the clock
-only before it writes, and each module that waits is listed here, where a
-change that adds one meets the rule in review. The list names modules and not
+only before it writes, with one exception: the send stage's wait on a live
+runner's claim, which sends nothing and has written only what a rerun repeats
+safely. Each module that waits is listed here, where a change that adds one
+meets the rule in review. The list names modules and not
 the order of their calls, so each listed stage's own tests hold that it waits
 first.
 """
@@ -29,13 +31,18 @@ MAY_USE = {
         "execution/recover.py",
         "execution/send.py",
     },
-    # The wall clock waits on it. The loop's `_Progress` defines it.
-    "wait_for_stop": {"adapters/clocks.py"},
-    # `core` exports it, the wall clock raises it, and the loop catches it.
+    # The wall clock waits on it, and so does the send stage's wait on a live runner's claim.
+    # That wait sends nothing, and before it has written only the answers the journal was owed
+    # and a loss stop's firing, which a rerun finds stored and does not repeat. The loop's
+    # `_Progress` defines it.
+    "wait_for_stop": {"adapters/clocks.py", "execution/send.py"},
+    # `core` exports it, the wall clock and the send stage's wait on a claim raise it, and the
+    # loop catches it.
     "Stopped": {
         "adapters/clocks.py",
         "core/__init__.py",
         "core/halt.py",
+        "execution/send.py",
         "runtime/loop/receive.py",
     },
     # #237 item 4: only the kill switch's pass ends with a wait, and only at a take that found

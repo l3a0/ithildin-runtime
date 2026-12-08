@@ -183,9 +183,8 @@ class ExecutionWorker:
     first answers before each decision of the send stage. Neither has a default.
     `runner` is the process's runner as the host handed it in, which the send
     stage's claim and the account's lease name, and `stops` the folder of each
-    execution instance's stop records. A process the host did not start, such
-    as a replay, is handed neither, and its send stage never waits on another
-    call's claim.
+    execution instance's stop records. A process built with neither, such as
+    a replay, has a send stage that never waits on another call's claim.
     """
 
     def __init__(

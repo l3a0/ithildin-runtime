@@ -274,7 +274,7 @@ class StageDecision:
         Where `named` holds, it is also named in every header from here on.
         Where it does not, the caller names it through `lists`, so the capture's
         own bytes do not hang on which captures came before it in this attempt.
-        In the send stage a second attempt halts at its claim, so of a capture
+        In the send stage a second attempt waits or halts at its claim, so of a capture
         made once each attempt, such as the broker's read, only a takeover
         (#211) reaches a number above 1.
         """

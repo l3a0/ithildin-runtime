@@ -24,6 +24,9 @@ def docker(removed: bool):
     """A runner of the host's commands whose Docker removed the container, or did not."""
 
     def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        # The host bounds each Docker call with `timeout`, whose three words come first.
+        if argv[:1] == ["timeout"]:
+            argv = argv[3:]
         if argv[:2] == ["docker", "inspect"]:
             if removed:
                 return subprocess.CompletedProcess(argv, 1, "", "Error: No such container: x\n")

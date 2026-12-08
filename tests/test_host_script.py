@@ -60,6 +60,9 @@ class Runner:
 
     def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
+        # A call the host bounds with `timeout` answers by the command it bounds.
+        if argv[:1] == ["timeout"]:
+            argv = argv[3:]
         key = tuple(argv[:3]) if argv[:2] == ["systemctl", "show"] else tuple(argv[:2])
         code, out, *err = self.answers.get(key, (0, ""))
         return subprocess.CompletedProcess(argv, code, out, err[0] if err else "")
@@ -345,9 +348,11 @@ def test_a_stop_records_why_with_the_restarts_and_the_errors_end(
     # The watchdog stops watching, and the container a killed client left is removed, and
     # checked gone, before anything is read for the record.
     assert not (beats / "ithildin-data@1" / "heartbeat").exists()
+    # Each Docker call is bounded, so a hung Docker still leaves the record.
+    bound = ["timeout", "--kill-after=5", "60"]
     assert runner.calls[:2] == [
-        ["docker", "rm", "--force", "ithildin-data-1"],
-        ["docker", "inspect", "--type", "container", "ithildin-data-1"],
+        [*bound, "docker", "rm", "--force", "ithildin-data-1"],
+        [*bound, "docker", "inspect", "--type", "container", "ithildin-data-1"],
     ]
 
 
@@ -386,7 +391,7 @@ def test_a_stop_with_no_record_folder_still_forgets_the_beat_and_removes_the_con
         beats=tmp_path / "beat",
     )
     assert written is None
-    assert runner.calls[0] == ["docker", "rm", "--force", "ithildin-supervisor"]
+    assert runner.calls[0][3:] == ["docker", "rm", "--force", "ithildin-supervisor"]
 
 
 # Docker's answer to an inspect of a container it does not hold.
@@ -405,8 +410,19 @@ GONE = (1, "", "Error: No such container: ithildin-data-1\n")
         ((0, ""), (0, "[{}]"), False, True),
         # A Docker that does not answer the inspect proves nothing.
         ((0, ""), (1, "", "Cannot connect to the Docker daemon\n"), False, True),
+        # A removal or an inspect that `timeout` ended proves nothing either.
+        ((124, ""), GONE, False, False),
+        ((0, ""), (124, ""), False, True),
     ],
-    ids=["removed", "already-gone", "refused", "still-there", "inspect-fails"],
+    ids=[
+        "removed",
+        "already-gone",
+        "refused",
+        "still-there",
+        "inspect-fails",
+        "removal-timed-out",
+        "inspect-timed-out",
+    ],
 )
 def test_a_stop_record_says_removed_only_once_docker_holds_no_such_container(
     tmp_path: Path, removal, inspected, gone: bool, inspects: bool
@@ -422,7 +438,7 @@ def test_a_stop_record_says_removed_only_once_docker_holds_no_such_container(
     )
     assert written is not None
     assert json.loads(written.read_text())["removed"] is gone
-    assert any(call[:2] == ["docker", "inspect"] for call in runner.calls) is inspects
+    assert any(call[3:5] == ["docker", "inspect"] for call in runner.calls) is inspects
 
 
 # 2. The OnFailure handler

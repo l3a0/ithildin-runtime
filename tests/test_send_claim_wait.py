@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import (
+    SEND_STAGE,
     DecisionResult,
     Lease,
     OrderState,
@@ -22,9 +23,10 @@ from ithildinruntime.core import (
     account_lease_key,
     claim_key,
     decode,
+    encode,
 )
 from ithildinruntime.execution.alarms import CLAIM_NO_RUNNER, CLAIM_WAIT_LONG
-from ithildinruntime.execution.runner import read_claim
+from ithildinruntime.execution.runner import claim_of, read_claim
 from ithildinruntime.execution.send import POLL, WAITED_LONG
 from ithildinruntime.runtime.execution_worker import HELD_AFTER
 from tests.support.recover_world import Polls
@@ -295,4 +297,110 @@ def test_a_wait_alarms_past_70_seconds_and_again_each_hour(
     pages = [s for s in made.alarms.sent if "has waited" in s]
     assert len(pages) == alarms
     for page in pages:
-        assert "ithildin-execution-2" in page and VM in page and str(TWO.invocation) in page
+        assert "ithildin-execution-2 on this VM" in page and str(TWO.invocation) in page
+
+
+# A runner that stored its result and then ended
+
+
+def theirs_stored(made: SendWorld) -> DecisionResult:
+    """Execution@2's own send result, stored as the loop stores it, with its claim kept."""
+    result = made.send_stage(made.sender(writer=OTHER))
+    made.claimed_by(TWO)
+    return result
+
+
+def test_a_runner_gone_after_storing_its_result_returns_that_result(tmp_path: Path) -> None:
+    made = ready()
+    stops = stops_of(tmp_path)
+    stage = waiting(made, stops)
+    theirs = theirs_stored(made)
+    stopped(stops, 2, TWO.invocation)  # type: ignore[arg-type]
+    paged = len(made.alarms.sent)
+    assert made.send_attempt(stage, Polls(made.clock)) == theirs
+    assert made.alarms.sent[paged:] == []
+
+
+def test_a_result_stored_between_the_waits_two_reads_is_returned(tmp_path: Path) -> None:
+    """The runner stores its result and ends after the wait read no result, and before it reads
+    whether the runner is gone."""
+    made = ready()
+    stops = stops_of(tmp_path)
+    stage = waiting(made, stops)
+    key = made.result_key(SEND_STAGE)
+    theirs = theirs_stored(made)
+    held = made.store.blobs.pop(key)
+    made.store._keys.remove(key)
+    reads: list[int] = []
+    hooked = made.store.after
+
+    def raced(number: int, op: str, at: str) -> None:
+        hooked(number, op, at)
+        if at == key and not reads:
+            reads.append(number)
+            made.store.put(key, held)
+            stopped(stops, 2, TWO.invocation)  # type: ignore[arg-type]
+
+    made.store.after = raced
+    polls = Polls(made.clock, limit=3)
+    assert made.send_attempt(stage, polls) == theirs
+    assert reads and polls.polls == 0
+
+
+# What the alarm on a long wait says
+
+
+def long_page(made: SendWorld, stage) -> str:
+    polls = Polls(made.clock, step=lambda number: number == 37, limit=37)
+    with pytest.raises(Stopped):
+        made.send_attempt(stage, polls)
+    (page,) = [s for s in made.alarms.sent if "has waited" in s]
+    return page
+
+
+STEP = "pull the account's kill switch if a planned leg may rest unhedged"
+
+
+def test_the_long_wait_names_a_live_runner_on_this_vm(tmp_path: Path) -> None:
+    made = ready()
+    page = long_page(made, waiting(made, stops_of(tmp_path)))
+    assert "in ithildin-execution-2 on this VM" in page and str(TWO.invocation) in page
+    assert "whose runner reads as alive" in page and STEP in page
+
+
+def test_the_long_wait_on_another_vms_claim_names_both_vms(tmp_path: Path) -> None:
+    made = ready()
+    other = replace(TWO, vm="i-0fedcba9876543210")
+    made.claimed_by(other)
+    page = long_page(made, made.sender(runner=ONE, stops=stops_of(tmp_path)))
+    assert f"on another VM, {other.vm}, not this one, {VM}" in page
+    assert "no instance here can tell whether its runner is gone" in page and STEP in page
+
+
+def test_the_long_wait_on_a_claim_with_no_runner_says_none_can_judge_it(tmp_path: Path) -> None:
+    made = ready()
+    made.claimed_by(None)
+    page = long_page(made, made.sender(runner=ONE, stops=stops_of(tmp_path)))
+    assert "names no runner" in page and "no instance can tell" in page and STEP in page
+
+
+def test_the_long_wait_of_a_process_missing_its_own_facts_says_it_cannot_judge(
+    tmp_path: Path,
+) -> None:
+    made = ready()
+    made.claimed_by(TWO)
+    stage = made.sender(runner=replace(ONE, vm=None), stops=stops_of(tmp_path))
+    page = long_page(made, stage)
+    assert "misses some of its own runner's facts" in page and STEP in page
+
+
+def test_the_long_wait_names_none_of_a_claims_fields_that_are_not_well_formed(
+    tmp_path: Path,
+) -> None:
+    """A claim is read from the store, so a field of the wrong form never reaches a page."""
+    made = ready()
+    planted = replace(claim_of("dead", OTHER, TWO), vm="i-zz planted", handler="x" * 500)
+    made.store.put(claim_key(DEPLOYMENT, made.run, made.at), encode(planted))
+    page = long_page(made, made.sender(runner=ONE, stops=stops_of(tmp_path)))
+    assert "planted" not in page and "x" * 100 not in page
+    assert "names no runner" in page

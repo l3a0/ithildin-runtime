@@ -800,7 +800,7 @@ def test_a_claim_alarms_on_a_leg_a_kill_left_sending() -> None:
     assert f"{first} of {CHAN} went and its partner" in again.halt.reason
     assert any(first in reason and "in doubt" in reason for reason in made.alarms.sent)
     assert made.submits() == [first]
-    # The other call may still be sending, so a stage that finds its claim cancels nothing.
+    # Execution@1's runner is gone, and until #571's takeover the halt cancels nothing.
     assert "cancel" not in made.kinds()
 
 

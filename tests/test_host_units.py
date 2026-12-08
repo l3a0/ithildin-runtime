@@ -246,7 +246,9 @@ def test_the_stop_timer_falls_after_every_runs_end_and_stall_in_the_session_tabl
 
 
 @pytest.mark.parametrize("component", CONTAINERS)
-def test_each_container_is_fenced_and_mounts_only_its_own(component: str) -> None:
+def test_each_container_is_fenced_and_mounts_only_its_own_but_executions_stop_records(
+    component: str,
+) -> None:
     text = unit_file(component)
     (start,) = setting(text, "ExecStart")
     uid = USERS[component]

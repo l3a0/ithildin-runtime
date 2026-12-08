@@ -96,6 +96,8 @@ def test_another_containers_mounts_are_absent_or_empty_and_a_readable_one_fails(
         "read /run/ithildin/state",
         "read /run/ithildin/forwarder",
         "read /run/ithildin/journal",
+        "read /run/ithildin/stops/ithildin-execution@1",
+        "read /run/ithildin/stops/ithildin-execution@2",
         "find another component's folder in /run/ithildin/own",
     }
     assert all(line.held for line in lines)

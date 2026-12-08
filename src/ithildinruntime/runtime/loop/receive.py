@@ -124,7 +124,9 @@ How the loop runs, in order.
     check, on another instance or when this one next starts, starts the
     decision again where it finds no result stored for it. A handler may wait
     this way only before it has written anything, and tests/test_stop_rule.py
-    lists the modules that do. Any other handler gets the stop timeout, and
+    lists the modules that do. The one exception is the send stage's wait on a
+    live runner's claim, which sends nothing and has written only what a rerun
+    repeats safely. Any other handler gets the stop timeout, and
     its result is stored as usual. A handler that raises `Stopped` when no
     stop was asked has a bug, so its decision halts and alarms as item 6 says
     of any error a handler did not handle. Releasing it instead would start

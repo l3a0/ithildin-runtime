@@ -15,8 +15,10 @@ pages none of it.
    the container is removed: true only where `docker rm --force` succeeded, or
    found no such container, and `docker inspect` then finds none. Execution's
    send stage reads that field, with the record's invocation and container, to
-   learn that the instance which claimed a decision has gone. A hung Docker
-   that never answers leaves no record, which reads as a runner still alive.
+   learn that the instance which claimed a decision has gone. Each of the two
+   Docker calls is given `DOCKER_WAIT` seconds, well inside the unit's stop
+   timeout, so a hung Docker still leaves a record, which says the container
+   is not removed and so reads as a runner still alive.
 2. `alarm <unit>` is every unit's `OnFailure` handler, and `docker.service`'s.
    It pages the environment's push topic with the unit, whether it restarts,
    stays down, reached its start limit or could not be read, its result and its
@@ -77,6 +79,11 @@ RUN = Path("/run/ithildin")
 BEATS = RUN / "beat"
 STOPS = RUN / "stops"
 RELEASE_FILE = RUN / "release" / "release"
+# The seconds `stopped` gives each of its two Docker calls, and the seconds `timeout` then
+# waits before it kills a Docker client that ignored its first signal. Both together stay well
+# inside each unit's stop timeout of 300 seconds, so the record is still written.
+DOCKER_WAIT = 60
+DOCKER_KILL_AFTER = 5
 HOST_SETTINGS = RUN / "host" / "settings.toml"
 # What the alarm handler last paged for each unit, so a restarting or unread unit pages
 # again only after `REPEAT`.
@@ -175,13 +182,18 @@ def removed(container: str, runner: Run = run) -> bool:
     A removal that finds no such container succeeded, since `docker run --rm`
     removes a container that ended on its own. Docker's other answers, an
     inspect that finds the container, and one that fails for any other reason
-    each read as not removed.
+    each read as not removed, and so does a call that `DOCKER_WAIT` ends.
     """
-    removal = runner(["docker", "rm", "--force", container])
+    removal = runner(bounded(["docker", "rm", "--force", container]))
     if removal.returncode != 0 and not _none(removal):
         return False
-    inspected = runner(["docker", "inspect", "--type", "container", container])
+    inspected = runner(bounded(["docker", "inspect", "--type", "container", container]))
     return inspected.returncode != 0 and _none(inspected)
+
+
+def bounded(argv: list[str]) -> list[str]:
+    """`argv` run under coreutils' `timeout`, which ends it after `DOCKER_WAIT` seconds."""
+    return ["timeout", f"--kill-after={DOCKER_KILL_AFTER}", str(DOCKER_WAIT), *argv]
 
 
 def write_private(path: Path, text: str, *, group: Path) -> None:
