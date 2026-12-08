@@ -328,14 +328,17 @@ def stage_order(models: Mapping[str, Callable], table: Table = TABLE) -> list[st
     return [row.name for row in table.stages if row.name in run]
 
 
-def _data(storage: Storage, held: Snapshot, halt: HaltRecord | None = None) -> None:
+def _data(
+    storage: Storage, held: Snapshot, halt: HaltRecord | None = None, table: Table = TABLE
+) -> None:
     """Store data's snapshot and result, as the data stage would for this decision.
 
     `halt` is the result's halt, where data's own judgement of `held` found one.
+    `table` is the run's stage table, whose strategies' hashes the result carries.
     """
     at = held.decision_at
     header = BlobHeader(
-        1, DEPLOYMENT, RUN, DATA_STAGE, "capturing", at, {}, RELEASE, TABLE.hashes_for(DATA_STAGE)
+        1, DEPLOYMENT, RUN, DATA_STAGE, "capturing", at, {}, RELEASE, table.hashes_for(DATA_STAGE)
     )
     file = encode_output(Snapshot, OutputFile(header, (held,), False))
     key = output_key(DEPLOYMENT, RUN, at, DATA_STAGE, "snapshot")
