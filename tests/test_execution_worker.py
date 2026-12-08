@@ -631,6 +631,8 @@ def test_the_shadow_worker_hands_only_its_kill_switch_a_builder_no_drill_blob_ha
         assert isinstance(stage._brokers, execution_worker._Shadow) and stage._brokers._strict
     built = worker.switch._brokers
     assert isinstance(built, execution_worker._Shadow) and not built._strict
+    # The sync thread reads with the kill switch's builder, so a bad blob halts none of its passes.
+    assert worker.sync._brokers is built
     key = drill_faults_key(DEPLOYMENT, RUN)
     case.store.create(key, b"{", sha256_of(b"{"))
     with pytest.raises(Halt, match=f"^{key} holds no drill"):

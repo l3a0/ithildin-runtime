@@ -21,6 +21,7 @@ from .names import (
     START_STAGE,
     SUITE_STAGE,
     SWITCH_STAGE,
+    SYNC_STAGE,
     VALUATION_OUTPUT,
     is_name,
     is_sha256,
@@ -94,6 +95,7 @@ __all__ = [
     "supervisor_start_key",
     "start_lookup_key",
     "switch_capture_key",
+    "sync_capture_key",
     "takeover_key",
     "timestamp_part",
     "utc_time_part",
@@ -375,6 +377,30 @@ def switch_capture_key(
     n = _count(attempt, "attempt")
     prefix = _stage_prefix(deployment, run, decision_at, SWITCH_STAGE)
     return f"{prefix}/{_name(pull, 'pull')}/{utc_time_part(passed_at)}-{name}-{n}.json"
+
+
+def sync_capture_key(
+    deployment: str,
+    run: str,
+    decision_at: datetime,
+    passed_at: datetime,
+    name: str,
+    attempt: int,
+) -> str:
+    """A sync thread pass's stored read, under the newest decision whose time has passed.
+
+    `passed_at` is the pass's own time, so each pass stores under keys of its
+    own and none runs out of numbers, and the file name begins with it, as a
+    kill switch pass's does. So the replay, which takes only a file named
+    `lookup-<n>.json` as a decision's lookup, counts none of the pass's.
+    `name` is `account` for the five reads of the broker or `lookup` for a
+    lookup of one order.
+    """
+    if name not in ("account", "lookup"):
+        raise ValueError(f"a sync pass stores no {name!r}")
+    n = _count(attempt, "attempt")
+    prefix = _stage_prefix(deployment, run, decision_at, SYNC_STAGE)
+    return f"{prefix}/{utc_time_part(passed_at)}-{name}-{n}.json"
 
 
 def lookup_key(deployment: str, run: str, decision_at: datetime, stage: str, attempt: int) -> str:

@@ -242,12 +242,14 @@ never shares the paper account's lease.
    will. A fault changes an order as it enters, or what the account does, and
    none holds randomness. The account's own checks answer a repeated id, a wrong
    type and zero shares, and `reject` gives a fixed rejection. On shadow a drill
-   hands it two faults alone, through the run's faults blob. One is a cancel
+   hands it three faults alone, through the run's faults blob. One is a cancel
    whose confirmation is lost, ending at a UTC time no later than its order's
    cancel cutoff, as
    [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch)
-   says. The other rests one decision's orders unfilled, as
+   says. Another rests one decision's orders unfilled, as
    [Drill the day order's window on shadow](../what-a-person-runs.md#drill-the-day-orders-window-on-shadow)
+   says. The third fails every read of the broker's fills until a UTC time, as
+   [Drill the sync thread's alarm on shadow](../what-a-person-runs.md#drill-the-sync-threads-alarm-on-shadow)
    says.
 5. **It is reached as any broker is.** `OrderPath` alone submits to it, in `src/`
    and in the tests, through a relay where a test needs the clock to move first,
@@ -1557,7 +1559,7 @@ A fill that carries a correction identifier is refused as a `fill`, and recover 
 
 ##### How a broker's record and what the platform did not send are kept
 
-A broker moves cash on its own, and an order or a fill can reach the account that the platform never sent. Recover, the send stage and the read after the close each sort them into entries with `execution/outside.py`, through `execution/sync.py`'s one read, and the fold reads four kinds for them.
+A broker moves cash on its own, and an order or a fill can reach the account that the platform never sent. Recover, the send stage, the sync thread and the read after the close each sort them into entries with `execution/outside.py`, through `execution/sync.py`'s one read, and the fold reads four kinds for them.
 
 1. `outside_record` holds a fee, debit interest or a dividend inside its range, which moves the book's cash by its amount. `View.records` holds each by the broker's record id, and an identical repeat is skipped.
 2. `unmatched_record`, `unmatched_fill` and `unmatched_order` each hold what no rule lets reach a book, kept as it came, with the platform's own words for why. `View.unmatched` holds each, and the book halts while any stands, naming each one.

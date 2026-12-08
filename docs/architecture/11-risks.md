@@ -33,6 +33,8 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 
 ## Prices in Runtime
 
+- [When a pass of the sync thread runs](06-runtime.md#when-a-pass-runs)
+- [What one pass of the sync thread does](06-runtime.md#what-one-pass-does)
 - [What a missing daily report pages](06-runtime.md#what-a-missing-daily-report-pages)
 - [The comparison with a replay of the same day](06-runtime.md#the-comparison-with-a-replay-of-the-same-day)
 - [When a request leaves flight](06-runtime.md#when-a-request-leaves-flight)
