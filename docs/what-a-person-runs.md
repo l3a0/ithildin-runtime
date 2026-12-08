@@ -2417,32 +2417,35 @@ The command runs inside paper's session, on a day every paper strategy is off. I
 
 #### Send the first order with the drill strategy
 
-`drill_rest` holds one share of GLD on every second session, counted from the `held_on` date in `src/ithildinruntime/strategies/drill_rest.toml`, and none between. Paper's setup switched it off before the broker key was written. Once it is on, the next decision whose target holds a share sends one market-on-close order for one share through `OrderPath`. So the first order passes data, the alpha model, sizing, the risk gate, the journal and Alpaca's adapter, as any strategy's order does. Alpaca's paper account fills a market-on-close order on receipt, so the session after it sells the share. The strategy then trades one share every second session until it is switched off.
+`drill_rest` holds one share of GLD on every second session, counted from the `held_on` date in `src/ithildinruntime/strategies/drill_rest.toml`, and none between. Paper's setup switched it off before the broker key was written. Once it is on, each decision moves the account to that session's target through `OrderPath`, so the strategy sends one market-on-close order of one share at every decision, a buy on a session whose target holds the share and a sale on the next. The first order passes data, the alpha model, sizing, the risk gate, the journal and Alpaca's adapter, as any strategy's order does. Alpaca's staff say its paper account fills a market-on-close order on receipt, as [How each mode fills a market-on-close order](architecture/09-decisions.md#how-each-mode-fills-a-market-on-close-order) says, and the fill time step 6 records shows whether it did.
 
 1. **Wait for every item under [#513](https://github.com/l3a0/ithildin-runtime/issues/513)'s "Waits on"**, and for step 7 of [Give paper its broker key and open its account](#give-paper-its-broker-key-and-open-its-account) to show a recover with no halt.
-2. **Pick a full trading day on which the target holds a share.** From the `main` checkout, check the day, with its New York date. `True` means that day's decision buys one share, and `False` means it sends nothing while the account holds none.
+2. **Pick a session on which the target holds a share.** From the `main` checkout, check the day, with its New York date. `True` means that day's decision buys one share while the account holds none, and `False` means it sends nothing. A day with no session prints a halt naming it.
 
    ```bash
    uv run --locked python -c 'import sys, tomllib; from datetime import date; from ithildinruntime.alpha.alternate import held; h = tomllib.load(open("src/ithildinruntime/strategies/drill_rest.toml", "rb"))["alpha"]["held_on"]; print(held(h, date.fromisoformat(sys.argv[1])))' <YYYY-MM-DD>
    ```
 
-   The check reads `main`'s copy of the file. Where paper's release holds another `held_on`, the order goes out one session later, and step 4 shows which session sent it.
-3. **Switch the strategy on** before that day's decision at close−20, and check that `ithildin status --account paper1` no longer shows it off.
+   The check reads `main`'s copy of the file. Where paper's release holds another `held_on`, the order can go out one session later, and step 4 shows which session sent it.
+3. **Check the session's release, then switch the strategy on**, after that day's 09:00 New York start and before its decision at close−20, which is 15:40 New York on a full day and 12:40 on a half day. Read `ithildin status --account paper1`, and compare the digest on its line `Its supervisor's starts used <digest>` with the digest of [#514](https://github.com/l3a0/ithildin-runtime/issues/514)'s record, because that drill counts only on the digest the first order runs. Where they differ, leave the strategy off and pick a later session. Otherwise switch it on, and check that status no longer shows it off.
 
    ```bash
    uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy drill_rest --reason "paper's first order"
    ```
 
-4. **Read the order** after the decision, with the session's New York date and the decision's UTC time as `YYYYMMDDTHHMMSSZ`. Expect one line naming `ith-drill_rest-<decision>-01` and its state. None means the decision sent nothing, because it halted or because its target held no share, and `ithildin status --account paper1` says which. Alpaca's paper dashboard shows the fill.
+4. **Read the order** after the decision. Status names the decision on its `stage execution/send: decision <decision>` line, as a UTC time `YYYYMMDDTHHMMSSZ`. The first lines name each strategy, how its send ended and why, and the rest name each order and its state.
 
    ```bash
-   aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/runs/paper/<YYYY-MM-DD>/<decision>/execution/send/outcome.json - | jq -r '.body.entries[0].orders[] | .client_order_id + " " + .state'
+   aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/runs/paper/<YYYY-MM-DD>/<decision>/execution/send/outcome.json - | jq -r '(.body.entries[0].strategies[] | .strategy + " " + .end + " " + .reason), (.body.entries[0].orders[] | .client_order_id + " " + .state)'
    ```
 
-5. **Read the next session's recover** with `ithildin status --account paper1`. No halt means the journal's share of GLD and Alpaca's agree.
-6. **Record the run on [#513](https://github.com/l3a0/ithildin-runtime/issues/513)**: the order's id, its state, the time Alpaca shows it filled, and the status of the session after it.
+   1. **`ith-drill_rest-<decision>-01 Acknowledged`** means Alpaca took the order. Alpaca's paper dashboard shows the fill.
+   2. **`drill_rest no order needed` and no order** means the target held what the account holds, so nothing was sent. The next session whose step 2 check prints `True` sends the buy.
+   3. **An error from `aws` saying the key does not exist** means the send stage halted and stored no outcome, and the order may have reached Alpaca with no answer. Never record it as nothing sent. Read the halt with `ithildin halt explain --account paper1`, follow its page, look the order up on Alpaca's dashboard, and record what both show on [#513](https://github.com/l3a0/ithildin-runtime/issues/513). Any other error from `aws`, such as an expired login, is no answer, so read again.
+5. **Read the next session's recover** with `ithildin status --account paper1` after that session's decision at close−20, because recover runs at the decision. No halt means the journal's share of GLD and Alpaca's agree. A halt that the book and the broker differ means stop and raise it on [#513](https://github.com/l3a0/ithildin-runtime/issues/513) before any clear.
+6. **Record the run on [#513](https://github.com/l3a0/ithildin-runtime/issues/513)**: the order's id, its state, the time Alpaca shows it filled against the decision's time, and the status of the session after it.
 
-Before the contract-suite command runs, switch `drill_rest` off, as step 1 of [Run a step](#run-a-step) says.
+While the strategy is on, paper sends one order every session. Before the contract-suite command runs, switch `drill_rest` off once the account holds none of its share: after the decision of a session whose step 2 check prints `False` has sent the sale and Alpaca shows it filled, and before the next session's decision, with `ithildin strategy off` as step 1 of [Run a step](#run-a-step) says. A switch-off while the drill holds its share leaves that share held, and Alpaca's GLD then counts it beside a run's.
 
 #### What the command does
 
@@ -2459,7 +2462,7 @@ Each order is held to the hard caps alone, under the stress record of the paper 
 
 #### Run a step
 
-1. **Switch every paper strategy off** before the session's first decision, from a checkout at or after [PR #544](https://github.com/l3a0/ithildin-runtime/pull/544), because an older `ithildin` halts on a journal that holds a run, with `uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <strategy> --reason "the first paper order"` for each, and check with `uv run --locked --extra ithildin ithildin status --account paper1`. Leave them off until the account holds no suite position.
+1. **Switch every paper strategy off** before the session's first decision, from a checkout at or after [PR #544](https://github.com/l3a0/ithildin-runtime/pull/544), because an older `ithildin` halts on a journal that holds a run, with `uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <strategy> --reason "the contract suite's run"` for each, and check with `uv run --locked --extra ithildin ithildin status --account paper1`. Leave them off until the account holds no suite position.
 2. **Open a session on paper's VM**, as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, with `--profile ithildin-paper` and the group `ithildin-paper-vm` in place of shadow's. Check that paper runs a release that holds the command, because a step started with `-d` on an older one fails with no line at all. `sudo docker exec ithildin-execution-1 python -m ithildinruntime.runtime.suite --help` prints a usage line naming `buy`, `sell`, `pages` and `release`. A line ending `No module named ithildinruntime.runtime.suite` means paper's release predates [PR #544](https://github.com/l3a0/ithildin-runtime/pull/544), so wait for a promotion to bring it, as [Run the promotion job now](#run-the-promotion-job-now) says.
 3. **Start the step detached**, so a Session Manager session that drops after 20 idle minutes does not stop it. Start `buy` or `sell` after the 9:30 open, since a step started before it is refused. On a full day the close is 16:00 New York time, so start it before 15:40. On a half day the close is 13:00, so start it before 12:40.
 
@@ -2499,7 +2502,7 @@ Each order is held to the hard caps alone, under the stress record of the paper 
    A weekday market holiday's run is the exception. Its plan holds no decision, so its start looks nothing up, yet the supervisor still halts it on the cancel once the 15 minutes pass. That halt does not mean a lookup failed, so read status again in the next trading session, as this paragraph says, once its start has looked the cancel up.
 
 5. **Sell what a fill left.** After every `buy` whose order did not end `Cancelled`, run `sell` in a later session, the same way, before any strategy is switched on. No `ithildin` command shows a run's share. Alpaca's paper dashboard shows the account's GLD, and `sell` itself refuses with code 2, naming no share to sell, where no run holds one.
-6. **Switch the strategies back on** once the account holds no share a run bought. Check that a session after the sale has run its recover with no halt, which `ithildin status --account paper1` shows, since recover halts where the journal's GLD, a run's share included, differs from Alpaca's. Then switch each back on with `uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy <strategy> --reason "the first paper order is done"` for each.
+6. **Switch the strategies back on** once the account holds no share a run bought. Check that a session after the sale has run its recover with no halt, which `ithildin status --account paper1` shows, since recover halts where the journal's GLD, a run's share included, differs from Alpaca's. Then switch each back on with `uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy <strategy> --reason "the contract suite's run is done"` for each.
 
 #### What each exit code means
 
