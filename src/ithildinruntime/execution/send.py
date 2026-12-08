@@ -100,6 +100,7 @@ A result holds a halt or an outcome, never both.
 
 from __future__ import annotations
 
+import re
 import secrets
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
@@ -158,7 +159,6 @@ from ithildinruntime.core import (
     encode,
     error_name,
     held,
-    is_name,
     load_sessions,
     output_key,
     reconcile,
@@ -485,7 +485,7 @@ class SendStage:
     def _wait_on(self, key: str, at: datetime, report: Progress) -> None:
         """Wait while the claim's runner is alive, and return once it is gone.
 
-        A runner gone at once returns before anything is read. Otherwise it
+        A runner gone at once returns after one read of the stored result. Otherwise it
         stores nothing. It reads the day's loss once, firing the stop only on a
         reading past it, since a live runner may be sending well. A result
         stored ends the wait with `_Stored`, whether or not the runner lives, as
@@ -520,7 +520,7 @@ class SendStage:
             waited = self._clock.monotonic() - started
             if waited > WAITED_LONG and (alarmed is None or waited - alarmed >= REPEAT):
                 alarmed = waited
-                said = _waiting(key, claim, self._runner, waited)
+                said = _waiting(key, read, claim, self._runner, waited)
                 self._account.alarm(CLAIM_WAIT_LONG(said, scope=key), report)
             report()
             if report.wait_for_stop(POLL):
@@ -1013,35 +1013,40 @@ class _Stored(Exception):  # noqa: N818 - not an error: a result to return
         self.result = result
 
 
-def _waiting(key: str, claim: Claim | None, here: Runner | None, waited: float) -> str:
+# A writer, as each process draws it with `secrets.token_hex(16)`.
+_HANDLER = re.compile(r"[0-9a-f]{32}")
+
+
+def _waiting(key: str, read: bool, claim: Claim | None, here: Runner | None, waited: float) -> str:
     """What the alarm on a long wait says: whose claim, whether it can be judged, and the step.
 
-    It names the claim's handler, container, VM and invocation only where every one is well
-    formed, since a claim is read from the store.
+    A claim is read from the store, so it names the claim's container, VM and
+    invocation only where every runner field is well formed, and the handler
+    only where it is a writer's 32 hex digits.
     """
-    named = claim is not None and claim.runner.whole and is_name(claim.handler)
-    if not named:
-        whose = (
-            "a claim that names no runner, as an older release's does, so no instance can tell "
-            "whether its runner is gone"
-        )
-    elif here is None or not here.whole:
-        whose = (
-            f"the claim of handler {claim.handler} in {claim.container} on {claim.vm}, "
-            "and this process misses some of its own runner's facts, so it cannot tell "
-            "whether that runner is gone"
-        )
-    elif claim.vm != here.vm:
-        whose = (
-            f"the claim of handler {claim.handler} in {claim.container} on another VM, "
-            f"{claim.vm}, not this one, {here.vm}, so no instance here can tell whether its "
-            "runner is gone"
-        )
+    if not read:
+        whose = "a claim this call could not read, so it cannot tell whether its runner is gone"
+    elif claim is None or not claim.runner.whole:
+        whose = "a claim that names no runner, so no instance can tell whether its runner is gone"
     else:
-        whose = (
-            f"the claim of handler {claim.handler} in {claim.container} on this VM, "
-            f"invocation {claim.invocation}, whose runner reads as alive"
-        )
+        by = f" of handler {claim.handler}" if _HANDLER.fullmatch(claim.handler) else ""
+        if here is None or not here.whole:
+            whose = (
+                f"the claim{by} in {claim.container} on {claim.vm}, "
+                "and this process misses some of its own runner's facts, so it cannot tell "
+                "whether that runner is gone"
+            )
+        elif claim.vm != here.vm:
+            whose = (
+                f"the claim{by} in {claim.container} on another VM, "
+                f"{claim.vm}, not this one, {here.vm}, so no instance here can tell whether its "
+                "runner is gone"
+            )
+        else:
+            whose = (
+                f"the claim{by} in {claim.container} on this VM, "
+                f"invocation {claim.invocation}, whose runner reads as alive"
+            )
     return (
         f"{key} holds {whose}. This call has waited {waited:.0f} seconds for its send result, "
         "storing nothing. Where that runner may be gone, pull the account's kill switch if a "

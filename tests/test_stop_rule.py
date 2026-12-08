@@ -103,3 +103,30 @@ def test_each_way_to_use_a_name_is_found(source: str) -> None:
 
 def test_a_mention_is_not_a_use() -> None:
     assert not uses(ast.parse('"""It calls `wait_until`."""\nfrom core import Stopped\n'))
+
+
+def _counted(tree: ast.AST, names: set[str]) -> int:
+    """How many times `tree` reads any of `names`, as `uses` counts a read."""
+    count = 0
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in names:
+            count += 1
+        elif isinstance(node, ast.Attribute) and node.attr in names:
+            count += 1
+        elif isinstance(node, ast.Constant) and node.value in names:
+            count += 1
+    return count
+
+
+def test_the_send_stage_ends_on_a_stop_only_inside_its_wait_on_a_claim() -> None:
+    """The exception is the wait alone, so a stop never falls between two orders."""
+    tree = ast.parse((SOURCE / "execution" / "send.py").read_text())
+    names = {"wait_for_stop", "Stopped"}
+    (wait,) = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "_wait_on"
+    ]
+    inside = _counted(wait, names)
+    assert inside >= 2
+    assert _counted(tree, names) == inside

@@ -12,6 +12,7 @@ import importlib.util
 import inspect
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -349,7 +350,7 @@ def test_a_stop_records_why_with_the_restarts_and_the_errors_end(
     # checked gone, before anything is read for the record.
     assert not (beats / "ithildin-data@1" / "heartbeat").exists()
     # Each Docker call is bounded, so a hung Docker still leaves the record.
-    bound = ["timeout", "--kill-after=5", "60"]
+    bound = ["timeout", "--kill-after=5", "20"]
     assert runner.calls[:2] == [
         [*bound, "docker", "rm", "--force", "ithildin-data-1"],
         [*bound, "docker", "inspect", "--type", "container", "ithildin-data-1"],
@@ -1346,3 +1347,18 @@ def test_the_credential_writer_pages_once_an_hour_while_its_timer_keeps_failing(
     assert cleared == f"ExecStartPost=/bin/rm -f {host.ALARMS}/{unit}.json"
     (tmp_path / "alarms" / f"{unit}.json").unlink()
     assert len(provisioning_page(tmp_path, unit, runs, now=1000.0 + host.REPEAT + 900)) == 1
+
+
+def test_both_docker_calls_fit_inside_every_stop_timeout_that_runs_the_stop_handler() -> None:
+    """A stop handler that systemd kills writes no record, so both calls end well before it does."""
+    longest = 2 * (host.DOCKER_WAIT + host.DOCKER_KILL_AFTER)
+    checked = 0
+    for unit in sorted((ROOT / "host").glob("*/systemd/*.service")):
+        text = unit.read_text()
+        if "ithildin_host.py stopped" not in text:
+            continue
+        (seconds,) = re.findall(r"^TimeoutStopSec=(\d+)s$", text, re.MULTILINE)
+        # Ten seconds are left for `systemctl show` and `journalctl`, which the record reads too.
+        assert longest + 10 <= int(seconds), unit
+        checked += 1
+    assert checked >= 3

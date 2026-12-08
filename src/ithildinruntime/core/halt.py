@@ -73,7 +73,8 @@ class Stopped(BaseException):
 
     When a stop was asked, the loop stores nothing for the decision and returns
     any message the handler holds to the queue. A clock's wait raises it, and a
-    handler waits that way only before it has written anything.
+    handler waits that way only before it has written anything. The one exception
+    is the send stage's wait on a live runner's claim, which raises it too.
     """
 
 

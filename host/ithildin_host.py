@@ -16,9 +16,10 @@ pages none of it.
    found no such container, and `docker inspect` then finds none. Execution's
    send stage reads that field, with the record's invocation and container, to
    learn that the instance which claimed a decision has gone. Each of the two
-   Docker calls is given `DOCKER_WAIT` seconds, well inside the unit's stop
-   timeout, so a hung Docker still leaves a record, which says the container
-   is not removed and so reads as a runner still alive.
+   Docker calls is given `DOCKER_WAIT` seconds, so both fit inside the shortest
+   stop timeout of any unit, the forwarder's 60 seconds, and a hung Docker
+   still leaves a record, which says the container is not removed and so reads
+   as a runner still alive.
 2. `alarm <unit>` is every unit's `OnFailure` handler, and `docker.service`'s.
    It pages the environment's push topic with the unit, whether it restarts,
    stays down, reached its start limit or could not be read, its result and its
@@ -80,9 +81,10 @@ BEATS = RUN / "beat"
 STOPS = RUN / "stops"
 RELEASE_FILE = RUN / "release" / "release"
 # The seconds `stopped` gives each of its two Docker calls, and the seconds `timeout` then
-# waits before it kills a Docker client that ignored its first signal. Both together stay well
-# inside each unit's stop timeout of 300 seconds, so the record is still written.
-DOCKER_WAIT = 60
+# waits before it kills a Docker client that ignored its first signal. Two calls take at most
+# 50 seconds, inside the shortest stop timeout of a unit that runs `stopped`, the forwarder's
+# 60 seconds, so the record is still written. A test holds every unit to that.
+DOCKER_WAIT = 20
 DOCKER_KILL_AFTER = 5
 HOST_SETTINGS = RUN / "host" / "settings.toml"
 # What the alarm handler last paged for each unit, so a restarting or unread unit pages

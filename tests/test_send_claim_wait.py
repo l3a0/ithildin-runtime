@@ -482,3 +482,25 @@ def test_the_long_wait_names_none_of_a_claims_fields_that_are_not_well_formed(
     page = long_page(made, made.sender(runner=ONE, stops=stops_of(tmp_path)))
     assert "planted" not in page and "x" * 100 not in page
     assert "names no runner" in page
+
+
+@pytest.mark.parametrize("handler", ["x" * 500, "planted\nALARM line"], ids=["long", "newline"])
+def test_the_long_wait_leaves_out_a_malformed_handler_and_still_names_the_runner(
+    tmp_path: Path, handler: str
+) -> None:
+    """The runner's fields are checked by their patterns, and the handler is checked apart."""
+    made = ready()
+    planted = replace(claim_of("dead", OTHER, TWO), handler=handler)
+    made.store.put(claim_key(DEPLOYMENT, made.run, made.at), encode(planted))
+    page = long_page(made, made.sender(runner=ONE, stops=stops_of(tmp_path)))
+    assert "planted" not in page and "x" * 100 not in page and "handler" not in page
+    assert "the claim in ithildin-execution-2 on this VM" in page
+
+
+def test_the_long_wait_on_a_claim_it_cannot_read_says_so(tmp_path: Path) -> None:
+    """A store that will not answer is not a claim that names no runner."""
+    made = ready()
+    made.claimed_by(TWO)
+    made.store.refuse(("get", claim_key(DEPLOYMENT, made.run, made.at)))
+    page = long_page(made, made.sender(runner=ONE, stops=stops_of(tmp_path)))
+    assert "a claim this call could not read" in page and "names no runner" not in page
