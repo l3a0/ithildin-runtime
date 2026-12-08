@@ -111,7 +111,6 @@ from ithildinruntime.core import (
     fall_from_peak,
     held,
     hold_to_record,
-    holds_value,
     load_sessions,
     mark,
     output_key,
@@ -518,7 +517,8 @@ class ReportStage:
         """The valuation the gate checked the session of `day` against, or the gap of none.
 
         It is the valuation of the session's earliest decision whose recover
-        stored one, which every later recover of the session copies. Where the
+        holds no halt, which every later recover of the session copies, and
+        whose result must list it exactly once. Where the
         first recover stored no result or a halt, a later one built V, and this
         reads that one. A session whose run holds no decision, or none of whose
         recovers stored a valuation, is a gap, named by its first decision's
@@ -534,13 +534,11 @@ class ReportStage:
             key = result_key(self._deployment, run, at, RECOVER_STAGE)
             want = output_key(self._deployment, run, at, RECOVER_STAGE, VALUATION_OUTPUT)
             result = self._storage.read_result(key, at)
-            if result is None or not holds_value(result, want):
-                if result is None:
-                    gap = gap or f"{key} is not stored"
-                elif result.halt is not None:
-                    gap = gap or f"{key} holds a halt: {result.halt.reason}"
-                else:
-                    raise Halt(f"{key} lists {want} 0 times, not once")
+            if result is None:
+                gap = gap or f"{key} is not stored"
+                continue
+            if result.halt is not None:
+                gap = gap or f"{key} holds a halt: {result.halt.reason}"
                 continue
             listed = [ref for ref in result.outputs if ref.key == want]
             if len(listed) != 1:

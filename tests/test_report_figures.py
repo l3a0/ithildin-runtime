@@ -13,6 +13,7 @@ the stress move's window.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -491,6 +492,51 @@ def test_a_first_recover_that_halted_leaves_the_v_a_later_decision_built(world: 
     report = monday.report()
     assert report.fall is not None and report.fall.peak.value == D(101_000)
     assert figure_pages(world) == []
+
+
+def two_decisions(world: World) -> tuple[Session, datetime]:
+    """Monday's run with a decision twenty minutes before its own, whose files are not stored."""
+    Account.in_world(world)
+    monday = Session(world, MON)
+    early = monday.at - timedelta(minutes=20)
+    runs = monday.runs
+    (last,) = runs.plan.decisions
+    runs.plan = replace(runs.plan, decisions=(replace(last, at=early), last))
+    runs.decisions = (early, monday.at)
+    return monday, early
+
+
+def stored_at(monday: Session, at: datetime, *refs: Callable[[], BlobRef]) -> None:
+    """Recover's result at the decision `at`, listing what each of `refs` stores there."""
+    late, monday.at = monday.at, at
+    try:
+        monday.result(RECOVER_STAGE, *(ref() for ref in refs))
+    finally:
+        monday.at = late
+
+
+def test_the_report_reads_the_earliest_v_of_a_session(world: World) -> None:
+    """#183: two recovers that each stored V, and the report reads the earlier one's."""
+    monday, early = two_decisions(world)
+    monday.stored(value=101_000)
+    before = gates.TABLE.before(MON).day
+    v = gates.valuation(102_000, session=before)
+    stored_at(monday, early, lambda: monday.output(RECOVER_STAGE, VALUATION_OUTPUT, Valuation, v))
+    report = monday.report()
+    assert report.fall is not None and report.fall.peak.value == D(102_000)
+
+
+def test_a_recover_result_with_no_halt_and_no_v_leaves_the_fall_missing(world: World) -> None:
+    monday, early = two_decisions(world)
+    monday.stored(value=101_000)
+    stored_at(monday, early)
+    key = result_key(monday.runs.plan.deployment, monday.runs.run, early, RECOVER_STAGE)
+    want = output_key(
+        monday.runs.plan.deployment, monday.runs.run, early, RECOVER_STAGE, VALUATION_OUTPUT
+    )
+    report = monday.report()
+    (fall,) = [m for m in report.missing if m.figure == FALL]
+    assert fall.pages and fall.why == f"{key} lists {want} 0 times, not once"
 
 
 def test_a_valuation_the_store_refuses_leaves_the_fall_missing_and_pages(world: World) -> None:

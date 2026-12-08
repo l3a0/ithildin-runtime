@@ -32,8 +32,9 @@ step` says why each comes where it does.
    the broker no longer lists, journaled only where it settles.
 8. A second view, and `core.reconcile`. A difference holds the account.
 9. The session's valuation, where an earlier decision of the session stored it,
-   and whether each instrument it or the book holds is of one series in both
-   decisions' snapshots. The reads come before the first file is kept.
+   and whether each instrument it or the book holds or works is of one series in
+   both decisions' snapshots, with the close it holds. The reads come before the
+   first file is kept.
 10. The hard caps.
 11. `caps.json`, `book.json`, `valuation.json` and the result.
 
@@ -84,16 +85,15 @@ from ithildinruntime.core import (
     Valuation,
     caps_key,
     held,
-    holds_value,
     load_sessions,
     names_quote_fault,
     names_unconfirmed_snapshot,
     names_unstated_kind,
-    output_key,
     parse_caps,
     read_order_id,
     result_key,
-    session_series,
+    series_of,
+    session_bar,
     value_book,
 )
 from ithildinruntime.journal import (
@@ -366,35 +366,45 @@ class RecoverStage:
         The journal's recover `read` entries name each earlier decision of the
         session whose recover reached its read, and each recover journals its
         read before it stores V. Their results are read oldest first, halted
-        ones included, up to the first that holds no halt and lists
-        `valuation.json`. A later decision copies that V rather than building
-        its own, so a fee or a broker's correction journaled between the two is
-        in the day's loss and the gate, and not folded into V.
+        ones included, up to the first that holds no halt, which lists
+        `valuation.json` exactly once or halts this decision. A later decision
+        copies that V rather than building its own, so a fee or a broker's
+        correction journaled between the two is in the day's loss and the
+        gate, and not folded into V.
 
         Each instrument V or the book holds or works must be of one series in
         both decisions' snapshots, at its bar of V's session. A change of series
         between the two is in neither snapshot's own lookback, and would read as
         a gain or a loss. So it halts, and halts every later decision of the
-        session, which compares with the same source.
+        session, which compares with the same source. So does a close of V's
+        session in this decision's snapshot other than the mark V holds, since
+        the copy would measure the day's loss from a close data has since
+        replaced.
         """
         run = self._run
         stage = run.stage
         for source in earlier_in_session(view.reads.values(), stage, at):
-            found = decision.earlier(stage, source)
-            key = output_key(run.deployment, run.run, source, stage, VALUATION_OUTPUT)
-            if not holds_value(found, key):
+            if decision.earlier(stage, source).halt is not None:
                 continue
             value = decision.entry(stage, VALUATION_OUTPUT, Valuation, at=source)
             then = decision.snapshot(self._data_stage, at=source)
             for instrument in sorted({*value.positions, *held(book)}):
-                one = session_series(then, instrument, value.session)
-                two = session_series(snapshot, instrument, value.session)
+                bar = session_bar(snapshot, instrument, value.session)
+                one = series_of(session_bar(then, instrument, value.session))
+                two = series_of(bar)
                 if one != two:
                     raise Halt(
                         f"{instrument}'s bar for {value.session.isoformat()} is of {one} in the "
                         f"snapshot of the decision at {source.isoformat()}, whose valuation this "
                         f"decision copies, and of {two} in this decision's, so the two are of "
                         "two series"
+                    )
+                mark = value.marks.get(instrument)
+                if mark is not None and bar.close != mark:
+                    raise Halt(
+                        f"{instrument}'s close for {value.session.isoformat()} is {bar.close} in "
+                        f"this decision's snapshot and {mark} in the valuation of the decision at "
+                        f"{source.isoformat()}, which this decision copies"
                     )
             return value
         table = load_sessions()
@@ -449,7 +459,7 @@ class RecoverStage:
                 made = _value(kept.entry, snapshot, at)
         value = decision.keep(VALUATION_OUTPUT, Valuation, made)
         if value.entry != made:
-            raise Halt(f"{value.ref.key} holds another valuation than its book's")
+            raise Halt(f"{value.ref.key} holds another valuation than this attempt built or copied")
         return kept.ref, value.ref
 
 

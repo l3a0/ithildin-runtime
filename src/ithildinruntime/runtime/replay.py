@@ -102,7 +102,6 @@ from ithildinruntime.core import (
     decode,
     decode_output,
     encode,
-    holds_value,
     journal_entry_key,
     off_switch_key,
     output_key,
@@ -290,10 +289,14 @@ class Replayer:
                 raise ReplayUnreadable(f"{key} holds no result the codec reads: {error}") from None
             store.create(key, raw, sha256_of(raw))
             report()
-            value = output_key(self._deployment, self._run, at, RECOVER_STAGE, VALUATION_OUTPUT)
-            if not holds_value(result, value):
+            if result.halt is not None:
                 continue
-            (ref,) = [ref for ref in result.outputs if ref.key == value]
+            value = output_key(self._deployment, self._run, at, RECOVER_STAGE, VALUATION_OUTPUT)
+            listed = [ref for ref in result.outputs if ref.key == value]
+            if len(listed) != 1:
+                # The replayed recover halts on it, as shadow's did.
+                return
+            (ref,) = listed
             data = self._read(ref.key)
             if sha256_of(data) != ref.sha256:
                 raise ReplayUnreadable(

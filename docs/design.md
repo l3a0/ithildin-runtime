@@ -2718,9 +2718,9 @@ The price is seven things.
    not hold, apart from the three kinds that rule names as still reading as a move.
    Nor does this halt compare bars of two
    snapshots. Recover does, where a later decision copies a V worked out from
-   an earlier decision's snapshot: each instrument V or the book holds must be
-   of one series in both snapshots at its bar of V's session, or the decision
-   halts, as [When the session's valuation is built](architecture/06-runtime.md#when-the-sessions-valuation-is-built)
+   an earlier decision's snapshot: each instrument V or the book holds or works
+   must be of one series in both snapshots at its bar of V's session, with the
+   close V holds, or the decision halts, as [When the session's valuation is built](architecture/06-runtime.md#when-the-sessions-valuation-is-built)
    says.
 6. A lookback of one bar never halts on this, and a quote carries no series, so
    none is compared with the bar before it. The flag on a midpoint that moved past

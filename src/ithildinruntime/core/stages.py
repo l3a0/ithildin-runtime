@@ -39,20 +39,10 @@ from .storage import (
     sha256_of,
 )
 
-__all__ = ["Own", "StageDecision", "StageRun", "holds_value"]
+__all__ = ["Own", "StageDecision", "StageRun"]
 
 # How many attempts at one decision a capture made afresh each time may number.
 _FRESH = 999
-
-
-def holds_value(result: DecisionResult, key: str) -> bool:
-    """Whether a recover's result stored the session's V: it holds no halt and lists `key`.
-
-    `key` is that decision's `valuation.json`. Recover copies V from the
-    session's first such result, and the replay of a later decision and the
-    daily report read the same one, so each reads this.
-    """
-    return result.halt is None and any(ref.key == key for ref in result.outputs)
 
 
 @dataclass(frozen=True)
@@ -166,7 +156,13 @@ class StageDecision:
         return self._result(upstream, at)[0]
 
     def _result(self, upstream: str, when: datetime) -> tuple[DecisionResult, BlobRef]:
-        """A result as first read in this decision, and the key and SHA-256 it was read under."""
+        """A result as first read in this decision, and the key and SHA-256 it was read under.
+
+        No stage reads a later decision's files, which a replay of this one
+        would not copy.
+        """
+        if when > self._at:
+            raise ValueError(f"{when.isoformat()} is after the decision's own time")
         if (upstream, when) not in self._results:
             key = result_key(self._run.deployment, self._run.run, when, upstream)
             found = self._run.storage.read_result(key, when)
