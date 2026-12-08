@@ -177,6 +177,30 @@ def test_2_a_decision_replayed_with_the_deployments_own_table_matches(made: Repl
     assert "same 2 orders" in one.why
 
 
+def test_2_the_table_refuses_the_order_that_hid_565() -> None:
+    """The deployment's table as it stood before #565, with risk and portfolio before recover."""
+    from ithildinruntime.runtime.alpha_worker import alpha_rows
+    from ithildinruntime.runtime.cost_worker import cost_rows
+    from ithildinruntime.runtime.data_worker import DATA_ROW
+    from ithildinruntime.runtime.execution_worker import CLOSE_ROW, RECOVER_ROW, SEND_ROW
+    from ithildinruntime.runtime.loop.table import Table
+    from ithildinruntime.runtime.portfolio_worker import portfolio_row
+    from ithildinruntime.runtime.risk_worker import RISK_ROW
+
+    rows = (
+        DATA_ROW,
+        *alpha_rows([STRATEGY]),
+        *cost_rows([STRATEGY]),
+        RISK_ROW,
+        portfolio_row([STRATEGY]),
+        RECOVER_ROW,
+        SEND_ROW,
+        CLOSE_ROW,
+    )
+    with pytest.raises(ValueError, match="risk is listed before execution/recover, which it reads"):
+        Table(stages=rows, strategies=(STRATEGY,))
+
+
 def test_2_the_test_table_lists_its_stages_in_the_deployments_order() -> None:
     """Test 1 and the replay tests run TABLE, so it must not hide an order the deployment uses."""
     from ithildinruntime.runtime.deployment import stage_table
