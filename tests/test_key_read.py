@@ -1639,6 +1639,27 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     ):
         assert f"`{phrase}`" in nothing, phrase
     assert "The drill is recorded as held only where every step held." in drill_section
+    # A run from a checkout older than the user listing ends `exit 0` with every line
+    # held, so each general rule and step 4 of a change count it as checking nothing.
+    assert "no line starting `held: every IAM user is simulated` too" in nothing
+    assert "- A step held where it ends `exit 0` and the last item below does not cover it." in (
+        drill_section
+    )
+    change = section("#### Change an account's service")
+    assert (
+        "So does a latest run whose first command prints no `unrun` line and no line starting "
+        "`held: every IAM user is simulated`" in change
+    )
+    assert "or pull `main` where the run printed no such line, and run the drill again" in change
+    # A user's name never goes on a public issue, from any record of the drill.
+    assert "with an IAM user's name left out, because the issue is public." in drill_section
+    assert (
+        "A line or a note from this drill that goes on an issue leaves out an IAM user's name"
+        in drill_section
+    )
+    assert "naming none, for the owner to remove each user" in drill_section
+    assert "then `held: every IAM user is simulated: <n> listed`, then five" in drill_section
+    assert "such as the push topic's or an IAM user's, it cannot tell" in page
     assert "unless every such line got no answer" in drill_section
     attach = section("#### Attach each account's service control policy")
     four = attach[attach.index("4. **Wait the minutes") : attach.index("5. **Put shadow's file")]
