@@ -1,7 +1,7 @@
 """The command that counts how often recorded quotes would be refused, at a step of maxima.
 
     python -m ithildinruntime.runtime.quote_refusals --lake FOLDER --instruments GLD USO \
-        --from DATE --through DATE [--normal-status STATUS]
+        --from DATE --through DATE [--decision TIME ...] [--normal-status STATUS]
 
 A decision before the close halts until its strategy writes a maximum quote age
 and a widest spread. This prints what each choice would have refused on the
@@ -13,30 +13,42 @@ price and no spread's value.
 It reads a folder that holds a copy of marketlake's lake, through
 `adapters.FolderBucket`, so it needs no credential. How it reads, in order.
 
-1. **Each session is read once for each age**, at close−20, through
+1. **Each decision time is placed on each session** by `core.decision_on`,
+   the rule the plan builder places a schedule's times by. `--decision` takes
+   one or more times, each `HH:MM` on the exchange's clock or `close-N`, and
+   reads at close−20 when none is given. A time past an early close, and not
+   past the regular close, skips that session, and what it prints counts the
+   skip. Any other time outside a session stops the run before anything is read.
+2. **Each session is read once for each age at each time**, through
    `data.sealed.read_sealed`, the read a decision takes on a sealed day. The
    read cuts 15 seconds before the decision, and its walk stops a leg by the
    age, so a small age can refuse with no shared capture where a larger one
    finds an old quote. A spread changes no read.
-2. **Each read is judged by `core.quote_faults`** at every spread, and at three
+3. **Each read is judged by `core.quote_faults`** at every spread, and at three
    moments: the decision, a send `SEND` after it, and the market-on-close
    cutoff at close−12, which design.md proposes for the hard caps. No send has
    been measured, so `SEND` stands in for one. On age alone, a quote refused at
    a send t seconds after the decision under a maximum a is refused at the
-   decision under a − t. What it prints says both.
-3. **The kind of each quote** comes from `data/quote_kinds.csv` where a row
+   decision under a − t. What it prints says both. Under the rule #582
+   proposes, a decision at or after close−20 of its own session sends a
+   market-on-close order, and the cutoff refuses one sent after it, so the
+   cutoff judges only a session where the decision falls at or after close−20
+   and its send at or before close−12.
+4. **The kind of each quote** comes from `data/quote_kinds.csv` where a row
    covers the session. Where none does, a stand-in row states the normal status
    given to `--normal-status`, and a placeholder for every other field, so no
    session it covers is refused for an unstated kind. What it prints says which
    sessions took it.
-4. **A session it cannot measure stops the run.** Where the manifest lists no
+5. **A session it cannot measure stops the run.** Where the manifest lists no
    instrument's sealed quotes for a session, a decision that day would not take
    the sealed read. Where a listed partition is missing from the folder, or its
    bytes differ from the manifest, the copy is incomplete or damaged. None of
    these is a refusal to count.
 
-On any refusal it writes one line to stderr, nothing to stdout, and exits
-nonzero. docs/what-a-person-runs.md says when to run it.
+A run of several times prints a table with one row per time first, then one
+section per time with its own count of sessions and bound. On any refusal it
+writes one line to stderr, nothing to stdout, and exits nonzero.
+docs/what-a-person-runs.md says when to run it.
 """
 
 from __future__ import annotations
@@ -48,9 +60,9 @@ import statistics
 import sys
 import tempfile
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import NoReturn, TextIO
@@ -60,9 +72,13 @@ from ithildinruntime.core import (
     BeforeClose,
     Bucket,
     Clock,
+    ExchangeTime,
     Halt,
     InstrumentId,
+    ScheduleTime,
     Session,
+    SessionTable,
+    decision_on,
     load_sessions,
     quote_faults,
     to_utc,
@@ -80,11 +96,23 @@ from ithildinruntime.data.reference import (
 )
 from ithildinruntime.data.sealed import is_listed, partition_key, read_sealed
 
-__all__ = ["AGES", "CUTOFF", "DECISION", "SEND", "SPREADS", "Measurement", "main", "measure"]
+__all__ = [
+    "AGES",
+    "CUTOFF",
+    "DECISION",
+    "SEND",
+    "SPREADS",
+    "Measurement",
+    "main",
+    "measure",
+    "placed",
+]
 
 # The steps #133 wrote before the first run, which a test pins.
 DECISION = BeforeClose(20)
 CUTOFF = BeforeClose(12)
+# From here a decision sends a market-on-close order, the drill's `close_minutes` under #582.
+MARKET_ON_CLOSE = BeforeClose(20)
 SEND = timedelta(seconds=30)
 AGES = (10, 15, 30, 45, 60, 75, 90, 105, 120, 150, 180, 240, 300, 600, 900)
 SPREADS = tuple(
@@ -179,6 +207,9 @@ class Day:
     reads: Mapping[int, QuoteRead]
     stand_in: bool
     instruments: tuple[InstrumentId, ...]
+    # Whether the cutoff judges this session: only where the decision is at or after close−20
+    # and its send at or before close−12.
+    at_cutoff: bool = True
 
     def refused(self, age: int, spread: Decimal, moment: int) -> Counter[tuple[str, str]]:
         """Each reason the decision is refused, by its class and instrument, or none.
@@ -210,6 +241,13 @@ class Measurement:
     days: tuple[Day, ...]
     manifest: str
     normal_status: str | None
+    decision: ScheduleTime = DECISION
+    # The sessions that closed early, before a decision at this time.
+    skipped: tuple[date, ...] = ()
+
+    def judged(self, moment: int) -> tuple[Day, ...]:
+        """The sessions judged at a moment, the cutoff keeping only those `Day.at_cutoff` names."""
+        return self.days if moment != 2 else tuple(d for d in self.days if d.at_cutoff)
 
 
 def measure(
@@ -222,14 +260,16 @@ def measure(
     normal_status: str | None,
     clock: Clock,
     kinds: QuoteKinds | None = None,
+    decision: ScheduleTime = DECISION,
 ) -> Measurement:
-    """Read every session from `first` to `last` at each age, or a `Halt`."""
+    """Read every session from `first` to `last` at each age, at `decision`, or a `Halt`."""
     if not instruments or len(set(instruments)) != len(instruments):
         raise Halt("--instruments names no instrument, or one twice")
     table = load_sessions()
-    days = [d for d in sorted(table.sessions) if first <= d <= last]
+    at, skipped = placed(table, first, last, decision)
+    days = sorted(at)
     if not days:
-        raise Halt(f"no session falls from {first} to {last}")
+        return Measurement(tuple(instruments), (), "", normal_status, decision, skipped)
     tracked = load_quote_kinds() if kinds is None else kinds
     stand_in = None
     if normal_status is not None:
@@ -251,13 +291,13 @@ def measure(
                     "stand-in"
                 )
             _check(held, root, day, instruments, master)
-            decision = to_utc(day, DECISION, table)
+            when = at[day]
             reads = {
                 age: read_sealed(
                     held,
                     root,
                     session,
-                    decision,
+                    when,
                     {i: QuoteLimits(age, SPREADS[-1]) for i in instruments},
                     master=master,
                     kinds=tracked if covered else stand_in,  # type: ignore[arg-type]
@@ -266,11 +306,52 @@ def measure(
                 )
                 for age in AGES
             }
-            moments = (decision, decision + SEND, to_utc(day, CUTOFF, table))
-            out.append(Day(session, decision, moments, reads, not covered, tuple(instruments)))
+            moments = (when, when + SEND, to_utc(day, CUTOFF, table))
+            at_cutoff = to_utc(day, MARKET_ON_CLOSE, table) <= when and moments[1] <= moments[2]
+            out.append(
+                Day(session, when, moments, reads, not covered, tuple(instruments), at_cutoff)
+            )
     finally:
         root.remove()
-    return Measurement(tuple(instruments), tuple(out), root.manifest.sha256, normal_status)
+    manifest = root.manifest.sha256
+    return Measurement(tuple(instruments), tuple(out), manifest, normal_status, decision, skipped)
+
+
+def placed(
+    table: SessionTable, first: date, last: date, decision: ScheduleTime
+) -> tuple[dict[date, datetime], tuple[date, ...]]:
+    """Each session's decision at this time in UTC, and the sessions it skips, or a `Halt`.
+
+    `core.decision_on` decides, as it does for a plan. A time past an early close
+    and not past the regular close skips the session. Any other time outside a
+    session halts, naming the time and the session.
+    """
+    days = [d for d in sorted(table.sessions) if first <= d <= last]
+    if not days:
+        raise Halt(f"no session falls from {first} to {last}")
+    at: dict[date, datetime] = {}
+    skipped = []
+    regular_close = table.regular_close()
+    for day in days:
+        what = f"a decision at {label(decision)}"
+        found = decision_on(table.session(day), decision, table, what, regular_close=regular_close)
+        if found is None:
+            skipped.append(day)
+        else:
+            at[day] = found
+    return at, tuple(skipped)
+
+
+def label(when: ScheduleTime) -> str:
+    """A decision time as a person writes it: `close−20`, or `10:00` on the exchange's clock."""
+    if isinstance(when, BeforeClose):
+        return f"close−{when.minutes}"
+    return f"{when.local:%H:%M}"
+
+
+def _at(when: ScheduleTime) -> str:
+    """A decision time in a sentence, naming the clock an exchange time is on."""
+    return label(when) if isinstance(when, BeforeClose) else f"{label(when)} in New York"
 
 
 def _check(
@@ -300,19 +381,110 @@ def _check(
 # What it prints
 
 
-def render(m: Measurement) -> str:
-    """Every table, as Markdown, each labelled exploratory."""
-    n = len(m.days)
-    names = " and ".join(m.instruments)
-    span = f"{m.days[0].session.day} to {m.days[-1].session.day}"
-    took = sum(d.stand_in for d in m.days)
+def render_all(ms: Sequence[Measurement]) -> str:
+    """One time's tables, or a table with a row per time and then each time's tables."""
+    if len(ms) == 1:
+        return render(ms[0])
+    first = ms[0]
     lines = [
-        f"## Quote refusals of {names}, {span}, exploratory",
+        f"## Quote refusals of {_names(first)}, {_span(first)}, at {len(ms)} decision times, "
+        "exploratory",
         "",
-        f"Every figure here is exploratory. {n} sessions, each read at close−20 through the "
-        f"sealed read, at the steps posted on #133 before any run, {PLAN}. The manifest's "
-        f"SHA-256 is `{m.manifest}`.",
+        "Every figure here is exploratory. Each time below has its own section, with its own "
+        "count of sessions and its own bound. A floor is the sessions refused at the widest "
+        f"steps, {AGES[-1]} seconds and {SPREADS[-1]} of the midpoint. The narrowest age step "
+        "refuses no session outside the floor at it or at any wider age, with the spread at its "
+        "widest, and the narrowest spread step does the same with the age at its widest. Each "
+        "step holds only for the sessions read at the times run, and it is fitted to them. A "
+        "limit above the one a strategy writes lets quotes up to that age or spread through at "
+        "every decision. The table leaves out the cutoff, and its send columns count every "
+        "instrument listed, including one the gate at the send does not judge.",
         "",
+        "**Table:** At each decision time, the sessions read and skipped, those refused at the "
+        "widest steps, and the narrowest steps that refuse none beyond them, at the decision "
+        "and at a send 30 seconds after, exploratory",
+        "",
+        "| Decision | Sessions read | Skipped, closed early | Refused at the widest steps "
+        "| At the send | Narrowest age, seconds | At the send | Narrowest spread | At the send |",
+        "| --- |" + " --- |" * 8,
+    ]
+    lines += [_row(m) for m in ms]
+    return "\n".join(lines) + "\n\n" + "\n".join(render(m, named=True) for m in ms)
+
+
+def _row(m: Measurement) -> str:
+    cells = [label(m.decision), str(len(m.days)), str(len(m.skipped))]
+    if not m.days:
+        return "| " + " | ".join(cells + ["no session read"] * 6) + " |"
+    cells += [_count(m, AGES[-1], SPREADS[-1], k) for k in (0, 1)]
+    cells += [_narrowest(m, AGES, lambda a: (a, SPREADS[-1]), k) for k in (0, 1)]
+    cells += [_narrowest(m, SPREADS, lambda s: (AGES[-1], s), k) for k in (0, 1)]
+    return "| " + " | ".join(cells) + " |"
+
+
+def _narrowest(
+    m: Measurement,
+    steps: Sequence[int] | Sequence[Decimal],
+    at: Callable[[int | Decimal], tuple[int, Decimal]],
+    moment: int,
+) -> str:
+    """The narrowest step at which, and at every wider one, no session off the floor is refused."""
+
+    def refused(age: int, spread: Decimal) -> set[date]:
+        return {d.session.day for d in m.days if d.refused(age, spread, moment)}
+
+    floor = refused(AGES[-1], SPREADS[-1])
+    best = steps[-1]
+    for step in reversed(steps):
+        if refused(*at(step)) - floor:
+            break
+        best = step
+    return str(best)
+
+
+def _names(m: Measurement) -> str:
+    return " and ".join(m.instruments)
+
+
+def _span(m: Measurement) -> str:
+    days = sorted([d.session.day for d in m.days] + list(m.skipped))
+    return f"{days[0]} to {days[-1]}"
+
+
+def render(m: Measurement, *, named: bool = False) -> str:
+    """Every table, as Markdown, each labelled exploratory.
+
+    `named` puts the time in the heading, for a section of a run of several times.
+    """
+    n = len(m.days)
+    names = _names(m)
+    span = _span(m)
+    when = f", at {label(m.decision)}" if named else ""
+    if not n:
+        return (
+            f"## Quote refusals of {names}, {span}{when}, exploratory\n\n"
+            f"No session is read at {_at(m.decision)}, because every session from {span} "
+            "closed early, before it.\n"
+        )
+    took = sum(d.stand_in for d in m.days)
+    shown = range(len(MOMENTS)) if m.judged(2) else range(len(MOMENTS) - 1)
+    lines = [
+        f"## Quote refusals of {names}, {span}{when}, exploratory",
+        "",
+        f"Every figure here is exploratory. {n} sessions, each read at {_at(m.decision)} "
+        f"through the sealed read, at the steps posted on #133 before any run, {PLAN}. The "
+        f"manifest's SHA-256 is `{m.manifest}`.",
+        "",
+        *(
+            [
+                f"{len(m.skipped)} of the {n + len(m.skipped)} sessions closed early, before a "
+                f"decision at {_at(m.decision)}, so the read leaves out "
+                f"{', '.join(str(d) for d in m.skipped)}.",
+                "",
+            ]
+            if m.skipped
+            else []
+        ),
         f"{n} sessions is a short record. A step that refuses none of them still allows a true "
         f"share as high as {_bound(n)}, the one-sided 95% bound 1 − 0.05^(1/n) for sessions "
         "drawn independently. Sessions in a row are not independent, so the true bound is "
@@ -339,6 +511,7 @@ def render(m: Measurement) -> str:
         "market-on-close cutoff. An order of another type, or one on a simulated account, can "
         "meet the gate up to the close, where the gate refuses a quote past its age.",
         "",
+        *_cutoff_line(m),
         "In each cell, the sessions refused for age include any that another reason "
         "refuses as well, and the same holds for the spread.",
         "",
@@ -346,11 +519,11 @@ def render(m: Measurement) -> str:
         f"{SPREADS[-1]}, then those refused for age, with the reasons of age by instrument and "
         "session, or by session for a fault of the read, exploratory",
         "",
-        "| Age, seconds | " + " | ".join(f"Refused at {w}" for w in MOMENTS) + " |",
-        "| --- |" + " --- |" * len(MOMENTS),
+        "| Age, seconds | " + " | ".join(f"Refused at {MOMENTS[k]}" for k in shown) + " |",
+        "| --- |" + " --- |" * len(shown),
     ]
     for age in AGES:
-        cells = [_cell(m, age, SPREADS[-1], k, (OLD, UNSHARED), "age") for k in range(len(MOMENTS))]
+        cells = [_cell(m, age, SPREADS[-1], k, (OLD, UNSHARED), "age") for k in shown]
         lines.append(f"| {age} | " + " | ".join(cells) + " |")
     lines += [
         "",
@@ -369,16 +542,40 @@ def render(m: Measurement) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _cutoff_line(m: Measurement) -> list[str]:
+    """What the cutoff column judges, said only where it leaves a session out."""
+    judged, n = len(m.judged(2)), len(m.days)
+    if judged == n:
+        return []
+    said = (
+        "Under the rule #582 proposes, a decision at or after close−20 of its own session sends "
+        "a market-on-close order, and the cutoff refuses one sent after it, so the cutoff judges "
+        "only a session where the decision falls at or after close−20 and its send, "
+        f"{SEND.seconds} seconds later, at or before close−12."
+    )
+    if not judged:
+        return [
+            f"{said} At {_at(m.decision)} it judges none, so the table leaves its column out.",
+            "",
+        ]
+    return [
+        f"{said} Its column counts out of those {judged} of the {n} sessions, for which the "
+        f"bound is {_bound(judged)}.",
+        "",
+    ]
+
+
 def _reasons(m: Measurement, age: int, spread: Decimal, moment: int) -> Counter[tuple[str, str]]:
     found: Counter[tuple[str, str]] = Counter()
-    for d in m.days:
+    for d in m.judged(moment):
         found.update(d.refused(age, spread, moment))
     return found
 
 
 def _count(m: Measurement, age: int, spread: Decimal, moment: int) -> str:
-    refused = sum(bool(d.refused(age, spread, moment)) for d in m.days)
-    return f"{refused} of {len(m.days)}"
+    days = m.judged(moment)
+    refused = sum(bool(d.refused(age, spread, moment)) for d in days)
+    return f"{refused} of {len(days)}"
 
 
 def _grouped(found: Counter[tuple[str, str]]) -> list[tuple[str, str]]:
@@ -396,7 +593,7 @@ def _cell(
     said = _count(m, age, spread, moment)
     shown: Counter[tuple[str, str]] = Counter()
     sessions = 0
-    for d in m.days:
+    for d in m.judged(moment):
         mine = Counter({k: c for k, c in d.refused(age, spread, moment).items() if k[0] in lifted})
         sessions += bool(mine)
         shown.update(mine)
@@ -489,8 +686,8 @@ def _ages(m: Measurement) -> list[str]:
     lines = [
         "### Ages at the decision",
         "",
-        "**Table:** How old each quote and its capture were at close−20, in seconds, from the "
-        "read at the widest age, exploratory",
+        f"**Table:** How old each quote and its capture were at {_at(m.decision)}, in seconds, "
+        "from the read at the widest age, exploratory",
         "",
         "A quote missing a stamp counts in its capture's ages and not in the quote's.",
         "",
@@ -555,8 +752,26 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--instruments", required=True, nargs="+")
     parser.add_argument("--from", dest="first", required=True, type=_day)
     parser.add_argument("--through", required=True, type=_day)
+    # `extend` keeps every time when the option is given more than once.
+    parser.add_argument("--decision", nargs="+", type=_time, action="extend")
     parser.add_argument("--normal-status")
-    return parser.parse_args(argv)
+    given = parser.parse_args(argv)
+    given.decision = given.decision or [DECISION]
+    if len(set(given.decision)) != len(given.decision):
+        parser.error("argument --decision: a time is given twice")
+    return given
+
+
+def _time(text: str) -> ScheduleTime:
+    """`HH:MM` on the exchange's clock, or `close-N` for N minutes before the close."""
+    if found := re.fullmatch(r"close-([0-9]{1,4})", text):
+        return BeforeClose(int(found[1]))
+    if re.fullmatch(r"[0-9]{2}:[0-9]{2}", text):
+        try:
+            return ExchangeTime(time.fromisoformat(text))
+        except ValueError:
+            pass
+    raise argparse.ArgumentTypeError(f"{text!r} is no time, which is HH:MM or close-N")
 
 
 def _day(text: str) -> date:
@@ -581,19 +796,29 @@ def main(
         given = _arguments(argv)
         lake = given.lake.absolute()
         hidden[lake] = "<lake>"
-        with tempfile.TemporaryDirectory() as folder:
-            hidden[Path(folder)] = "<mirror>"
-            measured = measure(
-                FolderBucket(lake),
-                Path(folder),
-                [InstrumentId(t) for t in given.instruments],
-                given.first,
-                given.through,
-                normal_status=given.normal_status,
-                clock=clock or WallClock(SystemTimer(), servers=None),
-                kinds=kinds,
-            )
-        print(render(measured), end="", file=out or sys.stdout)
+        table = load_sessions()
+        # Every time is placed on every session first, so a wrong one stops the run unread.
+        for when in given.decision:
+            placed(table, given.first, given.through, when)
+        timer = clock or WallClock(SystemTimer(), servers=None)
+        measured = []
+        for when in given.decision:
+            with tempfile.TemporaryDirectory() as folder:
+                hidden[Path(folder)] = "<mirror>"
+                measured.append(
+                    measure(
+                        FolderBucket(lake),
+                        Path(folder),
+                        [InstrumentId(t) for t in given.instruments],
+                        given.first,
+                        given.through,
+                        normal_status=given.normal_status,
+                        clock=timer,
+                        kinds=kinds,
+                        decision=when,
+                    )
+                )
+        print(render_all(measured), end="", file=out or sys.stdout)
     except Exception as error:
         said = error.reason if isinstance(error, Halt) else f"{type(error).__name__}: {error}"
         print(f"quote_refusals: {_one_line(said, hidden)}", file=err or sys.stderr)

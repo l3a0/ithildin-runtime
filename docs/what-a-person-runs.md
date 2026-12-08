@@ -714,23 +714,36 @@ A decision before the close halts unless its strategy writes, under `[data.quote
 It reads a folder that holds a copy of marketlake's lake, so it needs no credential, and it writes nothing but what it prints.
 
 ```bash
-uv run python -m ithildinruntime.runtime.quote_refusals --lake <folder> --instruments <ticker> <ticker> --from <YYYY-MM-DD> --through <YYYY-MM-DD> [--normal-status <status>]
+uv run python -m ithildinruntime.runtime.quote_refusals --lake <folder> --instruments <ticker> <ticker> --from <YYYY-MM-DD> --through <YYYY-MM-DD> [--decision <time> ...] [--normal-status <status>]
 ```
 
 1. The folder needs `manifest.jsonl`, `quarantine.jsonl`, `actions/corporate_actions.jsonl`, each file under `reference/` that the manifest lists, and each instrument's sealed quotes, `quotes/ticker=<ticker>/date=<YYYY-MM-DD>.parquet`, for every session from `--from` to `--through`. Each file must have the SHA-256 the manifest records.
 2. `--normal-status` is needed only for a session no row of `data/quote_kinds.csv` covers, and a run without it stops naming the first such session. It is the security status a stand-in row states for each such session. The stand-in also holds a placeholder for the price kind, the last sale's kind, the venues and the volume, so no session it covers is refused for an unstated kind. Once a row covers every session, leave it out.
-3. A run reads each session once for each age, so it takes a minute or more.
-4. A run that refuses prints one line to stderr, nothing to stdout, and exits nonzero. A session the manifest lists no quotes for, a file the manifest lists and the folder lacks, and a file whose bytes differ from the manifest, each refuse the run, because none is a refusal a decision would meet.
+3. `--decision` takes one or more times to read at, each written `HH:MM` on New York's clock, such as `10:00`, or `close-N` for N minutes before the close, such as `close-20`. These are the two forms a strategy's schedule holds. Without it a run reads at close−20. A time places on each session as a plan places it, so a time such as 15:40 that falls past a half day's close skips that session, and what it prints counts the skip. A time before the open or past 16:00, a time that is neither form, and a time given twice each refuse the run before anything is read.
+4. A run reads each session once for each age at each time. One time takes a minute or more, and each further time adds about as long again.
+5. A run that refuses prints one line to stderr, nothing to stdout, and exits nonzero. A session the manifest lists no quotes for, a file the manifest lists and the folder lacks, and a file whose bytes differ from the manifest, each refuse the run, because none is a refusal a decision would meet.
 
 #### Read what it prints
 
-Every table is exploratory, and none holds a price.
+Every table is exploratory, and none holds a price. A run of one time prints the tables below. A run of several times first prints a table with one row per time, then the tables below once for each time, each section with its own count of sessions and its own bound.
 
-1. **What refuses a session at every step** lists the reasons no choice of age or spread lifts, such as a crossed quote or a status that is not normal, or says that none does. A reason a quote gives counts once for each instrument and session it refuses, and each kind of fault of the read once for each session.
-2. **Refusals by age** counts the sessions refused at each age, at the decision, at a send 30 seconds after it and at the market-on-close cutoff design.md proposes, close−12. No send has been measured, so a quote refused at a send t seconds after the decision under an age a is refused at the decision under a − t. The cutoff bounds a market-on-close order under caps of close−12. Another order, or one on a simulated account, can meet the gate up to the close, where the gate refuses a quote past its age.
+**Table:** What each column of the first table of a run of several times holds
+
+| Column | What it holds |
+| --- | --- |
+| Sessions read | The sessions a decision at that time falls in. |
+| Skipped, closed early | The half days that closed before that time. |
+| Refused at the widest steps, and at the send | The sessions refused at 900 seconds and 0.01 of the midpoint, at the decision and at a send 30 seconds after. No step the command counts at lifts these. |
+| Narrowest age, and at the send | The smallest age at which, and at every larger one, no session outside those is refused, with the spread at its widest. |
+| Narrowest spread, and at the send | The same for the spread, with the age at its widest. |
+
+In the sessions read, at each time run, a limit at or above the narrowest step in every row refuses no session that 900 seconds and 0.01 of the midpoint would pass. Each step is counted with the other at its widest, and it is fitted to those sessions, so a session not read can still be refused. Its price is that a limit above the one a strategy writes lets quotes up to that age or spread through at every decision, not only in the sessions it rescues. The table also leaves out the cutoff, and its send columns count every instrument listed, including one the gate at the send does not judge, such as USO for the drill strategy, which orders only GLD. A session counts once at a time however many of its decisions a schedule holds, because a session's decisions share its quotes' conditions.
+
+1. **What refuses a session at every step** lists the reasons no step the command counts at lifts, such as a crossed quote or a status that is not normal, or says that none does. A reason a quote gives counts once for each instrument and session it refuses, and each kind of fault of the read once for each session.
+2. **Refusals by age** counts the sessions refused at each age, at the decision, at a send 30 seconds after it and at the market-on-close cutoff design.md proposes, close−12. Under the rule [#582](https://github.com/l3a0/ithildin-runtime/issues/582) proposes, a decision at or after close−20 of its own session sends a market-on-close order, and the cutoff refuses one sent after it. So the cutoff column counts only the sessions where the decision falls at or after close−20 and its send, 30 seconds later, at or before close−12, with their own bound, and is left out, with a line saying why, at a time where none does. No send has been measured, so a quote refused at a send t seconds after the decision under an age a is refused at the decision under a − t. The cutoff bounds a market-on-close order under caps of close−12. Another order, or one on a simulated account, can meet the gate up to the close, where the gate refuses a quote past its age.
 3. **Refusals by spread** counts the sessions refused at each spread, at the decision. In both tables a cell gives every session refused, then those refused for that step's own reason, which can include sessions refused for another reason too, then those reasons by instrument and session, or by session for a fault of the read.
 4. **What the quotes read hold** counts, over each quote read at the widest age, stamps later than their capture, sides whose size is zero or missing, and the status and realtime flag of each, which the row of `data/quote_kinds.csv` states.
-5. **Ages at the decision** gives the least, median and most age of each instrument's quote and of its capture at close−20.
+5. **Ages at the decision** gives the least, median and most age of each instrument's quote and of its capture at the decision's time.
 6. **Faults of the read** lists each fault of the sealed read, by session and by the ages it fell at.
 
 ### Measure the capture lag
