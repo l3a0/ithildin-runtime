@@ -96,7 +96,7 @@ variables {
   lake_bucket = "example-lake"
 }
 
-run "papers_vm_is_a_group_of_one_vm_named_for_paper" {
+run "papers_vm_is_a_group_named_for_paper" {
   command = plan
 
   assert {

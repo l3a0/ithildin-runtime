@@ -1,7 +1,7 @@
-"""Paper's VM starts with its session-ready check, in one change.
+"""Paper's VM group and its session-ready check.
 
-`infra/paper/vm/vm.tf` keeps one VM, and `infra/paper/session_ready.tf` pages one that is not
-ready by the due time. The plan-mode tests under `infra/paper/` check each configuration's
+`infra/paper/vm/vm.tf` keeps no VM until the first promotion writes paper's pin, #574, and one
+VM after it, and `infra/paper/session_ready.tf` pages where no VM is ready by the due time. The plan-mode tests under `infra/paper/` check each configuration's
 resources. These hold what the configurations repeat from elsewhere to its source: the due
 time from the release, the capacity from the module test's pin, and the workflow's secret.
 """
@@ -61,7 +61,9 @@ def test_papers_group_keeps_the_capacity_its_module_test_pins() -> None:
     # 0 until the first promotion writes paper's pin, #574, and 1 once it has.
     (capacity,) = re.findall(r"^\s*vm_capacity\s*=\s*(\d+)\s*$", VM, re.MULTILINE)
     assert capacity == "0"
-    assert re.search(rf"output\.vm\.capacity\s*==\s*{capacity}\b", VM_TEST)
+    assert re.findall(r"^\s*capacity\s*=\s*(\S+)\s*$", VM, re.MULTILINE) == ["local.vm_capacity"]
+    pinned = r"^\s*condition\s*=\s*output\.vm\.capacity\s*==\s*(\d+)\s*$"
+    assert re.findall(pinned, VM_TEST, re.MULTILINE) == [capacity]
 
 
 def test_the_paper_apply_refuses_an_empty_push_destination_and_passes_it() -> None:
