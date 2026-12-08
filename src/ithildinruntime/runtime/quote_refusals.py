@@ -29,9 +29,10 @@ It reads a folder that holds a copy of marketlake's lake, through
    cutoff at close−12, which design.md proposes for the hard caps. No send has
    been measured, so `SEND` stands in for one. On age alone, a quote refused at
    a send t seconds after the decision under a maximum a is refused at the
-   decision under a − t. What it prints says both. A market-on-close order is
-   sent only from close−20 of its own session, so the cutoff judges only a
-   session where the decision falls at or after its close−20.
+   decision under a − t. What it prints says both. Under #582's rule a decision
+   at or after close−20 of its own session sends a market-on-close order, and
+   the cutoff refuses one sent after it, so the cutoff judges only a session
+   where the decision falls from close−20 to close−12.
 4. **The kind of each quote** comes from `data/quote_kinds.csv` where a row
    covers the session. Where none does, a stand-in row states the normal status
    given to `--normal-status`, and a placeholder for every other field, so no
@@ -109,6 +110,8 @@ __all__ = [
 # The steps #133 wrote before the first run, which a test pins.
 DECISION = BeforeClose(20)
 CUTOFF = BeforeClose(12)
+# From here a decision sends a market-on-close order, the drill's `close_minutes` under #582.
+MARKET_ON_CLOSE = BeforeClose(20)
 SEND = timedelta(seconds=30)
 AGES = (10, 15, 30, 45, 60, 75, 90, 105, 120, 150, 180, 240, 300, 600, 900)
 SPREADS = tuple(
@@ -203,7 +206,7 @@ class Day:
     reads: Mapping[int, QuoteRead]
     stand_in: bool
     instruments: tuple[InstrumentId, ...]
-    # Whether the cutoff judges this session: only where the decision is at or after close−20.
+    # Whether the cutoff judges this session: only where the decision is from close−20 to close−12.
     at_cutoff: bool = True
 
     def refused(self, age: int, spread: Decimal, moment: int) -> Counter[tuple[str, str]]:
@@ -241,7 +244,7 @@ class Measurement:
     skipped: tuple[date, ...] = ()
 
     def judged(self, moment: int) -> tuple[Day, ...]:
-        """The sessions judged at a moment, the cutoff leaving out those before close−20."""
+        """The sessions judged at a moment, the cutoff keeping those from close−20 to close−12."""
         return self.days if moment != 2 else tuple(d for d in self.days if d.at_cutoff)
 
 
@@ -302,7 +305,7 @@ def measure(
                 for age in AGES
             }
             moments = (when, when + SEND, to_utc(day, CUTOFF, table))
-            at_cutoff = when >= to_utc(day, DECISION, table)
+            at_cutoff = to_utc(day, MARKET_ON_CLOSE, table) <= when <= moments[2]
             out.append(
                 Day(session, when, moments, reads, not covered, tuple(instruments), at_cutoff)
             )
@@ -326,8 +329,10 @@ def placed(
         raise Halt(f"no session falls from {first} to {last}")
     at: dict[date, datetime] = {}
     skipped = []
+    regular_close = table.regular_close()
     for day in days:
-        found = decision_on(table.session(day), decision, table, f"a decision at {label(decision)}")
+        what = f"a decision at {label(decision)}"
+        found = decision_on(table.session(day), decision, table, what, regular_close=regular_close)
         if found is None:
             skipped.append(day)
         else:
@@ -386,7 +391,7 @@ def render_all(ms: Sequence[Measurement]) -> str:
         "Every figure here is exploratory. Each time below has its own section, with its own "
         "count of sessions and its own bound. A floor is the sessions refused at the widest "
         f"steps, {AGES[-1]} seconds and {SPREADS[-1]} of the midpoint. The narrowest age step "
-        "refuses no session beyond the floor at it or at any wider age, with the spread at its "
+        "refuses no session outside the floor at it or at any wider age, with the spread at its "
         "widest, and the narrowest spread step does the same with the age at its widest.",
         "",
         "**Table:** At each decision time, the sessions read and skipped, those refused at the "
@@ -417,7 +422,7 @@ def _narrowest(
     at: Callable[[int | Decimal], tuple[int, Decimal]],
     moment: int,
 ) -> str:
-    """The narrowest step at which, and at every wider one, no session past the floor is refused."""
+    """The narrowest step at which, and at every wider one, no session off the floor is refused."""
 
     def refused(age: int, spread: Decimal) -> set[date]:
         return {d.session.day for d in m.days if d.refused(age, spread, moment)}
@@ -425,7 +430,7 @@ def _narrowest(
     floor = refused(AGES[-1], SPREADS[-1])
     best = steps[-1]
     for step in reversed(steps):
-        if refused(*at(step)) != floor:
+        if refused(*at(step)) - floor:
             break
         best = step
     return str(best)
@@ -537,15 +542,20 @@ def _cutoff_line(m: Measurement) -> list[str]:
     if judged == n:
         return []
     said = (
-        "A market-on-close order is sent only from close−20 of its own session, so the cutoff "
-        "judges only a session where the decision falls at or after its close−20."
+        "Under #582's rule a decision at or after close−20 of its own session sends a "
+        "market-on-close order, and the cutoff refuses one sent after it, so the cutoff judges "
+        "only a session where the decision falls from close−20 to close−12."
     )
     if not judged:
         return [
             f"{said} At {_at(m.decision)} it judges none, so the table leaves its column out.",
             "",
         ]
-    return [f"{said} Its column counts out of those {judged} of the {n} sessions.", ""]
+    return [
+        f"{said} Its column counts out of those {judged} of the {n} sessions, for which the "
+        f"bound is {_bound(judged)}.",
+        "",
+    ]
 
 
 def _reasons(m: Measurement, age: int, spread: Decimal, moment: int) -> Counter[tuple[str, str]]:
@@ -735,9 +745,11 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--instruments", required=True, nargs="+")
     parser.add_argument("--from", dest="first", required=True, type=_day)
     parser.add_argument("--through", required=True, type=_day)
-    parser.add_argument("--decision", nargs="+", type=_time, default=[DECISION])
+    # `extend` keeps every time when the option is given more than once.
+    parser.add_argument("--decision", nargs="+", type=_time, action="extend")
     parser.add_argument("--normal-status")
     given = parser.parse_args(argv)
+    given.decision = given.decision or [DECISION]
     if len(set(given.decision)) != len(given.decision):
         parser.error("argument --decision: a time is given twice")
     return given

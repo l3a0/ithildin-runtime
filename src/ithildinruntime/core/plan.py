@@ -83,6 +83,7 @@ def build_plan(
     table = table or load_sessions()
     run = run_part(mode, first, last)
     deciding: dict[datetime, set[str]] = {}
+    regular_close = table.regular_close()
     mode = Mode(mode)
     if mode is not Mode.BACKTEST and first == last and first not in table.sessions:
         # A day with no session holds no decision, and only its ping-only entries.
@@ -92,7 +93,8 @@ def build_plan(
     for session in sessions:
         for strategy, times in schedules.items():
             for when in times:
-                at = decision_on(session, when, table, f"{strategy} decides at {when!r}")
+                what = f"{strategy} decides at {when!r}"
+                at = decision_on(session, when, table, what, regular_close=regular_close)
                 if at is not None:
                     deciding.setdefault(at, set()).add(strategy)
     decisions = tuple(
@@ -116,7 +118,7 @@ def build_plan(
 
 
 def decision_on(
-    session: Session, when: ScheduleTime, table: SessionTable, what: str
+    session: Session, when: ScheduleTime, table: SessionTable, what: str, *, regular_close: time
 ) -> datetime | None:
     """`when` on `session` as a UTC time, or None where an early close drops it.
 
@@ -125,16 +127,13 @@ def decision_on(
     close is dropped, as a half day drops 13:00 to 15:40. Any other time outside
     the session halts, naming `what`, because a schedule that names one is wrong.
     The plan builder and the quote-refusal command both decide by this rule.
+    `regular_close` is `table.regular_close()`, which a caller reads once,
+    because it scans the whole table.
     """
     at = to_utc(session.day, when, table)
     if session.open <= at <= session.close:
         return at
-    # Read only here, because the regular close scans the whole table.
-    if (
-        at > session.close
-        and isinstance(when, ExchangeTime)
-        and when.local <= table.regular_close()
-    ):
+    if at > session.close and isinstance(when, ExchangeTime) and when.local <= regular_close:
         return None
     raise Halt(
         f"{what} on {session.day.isoformat()}, "

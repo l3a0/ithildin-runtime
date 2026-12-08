@@ -382,6 +382,7 @@ def test_no_row_and_no_stand_in_refuses(lake: Path, tmp_path: Path) -> None:
         ["--decision", "10:00:30"],
         ["--decision", "10:00", "10:00"],
         ["--decision", "close-20", "close-020"],
+        ["--decision", "10:00", "--decision", "10:00"],
     ],
 )
 def test_a_bad_argument_prints_one_line(lake: Path, tmp_path: Path, args: list[str]) -> None:
@@ -666,7 +667,9 @@ def test_the_cutoff_judges_only_a_session_at_or_after_its_close_20(
     assert [(d.session.day, d.at_cutoff) for d in m.days] == [(FULL, False), (HALF, True)]
     assert m.judged(2) == (m.days[1],) and m.judged(0) == m.days == m.judged(1)
     shown = qr.render(m)
-    assert "Its column counts out of those 1 of the 2 sessions." in shown
+    assert (
+        "Its column counts out of those 1 of the 2 sessions, for which the bound is 95.0%." in shown
+    )
     # Eight minutes past a quote a minute old, at the cutoff, on the half day alone.
     assert "| 300 | 0 of 2 | 0 of 2 | 1 of 1, 1 for age: too old, GLD 1, USO 1 |" in shown
     assert "| 600 | 0 of 2 | 0 of 2 | 0 of 1 |" in shown
@@ -728,6 +731,7 @@ def test_a_wrong_time_stops_the_run_before_any_read(
         ExchangeTime(time(13, 0)),
         ExchangeTime(time(13, 20)),
         ExchangeTime(time(15, 40)),
+        ExchangeTime(time(16, 0)),
         BeforeClose(20),
         BeforeClose(0),
     ],
@@ -746,7 +750,11 @@ def test_the_command_places_a_time_as_a_plan_does(when: object) -> None:
     ).plan
     assert sorted(at_.values()) == [d.at for d in plan.decisions]
     # 13:00 is the half day's close, which is inside it, and 13:20 is past it.
-    late = when in (ExchangeTime(time(13, 20)), ExchangeTime(time(15, 40)))
+    late = when in (
+        ExchangeTime(time(13, 20)),
+        ExchangeTime(time(15, 40)),
+        ExchangeTime(time(16, 0)),
+    )
     assert skipped == ((HALF,) if late else ())
 
 
@@ -756,3 +764,80 @@ def test_a_time_outside_a_session_halts_as_a_plan_does() -> None:
     assert raised.value.reason == (
         "a decision at 09:00 on 2012-07-02, outside that session's 13:30 to 20:00 UTC"
     )
+
+
+@pytest.mark.parametrize(
+    ("when", "judged"),
+    [
+        (BeforeClose(12), [FULL, HALF]),
+        (BeforeClose(11), []),
+        # The half day's close, eight minutes past its cutoff, and before the full day's close−20.
+        (ExchangeTime(time(13, 0)), []),
+    ],
+)
+def test_the_cutoff_judges_no_session_past_it(
+    half_lake: Path, tmp_path: Path, when: object, judged: list[date]
+) -> None:
+    m = measure_at(half_lake, tmp_path, when)
+    assert [d.session.day for d in m.judged(2)] == judged
+
+
+def test_the_option_given_twice_keeps_every_time() -> None:
+    given = qr._arguments(
+        ["--lake", "x", "--instruments", "GLD", "--from", "2012-04-10", "--through", "2012-04-10"]
+        + ["--decision", "10:00", "--decision", "close-20"]
+    )
+    assert given.decision == [TEN, BeforeClose(20)]
+
+
+def aged(day: qr.Day, seconds: int) -> qr.Day:
+    """The day with each quote stamped `seconds` before its decision, at every age."""
+
+    def old(read: object) -> object:
+        quotes = {
+            i: replace(
+                q,
+                bid_at=day.decision - seconds * SECOND,
+                ask_at=day.decision - seconds * SECOND,
+                captured_at=day.decision - (seconds - 1) * SECOND,
+            )
+            for i, q in read.quotes.items()  # type: ignore[attr-defined]
+        }
+        return replace(read, quotes=quotes)  # type: ignore[type-var]
+
+    return replace(day, reads={age: old(r) for age, r in day.reads.items()})  # type: ignore[misc]
+
+
+def test_the_summary_row_reads_past_the_floor(measured: qr.Measurement) -> None:
+    # Three sessions refuse at every step, so a step is narrowest once it refuses none of the
+    # other two: UNSHARED's quote eight minutes old passes from 600 seconds.
+    assert (
+        qr._row(measured) == "| close−20 | 5 | 0 | 3 of 5 | 3 of 5 | 600 | 600 | 0.0005 | 0.0005 |"
+    )
+
+
+def test_the_summary_row_counts_the_send_on_its_own(measured: qr.Measurement) -> None:
+    # Quotes 880 seconds old pass the widest age at the decision and fail it 30 seconds later,
+    # so at the send that session joins the floor and 600 seconds adds no other.
+    days = tuple(aged(d, 880) if d.session.day == PLAIN else d for d in measured.days)
+    row = qr._row(replace(measured, days=days))
+    assert row == "| close−20 | 5 | 0 | 3 of 5 | 4 of 5 | 900 | 600 | 0.0005 | 0.0005 |"
+
+
+def test_a_step_wider_than_one_that_refuses_more_is_not_narrowest(
+    measured: qr.Measurement,
+) -> None:
+    # PLAIN refuses at 600 seconds alone. Without UNSHARED, which refuses below 600, every step
+    # from 75 to 300 refuses only the floor, yet 900 is the narrowest step past the gap.
+    days = []
+    for d in measured.days:
+        if d.session.day == UNSHARED:
+            continue
+        if d.session.day == PLAIN:
+            broken = replace(
+                d.reads[600], quotes={}, faults=("q/GLD is quarantined in marketlake",)
+            )
+            d = replace(d, reads={**d.reads, 600: broken})
+        days.append(d)
+    row = qr._row(replace(measured, days=tuple(days)))
+    assert row.split(" | ")[5:7] == ["900", "900"]
