@@ -22,7 +22,9 @@ reads and simulates, and changes nothing.
    environment's path or the broker path (`GetParametersByPath`). Every
    decision must be a denial. The simulator evaluates the principal's own
    policies, a user's groups' policies, and any service control policy on the
-   account, so no role is assumed to learn its answer. Then the session makes
+   account, so no role is assumed to learn its answer. After the users it
+   prints one line, `held: every IAM user is simulated: <n> listed`, which a
+   run from a commit that does not list users never prints. Then the session makes
    `runtime.drill`'s five reads of the key itself, which tries by a real call
    the role the profile names, and each must answer access denied.
 2. **`outside`**, from another account. Its session reads the key by its full
@@ -35,13 +37,14 @@ reads and simulates, and changes nothing.
    a line starting `unrun` and reads nothing more, because a refusal by the
    caller's own account would answer access denied too.
 
-Two kinds of role need more than the simulator's decision.
+Two kinds of principal need more than the simulator's decision.
 
 1. **A denial that names values the simulator was not given.** The simulator
-   names every condition key in a role's policies, including keys of
+   names every condition key in a principal's policies, including keys of
    statements that cannot apply to a read of the key. So the check reads the
-   role's policies and simulates their widest reading: every allow with its
-   condition removed, and only the denies that carry none. Where even that
+   principal's policies, a user's groups' included, and simulates their
+   widest reading: every allow with its condition removed, and only the
+   denies that carry none. Where even that
    refuses every read and lacks no value, no missing condition value can grant
    one, and the role holds. Otherwise it fails. A value the widest reading still
    lacks, such as one a policy variable in a resource names, fails it too.
@@ -64,7 +67,7 @@ access denied holds, and `ParameterNotFound` fails, as a read let through.
 
 It prints one line a check, starting `held`, `FAILED` or `service-linked`, and
 ends with 0 only where no check failed, 1 where one failed, and 2 where it could not run, such
-as a profile with no role, a listing of roles that failed, or an
+as a profile with no role, a listing of roles or of users that failed, or an
 `outside` run from the key's own account. It reads the key as
 `/ithildin/<environment>/broker/key`, the name `runtime.drill` reads, as
 07-deployment.md's `#### What guards the key inside each environment's account`
@@ -220,7 +223,10 @@ def widest(document: Any) -> dict[str, Any]:
 
 
 def kind(principal: str) -> str:
-    """`user` where `principal`'s ARN names an IAM user, and `role` otherwise."""
+    """`user` where `principal`'s ARN names an IAM user, and `role` otherwise.
+
+    Only `ListRoles`' and `ListUsers`' ARNs reach it, so a user's is the one to tell apart.
+    """
     return "user" if principal.split(":", 5)[-1].startswith("user/") else "role"
 
 
@@ -247,9 +253,13 @@ def simulated(
     asked = [(action, key) for action in KEY_READS] + [(PATH_READ, arn) for arn in paths]
     principal = kind(role)
     tried = f"{principal} {name} is refused the key and every read by path, by IAM's simulator"
+    unread = "its policies could not be read or simulated ({})"
     try:
         if service_linked:
-            own = [json.dumps(each) for each in iam.policies(name)]
+            try:
+                own = [json.dumps(each) for each in iam.policies(name)]
+            except IamUnanswered as error:
+                return Line(tried, False, unread.format(error))
             if not own:
                 return Line(tried, True, "it holds no policy")
             found = iam.custom_decisions(own, list(KEY_READS), [key])
@@ -277,7 +287,6 @@ def simulated(
     lacked = sorted({value for *_, values in found for value in values})
     if not lacked:
         return Line(tried, True, said)
-    unread = "its policies could not be read or simulated ({})"
     try:
         documents = iam.policies(name, principal)
     except IamUnanswered as error:
@@ -441,7 +450,14 @@ def _run(given: argparse.Namespace, opened: Open) -> list[Line]:
             simulated(iam, name, role, account, environment, service_linked(role))
             for name, role in roles
         ]
-        lines += [simulated(iam, name, user, account, environment) for name, user in iam.users()]
+        try:
+            users = iam.users()
+        except IamUnanswered as error:
+            raise _Unrun(f"the listing of IAM users answered {error}") from None
+        lines += [simulated(iam, name, user, account, environment) for name, user in users]
+        # A run from a commit that lists no users prints no such line, so the runbook's
+        # gate can tell it from a run that found none.
+        lines.append(Line("every IAM user is simulated", True, f"{len(users)} listed"))
         return [*lines, *key_reads(clients.ssm(), environment)]
     clients = opened(given.profile, region, OUTSIDE_POLICY, SESSION)
     if clients.caller().split(":")[4] == given.key_account:

@@ -247,7 +247,7 @@ class AwsClients:
         return SecretParameter(self._session.client("ssm", config=config), name)
 
     def iam(self) -> IamAnswers:
-        """What IAM answers the key-read drill: roles, their policies and simulated reads."""
+        """What IAM answers the key-read drill: roles, users, their policies and simulated reads."""
         return IamAnswers(self._session.client("iam"))
 
     def sqs(self) -> Any:
