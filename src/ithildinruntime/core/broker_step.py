@@ -38,6 +38,12 @@ cancel unanswered. So two cases break a pair that filling would have kept: a
 partner in doubt that the broker in fact took, and, in a takeover of a dead
 runner's stage, a partner whose cancel the broker in fact lost.
 
+Where a takeover could not read the journal, the same rule stands in for the
+test for a whole pair, since a cancel the journal holds, such as the kill
+switch's or a dead runner's, would not be seen. The price is that a pair the
+broker held whole with no leg filled is cancelled by hand and ends with nothing,
+and legs partly filled in unequal amounts leave the difference alone.
+
 On shadow the broker is the simulated one, which has no site a person can
 check or act at. So each page #207's item 4 lists, which gives a person a step
 at the broker's site or console, gives `NO_SITE` there instead, through

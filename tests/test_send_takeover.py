@@ -818,6 +818,9 @@ def test_a_store_that_stops_answering_after_a_cancel_pages_that_cancel_as_unansw
     else:
         assert f"sent or tried to send a cancel of {first}, and this page holds no answer" in paged
         assert second in paged
+        # The journal's outage hides any cancel it held, so the page says so beside its own.
+        assert "The journal could not be read, so a cancel" in paged
+        assert "the pair is whole" not in paged
 
 
 @pytest.mark.parametrize("pulled", [False, True])

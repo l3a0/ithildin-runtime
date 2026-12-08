@@ -1457,8 +1457,9 @@ def _unanswered(
 
     A leg counts where the journal holds it `CancelSent`, or where the takeover
     tried its cancel and holds no answer, as `_step` counts them. Where the
-    journal could not be read, every leg counts, since a cancel the kill switch
-    sent before the takeover may be among them unseen.
+    journal could not be read, every order of the strategy counts, a lone order
+    included, since a cancel the kill switch sent before the takeover may be
+    among them unseen.
     """
     names = []
     for order in orders:
