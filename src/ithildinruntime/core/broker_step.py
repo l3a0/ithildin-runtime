@@ -42,7 +42,7 @@ Where a takeover could not read the journal, the same rule stands in for the
 test for a whole pair, since a cancel the journal holds, such as the kill
 switch's or a dead runner's, would not be seen. The price is that a pair the
 broker held whole with no leg filled is cancelled by hand and ends with nothing,
-and legs partly filled in unequal amounts leave the difference alone.
+and legs filled in unequal amounts, none fully, leave the difference unhedged.
 
 On shadow the broker is the simulated one, which has no site a person can
 check or act at. So each page #207's item 4 lists, which gives a person a step
