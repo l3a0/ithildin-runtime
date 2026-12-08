@@ -39,7 +39,7 @@ from ithildinruntime.core import (
     result_key,
 )
 from ithildinruntime.execution.alarms import TAKEN_OVER, TAKEOVER_WAIT_LONG
-from ithildinruntime.execution.brokers.faults import Faults, OrderFault, ReadFault
+from ithildinruntime.execution.brokers.faults import CancelFault, Faults, OrderFault, ReadFault
 from ithildinruntime.execution.order_path import LOOKUPS_FOR
 from ithildinruntime.execution.send import POLL, REPEAT, WAITED_LONG
 from ithildinruntime.execution.start import StartSettle
@@ -161,7 +161,10 @@ def test_a_cancel_the_dead_runner_left_unanswered_is_looked_up_and_not_sent_agai
     assert made.kinds().count("cancel") == 1
 
 
-def test_a_leg_whose_cancel_is_unanswered_leaves_its_accepted_partner_lone() -> None:
+@pytest.mark.parametrize(("lost", "left"), [(False, "Cancelled"), (True, "CancelSent")])
+def test_a_leg_whose_cancel_is_unanswered_leaves_its_accepted_partner_lone(
+    lost: bool, left: str
+) -> None:
     made = world(Faults(orders={order_id(CHAN, close_of(FULL), 2): OrderFault.LOSE_ANSWER}))
     # The second leg's answer is lost and the order list cannot be read, so execution@1 holds it
     # in doubt and cancels the first leg. It dies as the journal is to take that cancel's answer,
@@ -185,12 +188,23 @@ def test_a_leg_whose_cancel_is_unanswered_leaves_its_accepted_partner_lone() -> 
             made.clock.elapsed += LOOKUPS_FOR
 
     made.store.after = after_
+    if lost:
+        # The partner's own cancel lands and its answer is lost. The takeover reads the order list
+        # once and looks up once before it finds the partner, and every read after those fails.
+        after = {(name, read(made, name) + n) for name in ("orders", "lookup") for n in range(2, 9)}
+        made.faults = replace(
+            made.faults,
+            cancels={second: CancelFault.LOSE_ANSWER},
+            reads=dict.fromkeys(after, ReadFault.FAILS),
+        )
     result = made.send_attempt(restarted(made))
     assert result.halt is not None
     assert f"the order {first} was not looked up" in result.halt.reason
     # A leg whose cancel has no answer may still fill, so the pair is not whole, and the
     # accepted partner is cancelled rather than left working alone.
-    assert made.states() == {first: "CancelSent", second: "Cancelled"}
+    assert made.states() == {first: "CancelSent", second: left}
+    assert made.kinds().count("cancel") == 2
+    # Two cancels with no answer still leave the pair for a person to check at the broker.
     key = claim_key(DEPLOYMENT, made.run, made.at)
     assert f"{TAKEN_OVER.cause}:{key}#{CHAN}:{ACCOUNT}" in taken(made)
 
@@ -456,6 +470,32 @@ def test_the_start_cancels_an_accepted_leg_whose_partner_was_rejected() -> None:
     assert start(made)() == ()
     assert made.states() == {first: "Cancelled", second: "Rejected"}
     assert made.kinds().count("cancel") == 1
+    # No page of the stored result names the cancel, so the start pages it.
+    key = claim_key(DEPLOYMENT, made.run, made.at)
+    (page,) = taken(made)
+    assert page.startswith(f"{TAKEN_OVER.cause}:{key}#{CHAN}:{ACCOUNT}")
+    assert f"The start took over {key}, whose runner is gone, and cancelled {first} to buy 3" in (
+        made.alarms.alarms[-1].reason
+    )
+
+
+def test_the_start_pages_the_partner_it_cancels_after_a_person_cancelled_a_leg(capsys) -> None:
+    made = world()
+    result = made.send_attempt(made.sender(runner=ONE))
+    first, second = legs(made)
+    assert result.halt is None
+    made.store.put(made.result_key(SEND_STAGE), encode(result))
+    # A person cancels the second leg of a pair the stage left whole.
+    path = made.path()
+    path.cancel(second, made.view().through.seq, lambda look: None, START_STAGE, made.at)
+    made.restart()
+    assert start(made)() == ()
+    assert made.states() == {first: "Cancelled", second: "Cancelled"}
+    # The page names the cancel, and the start's words say it followed a stored result.
+    assert len(taken(made)) == 1
+    err = capsys.readouterr().err
+    assert "the stage's result is stored, so the start sends no new order" in err
+    assert "another call's claim" not in err
 
 
 def test_the_start_abandons_a_planned_order_with_no_entry() -> None:

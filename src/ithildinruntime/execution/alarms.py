@@ -107,7 +107,8 @@ CLAIM_TAKEN = Kind(
 TAKEN_OVER = Kind(
     "execution.taken-over",
     _ORDER,
-    "A takeover of a dead runner's send stage leaves an order in doubt or a leg unhedged",
+    "A takeover of a dead runner's send stage leaves an order in doubt or a leg unhedged, or "
+    "the start's takeover cancels a leg",
     EXPLAIN,
     Clears.BY_MODE,
 )

@@ -133,6 +133,7 @@ from ithildinruntime.core import (
     RECOVER_STAGE,
     RISK_STAGE,
     SCHEDULE_OUTPUT,
+    START_STAGE,
     TARGET_OUTPUT,
     VALUATION_OUTPUT,
     AccountRead,
@@ -1160,7 +1161,8 @@ def take_over[R](
     for each order left in doubt and each pair left with a leg unhedged, and
     the day's loss, read as a claim's halt reads it. That halt goes to
     `store`, whose answer is returned. A taker that finds every order settled
-    and no lone leg sends no alarm of its own.
+    and no lone leg sends no alarm of its own, and the start's takeover pages
+    each strategy whose leg it set out to cancel.
 
     A lease another handler holds is polled for every `POLL` seconds, which
     reports to `report` and ends on its stop with `Stopped`. Each poll first
@@ -1171,7 +1173,7 @@ def take_over[R](
     alarmed: float | None = None
 
     def ended(took: TakenOver) -> R:
-        return store(_took_over(account, took, at, key, strategies, where, report))
+        return store(_took_over(account, took, at, key, strategies, where, report, stage))
 
     while True:
         try:
@@ -1203,19 +1205,33 @@ def _took_over(
     strategies: tuple[StrategyConfig, ...],
     where: tuple[str, str, datetime],
     report: Callable[[], None],
+    stage: str,
 ) -> Halt:
-    """The halt a takeover ends with, after its alarms and the day's loss."""
+    """The halt a takeover ends with, after its alarms and the day's loss.
+
+    The start's takeover, under `START_STAGE`, follows a send result already
+    stored, so no page of that result names what it did. It therefore pages
+    each strategy whose leg it set out to cancel and that no step's alarm names,
+    since a leg a person cancelled on purpose leaves its partner reading as lone.
+    """
     view = took.view
+    started = stage == START_STAGE
     if view is None:
         standing, doubts, plan = "the journal could not be read after the takeover", [], took.plan
     else:
         standing, doubts = _standing(view, at)
         seq = view.decided.get(at)
         plan = () if seq is None else view.decisions[seq].orders
-    reason = (
-        f"{key} holds another call's claim, whose runner is gone, so this one sends no new order, "
-        f"and its stage was taken over: {standing}"
-    )
+    if started:
+        reason = (
+            f"{key} names a runner that is gone and the stage's result is stored, so the start "
+            f"sends no new order, and its stage was taken over: {standing}"
+        )
+    else:
+        reason = (
+            f"{key} holds another call's claim, whose runner is gone, so this one sends no new "
+            f"order, and its stage was taken over: {standing}"
+        )
     if took.said:
         reason = f"{reason}. The takeover: {'. '.join(took.said)}"
     added = ""
@@ -1230,10 +1246,26 @@ def _took_over(
             step = _unread_step(plan, at, strategy, took.tried)
         else:
             step = _step(plan, view, at, strategy, took.tried)
+        cancelled = [
+            o for o in plan if o.strategy == strategy and o.client_order_id in took.cancelled
+        ]
         if step:
             alarm = TAKEN_OVER(
                 f"{account.site(step)}. After the takeover of {key}, whose runner is gone, "
                 f"{strategy}'s legs stand so: {standing}",
+                scope=f"{key}#{strategy}",
+            )
+            added = account.alarm(alarm, report) or added
+        elif started and cancelled:
+            named = "; ".join(_what(order, order.client_order_id) for order in cancelled)
+            check = (
+                "On the broker's site, check that the pair stands as meant, since a leg cancelled "
+                "on purpose leaves its partner reading as lone"
+            )
+            alarm = TAKEN_OVER(
+                f"The start took over {key}, whose runner is gone, and cancelled {named}, each "
+                f"an accepted leg of {strategy} whose partner was not accepted. "
+                f"{account.site(check)}. The legs stand so: {standing}",
                 scope=f"{key}#{strategy}",
             )
             added = account.alarm(alarm, report) or added

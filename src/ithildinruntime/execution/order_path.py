@@ -960,12 +960,15 @@ class TakenOver(NamedTuple):
       takeover holds.
     - `plan` is each order planned at the decision, as the journal held it before the lease was
       taken, so a takeover whose last read failed still names every leg it took over.
+    - `cancelled` names each lone leg whose cancel the takeover set out to send, whatever came of
+      it.
     """
 
     said: tuple[str, ...]
     view: View | None
     tried: tuple[str, ...]
     plan: tuple[OrderIntent, ...]
+    cancelled: tuple[str, ...] = ()
 
 
 class RowOutcome(NamedTuple):
@@ -2180,9 +2183,11 @@ class OrderPath:
         began = self._shared.clock.monotonic()
         tries = self._shared.patience.tries(self._report)
 
+        chosen: list[str] = []
+
         def down(reason: str, tried: tuple[str, ...] = ()) -> TakenOver:
             said.append(reason)
-            return TakenOver(tuple(said), None, tried, plan)
+            return TakenOver(tuple(said), None, tried, plan, tuple(chosen))
 
         try:
             view = self._view()
@@ -2247,6 +2252,7 @@ class OrderPath:
             return down(halt.reason)
         tried: list[str] = []
         for name, cause in unhedged_legs(view, plan):
+            chosen.append(name)
             try:
                 outcome = self._cancel(name, cause, keep, stage, at)
             except Outage as outage:
@@ -2267,7 +2273,7 @@ class OrderPath:
             view = self._view()
         except Halt as halt:
             return down(halt.reason, tuple(tried))
-        return TakenOver(tuple(said), view, tuple(tried), plan)
+        return TakenOver(tuple(said), view, tuple(tried), plan, tuple(chosen))
 
     # The account's lease
 

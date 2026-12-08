@@ -1162,7 +1162,8 @@ The restart runs the same first phase as any trading day.
    gives up as lost. An order of the run's own day is left to its decision. Once those lookups end,
    the start takes over each of the run's own send stages whose result is already
    stored and whose claim names a runner that is gone, sending no new order and
-   cancelling only an accepted leg whose partner was not accepted, as
+   cancelling only an accepted leg whose partner was not accepted, and paging
+   each such cancel, as
    [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage)
    says. That covers a halt the supervisor stored first, which the loop never
    hands out again.
