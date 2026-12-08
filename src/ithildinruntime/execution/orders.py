@@ -13,10 +13,10 @@ it as a target of zero (hard limit 3).
    remainder. It is rounded toward zero to the account's share step, and a
    quantity of zero plans no order. What the rounding leaves is a `Remainder`.
 3. An open order in an instrument whose planned quantity is not zero halts,
-   because cancelling and replacing an order is #272's. Every order ends by its
-   session's close, and a market order for the day sent at one decision can
-   still be working at a later decision of its session. This halt stops that
-   later decision from trading more of it.
+   because cancelling and replacing an order is #272's. A market order for the
+   day sent at one decision can still be working at a later decision of its
+   session, and a broker may hold one that arrived after the close for the next
+   session's open. This halt stops a later decision from trading more of it.
 4. The orders are sorted by strategy and then instrument and numbered from 01.
    A plan of more than 99 orders halts, since an order id holds two digits.
 
@@ -88,8 +88,8 @@ def order_type(
     decision, naming the strategy: a missing or empty section, a key other than
     the three, one close key without the other, a type other than
     `market_on_close` and `market`, and a `close_minutes` that is not a whole
-    number of 0 or more. A time the session table cannot place halts as
-    `opened_by` does.
+    number of 0 or more. With the close keys, a time the session table cannot
+    place halts as `opened_by` does. Without them, the table is not read.
     """
     section = strategy.section("execution")
     where = f"strategy {strategy.name}'s configuration {strategy.source}"

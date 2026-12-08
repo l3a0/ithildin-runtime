@@ -7,6 +7,7 @@ plan, so a rule of the contract that moved shows here as a wrong order.
 from __future__ import annotations
 
 import subprocess
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -255,6 +256,29 @@ def close_less(day: date, minutes: int) -> datetime:
 )
 def test_a_decision_from_close_less_close_minutes_on_takes_close_order(day, at, taken) -> None:
     assert order_type(config(BY_TIME), at(day), TABLE) == taken
+
+
+def test_the_boundary_is_counted_back_from_each_sessions_own_close() -> None:
+    """Worked by hand: 2026-11-03 closes at 21:00 UTC, and 2026-12-24 at 18:00 UTC."""
+    assert close_less(FULL, 20) == datetime(2026, 11, 3, 20, 40, tzinfo=UTC)
+    assert close_less(HALF, 20) == datetime(2026, 12, 24, 17, 40, tzinfo=UTC)
+
+
+def test_the_session_table_it_is_given_sets_the_close() -> None:
+    """A table whose 2026-11-03 closes at 18:00 UTC moves the boundary to 17:40."""
+    early = replace(TABLE.session(FULL), close=datetime(2026, 11, 3, 18, tzinfo=UTC))
+    table = replace(TABLE, sessions={**TABLE.sessions, FULL: early})
+    at = datetime(2026, 11, 3, 17, 40, tzinfo=UTC)
+    assert order_type(config(BY_TIME), at - MICRO, table) == MARKET
+    assert order_type(config(BY_TIME), at, table) == MOC
+    assert order_type(config(BY_TIME), at, TABLE) == MARKET
+
+
+def test_a_time_the_table_cannot_place_halts_once_the_close_keys_are_read() -> None:
+    outside = datetime(TABLE.last.year + 1, 1, 5, 15, tzinfo=UTC)
+    with pytest.raises(Halt, match="outside the session table's range"):
+        order_type(config(BY_TIME), outside, TABLE)
+    assert order_type(config('order = "market"'), outside, TABLE) == MARKET
 
 
 def test_the_session_is_the_one_the_decision_belongs_to_not_its_date() -> None:

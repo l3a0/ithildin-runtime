@@ -244,7 +244,9 @@ def test_1_the_replay_plans_the_orders_shadow_journaled_on_all_six_fields(
     """The strategy holds the close keys, so the replay reproduces `close_order` (#582).
 
     Its `order` is `market`, so orders of the closing auction show that the run
-    and its replay each took `close_order` at the decision's own time.
+    and its replay each took `close_order` for this decision at the close. That
+    the type reads the decision's own time, not the clock's, is
+    `test_send.py`'s to show.
     """
     timed = parse_strategy(NAME, _timed((STRATEGIES / f"{NAME}.toml").read_bytes()))
     made = Replaying(every_session, tmp_path, table=replace(TEST_1_TABLE, strategies=(timed,)))

@@ -8,7 +8,7 @@ broker hold afterwards, never only what the stage returned.
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -186,21 +186,33 @@ def test_a_strategy_with_no_execution_section_halts_before_any_entry() -> None:
     assert "decision" not in made.kinds(made.before)
 
 
-def test_a_decision_before_close_less_20_plans_a_market_order_sent_after_it() -> None:
-    """The type reads the decision's own time, never the clock's when the send starts (#582)."""
-    timed = 'order = "market"\nclose_order = "market_on_close"\nclose_minutes = 20\n'
-    made = world(strategies=(strategy(execution=f"[execution]\n{timed}"),))
-    # A second before, since a decision's time holds no fraction of a second.
-    at = to_utc(FULL, BeforeClose(20)) - timedelta(seconds=1)
-    made.clock.at = at + timedelta(minutes=5)
+TIMED = 'order = "market"\nclose_order = "market_on_close"\nclose_minutes = 20\n'
+
+
+def planned_types(at: datetime, clock: datetime) -> set[tuple[OrderType, TimeInForce]]:
+    """The types the `decision` entry plans for a decision at `at` whose send starts at `clock`."""
+    made = world(strategies=(strategy(execution=f"[execution]\n{TIMED}"),))
+    made.clock.at = clock
     made.ready(at, PAIR)
-    assert made.clock.at > to_utc(FULL, BeforeClose(20))
+    assert made.clock.at == clock
     made.send_stage()
     (entry,) = made.view().decisions.values()
     assert len(entry.orders) == 2
-    assert {(o.type, o.time_in_force) for o in entry.orders} == {
-        (OrderType.MARKET, TimeInForce.DAY)
-    }
+    return {(o.type, o.time_in_force) for o in entry.orders}
+
+
+def test_a_decision_before_close_less_20_plans_a_market_order_sent_after_it() -> None:
+    """The type reads the decision's own time, never the clock's when the send starts (#582)."""
+    # A second before, since a decision's time holds no fraction of a second.
+    at = to_utc(FULL, BeforeClose(20)) - timedelta(seconds=1)
+    planned = planned_types(at, at + timedelta(minutes=5))
+    assert planned == {(OrderType.MARKET, TimeInForce.DAY)}
+
+
+def test_a_decision_at_close_less_20_plans_the_market_on_close_order() -> None:
+    at = to_utc(FULL, BeforeClose(20))
+    planned = planned_types(at, at)
+    assert planned == {(OrderType.MARKET_ON_CLOSE, TimeInForce.CLS)}
 
 
 def test_a_strategy_that_is_off_gets_no_order_and_is_named() -> None:
