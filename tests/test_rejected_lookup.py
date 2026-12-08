@@ -4,8 +4,9 @@ An order whose submit's answer was lost is settled by a lookup at the broker.
 Where the broker took the order and then rejected it with nothing filled, the
 lookup journals `ack` and then `rejected` in one settle, so the order leaves
 the book and a pair's accepted leg is cancelled. A rejected copy with a fill
-keeps the order in doubt with a halt, and a copy in any other state journals
-the `ack` alone, as before.
+keeps the order in doubt with a halt, and so does one whose list row shows a
+fill or a state no rejection follows. A copy in any other state journals the
+`ack` alone, as before.
 
 The first cases run through each of the six callers that settle an order in
 doubt: recover, execution's start, the send stage's pair check, the takeover of
@@ -449,7 +450,8 @@ def test_a_rejected_copy_that_differs_is_kept_as_unmatched_before_its_state_is_r
 def test_a_copy_in_any_other_state_journals_the_ack_alone(state: BrokerState, filled: int) -> None:
     world, name = doubted()
     found = copy(world.orders[0], state=state, filled=Decimal(filled))
-    settled, _ = looked_up(world, name, found)
+    # The list row matches the lookup, so the halt on a row beside a rejected copy stays away.
+    settled, _ = looked_up(world, name, found, row=found)
     assert settled.state is _S.ACKNOWLEDGED, settled
     assert isinstance(of(world, name)[-1], AckEntry)
 
@@ -539,19 +541,31 @@ def test_a_rejected_entry_the_fold_refuses_halts_naming_the_stored_lookup() -> N
 
 
 @pytest.mark.parametrize(
-    ("state", "filled"),
+    ("qty", "state", "filled"),
     [
-        (BrokerState.FILLED, 2),
-        (BrokerState.CANCELLED, 0),
-        (BrokerState.EXPIRED, 0),
-        (BrokerState.WORKING, 1),
+        (2, BrokerState.FILLED, 2),
+        (2, BrokerState.FILLED, 0),
+        (2, BrokerState.CANCELLED, 0),
+        (2, BrokerState.EXPIRED, 0),
+        (2, BrokerState.UNKNOWN, 0),
+        (2, BrokerState.WORKING, 1),
+        (-2, BrokerState.WORKING, -1),
     ],
-    ids=["filled", "cancelled", "expired", "working in part"],
+    ids=[
+        "filled",
+        "filled with nothing filled",
+        "cancelled",
+        "expired",
+        "in no state the adapter maps",
+        "a buy working in part",
+        "a sale working in part",
+    ],
 )
-def test_a_rejected_copy_whose_row_shows_a_fill_or_another_end_stays_in_doubt(
-    state: BrokerState, filled: int
+def test_a_rejected_copy_whose_row_shows_a_fill_or_another_state_stays_in_doubt(
+    qty: int, state: BrokerState, filled: int
 ) -> None:
-    world, name = doubted()
+    held = Decimal(2) if qty < 0 else Decimal(0)
+    world, name = doubted(World(orders=(order(1, qty),), position=held))
     intent = world.orders[0]
     row = copy(intent, state=state, filled=Decimal(filled))
     halt, keys = looked_up(world, name, copy(intent, state=BrokerState.REJECTED), row=row)
@@ -567,10 +581,10 @@ def test_a_rejected_copy_whose_row_shows_a_fill_or_another_end_stays_in_doubt(
 
 @pytest.mark.parametrize(
     "state",
-    [BrokerState.WORKING, BrokerState.PENDING_CANCEL, BrokerState.REJECTED, BrokerState.UNKNOWN],
+    [BrokerState.WORKING, BrokerState.PENDING_CANCEL, BrokerState.REJECTED],
     ids=lambda state: state.value,
 )
-def test_a_rejected_copy_whose_row_has_not_ended_otherwise_journals_rejected(
+def test_a_rejected_copy_whose_row_may_come_before_it_journals_rejected(
     state: BrokerState,
 ) -> None:
     # The broker may reject the order between its list and the lookup.

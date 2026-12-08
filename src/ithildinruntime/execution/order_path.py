@@ -69,8 +69,8 @@ where only the broker moves it on, in this order.
    and then `rejected`, from the same answer's bytes and time, since the
    broker took the order and then rejected it. One that shows it rejected with
    a fill keeps it in doubt and halts, and so does a rejected copy whose row
-   shows a fill or another end, since a fill never shrinks and an end never
-   changes. Any other row, more than one, or a
+   shows a fill, or a state other than working, pending a cancel or rejected,
+   since a fill never shrinks and an end never changes. Any other row, more than one, or a
    lookup that disagrees is journaled as an `unmatched_order` and halts.
 
 **What a person reads holds none of a broker's text.** A reason, an alarm and a
@@ -705,8 +705,11 @@ def _now(order: OrderRecord) -> str:
     return f"{order.state}" if broker is None else f"{order.state}, as the broker's {broker}"
 
 
-# The states of a broker's row that no rejection can follow.
-_ENDED_ROW = frozenset({BrokerState.FILLED, BrokerState.CANCELLED, BrokerState.EXPIRED})
+# The states of a broker's list row that a rejection can follow, or that show it. Any other, a
+# state the adapter does not map included, may hold a fill, so it contradicts a rejected lookup.
+_BEFORE_REJECTION = frozenset(
+    {BrokerState.WORKING, BrokerState.PENDING_CANCEL, BrokerState.REJECTED}
+)
 
 
 def _unheld(view: View, name: str, record: Record) -> Record | None:
@@ -1302,7 +1305,8 @@ class OrderPath:
         entry is skipped where the journal already shows it, as another writer
         may have appended it, and an entry the fold refuses halts naming the
         stored lookup. A rejected copy with a fill keeps the order in doubt, and
-        so does a rejected copy whose list row shows a fill or another end.
+        so does a rejected copy whose list row shows a fill, or a state other
+        than working, pending a cancel or rejected.
         """
         view = self._view()
         order = view.orders[name]
@@ -1395,7 +1399,9 @@ class OrderPath:
                 f"{copy.filled} filled, as {ref.key}, so it stays in doubt. The account stays "
                 "halted and the owner rules on it"
             )
-        if isinstance(ended, RejectedEntry) and (row.filled != 0 or row.state in _ENDED_ROW):
+        if isinstance(ended, RejectedEntry) and (
+            row.filled != 0 or row.state not in _BEFORE_REJECTION
+        ):
             # A fill never shrinks and an end never changes, so the list contradicts the lookup.
             state = row.state.value if isinstance(row.state, BrokerState) else "in no state"
             raise Halt(
