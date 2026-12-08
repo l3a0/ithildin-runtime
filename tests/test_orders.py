@@ -1,4 +1,4 @@
-"""The order manager by hand: `plan_orders` and the `[execution]` section, for #146's acceptance 1.
+"""The order manager by hand: `plan_orders` and the `[execution]` section, for #146 and #582.
 
 Every figure is made up. Each case builds a book and targets and reads back the
 plan, so a rule of the contract that moved shows here as a wrong order.
@@ -6,26 +6,41 @@ plan, so a rule of the contract that moved shows here as a wrong order.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import subprocess
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
 from ithildinruntime.core import (
+    STRATEGIES,
+    BeforeClose,
     Halt,
     OrderType,
     Remainder,
     TargetPortfolio,
     TimeInForce,
+    load_sessions,
+    load_strategies,
     order_id,
     parse_strategy,
+    to_utc,
 )
 from ithildinruntime.execution.orders import MOST_ORDERS, order_type, plan_orders
 from tests.support import gates
 from tests.support.gates import GLD, USO, d
 
+ROOT = Path(__file__).parents[1]
 AT = datetime(2026, 11, 3, 21, tzinfo=UTC)
 MOC = (OrderType.MARKET_ON_CLOSE, TimeInForce.CLS)
+MARKET = (OrderType.MARKET, TimeInForce.DAY)
+TABLE = load_sessions()
+# A full day, and a half day whose close is 18:00 UTC.
+FULL, HALF = date(2026, 11, 3), date(2026, 12, 24)
+MICRO = timedelta(microseconds=1)
+# The drill's section: a market order, and the closing auction from close−20.
+BY_TIME = 'order = "market"\nclose_order = "market_on_close"\nclose_minutes = 20'
 CHAN, PAIR = gates.CHAN, "pair"
 ONE, NINE = Decimal(1), Decimal("1E-9")
 
@@ -219,8 +234,53 @@ def config(execution: str | None):
 
 
 def test_a_strategy_names_market_on_close_or_the_days_market_order() -> None:
-    assert order_type(config('order = "market_on_close"')) == MOC
-    assert order_type(config('order = "market"')) == (OrderType.MARKET, TimeInForce.DAY)
+    assert order_type(config('order = "market_on_close"'), AT) == MOC
+    assert order_type(config('order = "market"'), AT) == MARKET
+
+
+def close_less(day: date, minutes: int) -> datetime:
+    return to_utc(day, BeforeClose(minutes), TABLE)
+
+
+@pytest.mark.parametrize("day", [FULL, HALF], ids=["full-day", "half-day"])
+@pytest.mark.parametrize(
+    ("at", "taken"),
+    [
+        (lambda day: close_less(day, 20) - MICRO, MARKET),
+        (lambda day: close_less(day, 20), MOC),
+        (lambda day: close_less(day, 5), MOC),
+        (lambda day: close_less(day, 0), MOC),
+    ],
+    ids=["before-close-20", "at-close-20", "at-close-5", "at-the-close"],
+)
+def test_a_decision_from_close_less_close_minutes_on_takes_close_order(day, at, taken) -> None:
+    assert order_type(config(BY_TIME), at(day), TABLE) == taken
+
+
+def test_the_session_is_the_one_the_decision_belongs_to_not_its_date() -> None:
+    """00:30 UTC on 2026-11-04 is after 2026-11-03's close, and before 2026-11-04's open."""
+    late = datetime(2026, 11, 4, 0, 30, tzinfo=UTC)
+    assert TABLE.opened_by(late).day == FULL
+    assert order_type(config(BY_TIME), late, TABLE) == MOC
+
+
+def test_close_minutes_sets_the_boundary() -> None:
+    five = 'order = "market"\nclose_order = "market_on_close"\nclose_minutes = 5'
+    assert order_type(config(five), close_less(FULL, 5) - MICRO, TABLE) == MARKET
+    assert order_type(config(five), close_less(FULL, 5), TABLE) == MOC
+    zero = 'order = "market"\nclose_order = "market_on_close"\nclose_minutes = 0'
+    assert order_type(config(zero), close_less(FULL, 0) - MICRO, TABLE) == MARKET
+    assert order_type(config(zero), close_less(FULL, 0), TABLE) == MOC
+
+
+def test_a_section_with_no_close_keys_takes_order_at_every_decision() -> None:
+    for at in (close_less(FULL, 20), close_less(FULL, 0)):
+        assert order_type(config('order = "market"'), at, TABLE) == MARKET
+
+
+def test_the_default_session_table_is_the_committed_one() -> None:
+    assert order_type(config(BY_TIME), close_less(HALF, 20)) == MOC
+    assert order_type(config(BY_TIME), close_less(HALF, 20) - MICRO) == MARKET
 
 
 @pytest.mark.parametrize(
@@ -231,8 +291,41 @@ def test_a_strategy_names_market_on_close_or_the_days_market_order() -> None:
         ('order = "limit"', "only market_on_close and market are sent"),
         ('order = "Market"', "names the order 'Market'"),
         ("order = 1", "names the order 1"),
-        ('order = "market_on_close"\nstyle = "x"', r"holds style in \[execution\]"),
+        (
+            'order = "market_on_close"\nstyle = "x"',
+            r"holds style in \[execution\], whose keys are order, close_order and close_minutes",
+        ),
         ('kind = "market_on_close"', r"holds kind in \[execution\]"),
+        ('close_order = "market_on_close"\nclose_minutes = 20', r"names no order in \[execution\]"),
+        (
+            'order = "market"\nclose_order = "market_on_close"',
+            r"names close_order in \[execution\] without close_minutes",
+        ),
+        ('order = "market"\nclose_minutes = 20', r"names close_minutes in \[execution\] without"),
+        (
+            'order = "market"\nclose_order = "limit"\nclose_minutes = 20',
+            "names the close_order 'limit' in \\[execution\\], and only market_on_close and market",
+        ),
+        (
+            'order = "market"\nclose_order = "market_on_close"\nclose_minutes = -1',
+            "names close_minutes -1 in \\[execution\\], and it is a whole number of 0 or more",
+        ),
+        (
+            'order = "market"\nclose_order = "market_on_close"\nclose_minutes = 20.0',
+            r"names close_minutes Decimal\('20.0'\) in",
+        ),
+        (
+            'order = "market"\nclose_order = "market_on_close"\nclose_minutes = true',
+            "names close_minutes True in",
+        ),
+        (
+            'order = "market"\nclose_order = "market_on_close"\nclose_minutes = "20"',
+            "names close_minutes '20' in",
+        ),
+        (
+            'order = "market"\nclose_order = "market_on_close"\nclose_minutes = 1000000000000',
+            r"names close_minutes 1000000000000 in \[execution\]: .* no time at all",
+        ),
     ],
     ids=[
         "absent",
@@ -242,9 +335,36 @@ def test_a_strategy_names_market_on_close_or_the_days_market_order() -> None:
         "not-text",
         "another-key",
         "only-another-key",
+        "close-keys-without-order",
+        "close-order-alone",
+        "close-minutes-alone",
+        "close-order-unknown",
+        "close-minutes-negative",
+        "close-minutes-not-whole",
+        "close-minutes-true",
+        "close-minutes-text",
+        "close-minutes-past-any-time",
     ],
 )
-def test_an_execution_section_it_cannot_read_halts_naming_the_strategy(section, said) -> None:
+@pytest.mark.parametrize("at", [TABLE.session(FULL).open, AT], ids=["at-the-open", "at-the-close"])
+def test_an_execution_section_it_cannot_read_halts_naming_the_strategy(section, said, at) -> None:
+    """Each halts at every decision, since the section is read whole before the time."""
     with pytest.raises(Halt, match=said) as raised:
-        order_type(config(section))
+        order_type(config(section), at, TABLE)
     assert "strategy chan" in raised.value.reason
+
+
+def tracked() -> list[str]:
+    folder = STRATEGIES.relative_to(ROOT).as_posix()
+    listed = subprocess.run(
+        ["git", "ls-files", "--", folder], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split()
+    return sorted(Path(path).stem for path in listed)
+
+
+@pytest.mark.parametrize("name", tracked())
+def test_every_tracked_strategys_execution_section_reads(name) -> None:
+    """So a bad key fails here rather than at shadow's first decision."""
+    (made,) = load_strategies(STRATEGIES, [name])
+    for at in (close_less(FULL, 20) - MICRO, close_less(FULL, 20)):
+        assert order_type(made, at, TABLE) in (MOC, MARKET)

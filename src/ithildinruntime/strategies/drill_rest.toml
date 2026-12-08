@@ -1,10 +1,11 @@
 # A drill strategy: one share of GLD on every second session and none between,
-# so each decision sends one market-on-close order, unless the session before
-# sent none or its order did not fill. Shadow's simulated broker rests it until
-# the close, which the late-cancel drill needs, and Alpaca's paper account fills
-# it on receipt, so paper's first order can be sent on a session known in
-# advance. It trades no edge. Each module that reads a setting of this strategy adds a section of
-# its own.
+# so each decision sends one order, unless the session before sent none or its
+# order did not fill. A decision at or after close−20 sends a market-on-close
+# order, which shadow's simulated broker rests until the close, as the
+# late-cancel drill needs, and Alpaca's paper account fills on receipt, so
+# paper's first order can be sent on a session known in advance. An earlier
+# decision sends a market order for the day. It trades no edge. Each module that
+# reads a setting of this strategy adds a section of its own.
 #
 # It lists chan_bollinger's two instruments and holds only GLD, so its stress
 # record measures the same bars as chan_bollinger's and names the vintage the
@@ -70,9 +71,13 @@ model = "alternate"
 instrument = "GLD"
 held_on = 2026-12-08
 
-# The type every order of this strategy takes. `execution/orders.py` holds the form.
+# The type each order of this strategy takes: a market order for the day, and
+# the closing auction from close−20 of the decision's own session on.
+# `execution/orders.py` holds the form.
 [execution]
-order = "market_on_close"
+order = "market"
+close_order = "market_on_close"
+close_minutes = 20
 
 # G, the gross dollars a position is sized to. It is set above one share of GLD
 # with room, so that max_position's one share is the limit that cuts every
