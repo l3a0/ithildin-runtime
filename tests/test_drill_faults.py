@@ -639,7 +639,7 @@ def test_the_sync_drill_pages_while_the_fills_fail_and_stops_at_the_faults_end()
 def test_the_sync_drill_tells_a_thread_that_recovered_from_one_that_did_not() -> None:
     """The runbook's last step counts the thread's own alarm lines from close−6 to close−4. A
     thread that recovered at the fault's end sends none there, and one whose reads still fail
-    sends its alarm each minute, while the phone sees the same single page from both."""
+    sends its alarm each minute, which the forwarder's 15-minute hold keeps off the phone."""
     window = (CLOSE - timedelta(minutes=6), CLOSE - timedelta(minutes=4))
     for ends, sent in ((CLOSE - timedelta(minutes=8), False), (CLOSE, True)):
         _, paged = sync_drill(ends)

@@ -384,22 +384,24 @@ def test_a_broker_that_does_not_answer_a_later_lookup_leaves_the_next_pass_free(
     assert set(made.states().values()) == {"Rejected"}
 
 
-@pytest.mark.parametrize("said", ["filled", "expired"])
+@pytest.mark.parametrize("said", ["filled", "expired", "a sale filled"])
 def test_an_answer_ahead_of_the_brokers_fills_leaves_one_more_pass_free(said: str) -> None:
     """A lookup that says filled, or expired with shares filled, while the fills read shows
-    nothing may only be ahead of the fills, so the next pass reads again and journals the fill. A
-    second such halt ends the span's writes."""
-    empty = FillsRead((), page(), True)
+    none of them may only be ahead of the fills, so the next pass reads again and journals the
+    fill. A sale is ahead the same way. A second such halt ends the span's writes."""
     for slow in (1, 2):
         made = world()
         made.clock.at = DECIDED + timedelta(seconds=60)
+        # The buy's fills show and the sale's do not, so the sale's lookup is the one ahead.
+        buys = tuple(f for f in made.broker().fills(DECIDED).fills if f.qty > 0)
+        empty = FillsRead(buys if said == "a sale filled" else (), page(), True)
 
         def expired(broker_order_id: str, made: SendWorld = made) -> object:
             ack = made.broker().lookup(broker_order_id)
             assert ack.order is not None and ack.order.filled != 0
             return replace(ack, order=replace(ack.order, state=BrokerState.EXPIRED))
 
-        reads: dict[str, Callable[..., object]] = {"fills": lambda since: empty}
+        reads: dict[str, Callable[..., object]] = {"fills": lambda since, e=empty: e}
         if said == "expired":
             reads["lookup"] = expired
         passes = sync(made, brokers=lambda at, r=reads, m=made: Doctored(m.broker(), r))
@@ -409,6 +411,8 @@ def test_an_answer_ahead_of_the_brokers_fills_leaves_one_more_pass_free(said: st
             assert " filled, as " in ahead.value.reason or "expired with" in ahead.value.reason, (
                 ahead.value.reason
             )
+            if said == "a sale filled":
+                assert " with -" in ahead.value.reason, ahead.value.reason
             made.clock.at += timedelta(seconds=60)
         reads.clear()
         if slow == 1:
@@ -421,17 +425,35 @@ def test_an_answer_ahead_of_the_brokers_fills_leaves_one_more_pass_free(said: st
 
 
 @pytest.mark.parametrize(
-    "said", ["fewer filled", "expired fewer", "no such order", "another order"]
+    "said",
+    [
+        "fewer filled",
+        "expired fewer",
+        "the other side",
+        "past its size",
+        "expired past its size",
+        "a sale fewer",
+        "no such order",
+        "another order",
+    ],
 )
 def test_an_answer_no_wait_explains_ends_the_spans_writes_at_its_first_halt(said: str) -> None:
-    """An answer with fewer shares filled than the journal holds, no order, or another order is
-    not the fills running late, so the next pass of the span halts on it and writes nothing."""
+    """An answer with fewer shares filled than the journal holds, a fill on the order's other
+    side or past its size, no order, or another order is not the fills running late, so the next
+    pass of the span halts on it and writes nothing."""
     made = world()
     first = order_id(CHAN, DECIDED, 1)
     made.clock.at = DECIDED + timedelta(seconds=60)
-    fill = next(f for f in made.broker().fills(DECIDED).fills if f.client_order_id == first)
+    every = made.broker().fills(DECIDED).fills
+    fill = next(f for f in every if f.client_order_id == first)
     partly = FillsRead((replace(fill, qty=fill.qty / 3),), page(), True)
     empty = FillsRead((), page(), True)
+    # The buy's fills show in full and three fifths of the sale's, so the sale's lookup is the
+    # one that halts, showing a fifth.
+    sale = next(f for f in every if f.qty < 0)
+    sold = FillsRead(
+        (*(f for f in every if f.qty > 0), replace(sale, qty=sale.qty * 3 / 5)), page(), True
+    )
 
     def lookup(broker_order_id: str) -> object:
         ack = made.broker().lookup(broker_order_id)
@@ -441,16 +463,32 @@ def test_an_answer_no_wait_explains_ends_the_spans_writes_at_its_first_halt(said
         if said == "expired fewer":
             none = replace(ack.order, filled=ack.order.filled * 0, state=BrokerState.EXPIRED)
             return replace(ack, order=none)
+        if said == "a sale fewer":
+            return replace(ack, order=replace(ack.order, filled=ack.order.filled / 5))
+        if said == "the other side":
+            return replace(ack, order=replace(ack.order, filled=-ack.order.filled))
+        if said == "past its size":
+            return replace(ack, order=replace(ack.order, filled=ack.order.filled * 2))
+        if said == "expired past its size":
+            over = replace(ack.order, filled=ack.order.filled * 2, state=BrokerState.EXPIRED)
+            return replace(ack, order=over)
         if said == "no such order":
             return replace(ack, order=None)
         return replace(ack, broker_order_id="b-another")
 
-    fills = partly if said.endswith(" fewer") or said == "fewer filled" else empty
+    fills = (
+        sold
+        if said == "a sale fewer"
+        else partly
+        if said in ("fewer filled", "expired fewer")
+        else empty
+    )
     reads = {"fills": lambda since: fills, "lookup": lookup}
     passes = sync(made, brokers=lambda at: Doctored(made.broker(), reads))
     with pytest.raises(Halt) as halted:
         passes()
-    assert first in halted.value.reason, halted.value.reason
+    whose = order_id(CHAN, DECIDED, 2) if said == "a sale fewer" else first
+    assert whose in halted.value.reason, halted.value.reason
     rows = len(made.rows())
     made.clock.at += timedelta(seconds=60)
     with pytest.raises(Halt) as again:
@@ -965,10 +1003,20 @@ def test_the_alarm_names_a_running_pass_from_the_pass_limit_and_never_an_ended_o
             watch.tick(1.0)
         watch.tick(ALARM_AFTER + (1.0 if end == "finished" else 0.0))
         (alarm,) = pages.sent
-        assert named in alarm.reason, (name, alarm.reason)  # type: ignore[attr-defined]
+        reason = alarm.reason  # type: ignore[attr-defined]
+        assert named in reason, (name, reason)
+        if named.startswith("A pass has run for 4 "):
+            assert f"where {int(LOOKUP_LIMIT.total_seconds())} seconds remain" in reason, reason
+        # Each restart the page gives waits until no send can be running.
+        restart = "restart this instance's execution unit, but only once the decision's send "
+        assert reason.count(restart) == (2 if named.startswith("A pass") else 1), (name, reason)
 
 
-def test_a_thread_that_dies_pages_its_death_and_not_a_pass_still_running() -> None:
+def test_a_thread_that_dies_pages_its_death_and_not_a_pass_still_running(monkeypatch) -> None:
+    """The page names the death, and the traceback is written, which Python's own hook does not
+    do for SystemExit."""
+    err = io.StringIO()
+    monkeypatch.setattr("sys.stderr", err)
     pages = Pages()
     watch = SyncWatch(pages, "one", "step")
 
@@ -981,6 +1029,9 @@ def test_a_thread_that_dies_pages_its_death_and_not_a_pass_still_running() -> No
     watch.tick(PASS_LIMIT.total_seconds() + ALARM_AFTER)
     (alarm,) = pages.sent
     assert "The last pass halted: the thread died of SystemExit. " in alarm.reason  # type: ignore[attr-defined]
+    lines = err.getvalue().splitlines()
+    assert lines and all(line.startswith("| ") for line in lines)
+    assert "SystemExit" in lines[-1]
 
 
 def test_the_alarm_waits_longer_than_an_interval_and_a_pass_at_its_limit() -> None:

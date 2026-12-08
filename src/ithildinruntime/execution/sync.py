@@ -135,9 +135,10 @@ def same_cause(reason: str) -> str:
 class Answered(Halt):
     """A halt on a lookup's own stored answer, which the same lookup would give again.
 
-    `ahead` says the answer shows more shares filled than the journal holds,
-    whichever way the order trades, which the broker's fills may only be slow to
-    show. Fewer is a conflict no wait explains.
+    `ahead` says the answer shows more shares filled than the journal holds, on
+    the order's side and no more than its size, whichever way the order trades,
+    which the broker's fills may only be slow to show. Fewer, the other side or
+    past the order's size is a conflict no wait explains.
     """
 
     def __init__(self, reason: str, *, ahead: bool) -> None:
@@ -494,7 +495,7 @@ def _ended(
     except Halt as halt:
         # A refused entry is never stored, so the fold's halt cannot name the answer itself. An
         # expiry whose fills the journal does not yet hold is refused, and is ahead of them.
-        ahead = isinstance(record, ExpiredEntry) and abs(record.filled) > abs(order.filled)
+        ahead = isinstance(record, ExpiredEntry) and _ahead(record.filled, order)
         raise Answered(f"{halt.reason}, as {ref.key}", ahead=ahead) from None
 
 
@@ -527,7 +528,16 @@ def _end_entry(name: str, order: OrderRecord, ack: Ack, key: str) -> ExpiredEntr
         return RejectedEntry(name, reason, raw, cut, ack.received_at)
     state = copy.state.value if isinstance(copy.state, BrokerState) else "in no state"
     said = f"{what}, and its lookup says {state} with {copy.filled} filled, as {key}"
-    raise Answered(said, ahead=abs(copy.filled) > abs(order.filled))
+    raise Answered(said, ahead=_ahead(copy.filled, order))
+
+
+def _ahead(filled: Decimal, order: OrderRecord) -> bool:
+    """Whether an answer's `filled` is more of the order than the journal holds, on its side.
+
+    A fill on the other side, or past the order's own size, is a conflict no wait explains.
+    """
+    size = order.intent.qty
+    return filled * size > 0 and abs(order.filled) < abs(filled) <= abs(size)
 
 
 def differences(first: AccountRead, later: AccountRead) -> str:

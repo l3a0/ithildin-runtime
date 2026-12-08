@@ -60,15 +60,17 @@ written, and the next pass reads again. A lookup whose own stored answer halts
 it, as `sync.Answered` marks, ends the thread's writes until the next decision.
 Each later pass of that span halts on it and writes nothing, so the journal
 does not gain the same lookup each minute, and the next recover reads it. An
-answer that shows more shares filled than the journal holds may only be ahead
-of the broker's fills, so the first such halt at a decision leaves the next
-pass free to read again, and a second ends the writes the same way. One that
-shows fewer ends them at once. The thread keeps this in memory, so an instance
-started again repeats the lookup, twice where the answer shows more filled.
+answer that shows more shares filled than the journal holds, on the order's
+side and within its size, may only be ahead of the broker's fills, so the first
+such halt at a decision leaves the next pass free to read again, and a second
+ends the writes the same way. Any other ends them at once. The thread keeps
+this in memory, so an instance started again looks the order up once more
+before its writes stop, or twice more where the answer is ahead.
 `SyncWatch` pages once no pass has finished for `ALARM_AFTER` seconds, on the
 receive loop's ticker. The page names a pass still running, with how long it
 has run, once it has run `PASS_LIMIT` or where no pass halted before it, and
-gives the restart for one still running past the next decision. Otherwise it
+gives the restart for one still running past the next decision or the close,
+which waits until no send can be running. Otherwise it
 names the last pass's halt, the thread's death among them, or says no pass is
 running.
 
@@ -372,6 +374,13 @@ def _quiet() -> None:
     """The thread runs on no handler's thread, so nothing reads its progress."""
 
 
+# A restart while this instance sends would hand its send to the other instance.
+_RESTART = (
+    "restart this instance's execution unit, but only once the decision's send result is stored "
+    "or the session has closed, so the restart stops no send"
+)
+
+
 class SyncWatch:
     """When the sync thread last finished a pass, and the page once it has not for too long.
 
@@ -442,10 +451,10 @@ class SyncWatch:
             # Past its own limit, a pass is the cause, whatever halted before it.
             last = (
                 f"A pass has run for {int(ran // 60)} minutes, so it may be stuck in one call, or "
-                "be looking orders up on a slow broker, each lookup starting only where 260 "
-                "seconds remain before the next decision. One still running past the next "
-                "decision is stuck: restart this instance's execution unit once that decision's "
-                "send result is stored, while it holds no claim"
+                "be looking orders up on a slow broker, each lookup starting only where "
+                f"{int(LOOKUP_LIMIT.total_seconds())} seconds remain before the next decision. "
+                "One still running past the next "
+                f"decision or the close is likely stuck: {_RESTART}"
             )
         elif halt is not None:
             last = f"The last pass halted: {halt}"
@@ -456,8 +465,8 @@ class SyncWatch:
                 f"execution's sync thread on {self._instance} has finished no pass for "
                 f"{minutes} minutes. {last}. Fills now wait for the next recover, so the outcome "
                 "match may halt a strategy whose order filled. A thread that died left its "
-                "traceback in the host's journal, under execution's unit, and a restart of this "
-                "instance's execution unit starts it again. A halt "
+                "traceback in the host's journal, under execution's unit, and a restart starts "
+                f"it again: {_RESTART}. A halt "
                 "on the broker's answer waits for the next recover, which halts that decision. "
                 f"The owner's step: {self._owner_step}",
                 scope=self._instance,
@@ -509,7 +518,10 @@ class SyncThread:
                     "journal, under execution's unit"
                 )
             except BaseException as error:
-                # The thread dies here, so the page names it rather than a pass still running.
+                # The thread dies here, so the page names it rather than a pass still running. Its
+                # traceback is written here too, since Python's own hook writes none for SystemExit.
+                told = "".join(traceback.format_exception(error))
+                sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
                 self._watch.halted(f"the thread died of {error_name(error)}")
                 raise
             else:
