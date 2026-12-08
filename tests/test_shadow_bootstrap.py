@@ -579,11 +579,13 @@ PAPER_REFUSING_ROLES = [r for r in PAPER_ROLES if r != "promotion-route"]
 # into the host's own file and the forwarder's, and both into monitoring's, which
 # test_provision.py's test_each_folder_holds_exactly_its_own_files holds. The push address
 # also sits in EventBridge's API destination, and CloudTrail records the call that set it.
-# So no other role in either account holds a read of either parameter, of a folder above
+# So no other role the bootstrap writes holds a read of either parameter, of a folder above
 # them, of the destination or of CloudTrail's events, and the push topic's shadow drill asks
-# IAM the same of the account. This covers direct reads only: a role that may launch an
-# instance with the VM's role, as apply and the VM change role may, reaches what that role
-# reads, by design.
+# IAM the same of every role and user in the account. The session-ready module's two roles
+# sit outside this folder, and their grants put a metric and invoke the destination alone.
+# This covers direct reads only: a role that chooses what the VM runs reaches what it reads,
+# by design, as apply and the VM change role do by launching an instance with the VM's role,
+# and deploy and promotion by writing the pin.
 ADDRESS_READS = (
     "ssm:GetParameter",
     "ssm:GetParameters",
