@@ -1448,7 +1448,7 @@ A start after a stop, such as [#574](https://github.com/l3a0/ithildin-runtime/is
    aws cloudwatch describe-alarms --profile ithildin-paper --region us-east-1 --alarm-names ithildin-paper-session-ready-paper-schedule --query 'MetricAlarms[0].StateValue' --output text
    ```
 
-8. **Drill paper's push topic after paper's first session**, once that session's plan is stored, by the five steps of [Drill the push topic](#drill-the-push-topic) with paper's names: `--profile ithildin-paper`, the parameters `/ithildin/paper/heartbeat/push_topic` and `/ithildin/paper/heartbeat/dead_man`, the role `ithildin-paper-vm`, the alarm `ithildin-paper-session-ready-paper`, the check `ithildin-paper-paper` and its ntfy integration, and the line `ithildin paper: drill of the push topic through the stored address`. Each push must arrive on paper's own topic and on no other, shadow's and marketlake's included. Record it as [Record a drill](#record-a-drill) says, with `--account paper1 --drill push-topic`, and `--push arrived` only where all three arrived on paper's topic alone and step 5 printed paper's VM role alone.
+8. **Drill paper's push topic after paper's first session**, once that session's plan is stored, by the five steps of [Drill the push topic](#drill-the-push-topic) with paper's names: `--profile ithildin-paper`, the parameters `/ithildin/paper/heartbeat/push_topic` and `/ithildin/paper/heartbeat/dead_man`, the role `ithildin-paper-vm`, the destination `ithildin-paper-push`, the alarm `ithildin-paper-session-ready-paper`, the check `ithildin-paper-paper` and its ntfy integration, and the line `ithildin paper: drill of the push topic through the stored address`. Each push must arrive on paper's own topic and on no other, shadow's and marketlake's included. Record it as [Record a drill](#record-a-drill) says, with `--account paper1 --drill push-topic`, and `--push arrived` only where all three arrived on paper's topic alone and step 5 printed paper's four lines alone.
 9. **Check the dead-man check after paper's first session**, as [Check the dead-man check after shadow's first session](#check-the-dead-man-check-after-shadows-first-session) says, with `ithildin-paper-paper`. Its first ping resumes it, since step 4 of paper's setup left it paused.
 10. **Record** the merge's run, the paper VM job's run, step 5's read and the results of steps 6 to 9 on [#397](https://github.com/l3a0/ithildin-runtime/issues/397), as the second half of paper's VM group rollback drill, naming the runs and no account.
 
@@ -2093,7 +2093,7 @@ Expect three lines, each starting `held`: the absent partition, the live listing
 
 #### Drill the push topic
 
-The row sends three pushes, and each must arrive on the phone on shadow's own topic and on no other, such as marketlake's. Keep the phone's subscriptions to every topic it holds open while they run. No command prints the address. On paper, step 8 of [Start paper's VM after the first promotion](#start-papers-vm-after-the-first-promotion) gives paper's names for these steps.
+The row sends three pushes, and each must arrive on the phone on shadow's own topic and on no other, such as marketlake's. Then it asks IAM which roles may read the address. Keep the phone's subscriptions to every topic it holds open while they run. No command prints the address. On paper, step 8 of [Start paper's VM after the first promotion](#start-papers-vm-after-the-first-promotion) gives paper's names for these steps.
 
 1. **Through the stored address.** From the laptop, read the address into a variable without printing it, post one line to it, and expect `200`.
 
@@ -2110,18 +2110,30 @@ The row sends three pushes, and each must arrive on the phone on shadow's own to
 
 3. **Through the dead-man check's integration.** On healthchecks.io, open the check `ithildin-shadow-shadow`, read that its only integrations are email and shadow's ntfy, and send that ntfy integration's test notification.
 4. **On no other topic.** Check that no other topic the phone holds, marketlake's and the other environments' among them, received any of the three.
-5. **Only the VM's role reads the addresses.** The VM's role reads the push and ping addresses at boot and writes them into the host's own file and the forwarder's and monitoring's, which `tests/test_provision.py` checks. Ask IAM which roles of the account may read either parameter. The command leaves out `OrganizationAccountAccessRole`, which is the owner's, and the roles AWS keeps for its own services. It prints each role and read IAM allows, and names no account id.
+5. **Only the VM's role reads the addresses.** The VM's role reads the push and ping addresses at boot. It writes the push address into the host's own file and the forwarder's, and both into monitoring's, which `tests/test_provision.py` checks. The push address also sits in EventBridge's destination for the session-ready route, and CloudTrail records the call that set it. Ask IAM which roles of the account may read either parameter, a folder above them, the destination or CloudTrail's events. The command asks about each of these on its own, because IAM gives one answer for each action over all the resources one call names. It counts a grant that carries a condition, and leaves out `OrganizationAccountAccessRole`, which is the owner's, and the roles AWS keeps for its own services. It prints each role, what it may read and the read, and names no account id. Any error it prints, such as a role IAM cannot find, goes to the same output.
 
    ```bash
    account=$(aws sts get-caller-identity --profile ithildin-shadow --query Account --output text)
-   for role in $(aws iam list-roles --profile ithildin-shadow --query "Roles[?!starts_with(Path, '/aws-service-role/') && RoleName != 'OrganizationAccountAccessRole'].RoleName" --output text); do
-     aws iam simulate-principal-policy --profile ithildin-shadow --policy-source-arn "arn:aws:iam::$account:role/$role" --action-names ssm:GetParameter ssm:GetParameters ssm:GetParameterHistory ssm:GetParametersByPath --resource-arns "arn:aws:ssm:us-east-1:$account:parameter/ithildin/shadow/heartbeat/push_topic" "arn:aws:ssm:us-east-1:$account:parameter/ithildin/shadow/heartbeat/dead_man" --query "EvaluationResults[?EvalDecision=='allowed'].EvalActionName" --output text | tr '\t' '\n' | sed "s|^|$role |"
-   done | sort -u; unset account
+   destination=$(aws events describe-api-destination --profile ithildin-shadow --region us-east-1 --name ithildin-shadow-push --query ApiDestinationArn --output text)
+   for arn in $(aws iam list-roles --profile ithildin-shadow --query 'Roles[?!starts_with(Path, `/aws-service-role/`) && RoleName != `OrganizationAccountAccessRole`].Arn' --output text); do
+     for resource in "arn:aws:ssm:us-east-1:$account:parameter/ithildin/shadow/heartbeat/push_topic" "arn:aws:ssm:us-east-1:$account:parameter/ithildin/shadow/heartbeat/dead_man" "arn:aws:ssm:us-east-1:$account:parameter/ithildin/shadow/heartbeat" "arn:aws:ssm:us-east-1:$account:parameter/ithildin/shadow" "arn:aws:ssm:us-east-1:$account:parameter/ithildin" "arn:aws:ssm:us-east-1:$account:parameter/" "$destination" '*'; do
+       aws iam simulate-principal-policy --profile ithildin-shadow --policy-source-arn "$arn" --action-names ssm:GetParameter ssm:GetParameters ssm:GetParameterHistory ssm:GetParametersByPath events:DescribeApiDestination events:ListApiDestinations cloudtrail:LookupEvents --resource-arns "$resource" --query 'EvaluationResults[?EvalDecision==`allowed` || length(MissingContextValues || `[]`) > `0`].EvalActionName' --output text | tr '\t' '\n' | sed "s|^|${arn##*/} ${resource##*:} |"
+     done
+   done 2>&1 | sort -u; unset account destination
    ```
 
-   Expect two lines and no more, `ithildin-shadow-vm ssm:GetParameter` and `ithildin-shadow-vm ssm:GetParameters`. A line naming any other role means that role can read the address, and `tests/test_shadow_bootstrap.py`'s `test_no_role_but_the_vms_reads_the_push_or_ping_address` checks the same of the policies the bootstrap writes.
+   Expect four lines and no more:
 
-Record with `--drill push-topic --push arrived` only where all three arrived on shadow's own topic and none on any other, and step 5 printed the VM's role alone. Record with `--outcome failed` otherwise: with `--push missing` where a push did not arrive on shadow's topic alone, and with `--push arrived` where only step 5 failed, naming in the note each role it printed. The run of 2026-12-02, recorded on [#323](https://github.com/l3a0/ithildin-runtime/issues/323), counts for no gate, because it left no record in the bucket.
+   ```text
+   ithildin-shadow-vm parameter/ithildin/shadow/heartbeat/dead_man ssm:GetParameter
+   ithildin-shadow-vm parameter/ithildin/shadow/heartbeat/dead_man ssm:GetParameters
+   ithildin-shadow-vm parameter/ithildin/shadow/heartbeat/push_topic ssm:GetParameter
+   ithildin-shadow-vm parameter/ithildin/shadow/heartbeat/push_topic ssm:GetParameters
+   ```
+
+   Any other line fails step 5. A line naming another role means that role may read an address, and an error means the check did not run in full. `tests/test_shadow_bootstrap.py`'s `test_no_role_but_the_vms_reads_the_push_or_ping_address` checks the same of the policies the bootstrap writes. Neither check covers a role that may launch an instance with the VM's role, as the apply role may, since that instance reads what the VM's role reads.
+
+Record with `--drill push-topic --outcome held --push arrived` only where all three pushes arrived on shadow's own topic and none on any other, and step 5 printed the four lines alone. Record with `--outcome failed` otherwise: with `--push missing` where a push did not arrive on shadow's topic alone, and with `--push arrived` where only step 5 failed. Where step 5 failed, the note names each role it printed, or says it printed an error. The run of 2026-12-02, recorded on [#323](https://github.com/l3a0/ithildin-runtime/issues/323), counts for no gate, because it left no record in the bucket.
 
 #### Drill a stored halt
 

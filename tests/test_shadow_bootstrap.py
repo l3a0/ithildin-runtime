@@ -575,15 +575,23 @@ PAPER_ROLES = sorted(
 PAPER_REFUSING_ROLES = [r for r in PAPER_ROLES if r != "promotion-route"]
 
 
-# The push and ping addresses are read by the VM's role alone, at boot, and written into the
-# host's own file and the forwarder's and monitoring's, which test_provision.py's
-# test_each_folder_holds_exactly_its_own_files holds. So no other role in either account
-# holds a read of either, and the push topic's shadow drill reads the same on the account.
-HEARTBEAT_READS = (
+# The VM's role alone reads the push and ping addresses, at boot. It writes the push address
+# into the host's own file and the forwarder's, and both into monitoring's, which
+# test_provision.py's test_each_folder_holds_exactly_its_own_files holds. The push address
+# also sits in EventBridge's API destination, and CloudTrail records the call that set it.
+# So no other role in either account holds a read of either parameter, of a folder above
+# them, of the destination or of CloudTrail's events, and the push topic's shadow drill asks
+# IAM the same of the account. This covers direct reads only: a role that may launch an
+# instance with the VM's role, as apply and the VM change role may, reaches what that role
+# reads, by design.
+ADDRESS_READS = (
     "ssm:GetParameter",
     "ssm:GetParameters",
     "ssm:GetParameterHistory",
     "ssm:GetParametersByPath",
+    "events:DescribeApiDestination",
+    "events:ListApiDestinations",
+    "cloudtrail:LookupEvents",
 )
 
 
@@ -597,22 +605,25 @@ HEARTBEAT_READS = (
 def test_no_role_but_the_vms_reads_the_push_or_ping_address(environment, folder, roles) -> None:
     roles = [r for r in roles if r not in {*ATTACHED.values(), *PAPER_ATTACHED.values()}]
     assert "vm" in roles
-    names = [f"/ithildin/{environment}/heartbeat/{n}" for n in ("push_topic", "dead_man")]
+    names = [f"/ithildin/{environment}/heartbeat/{n}" for n in ("dead_man", "push_topic")]
+    folders = [f"/ithildin/{environment}/heartbeat", f"/ithildin/{environment}", "/ithildin", "/"]
     resources = [
-        f"arn:aws:ssm:{REGION_ACCOUNT}:parameter{n}"
-        for n in (*names, f"/ithildin/{environment}/heartbeat")
+        *(f"arn:aws:ssm:{REGION_ACCOUNT}:parameter{n}" for n in (*names, *folders)),
+        f"arn:aws:events:{REGION_ACCOUNT}:api-destination/ithildin-{environment}-push/a1",
+        "*",
     ]
     readers = {
-        role
+        (role, resource, action)
         for role in roles
-        for action in HEARTBEAT_READS
+        for action in ADDRESS_READS
         for resource in resources
         if allowed(role, action, resource, even_if_conditional=True, folder=folder)
     }
-    assert readers == {"vm"}
-    for name in names:
-        resource = f"arn:aws:ssm:{REGION_ACCOUNT}:parameter{name}"
-        assert allowed("vm", "ssm:GetParameter", resource, folder=folder)
+    assert readers == {
+        ("vm", f"arn:aws:ssm:{REGION_ACCOUNT}:parameter{name}", action)
+        for name in names
+        for action in ("ssm:GetParameter", "ssm:GetParameters")
+    }
 
 
 def test_the_promotion_checks_route_role_may_only_send_its_page() -> None:
