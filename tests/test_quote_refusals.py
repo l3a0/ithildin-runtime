@@ -9,14 +9,23 @@ from __future__ import annotations
 import io
 from collections.abc import Iterable
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import Path
 
 import pytest
 
 from ithildinruntime.adapters import FolderBucket
-from ithildinruntime.core import BeforeClose, InstrumentId, quote_faults, to_utc
+from ithildinruntime.core import (
+    BeforeClose,
+    ExchangeTime,
+    Halt,
+    InstrumentId,
+    Mode,
+    build_plan,
+    quote_faults,
+    to_utc,
+)
 from ithildinruntime.data.reference import QUOTE_SOURCE, QuoteKind, QuoteKindRow, QuoteKinds
 from ithildinruntime.runtime import quote_refusals as qr
 from tests.support import lake as lakes
@@ -39,17 +48,21 @@ def at(day: date) -> datetime:
     return to_utc(day, BeforeClose(20), TABLE)
 
 
-def rows(t: str, day: date, backs: Iterable[int], **newest: object) -> list[dict[str, object]]:
+def rows(
+    t: str, day: date, backs: Iterable[int], *, before: datetime | None = None, **newest: object
+) -> list[dict[str, object]]:
     """One row a minute, `backs` minutes before the decision, each a cent wide.
 
-    The newest row takes `newest`'s changes. Each row's sides are stamped at its
-    minute, and its capture lands a second later.
+    The decision is close−20 unless `before` names another. The newest row takes
+    `newest`'s changes. Each row's sides are stamped at its minute, and its
+    capture lands a second later.
     """
     backs = sorted(backs)
     made = []
+    decision = at(day) if before is None else before
     for back in backs:
         changes = newest if back == backs[0] else {}
-        made.append(row(t, at(day) - back * MINUTE, **({"ask": BIDS[t] + 0.01} | changes)))
+        made.append(row(t, decision - back * MINUTE, **({"ask": BIDS[t] + 0.01} | changes)))
     return made
 
 
@@ -359,7 +372,18 @@ def test_no_row_and_no_stand_in_refuses(lake: Path, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "args",
-    [["--instruments"], ["--from", "2026-13-01"], ["--instruments", "GLD", "GLD"]],
+    [
+        ["--instruments"],
+        ["--from", "2026-13-01"],
+        ["--instruments", "GLD", "GLD"],
+        ["--decision"],
+        ["--decision", "25:00"],
+        ["--decision", "close-x"],
+        ["--decision", "10:00:30"],
+        ["--decision", "10:00", "10:00"],
+        ["--decision", "close-20", "close-020"],
+        ["--decision", "10:00", "--decision", "10:00"],
+    ],
 )
 def test_a_bad_argument_prints_one_line(lake: Path, tmp_path: Path, args: list[str]) -> None:
     code, out, err = run(lake, tmp_path, "--normal-status", "Normal", *args)
@@ -374,6 +398,23 @@ def test_a_bad_argument_prints_one_line(lake: Path, tmp_path: Path, args: list[s
             "no session falls from 2012-04-14 to 2012-04-15",
         ),
         (["--from", "20120410"], "argument --from: '20120410' is no date"),
+        (
+            ["--decision", "25:00"],
+            "argument --decision: '25:00' is no time, which is HH:MM or close-N",
+        ),
+        (["--decision", "10:00", "10:00"], "argument --decision: a time is given twice"),
+        (
+            ["--decision", "09:00"],
+            "a decision at 09:00 on 2012-04-10, outside that session's 13:30 to 20:00 UTC",
+        ),
+        (
+            ["--decision", "16:10"],
+            "a decision at 16:10 on 2012-04-10, outside that session's 13:30 to 20:00 UTC",
+        ),
+        (
+            ["--decision", "close-400"],
+            "a decision at close−400 on 2012-04-10, outside that session's 13:30 to 20:00 UTC",
+        ),
     ],
 )
 def test_each_refusal_says_why(lake: Path, tmp_path: Path, args: list[str], said: str) -> None:
@@ -500,3 +541,326 @@ def test_every_class_is_tested_and_an_unknown_reason_is_said() -> None:
     assert qr.quote_reason("something new") == qr.UNCLASSED
     assert qr.read_reason("something new") == "another fault of the read"
     assert InstrumentId("GLD") == GLD
+
+
+# A full day and the half day after it, for the times a schedule can hold.
+FULL, HALF = date(2012, 7, 2), date(2012, 7, 3)
+TEN = ExchangeTime(time(10, 0))
+
+
+def new_york(day: date, hour: int, minute: int) -> datetime:
+    return to_utc(day, ExchangeTime(time(hour, minute)), TABLE)
+
+
+@pytest.fixture
+def half_lake(built_lake: Path, tmp_path: Path) -> Path:
+    """Rows a minute apart before each time a test reads, and none before any other.
+
+    On the full day the rows before 10:00 start two minutes back, so a quote read
+    there is 120 seconds old, where one read at 12:40 or close−20 is 60. The half
+    day holds rows only before its own close−20, 12:40 in New York.
+    """
+    small = lakes.copy_lake(built_lake, tmp_path / "half", kept=())
+    for day, befores in (
+        (
+            FULL,
+            [
+                (new_york(FULL, 10, 0), range(2, 32)),
+                (new_york(FULL, 12, 40), range(1, 31)),
+                (at(FULL), range(1, 31)),
+            ],
+        ),
+        (HALF, [(at(HALF), range(1, 31))]),
+    ):
+        session = TABLE.session(day)
+        for t in BOTH:
+            made = [r for before, backs in befores for r in rows(t, day, backs, before=before)]
+            partition(small, t, *made, close_row(t, session.close), day=day)
+    return small
+
+
+def run_on(lake: Path, first: date, last: date, *times: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    code = qr.main(
+        [
+            "--lake",
+            str(lake),
+            "--instruments",
+            *BOTH,
+            "--from",
+            str(first),
+            "--through",
+            str(last),
+            "--normal-status",
+            "Normal",
+            *(["--decision", *times] if times else []),
+        ],
+        kinds=EMPTY,
+        clock=Clock(),
+        out=out,
+        err=err,
+    )
+    return code, out.getvalue(), err.getvalue()
+
+
+def measure_at(lake: Path, tmp_path: Path, when: object) -> qr.Measurement:
+    return qr.measure(
+        FolderBucket(lake),
+        tmp_path / "mirror",
+        [GLD, USO],
+        FULL,
+        HALF,
+        normal_status="Normal",
+        clock=Clock(),
+        kinds=EMPTY,
+        decision=when,  # type: ignore[arg-type]
+    )
+
+
+def test_close_20_given_prints_what_no_time_prints(lake: Path, tmp_path: Path) -> None:
+    plain = run(lake, tmp_path, "--normal-status", "Normal")
+    given = run(lake, tmp_path, "--normal-status", "Normal", "--decision", "close-20")
+    assert plain == given and plain[0] == 0
+    assert "each read at close−20 through the sealed read" in plain[1]
+    assert "were at close−20, in seconds" in plain[1]
+
+
+def test_a_morning_time_reads_its_own_minutes(half_lake: Path) -> None:
+    code, out, err = run_on(half_lake, FULL, FULL, "10:00")
+    assert (code, err) == (0, "")
+    assert "1 sessions, each read at 10:00 in New York through the sealed read" in out
+    assert "How old each quote and its capture were at 10:00 in New York, in seconds" in out
+    # Two minutes old at 10:00, where a read at close−20 would find one a minute old.
+    for i in BOTH:
+        assert f"| {i} | 1 | 120.000 | 120.000 | 120.000 | 119.000 | 119.000 | 119.000 |" in out
+    # The cutoff judges no session at 10:00, so its column is left out.
+    assert "Refused at the cutoff" not in out
+    assert "At 10:00 in New York it judges none, so the table leaves its column out." in out
+    assert "| 120 | 1 of 1, 1 for age: too old, GLD 1, USO 1 | 1 of 1, 1 for age:" in out
+    assert "| 150 | 0 of 1 | 1 of 1, 1 for age: too old, GLD 1, USO 1 |" in out
+    assert "| 180 | 0 of 1 | 0 of 1 |" in out
+
+
+def test_a_half_day_skips_a_time_past_its_close_and_moves_close_20(
+    half_lake: Path, tmp_path: Path
+) -> None:
+    late = measure_at(half_lake, tmp_path, ExchangeTime(time(15, 40)))
+    assert [d.session.day for d in late.days] == [FULL] and late.skipped == (HALF,)
+    moved = measure_at(half_lake, tmp_path, BeforeClose(20))
+    assert [d.decision for d in moved.days] == [
+        new_york(FULL, 15, 40),
+        new_york(HALF, 12, 40),
+    ]
+    assert moved.skipped == () and all(d.at_cutoff for d in moved.days)
+    shown = qr.render(late)
+    assert (
+        "1 of the 2 sessions closed early, before a decision at 15:40 in New York, so the read "
+        f"leaves out {HALF}."
+    ) in shown
+
+
+def test_the_cutoff_judges_only_a_session_from_its_close_20(
+    half_lake: Path, tmp_path: Path
+) -> None:
+    m = measure_at(half_lake, tmp_path, ExchangeTime(time(12, 40)))
+    # 12:40 is the half day's close−20, and three hours before the full day's.
+    assert [(d.session.day, d.at_cutoff) for d in m.days] == [(FULL, False), (HALF, True)]
+    assert m.judged(2) == (m.days[1],) and m.judged(0) == m.days == m.judged(1)
+    shown = qr.render(m)
+    assert (
+        "Its column counts out of those 1 of the 2 sessions, for which the bound is 95.0%." in shown
+    )
+    # Eight minutes past a quote a minute old, at the cutoff, on the half day alone.
+    assert "| 300 | 0 of 2 | 0 of 2 | 1 of 1, 1 for age: too old, GLD 1, USO 1 |" in shown
+    assert "| 600 | 0 of 2 | 0 of 2 | 0 of 1 |" in shown
+
+
+def test_several_times_print_a_row_each_then_a_section_each(half_lake: Path) -> None:
+    code, out, err = run_on(half_lake, FULL, HALF, "15:40", "close-20")
+    assert (code, err) == (0, "")
+    lines = out.splitlines()
+    assert lines[0] == (
+        "## Quote refusals of GLD and USO, 2012-07-02 to 2012-07-03, at 2 decision times, "
+        "exploratory"
+    )
+    # A quote a minute old passes from 75 seconds at the decision and 105 at the send, and a
+    # cent on 39 is about 0.000256 of the midpoint.
+    assert "| 15:40 | 1 | 1 | 0 of 1 | 0 of 1 | 75 | 105 | 0.0005 | 0.0005 |" in lines
+    assert "| close−20 | 2 | 0 | 0 of 2 | 0 of 2 | 75 | 105 | 0.0005 | 0.0005 |" in lines
+    for when in ("15:40", "close−20"):
+        assert (
+            f"## Quote refusals of GLD and USO, 2012-07-02 to 2012-07-03, at {when}, exploratory"
+        ) in lines
+    tables = [line for line in lines if line.startswith("**Table:**")]
+    # The summary, and four in each section, since nothing refuses at every step and the read
+    # gives no fault.
+    assert len(tables) == 9 and all(line.endswith("exploratory") for line in tables)
+    # Each section carries its own count and bound: one session allows 95%, two 77.7%.
+    assert "1 sessions is a short record" in out and "as high as 95.0%" in out
+    assert "2 sessions is a short record" in out and "as high as 77.7%" in out
+    assert (
+        "Each step holds only for the sessions read at the times run, and it is fitted to "
+        "them. A limit above the one a strategy writes lets quotes up to that age or spread "
+        "through at every decision."
+    ) in lines[2]
+
+
+def test_a_time_every_session_skips_reads_none(half_lake: Path) -> None:
+    code, out, err = run_on(half_lake, HALF, HALF, "15:40", "close-20")
+    assert (code, err) == (0, "")
+    assert "| 15:40 | 0 | 1 |" + " no session read |" * 6 in out
+    assert (
+        "No session is read at 15:40 in New York, because every session from 2012-07-03 to "
+        "2012-07-03 closed early, before it."
+    ) in out
+
+
+def test_a_wrong_time_stops_the_run_before_any_read(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unread(*args: object, **kwargs: object) -> None:
+        raise AssertionError("read before every time was placed")
+
+    monkeypatch.setattr(qr, "measure", unread)
+    code, out, err = run(
+        lake, tmp_path, "--normal-status", "Normal", "--decision", "10:00", "16:10"
+    )
+    assert (code, out) == (1, "")
+    assert err.startswith("quote_refusals: a decision at 16:10 on 2012-04-10, outside")
+
+
+@pytest.mark.parametrize(
+    "when",
+    [
+        TEN,
+        ExchangeTime(time(13, 0)),
+        ExchangeTime(time(13, 20)),
+        ExchangeTime(time(15, 40)),
+        ExchangeTime(time(16, 0)),
+        BeforeClose(20),
+        BeforeClose(0),
+    ],
+)
+def test_the_command_places_a_time_as_a_plan_does(when: object) -> None:
+    first, last = date(2012, 6, 29), date(2012, 7, 5)
+    at_, skipped = qr.placed(TABLE, first, last, when)  # type: ignore[arg-type]
+    plan = build_plan(
+        deployment="paper",
+        mode=Mode.BACKTEST,
+        release="r1",
+        schedules={"s": [when]},  # type: ignore[list-item]
+        first=first,
+        last=last,
+        table=TABLE,
+    ).plan
+    assert sorted(at_.values()) == [d.at for d in plan.decisions]
+    # 13:00 is the half day's close, which is inside it, and 13:20 is past it.
+    late = when in (
+        ExchangeTime(time(13, 20)),
+        ExchangeTime(time(15, 40)),
+        ExchangeTime(time(16, 0)),
+    )
+    assert skipped == ((HALF,) if late else ())
+
+
+def test_a_time_outside_a_session_halts_as_a_plan_does() -> None:
+    with pytest.raises(Halt) as raised:
+        qr.placed(TABLE, FULL, HALF, ExchangeTime(time(9, 0)))
+    assert raised.value.reason == (
+        "a decision at 09:00 on 2012-07-02, outside that session's 13:30 to 20:00 UTC"
+    )
+
+
+@pytest.mark.parametrize(
+    ("when", "judged"),
+    [
+        (BeforeClose(13), [FULL, HALF]),
+        # The send, 30 seconds after the decision, falls past the cutoff.
+        (BeforeClose(12), []),
+        (BeforeClose(11), []),
+        # The half day's close, eight minutes past its cutoff, and before the full day's close−20.
+        (ExchangeTime(time(13, 0)), []),
+    ],
+)
+def test_the_cutoff_judges_no_session_past_it(
+    half_lake: Path, tmp_path: Path, when: object, judged: list[date]
+) -> None:
+    m = measure_at(half_lake, tmp_path, when)
+    assert [d.session.day for d in m.judged(2)] == judged
+
+
+def test_the_option_given_twice_keeps_every_time() -> None:
+    given = qr._arguments(
+        ["--lake", "x", "--instruments", "GLD", "--from", "2012-04-10", "--through", "2012-04-10"]
+        + ["--decision", "10:00", "--decision", "close-20"]
+    )
+    assert given.decision == [TEN, BeforeClose(20)]
+
+
+def aged(day: qr.Day, seconds: int) -> qr.Day:
+    """The day with each quote stamped `seconds` before its decision, at every age."""
+
+    def old(read: object) -> object:
+        quotes = {
+            i: replace(
+                q,
+                bid_at=day.decision - seconds * SECOND,
+                ask_at=day.decision - seconds * SECOND,
+                captured_at=day.decision - (seconds - 1) * SECOND,
+            )
+            for i, q in read.quotes.items()  # type: ignore[attr-defined]
+        }
+        return replace(read, quotes=quotes)  # type: ignore[type-var]
+
+    return replace(day, reads={age: old(r) for age, r in day.reads.items()})  # type: ignore[misc]
+
+
+def test_the_summary_row_reads_past_the_floor(measured: qr.Measurement) -> None:
+    # Three sessions refuse at every step, so a step is narrowest once it refuses none of the
+    # other two: UNSHARED's quote eight minutes old passes from 600 seconds.
+    assert (
+        qr._row(measured) == "| close−20 | 5 | 0 | 3 of 5 | 3 of 5 | 600 | 600 | 0.0005 | 0.0005 |"
+    )
+
+
+def test_the_summary_row_counts_the_send_on_its_own(measured: qr.Measurement) -> None:
+    # Quotes 880 seconds old pass the widest age at the decision and fail it 30 seconds later,
+    # so at the send that session joins the floor and 600 seconds adds no other.
+    days = tuple(aged(d, 880) if d.session.day == PLAIN else d for d in measured.days)
+    row = qr._row(replace(measured, days=days))
+    assert row == "| close−20 | 5 | 0 | 3 of 5 | 4 of 5 | 900 | 600 | 0.0005 | 0.0005 |"
+
+
+def test_a_step_wider_than_one_that_refuses_more_is_not_narrowest(
+    measured: qr.Measurement,
+) -> None:
+    # PLAIN refuses at 600 seconds alone. Without UNSHARED, which refuses below 600, every step
+    # from 75 to 300 refuses only the floor, yet 900 is the narrowest step past the gap.
+    days = []
+    for d in measured.days:
+        if d.session.day == UNSHARED:
+            continue
+        if d.session.day == PLAIN:
+            broken = replace(
+                d.reads[600], quotes={}, faults=("q/GLD is quarantined in marketlake",)
+            )
+            d = replace(d, reads={**d.reads, 600: broken})
+        days.append(d)
+    row = qr._row(replace(measured, days=tuple(days)))
+    assert row.split(" | ")[5:7] == ["900", "900"]
+
+
+def test_a_step_that_lifts_a_floor_session_is_still_narrowest(measured: qr.Measurement) -> None:
+    # PLAIN refuses at 900 seconds alone, so it joins the floor, and every narrower step passes
+    # it. Refusing fewer than the floor is no refusal past it, so the age still narrows to 600,
+    # where UNSHARED's quote eight minutes old first passes.
+    days = []
+    for d in measured.days:
+        if d.session.day == PLAIN:
+            broken = replace(
+                d.reads[900], quotes={}, faults=("q/GLD is quarantined in marketlake",)
+            )
+            d = replace(d, reads={**d.reads, 900: broken})
+        days.append(d)
+    row = qr._row(replace(measured, days=tuple(days)))
+    assert row.split(" | ")[3:7] == ["4 of 5", "4 of 5", "600", "600"]
