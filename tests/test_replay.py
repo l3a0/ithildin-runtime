@@ -28,6 +28,7 @@ import pytest
 
 from ithildinruntime.core import (
     RECOVER_STAGE,
+    STRATEGIES,
     VALUATION_OUTPUT,
     BlobRef,
     Halt,
@@ -42,6 +43,7 @@ from ithildinruntime.core import (
     decode_output,
     encode,
     output_key,
+    parse_strategy,
     release_key,
     sha256_of,
 )
@@ -71,6 +73,7 @@ from tests.support.journals import BY
 from tests.support.order_world import caps_blob
 from tests.support.replaying import Replaying
 from tests.support.trading import ACCOUNT, STRATEGY, caps_on
+from tests.support.trading import TABLE as TEST_1_TABLE
 
 NAME = STRATEGY.name
 # The writer of the records a test journals on shadow's account, as a person's command would.
@@ -240,7 +243,18 @@ def test_2_the_test_table_lists_its_stages_in_the_deployments_order() -> None:
     assert ours == theirs
 
 
-def test_1_the_replay_plans_the_orders_shadow_journaled_on_all_six_fields(made: Replaying) -> None:
+def test_1_the_replay_plans_the_orders_shadow_journaled_on_all_six_fields(
+    every_session, tmp_path: Path
+) -> None:
+    """The strategy holds the close keys, so the replay reproduces `close_order` (#582).
+
+    Its `order` is `market`, so orders of the closing auction show that the run
+    and its replay each took `close_order` for this decision at the close. That
+    the type reads the decision's own time, not the clock's, is
+    `test_send.py`'s to show.
+    """
+    timed = parse_strategy(NAME, _timed((STRATEGIES / f"{NAME}.toml").read_bytes()))
+    made = Replaying(every_session, tmp_path, table=replace(TEST_1_TABLE, strategies=(timed,)))
     looked: list[tuple[tuple, tuple]] = []
 
     def look(inputs: ReplayInputs, replayed: Replayed) -> None:
@@ -252,6 +266,18 @@ def test_1_the_replay_plans_the_orders_shadow_journaled_on_all_six_fields(made: 
     assert only(made.compare(at, Changed(made.replayer, look=look))).end is Compared.MATCHED
     ((ours, theirs),) = looked
     assert len(ours) == 2 and ours == theirs
+    assert {(o.type, o.time_in_force) for o in ours} == {
+        (OrderType.MARKET_ON_CLOSE, TimeInForce.CLS)
+    }
+
+
+def _timed(data: bytes) -> bytes:
+    """A strategy file whose `[execution]` takes a market order before close−20."""
+    one = b'[execution]\norder = "market_on_close"\n'
+    assert data.count(one) == 1
+    return data.replace(
+        one, b'[execution]\norder = "market"\nclose_order = "market_on_close"\nclose_minutes = 20\n'
+    )
 
 
 def _decided(journal: Journal, at: datetime) -> tuple[OrderIntent, ...]:

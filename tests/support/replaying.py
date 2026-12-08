@@ -144,7 +144,7 @@ class Replaying:
         held = cut(self.every_session, first + n, LOOKBACK)
         held = replace(held, decision_at=held.decision_at + after)
         _caps(self.made.store, caps or caps_on(days[first + n]), self.written)
-        _data(self.made.storage, held)
+        _data(self.made.storage, held, table=self.table)
         for name in self.made.order:
             _run(self.made.storage, self.handlers[name], name, held.decision_at)
         return held.decision_at
@@ -219,7 +219,7 @@ class Replaying:
         keys = [self.store_root / result_key(DEPLOYMENT, RUN, at, s) for s in stages]
         running = queues.start(loops)
         try:
-            _data(self.made.storage, held)
+            _data(self.made.storage, held, table=self.table)
             done = running.wait_for(lambda: all(key.exists() for key in keys), timeout)
         finally:
             running.stop()

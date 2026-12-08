@@ -9,7 +9,7 @@ file, and `core/accounts.py` the rule that no live account lists it.
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_DOWN, Decimal
 
 import pytest
@@ -229,9 +229,15 @@ def test_the_risk_model_reads_the_files_limits_of_one_share_two_orders_and_200_d
 
 def test_every_decision_plans_exactly_one_order_of_one_share() -> None:
     """Held on one session, flat on the next: a buy, then a sell, each one share at the close."""
-    # The file's own type, which shadow's simulator rests until the close.
-    assert order_type(DRILL) == (OrderType.MARKET_ON_CLOSE, TimeInForce.CLS)
-    types = {"drill_rest": order_type(DRILL)}
+    # The file's own types: a market order for the day a microsecond before close−20, and from
+    # close−20 on the market-on-close order shadow's simulator rests until the close.
+    early = decision(HELD_ON) - timedelta(microseconds=1)
+    assert order_type(DRILL, early, TABLE) == (OrderType.MARKET, TimeInForce.DAY)
+    assert order_type(DRILL, decision(HELD_ON), TABLE) == (
+        OrderType.MARKET_ON_CLOSE,
+        TimeInForce.CLS,
+    )
+    types = {"drill_rest": order_type(DRILL, decision(HELD_ON), TABLE)}
     day, flat_day = HELD_ON, TABLE.after(HELD_ON).day
     plans = []
     for on, holds in ((day, None), (flat_day, {GLD: 1})):
