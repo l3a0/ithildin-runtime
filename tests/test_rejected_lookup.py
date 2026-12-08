@@ -35,7 +35,9 @@ from ithildinruntime.core import (
     Halt,
     OrderLookup,
     OrderState,
+    Outage,
     Outcome,
+    StoreError,
     decode_output,
     encode,
     kill_switch_key,
@@ -44,7 +46,6 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults, OrderFault, ReadFault
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
-from ithildinruntime.execution.order_path import ended_entry
 from ithildinruntime.execution.switch import KillSwitch
 from ithildinruntime.execution.sync import _end_entry
 from ithildinruntime.journal import (
@@ -161,6 +162,29 @@ def test_a_kill_between_the_two_appends_leaves_the_ack_for_the_next_recovers_syn
     assert kinds[at - 1] == "read" and at > kinds.index("ack", kinds.index("in_doubt")) + 1
     _, rejected = ends(world.store.blobs, name)
     assert rejected.reason == REASON
+
+
+def test_recover_keeps_a_rejected_lookup_with_a_fill_in_doubt_and_pages_it(monkeypatch) -> None:
+    world, name = recover_in_doubt()
+    real = SimulatedBroker.lookup
+
+    def lookup(self, broker_order_id: str) -> Ack:
+        found = real(self, broker_order_id)
+        assert found.order is not None and found.order.state is BrokerState.REJECTED
+        return replace(found, order=replace(found.order, filled=Decimal(4)))
+
+    monkeypatch.setattr(SimulatedBroker, "lookup", lookup)
+    result = world.attempt()
+    key = max((k for k in world.store.blobs if "/lookup-" in k), key=lambda k: k.split("-")[-1])
+    said = (
+        f"the lookup of {name} by the broker's sim-o-1 shows it rejected with 4 filled, as "
+        f"{key}, so it stays in doubt. The account stays halted and the owner rules on it"
+    )
+    assert result.halt is not None and said in result.halt.reason
+    assert world.alarms.sent[-1] == f"account {ACCOUNT}: {said}"
+    order = world.view().orders[name]
+    assert order.state is _S.IN_DOUBT
+    assert [e.kind for e in order.entries][-1] == "in_doubt"
 
 
 def dead_runner() -> SendWorld:
@@ -335,13 +359,19 @@ def doubted(world: World | None = None) -> tuple[World, str]:
     return world, world.orders[0].client_order_id
 
 
-def looked_up(world: World, name: str, found: BrokerOrder, raw: bytes = b'{"id": "b-1"}'):
-    """Settle `name` where the broker's list shows it working and its lookup shows `found`.
+def looked_up(
+    world: World,
+    name: str,
+    found: BrokerOrder,
+    raw: bytes = b'{"id": "b-1"}',
+    row: BrokerOrder | None = None,
+):
+    """Settle `name` where the broker's list shows `row`, working by default, and its lookup
+    shows `found`.
 
     Returns what `settle` returned, or the `Halt` it raised, and the keys it stored.
     """
-    intent = world.orders[0]
-    row = copy(intent)
+    row = row or copy(world.orders[0])
     world.broker.reads["find_order"] = lambda: FoundOrder(Outcome.ACCEPTED, (row,), True, b"[]")
     world.broker.reads["lookup"] = lambda: Ack(Outcome.ACCEPTED, "b-1", found, raw, CAME)
     keys: list[str] = []
@@ -424,6 +454,38 @@ def test_a_copy_in_any_other_state_journals_the_ack_alone(state: BrokerState, fi
     assert isinstance(of(world, name)[-1], AckEntry)
 
 
+@pytest.mark.parametrize("size", [RAW_LIMIT, RAW_LIMIT + 1], ids=["at the limit", "past it"])
+def test_a_rejected_lookups_bytes_are_cut_only_past_the_limit(size: int) -> None:
+    world, name = doubted()
+    raw = b"x" * size
+    settled, _ = looked_up(world, name, copy(world.orders[0], state=BrokerState.REJECTED), raw)
+    assert settled.state is _S.REJECTED, settled
+    for entry in of(world, name)[-2:]:
+        assert (entry.raw, entry.cut) == (raw[:RAW_LIMIT], size > RAW_LIMIT), entry
+
+
+def test_an_ack_another_writer_appended_under_another_broker_id_halts() -> None:
+    world, name = doubted()
+    found = copy(world.orders[0], state=BrokerState.REJECTED)
+    done: list[int] = []
+
+    def before(number: int, op: str, key: str) -> None:
+        tail = world.every_kind()[-2:]
+        if not done and op == "create" and key.startswith("journal/") and tail == ["read", "read"]:
+            done.append(number)
+            world.record(AckEntry(name, "b-2", b"{}", False, CAME))
+
+    world.store.before = before
+    halt, keys = looked_up(world, name, found)
+    # The journal's `ack` names another order at the broker, so the settle's own is not skipped.
+    assert done and isinstance(halt, Halt), halt
+    assert f"is an ack of the order {name}, which is Acknowledged" in halt.reason, halt.reason
+    assert halt.reason.endswith(f", as {keys[-1]}")
+    acks = [r for r in of(world, name) if isinstance(r, AckEntry)]
+    assert [a.broker_order_id for a in acks] == ["b-2"]
+    assert world.state() is _S.ACKNOWLEDGED
+
+
 @pytest.mark.parametrize("which", ["ack", "rejected"])
 def test_an_entry_another_writer_appended_during_the_settle_is_not_written_again(
     which: str,
@@ -467,9 +529,71 @@ def test_a_rejected_entry_the_fold_refuses_halts_naming_the_stored_lookup() -> N
     world.store.before = before
     halt, keys = looked_up(world, name, found)
     assert done and isinstance(halt, Halt), halt
-    assert "refuse" in halt.reason or "rejected" in halt.reason, halt.reason
-    assert halt.reason.endswith(f", as {keys[-1]}")
+    # The refused number is the one after the cancel another writer took.
+    number = world.reader().view().through.seq + 1
+    assert halt.reason == (
+        f"journal paper-1: entry {number} is a rejected of the order {name}, which is "
+        f"CancelSent, as {keys[-1]}"
+    )
     assert world.state() is _S.CANCEL_SENT
+
+
+@pytest.mark.parametrize(
+    ("state", "filled"),
+    [
+        (BrokerState.FILLED, 2),
+        (BrokerState.CANCELLED, 0),
+        (BrokerState.EXPIRED, 0),
+        (BrokerState.WORKING, 1),
+    ],
+    ids=["filled", "cancelled", "expired", "working in part"],
+)
+def test_a_rejected_copy_whose_row_shows_a_fill_or_another_end_stays_in_doubt(
+    state: BrokerState, filled: int
+) -> None:
+    world, name = doubted()
+    intent = world.orders[0]
+    row = copy(intent, state=state, filled=Decimal(filled))
+    halt, keys = looked_up(world, name, copy(intent, state=BrokerState.REJECTED), row=row)
+    assert isinstance(halt, Halt), halt
+    assert halt.reason == (
+        f"the broker's row for {name} shows it {state.value} with {filled} filled, as "
+        f"{keys[0]}, and its lookup shows it rejected with nothing filled, as {keys[1]}, so it "
+        "stays in doubt. The account stays halted and the owner rules on it"
+    )
+    assert world.state() is _S.IN_DOUBT
+    assert world.kinds()[-1] == "in_doubt"
+
+
+@pytest.mark.parametrize(
+    "state",
+    [BrokerState.WORKING, BrokerState.PENDING_CANCEL, BrokerState.REJECTED, BrokerState.UNKNOWN],
+    ids=lambda state: state.value,
+)
+def test_a_rejected_copy_whose_row_has_not_ended_otherwise_journals_rejected(
+    state: BrokerState,
+) -> None:
+    # The broker may reject the order between its list and the lookup.
+    world, name = doubted()
+    intent = world.orders[0]
+    row = copy(intent, state=state)
+    settled, _ = looked_up(world, name, copy(intent, state=BrokerState.REJECTED), row=row)
+    assert settled.state is _S.REJECTED, settled
+    assert [type(r) for r in of(world, name)[-2:]] == [AckEntry, RejectedEntry]
+
+
+def test_a_store_that_stops_answering_at_the_rejected_is_an_outage() -> None:
+    world, name = doubted()
+
+    def before(number: int, op: str, key: str) -> None:
+        if op == "create" and key.startswith("journal/") and world.every_kind()[-1:] == ["ack"]:
+            raise StoreError(key, "the bucket refused")
+
+    world.store.before = before
+    halt, _ = looked_up(world, name, copy(world.orders[0], state=BrokerState.REJECTED))
+    # An outage stops the caller's later writes, so it is not turned into a plain halt.
+    assert isinstance(halt, Outage), halt
+    assert world.state() is _S.ACKNOWLEDGED
 
 
 # The one rule from a copy's state to an end entry
@@ -486,6 +610,9 @@ def test_a_rejected_entry_the_fold_refuses_halts_naming_the_stored_lookup() -> N
     ids=["rejected", "expired in part", "rejected with a fill", "working"],
 )
 def test_sync_and_the_lookup_read_a_copy_through_one_rule(state, filled, ends) -> None:
+    # Imported here, so the file's other tests fail at the merge base on their assertions.
+    from ithildinruntime.execution.order_path import ended_entry
+
     world, name = doubted()
     found = copy(world.orders[0], state=state, filled=Decimal(filled))
     made = ended_entry(name, found, b"{}", False, CAME)

@@ -68,7 +68,9 @@ where only the broker moves it on, in this order.
    whose copy shows the order rejected with nothing filled journals the `ack`
    and then `rejected`, from the same answer's bytes and time, since the
    broker took the order and then rejected it. One that shows it rejected with
-   a fill keeps it in doubt and halts. Any other row, more than one, or a
+   a fill keeps it in doubt and halts, and so does a rejected copy whose row
+   shows a fill or another end, since a fill never shrinks and an end never
+   changes. Any other row, more than one, or a
    lookup that disagrees is journaled as an `unmatched_order` and halts.
 
 **What a person reads holds none of a broker's text.** A reason, an alarm and a
@@ -703,6 +705,10 @@ def _now(order: OrderRecord) -> str:
     return f"{order.state}" if broker is None else f"{order.state}, as the broker's {broker}"
 
 
+# The states of a broker's row that no rejection can follow.
+_ENDED_ROW = frozenset({BrokerState.FILLED, BrokerState.CANCELLED, BrokerState.EXPIRED})
+
+
 def _unheld(view: View, name: str, record: Record) -> Record | None:
     """`record`, or `None` where the journal already shows what it says of the order `name`."""
     order = view.orders.get(name)
@@ -1294,8 +1300,9 @@ class OrderPath:
         the same answer, so the order leaves the book in one settle. An `expired`
         is left to sync, which reads the fills the book checks it against. Each
         entry is skipped where the journal already shows it, as another writer
-        may have appended it, and a `rejected` the fold refuses halts naming the
-        stored lookup. A rejected copy with a fill keeps the order in doubt.
+        may have appended it, and an entry the fold refuses halts naming the
+        stored lookup. A rejected copy with a fill keeps the order in doubt, and
+        so does a rejected copy whose list row shows a fill or another end.
         """
         view = self._view()
         order = view.orders[name]
@@ -1357,6 +1364,7 @@ class OrderPath:
             what = f"the broker's row for {name} differs in {', '.join(differs)}, as {ref.key}"
             raise self._unmatched(rows, seq, what)
         broker = row.broker_order_id
+        listed = ref
         asked = self._shared.clock.now()
         try:
             ack = self.lookup(broker)
@@ -1387,13 +1395,24 @@ class OrderPath:
                 f"{copy.filled} filled, as {ref.key}, so it stays in doubt. The account stays "
                 "halted and the owner rules on it"
             )
+        if isinstance(ended, RejectedEntry) and (row.filled != 0 or row.state in _ENDED_ROW):
+            # A fill never shrinks and an end never changes, so the list contradicts the lookup.
+            state = row.state.value if isinstance(row.state, BrokerState) else "in no state"
+            raise Halt(
+                f"the broker's row for {name} shows it {state} with {row.filled} filled, as "
+                f"{listed.key}, and its lookup shows it rejected with nothing filled, as "
+                f"{ref.key}, so it stays in doubt. The account stays halted and the owner rules "
+                "on it"
+            )
         entry = AckEntry(name, broker, raw, cut, came)
-        state = self._journaled(name, lambda v: _unheld(v, name, entry))
-        if not isinstance(ended, RejectedEntry):
-            # A lookup reads no fills, so an `expired` it cannot check against them is sync's.
-            return state, ""
         try:
+            state = self._journaled(name, lambda v: _unheld(v, name, entry))
+            if not isinstance(ended, RejectedEntry):
+                # A lookup reads no fills, so an `expired` it cannot check against them is sync's.
+                return state, ""
             return self._journaled(name, lambda v: _unheld(v, name, ended)), ""
+        except Outage:
+            raise
         except Halt as halt:
             # A refused entry is never stored, so the fold's halt cannot name the lookup itself.
             raise Halt(f"{halt.reason}, as {ref.key}") from None

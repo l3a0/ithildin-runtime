@@ -1549,7 +1549,7 @@ Alpaca's adapter, which [#153](https://github.com/l3a0/ithildin-runtime/issues/1
    names both ids.
 2. It returns the broker's order id from the row that carries the order's client
    order id.
-3. `OrderPath` looks the order up by that id and journals the answer. The ack maps the order like any other, apart from a late order under an older lease or an answer that disagrees with the `sending` entry, which halts first. A copy that shows the order rejected with nothing filled journals a `rejected` straight after the `ack`, and one rejected with a fill keeps the order in doubt and halts.
+3. `OrderPath` looks the order up by that id and journals the answer. The ack maps the order like any other, apart from a late order under an older lease or an answer that disagrees with the `sending` entry, which halts first. A copy that shows the order rejected with nothing filled journals a `rejected` straight after the `ack`. One rejected with a fill keeps the order in doubt and halts, and so does one rejected beside a list row that shows a fill or another end.
 
 Four things must hold of that read, and [#10](https://github.com/l3a0/ithildin-runtime/issues/10#issuecomment-6698065147) holds how.
 
