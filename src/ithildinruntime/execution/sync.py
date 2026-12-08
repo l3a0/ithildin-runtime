@@ -85,6 +85,7 @@ from .outside import fill_entry, load_ranges, order_entry, record_entry
 __all__ = [
     "AT_THE_BROKER",
     "LOOKUP_LIMIT",
+    "Answered",
     "WRITE_LIMIT",
     "UNSETTLED",
     "Keep",
@@ -129,6 +130,18 @@ def same_cause(reason: str) -> str:
     otherwise make one cause standing across decisions page at every one.
     """
     return _STORED.sub("a stored lookup", reason)
+
+
+class Answered(Halt):
+    """A halt on a lookup's own stored answer, which the same lookup would give again.
+
+    `ahead` says the answer shows more filled than the journal holds, which the
+    broker's fills may only be slow to show.
+    """
+
+    def __init__(self, reason: str, *, ahead: bool) -> None:
+        super().__init__(reason)
+        self.ahead = ahead
 
 
 class Keep:
@@ -478,8 +491,10 @@ def _ended(
     except Outage:
         raise
     except Halt as halt:
-        # A refused entry is never stored, so the fold's halt cannot name the answer itself.
-        raise Halt(f"{halt.reason}, as {ref.key}") from None
+        # A refused entry is never stored, so the fold's halt cannot name the answer itself. An
+        # expiry whose fills the journal does not yet hold is refused, and is ahead of them.
+        ahead = isinstance(record, ExpiredEntry) and record.filled != order.filled
+        raise Answered(f"{halt.reason}, as {ref.key}", ahead=ahead) from None
 
 
 def _asked[R](call: Callable[[], R]) -> R:
@@ -499,10 +514,10 @@ def _end_entry(name: str, order: OrderRecord, ack: Ack, key: str) -> ExpiredEntr
     what = f"the order {name}, the broker's {order.broker_order_id}, is not listed open"
     copy = ack.order
     if ack.outcome is not Outcome.ACCEPTED or copy is None:
-        raise Halt(f"{what}, and its lookup found no such order, as {key}")
+        raise Answered(f"{what}, and its lookup found no such order, as {key}", ahead=False)
     broker = order.broker_order_id
     if ack.broker_order_id != broker or copy_differs(order.intent, copy, broker):
-        raise Halt(f"{what}, and its lookup found another order, as {key}")
+        raise Answered(f"{what}, and its lookup found another order, as {key}", ahead=False)
     raw, cut = ack.raw[:RAW_LIMIT], len(ack.raw) > RAW_LIMIT
     if copy.state is BrokerState.EXPIRED:
         return ExpiredEntry(name, copy.filled, raw, cut, ack.received_at)
@@ -510,7 +525,8 @@ def _end_entry(name: str, order: OrderRecord, ack: Ack, key: str) -> ExpiredEntr
         reason = "the broker rejected it after it had taken it"
         return RejectedEntry(name, reason, raw, cut, ack.received_at)
     state = copy.state.value if isinstance(copy.state, BrokerState) else "in no state"
-    raise Halt(f"{what}, and its lookup says {state} with {copy.filled} filled, as {key}")
+    said = f"{what}, and its lookup says {state} with {copy.filled} filled, as {key}"
+    raise Answered(said, ahead=copy.filled != order.filled)
 
 
 def differences(first: AccountRead, later: AccountRead) -> str:

@@ -10,6 +10,7 @@ thread does between decisions` says why.
 
 from __future__ import annotations
 
+import inspect
 import io
 from collections.abc import Callable
 from dataclasses import replace
@@ -22,6 +23,7 @@ from ithildinruntime.core import (
     SEND_STAGE,
     SYNC_STAGE,
     BrokerRecord,
+    BrokerState,
     FillsRead,
     Halt,
     InstrumentId,
@@ -29,6 +31,7 @@ from ithildinruntime.core import (
     ReceivedPage,
     RecordKind,
     RecordsRead,
+    kill_switch_key,
     lookup_key,
     order_id,
     sync_capture_key,
@@ -39,6 +42,7 @@ from ithildinruntime.execution.brokers.faults import (
     CancelFault,
     CancelUntil,
     Faults,
+    ForeignOrder,
     OrderFault,
 )
 from ithildinruntime.execution.sync import LOOKUP_LIMIT, WRITE_LIMIT, changes, read_broker
@@ -57,9 +61,12 @@ from ithildinruntime.journal.chain import NumberTaken
 from ithildinruntime.journal.entries import ReadEntry
 from ithildinruntime.monitoring import replay
 from ithildinruntime.runtime.entry import RETRY
-from ithildinruntime.runtime.loop import Beside
+from ithildinruntime.runtime.execution_worker import _SYNC_JOIN
+from ithildinruntime.runtime.loop import Beside, ReceiveLoop
 from tests.support.send_world import CHAN, SendWorld, strategy
-from tests.support.sim_world import DEPLOYMENT, FULL, GLD, USO, after, close_of
+from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
+from tests.test_kill_switch import pull, resting, switch
+from tests.test_row_cancel import planted
 
 DAYS = [FULL, after(FULL), after(FULL, 2)]
 CLOSES = {GLD: {day: 100 + n for n, day in enumerate(DAYS)}, USO: {day: 20 for day in DAYS}}
@@ -294,6 +301,29 @@ def test_a_pass_looks_up_no_cancel_whose_answer_the_broker_lost() -> None:
     assert not [k for k in synced(made) if "-lookup-" in k]
 
 
+def test_a_pass_looks_up_no_cancel_by_the_brokers_id_left_pending() -> None:
+    """A cancel by the broker's id the kill switch's pass left pending stays pending through a
+    pass with other news, even once the switch is cleared and the broker no longer lists the row,
+    because the switch's next pass and execution's start look it up."""
+    made = resting()
+    lose = {"": CancelFault.LOSE_REQUEST}
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)), cancels=lose)
+    pull(made)
+    with pytest.raises(Halt):
+        switch(made)(lambda: None)
+    (row,) = made.view().pending_rows
+    made.faults = Faults()
+    made.broker().cancel(foreign)
+    del made.store.blobs[kill_switch_key(ACCOUNT)]
+    made.clock.at = DECIDED + timedelta(seconds=90)
+    fee = BrokerRecord("sim-r-1", RecordKind.FEE, Decimal("-0.05"), None, DECIDED, DECIDED, ())
+    booked = RecordsRead((fee,), page(), True)
+    told = sync(made, brokers=doctored(made, activities=lambda since: booked))()
+    assert told.startswith("journaled "), told
+    assert made.view().pending_rows == (row,)
+    assert not [k for k in synced(made) if "-lookup-" in k]
+
+
 def stray_cancel() -> SendWorld:
     """A resting order the broker cancelled where no cancel of the platform's asked it to."""
     made = world(order='[execution]\norder = "market_on_close"\n')
@@ -324,6 +354,68 @@ def test_a_lookup_that_halts_ends_the_threads_writes_until_the_next_decision() -
     # waiting for that decision's send result.
     made.clock.at = later + timedelta(seconds=60)
     assert passes().startswith("skipped: "), "the next span still halts on the last one's lookup"
+
+
+def test_a_broker_that_does_not_answer_a_later_lookup_leaves_the_next_pass_free() -> None:
+    """A halt on a lookup that stored no answer of its own ends nothing, even where an earlier
+    lookup of the same pass stored one."""
+    both = {order_id(CHAN, DECIDED, n): OrderFault.REJECT_LATER for n in (1, 2)}
+    made = world(faults=Faults(orders=both))
+    made.clock.at = DECIDED + timedelta(seconds=60)
+    asked: list[str] = []
+
+    def lookup(broker_order_id: str) -> object:
+        asked.append(broker_order_id)
+        if len(asked) == 2:
+            raise TimeoutError("the broker did not answer")
+        return made.broker().lookup(broker_order_id)
+
+    answers = {"lookup": lookup}
+    passes = sync(made, brokers=lambda at: Doctored(made.broker(), answers))
+    with pytest.raises(Halt) as halted:
+        passes()
+    assert "TimeoutError" in halted.value.reason
+    assert len([k for k in synced(made) if "-lookup-" in k]) == 1
+    answers.clear()
+    made.clock.at += timedelta(seconds=60)
+    assert passes().startswith("journaled ")
+    assert set(made.states().values()) == {"Rejected"}
+
+
+@pytest.mark.parametrize("said", ["filled", "expired"])
+def test_an_answer_ahead_of_the_brokers_fills_leaves_one_more_pass_free(said: str) -> None:
+    """A lookup that says filled, or expired with shares filled, while the fills read shows
+    nothing may only be ahead of the fills, so the next pass reads again and journals the fill. A
+    second such halt ends the span's writes."""
+    empty = FillsRead((), page(), True)
+    for slow in (1, 2):
+        made = world()
+        made.clock.at = DECIDED + timedelta(seconds=60)
+
+        def expired(broker_order_id: str, made: SendWorld = made) -> object:
+            ack = made.broker().lookup(broker_order_id)
+            assert ack.order is not None and ack.order.filled != 0
+            return replace(ack, order=replace(ack.order, state=BrokerState.EXPIRED))
+
+        reads: dict[str, Callable[..., object]] = {"fills": lambda since: empty}
+        if said == "expired":
+            reads["lookup"] = expired
+        passes = sync(made, brokers=lambda at, r=reads, m=made: Doctored(m.broker(), r))
+        for _ in range(slow):
+            with pytest.raises(Halt) as ahead:
+                passes()
+            assert " filled, as " in ahead.value.reason or "expired with" in ahead.value.reason, (
+                ahead.value.reason
+            )
+            made.clock.at += timedelta(seconds=60)
+        reads.clear()
+        if slow == 1:
+            assert passes().startswith("journaled ")
+            assert set(made.states().values()) == {"Filled"}
+        else:
+            with pytest.raises(Halt) as stuck:
+                passes()
+            assert stuck.value.reason.startswith("a lookup at this decision halted, ")
 
 
 def test_a_broker_that_does_not_answer_a_lookup_is_read_again_next_pass() -> None:
@@ -613,6 +705,12 @@ def test_the_limits_fit_one_another() -> None:
     assert PASS_LIMIT < DAY_ORDER_WINDOW
     # A lookup is the broker's call and three writes, each after a read of the journal.
     assert LOOKUP_LIMIT == _BROKER_CALL + 6 * WRITE_LIMIT
+    # The alarm's title says 6 minutes, and the drill expects its page within 7 of a fault.
+    assert ALARM_AFTER == 360 and ALARM_AFTER + INTERVAL <= 420
+    # The worker's wait for the thread at shutdown fits well inside the watchdog's 30 seconds,
+    # which the loop's own heartbeat limit copies.
+    beat = inspect.signature(ReceiveLoop.__init__).parameters["heartbeat_limit"].default
+    assert _SYNC_JOIN <= beat / 2
 
 
 def test_the_limits_hold_the_deadlines_they_copy() -> None:
@@ -749,8 +847,7 @@ def test_the_alarm_pages_once_no_pass_has_finished_for_6_minutes() -> None:
     assert alarm.cause == f"{SYNC_LATE.cause}:ithildin-execution-1"  # type: ignore[attr-defined]
     assert alarm.reason.startswith(  # type: ignore[attr-defined]
         "execution's sync thread on ithildin-execution-1 has finished no pass for 6 minutes. "
-        "No pass has ended, so the thread may have died, be stuck in one call, or be looking "
-        "orders up on a slow broker, which only the next decision bounds. "
+        "No pass is running, so the thread may have stopped or never started. "
     )
     assert alarm.reason.endswith("The owner's step: restart it")  # type: ignore[attr-defined]
     # It is sent again each minute while no pass finishes, and not between.
@@ -775,8 +872,27 @@ def test_the_alarm_names_the_last_halt_and_stops_once_a_pass_finishes() -> None:
     # Counting starts again from the tick that saw the finish, and the halt it cleared is gone.
     watch.tick(ALARM_AFTER + 60 + ALARM_AFTER)
     assert len(pages.sent) == 2
-    assert "No pass has ended" in pages.sent[1].reason  # type: ignore[attr-defined]
+    assert "No pass is running" in pages.sent[1].reason  # type: ignore[attr-defined]
     assert "The last pass halted" not in pages.sent[1].reason  # type: ignore[attr-defined]
+
+
+def test_the_alarm_names_a_pass_still_running_and_not_the_halt_before_it() -> None:
+    """A read that failed and then a pass slow in its lookups pages as the slow pass once it has
+    run past its limit, and a pass still within its limit leaves the page naming the halt."""
+    for began, named in ((ALARM_AFTER - 60, "TimeoutError"), (60.0, "A pass has run for 5 ")):
+        pages = Pages()
+        watch = SyncWatch(pages, "one", "step")
+        watch.tick(0.0)
+        watch.started()
+        watch.halted("the broker's fills failed with TimeoutError")
+        watch.tick(began - 1)
+        watch.started()
+        watch.tick(began)
+        watch.tick(ALARM_AFTER)
+        (alarm,) = pages.sent
+        reason = alarm.reason  # type: ignore[attr-defined]
+        assert named in reason, reason
+        assert ("TimeoutError" in reason) == (named == "TimeoutError")
 
 
 def test_the_alarm_waits_longer_than_an_interval_and_a_pass_at_its_limit() -> None:
@@ -819,6 +935,20 @@ def test_the_thread_passes_each_interval_until_the_process_ends() -> None:
     SyncThread(lambda e: passes.append(1) or "quiet", watch, wait=wait, ending=lambda: False).run()
     assert len(passes) == 3 and waits == [INTERVAL] * 3
     assert watch._finished == 3
+
+
+def test_a_page_sent_while_a_pass_runs_names_that_pass() -> None:
+    pages = Pages()
+    watch = SyncWatch(pages, "one", "step")
+
+    def slow(ending: Callable[[], bool]) -> str:
+        watch.tick(0.0)
+        watch.tick(ALARM_AFTER)
+        return "quiet"
+
+    SyncThread(slow, watch, wait=lambda seconds: True, ending=lambda: False).run()
+    (alarm,) = pages.sent
+    assert "A pass has run for 6 minutes, " in alarm.reason  # type: ignore[attr-defined]
 
 
 def test_a_stored_send_result_wakes_the_thread_and_no_other_does() -> None:

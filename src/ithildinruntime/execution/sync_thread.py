@@ -22,11 +22,16 @@ One pass goes in these steps, and a pass that finds nothing new writes nothing.
    its limits, `PASS_LIMIT`, ends before the next decision, and no write or
    lookup starts within `NEAR` of it. No write starts where it could end past
    `PASS_LIMIT` on the monotonic clock. A lookup comes after every fill is
-   journaled and takes up to `LOOKUP_LIMIT`, so only the next decision bounds
-   it, and a pass that looks up orders on a slow broker can run long enough to
-   page. So every entry it writes lands in the journal before the next
-   decision, a write retried to its limit included. A pass that meets the
-   next decision stops, and the next reader reads the rest.
+   journaled and takes up to `LOOKUP_LIMIT`, so it starts only where that much
+   remains before the next decision, and `PASS_LIMIT` does not bound it. A
+   pass that looks up orders on a slow broker can run long enough to page. So
+   every write starts before the next decision, and every entry but a
+   lookup's lands before it, a write retried to its limit included. A lookup's
+   own two entries, its `read` and its end, try again with no check when
+   another writer takes their number, so one may land just after the next
+   decision. Each append still claims its number, so the journal holds each
+   entry once. A pass that meets the next decision stops, and the next reader
+   reads the rest.
 3. **It skips while an order is `Sending` or `InDoubt`**, which `journal_read`
    could neither map a broker row to nor keep as unmatched.
 4. **It builds its own path**, from the lenient brokers the kill switch uses,
@@ -50,13 +55,18 @@ as an unmatched entry. The thread sends no page for it, and the next recover or
 the read after the close meets the hold, halts and pages. Any other halt has
 not finished. A fill in dispute is journaled as a `disputed_fill`, which halts
 every reader of the book until a person settles it. A broker or a store that
-did not answer leaves nothing stored or journaled for that read, and the next
-pass reads again. A lookup that halts once it stored its answer ends the
-thread's writes until the next decision: each later pass of that span halts on
-it and writes nothing, so the journal does not gain the same lookup each
-minute, and the next recover reads it. `SyncWatch` pages once no pass has finished for
-`ALARM_AFTER` seconds, naming the last pass's halt, on the receive loop's
-ticker.
+did not answer leaves nothing stored or journaled past what the pass had
+written, and the next pass reads again. A lookup whose own stored answer halts
+it, as `sync.Answered` marks, ends the thread's writes until the next decision.
+Each later pass of that span halts on it and writes nothing, so the journal
+does not gain the same lookup each minute, and the next recover reads it. An
+answer that shows more filled than the journal holds may only be ahead of the
+broker's fills, so the first such halt at a decision leaves the next pass free
+to read again, and a second ends the writes the same way. The thread keeps
+this in memory, so an instance started again repeats the lookup once.
+`SyncWatch` pages once no pass has finished for `ALARM_AFTER` seconds, on the
+receive loop's ticker. The page names a pass that has run past `PASS_LIMIT` and
+how long it has run, or else the last pass's halt.
 
 Two instances of execution run all day on shadow and paper, so two threads run
 at once. They journal nothing twice, because a writer that finds an entry's
@@ -94,7 +104,15 @@ from ithildinruntime.journal import DOUBTFUL, View
 from .account import Account, broker_at
 from .alarms import SYNC_LATE
 from .recover import fills_since
-from .sync import LOOKUP_LIMIT, WRITE_LIMIT, Keep, changes, journal_read, read_broker
+from .sync import (
+    LOOKUP_LIMIT,
+    WRITE_LIMIT,
+    Answered,
+    Keep,
+    changes,
+    journal_read,
+    read_broker,
+)
 
 __all__ = [
     "ALARM_AFTER",
@@ -145,8 +163,9 @@ class _Guard:
     The next decision is a time of day, so the bound on it reads `now`. The
     pass's own limit is elapsed time, so it reads the monotonic clock, as every
     deadline does. A lookup comes after every write that journals a fill, and
-    takes longer than a pass's limit at its worst, so only the next decision
-    bounds it.
+    takes longer than a pass's limit at its worst, so it starts only where its
+    whole limit remains before the next decision, and the pass's limit does not
+    bound it.
     """
 
     def __init__(self, clock: Clock, bound: datetime, ending: Callable[[], bool]) -> None:
@@ -215,9 +234,12 @@ class SyncPass:
             release=release,
             config_hashes=config_hashes,
         )
-        # The decision whose pass halted after a lookup stored its answer, and that halt. Every
+        # The decision whose pass halted on a lookup's own stored answer, and that halt. Every
         # later pass of its span halts on it, so the same lookup is not journaled again each minute.
         self._stuck: tuple[datetime, str] | None = None
+        # The decision whose pass last halted on an answer showing more filled than the journal
+        # holds, which the broker's fills may only be slow to show, so the next pass reads again.
+        self._ahead: datetime | None = None
 
     def __call__(self, ending: Callable[[], bool] = lambda: False) -> str:
         try:
@@ -297,8 +319,11 @@ class SyncPass:
         except Halt as halt:
             if _held_only(account, halt):
                 return f"journaled {ref.key}, and the account is held: {halt.reason}"
-            if keep.made:
-                self._stuck = (at, halt.reason)
+            if isinstance(halt, Answered):
+                if halt.ahead and self._ahead != at:
+                    self._ahead = at
+                else:
+                    self._stuck = (at, halt.reason)
             raise
         return f"journaled {ref.key}"
 
@@ -361,22 +386,43 @@ class SyncWatch:
         self._seen = -1
         self._since: float | None = None
         self._paged: float | None = None
+        # Passes started, and whether one is running, so a page names the pass that is running
+        # rather than the halt of one before it.
+        self._started = 0
+        self._running = False
+        self._began_seen = -1
+        self._began: float | None = None
+
+    def started(self) -> None:
+        """A pass started, which the next page names until it ends."""
+        with self._lock:
+            self._started += 1
+            self._running = True
 
     def finished(self) -> None:
         """A pass finished, so the watch counts from now."""
         with self._lock:
             self._finished += 1
             self._halt = None
+            self._running = False
 
     def halted(self, reason: str) -> None:
         """A pass did not finish, for `reason`, which the next page names."""
         with self._lock:
             self._halt = reason
+            self._running = False
 
     def tick(self, now: float) -> None:
         """Page where no pass has finished for `ALARM_AFTER` seconds, and again each minute."""
         with self._lock:
-            finished, halt = self._finished, self._halt
+            finished, halt, started, running = (
+                self._finished,
+                self._halt,
+                self._started,
+                self._running,
+            )
+        if started != self._began_seen:
+            self._began_seen, self._began = started, now
         if finished != self._seen or self._since is None:
             self._seen, self._since, self._paged = finished, now, None
             return
@@ -386,14 +432,17 @@ class SyncWatch:
             return
         self._paged = now
         minutes = int((now - self._since) // 60)
-        last = (
-            f"The last pass halted: {halt}"
-            if halt is not None
-            else (
-                "No pass has ended, so the thread may have died, be stuck in one call, or be "
-                "looking orders up on a slow broker, which only the next decision bounds"
+        ran = now - self._began if running and self._began is not None else None
+        if ran is not None and (ran >= PASS_LIMIT.total_seconds() or halt is None):
+            # Past its own limit, a pass is the cause, whatever halted before it.
+            last = (
+                f"A pass has run for {int(ran // 60)} minutes, so it may be stuck in one call, or "
+                "be looking orders up on a slow broker, which ends before the next decision"
             )
-        )
+        elif halt is not None:
+            last = f"The last pass halted: {halt}"
+        else:
+            last = "No pass is running, so the thread may have stopped or never started"
         self._alarm(
             SYNC_LATE(
                 f"execution's sync thread on {self._instance} has finished no pass for "
@@ -435,6 +484,7 @@ class SyncThread:
     def run(self) -> None:
         """Run passes until the process ends, catching every error a pass did not expect."""
         while not self._ending():
+            self._watch.started()
             try:
                 self._sync(self._ending)
             except _Stopping:

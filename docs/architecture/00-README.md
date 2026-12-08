@@ -20,7 +20,14 @@ its module must do. Where this doc and an issue disagree, the issue wins.
 Each component runs as its own process and
 passes everything to the others through files, so a failure stays inside one
 process and every input and output can be read afterwards. So the diagrams draw one worker per module, each a process the host keeps running and the supervisor only messages, rather than one program calling each module in turn. The platform
-is an event pipeline with a queue per component: each component listens for events on its queue, and an event reaches a component's queue whenever there is something new for it. The event is S3's own notification of the write, with no polling of storage, apart from one narrow read of monitoring's that catches a lost event for a switch-off or a halt, and the supervisor's tick and each loop's read of its run's stop, which hold for slice 1, as [the 2026-11-27 decisions](../design.md#2026-11-27) record, execution's kill switch pass, which runs again on the loop's ticker while a pull it heard is owed, as [Who may send](../design.md#rule-9-who-may-send-the-accounts-lease) says, and execution's sync thread, which reads the broker, its decision's send result and the journal about once a minute between decisions, as [What the sync thread does between decisions](06-runtime.md#what-the-sync-thread-does-between-decisions) says. S3 hands that notification to EventBridge, AWS's event router, which copies it to SQS, AWS's queue service, where the worker waits for it. Every file is a blob in S3, written once at a key
+is an event pipeline with a queue per component: each component listens for events on its queue, and an event reaches a component's queue whenever there is something new for it. The event is S3's own notification of the write, with no polling of storage, apart from four exceptions.
+
+1. One narrow read of monitoring's catches a lost event for a switch-off or a halt.
+2. The supervisor's tick and each loop's read of its run's stop hold for slice 1, as [the 2026-11-27 decisions](../design.md#2026-11-27) record.
+3. Execution's kill switch pass runs again on the loop's ticker while a pull it heard is owed, as [Who may send](../design.md#rule-9-who-may-send-the-accounts-lease) says.
+4. Execution's sync thread reads the broker, its decision's send result and the journal about once a minute between decisions, as [What the sync thread does between decisions](06-runtime.md#what-the-sync-thread-does-between-decisions) says.
+
+S3 hands that notification to EventBridge, AWS's event router, which copies it to SQS, AWS's queue service, where the worker waits for it. Every file is a blob in S3, written once at a key
 fixed by the run, the stage and the decision, and the VM keeps no state.
 The journal is the one numbered log of what the platform did, and the one other numbered log is a simulated account's calls, which only the simulated broker's adapter reads.
 [design.md](../design.md#processes-and-files)'s `## Processes and files` carries

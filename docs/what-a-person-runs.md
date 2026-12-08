@@ -2283,9 +2283,15 @@ Before close−20, make a worktree of the commit shadow's release was built from
 4. **Expect the pages in this order.**
    1. Within 7 minutes of the write, from each of shadow's two execution instances, the page that execution's sync thread on that instance's container has finished no pass, naming the last pass's halt, that the broker's fills failed with `TimeoutError`. The two pages carry the containers `ithildin-execution-1` and `ithildin-execution-2`.
    2. No second page from either instance while the fault acts. The thread sends its alarm again each minute, and the forwarder pages one cause again only after 15 minutes, longer than the fault lasts.
-   3. From the fault's end, no new page, once a pass finishes within a minute of it.
+   3. From the fault's end, no new page. The forwarder holds a repeat for 15 minutes, and from close−4 every pass skips, so no page cannot by itself show that the thread recovered.
 
-Record with `--drill sync-late --session <YYYY-MM-DD> --outcome held --push arrived` where each instance paged once in step 4's time and nothing paged after the fault's end, and with `--outcome failed` otherwise, with `--push missing` where no page arrived. The note says when each page came and when the pages stopped. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
+5. **Check that a pass after the fault's end read the broker.** After close−4, list the thread's stored reads. A key whose time, after the decision's folder, is past close−8 is a pass after the fault's end that journaled news, such as the decision's fill that the failed reads held back. Where the send stage's own read had already journaled every fill, a recovered pass finds nothing new and stores nothing, so an empty list after close−8 shows nothing either way.
+
+   ```bash
+   aws s3 ls --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/execution/sync/
+   ```
+
+Record with `--drill sync-late --session <YYYY-MM-DD> --outcome held --push arrived` where each instance paged once in step 4's time and nothing paged after the fault's end, and with `--outcome failed` otherwise, with `--push missing` where no page arrived. The note says when each page came, when the pages stopped, and whether step 5 found a read stored after close−8. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
 
 #### Drill the move flag on shadow
 
