@@ -998,9 +998,10 @@ def test_the_alarm_names_a_running_pass_from_the_pass_limit_and_never_an_ended_o
         "ithildinruntime.execution.sync_thread.LOOKUP_LIMIT", timedelta(seconds=300)
     )
     restart = (
-        "For a stuck pass or a dead thread, restart this instance's execution unit, but only once "
-        "the send result of the latest decision whose time has passed is stored, or the session "
-        "has closed, so the restart stops no send. "
+        "For a stuck pass or a dead thread, restart this instance's execution unit, but only "
+        "before the close and once the send result of the latest decision whose time has passed "
+        "is stored, so the restart stops no send. After the close restart nothing, since the read "
+        "after the close journals the fills. "
     )
     cases = {
         "at the limit": (True, "running", ALARM_AFTER - limit, "A pass has run for 4 "),
@@ -1034,28 +1035,71 @@ def test_the_alarm_names_a_running_pass_from_the_pass_limit_and_never_an_ended_o
         assert reason.count(restart) == 1, (name, reason)
 
 
-def test_a_thread_that_dies_pages_its_death_and_not_a_pass_still_running(monkeypatch) -> None:
-    """The page names the death, and the traceback is written, which Python's own hook does not
-    do for SystemExit."""
+@pytest.mark.parametrize("death", [SystemExit(3), KeyboardInterrupt()])
+def test_a_thread_that_dies_pages_its_death_and_not_a_pass_still_running(
+    monkeypatch, death: BaseException
+) -> None:
+    """The page names the death. SystemExit's traceback is written by hand, since Python's own
+    hook writes none for it and writes every other one."""
     err = io.StringIO()
     monkeypatch.setattr("sys.stderr", err)
     pages = Pages()
     watch = SyncWatch(pages, "one", "step")
+    kind = type(death).__name__
 
     def dies(ending: Callable[[], bool]) -> str:
-        raise SystemExit(3)
+        raise death
 
     watch.tick(0.0)
-    with pytest.raises(SystemExit):
+    with pytest.raises(type(death)):
         SyncThread(dies, watch, wait=lambda seconds: True, ending=lambda: False).run()
     watch.tick(PASS_LIMIT.total_seconds() + ALARM_AFTER)
     (alarm,) = pages.sent
-    assert "The last pass halted: the thread died of SystemExit. " in alarm.reason  # type: ignore[attr-defined]
+    assert f"The last pass halted: the thread died of {kind}. " in alarm.reason  # type: ignore[attr-defined]
+    if kind != "SystemExit":
+        assert err.getvalue() == ""
+        return
     lines = err.getvalue().splitlines()
     assert lines and all(line.startswith("| ") for line in lines)
     assert lines[0] == "| Traceback (most recent call last):", lines
     assert any("in dies" in line for line in lines), lines
     assert "SystemExit" in lines[-1]
+
+
+class Unwritable:
+    """A host's journal that refuses every write."""
+
+    def write(self, text: str) -> int:
+        raise OSError("the journal cannot be written")
+
+
+@pytest.mark.parametrize("raised", [KeyError("a bug"), SystemExit(3)])
+def test_a_journal_that_cannot_be_written_loses_only_the_traceback(
+    monkeypatch, raised: BaseException
+) -> None:
+    """The halt is kept, a pass's error leaves the thread passing again, and a death still ends
+    it, so the page names what happened rather than a pass still running."""
+    monkeypatch.setattr("sys.stderr", Unwritable())
+    watch = SyncWatch(lambda alarm: None, "one", "step")
+    waits: list[float] = []
+
+    def broken(ending: Callable[[], bool]) -> str:
+        raise raised
+
+    def wait(seconds: float) -> bool:
+        waits.append(seconds)
+        return len(waits) == 2
+
+    thread = SyncThread(broken, watch, wait=wait, ending=lambda: False)
+    if isinstance(raised, SystemExit):
+        with pytest.raises(SystemExit):
+            thread.run()
+        assert watch._halt == "the thread died of SystemExit"
+    else:
+        thread.run()
+        assert waits == [INTERVAL, INTERVAL]
+        assert watch._halt is not None and watch._halt.startswith("the pass raised KeyError, ")
+    assert not watch._running
 
 
 def test_the_alarm_waits_longer_than_an_interval_and_a_pass_at_its_limit() -> None:

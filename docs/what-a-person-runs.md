@@ -1867,24 +1867,30 @@ Only a unit that runs a container has a folder under `/run/ithildin/stops/`, nam
 
 #### Restart an execution instance whose sync thread stopped
 
-A page of the row "Execution's sync thread has finished no pass for 6 minutes" in [Alarms on a fill and a quote](halts-and-drills.md#alarms-on-a-fill-and-a-quote) that names a stuck pass or a dead thread asks for a restart of that instance's execution unit. A restart while the instance sends would hand its send to the other instance, so it waits until no send can run. The page's container, `ithildin-execution-<n>`, names the instance `<n>`.
+A page of the row "Execution's sync thread has finished no pass for 6 minutes" in [Alarms on a fill and a quote](halts-and-drills.md#alarms-on-a-fill-and-a-quote) asks for a restart of that instance's execution unit in three cases: a pass still running past the next decision, "the thread died of", and "No pass is running". The page's container, `ithildin-execution-<n>`, names the instance `<n>`. Where it names a writer instead, read both units' journals for the page's line first.
 
-1. **Check that no send can run.** From the laptop, with the session's New York date, list the session's send results. Each key names its decision's UTC time as `YYYYMMDDTHHMMSSZ`. Go on where the latest decision whose time has passed has its result, or where the session has closed. Otherwise wait for that result.
+Restart only before the close. After it, restart nothing, because the read after the close journals the fills. From the run's stop, at or after close+30, execution's units exit and restart on their own, and a restart after the host's stop at 17:30 New York time fails the next morning's start, as [After the stop timer's 17:30](#after-the-stop-timers-1730) says.
+
+1. **Check that no send can run.** Shadow and paper decide once a session, at close−20. Before close−25, go on. From close−25, wait until this prints that decision's send result, with the session's New York date and the decision's UTC time as `YYYYMMDDTHHMMSSZ`.
 
    ```bash
-   aws s3 ls --profile ithildin-shadow --region us-east-1 --recursive s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/ | grep 'execution/send/result.json'
+   aws s3 ls --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/result.json
    ```
 
-2. **Restart the unit,** in a session on the VM opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, and expect `ActiveState=active`.
+2. **Restart the unit,** in a session on the VM opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. `try-restart` leaves a unit that is not running alone. Keep the time the last line prints.
 
    ```bash
-   sudo systemctl restart ithildin-execution@<n>
+   sudo systemctl try-restart ithildin-execution@<n> && date -u +%T
+   ```
+
+3. **Check the thread passes,** 7 minutes later, in the same session. Expect `ActiveState=active` and `0`, since a thread that passes sends no alarm line. A quiet phone shows nothing, because the forwarder holds a repeat of the cause for 15 minutes in its first hour and an hour after that.
+
+   ```bash
    sudo systemctl show -p ActiveState ithildin-execution@<n>
+   sudo journalctl -u ithildin-execution@<n> --since "<YYYY-MM-DD> <time step 2 printed> UTC" --output short-iso | grep -c 'execution.sync-late'
    ```
 
-3. **Expect no new page.** The restarted thread passes at once, and the forwarder holds a repeat of the cause for 15 minutes, so a page after that names a cause the restart did not end. Read it as the row says.
-
-On paper the steps on the VM are the owner's, and step 1 reads `s3://ithildin-runtime-paper/runs/paper/` with the `ithildin-paper` profile.
+Where both instances page, restart one, and the other only once step 3 passes on the first, so one instance always serves cancels and the kill switch. On paper the steps are the owner's: step 1 reads `s3://ithildin-runtime-paper/runs/paper/` with the `ithildin-paper` profile, and the session opens with `--profile ithildin-paper` and the group `ithildin-paper-vm`, as step 2 of [Send paper's first order](#send-papers-first-order) says.
 
 #### Measure the session timer's start
 
@@ -2293,6 +2299,7 @@ Steps 1 to 4 run from the laptop, and step 5 runs in a session on shadow's VM, o
 | close−8 | 20:52 UTC | 17:52 UTC | The fault's end |
 | close−6 | 20:54 UTC | 17:54 UTC | Step 5's window opens |
 | close−4 | 20:56 UTC | 17:56 UTC | The last pass that may start |
+| close+30 | 21:30 UTC | 18:30 UTC | The earliest the run's stop comes, which ends step 5's time |
 
 Before close−20, make a worktree of the commit shadow's release was built from, as that drill's opening steps say, and run step 2's check from it, so the check reads the blob as shadow will. Run the drill only where that commit's `read_drill` takes format 2, which `grep -c 'DRILL_FORMAT = 2' ../shadow-release-<commit>/src/ithildinruntime/execution/brokers/faults.py` shows by printing 1. However the drill ends, remove the worktree from the `main` checkout once it is over.
 
@@ -2320,18 +2327,18 @@ Before close−20, make a worktree of the commit shadow's release was built from
    2. No second page from either instance while the fault acts. The thread sends its alarm again each minute, and the forwarder pages one cause again only after 15 minutes, longer than the fault lasts.
    3. From the fault's end, no new page. The forwarder holds a repeat for 15 minutes, and from close−4 every pass skips, so a quiet phone does not by itself show that the thread recovered.
 
-5. **Count the thread's own alarm lines after the fault's end.** The thread sends its alarm again each minute while no pass finishes, and each send is an `ALARM` line in its execution unit's journal. A thread that recovered finishes a pass within a minute of close−8 and sends none from close−6. One whose reads still fail sends one a minute until close−4, when its passes start to skip. After close−4 and before the host's stop at 17:30 New York time, in a session on the VM, run this with the time step 3 printed and the close−8, close−6 and close−4 times from the table, all in UTC. The VM's clock is UTC. For each instance it prints three things.
-   1. The unit's state, which must be `active`, its last start, which must come before the write, and its last stop, which must be empty or come before that start. A unit that stopped or started again after the write counts its 6 minutes afresh, or runs no thread at all, so it may send no line from close−6 to close−4 even where its reads still fail.
+5. **Count the thread's own alarm lines after the fault's end.** The thread sends its alarm again each minute while no pass finishes, and each send is an `ALARM` line in its execution unit's journal. A thread that recovered finishes a pass within a minute of close−8 and sends none from close−6. One whose reads still fail sends one a minute until close−4, when its passes start to skip. After close−4 and before close+30, when the run's stop comes and execution's units start to exit and restart, in a session on the VM, run this with the time step 3 printed and the close−8, close−6 and close−4 times from the table, all in UTC. The VM's clock is UTC. For each instance it prints three things.
+   1. The unit's state, which must be `active`, and its last start, which must come before the write. A unit that stopped or started again after the write counts its 6 minutes afresh, or runs no thread at all, so it may send no line from close−6 to close−4 even where its reads still fail.
    2. Its alarm lines from the write to close−8, at least 1, which shows the count reads the right journal.
    3. Its alarm lines from close−6 to close−4, expected `0`.
 
    ```bash
-   for i in 1 2; do u="ithildin-execution@$i"; echo "== $u"; sudo systemctl show -p ActiveState -p ActiveEnterTimestamp -p ActiveExitTimestamp "$u"
+   for i in 1 2; do u="ithildin-execution@$i"; echo "== $u"; sudo systemctl show -p ActiveState -p ActiveEnterTimestamp "$u"
      sudo journalctl -u "$u" --since "<YYYY-MM-DD> <write as HH:MM:SS> UTC" --until "<YYYY-MM-DD> <close−8 as HH:MM:SS> UTC" --output short-iso | grep -c 'execution.sync-late'
      sudo journalctl -u "$u" --since "<YYYY-MM-DD> <close−6 as HH:MM:SS> UTC" --until "<YYYY-MM-DD> <close−4 as HH:MM:SS> UTC" --output short-iso | grep -c 'execution.sync-late'; done
    ```
 
-Record with `--drill sync-late --session <YYYY-MM-DD> --outcome held --push arrived` where each instance paged once in step 4's time and step 5 printed, for both instances, `active` with a start before the write and no stop after it, at least 1 line and then `0`. Record `--outcome failed` otherwise, with `--push missing` where no page arrived. The note says when each page came and the three things step 5 printed for each instance. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
+Record with `--drill sync-late --session <YYYY-MM-DD> --outcome held --push arrived` where each instance paged once in step 4's time and step 5 printed, for both instances, `active` with a start before the write, at least 1 line and then `0`. Record `--outcome failed` otherwise, with `--push missing` where no page arrived. The note says when each page came and the three things step 5 printed for each instance. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
 
 #### Drill the move flag on shadow
 

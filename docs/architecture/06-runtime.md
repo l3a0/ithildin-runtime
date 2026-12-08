@@ -851,7 +851,7 @@ The loop's ticker checks, each second, when the thread last finished a pass. Pas
 2. **The last pass's halt**, the thread's own death included, where no pass is running or the one running is younger than 4 minutes.
 3. **No pass running**, where no pass has halted either, so the thread may have stopped or never started.
 
-A thread that died writes its traceback to the host's journal. For a stuck pass or a dead thread the page gives one step: a restart of that instance's execution unit, but only once the send result of the latest decision whose time has passed is stored, or the session has closed, so the restart stops no send.
+A thread that died writes its traceback to the host's journal. For a stuck pass or a dead thread the page gives one step: a restart of that instance's execution unit, but only before the close and once the send result of the latest decision whose time has passed is stored, so the restart stops no send. After the close nothing is restarted, because the read after the close journals the fills. [Restart an execution instance whose sync thread stopped](../what-a-person-runs.md#restart-an-execution-instance-whose-sync-thread-stopped) gives the steps.
 
 A hung process is the host's watchdog's, which kills a worker whose heartbeat is 30 seconds old. Once the loop ends nothing beats, so the worker waits for the thread at most 10 seconds, well inside the watchdog's 30, before its last settle. A pass still running then starts no further step, and an entry of the settle and one of the pass never share a number.
 

@@ -68,11 +68,10 @@ this in memory, so an instance started again looks the order up once more
 before its writes stop, or twice more where the answer is ahead.
 `SyncWatch` pages once no pass has finished for `ALARM_AFTER` seconds, on the
 receive loop's ticker. The page names a pass still running, with how long it
-has run, once it has run `PASS_LIMIT` or where no pass halted before it, and
-gives the restart for one still running past the next decision or the close,
-which waits until no send can be running. Otherwise it
-names the last pass's halt, the thread's death among them, or says no pass is
-running.
+has run, once it has run `PASS_LIMIT` or where no pass halted before it.
+Otherwise it names the last pass's halt, the thread's death among them, or says
+no pass is running. Every page ends with one restart step for a stuck pass or a
+dead thread, taken only before the close and while no send can run.
 
 Two instances of execution run all day on shadow and paper, so two threads run
 at once. They journal nothing twice, because a writer that finds an entry's
@@ -87,6 +86,7 @@ import textwrap
 import threading
 import traceback
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import datetime, timedelta
 
 from ithildinruntime.core import (
@@ -375,12 +375,22 @@ def _quiet() -> None:
     """The thread runs on no handler's thread, so nothing reads its progress."""
 
 
-# A restart while this instance sends would hand its send to the other instance.
+# A restart while this instance sends would hand its send to the other instance, and one after
+# the close has nothing to serve, since the read after the close journals the fills.
 _RESTART = (
-    "restart this instance's execution unit, but only once the send result of the latest "
-    "decision whose time has passed is stored, or the session has closed, so the restart stops "
-    "no send"
+    "restart this instance's execution unit, but only before the close and once the send result "
+    "of the latest decision whose time has passed is stored, so the restart stops no send. After "
+    "the close restart nothing, since the read after the close journals the fills"
 )
+
+
+def _write_traceback(error: BaseException) -> None:
+    """Write `error`'s traceback to the host's journal, each line behind a mark, as the kill
+    switch's is, since a page carries no error's own words. A journal that cannot be written
+    loses the traceback and nothing else."""
+    told = "".join(traceback.format_exception(error))
+    with suppress(OSError):
+        sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
 
 
 class SyncWatch:
@@ -510,22 +520,17 @@ class SyncThread:
             except Halt as halt:
                 self._watch.halted(halt.reason)
             except Exception as error:
-                # Its traceback goes to the host's journal, each line behind a mark, as the kill
-                # switch's does, since a page carries no error's own words.
-                # The halt is kept first, so a journal that cannot be written hides nothing.
                 self._watch.halted(
                     f"the pass raised {error_name(error)}, whose traceback is in the host's "
                     "journal, under execution's unit"
                 )
-                told = "".join(traceback.format_exception(error))
-                sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
+                _write_traceback(error)
             except BaseException as error:
                 # The thread dies here, so the page names it rather than a pass still running.
                 # Python's own hook writes every traceback but SystemExit's, which is written here.
                 self._watch.halted(f"the thread died of {error_name(error)}")
                 if isinstance(error, SystemExit):
-                    told = "".join(traceback.format_exception(error))
-                    sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
+                    _write_traceback(error)
                 raise
             else:
                 self._watch.finished()
