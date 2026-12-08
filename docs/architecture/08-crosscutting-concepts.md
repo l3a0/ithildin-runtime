@@ -580,7 +580,13 @@ A blob that cannot be read halts every order, naming what is wrong: bytes that a
 
 #### The drill faults blob
 
-A drill's faults for one run are a blob at `runs/<deployment>/<run>/drills/faults.json`, which a person writes by hand. So `read_drill` reads it rather than the codec, and takes each time written with a `Z`, to the second or with up to six fractional digits. [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch) gives its form.
+A drill's faults for one run are a blob at `runs/<deployment>/<run>/drills/faults.json`, which a person writes by hand. So `read_drill` reads it rather than the codec, and takes each time written with a `Z`, to the second or with up to six fractional digits. It reads three formats.
+
+1. Format 1 holds `cancels` alone, the lost cancel confirmations [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch) writes.
+2. Format 2 holds `cancels`, `orders` or both. `orders` names one decision's orders that the simulated broker rests unfilled, which [Drill the day order's window on shadow](../what-a-person-runs.md#drill-the-day-orders-window-on-shadow) writes.
+3. Format 3 holds one or more of `cancels`, `orders` and `fills`. `fills` fails every read of the broker's fills until a UTC time, which [Drill the sync thread's alarm on shadow](../what-a-person-runs.md#drill-the-sync-threads-alarm-on-shadow) writes.
+
+A run's faults blob is written once, so two drills that need it in one run share one blob, of format 3 where either is the sync thread's drill and of format 2 otherwise.
 
 #### The move drill blob
 
@@ -776,7 +782,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | A run's plan, which only the supervisor's role may create | `runs/<deployment>/<run>/plan.json` |
 | The session-start comparison's result, holding the sequence number and hash it compared | `runs/<deployment>/<run>/comparison.json` |
 | A halt of the run, such as the supervisor's on an order in doubt or a cancel unsettled past its deadline, and the run's stop | `runs/<deployment>/<run>/halt.json`, `runs/<deployment>/<run>/stop.json` |
-| The faults a drill hands shadow's simulated broker for one run, which the owner writes and execution reads at each build of the broker, as [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch) says | `runs/<deployment>/<run>/drills/faults.json` |
+| The faults a drill hands shadow's simulated broker for one run, which the owner writes and execution reads at each build of the broker, as [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch) and [Drill the day order's window on shadow](../what-a-person-runs.md#drill-the-day-orders-window-on-shadow) say | `runs/<deployment>/<run>/drills/faults.json` |
 | The move flag a drill plants in shadow's data at one decision of a run, which the owner writes and data reads at each decision, as [Drill the move flag on shadow](../what-a-person-runs.md#drill-the-move-flag-on-shadow) says | `runs/<deployment>/<run>/drills/move.json` |
 | A supervisor's start record, one per start of the supervisor on a boot of its machine whose hold finished | `runs/<deployment>/<run>/starts/<boot>/<count>.json`, with the count padded to six digits |
 | The supervisor's record of one run of the outcome match and the retiring check, which only its role may create | `runs/<deployment>/<run>/match/<UTC time>.json` |

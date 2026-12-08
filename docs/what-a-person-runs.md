@@ -324,7 +324,7 @@ This records that a person has looked at a halt and why it may be left behind. I
 2. A halt whose record names a capture that no key holds yet.
 3. An account whose hard caps are missing or cannot be read, because the release test then releases nothing. Step 7 of [Set up the shadow environment](#set-up-the-shadow-environment) writes them.
 4. A `clear` that a release still running cannot read, as [How to run the tool](#how-to-run-the-tool) says.
-5. The hold after a stop with no clean-shutdown record, until the outcome match's newest record ran at or after the time the hold's blob says it was written, and has judged past every decision made by then and the hold's own `pause` entry, where one names it. The start that wrote the hold runs the match first, so this waits while a request of the stopped run is still in flight, such as an order in doubt, a cancel not settled or an order on the close before thirty minutes after the close, or after the next session's close for one the broker still holds working, as shadow's simulated broker holds each until the next decision's recover fills it, or while the match cannot run, whose own alarm names why. A hold that a hold check that could not finish wrote waits the same way. The line names what the clear waits for and how far the match has judged. [The outcome match and the retiring check](architecture/06-runtime.md#the-outcome-match-and-the-retiring-check) says why.
+5. The hold after a stop with no clean-shutdown record, until the outcome match's newest record ran at or after the time the hold's blob says it was written, and has judged past every decision made by then and the hold's own `pause` entry, where one names it. The start that wrote the hold runs the match first, so this waits while a request of the stopped run is still in flight, such as an order in doubt, a cancel not settled, a day order whose decision has an acknowledged order and no stored send result, or an order on the close before thirty minutes after the close, or after the next session's close for one the broker still holds working, as shadow's simulated broker holds each until the next decision's recover fills it, or while the match cannot run, whose own alarm names why. A hold that a hold check that could not finish wrote waits the same way. The line names what the clear waits for and how far the match has judged. [The outcome match and the retiring check](architecture/06-runtime.md#the-outcome-match-and-the-retiring-check) says why.
 
 A firing already released journals nothing, and the line names the `clear` that released it and who wrote it.
 
@@ -1926,7 +1926,7 @@ A change to either is a pull request of its own. The timer's unit reads `SESSION
 
 ### Drill shadow before paper's gate
 
-Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Five drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel and the move flag. Four mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run, the clock's halts and the sync thread's alarm. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from four that change it on purpose: the supervisor's restart, the stored halt's drill, which halts the session's decision, the late cancel's drill, which pulls the kill switch and halts the run, and the clock's drill, which halts the session's decision and then steps the host's clock before the close. The sync thread's drill fails the broker's fills from the blob's write until close−8, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
+Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Six drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel, the move flag and the day order's window. Four mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run, the clock's halts and the sync thread's alarm. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from five that change it on purpose: the supervisor's restart, the stored halt's drill, which halts the session's decision, the late cancel's drill, which pulls the kill switch and halts the run, the clock's drill, which halts the session's decision and then steps the host's clock before the close, and the day order's window's drill, which halts the drill strategy for the rest of the session. The sync thread's drill fails the broker's fills from the blob's write until close−8, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
 
 Before the first drill is recorded, the owner applies `infra/shadow/bucket` from a checkout of `main`, once [PR #433](https://github.com/l3a0/ithildin-runtime/pull/433), which made `drills/` create-only, has merged, with the `init` and `apply` of step 4 of [Set up the shadow environment](#set-up-the-shadow-environment). Until then nothing in the bucket refuses a rewrite or a delete of a record. Then read the policy back and expect `2`, one for each refusal that names the prefix:
 
@@ -1949,7 +1949,8 @@ Run them in this order, and record each run, a failed one included, apart from t
 9. [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch), in a session of its own, since it cancels that session's orders and holds every strategy at the next session's start until the holds are cleared.
 10. [Drill the move flag on shadow](#drill-the-move-flag-on-shadow).
 11. [Drill the clock's halts on shadow](#drill-the-clocks-halts-on-shadow), in a session where no other drill acts on the decision, since it halts that session's decision.
-12. [Drill the sync thread's alarm on shadow](#drill-the-sync-threads-alarm-on-shadow), in a session of its own, since a run's faults blob is written once and the late-cancel drill writes one too.
+12. [Drill the day order's window on shadow](#drill-the-day-orders-window-on-shadow), once [#578](https://github.com/l3a0/ithildin-runtime/issues/578) has shadow send a market order for the day, as [#589](https://github.com/l3a0/ithildin-runtime/issues/589) first runs and records it, in a session where no other drill acts on the drill strategy, since it halts that strategy.
+13. [Drill the sync thread's alarm on shadow](#drill-the-sync-threads-alarm-on-shadow), in a session of its own, since a run's faults blob is written once and the late cancel's and the day order's window's drills write one too.
 
 The records of drills 7, 8, 9 and 10 also carry the push of every row that runs in test alone and whose page takes the same path, so those rows need no shadow drill of their own, as [Which shadow record carries each page's path](halts-and-drills.md#which-shadow-record-carries-each-pages-path) says. A record carries them only while shadow's VM in service is the one the drill ran on, because part of each path ships with the host's files, which reach a VM only at its first boot. Before counting such a record, check that each condition below holds. Where one does not, the drill runs again, in a session that condition 3 passes. A refresh or a replacement under way is the one exception, and condition 2 says to wait for it to end and read again.
 
@@ -1999,6 +2000,7 @@ The command takes the digest from the session's plan, names the deployment whose
 | `supervisor-restarted` | A supervisor restarted mid-run | Yes |
 | `named-pulls` | Two named pulls on `shadow1` | No |
 | `switch-cancel-late` | A cancel the kill switch's pass waits on, left pending past its deadline | Yes |
+| `outcome-window` | A strategy's outcome match found a dropped or duplicated outcome | Yes |
 | `move-flag` | A close, or a quote's midpoint, past the written multiple of the lookback's standard deviation, which alerts and halts nothing | Yes |
 | `clock` | The machine's clock is past its bound of a time server, a server's last answer is too old, a server has given no answer, or no time server was asked | Yes |
 | `clock-near` | The machine's clock nears its bound of a time server, which halts nothing | Yes |
@@ -2301,7 +2303,7 @@ Steps 1 to 4 run from the laptop, and step 5 runs in a session on shadow's VM, o
 | close−4 | 20:56 UTC | 17:56 UTC | The last pass that may start, and step 5's count of alarm lines ends |
 | close+30 | 21:30 UTC | 18:30 UTC | The earliest the run's stop comes, which ends step 5's time |
 
-Before close−20, make a worktree of the commit shadow's release was built from, as that drill's opening steps say, and run step 2's check from it, so the check reads the blob as shadow will. Run the drill only where that commit's `read_drill` takes format 2, which `grep -c 'DRILL_FORMAT = 2' ../shadow-release-<commit>/src/ithildinruntime/execution/brokers/faults.py` shows by printing 1. However the drill ends, remove the worktree from the `main` checkout once it is over.
+Before close−20, make a worktree of the commit shadow's release was built from, as that drill's opening steps say, and run step 2's check from it, so the check reads the blob as shadow will. Run the drill only where that commit's `read_drill` takes format 3, which `grep -c 'DRILL_FORMAT = 3' ../shadow-release-<commit>/src/ithildinruntime/execution/brokers/faults.py` shows by printing 1. However the drill ends, remove the worktree from the `main` checkout once it is over.
 
 1. **Wait for the send result.** After the decision, with the session's New York date and the decision's UTC time as `YYYYMMDDTHHMMSSZ`, expect this to print the result's key. Where it prints nothing by close−17, the session is no drill, and nothing is recorded.
 
@@ -2312,7 +2314,7 @@ Before close−20, make a worktree of the commit shadow's release was built from
 2. **Write the fault in a file and check it.** The end is close−8 from the table, as a UTC time such as `20:52:00` on a full December day. The check prints the fault, or why the blob would be refused. A blob under `runs/` cannot be rewritten, and one shadow refuses halts each later decision of that run, so check before writing.
 
    ```bash
-   f=$(mktemp); printf '{"format": 2, "fills": {"fault": "read_fails", "until": "<YYYY-MM-DD>T<close−8 as HH:MM:SS>Z"}}' > "$f"
+   f=$(mktemp); printf '{"format": 3, "fills": {"fault": "read_fails", "until": "<YYYY-MM-DD>T<close−8 as HH:MM:SS>Z"}}' > "$f"
    uv run --locked python -c 'import sys; from ithildinruntime.execution.brokers.faults import read_drill; print(read_drill(open(sys.argv[1], "rb").read()))' "$f"
    ```
 
@@ -2501,6 +2503,52 @@ Record two drills from the `main` checkout on the laptop, as [Record a drill](#r
 2. `--drill clock-near --session <YYYY-MM-DD> --outcome held --push arrived` where both near pages of steps 2 and 3 came before their fault pages. No decision runs between a near page and its fault page, so the drill cannot show that nothing halts on one. `tests/test_clock.py`'s `test_5_each_bound_for_each_server` holds that instead, since a reading short of the bound faults nothing. Record `--outcome failed` otherwise, with `--push arrived` where at least one of cases B and A ran and the near page of each that ran came, and `--push missing` otherwise.
 
 A note cannot name the public server by its host name, because the command refuses a note holding what has the form of an address. Call it the public server, and the other the link's server.
+
+#### Drill the day order's window on shadow
+
+The outcome match halts a strategy whose day order has not ended 5 minutes after its window starts, and the paper gate needs that page seen on a phone from a running shadow. The window starts at the later of the decision's last acknowledgement and the time the store stored the decision's send result, as [When a request leaves flight](architecture/06-runtime.md#when-a-request-leaves-flight) says. A dropped fill cannot be waited for, so the drill rests one market order unfilled. Shadow's simulated broker reads `fill_none` for that order from the run's faults blob at each build, takes the order and never fills it, so no read of the fills journals a fill and the match halts the strategy once the window runs out. [The outcome match's row](halts-and-drills.md#alarms-on-strategy-samples) says what the page holds, and `test_the_window_drill_pages_once_the_rested_orders_window_runs_out` in `tests/test_drill_faults.py` runs these steps in a backtest.
+
+The drill needs a decision that sends a market order for the day. Shadow's drill strategy `drill_rest` sends a market-on-close order at every decision until [#578](https://github.com/l3a0/ithildin-runtime/issues/578) gives it decisions before close−20, which send market orders. Until then no decision of shadow sends a market order, and the drill cannot run.
+
+The drill runs from the laptop, in a weekday session, and halts `drill_rest` for the rest of that session. The rested order expires unfilled at the close, so the book stays where it was. A run's faults blob is written once, so the drill and [the late cancel's drill](#drill-the-late-cancel-under-a-pulled-switch) share a run only where one blob of format 2 holds both, and otherwise run on different days.
+
+Before step 2, make a worktree at the commit shadow's release was built from, with the three commands given before step 1 of [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch), so step 2's check reads the blob as shadow will. Remove it from the `main` checkout once the drill is over, recorded or not.
+
+1. **Choose a decision before close−20 that has not run.** Print the plan's decision times, and take one at least 10 minutes ahead, so the blob lands before that decision builds its broker. Start no drill while `ithildin status --account shadow1` shows a halt of `drill_rest`, because the drill's page would then be one of several. The order the drill rests is the decision's first, `ith-drill_rest-<decision>-01`, with the decision's UTC time as `YYYYMMDDTHHMMSSZ`.
+
+   ```bash
+   aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/plan.json - | jq -r '.decisions[].at'
+   ```
+
+2. **Write the fault in a file and check it.** Run the check from the worktree of shadow's release. It prints the fault, or why shadow would refuse the blob. A refusal that says the format is 2 where the release reads only 1 means the release predates this drill, so stop.
+
+   ```bash
+   f=$(mktemp); printf '{"format": 2, "orders": {"ith-drill_rest-<decision>-01": "fill_none"}}' > "$f"
+   uv run --locked python -c 'import sys; from ithildinruntime.execution.brokers.faults import read_drill; print(read_drill(open(sys.argv[1], "rb").read()))' "$f"
+   ```
+
+3. **Write the blob before the decision.** The write is create-only, so `PreconditionFailed` means the run holds a faults blob already, the drill stops there, and nothing is recorded.
+
+   ```bash
+   aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/drills/faults.json --body "$f" --if-none-match '*'
+   ```
+
+4. **Read when the window started**, once the decision has run. Expect the send stage's outcome to show the order `Acknowledged`. None means the decision sent no order, so nothing rests, the session is no drill, and nothing is recorded. Then read when the store stored the send result. The window starts at that time or at the order's acknowledgement, whichever is later, and step 5's page names both ends of the window the match used.
+
+   ```bash
+   aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/outcome.json - | jq -r '.body.entries[0].orders[] | select(.state == "Acknowledged") | .client_order_id'
+   aws s3api head-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/result.json --query LastModified --output text
+   ```
+
+5. **Expect the page** within the supervisor's 10-second tick after 5 minutes past that time, and none before it. Its body says the outcome match found no recorded outcome for `drill_rest`'s request, and names the decision, the order's client order id, that it "is Acknowledged", and the window's start and end in UTC. `ithildin halt explain --account shadow1` shows one halt of `drill_rest` with the cause `outcome_match`.
+6. **Clear the halt after the close and before the next session's first decision.** The simulated broker expires the rested order at the close, and the next read of the account journals that, so the strategy's next decision starts from a book with no order working.
+
+   ```bash
+   uv run --locked --extra ithildin ithildin halt explain --account shadow1
+   uv run --locked --extra ithildin ithildin halt clear --account shadow1 <haltid> --reason "drill of the day order's window"
+   ```
+
+Record with `--drill outcome-window --session <YYYY-MM-DD> --outcome held --push arrived` where step 5's page came after the window's end and not before, and the window it names starts no earlier than step 4's `LastModified`, and with `--outcome failed` otherwise, with `--push missing` where the page never arrived. The note says when the result was stored, the window the page named, and when the page came. The record covers the day order's window alone, and the paper steps in the outcome match's row still stand. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
 
 ### Send paper's first order
 

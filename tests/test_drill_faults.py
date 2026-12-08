@@ -10,24 +10,39 @@ pages that follow, and the lookup that settles the cancel once the fault ends.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
+from decimal import Decimal
 
 import pytest
 
 from ithildinruntime.core import (
     CANCEL_LIMIT,
+    PORTFOLIO_STAGE,
+    RUN_RECORD_FORMAT,
+    SEND_STAGE,
     SWITCH_STAGE,
+    TARGET_OUTPUT,
     BlobRef,
     BrokerUnavailable,
     Halt,
+    MatchRecord,
     Mode,
     OrdersRead,
+    OrderState,
+    OrderType,
     Outcome,
     Overdue,
+    StoredBlob,
+    TargetPortfolio,
+    TimeInForce,
     decode_output,
     drill_faults_key,
+    encode,
     kill_switch_key,
+    match_key,
     order_id,
+    result_key,
     sha256_of,
 )
 from ithildinruntime.execution.account import broker_at
@@ -35,6 +50,7 @@ from ithildinruntime.execution.brokers.faults import (
     CancelFault,
     CancelUntil,
     Faults,
+    OrderFault,
     read_drill,
 )
 from ithildinruntime.execution.switch import KillSwitch
@@ -45,10 +61,24 @@ from ithildinruntime.execution.sync_thread import (
     SyncThread,
     SyncWatch,
 )
-from ithildinruntime.journal import ReadEntry, SwitchDoneEntry, record_of
+from ithildinruntime.journal import DecisionEntry, ReadEntry, SwitchDoneEntry, record_of
 from ithildinruntime.runtime import execution_worker
+from ithildinruntime.runtime.supervisor.deadline import DAY_ORDER_WINDOW
+from ithildinruntime.runtime.supervisor.match import RETIRING, Match
+from tests.support import gates
+from tests.support.order_world import order
 from tests.support.send_world import CHAN, SendWorld
-from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
+from tests.support.sim_world import (
+    ACCOUNT,
+    DEPLOYMENT,
+    FULL,
+    GLD,
+    TABLE,
+    USO,
+    SimWorld,
+    after,
+    close_of,
+)
 from tests.support.watched_broker import watch_cancels
 
 DAYS = [FULL]
@@ -71,6 +101,16 @@ def stamp(at: datetime) -> str:
     return at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# A market order of a decision before close−20, which the window's drill rests unfilled.
+WINDOW_DECIDED = CLOSE - timedelta(minutes=40)
+NEXT, NEXT_SECOND = order_id(CHAN, WINDOW_DECIDED, 1), order_id(CHAN, WINDOW_DECIDED, 2)
+
+
+def rests(orders: object) -> bytes:
+    """A blob of format 2 that rests `orders` unfilled and loses no cancel's confirmation."""
+    return json.dumps({"format": 2, "orders": orders}).encode()
+
+
 def blob(cancels: dict[str, object] | None = None, **top: object) -> bytes:
     """A faults blob losing what confirms FIRST's cancel until END, with any member changed."""
     made: dict[str, object] = {
@@ -83,23 +123,31 @@ def blob(cancels: dict[str, object] | None = None, **top: object) -> bytes:
 
 
 def fills_blob(fault: str = "read_fails", until: object = None) -> bytes:
-    """A format 2 faults blob failing every read of the fills until END, or `until`."""
+    """A format 3 faults blob failing every read of the fills until END, or `until`."""
     ends = stamp(END) if until is None else until
-    return json.dumps({"format": 2, "fills": {"fault": fault, "until": ends}}).encode()
+    return json.dumps({"format": 3, "fills": {"fault": fault, "until": ends}}).encode()
 
 
 # The blob's reader
 
 
-def test_a_format_2_blob_fails_the_fills_until_its_end_and_may_lose_confirmations_too() -> None:
+def test_a_format_3_blob_fails_the_fills_until_its_end_beside_the_other_faults() -> None:
     assert read_drill(fills_blob()) == Faults(reads_until={"fills": END})
-    both = blob(format=2, fills={"fault": "read_fails", "until": stamp(END)})
-    assert read_drill(both) == Faults(
+    every = blob(
+        format=3,
+        orders={NEXT: "fill_none"},
+        fills={"fault": "read_fails", "until": stamp(END)},
+    )
+    assert read_drill(every) == Faults(
+        orders={NEXT: OrderFault.FILL_NONE},
         cancels={FIRST: CancelUntil(CancelFault.LOSE_CONFIRMATION, END)},
         reads_until={"fills": END},
     )
-    # Format 2 reads a blob of lost confirmations alone as format 1 does.
-    assert read_drill(blob(format=2)) == read_drill(blob())
+    # Format 3 reads what format 2 holds as format 2 does.
+    assert read_drill(blob(format=3)) == read_drill(blob())
+    assert read_drill(json.dumps({"format": 3, "orders": {NEXT: "fill_none"}}).encode()) == (
+        read_drill(rests({NEXT: "fill_none"}))
+    )
 
 
 def test_a_drill_blob_names_each_lost_confirmation_with_its_end() -> None:
@@ -119,6 +167,19 @@ def test_a_drill_blob_names_each_lost_confirmation_with_its_end() -> None:
     }
 
 
+def test_a_blob_of_format_2_rests_one_decisions_orders_and_loses_cancels() -> None:
+    assert read_drill(rests({NEXT: "fill_none", NEXT_SECOND: "fill_none"})) == Faults(
+        orders={NEXT: OrderFault.FILL_NONE, NEXT_SECOND: OrderFault.FILL_NONE}
+    )
+    # Format 2 still reads the late-cancel drill's member, alone or beside the window's.
+    assert read_drill(blob(format=2)) == read_drill(blob())
+    both = read_drill(blob(format=2, orders={NEXT: "fill_none"}))
+    assert both == Faults(
+        orders={NEXT: OrderFault.FILL_NONE},
+        cancels={FIRST: CancelUntil(CancelFault.LOSE_CONFIRMATION, END)},
+    )
+
+
 REFUSED = {
     "not JSON": (b"{", "it is not JSON"),
     "not UTF-8": (b"\xff", "it is not JSON"),
@@ -127,48 +188,83 @@ REFUSED = {
         json.dumps(["cancels", "format"]).encode(),
         'it is not an object with a "format"',
     ),
-    "another member": (
-        blob(by="owner"),
-        'it is format 1 and not an object of exactly "format" and "cancels"',
+    "another member": (blob(by="owner"), 'it is not an object of exactly "format" and "cancels"'),
+    "orders in format 1": (
+        blob(orders={NEXT: "fill_none"}),
+        'it is not an object of exactly "format" and "cancels"',
     ),
     "fills in format 1": (
         blob(fills={"fault": "read_fails", "until": stamp(END)}),
-        'it is format 1 and not an object of exactly "format" and "cancels"',
+        'it is not an object of exactly "format" and "cancels"',
     ),
     "no format": (json.dumps({"cancels": {}}).encode(), 'it is not an object with a "format"'),
-    "format 3": (blob(format=3), "its format is 3, not 1 or 2"),
-    "format 2 naming nothing": (
-        json.dumps({"format": 2}).encode(),
-        'it is format 2 and not an object of "format" and one or both of "cancels" and "fills"',
-    ),
+    "format 4": (blob(format=4), "its format is 4, not 1, 2 or 3"),
+    "format true": (blob(format=True), "its format is True, not 1, 2 or 3"),
+    "format 1.0": (blob(format=1.0), "its format is 1.0, not 1, 2 or 3"),
     "format 2 with another member": (
         blob(format=2, by="owner"),
-        'it is format 2 and not an object of "format" and one or both of "cancels" and "fills"',
+        'a blob of format 2 holds "format" and one or both of "cancels" and "orders", not by, '
+        "cancels",
     ),
-    "format 2 failing another read": (
+    "format 2 with nothing": (
+        json.dumps({"format": 2}).encode(),
+        'a blob of format 2 holds "format" and one or both of "cancels" and "orders", not '
+        "nothing else",
+    ),
+    "fills in format 2": (
+        json.dumps({"format": 2, "fills": {"fault": "read_fails", "until": stamp(END)}}).encode(),
+        'a blob of format 2 holds "format" and one or both of "cancels" and "orders", not fills',
+    ),
+    "format 3 with nothing": (
+        json.dumps({"format": 3}).encode(),
+        'a blob of format 3 holds "format" and one or more of "cancels", "orders" and "fills", '
+        "not nothing else",
+    ),
+    "format 3 with another member": (
+        blob(format=3, by="owner"),
+        'a blob of format 3 holds "format" and one or more of "cancels", "orders" and "fills", '
+        "not by, cancels",
+    ),
+    "format 3 failing another read": (
         json.dumps(
-            {"format": 2, "open_orders": {"fault": "read_fails", "until": stamp(END)}}
+            {"format": 3, "open_orders": {"fault": "read_fails", "until": stamp(END)}}
         ).encode(),
-        'it is format 2 and not an object of "format" and one or both of "cancels" and "fills"',
+        'a blob of format 3 holds "format" and one or more of "cancels", "orders" and "fills", '
+        "not open_orders",
     ),
     "fills cut short": (
         fills_blob(fault="read_short"),
         "the fault of the fills is 'read_short', and a drill takes read_fails alone",
     ),
     "fills with no end": (
-        json.dumps({"format": 2, "fills": {"fault": "read_fails"}}).encode(),
+        json.dumps({"format": 3, "fills": {"fault": "read_fails"}}).encode(),
         'its "fills" is not an object of exactly "fault" and "until"',
     ),
     "fills a list": (
-        json.dumps({"format": 2, "fills": []}).encode(),
+        json.dumps({"format": 3, "fills": []}).encode(),
         'its "fills" is not an object of exactly "fault" and "until"',
     ),
     "fills ending at an offset": (
         fills_blob(until="2026-11-03T20:48:00+00:00"),
         "the fault of the fills ends at '2026-11-03T20:48:00+00:00', not a UTC time",
     ),
-    "format true": (blob(format=True), "its format is True, not 1"),
-    "format 1.0": (blob(format=1.0), "its format is 1.0, not 1"),
+    "no order": (rests({}), 'its "orders" names no order'),
+    "orders a list": (rests([NEXT]), 'its "orders" names no order'),
+    "an order no platform id names": (
+        rests({"ith-chan": "fill_none"}),
+        "'ith-chan' is not an order id the platform writes",
+    ),
+    **{
+        f"an order fault of {fault}": (
+            rests({NEXT: fault}),
+            f"the fault of {NEXT} is {fault!r}, and a drill of an order takes fill_none alone",
+        )
+        for fault in ("reject", "reject_later", "lose_answer", {"fault": "fill_none"})
+    },
+    "orders of two decisions": (
+        rests({NEXT: "fill_none", FIRST: "fill_none"}),
+        'its "orders" names orders of 2 decisions, and a drill rests one decision\'s orders',
+    ),
     "no cancel": (blob({}), 'its "cancels" names no order'),
     "cancels a list": (blob(cancels=[]), 'its "cancels" names no order'),  # type: ignore[arg-type]
     "no stamp": (
@@ -350,7 +446,7 @@ def test_a_drill_blob_shapes_the_broker_and_is_named_by_its_hash() -> None:
     assert named == [ref]
 
 
-@pytest.mark.parametrize("data", [b"{", blob(format=3), b"[" * 100_000 + b"]" * 100_000])
+@pytest.mark.parametrize("data", [b"{", blob(format=4), b"[" * 100_000 + b"]" * 100_000])
 def test_a_bad_drill_blob_halts_a_decision_and_never_the_kill_switch(data: bytes) -> None:
     made = faulted()
     key = drilled(made, data).key
@@ -615,7 +711,7 @@ WRITTEN = CLOSE - timedelta(minutes=17)
 def test_the_sync_drill_pages_while_the_fills_fail_and_stops_at_the_faults_end() -> None:
     """#581: the runbook's drill of the sync thread's alarm, on a backtest's clock.
 
-    The owner writes a format 2 blob, once a pass has finished, that fails
+    The owner writes a format 3 blob, once a pass has finished, that fails
     every read of the fills until close−8, as the runbook's steps say. Each
     pass from the write halts on the broker's answer, so none finishes, and
     the alarm pages within 7 minutes of the write, which is no more than 6
@@ -645,3 +741,104 @@ def test_the_sync_drill_tells_a_thread_that_recovered_from_one_that_did_not() ->
         _, paged = sync_drill(ends)
         inside = [at for at, _ in paged if window[0] <= at < window[1]]
         assert bool(inside) is sent, (ends, paged)
+
+
+# The window's drill: a market order the blob rests stays unfilled past its window
+
+
+class _Targets(SimWorld):
+    """A world whose decisions name portfolio's target file, as execution's do."""
+
+    def _record(self, record: object) -> int:
+        if isinstance(record, DecisionEntry):
+            target = TargetPortfolio(record.decision_at, gates.CHAN, {GLD: Decimal(1)})
+            ref = self._file(
+                record.decision_at, PORTFOLIO_STAGE, TARGET_OUTPUT, TargetPortfolio, target
+            )
+            record = replace(record, inputs={**record.inputs, "targets": ref})
+        return super()._record(record)
+
+
+# The session before the drill's, the drill's own and the next, so its bars and quote are read.
+_PRIOR = TABLE.before(after(FULL)).day
+_SERIES = {
+    TABLE.before(_PRIOR).day: Decimal(1),
+    _PRIOR: Decimal("10.25"),
+    after(FULL): Decimal("12.5"),
+    after(FULL, 2): Decimal(9),
+}
+
+
+@pytest.mark.parametrize("rested", [False, True])
+def test_the_window_drill_pages_once_the_rested_orders_window_runs_out(
+    monkeypatch: pytest.MonkeyPatch, rested: bool
+) -> None:
+    """The runbook's steps: the blob rests one market order, and the match halts its strategy."""
+    intent = order(1, 1, GLD, at=WINDOW_DECIDED, kind=OrderType.MARKET, tif=TimeInForce.DAY)
+    assert intent.client_order_id == NEXT
+    faults = read_drill(rests({NEXT: "fill_none"})) if rested else Faults()
+    made = _Targets({GLD: _SERIES, USO: {d: p + 1000 for d, p in _SERIES.items()}}, faults)
+    made.decide(WINDOW_DECIDED, (intent,))
+    (decided,) = made.view().decisions
+    acked = WINDOW_DECIDED + timedelta(seconds=30)
+    made.clock.at = acked
+    assert made.send(intent) is OrderState.ACKNOWLEDGED
+    assert made.view().orders[NEXT].acked_at == acked
+    # A read of the fills inside the window, as #581's sync makes, journals the fill unless the
+    # blob rested the order.
+    made.clock.at = acked + timedelta(minutes=1)
+    made.recover()
+    assert made.view().orders[NEXT].state is (
+        OrderState.ACKNOWLEDGED if rested else OrderState.FILLED
+    )
+    # The send stage stores its result a little after the ack, and the window counts from then.
+    sent_key = result_key(DEPLOYMENT, made.run, WINDOW_DECIDED, SEND_STAGE)
+    made.store.put(sent_key, b"{}")
+    stored = acked + timedelta(seconds=10)
+    real = made.store.head
+
+    def head(key: str) -> StoredBlob:
+        found = real(key)
+        return replace(found, stored_at=stored) if key == sent_key else found
+
+    monkeypatch.setattr(made.store, "head", head)
+    made.store.put(
+        match_key(DEPLOYMENT, made.run, WINDOW_DECIDED),
+        encode(
+            MatchRecord(RUN_RECORD_FORMAT, DEPLOYMENT, made.run, decided - 1, 0, 0, RETIRING, acked)
+        ),
+    )
+    raised: list[str] = []
+
+    def matched(at: datetime) -> Match:
+        made.clock.at = at
+        match = Match(
+            store=made.store,  # type: ignore[arg-type]
+            storage=made.storage(),
+            mode=Mode.SHADOW,
+            deployment=DEPLOYMENT,
+            account=ACCOUNT,
+            run=made.run,
+            today=after(FULL),
+            sessions=TABLE,
+            now=lambda: made.clock.at,
+            alarm=lambda kind, reason, scope="": raised.append(reason),
+            strategies=(gates.CHAN,),
+        )
+        match.run()
+        return match
+
+    assert matched(stored + DAY_ORDER_WINDOW - timedelta(microseconds=1)).through == (
+        decided - 1 if rested else made.view().through.seq
+    )
+    assert raised == []
+    matched(stored + DAY_ORDER_WINDOW)
+    if not rested:
+        assert raised == []
+        return
+    (page,) = raised
+    assert f"{NEXT} has no entry that ends it past its time in flight, and is Acknowledged" in page
+    # The simulator expires the rested order at its close, and the next recover journals that.
+    made.clock.at = close_of(after(FULL)) + timedelta(minutes=1)
+    made.recover()
+    assert made.view().orders[NEXT].state is OrderState.EXPIRED
