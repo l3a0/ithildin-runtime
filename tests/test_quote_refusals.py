@@ -703,7 +703,7 @@ def test_several_times_print_a_row_each_then_a_section_each(half_lake: Path) -> 
 def test_a_time_every_session_skips_reads_none(half_lake: Path) -> None:
     code, out, err = run_on(half_lake, HALF, HALF, "15:40", "close-20")
     assert (code, err) == (0, "")
-    assert "| 15:40 | 0 | 1 | none | none | none | none | none | none |" in out
+    assert "| 15:40 | 0 | 1 |" + " no session read |" * 6 in out
     assert (
         "No session is read at 15:40 in New York, because every session from 2012-07-03 to "
         "2012-07-03 closed early, before it."

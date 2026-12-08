@@ -392,7 +392,10 @@ def render_all(ms: Sequence[Measurement]) -> str:
         "count of sessions and its own bound. A floor is the sessions refused at the widest "
         f"steps, {AGES[-1]} seconds and {SPREADS[-1]} of the midpoint. The narrowest age step "
         "refuses no session outside the floor at it or at any wider age, with the spread at its "
-        "widest, and the narrowest spread step does the same with the age at its widest.",
+        "widest, and the narrowest spread step does the same with the age at its widest. A "
+        "limit above the one a strategy writes lets quotes up to that age or spread through at "
+        "every decision. The table leaves out the cutoff, and its send columns count every "
+        "instrument listed, including one the gate at the send does not judge.",
         "",
         "**Table:** At each decision time, the sessions read and skipped, those refused at the "
         "widest steps, and the narrowest steps that refuse none beyond them, at the decision "
@@ -409,7 +412,7 @@ def render_all(ms: Sequence[Measurement]) -> str:
 def _row(m: Measurement) -> str:
     cells = [label(m.decision), str(len(m.days)), str(len(m.skipped))]
     if not m.days:
-        return "| " + " | ".join(cells + ["none"] * 6) + " |"
+        return "| " + " | ".join(cells + ["no session read"] * 6) + " |"
     cells += [_count(m, AGES[-1], SPREADS[-1], k) for k in (0, 1)]
     cells += [_narrowest(m, AGES, lambda a: (a, SPREADS[-1]), k) for k in (0, 1)]
     cells += [_narrowest(m, SPREADS, lambda s: (AGES[-1], s), k) for k in (0, 1)]
