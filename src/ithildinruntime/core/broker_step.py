@@ -1,13 +1,15 @@
 """The step a page gives a person at the broker for one strategy's pair of legs.
 
-Two pages give it: the send stage's page when a plan stops with a leg that may
-be alone at the broker, and the supervisor's page for a cancel left unsettled
-past its deadline. Both state one rule from here, so a person who reads both
-about one pair is never told two things, apart from one case. Where the
-supervisor finds the account's kill switch pulled, or cannot read it, its page
-says to cancel every order still open, since the switch cancels legs of a whole
-pair on purpose, and that step wins. The kill switch's own page on a cancel
-left pending past its deadline gives that same step, from `pulled_step`.
+Three pages give it: the send stage's page when a plan stops with a leg that
+may be alone at the broker, the same page after a takeover of a dead runner's
+stage, and the supervisor's page for a cancel left unsettled past its deadline.
+All state one rule from here, so a person who reads them about one pair is
+never told two things, apart from one case. Where the supervisor or a takeover
+finds a cancel with no answer and the account's kill switch pulled, or cannot
+read the switch, its page says to cancel every order still open, since the
+switch cancels legs of a whole pair on purpose, and that step wins. The kill
+switch's own page on a cancel left pending past its deadline gives that same
+step, from `pulled_step`.
 
 The rule states what to check on the broker's site rather than what the
 platform last read, since the site is what a person checks and the journal may
@@ -31,9 +33,16 @@ right in every case. Where no leg filled and the cancel was lost, a pair the
 broker held whole ends with nothing. Where a leg is only partly filled, its
 cancel leaves that part alone, yet leaving it to fill would leave its remainder
 working alone where the partner did not go. The platform cancels only where the
-journal holds the partner in doubt, rejected, lost, abandoned or unsent, so one in doubt that
-the broker in fact took is the one case where cancelling breaks a pair that
-filling would have kept.
+journal holds the partner in doubt, rejected, lost, abandoned, unsent or with a
+cancel unanswered. So two cases break a pair that filling would have kept: a
+partner in doubt that the broker in fact took, and, in a takeover of a dead
+runner's stage, a partner whose cancel the broker in fact lost.
+
+Where a takeover could not read the journal, the same rule stands in for the
+test for a whole pair, since a cancel the journal holds, such as the kill
+switch's or a dead runner's, would not be seen. The price is that a pair the
+broker held whole with no leg filled is cancelled by hand and ends with nothing,
+and legs filled in unequal amounts, none fully, leave the difference unhedged.
 
 On shadow the broker is the simulated one, which has no site a person can
 check or act at. So each page #207's item 4 lists, which gives a person a step
@@ -65,7 +74,9 @@ def site_step(mode: Mode | str | None, step: str) -> str:
     return NO_SITE[0].upper() + NO_SITE[1:] if step[:1].isupper() else NO_SITE
 
 
-def pair_step(names: list[str], unanswered: list[str] | tuple[str, ...] = ()) -> str:
+def pair_step(
+    names: list[str], unanswered: list[str] | tuple[str, ...] = (), unread: bool = False
+) -> str:
     """The rule for the legs `names`, as a page gives it, with no cutoff.
 
     `unanswered` names each of them whose cancel the platform sent, or tried to
@@ -75,18 +86,31 @@ def pair_step(names: list[str], unanswered: list[str] | tuple[str, ...] = ()) ->
     broker answered does not, and neither does one stopped by an outage before
     the broker's call. Some halts come before the call, and counting them errs
     toward cancelling every open leg, which leaves none open alone.
+
+    `unread` says the journal could not be read after the platform's last step,
+    so a cancel it sent of any leg, such as the kill switch's or a dead runner's,
+    may have no answer unseen, and the same rule replaces the test.
     """
     opened = (
         f"On the broker's site, {' and '.join(names)} each count as open where the site lists it "
         "and does not show it fully filled, cancelled, rejected or expired, so a leg partly filled "
         "is open and one it does not list is neither open nor filled. "
     )
-    if unanswered:
+    if unanswered or unread:
+        sent = (
+            f"The platform sent or tried to send a cancel of {' and '.join(unanswered)}, and this "
+            "page holds no answer to it, so the broker may still act on it. "
+            if unanswered
+            else ""
+        )
+        if unread:
+            sent += (
+                "The journal could not be read, so a cancel the platform sent of any of them may "
+                "have no answer, and the broker may still act on it. "
+            )
         return (
-            f"{opened}The platform sent or tried to send a cancel of {' and '.join(unanswered)}, "
-            "and this page holds no answer to it, so the broker may still act on it. Where the "
-            "site shows any leg of the pair fully filled, leave the rest to fill and take no step "
-            "there. Otherwise cancel each one still open at once, "
+            f"{opened}{sent}Where the site shows any leg of the pair fully filled, leave the rest "
+            "to fill and take no step there. Otherwise cancel each one still open at once, "
             "since the platform does not resend"
         )
     return (

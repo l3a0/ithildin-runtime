@@ -592,6 +592,10 @@ def test_the_worker_hands_its_send_stage_and_its_lease_the_runner_and_the_stop_r
     worker = case.worker(runner=ONE, stops=stops)
     assert worker.send is not None
     assert (worker.send._runner, worker.send._stops) == (ONE, stops)
+    # Its start gets them too, with the strategies, so the start can take a gone runner's stage
+    # over.
+    assert (worker.start._runner, worker.start._stops) == (ONE, stops)
+    assert worker.start._strategies is not None
     holder = worker.account._shared.holder  # type: ignore[union-attr]
     assert (holder.vm, holder.boot, holder.container, holder.restart_count) == (
         ONE.vm,

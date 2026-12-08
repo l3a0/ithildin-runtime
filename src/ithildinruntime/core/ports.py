@@ -84,8 +84,9 @@ class Progress(Protocol):
     def wait_for_stop(self, timeout: float) -> bool:
         """Wait up to `timeout` seconds, and return whether the loop was asked to stop.
 
-        A clock's wait calls it, and so does the send stage's wait on a live
-        call's claim, and each raises `Stopped` on a true answer.
+        A clock's wait calls it, and so do the send stage's wait on a live
+        call's claim and a takeover's wait on the account's lease, and each
+        raises `Stopped` on a true answer.
         A handler never returns a result or raises `Halt` because of a stop,
         since the loop stores either as the decision's result.
         It reports nothing while it waits, so a longer wait calls it in steps

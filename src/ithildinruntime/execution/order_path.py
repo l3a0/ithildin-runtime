@@ -218,6 +218,7 @@ from .latch import Latch
 from .lease import (
     FORMAT,
     MARGIN,
+    PERIOD,
     AbsentHalt,
     AccountLease,
     Held,
@@ -238,13 +239,16 @@ __all__ = [
     "RowOutcome",
     "OrderPath",
     "Outage",
+    "LOOKUPS_FOR",
     "Settled",
     "Shared",
+    "TakenOver",
     "Unread",
     "Unstored",
     "cancel_entry",
     "copy_differs",
     "judged",
+    "unhedged_legs",
     "quietly",
     "read_loss",
     "row_answer",
@@ -262,6 +266,15 @@ _NOT_SENT = NOT_SENT
 _DOUBTFUL = DOUBTFUL
 # The states an order can be cancelled from, and the one a cancel that settles nothing leaves.
 _CANCELLABLE = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED})
+# A leg that keeps its pair whole: taken or filled. A leg whose cancel has no answer does not, since
+# the broker may have cancelled it while its partner works on.
+_WHOLE = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED, OrderState.FILLED})
+# How long a takeover of a dead runner's send stage holds the account's lease before it starts no
+# more lookups: the lease's period, 30 seconds. That keeps an ordinary hold under the 70 seconds the
+# kill switch's wait alarms at, twice the period and the margin. It bounds only when a lookup
+# starts: one that started before it, and the cancels after it, still run, so a slow broker or
+# store can hold the lease longer, and the kill switch's wait alarm then names the holder.
+LOOKUPS_FOR = PERIOD.total_seconds()
 _CANCEL_PENDING = frozenset({OrderState.CANCEL_SENT})
 # What a broker's copy shows of an order nothing of which is left open.
 _ENDED_COPY = frozenset(
@@ -936,6 +949,27 @@ class CancelOutcome(NamedTuple):
     said: str
     spent: bool = False
     joined: str = ""
+
+
+class TakenOver(NamedTuple):
+    """What a takeover of a dead runner's send stage did under its one hold of the account's lease.
+
+    - `said` is each step's words, a step's failure among them, in the order they came.
+    - `view` is the journal read after the last step, or `None` where it could not be read.
+    - `tried` names each lone leg whose cancel may have reached the broker with no answer this
+      takeover holds.
+    - `plan` is each order planned at the decision, as the journal held it before the lease was
+      taken, so a takeover whose last read failed still names every leg it took over.
+    - `cancelled` names each lone leg whose cancel the takeover set out to send, whatever came of
+      it. A page reads it only where the journal was read after the last step, since a takeover
+      that could not read it names every leg anyway.
+    """
+
+    said: tuple[str, ...]
+    view: View | None
+    tried: tuple[str, ...]
+    plan: tuple[OrderIntent, ...]
+    cancelled: tuple[str, ...] = ()
 
 
 class RowOutcome(NamedTuple):
@@ -2068,6 +2102,180 @@ class OrderPath:
         self._report()
         raise refused
 
+    # A dead runner's send stage
+
+    def take_over[R](
+        self,
+        at: datetime,
+        keep: Callable[[OrderLookup], BlobRef],
+        stage: str,
+        end: Callable[[TakenOver], R],
+    ) -> R:
+        """Settle the plan of the decision at `at` whose runner is gone, sending no order.
+
+        It does four things a cancel does, under one hold of the account's lease.
+
+        1. It settles what the account owes its journal first.
+        2. It takes the lease as a cancel does, so an absent lease, or a
+           takeover of the lease that fails while the lease is this handler's,
+           joins what it says and stops nothing. A lease another handler holds
+           raises `LeaseHeld`, storing nothing, for the caller to wait on.
+        3. It journals each cancel and checks the order's state first.
+        4. It renews the lease right before each step that calls the broker.
+
+        Under the lease it journals each planned order with no `sending` entry
+        `Abandoned`, then settles each order in doubt by lookup with `settle`,
+        then each order left `CancelSent` with `cancel_lookup`, and then cancels
+        each accepted leg whose partner was not accepted, as `unhedged_legs` reads
+        them, whatever the kill switch reads. Abandons touch no broker, so they
+        come first. No lookup starts once the lease has been held for
+        `LOOKUPS_FOR` seconds, and the one it skips is named. A step that fails
+        joins what it says and stops no later step, but a store that stops
+        answering stops every later one, since it paged and a cancel it cannot
+        journal is never sent. Then `end` is handed what the takeover did,
+        while this handler still holds the lease, so whatever it stores lands
+        before another handler can act. The lease is released after `end`
+        returns or raises. `keep` stores each lookup as a `read` of `stage` at
+        `at`. A plan of no order takes no lease. A store that does not answer
+        before the lease is taken raises its `Outage`, which paged, and `end`
+        is not called.
+        """
+        self._one_account()
+        said: list[str] = []
+        try:
+            self._shared.settle(self._report)
+        except Outage:
+            # It paged, and the journal a takeover writes first is what stopped answering.
+            raise
+        except Halt as halt:
+            said.append(halt.reason)
+        # A journal that cannot be read raises, so nothing is taken over and nothing is stored.
+        view = self._view()
+        plan = _plan(view, at)
+        if not plan:
+            return end(TakenOver(tuple(said), view, (), ()))
+        try:
+            said += self._take(plan[0].client_order_id, cancel=True)
+        except LeaseHeld:
+            # Nothing was taken, so nothing is let go.
+            raise
+        except Outage as outage:
+            kept = self._let_go(paged=True)
+            raise Outage(". ".join([outage.reason, *([kept] if kept else []), *said])) from None
+        except Halt as halt:
+            self._let_go()
+            raise Halt(". ".join([halt.reason, *said])) from None
+        try:
+            took = self._took_over(at, plan, keep, stage, said)
+            return end(took)
+        finally:
+            self._let_go()
+
+    def _took_over(
+        self,
+        at: datetime,
+        plan: tuple[OrderIntent, ...],
+        keep: Callable[[OrderLookup], BlobRef],
+        stage: str,
+        said: list[str],
+    ) -> TakenOver:
+        """The steps `take_over` runs under the lease, each failure joined to `said`."""
+        names = [order.client_order_id for order in plan]
+        began = self._shared.clock.monotonic()
+        tries = self._shared.patience.tries(self._report)
+
+        chosen: list[str] = []
+
+        def down(reason: str, tried: tuple[str, ...] = ()) -> TakenOver:
+            said.append(reason)
+            return TakenOver(tuple(said), None, tried, plan, tuple(chosen))
+
+        try:
+            view = self._view()
+        except Halt as halt:
+            return down(halt.reason)
+        for name in names:
+            order = view.orders.get(name)
+            if order is not None and order.state not in _NOT_SENT:
+                continue
+            try:
+                self.abandon(name, "its send stage's runner is gone, so it is never sent")
+            except Outage as outage:
+                return down(outage.reason)
+            except Halt as halt:
+                said.append(halt.reason)
+        steps: list[tuple[str, Callable[[str], str]]] = []
+        try:
+            view = self._view()
+        except Halt as halt:
+            return down(halt.reason)
+        for name in names:
+            order = view.orders.get(name)
+            state = None if order is None else order.state
+            if state in _LATE:
+                steps.append((name, lambda n: self.settle(n, keep, stage, at).said))
+        for name in names:
+            order = view.orders.get(name)
+            if order is not None and order.state is OrderState.CANCEL_SENT:
+                steps.append((name, lambda n: self.cancel_lookup(n, keep, stage, at)[1]))
+        for name, step in steps:
+            held = self._shared.clock.monotonic() - began
+            if held >= LOOKUPS_FOR:
+                said.append(
+                    f"the order {name} was not looked up, since the takeover had held the "
+                    f"account's lease for {held:.0f} seconds, and its lookups stop at "
+                    f"{LOOKUPS_FOR:.0f}"
+                )
+                continue
+            try:
+                # The check right before the step's broker calls: the lease still carries this
+                # path's own tag.
+                self._renew(tries)
+            except Outage as outage:
+                return down(outage.reason)
+            except Halt as halt:
+                said.append(f"the order {name} was not looked up: {halt.reason}")
+                continue
+            try:
+                told = step(name)
+            except Outage as outage:
+                return down(outage.reason)
+            except Halt as halt:
+                said.append(halt.reason)
+            except Exception as error:
+                said.append(f"the lookup of {name} raised {error_name(error)}")
+            else:
+                if told:
+                    said.append(told)
+        try:
+            view = self._view()
+        except Halt as halt:
+            return down(halt.reason)
+        tried: list[str] = []
+        for name, cause in unhedged_legs(view, plan):
+            chosen.append(name)
+            try:
+                outcome = self._cancel(name, cause, keep, stage, at)
+            except Outage as outage:
+                return down(outage.reason, (*tried, *([name] if outage.after_call else [])))
+            except Halt as halt:
+                # Some halts come after the broker's call, so the cancel may have reached it.
+                said.append(halt.reason)
+                tried.append(name)
+                continue
+            except Exception as error:
+                said.append(f"the cancel of {name} raised {error_name(error)}")
+                tried.append(name)
+                continue
+            said.append(outcome.said)
+            if outcome.state is OrderState.CANCEL_SENT:
+                tried.append(name)
+        try:
+            view = self._view()
+        except Halt as halt:
+            return down(halt.reason, tuple(tried))
+        return TakenOver(tuple(said), view, tuple(tried), plan, tuple(chosen))
+
     # The account's lease
 
     def _take(self, name: str, cancel: bool = False, where: Where | None = None) -> list[str]:
@@ -3170,6 +3378,44 @@ def read_loss(
 def _because(read: str, after: str | None) -> str:
     """Why a firing's entry says the stop fired, naming the halt it was read after."""
     return read if after is None else f"{read}, read after {after}"
+
+
+def _plan(view: View, at: datetime) -> tuple[OrderIntent, ...]:
+    """The orders of the decision `at`'s plan as the journal holds it, or none where none."""
+    seq = view.decided.get(at)
+    return () if seq is None else view.decisions[seq].orders
+
+
+def unhedged_legs(
+    view: View, legs: tuple[OrderIntent, ...] | list[OrderIntent]
+) -> list[tuple[str, int]]:
+    """Each accepted leg whose partner was not accepted, by strategy, with its cancel's cause.
+
+    A leg is accepted where it is `Acknowledged` or `PartlyFilled`, so a cancel
+    can reach it. Its pair is whole where every leg of its strategy is accepted
+    or filled, so a partner in doubt, rejected, lost, abandoned, never sent or
+    with a cancel unanswered reads as not accepted. The cause is the newest
+    entry of a partner that was not accepted, or the journal's last where none
+    has one. The send stage keeps a pair whole by it, and so does a takeover of
+    a dead runner's stage.
+    """
+    by: dict[str, list[str]] = {}
+    for leg in legs:
+        by.setdefault(leg.strategy, []).append(leg.client_order_id)
+    found: list[tuple[str, int]] = []
+    for names in by.values():
+        orders = {name: view.orders.get(name) for name in names}
+        broken = [o for o in orders.values() if o is None or o.state not in _WHOLE]
+        if not broken:
+            continue
+        cause = max(
+            (o.entries[-1].seq for o in broken if o is not None and o.entries),
+            default=view.through.seq,
+        )
+        found += [
+            (name, cause) for name, o in orders.items() if o is not None and o.state in _CANCELLABLE
+        ]
+    return found
 
 
 def _viewed(shared: Shared, tries: Tries) -> View:

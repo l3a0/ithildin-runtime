@@ -39,7 +39,9 @@ __all__ = [
     "START_FAULT",
     "SWITCH_CANCEL_LATE",
     "SWITCH_NOT_DONE",
+    "TAKEN_OVER",
     "TAKEOVER_FAILED",
+    "TAKEOVER_WAIT_LONG",
     "UNJOURNALED",
 ]
 
@@ -99,6 +101,14 @@ CLAIM_TAKEN = Kind(
     "execution.claim-taken",
     _ORDER,
     "The send stage's claim on a decision is another call's",
+    EXPLAIN,
+    Clears.BY_MODE,
+)
+TAKEN_OVER = Kind(
+    "execution.taken-over",
+    _ORDER,
+    "A takeover of a dead runner's send stage leaves an order in doubt or a leg unhedged, or "
+    "the start's takeover cancels a leg",
     EXPLAIN,
     Clears.BY_MODE,
 )
@@ -214,6 +224,13 @@ SWITCH_CANCEL_LATE = Kind(
     "execution.switch-cancel-late",
     _ORDER,
     "A cancel the kill switch's pass waits on, left pending past its deadline",
+    STATUS,
+    Clears.BY_MODE,
+)
+TAKEOVER_WAIT_LONG = Kind(
+    "execution.takeover-wait-long",
+    _LEASE,
+    "A takeover of a dead runner's send stage waits more than 70 seconds on the account's lease",
     STATUS,
     Clears.BY_MODE,
 )

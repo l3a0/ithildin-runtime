@@ -166,7 +166,8 @@ CLOSE_ROW = Stage(CLOSE_STAGE, StageKind.CAPTURING, inputs=(SEND_STAGE,), keeps_
 # How long the account's lease may be held while the kill switch's cancels wait on it, before
 # the wait alarms: twice the lease's period and its margin. That is one broker call for a live
 # send, and at most 35 seconds before a dead holder's lease can be taken over, twice over. The
-# send stage's wait on a live call's claim alarms past the same bound, as its `WAITED_LONG`.
+# send stage's wait on a live call's claim, and a takeover's wait on the account's lease, alarm
+# past the same bound, as `send.WAITED_LONG`.
 HELD_AFTER = 2 * (PERIOD + MARGIN).total_seconds()
 
 # Alpaca's paper API. A live key pasted into paper's parameter reaches no live account here.
@@ -337,6 +338,9 @@ class ExecutionWorker:
             run=run,
             release=release,
             config_hashes=dict(hashes),
+            runner=runner,
+            stops=stops,
+            strategies=table.strategies if self.send is not None else None,
         )
 
     def _key_alarm(self, alarm: Alarm) -> None:
@@ -451,7 +455,7 @@ class ExecutionWorker:
         if ending.is_set():
             return
         try:
-            faults = self.start(ending.is_set)
+            faults = self.start(ending.is_set, ending.wait)
         except Exception as error:
             # Its traceback goes to the host's journal, each line behind a mark, as the kill
             # switch's does, since a page carries no error's own words.
@@ -466,8 +470,11 @@ class ExecutionWorker:
         self.account.alarm(
             START_FAULT(
                 f"execution's start did not finish looking up what an earlier session left "
-                f"unsettled: {'; '.join(faults)}. An order it did not settle stays as the journal "
-                "holds it, and the supervisor halts the run naming it once its bound passes. "
+                f"unsettled, or taking over a send stage whose runner is gone: "
+                f"{'; '.join(faults)}. An order it did not settle stays as the journal holds it, "
+                "and the supervisor halts the run naming it once its bound passes. A stage it "
+                "did not take over may hold a leg resting unhedged, so look the decision's legs "
+                "up at the broker's site. "
                 f"The owner's step: {self._owner_step}"
             ),
             lambda: None,

@@ -614,11 +614,13 @@ def test_a_closing_auction_order_the_whole_list_omits_is_given_up_as_lost_and_pa
 # The start's page opens and ends with these words, so the owner reads its cause and their step.
 PAGE_OPENS = (
     f"account {ACCOUNT}: execution's start did not finish looking up what an earlier session "
-    "left unsettled: "
+    "left unsettled, or taking over a send stage whose runner is gone: "
 )
 PAGE_ENDS = (
     "An order it did not settle stays as the journal holds it, and the supervisor halts the run "
-    "naming it once its bound passes. The owner's step: the broker's site"
+    "naming it once its bound passes. A stage it did not take over may hold a leg resting "
+    "unhedged, so look the decision's legs up at the broker's site. The owner's step: the "
+    "broker's site"
 )
 
 
@@ -670,7 +672,7 @@ def test_a_start_that_raises_pages_once_and_the_loop_serves_a_pulled_switch(
     world.one_cancel()
     worker = world.worker()
 
-    def broken(ending: Callable[[], bool]) -> tuple[str, ...]:
+    def broken(ending: Callable[[], bool], pause: object = None) -> tuple[str, ...]:
         raise ValueError("a bug")
 
     worker.start = broken  # type: ignore[assignment,method-assign]

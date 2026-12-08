@@ -40,7 +40,13 @@ from ithildinruntime.core import (
     output_key,
 )
 from ithildinruntime.execution.account import Account
-from ithildinruntime.execution.brokers.faults import EditCash, EditPosition, Faults, OrderFault
+from ithildinruntime.execution.brokers.faults import (
+    EditCash,
+    EditPosition,
+    Faults,
+    OrderFault,
+    ReadFault,
+)
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.order_path import Asked, OrderPath
 from ithildinruntime.execution.send import SendStage
@@ -60,7 +66,15 @@ from ithildinruntime.journal import (
 from tests.support import gates
 from tests.support.journals import BY
 from tests.support.recover_world import Polls
-from tests.support.send_world import BEFORE_BOOT, CHAN, ONE, RESTARTED, SendWorld, strategy
+from tests.support.send_world import (
+    BEFORE_BOOT,
+    CHAN,
+    ONE,
+    RESTARTED,
+    SendWorld,
+    lapsing,
+    strategy,
+)
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
 from tests.support.watched_broker import watch_submits
 
@@ -213,7 +227,8 @@ def test_a_claim_whose_runner_is_gone_halts_naming_every_planned_order() -> None
     again = made.send_attempt(made.sender(writer="f" * 32, runner=ONE))
     assert again.halt is not None
     reason = again.halt.reason
-    assert "holds another call's claim, whose runner is gone, so this one sends nothing" in reason
+    gone = "holds another call's claim, whose runner is gone, so this one sends no new order"
+    assert gone in reason
     for name in names(made):
         assert f"{name} is Acknowledged" in reason
     assert len(made.submits()) == 2
@@ -232,7 +247,7 @@ def test_a_second_call_in_one_process_returns_the_first_ones_stored_result() -> 
     assert len(made.submits()) == 2
 
 
-def test_a_claim_names_an_order_in_doubt_and_alarms_on_it() -> None:
+def test_an_order_a_takeover_cannot_settle_stays_in_doubt_and_alarms_on_it() -> None:
     first = order_id(CHAN, close_of(FULL), 1)
     made = world(faults=Faults(orders={first: OrderFault.LOSE_ANSWER}))
     made.ready(close_of(FULL), PAIR)
@@ -240,14 +255,23 @@ def test_a_claim_names_an_order_in_doubt_and_alarms_on_it() -> None:
     assert result.halt is not None
     made.alarms.sent.clear()
     made.alarms.alarms.clear()
-    # Systemd started execution@1 again after the halt, as a crash would.
+    # Systemd started execution@1 again after the halt, as a crash would, and the broker's
+    # order list cannot be read, so the takeover's lookup settles nothing.
+    listed = made.log.reads.get("orders", 0) + 1
+    made.faults = replace(made.faults, reads={("orders", listed): ReadFault.FAILS})
     again = made.send_attempt(made.sender(writer="f" * 32, runner=RESTARTED))
-    assert again.halt is not None and "in doubt" in again.halt.reason
+    assert again.halt is not None and f"{first} is in doubt" in again.halt.reason
+    assert f"the order list that maps {first} could not be read" in again.halt.reason
     assert any("in doubt" in reason for reason in made.alarms.sent)
-    # Each order in doubt pages under a cause of its own, scoped to the claim and its place.
+    # The order in doubt pages under a cause of its own, scoped to the claim and its place, and
+    # so does the pair it leaves with a leg that may rest at the broker, with the step there.
     key = claim_key(DEPLOYMENT, made.run, made.at)
-    claimed = [a.cause for a in made.alarms.alarms if a.cause.startswith("execution.claim")]
-    assert claimed == [f"execution.claim-taken:{key}#0:{ACCOUNT}"]
+    claimed = [a.cause for a in made.alarms.alarms if a.cause.startswith("execution.taken")]
+    assert claimed == [
+        f"execution.taken-over:{key}#0:{ACCOUNT}",
+        f"execution.taken-over:{key}#{CHAN}:{ACCOUNT}",
+    ]
+    assert "cancel" not in made.kinds()
 
 
 # Asking about the whole plan
@@ -532,8 +556,9 @@ def test_a_kill_after_any_write_and_a_rerun_send_each_order_once_at_most() -> No
             made.send_attempt(made.sender(runner=ONE))
         made.store.after = lambda number, op, key: None
         made.restart()
-        # Systemd starts the killed unit again, under a new invocation.
-        again = made.send_attempt(made.sender(writer="f" * 32, runner=RESTARTED))
+        # Systemd starts the killed unit again, under a new invocation, which takes the stage
+        # over once any lease the kill left runs out.
+        again = made.send_attempt(made.sender(writer="f" * 32, runner=RESTARTED), lapsing(made))
         placed = made.submits()
         assert len(placed) == len(set(placed)) <= 2, n
         assert again.halt is not None, n
@@ -776,7 +801,7 @@ def test_an_identical_plan_in_the_journal_is_this_stages_own_and_goes_out_once()
     assert made.submits() == gates_names(made)
 
 
-def test_a_claim_alarms_on_a_leg_a_kill_left_sending() -> None:
+def test_a_takeover_looks_up_a_leg_a_kill_left_sending_and_cancels_it() -> None:
     made = world()
     made.ready(close_of(FULL), PAIR)
 
@@ -796,12 +821,18 @@ def test_a_claim_alarms_on_a_leg_a_kill_left_sending() -> None:
     made.alarms.sent.clear()
     made.restart()
     again = made.send_attempt(made.sender(writer="f" * 32, runner=RESTARTED))
-    assert again.halt is not None and f"{first} is in doubt" in again.halt.reason
-    assert f"{first} of {CHAN} went and its partner" in again.halt.reason
-    assert any(first in reason and "in doubt" in reason for reason in made.alarms.sent)
+    second = gates_names(made)[1]
+    assert again.halt is not None and "its stage was taken over" in again.halt.reason
+    assert f"{first} of {CHAN} went and its partner {second} did not" in again.halt.reason
+    # Execution@1's runner is gone, so its leg is looked up, found, and cancelled, its partner is
+    # abandoned, and nothing is sent again.
+    assert made.states() == {first: "Cancelled", second: "Abandoned"}
     assert made.submits() == [first]
-    # Execution@1's runner is gone, and until #571's takeover the halt cancels nothing.
-    assert "cancel" not in made.kinds()
+    assert made.kinds().count("cancel") == 1
+    # The takeover stored the halt as the decision's send result itself, and every order
+    # settled, so it sends no alarm of its own.
+    assert made.store.blobs[made.result_key(SEND_STAGE)] == encode(again)
+    assert not any(a.cause.startswith("execution.taken") for a in made.alarms.alarms)
 
 
 @pytest.mark.parametrize("why", ["after the close", "with the snapshot unreadable"])

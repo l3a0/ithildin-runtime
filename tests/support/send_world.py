@@ -64,12 +64,12 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.runner import Runner, claim_of
-from ithildinruntime.execution.send import OUTCOME_OUTPUT, SendStage
+from ithildinruntime.execution.send import OUTCOME_OUTPUT, POLL, SendStage
 from ithildinruntime.journal import Journal, VerdictEntry, record_of
 from ithildinruntime.risk import Gate
 from ithildinruntime.runtime.loop import Item
 from tests.support import gates
-from tests.support.recover_world import HASHES, RecoverWorld, Waits
+from tests.support.recover_world import HASHES, Polls, RecoverWorld, Waits
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT
 
 CHAN = gates.CHAN
@@ -96,6 +96,20 @@ def risked(made: StrategyConfig, stop: Decimal) -> StrategyConfig:
     stands in for the rest of the section here.
     """
     return replace(made, sections={**made.sections, RISK_SECTION: {"loss_stop": stop}})
+
+
+def lapsing(made: RecoverWorld, limit: int = 10_000) -> Polls:
+    """A report whose every poll moves the clock's time as well as its elapsed reading.
+
+    So a lease a dead handler left runs out while a takeover waits on it, as it
+    would on a wall clock.
+    """
+
+    def step(number: int) -> bool:
+        made.clock.at += timedelta(seconds=POLL)
+        return False
+
+    return Polls(made.clock, step, limit)
 
 
 class Gatekeeper:
@@ -418,6 +432,7 @@ __all__ = [
     "VM",
     "Gatekeeper",
     "SendWorld",
+    "lapsing",
     "risked",
     "strategy",
 ]
