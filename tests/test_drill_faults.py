@@ -559,18 +559,11 @@ def done_entries(made: SendWorld) -> list[SwitchDoneEntry]:
     return [e for e in entries(made) if isinstance(e, SwitchDoneEntry)]
 
 
-def test_the_sync_drill_pages_while_the_fills_fail_and_stops_at_the_faults_end() -> None:
-    """#581: the runbook's drill of the sync thread's alarm, on a backtest's clock.
-
-    The owner writes a format 2 blob, once a pass has finished, that fails
-    every read of the fills until close−8, as the runbook's steps say. Each
-    pass from the write halts on the broker's answer, so none finishes, and
-    the alarm pages within 7 minutes of the write, which is no more than 6
-    minutes from the last finished pass and one interval. From close−8 the
-    reads answer, a pass finishes, and the pages stop.
-    """
+def sync_drill(ends: datetime) -> tuple[list[tuple[datetime, str]], list[tuple[datetime, str]]]:
+    """Run the runbook's sync drill with the fault ending at `ends`, and give each pass's result
+    and each page, both by the time they came. The thread runs until close−4, after which every
+    pass skips."""
     made = faulted()
-    ends = CLOSE - timedelta(minutes=8)
     paged: list[tuple[datetime, str]] = []
     watch = SyncWatch(lambda alarm: paged.append((made.clock.at, alarm.reason)), "one", "step")
     one = SyncPass(
@@ -585,7 +578,6 @@ def test_the_sync_drill_pages_while_the_fills_fail_and_stops_at_the_faults_end()
         config_hashes=dict(made.hashes),
     )
     first = DECIDED + timedelta(seconds=60)
-    written = CLOSE - timedelta(minutes=17)
     made.clock.at = first
     told: list[tuple[datetime, str]] = []
 
@@ -595,10 +587,10 @@ def test_the_sync_drill_pages_while_the_fills_fail_and_stops_at_the_faults_end()
     def wait(seconds: float) -> bool:
         for _ in range(int(seconds)):
             made.clock.at += timedelta(seconds=1)
-            if made.clock.at == written:
+            if made.clock.at == WRITTEN:
                 drilled(made, fills_blob(until=stamp(ends)))
             watch.tick(elapsed())
-        return made.clock.at >= ends + timedelta(minutes=3)
+        return made.clock.at >= CLOSE - timedelta(minutes=4)
 
     def passed(ending) -> str:
         at = made.clock.at
@@ -612,6 +604,27 @@ def test_the_sync_drill_pages_while_the_fills_fail_and_stops_at_the_faults_end()
 
     watch.tick(elapsed())
     SyncThread(passed, watch, wait=wait, ending=lambda: False).run()
+    assert made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}
+    return told, paged
+
+
+# The last moment the runbook lets the owner write the drill's blob.
+WRITTEN = CLOSE - timedelta(minutes=17)
+
+
+def test_the_sync_drill_pages_while_the_fills_fail_and_stops_at_the_faults_end() -> None:
+    """#581: the runbook's drill of the sync thread's alarm, on a backtest's clock.
+
+    The owner writes a format 2 blob, once a pass has finished, that fails
+    every read of the fills until close−8, as the runbook's steps say. Each
+    pass from the write halts on the broker's answer, so none finishes, and
+    the alarm pages within 7 minutes of the write, which is no more than 6
+    minutes from the last finished pass and one interval. From close−8 the
+    reads answer, a pass finishes, and the pages stop.
+    """
+    ends = CLOSE - timedelta(minutes=8)
+    told, paged = sync_drill(ends)
+    written = WRITTEN
     assert all(said == "quiet" for at, said in told if at < written or at >= ends)
     assert all("the broker's fills failed" in said for at, said in told if written <= at < ends)
     last = max(at for at, said in told if at < written)
@@ -621,4 +634,14 @@ def test_the_sync_drill_pages_while_the_fills_fail_and_stops_at_the_faults_end()
     assert paged[0][0] <= written + timedelta(seconds=ALARM_AFTER + INTERVAL)
     assert "The last pass halted: the broker's fills failed with TimeoutError" in paged[0][1]
     assert max(at for at, _ in paged) <= ends
-    assert made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}
+
+
+def test_the_sync_drill_tells_a_thread_that_recovered_from_one_that_did_not() -> None:
+    """The runbook's last step counts the thread's own alarm lines from close−6 to close−4. A
+    thread that recovered at the fault's end sends none there, and one whose reads still fail
+    sends its alarm each minute, while the phone sees the same single page from both."""
+    window = (CLOSE - timedelta(minutes=6), CLOSE - timedelta(minutes=4))
+    for ends, sent in ((CLOSE - timedelta(minutes=8), False), (CLOSE, True)):
+        _, paged = sync_drill(ends)
+        inside = [at for at, _ in paged if window[0] <= at < window[1]]
+        assert bool(inside) is sent, (ends, paged)

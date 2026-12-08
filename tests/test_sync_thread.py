@@ -420,6 +420,45 @@ def test_an_answer_ahead_of_the_brokers_fills_leaves_one_more_pass_free(said: st
             assert stuck.value.reason.startswith("a lookup at this decision halted, ")
 
 
+@pytest.mark.parametrize(
+    "said", ["fewer filled", "expired fewer", "no such order", "another order"]
+)
+def test_an_answer_no_wait_explains_ends_the_spans_writes_at_its_first_halt(said: str) -> None:
+    """An answer with fewer shares filled than the journal holds, no order, or another order is
+    not the fills running late, so the next pass of the span halts on it and writes nothing."""
+    made = world()
+    first = order_id(CHAN, DECIDED, 1)
+    made.clock.at = DECIDED + timedelta(seconds=60)
+    fill = next(f for f in made.broker().fills(DECIDED).fills if f.client_order_id == first)
+    partly = FillsRead((replace(fill, qty=fill.qty / 3),), page(), True)
+    empty = FillsRead((), page(), True)
+
+    def lookup(broker_order_id: str) -> object:
+        ack = made.broker().lookup(broker_order_id)
+        assert ack.order is not None
+        if said == "fewer filled":
+            return replace(ack, order=replace(ack.order, filled=ack.order.filled * 0))
+        if said == "expired fewer":
+            none = replace(ack.order, filled=ack.order.filled * 0, state=BrokerState.EXPIRED)
+            return replace(ack, order=none)
+        if said == "no such order":
+            return replace(ack, order=None)
+        return replace(ack, broker_order_id="b-another")
+
+    fills = partly if said.endswith(" fewer") or said == "fewer filled" else empty
+    reads = {"fills": lambda since: fills, "lookup": lookup}
+    passes = sync(made, brokers=lambda at: Doctored(made.broker(), reads))
+    with pytest.raises(Halt) as halted:
+        passes()
+    assert first in halted.value.reason, halted.value.reason
+    rows = len(made.rows())
+    made.clock.at += timedelta(seconds=60)
+    with pytest.raises(Halt) as again:
+        passes()
+    assert again.value.reason.startswith("a lookup at this decision halted, ")
+    assert len(made.rows()) == rows
+
+
 def test_a_broker_that_does_not_answer_a_lookup_is_read_again_next_pass() -> None:
     """A lookup that stored no answer leaves the next pass free to look again."""
     made = rejected_later()
@@ -895,6 +934,53 @@ def test_the_alarm_names_a_pass_still_running_and_not_the_halt_before_it() -> No
         reason = alarm.reason  # type: ignore[attr-defined]
         assert named in reason, reason
         assert ("TimeoutError" in reason) == (named == "TimeoutError")
+
+
+def test_the_alarm_names_a_running_pass_from_the_pass_limit_and_never_an_ended_one() -> None:
+    """A pass that has run exactly its limit is named over an earlier halt, one a second short is
+    not, a pass with no halt before it is named however short, and a pass that halted or finished
+    and started no other is never named."""
+    limit = PASS_LIMIT.total_seconds()
+    halt = "the broker's fills failed with TimeoutError"
+    cases = {
+        "at the limit": (True, "running", ALARM_AFTER - limit, "A pass has run for 4 "),
+        "a second short": (True, "running", ALARM_AFTER - limit + 1, "The last pass halted: "),
+        "no halt before": (False, "running", ALARM_AFTER - 60, "A pass has run for 1 "),
+        "halted": (False, "halted", 0.0, "The last pass halted: "),
+        "finished": (False, "finished", 0.0, "No pass is running, "),
+    }
+    for name, (before, end, began, named) in cases.items():
+        pages = Pages()
+        watch = SyncWatch(pages, "one", "step")
+        watch.tick(0.0)
+        if before:
+            watch.started()
+            watch.halted(halt)
+        watch.started()
+        watch.tick(began)
+        if end == "halted":
+            watch.halted(halt)
+        elif end == "finished":
+            watch.finished()
+            watch.tick(1.0)
+        watch.tick(ALARM_AFTER + (1.0 if end == "finished" else 0.0))
+        (alarm,) = pages.sent
+        assert named in alarm.reason, (name, alarm.reason)  # type: ignore[attr-defined]
+
+
+def test_a_thread_that_dies_pages_its_death_and_not_a_pass_still_running() -> None:
+    pages = Pages()
+    watch = SyncWatch(pages, "one", "step")
+
+    def dies(ending: Callable[[], bool]) -> str:
+        raise SystemExit(3)
+
+    watch.tick(0.0)
+    with pytest.raises(SystemExit):
+        SyncThread(dies, watch, wait=lambda seconds: True, ending=lambda: False).run()
+    watch.tick(PASS_LIMIT.total_seconds() + ALARM_AFTER)
+    (alarm,) = pages.sent
+    assert "The last pass halted: the thread died of SystemExit. " in alarm.reason  # type: ignore[attr-defined]
 
 
 def test_the_alarm_waits_longer_than_an_interval_and_a_pass_at_its_limit() -> None:

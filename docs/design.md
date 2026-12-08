@@ -1645,7 +1645,14 @@ The price is five things.
 
 A component learns of a change the way a
 process watches a folder, by an event when a file changes, with S3's
-notifications as that event and no polling, apart from execution's kill switch pass, which the loop's ticker runs again while a pull it heard is owed, 2 seconds after a wait on a held lease as entry 28 of [2026-11-27](#2026-11-27) records, and 10 seconds after a pass that is not done, as entry 2 of [2026-12-01](#2026-12-01) records, the one read of monitoring's that [How a sort runs](halts-and-drills.md#how-a-sort-runs) limits, the supervisor's tick and each loop's read of its run's stop, which hold for slice 1, as `## Decisions` records for [2026-11-27](#2026-11-27), and execution's sync thread, which reads the broker, its decision's send result and the journal about once a minute between decisions, as entry 2 of [2026-12-08](#2026-12-08) records. The alternatives were a message
+notifications as that event and no polling, apart from four exceptions.
+
+1. Execution's kill switch pass, which the loop's ticker runs again while a pull it heard is owed. It runs 2 seconds after a wait on a held lease, as entry 28 of [2026-11-27](#2026-11-27) records, and 10 seconds after a pass that is not done, as entry 2 of [2026-12-01](#2026-12-01) records.
+2. The one read of monitoring's that [How a sort runs](halts-and-drills.md#how-a-sort-runs) limits.
+3. The supervisor's tick and each loop's read of its run's stop, which hold for slice 1, as `## Decisions` records for [2026-11-27](#2026-11-27).
+4. Execution's sync thread, which reads the broker, its decision's send result and the journal about once a minute between decisions, as entry 2 of [2026-12-08](#2026-12-08) records.
+
+The alternatives were a message
 from the writer and a timed check of the next key. A writer's message would
 reach only the readers it knew on its own host, and a timed check
 would cost a read every few seconds for each reader and still notice late. The

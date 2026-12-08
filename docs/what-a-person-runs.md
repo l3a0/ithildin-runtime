@@ -2257,6 +2257,7 @@ The drill runs from the laptop, in a weekday session where no other drill writes
 | close−20 | 20:40 UTC | 17:40 UTC | The session's decision, whose send result wakes the thread |
 | close−17 | 20:43 UTC | 17:43 UTC | The last moment to write the blob, so the page comes before the fault's end |
 | close−8 | 20:52 UTC | 17:52 UTC | The fault's end |
+| close−6 | 20:54 UTC | 17:54 UTC | Step 5's window opens |
 | close−4 | 20:56 UTC | 17:56 UTC | The last pass that may start |
 
 Before close−20, make a worktree of the commit shadow's release was built from, as that drill's opening steps say, and run step 2's check from it, so the check reads the blob as shadow will. Run the drill only where that commit's `read_drill` takes format 2, which `grep -c 'DRILL_FORMAT = 2' ../shadow-release-<commit>/src/ithildinruntime/execution/brokers/faults.py` shows by printing 1. However the drill ends, remove the worktree from the `main` checkout once it is over.
@@ -2283,15 +2284,15 @@ Before close−20, make a worktree of the commit shadow's release was built from
 4. **Expect the pages in this order.**
    1. Within 7 minutes of the write, from each of shadow's two execution instances, the page that execution's sync thread on that instance's container has finished no pass, naming the last pass's halt, that the broker's fills failed with `TimeoutError`. The two pages carry the containers `ithildin-execution-1` and `ithildin-execution-2`.
    2. No second page from either instance while the fault acts. The thread sends its alarm again each minute, and the forwarder pages one cause again only after 15 minutes, longer than the fault lasts.
-   3. From the fault's end, no new page. The forwarder holds a repeat for 15 minutes, and from close−4 every pass skips, so no page cannot by itself show that the thread recovered.
+   3. From the fault's end, no new page. The forwarder holds a repeat for 15 minutes, and from close−4 every pass skips, so a quiet phone does not by itself show that the thread recovered.
 
-5. **Check that a pass after the fault's end read the broker.** After close−4, list the thread's stored reads. A key whose time, after the decision's folder, is past close−8 is a pass after the fault's end that journaled news, such as the decision's fill that the failed reads held back. Where the send stage's own read had already journaled every fill, a recovered pass finds nothing new and stores nothing, so an empty list after close−8 shows nothing either way.
+5. **Count the thread's own alarm lines after the fault's end.** The thread sends its alarm again each minute while no pass finishes, and each send is an `ALARM` line in its execution unit's journal. A thread that recovered finishes a pass within a minute of close−8 and sends none from close−6. One whose reads still fail sends one a minute until close−4, when its passes start to skip. After close−4, on the VM, with the close−6 and close−4 times from the table, expect `0` for each instance.
 
    ```bash
-   aws s3 ls --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/execution/sync/
+   for i in 1 2; do echo "== execution $i"; sudo journalctl -u "ithildin-execution@$i" --since "<YYYY-MM-DD> <close−6 as HH:MM:SS> UTC" --until "<YYYY-MM-DD> <close−4 as HH:MM:SS> UTC" --output short-iso | grep -c 'execution.sync-late'; done
    ```
 
-Record with `--drill sync-late --session <YYYY-MM-DD> --outcome held --push arrived` where each instance paged once in step 4's time and nothing paged after the fault's end, and with `--outcome failed` otherwise, with `--push missing` where no page arrived. The note says when each page came, when the pages stopped, and whether step 5 found a read stored after close−8. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
+Record with `--drill sync-late --session <YYYY-MM-DD> --outcome held --push arrived` where each instance paged once in step 4's time and step 5 printed `0` for both, and with `--outcome failed` otherwise, with `--push missing` where no page arrived. The note says when each page came and what step 5 printed for each instance. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
 
 #### Drill the move flag on shadow
 
