@@ -211,3 +211,14 @@ def test_a_fresh_capture_that_is_not_stored_is_held_and_named() -> None:
     with pytest.raises(Halt):
         world.decision(stage="execution/send").fresh(fresh_key, Instrument, ONE)
     assert [ref.key for ref in world.storage.unstored()] == [fresh_key(1)]
+
+
+def test_no_read_reaches_a_later_decisions_files() -> None:
+    decision = World().decision()
+    later = AT + timedelta(minutes=1)
+    with pytest.raises(ValueError, match="after the decision's own time"):
+        decision.result("data", at=later)
+    with pytest.raises(ValueError, match="after the decision's own time"):
+        decision.entry("data", "snapshot.json", Instrument, at=later)
+    with pytest.raises(ValueError, match="not before the decision's own time"):
+        decision.earlier("execution/recover", AT)

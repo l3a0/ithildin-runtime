@@ -27,7 +27,9 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import (
+    RECOVER_STAGE,
     STRATEGIES,
+    VALUATION_OUTPUT,
     BlobRef,
     Halt,
     InstrumentId,
@@ -36,8 +38,11 @@ from ithildinruntime.core import (
     OrderType,
     StoreUnavailable,
     TimeInForce,
+    Valuation,
     caps_key,
+    decode_output,
     encode,
+    output_key,
     parse_strategy,
     release_key,
     sha256_of,
@@ -593,6 +598,126 @@ def _replayer(made: Replaying, **changes: object):
         "timer": made.timer,
     }
     return Replayer(**fields | changes)  # type: ignore[arg-type]
+
+
+# #183: a later decision of a session copies the session's valuation, and so does its replay
+
+
+def test_183_a_later_decision_in_a_session_matches_its_replay(made: Replaying) -> None:
+    from tests.support.trading import DEPLOYMENT, RUN
+
+    first = made.decide(0)
+    later = made.decide(0, after=timedelta(minutes=20))
+
+    def value(at: datetime) -> Valuation:
+        key = output_key(DEPLOYMENT, RUN, at, RECOVER_STAGE, VALUATION_OUTPUT)
+        (found,) = decode_output(made.made.store.get(key), Valuation).entries
+        return found
+
+    # Shadow's later recover copied the first decision's valuation.
+    assert value(later) == value(first)
+    spy = Changed(made.replayer)
+    one = only(made.compare(later, spy))
+    assert one.end is Compared.MATCHED, one.why
+    [inputs] = spy.seen
+    assert inputs.earlier == (first,)
+    # Without the first decision's files, the replayed recover halts where shadow's did not.
+    halts: list[tuple[tuple[str, str | None], ...]] = []
+
+    def judge(replayed: Replayed) -> DecisionCompared:
+        halts.append(replayed.halts)
+        return one
+
+    made.replayer(replace(inputs, earlier=()), lambda: None, judge)
+    (recovered,) = [why for name, why in halts[0] if name == RECOVER_STAGE]
+    assert recovered is not None and "is not stored, and stage execution/recover reads it" in (
+        recovered
+    )
+
+
+def test_183_a_replay_reads_past_a_halted_earlier_decision(made: Replaying) -> None:
+    from ithildinruntime.core import result_key
+    from tests.support.replication import LOOKBACK, cut
+    from tests.support.trading import DEPLOYMENT, RUN, _caps, _data, _run
+
+    m = made.made
+    # The session's first decision halts at recover on caps it cannot read.
+    held = cut(made.every_session, m.first, LOOKBACK)
+    _caps(m.store, caps_on(m.days[m.first]), made.written)
+    key = caps_key(ACCOUNT)
+    good = m.store.get(key)
+    m.store.replace_if_match(key, b"garbage", sha256_of(b"garbage"), m.store.head(key).etag)
+    _data(m.storage, held)
+    for name in m.order:
+        _run(m.storage, made.handlers[name], name, held.decision_at)
+    m.store.replace_if_match(key, good, sha256_of(good), m.store.head(key).etag)
+    first = held.decision_at
+    halted = m.storage.read_result(result_key(DEPLOYMENT, RUN, first, RECOVER_STAGE), first)
+    assert halted is not None and halted.halt is not None
+    # The second builds V, and the third copies it.
+    second = made.decide(0, after=timedelta(minutes=10))
+    third = made.decide(0, after=timedelta(minutes=20))
+
+    def value(at: datetime) -> Valuation:
+        key = output_key(DEPLOYMENT, RUN, at, RECOVER_STAGE, VALUATION_OUTPUT)
+        (found,) = decode_output(m.store.get(key), Valuation).entries
+        return found
+
+    assert value(third) == value(second)
+    spy = Changed(made.replayer)
+    one = only(made.compare(third, spy))
+    [inputs] = spy.seen
+    assert inputs.earlier == (first, second)
+    assert one.end is Compared.MATCHED, one.why
+
+
+def test_183_a_copied_valuation_rewritten_since_is_not_compared(made: Replaying) -> None:
+    from tests.support.trading import DEPLOYMENT, RUN
+
+    first = made.decide(0)
+    later = made.decide(0, after=timedelta(minutes=20))
+    key, store = (
+        output_key(DEPLOYMENT, RUN, first, RECOVER_STAGE, VALUATION_OUTPUT),
+        made.made.store,
+    )
+    store.replace_if_match(key, b"{}", sha256_of(b"{}"), store.head(key).etag)
+    one = only(made.compare(later))
+    assert one.end is Compared.UNCOMPARED
+    assert one.why.startswith(f"{key} has another SHA-256 than the")
+
+
+@pytest.mark.parametrize("times", [0, 2])
+def test_183_an_earlier_result_with_no_halt_listing_v_other_than_once_halts_the_replayed_recover(
+    made: Replaying, times: int
+) -> None:
+    from ithildinruntime.core import DecisionResult, decode, result_key
+    from tests.support.trading import DEPLOYMENT, RUN
+
+    first = made.decide(0)
+    later = made.decide(0, after=timedelta(minutes=20))
+    spy = Changed(made.replayer)
+    assert only(made.compare(later, spy)).end is Compared.MATCHED
+    [inputs] = spy.seen
+    # The first decision's result, damaged since, holds no halt and lists its valuation 0 or 2
+    # times.
+    store = made.made.store
+    key = result_key(DEPLOYMENT, RUN, first, RECOVER_STAGE)
+    stored = decode(store.get(key), DecisionResult)
+    value = output_key(DEPLOYMENT, RUN, first, RECOVER_STAGE, VALUATION_OUTPUT)
+    (ref,) = [r for r in stored.outputs if r.key == value]
+    others = tuple(r for r in stored.outputs if r.key != value)
+    damaged = encode(replace(stored, outputs=others + (ref,) * times))
+    store.replace_if_match(key, damaged, sha256_of(damaged), store.head(key).etag)
+    halts: list[tuple[tuple[str, str | None], ...]] = []
+
+    def judge(replayed: Replayed) -> DecisionCompared:
+        halts.append(replayed.halts)
+        return DecisionCompared(later, Compared.MATCHED, "")
+
+    # The replay copies the result alone, and its recover halts on it, as shadow's would.
+    made.replayer(inputs, lambda: None, judge)
+    (recovered,) = [why for name, why in halts[0] if name == RECOVER_STAGE]
+    assert recovered == f"{key} lists {value} {times} times, not once"
 
 
 # Test 5: each decision starts from shadow's journal at its own time
