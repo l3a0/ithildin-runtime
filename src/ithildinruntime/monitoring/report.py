@@ -32,8 +32,10 @@ The five figures each show on the report and page nothing of their own.
    over data's snapshot at the session's last decision, with that decision's
    time as `now`. The stress move is recover's stored caps held to the tracked
    records, with the risk stage's stored constraints.
-3. **The fall of the account's value from its peak**, over the valuation each
-   session's first recover stored and the report's own value at those marks.
+3. **The fall of the account's value from its peak**, over the valuation the
+   gate checked each session against, which the session's earliest recover that
+   stored one stored and every later one copied, and the report's own value at
+   those marks.
    The report records the peak of the stored valuations, so the next one reads
    only those stored since. A report that cannot read the previous one rebuilds
    the peak from the session of the journal's `opening` entry, and says so.
@@ -109,6 +111,7 @@ from ithildinruntime.core import (
     fall_from_peak,
     held,
     hold_to_record,
+    holds_value,
     load_sessions,
     mark,
     output_key,
@@ -512,32 +515,42 @@ class ReportStage:
     def _valuation(
         self, decision: StageDecision, sessions: SessionTable, day: date
     ) -> Valuation | Gap:
-        """The valuation the first recover of the session of `day` stored, or the gap of none.
+        """The valuation the gate checked the session of `day` against, or the gap of none.
 
-        A session whose run holds no decision, or whose first recover stored no
-        result or a halt, is a gap, which pages nothing, since that halt or the
-        check on a session that never started paged on its own route. A store
-        that refuses or does not answer a read halts.
+        It is the valuation of the session's earliest decision whose recover
+        stored one, which every later recover of the session copies. Where the
+        first recover stored no result or a halt, a later one built V, and this
+        reads that one. A session whose run holds no decision, or none of whose
+        recovers stored a valuation, is a gap, named by its first decision's
+        result. It pages nothing, since that halt or the check on a session that
+        never started paged on its own route. A store that refuses or does not
+        answer a read halts.
         """
         run, found = self._session_decisions(sessions, day)
         if not found:
             return Gap(day, f"no run of {day.isoformat()} holds a decision")
-        first = min(found)
-        key = result_key(self._deployment, run, first, RECOVER_STAGE)
-        result = self._storage.read_result(key, first)
-        if result is None:
-            return Gap(day, f"{key} is not stored")
-        if result.halt is not None:
-            return Gap(day, f"{key} holds a halt: {result.halt.reason}")
-        want = output_key(self._deployment, run, first, RECOVER_STAGE, VALUATION_OUTPUT)
-        listed = [ref for ref in result.outputs if ref.key == want]
-        if len(listed) != 1:
-            raise Halt(f"{key} lists {want} {len(listed)} times, not once")
-        file = self._storage.read_output(key, result, listed[0], first, Valuation)
-        if len(file.entries) != 1:
-            raise Halt(f"{want} holds {len(file.entries)} entries, not one")
-        decision.names(listed[0])
-        return file.entries[0]
+        gap: str | None = None
+        for at in sorted(found):
+            key = result_key(self._deployment, run, at, RECOVER_STAGE)
+            want = output_key(self._deployment, run, at, RECOVER_STAGE, VALUATION_OUTPUT)
+            result = self._storage.read_result(key, at)
+            if result is None or not holds_value(result, want):
+                if result is None:
+                    gap = gap or f"{key} is not stored"
+                elif result.halt is not None:
+                    gap = gap or f"{key} holds a halt: {result.halt.reason}"
+                else:
+                    raise Halt(f"{key} lists {want} 0 times, not once")
+                continue
+            listed = [ref for ref in result.outputs if ref.key == want]
+            if len(listed) != 1:
+                raise Halt(f"{key} lists {want} {len(listed)} times, not once")
+            file = self._storage.read_output(key, result, listed[0], at, Valuation)
+            if len(file.entries) != 1:
+                raise Halt(f"{want} holds {len(file.entries)} entries, not one")
+            decision.names(listed[0])
+            return file.entries[0]
+        return Gap(day, gap or f"no recover of {day.isoformat()} stored a valuation")
 
     def _no_broker(self, at: datetime) -> bool:
         """Whether recover stored, at the decision `at`, the halt that shadow builds no broker."""

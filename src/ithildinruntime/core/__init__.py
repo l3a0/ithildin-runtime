@@ -101,7 +101,7 @@ from .sessions import (
     require_utc,
     to_utc,
 )
-from .stages import StageDecision, StageRun
+from .stages import StageDecision, StageRun, holds_value
 from .storage import *  # noqa: F403
 from .storage import __all__ as _storage
 from .strategy import STRATEGIES, StrategyConfig, load_strategies, parse_strategy
@@ -176,6 +176,7 @@ __all__ = [
     "SessionTable",
     "StageDecision",
     "StageRun",
+    "holds_value",
     "Stopped",
     "StrategyConfig",
     "TARGET_OUTPUT",

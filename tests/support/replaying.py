@@ -19,7 +19,7 @@ under a row the run's table does not hold, which no handler of the run reads.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -132,10 +132,17 @@ class Replaying:
             limit=limit,
         )
 
-    def decide(self, n: int, caps: HardCaps | None = None) -> datetime:
-        """Run the decision `n` sessions after the first, with `caps` if given, giving its time."""
+    def decide(
+        self, n: int, caps: HardCaps | None = None, after: timedelta = timedelta(0)
+    ) -> datetime:
+        """Run the decision `n` sessions after the first, with `caps` if given, giving its time.
+
+        `after` moves the decision past the session's close, on the same bars, so a second
+        decision of one session reads what the first read.
+        """
         days, first = self.made.days, self.made.first
         held = cut(self.every_session, first + n, LOOKBACK)
+        held = replace(held, decision_at=held.decision_at + after)
         _caps(self.made.store, caps or caps_on(days[first + n]), self.written)
         _data(self.made.storage, held)
         for name in self.made.order:

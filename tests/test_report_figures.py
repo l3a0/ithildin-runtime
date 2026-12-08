@@ -474,6 +474,25 @@ def test_a_first_recover_that_halted_is_a_gap(world: World) -> None:
     assert len(figure_pages(world)) == 1
 
 
+def test_a_first_recover_that_halted_leaves_the_v_a_later_decision_built(world: World) -> None:
+    """#183: the report reads the V the session's later decision built, which the gate used."""
+    Account.in_world(world)
+    monday = Session(world, MON)
+    early = monday.at - timedelta(minutes=20)
+    runs = monday.runs
+    (last,) = runs.plan.decisions
+    runs.plan = replace(runs.plan, decisions=(replace(last, at=early), last))
+    runs.decisions = (early, monday.at)
+    monday.stored(value=101_000)
+    halted = HaltRecord("data's snapshot is stale", None, (), (), ())
+    made = DecisionResult(runs.header(RECOVER_STAGE, early), (), halted)
+    key = result_key(runs.plan.deployment, runs.run, early, RECOVER_STAGE)
+    world.storage.put_result(key, made)
+    report = monday.report()
+    assert report.fall is not None and report.fall.peak.value == D(101_000)
+    assert figure_pages(world) == []
+
+
 def test_a_valuation_the_store_refuses_leaves_the_fall_missing_and_pages(world: World) -> None:
     Account.in_world(world)
     monday = Session(world, MON).stored()

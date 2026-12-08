@@ -27,6 +27,8 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import (
+    RECOVER_STAGE,
+    VALUATION_OUTPUT,
     BlobRef,
     Halt,
     InstrumentId,
@@ -35,8 +37,11 @@ from ithildinruntime.core import (
     OrderType,
     StoreUnavailable,
     TimeInForce,
+    Valuation,
     caps_key,
+    decode_output,
     encode,
+    output_key,
     release_key,
     sha256_of,
 )
@@ -567,6 +572,41 @@ def _replayer(made: Replaying, **changes: object):
         "timer": made.timer,
     }
     return Replayer(**fields | changes)  # type: ignore[arg-type]
+
+
+# #183: a later decision of a session copies the session's valuation, and so does its replay
+
+
+def test_183_a_later_decision_in_a_session_matches_its_replay(made: Replaying) -> None:
+    from tests.support.trading import DEPLOYMENT, RUN
+
+    first = made.decide(0)
+    later = made.decide(0, after=timedelta(minutes=20))
+
+    def value(at: datetime) -> Valuation:
+        key = output_key(DEPLOYMENT, RUN, at, RECOVER_STAGE, VALUATION_OUTPUT)
+        (found,) = decode_output(made.made.store.get(key), Valuation).entries
+        return found
+
+    # Shadow's later recover copied the first decision's valuation.
+    assert value(later) == value(first)
+    spy = Changed(made.replayer)
+    one = only(made.compare(later, spy))
+    assert one.end is Compared.MATCHED, one.why
+    [inputs] = spy.seen
+    assert inputs.earlier == (first,)
+    # Without the first decision's files, the replayed recover halts where shadow's did not.
+    halts: list[tuple[tuple[str, str | None], ...]] = []
+
+    def judge(replayed: Replayed) -> DecisionCompared:
+        halts.append(replayed.halts)
+        return one
+
+    made.replayer(replace(inputs, earlier=()), lambda: None, judge)
+    (recovered,) = [why for name, why in halts[0] if name == RECOVER_STAGE]
+    assert recovered is not None and "is not stored, and stage execution/recover reads it" in (
+        recovered
+    )
 
 
 # Test 5: each decision starts from shadow's journal at its own time

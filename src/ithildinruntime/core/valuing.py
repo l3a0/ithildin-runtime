@@ -47,6 +47,7 @@ __all__ = [
     "position",
     "series_of",
     "session_close",
+    "session_series",
     "unstated_fields",
     "value_book",
     "worst_loss",
@@ -201,6 +202,20 @@ def session_close(snapshot: Snapshot, instrument: InstrumentId, session: date) -
     if all(bar.session != session for bar in bars):
         return None
     return _close(instrument, bars, session)
+
+
+def session_series(snapshot: Snapshot, instrument: InstrumentId, session: date) -> Series:
+    """The series of the instrument's one daily bar of `session`, checked as a mark's bar is.
+
+    It halts where the snapshot holds no such bar, or more than one.
+    """
+    found = [bar for bar in _daily(snapshot, instrument) if bar.session == session]
+    if len(found) != 1:
+        raise Halt(
+            f"{instrument} has {len(found)} daily bars for {session.isoformat()} in the snapshot "
+            f"of {snapshot.decision_at.isoformat()}, not one"
+        )
+    return series_of(found[0])
 
 
 def value_book(book: Book, snapshot: Snapshot, session: date) -> Valuation:

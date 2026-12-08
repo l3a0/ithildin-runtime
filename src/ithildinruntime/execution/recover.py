@@ -31,8 +31,11 @@ step` says why each comes where it does.
    is judged, and the entry of its end, and of each pending `row_cancel` whose id
    the broker no longer lists, journaled only where it settles.
 8. A second view, and `core.reconcile`. A difference holds the account.
-9. The hard caps.
-10. `caps.json`, `book.json`, `valuation.json` and the result.
+9. The session's valuation, where an earlier decision of the session stored it,
+   and whether each instrument it or the book holds is of one series in both
+   decisions' snapshots. The reads come before the first file is kept.
+10. The hard caps.
+11. `caps.json`, `book.json`, `valuation.json` and the result.
 
 A second attempt at one decision reads the broker again, and goes on from the
 first attempt's capture and from each file it stored. So the owner can rewrite the
@@ -80,19 +83,24 @@ from ithildinruntime.core import (
     Storage,
     Valuation,
     caps_key,
+    held,
+    holds_value,
     load_sessions,
     names_quote_fault,
     names_unconfirmed_snapshot,
     names_unstated_kind,
+    output_key,
     parse_caps,
     read_order_id,
     result_key,
+    session_series,
     value_book,
 )
 from ithildinruntime.journal import (
     OPEN,
     DecisionEntry,
     View,
+    earlier_in_session,
 )
 
 from .account import Account, broker_at
@@ -108,8 +116,6 @@ _FORMAT = 2
 # How long before the bound's own time the records and the fills are asked from, so one the
 # broker posts late is still fetched.
 _LATE = timedelta(days=1)
-# The issue that copies the first decision's valuation to a later one of its session.
-_SECOND = "#183"
 
 
 class _Item(Protocol):
@@ -213,8 +219,10 @@ class RecoverStage:
         book = view.book
         self._past_their_session([o for o in view.live.values() if o.state in OPEN], at, report)
 
+        # Read ahead of the first file kept, since a stage reads nothing after it writes.
+        copied = self._session_value(decision, book, view, snapshot, at)
         caps = self._caps(decision)
-        return (caps, *self._files(decision, book, view, snapshot, at))
+        return (caps, *self._files(decision, book, view, snapshot, at, copied))
 
     def _data_held(self, at: datetime, report: Callable[[], None]) -> str:
         """Hold the account on data's halt where its cause holds, and say what the halt adds.
@@ -348,7 +356,59 @@ class RecoverStage:
                     report,
                 )
 
-    # Steps 9 and 10
+    # Step 9
+
+    def _session_value(
+        self, decision: StageDecision, book: Book, view: View, snapshot: Snapshot, at: datetime
+    ) -> Valuation | None:
+        """V as the session's earliest decision that stored it did, or `None` where none did.
+
+        The journal's recover `read` entries name each earlier decision of the
+        session whose recover reached its read, and each recover journals its
+        read before it stores V. Their results are read oldest first, halted
+        ones included, up to the first that holds no halt and lists
+        `valuation.json`. A later decision copies that V rather than building
+        its own, so a fee or a broker's correction journaled between the two is
+        in the day's loss and the gate, and not folded into V.
+
+        Each instrument V or the book holds or works must be of one series in
+        both decisions' snapshots, at its bar of V's session. A change of series
+        between the two is in neither snapshot's own lookback, and would read as
+        a gain or a loss. So it halts, and halts every later decision of the
+        session, which compares with the same source.
+        """
+        run = self._run
+        stage = run.stage
+        for source in earlier_in_session(view.reads.values(), stage, at):
+            found = decision.earlier(stage, source)
+            key = output_key(run.deployment, run.run, source, stage, VALUATION_OUTPUT)
+            if not holds_value(found, key):
+                continue
+            value = decision.entry(stage, VALUATION_OUTPUT, Valuation, at=source)
+            then = decision.snapshot(self._data_stage, at=source)
+            for instrument in sorted({*value.positions, *held(book)}):
+                one = session_series(then, instrument, value.session)
+                two = session_series(snapshot, instrument, value.session)
+                if one != two:
+                    raise Halt(
+                        f"{instrument}'s bar for {value.session.isoformat()} is of {one} in the "
+                        f"snapshot of the decision at {source.isoformat()}, whose valuation this "
+                        f"decision copies, and of {two} in this decision's, so the two are of "
+                        "two series"
+                    )
+            return value
+        table = load_sessions()
+        session = table.opened_by(at)
+        before = table.before(session.day)
+        if view.sent_at is not None and view.sent_at > before.close:
+            raise Halt(
+                f"an order was sent at {view.sent_at.isoformat()}, after the close of "
+                f"{before.day.isoformat()}, and no earlier decision in the session of "
+                f"{session.day.isoformat()} stored the valuation that order was checked against"
+            )
+        return None
+
+    # Steps 10 and 11
 
     def _caps(self, decision: StageDecision) -> BlobRef:
         """The stored caps file, whose header names the owner's blob it was parsed from."""
@@ -365,17 +425,28 @@ class RecoverStage:
         return stored.ref
 
     def _files(
-        self, decision: StageDecision, book: Book, view: View, snapshot: Snapshot, at: datetime
+        self,
+        decision: StageDecision,
+        book: Book,
+        view: View,
+        snapshot: Snapshot,
+        at: datetime,
+        copied: Valuation | None,
     ) -> tuple[BlobRef, BlobRef]:
-        """`book.json` and `valuation.json`, each as first stored, and V from the stored book."""
+        """`book.json` and `valuation.json`, each as first stored.
+
+        V is the copy `copied` where an earlier decision of the session stored
+        it, and otherwise worked out from the stored book.
+        """
         # Worked out ahead of the book's own file, so a book nothing can value is not stored.
-        made = _value(book, view, snapshot, at)
+        made = _value(book, snapshot, at) if copied is None else copied
         kept = decision.keep(BOOK_OUTPUT, Book, book)
         if kept.entry != book:
             # An earlier attempt's, which the journal may have grown past and nothing else.
             if replace(kept.entry, replayed_through=book.replayed_through) != book:
                 raise Halt(f"{kept.ref.key} holds another book than the journal's")
-            made = _value(kept.entry, view, snapshot, at)
+            if copied is None:
+                made = _value(kept.entry, snapshot, at)
         value = decision.keep(VALUATION_OUTPUT, Valuation, made)
         if value.entry != made:
             raise Halt(f"{value.ref.key} holds another valuation than its book's")
@@ -431,19 +502,12 @@ def _stands(name: str, order: OrderRecord | None) -> str:
     return f"the order {name} is {order.state}, its sending stored {when}"
 
 
-def _value(book: Book, view: View, snapshot: Snapshot, at: datetime) -> Valuation:
-    """V at the close of the session before the decision's, built by the session's first recover.
+def _value(book: Book, snapshot: Snapshot, at: datetime) -> Valuation:
+    """V at the close of the session before the decision's, built where no earlier one stored it.
 
-    A recover is the first where no order was sent strictly after that close. One sent
-    at the close itself belongs to the session that closed.
+    `_session_value` halts first where an order was sent strictly after that
+    close and no earlier decision stored V. One sent at the close itself belongs
+    to the session that closed.
     """
     table = load_sessions()
-    session = table.opened_by(at)
-    before = table.before(session.day)
-    if view.sent_at is not None and view.sent_at > before.close:
-        raise Halt(
-            f"an order was sent at {view.sent_at.isoformat()}, after the close of "
-            f"{before.day.isoformat()}, so this is a second decision in the session of "
-            f"{session.day.isoformat()}, whose valuation {_SECOND} copies from the first"
-        )
-    return value_book(book, snapshot, before.day)
+    return value_book(book, snapshot, table.before(table.opened_by(at).day).day)
