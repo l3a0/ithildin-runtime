@@ -1527,8 +1527,8 @@ def test_the_change_drill_outcomes_quote_what_the_drill_prints() -> None:
     )
     assert "and no run judged together printed a line of the first two outcomes." in section
     assert (
-        "Where the run after a fix prints the same line again, that line counts as a line no run "
-        "can settle." in outcome[heads[2]]
+        "Where the run after a fix prints the same line again, or again prints no users line, "
+        "that counts as a line no run can settle." in outcome[heads[2]]
     )
 
     class Unreachable:
@@ -1641,7 +1641,10 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert "The drill is recorded as held only where every step held." in drill_section
     # A run from a checkout older than the user listing ends `exit 0` with every line
     # held, so each general rule and step 4 of a change count it as checking nothing.
-    assert "no line starting `held: every IAM user is simulated` too" in nothing
+    assert (
+        "a step 1 that ends `exit 0` with no line starting `held: every IAM user is simulated`"
+        in (nothing)
+    )
     assert "- A step held where it ends `exit 0` and the last item below does not cover it." in (
         drill_section
     )
@@ -1650,16 +1653,24 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "So does a latest run whose first command prints no `unrun` line and no line starting "
         "`held: every IAM user is simulated`" in change
     )
-    assert "or pull `main` where the run printed no such line, and run the drill again" in change
+    assert "where the first command printed no users line, pull `main`" in change
+    assert "or again prints no users line, that counts as a line no run can settle" in change
+    assert "leaving out an IAM user's name, as [Drill reading the broker key]" in change
     # A user's name never goes on a public issue, from any record of the drill.
-    assert "with an IAM user's name left out, because the issue is public." in drill_section
+    assert "with an IAM user's name left out" in drill_section
     assert (
         "A line or a note from this drill that goes on an issue leaves out an IAM user's name"
         in drill_section
     )
-    assert "naming none, for the owner to remove each user" in drill_section
+    assert (
+        "Wherever the drill runs, post that count on [#324]"
+        "(https://github.com/l3a0/ithildin-runtime/issues/324), naming no user, for the owner"
+        in drill_section
+    )
+    assert "Where a run from an up-to-date `main` still prints no such line" in drill_section
     assert "then `held: every IAM user is simulated: <n> listed`, then five" in drill_section
     assert "such as the push topic's or an IAM user's, it cannot tell" in page
+    assert "the push topic's name, an IAM user's name, the dead-man" in page
     assert "unless every such line got no answer" in drill_section
     attach = section("#### Attach each account's service control policy")
     four = attach[attach.index("4. **Wait the minutes") : attach.index("5. **Put shadow's file")]
@@ -1848,6 +1859,8 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         in two
     )
     assert "2. Any other line starting `unrun`, or a `FAILED` line that got no answer" in two
+    assert "Leave an IAM user's name out of it" in two
+    assert "So is a run with no line starting `held: every IAM user is simulated`" in two
     assert "aws sts get-caller-identity --profile ithildin-paper --query Account" in two
     assert "leaves out only execution's, by its full ARN" in one
     assert (
