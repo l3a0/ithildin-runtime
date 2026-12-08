@@ -337,6 +337,9 @@ class ExecutionWorker:
             run=run,
             release=release,
             config_hashes=dict(hashes),
+            runner=runner,
+            stops=stops,
+            strategies=table.strategies if self.send is not None else None,
         )
 
     def _key_alarm(self, alarm: Alarm) -> None:
@@ -451,7 +454,7 @@ class ExecutionWorker:
         if ending.is_set():
             return
         try:
-            faults = self.start(ending.is_set)
+            faults = self.start(ending.is_set, ending.wait)
         except Exception as error:
             # Its traceback goes to the host's journal, each line behind a mark, as the kill
             # switch's does, since a page carries no error's own words.

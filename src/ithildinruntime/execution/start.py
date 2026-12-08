@@ -8,7 +8,7 @@ at its first tick. docs/architecture/06-runtime.md's `### A restart before the
 data is ready` gives the reasoning, and `runtime/supervisor/deadline.py` the
 bound the supervisor gives this start, `START_SETTLE_LIMIT`.
 
-One start runs in five steps.
+One start runs in six steps.
 
 1. **It waits for the receive loop.** `ExecutionWorker.run` starts it on a
    thread of its own once `ReceiveLoop.wait_started` returns, so the loop has
@@ -49,18 +49,39 @@ One start runs in five steps.
    lookup, which the worker pages once. A lookup that
    leaves an order unsettled is no fault, because the supervisor's page names
    it at the bound, so one order reaches the owner as one page.
+6. **It takes over each of the run's own send stages whose runner is gone**,
+   once the lookups above are done. That is each decision up to the clock's
+   time whose send result is already stored, whose claim names a runner
+   `execution.runner.gone` reads as gone, and whose plan still holds an order
+   that is not sent or not settled, or an accepted leg whose partner was not
+   accepted. A send result stored first, such as the supervisor's halt once
+   an order in doubt passed its deadline, is never handed out again, so no
+   handler would reach that plan. `execution.send.take_over` settles it,
+   sending nothing, as the send handler's takeover does, and stores its
+   lookups as this start's own, at the decision taken over. It stores no
+   result, since one is stored. Its halt goes to standard error, its alarms
+   page as the handler's do, and a fault it meets is returned as step 5
+   says. While another handler holds the account's lease it waits, in this
+   thread, which no handler's poll serves, until the lease is free or the
+   process ends, and alarms past 70 seconds. A process handed no runner, and
+   a run whose table has no send stage, takes nothing over.
 
 Two instances that start together look the same order up twice, and the order
-path journals its end once, as it does for recover.
+path journals its end once, as it does for recover. Two that take one stage
+over are serialised by the account's lease, and the second finds what the
+first settled.
 """
 
 from __future__ import annotations
 
 import sys
+import threading
 from collections.abc import Callable
 from datetime import date, datetime
+from pathlib import Path
 
 from ithildinruntime.core import (
+    SEND_STAGE,
     START_STAGE,
     Broker,
     Clock,
@@ -69,15 +90,22 @@ from ithildinruntime.core import (
     Outage,
     StageKind,
     StageRun,
+    Stopped,
     Storage,
+    StrategyConfig,
+    claim_key,
     day_start,
     error_name,
+    result_key,
     start_lookup_key,
 )
-from ithildinruntime.journal import RowCancel
+from ithildinruntime.journal import NOT_SENT, RowCancel
 
 from .account import Account, broker_at
 from .alarms import NOT_SETTLED
+from .order_path import lone_legs
+from .runner import Runner, gone, read_claim
+from .send import take_over
 from .sync import keep_at
 
 __all__ = ["FORMAT", "StartSettle"]
@@ -87,6 +115,8 @@ FORMAT = 1
 
 # An order an earlier session can leave unsettled, which the start looks up.
 _LOOKED_UP = frozenset({OrderState.SENDING, OrderState.IN_DOUBT, OrderState.CANCEL_SENT})
+# An order of a gone runner's plan that a takeover still has to end or settle.
+_LEFT = frozenset({*NOT_SENT, *_LOOKED_UP})
 
 
 class StartSettle:
@@ -95,7 +125,10 @@ class StartSettle:
     `brokers` builds the broker for a decision's time, or is the `Halt` that
     says why this run has none. `decisions` are the plan's decision times, and
     `day` is the run's day, or `None` where no earlier session's order is
-    looked up, as in a backtest, whose run spans its days.
+    looked up, as in a backtest, whose run spans its days. `runner` is the
+    process's runner, `stops` the folder of each execution instance's stop
+    records, and `strategies` the run's, where its table has a send stage.
+    Without a runner or strategies the start takes no send stage over.
     """
 
     def __init__(
@@ -111,8 +144,15 @@ class StartSettle:
         run: str,
         release: str,
         config_hashes: dict[str, str],
+        runner: Runner | None = None,
+        stops: Path | None = None,
+        strategies: tuple[StrategyConfig, ...] | None = None,
     ) -> None:
         self._account = account
+        self._storage = storage
+        self._runner = runner
+        self._stops = stops
+        self._strategies = strategies
         self._brokers = brokers
         self._clock = clock
         self._decisions = tuple(sorted(decisions))
@@ -130,13 +170,28 @@ class StartSettle:
             config_hashes=config_hashes,
         )
 
-    def __call__(self, ending: Callable[[], bool] = lambda: False) -> tuple[str, ...]:
-        """Look up each order and cancel an earlier session left, and return each fault met.
+    def __call__(
+        self,
+        ending: Callable[[], bool] = lambda: False,
+        pause: Callable[[float], bool] | None = None,
+    ) -> tuple[str, ...]:
+        """Look up what an earlier session left, take over each gone runner's send stage of this
+        run, and return each fault met.
 
-        `ending` says the process is ending, and no further lookup starts once
-        it does. A fault that stops the start before its first lookup, such as
-        a journal that cannot be read, is the one fault returned.
+        `ending` says the process is ending, and no further lookup or takeover
+        starts once it does. `pause` waits up to its seconds while a takeover
+        waits on the account's lease, and returns whether the process is
+        ending. A fault that stops the earlier session's lookups before their
+        first, such as a journal that cannot be read, is the one fault of that
+        step.
         """
+        faults = self._earlier(ending)
+        if ending():
+            return faults
+        return (*faults, *self._taken_over(ending, pause or _sleeping(ending)))
+
+    def _earlier(self, ending: Callable[[], bool]) -> tuple[str, ...]:
+        """Steps 2 to 5 for what an earlier session left, returning each fault met."""
         if self._day is None or isinstance(self._brokers, Halt) or not self._decisions:
             return ()
         report = _quiet
@@ -209,6 +264,86 @@ class StartSettle:
             _looked(asked, f"the lookup of the broker's {broker}", faults)
         return tuple(faults)
 
+    def _taken_over(
+        self, ending: Callable[[], bool], pause: Callable[[float], bool]
+    ) -> tuple[str, ...]:
+        """Step 6: take over each of the run's send stages whose runner is gone."""
+        runner, strategies, brokers = self._runner, self._strategies, self._brokers
+        if runner is None or strategies is None or isinstance(brokers, Halt):
+            return ()
+        faults: list[str] = []
+        now = self._clock.now()
+        for at in self._decisions:
+            if at > now or ending():
+                break
+            try:
+                if not self._left(at, runner):
+                    continue
+                said = self._take(at, brokers, strategies, pause)
+            except Stopped:
+                break
+            except Outage as outage:
+                faults.append(outage.reason)
+            except Halt as halt:
+                faults.append(f"the takeover of the send stage at {at.isoformat()}: {halt.reason}")
+            except Exception as error:
+                faults.append(
+                    f"the takeover of the send stage at {at.isoformat()} raised {error_name(error)}"
+                )
+            else:
+                print(f"ithildin-execution: {said}", file=sys.stderr)
+        return tuple(faults)
+
+    def _left(self, at: datetime, runner: Runner) -> bool:
+        """Whether the send stage at `at` holds a result and a gone runner's plan to settle."""
+        storage, deployment, run = self._storage, self._deployment, self._run_name
+        if storage.read_result(result_key(deployment, run, at, SEND_STAGE), at) is None:
+            # The send handler's to take over, which the loop still hands out.
+            return False
+        data = storage.find_blob(claim_key(deployment, run, at))
+        if data is None or not gone(read_claim(data), runner, self._stops):
+            return False
+        view = self._account.view(_quiet)
+        seq = view.decided.get(at)
+        plan = () if seq is None else view.decisions[seq].orders
+        for order in plan:
+            found = view.orders.get(order.client_order_id)
+            if found is None or found.state in _LEFT:
+                return True
+        return bool(lone_legs(view, plan))
+
+    def _take(
+        self,
+        at: datetime,
+        brokers: Callable[[datetime], Broker],
+        strategies: tuple[StrategyConfig, ...],
+        pause: Callable[[float], bool],
+    ) -> str:
+        """Take the send stage at `at` over, and return its halt's reason, storing no result."""
+        account = self._account
+        decision = self._run.decision(at, _quiet)
+        path = account.path(broker_at(brokers, at, decision.names), _quiet)
+        started = self._clock.now()
+        keep = keep_at(
+            decision,
+            lambda n: start_lookup_key(self._deployment, self._run_name, at, started, n),
+        )
+        halt = take_over(
+            account,
+            path,
+            at,
+            key=claim_key(self._deployment, self._run_name, at),
+            keep=keep,
+            stage=START_STAGE,
+            strategies=strategies,
+            where=(self._deployment, self._run_name, at),
+            clock=self._clock,
+            report=_Paused(pause),
+            waited=lambda: None,
+            store=lambda made: made,
+        )
+        return halt.reason
+
     def _at(self) -> datetime:
         """The decision the broker is built for: the newest at or before now, or the first."""
         now = self._clock.now()
@@ -239,3 +374,26 @@ def _looked(look: Callable[[], str | None], what: str, faults: list[str]) -> Non
 
 def _quiet() -> None:
     """The start runs on no handler's thread, so nothing reads its progress."""
+
+
+class _Paused:
+    """The start's progress for a takeover's wait: it reports to nothing, and `pause` waits."""
+
+    def __init__(self, pause: Callable[[float], bool]) -> None:
+        self._pause = pause
+
+    def __call__(self) -> None:
+        """Nothing reads the start's progress."""
+
+    def wait_for_stop(self, timeout: float) -> bool:
+        return self._pause(timeout)
+
+
+def _sleeping(ending: Callable[[], bool]) -> Callable[[float], bool]:
+    """A pause that sleeps its seconds and then says whether the process is ending."""
+
+    def pause(timeout: float) -> bool:
+        threading.Event().wait(timeout)
+        return ending()
+
+    return pause

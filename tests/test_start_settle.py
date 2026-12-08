@@ -670,7 +670,7 @@ def test_a_start_that_raises_pages_once_and_the_loop_serves_a_pulled_switch(
     world.one_cancel()
     worker = world.worker()
 
-    def broken(ending: Callable[[], bool]) -> tuple[str, ...]:
+    def broken(ending: Callable[[], bool], pause: object = None) -> tuple[str, ...]:
         raise ValueError("a bug")
 
     worker.start = broken  # type: ignore[assignment,method-assign]

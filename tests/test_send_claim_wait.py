@@ -283,7 +283,9 @@ def test_a_claim_unreadable_at_first_is_read_again_and_its_gone_runner_halts(
     assert made.submits() == []
 
 
-def test_a_runner_gone_during_the_wait_halts_and_cancels_nothing(tmp_path: Path) -> None:
+def test_a_runner_gone_during_the_wait_is_taken_over_and_nothing_is_cancelled(
+    tmp_path: Path,
+) -> None:
     made = ready()
     stops = stops_of(tmp_path)
     stage = waiting(made, stops)
@@ -301,7 +303,8 @@ def test_a_runner_gone_during_the_wait_halts_and_cancels_nothing(tmp_path: Path)
     assert "holds another call's claim, whose runner is gone, so this one sends nothing" in (
         result.halt.reason
     )
-    # Nothing was sent, so there is nothing to cancel, and the halt cancels nothing of its own.
+    assert "its stage was taken over" in result.halt.reason
+    # Nothing was sent, so the takeover has nothing to cancel.
     assert made.submits() == []
 
 

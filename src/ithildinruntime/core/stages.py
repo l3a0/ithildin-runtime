@@ -276,7 +276,8 @@ class StageDecision:
         own bytes do not hang on which captures came before it in this attempt.
         In the send stage a second attempt waits or halts at its claim, so of a capture
         made once each attempt, such as the broker's read, only a takeover
-        (#211) reaches a number above 1.
+        that resumes the plan (#211) reaches a number above 1. The takeover of a
+        dead runner's stage (#571) reads no broker's account, only its lookups.
         """
         run = self._run
         data = encode_output(kind, OutputFile(self._header(), (entry,), False))
