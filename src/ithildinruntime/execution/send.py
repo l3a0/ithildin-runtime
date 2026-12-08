@@ -156,11 +156,13 @@ from ithildinruntime.core import (
     Valuation,
     broker_read_key,
     claim_key,
+    clear_step,
     encode,
     error_name,
     held,
     load_sessions,
     output_key,
+    pull_step,
     reconcile,
     require_quote,
     result_key,
@@ -205,6 +207,9 @@ POLL = 2.0
 # over, twice over. It alarms again each `REPEAT` it goes on waiting.
 WAITED_LONG = 2 * (PERIOD + LEASE_MARGIN).total_seconds()
 REPEAT = 3600.0
+# The kill switch entry the long wait's page tells a person to pull, so its clear ends this
+# cause alone.
+CLAIM_ENTRY = "claim-wait"
 
 
 class _Item(Protocol):
@@ -520,7 +525,7 @@ class SendStage:
             waited = self._clock.monotonic() - started
             if waited > WAITED_LONG and (alarmed is None or waited - alarmed >= REPEAT):
                 alarmed = waited
-                said = _waiting(key, at, read, claim, self._runner, waited)
+                said = _waiting(key, at, self._account.alias, read, claim, self._runner, waited)
                 self._account.alarm(CLAIM_WAIT_LONG(said, scope=key), report)
             report()
             if report.wait_for_stop(POLL):
@@ -1020,6 +1025,7 @@ _HANDLER = re.compile(r"[0-9a-f]{32}")
 def _waiting(
     key: str,
     at: datetime,
+    account: str,
     read: bool,
     claim: Claim | None,
     here: Runner | None,
@@ -1056,10 +1062,13 @@ def _waiting(
             )
     return (
         f"{key} holds {whose}. This call has waited {waited:.0f} seconds for its send result, "
-        "storing nothing. Pull the account's kill switch if a planned leg may rest unhedged, "
-        "which cancels every order resting in the account, other strategies' included, and "
-        "stops the runner before its next order, and look each planned order up in the "
-        f"broker's console{_cutoff(at)}"
+        "storing nothing. If a planned leg may rest unhedged, pull the account's kill switch at "
+        f"once, whatever the time, with {pull_step(account, CLAIM_ENTRY)}. It cancels every "
+        "order resting in the account, other strategies' included, and stops the runner before "
+        "its next order. Look each planned order up in the broker's console, and clear the "
+        f"entry with {clear_step(account, CLAIM_ENTRY)} once the decision's send result is "
+        "stored or its runner has stopped, and the console shows no leg resting unhedged"
+        f"{_cutoff(at)}, after which a closing-auction order may still fill"
     )
 
 

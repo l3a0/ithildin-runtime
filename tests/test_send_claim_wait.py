@@ -438,10 +438,12 @@ def long_page(made: SendWorld, stage) -> str:
 
 
 STEP = (
-    "storing nothing. Pull the account's kill switch if a planned leg may rest unhedged, which "
-    "cancels every order resting in the account, other strategies' included, and stops the "
-    "runner before its next order, and look each planned order up in the broker's console. "
-    "The platform's cancel cutoff is "
+    "storing nothing. If a planned leg may rest unhedged, pull the account's kill switch at "
+    f"once, whatever the time, with `ithildin switch pull --account {ACCOUNT} --name claim-wait`. "
+    "It cancels every order resting in the account, other strategies' included, and stops the "
+    "runner before its next order. Look each planned order up in the broker's console, and "
+    f"clear the entry with `ithildin switch clear --account {ACCOUNT} --name claim-wait "
+    "--reason <why>`"
 )
 
 
@@ -453,7 +455,11 @@ def test_the_long_wait_names_a_live_runner_on_this_vm(tmp_path: Path) -> None:
     assert "whose runner reads as alive" in page and STEP in page
     # The cutoff of the decision's own session, ten minutes before its close.
     cutoff = close_of(FULL) - timedelta(minutes=10)
-    assert f"{STEP}{cutoff:%Y-%m-%d %H:%M} UTC" in page
+    assert (
+        "once the decision's send result is stored or its runner has stopped, and the console "
+        f"shows no leg resting unhedged. The platform's cancel cutoff is {cutoff:%Y-%m-%d %H:%M} "
+        "UTC, after which a closing-auction order may still fill"
+    ) in page
 
 
 def test_the_long_wait_on_another_vms_claim_names_both_vms(tmp_path: Path) -> None:

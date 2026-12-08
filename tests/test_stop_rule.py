@@ -125,7 +125,10 @@ def _counted(tree: ast.AST, names: set[str], module: ast.AST | None = None) -> i
 
 
 def test_a_count_takes_in_a_name_imported_under_another_name() -> None:
-    module = ast.parse("from core import Stopped as Ended\n\ndef f():\n    raise Ended('now')\n")
+    module = ast.parse(
+        "from core import Stopped as Ended\nfrom x import wait_until as w\n\n"
+        "def f():\n    w()\n    raise Ended('now')\n"
+    )
     body = next(node for node in ast.walk(module) if isinstance(node, ast.FunctionDef))
     assert _counted(body, {"Stopped"}, module) == 1
     assert _counted(body, {"Stopped"}) == 0
