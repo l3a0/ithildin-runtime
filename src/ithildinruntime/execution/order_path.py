@@ -961,7 +961,8 @@ class TakenOver(NamedTuple):
     - `plan` is each order planned at the decision, as the journal held it before the lease was
       taken, so a takeover whose last read failed still names every leg it took over.
     - `cancelled` names each lone leg whose cancel the takeover set out to send, whatever came of
-      it.
+      it. A page reads it only where the journal was read after the last step, since a takeover
+      that could not read it names every leg anyway.
     """
 
     said: tuple[str, ...]

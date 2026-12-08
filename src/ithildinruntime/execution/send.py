@@ -181,7 +181,7 @@ from ithildinruntime.core import (
     result_key,
     to_utc,
 )
-from ithildinruntime.core.broker_step import leg_name, pair_step
+from ithildinruntime.core.broker_step import leg_name, pair_step, pulled_step
 from ithildinruntime.journal import DOUBTFUL, NOT_SENT, DecisionEntry, View
 
 from .account import Account, broker_at
@@ -214,9 +214,11 @@ OUTCOME_OUTPUT = "outcome"
 # leg's gate check comes after every earlier leg's send, and this is the order path's own bound
 # on one pass of a submit's checks. Nothing has measured a send yet, as #133's ruling says.
 MARGIN = timedelta(seconds=5)
-# The seconds between two polls of a call that waits on a live runner's claim.
+# The seconds between two polls of a call that waits on a live runner's claim, or of a takeover
+# that waits on the account's lease.
 POLL = 2.0
-# How long a call waits on a live runner's claim before it alarms: twice the lease's period
+# How long a call waits on a live runner's claim, or a takeover on the account's lease, before it
+# alarms: twice the lease's period
 # and its margin, 70 seconds, as `runtime.execution_worker.HELD_AFTER` is. That is one broker
 # call for a live send, and at most 35 seconds before a dead holder's lease can be taken
 # over, twice over. It alarms again each `REPEAT` it goes on waiting.
@@ -995,9 +997,10 @@ class SendStage:
         `Acknowledged` or `PartlyFilled`. A partner in doubt is settled once
         first, and one that settles as accepted leaves the pair whole. A
         partner still in doubt, rejected, lost, abandoned or unsent reads as not
-        accepted, and the in-doubt one is left to its own deadline. A leg that
-        filled has nothing to cancel. Each cancel is journaled first, its cause
-        the failing leg's newest entry, and no clock or cutoff reading stops it.
+        accepted, as `unhedged_legs` reads it, and the in-doubt one is left to
+        its own deadline. A leg that filled has nothing to cancel. Each cancel is
+        journaled first, its cause the failing leg's newest entry, and no clock
+        or cutoff reading stops it.
         What each says joins `said`, and the view after them is returned, with
         whether it was read after them. A store that stops answering ends the
         cancels, and the view read before it is returned, so the page still names
@@ -1235,6 +1238,14 @@ def _took_over(
     if took.said:
         reason = f"{reason}. The takeover: {'. '.join(took.said)}"
     added = ""
+    read: list[str | None] = []
+
+    def switch() -> str | None:
+        # Read once, and only where a page owes the switch's step.
+        if not read:
+            read.append(account.switched(report))
+        return read[0]
+
     for number, doubt in enumerate(doubts):
         alarm = TAKEN_OVER(
             f"{doubt}, after the takeover of {key}, whose runner is gone",
@@ -1249,6 +1260,12 @@ def _took_over(
         cancelled = [
             o for o in plan if o.strategy == strategy and o.client_order_id in took.cancelled
         ]
+        unanswered = _unanswered(plan, view, strategy, took.tried) if step else []
+        state = switch() if unanswered else None
+        if state is not None:
+            # A cancel with no answer may be the kill switch's, of a leg of a whole pair, so the
+            # step is the switch's own, as the supervisor's page for a late cancel gives it.
+            step = _pulled(unanswered, state, at)
         if step:
             alarm = TAKEN_OVER(
                 f"{account.site(step)}. After the takeover of {key}, whose runner is gone, "
@@ -1257,19 +1274,23 @@ def _took_over(
             )
             added = account.alarm(alarm, report) or added
         elif started and cancelled:
-            named = "; ".join(_what(order, order.client_order_id) for order in cancelled)
+            named = "; ".join(_what(order, _shown(view, order)) for order in cancelled)
             check = (
                 "On the broker's site, check that the pair stands as meant, since a leg cancelled "
                 "on purpose leaves its partner reading as lone"
             )
             alarm = TAKEN_OVER(
-                f"The start took over {key}, whose runner is gone, and cancelled {named}, each "
-                f"an accepted leg of {strategy} whose partner was not accepted. "
+                f"The start took over {key}, whose runner is gone, and set out to cancel {named}, "
+                f"each an accepted leg of {strategy} whose partner was not accepted. "
                 f"{account.site(check)}. The legs stand so: {standing}",
                 scope=f"{key}#{strategy}",
             )
             added = account.alarm(alarm, report) or added
-    after = f"{key} held another call's claim, whose runner is gone"
+    after = (
+        f"{key} named a runner that is gone, after the stage's result was stored"
+        if started
+        else f"{key} held another call's claim, whose runner is gone"
+    )
     unread = view is not None and at not in view.decided
     loss = _loss_words(account, where, strategies, reason, after, report, unread)
     return Halt(f"{reason}{loss}{added}")
@@ -1427,6 +1448,46 @@ def _step(
         and (one.state is OrderState.CANCEL_SENT or one.intent.client_order_id in tried)
     ]
     return _by_hand(names, at, unanswered)
+
+
+def _unanswered(
+    orders: tuple[OrderIntent, ...], view: View | None, strategy: str, tried: tuple[str, ...]
+) -> list[str]:
+    """Each leg of `strategy` whose cancel has no answer, as a step names it.
+
+    A leg counts where the journal holds it `CancelSent`, or where the takeover
+    tried its cancel and holds no answer, as `_step` counts them.
+    """
+    names = []
+    for order in orders:
+        if order.strategy != strategy:
+            continue
+        found = None if view is None else view.orders.get(order.client_order_id)
+        pending = found is not None and found.state is OrderState.CANCEL_SENT
+        if pending or order.client_order_id in tried:
+            names.append(_what(order, _shown(view, order)))
+    return names
+
+
+def _pulled(names: list[str], state: str, at: datetime) -> str:
+    """The kill switch's step for the legs `names`, whose cancels have no answer."""
+    every = pulled_step(" and ".join(names))
+    if state == "pulled":
+        said = f"The account's kill switch is pulled, so {every}"
+    else:
+        # Any answer but no such blob reads as pulled, as `core.read_kill_switch` says.
+        said = (
+            f"The account's kill switch could not be read ({state}), which reads as pulled, "
+            f"so {every}"
+        )
+    return f"{said}{_cutoff(at)}"
+
+
+def _shown(view: View | None, order: OrderIntent) -> str:
+    """The id a person finds a leg by at the broker's site: the broker's, else the platform's."""
+    found = None if view is None else view.orders.get(order.client_order_id)
+    broker = None if found is None else found.broker_order_id
+    return order.client_order_id if broker is None else str(broker)
 
 
 def _unread_step(

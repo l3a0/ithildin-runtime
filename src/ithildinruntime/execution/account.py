@@ -41,6 +41,8 @@ from ithildinruntime.core import (
     Storage,
     StoreError,
     StrategyConfig,
+    SwitchUnreadable,
+    read_kill_switch,
 )
 from ithildinruntime.core.broker_step import site_step
 from ithildinruntime.journal import (
@@ -292,6 +294,20 @@ class Account:
         except StoreError as error:
             what = f"the account's halts could not be listed to journal them: {code_of(error)}"
             raise shared.outage(what) from None
+
+    def switched(self, report: Callable[[], None]) -> str | None:
+        """`"pulled"`, the reason the account's kill switch could not be read, or `None`.
+
+        Any answer but no such blob reads as pulled, by `core.read_kill_switch`,
+        as the supervisor's own read of it says.
+        """
+        shared = self._held()
+        try:
+            found = read_kill_switch(shared.store, shared.account, self.tries(report))
+        except SwitchUnreadable as unread:
+            # The error's type alone, since a store's own words reach no page.
+            return f"kill switch unreadable: {type(unread.error).__name__}"
+        return None if found is None else "pulled"
 
     def tries(self, report: Callable[[], None]) -> Tries:
         """The account's patience with a store, calling `report` between tries."""
