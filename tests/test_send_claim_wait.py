@@ -441,9 +441,11 @@ STEP = (
     "storing nothing. If a planned leg may rest unhedged, pull the account's kill switch at "
     f"once, whatever the time, with `ithildin switch pull --account {ACCOUNT} --name claim-wait`. "
     "It cancels every order resting in the account, other strategies' included, and stops the "
-    "runner before its next order. Look each planned order up in the broker's console, and "
-    f"clear the entry with `ithildin switch clear --account {ACCOUNT} --name claim-wait "
-    "--reason <why>`"
+    "runner before its next order. Look each planned order up in the broker's console. Once the "
+    "decision's send result is stored or its runner has stopped, and the console shows no leg "
+    "resting unhedged, clear the entry with "
+    f"`ithildin switch clear --account {ACCOUNT} --name claim-wait --reason <why>`, which on "
+    "paper waits until the owner has read a passing record of the `named-pulls` drill"
 )
 
 
@@ -456,9 +458,8 @@ def test_the_long_wait_names_a_live_runner_on_this_vm(tmp_path: Path) -> None:
     # The cutoff of the decision's own session, ten minutes before its close.
     cutoff = close_of(FULL) - timedelta(minutes=10)
     assert (
-        "once the decision's send result is stored or its runner has stopped, and the console "
-        f"shows no leg resting unhedged. The platform's cancel cutoff is {cutoff:%Y-%m-%d %H:%M} "
-        "UTC, after which a closing-auction order may still fill"
+        f"{STEP}. The platform's cancel cutoff is {cutoff:%Y-%m-%d %H:%M} UTC, after which a "
+        "closing-auction order may still fill"
     ) in page
 
 

@@ -1065,9 +1065,9 @@ def _waiting(
         "storing nothing. If a planned leg may rest unhedged, pull the account's kill switch at "
         f"once, whatever the time, with {pull_step(account, CLAIM_ENTRY)}. It cancels every "
         "order resting in the account, other strategies' included, and stops the runner before "
-        "its next order. Look each planned order up in the broker's console, and clear the "
-        f"entry with {clear_step(account, CLAIM_ENTRY)} once the decision's send result is "
-        "stored or its runner has stopped, and the console shows no leg resting unhedged"
+        "its next order. Look each planned order up in the broker's console. Once the "
+        "decision's send result is stored or its runner has stopped, and the console shows no "
+        f"leg resting unhedged, clear the entry with {clear_step(account, CLAIM_ENTRY)}"
         f"{_cutoff(at)}, after which a closing-auction order may still fill"
     )
 
