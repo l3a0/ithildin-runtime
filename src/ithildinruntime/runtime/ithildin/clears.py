@@ -237,7 +237,7 @@ def _matched_past_hold(
         f"of deployment {account.deployment} {reached}. The clear waits for {waits}, so {strategy} "
         "trades only once each request made before the hold is judged. The match stops below a "
         "request still in flight, an order in doubt, a cancel not settled or a day order whose "
-        "decision's send result is not stored, and below "
+        "decision has an acknowledged order and no stored send result, and below "
         "everything where it could not run, which its own alarm names. Run the clear again "
         "once a later run of the supervisor's match has passed it"
     )
