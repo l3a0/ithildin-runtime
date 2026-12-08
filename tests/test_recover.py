@@ -2381,10 +2381,17 @@ def test_183_a_change_of_series_between_the_two_halts_beside_a_run_with_none() -
     assert again.halt is not None and "so the two are of two series" in again.halt.reason
 
 
-@pytest.mark.parametrize("change", ["doubled", "one cent"])
+CHANGES: dict[str, Callable[[D], D]] = {
+    "doubled": lambda c: c * 2,
+    "one cent up": lambda c: c + D("0.01"),
+    "one cent down": lambda c: c - D("0.01"),
+}
+
+
+@pytest.mark.parametrize("change", list(CHANGES))
 def test_183_a_close_of_vs_session_replaced_since_halts(change: str) -> None:
     world = two_decisions(10)
-    step = (lambda c: c * 2) if change == "doubled" else (lambda c: c + D("0.01"))
+    step = CHANGES[change]
     bars = tuple(
         replace(bar, close=step(bar.close)) if bar.session == DAYS[1] else bar
         for bar in world.bars(GLD, LATER)
