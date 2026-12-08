@@ -142,7 +142,7 @@ class OpeningEntry:
 
 @dataclass(frozen=True)
 class ReadEntry:
-    """The stored file that holds a broker read, named before any value in it is used.
+    """The stored file that holds a broker read, named before any value in it changes the journal.
 
     `at` is when the read was made.
     """

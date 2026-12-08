@@ -27,7 +27,7 @@ from ithildinruntime.core import (
     output_key,
     result_key,
 )
-from ithildinruntime.runtime.loop import Item, LoopFailed, ReceiveLoop
+from ithildinruntime.runtime.loop import Beside, Item, LoopFailed, ReceiveLoop
 from tests.support.clocks import never_asked
 from tests.support.queues import (
     COMPONENTS,
@@ -123,6 +123,60 @@ def test_a_handler_that_raises_halts_its_decision_while_another_finishes_its_own
         assert part in reason
     assert alarms.reasons == [reason]
     assert store.read_result(first, FIRST).halt is None
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["heard", "raising"])
+def test_the_worker_beside_the_loop_hears_each_tick_and_each_stored_result(
+    tmp_path, raises: bool
+) -> None:
+    """#581: execution's sync thread hears the loop's ticker and each result it stores.
+
+    A halt's result is told too. A hook that raises stops neither the ticker
+    nor the handler, so both decisions' results are still stored.
+    """
+    alarms = Alarms()
+    holder: dict = {}
+    ticks: list[float] = []
+    told: list[tuple[str, datetime]] = []
+
+    def tick(now: float) -> None:
+        ticks.append(now)
+        if raises:
+            raise RuntimeError("the tick broke")
+
+    def stored(stage: str, at: datetime) -> None:
+        told.append((stage, at))
+        if raises:
+            raise RuntimeError("the word broke")
+
+    def alpha(item: Item, report):
+        if item.decision_at == FIRST + timedelta(minutes=1):
+            raise Halt("the stand-in model halted")
+        return handlers(holder["store"], holder["plan"], Calls())["alpha"](item, report)
+
+    folder = Folder(tmp_path / "store", tmp_path / "queues")
+    the_plan = plan(2)
+    store = storage(folder.store(), alarms)
+    holder.update(store=store, plan=the_plan)
+    made = loop(
+        "alpha",
+        the_plan=the_plan,
+        queue=folder.queue("alpha"),
+        store=store,
+        bucket=folder.bucket,
+        alarms=alarms,
+        handlers_by_stage={"alpha": alpha},
+        beside=Beside(tick=tick, stored=stored),  # type: ignore[arg-type]
+    )
+    keys = [result_key(DEPLOYMENT, RUN, d.at, "alpha") for d in the_plan.decisions]
+    with running({"alpha": made}) as started:
+        _feed(store, the_plan)
+        assert started.wait_for(lambda: all((folder.root / k).exists() for k in keys), 10)
+        assert started.wait_for(lambda: len(ticks) >= 3, 10)
+    assert sorted(told) == [("alpha", d.at) for d in the_plan.decisions]
+    # The ticker hands on the loop's own monotonic readings, in order.
+    assert ticks == sorted(ticks) and len(set(ticks)) == len(ticks)
+    assert store.read_result(keys[1], the_plan.decisions[1].at).halt is not None
 
 
 def test_a_handler_that_raises_halt_stores_it_without_an_alarm(tmp_path) -> None:

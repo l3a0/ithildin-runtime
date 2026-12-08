@@ -167,6 +167,14 @@ How the loop runs, in order.
     runs or is owed a run, and a drain returns it unless the last run was done.
     No check starts it, and a stage handler that raises `core.Waiting` halts
     its decision as an error it did not handle.
+14. **A worker may run work of its own beside the loop**, `Beside`, which #581
+    builds for execution's sync thread. Its `tick` is called on each tick with
+    the timer's monotonic reading, so a check of how long that work has gone
+    without finishing measures on the loop's own clock. Its `stored` is called
+    with the stage and the decision once a result is stored, a halt's too, so
+    that work can wake at once. Each is the worker's to keep short, and what
+    either raises goes to standard error and stops neither the ticker nor the
+    handler that stored the result.
 
 Every limit is measured on the timer's monotonic reading.
 """
@@ -174,6 +182,7 @@ Every limit is measured on the timer's monotonic reading.
 from __future__ import annotations
 
 import asyncio
+import sys
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -218,7 +227,7 @@ from .alarms import (
 )
 from .table import Stage, Table, routes
 
-__all__ = ["Handler", "Item", "Kept", "KeptHandler", "LoopFailed", "ReceiveLoop"]
+__all__ = ["Beside", "Handler", "Item", "Kept", "KeptHandler", "LoopFailed", "ReceiveLoop"]
 
 # SQS hands at most ten messages to one receive.
 _MOST_PER_RECEIVE = 10
@@ -292,6 +301,19 @@ class Kept:
     held_after: float = 70.0
     again_after: float = 10.0
     wake_after: float = 2.0
+
+
+@dataclass(frozen=True)
+class Beside:
+    """What a worker runs beside the loop, as the module docstring's item 14 says.
+
+    - `tick` is called on each tick with the timer's monotonic reading.
+    - `stored` is called with a stage's name and a decision's time once the
+      loop has stored that stage's result for that decision.
+    """
+
+    tick: Callable[[float], None]
+    stored: Callable[[str, datetime], None]
 
 
 class LoopFailed(Exception):
@@ -411,6 +433,7 @@ class ReceiveLoop:
         deaf_after: float = 60.0,
         stop_key: str | None = None,
         kept: Kept | None = None,
+        beside: Beside | None = None,
     ) -> None:
         stages = table.stages_of(component)
         if not stages:
@@ -492,6 +515,8 @@ class ReceiveLoop:
         # The handler kept for a control blob, and its state.
         self._kept = kept
         self._kept_run = _KeptRun() if kept is not None else None
+        # What the worker runs beside the loop, if anything.
+        self._beside = beside
 
     # Running and stopping
 
@@ -1330,6 +1355,8 @@ class ReceiveLoop:
                 raise _Fatal(f"the halt for {self._key(item)} was not stored") from second
         with self._stored_lock:
             self._stored.add((item.stage, item.decision_at))
+        if (beside := self._beside) is not None:
+            _told("the worker's word on a result", beside.stored, item.stage, item.decision_at)
 
     def _keep_halt(self, item: Item, halt: DecisionResult) -> None:
         with self._stored_lock:
@@ -1516,6 +1543,8 @@ class ReceiveLoop:
                     running.extending = True
                     self._spawn(self._extend(running))
             self._tick_kept(now)
+            if (beside := self._beside) is not None:
+                _told("the worker's tick", beside.tick, now)
             if self._stop_key is not None and now - self._read_stop_at >= self._extend_every:
                 self._spawn(self._read_stop())
             if not self._retrying and now - self._retried >= self._extend_every:
@@ -1574,6 +1603,14 @@ class ReceiveLoop:
             await self._in_io(self._storage.retry_held)
         finally:
             self._retrying = False
+
+
+def _told(what: str, call: Callable[..., None], *args: object) -> None:
+    """Run a worker's call beside the loop, writing what it raises to standard error alone."""
+    try:
+        call(*args)
+    except Exception as error:
+        print(f"{what} raised {_said(error)}", file=sys.stderr)
 
 
 def _said(error: BaseException) -> str:
