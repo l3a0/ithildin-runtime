@@ -360,9 +360,9 @@ def stage_table(strategies: Iterable[StrategyConfig]) -> Table:
         DATA_ROW,
         *alpha_rows(strategies),
         *cost_rows(strategies),
+        RECOVER_ROW,
         RISK_ROW,
         portfolio_row(strategies),
-        RECOVER_ROW,
         SEND_ROW,
     )
     # The read after the close comes after monitoring's row, which reads none of its results,
