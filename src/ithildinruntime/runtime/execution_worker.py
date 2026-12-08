@@ -738,8 +738,9 @@ class _Shadow:
     a cancel.
 
     The blob names only lost cancel confirmations, each ending at its own
-    time, as `read_drill` says, so a restarted worker, whose log has a new writer,
-    reads the same faults and ends them at the same time.
+    time, and orders that rest unfilled, as `read_drill` says, so a restarted
+    worker, whose log has a new writer, reads the same faults and ends them at
+    the same time.
     """
 
     def __init__(

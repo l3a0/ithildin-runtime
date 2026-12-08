@@ -372,6 +372,20 @@ def lost_and_looked_up() -> tuple[Journal, str, int, int]:
     return journal, name, first, add(journal, LOOKED)
 
 
+@pytest.mark.parametrize("route_", ["CancelSent", "CancelSent part"])
+def test_a_refused_cancel_keeps_the_acknowledgements_time(route_: str) -> None:
+    """The outcome match counts a day order's window from `acked_at`, so a refusal moves none."""
+    journal, name = at(route_)
+    assert journal.view().orders[name].acked_at == AT
+    later = AT + timedelta(minutes=3)
+    _, view = journal.record(
+        journal.view(), cancel_refused(name, newest_cancel(journal, name)), later
+    )
+    order = view.orders[name]
+    assert order.state in {OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED}
+    assert order.acked_at == AT
+
+
 def test_310_a_repeat_after_the_switchs_lookup_keeps_the_clock() -> None:
     """Item 5: a resend of a cancel still pending never resets its deadline's clock."""
     journal, name, _, looked = lost_and_looked_up()
