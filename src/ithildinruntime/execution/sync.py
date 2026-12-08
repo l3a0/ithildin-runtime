@@ -35,7 +35,6 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
-from decimal import Decimal
 
 from ithildinruntime.core import (
     ACCOUNT_OUTPUT,
@@ -72,7 +71,7 @@ from ithildinruntime.journal import (
 )
 
 from .account import Account, StageRecord
-from .order_path import OrderPath, copy_differs
+from .order_path import OrderPath, copy_differs, ended_entry
 from .outside import fill_entry, load_ranges, order_entry, record_entry
 
 __all__ = [
@@ -92,7 +91,6 @@ __all__ = [
 
 # How many numbers one entry may lose to another writer.
 _NUMBERS = 100
-_ZERO = Decimal(0)
 # An order the broker has, as the journal's own groups of states give it, and every other
 # state that has not ended, which only a lookup, a person or recover's settling moves on.
 # A state no group names is unsettled, so it halts rather than being looked up.
@@ -414,12 +412,9 @@ def _end_entry(name: str, order: OrderRecord, ack: Ack, key: str) -> ExpiredEntr
     broker = order.broker_order_id
     if ack.broker_order_id != broker or copy_differs(order.intent, copy, broker):
         raise Halt(f"{what}, and its lookup found another order, as {key}")
-    raw, cut = ack.raw[:RAW_LIMIT], len(ack.raw) > RAW_LIMIT
-    if copy.state is BrokerState.EXPIRED:
-        return ExpiredEntry(name, copy.filled, raw, cut, ack.received_at)
-    if copy.state is BrokerState.REJECTED and copy.filled == _ZERO:
-        reason = "the broker rejected it after it had taken it"
-        return RejectedEntry(name, reason, raw, cut, ack.received_at)
+    ended = ended_entry(name, copy, ack.raw[:RAW_LIMIT], len(ack.raw) > RAW_LIMIT, ack.received_at)
+    if ended is not None:
+        return ended
     state = copy.state.value if isinstance(copy.state, BrokerState) else "in no state"
     raise Halt(f"{what}, and its lookup says {state} with {copy.filled} filled, as {key}")
 

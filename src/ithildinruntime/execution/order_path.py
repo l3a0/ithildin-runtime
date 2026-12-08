@@ -64,9 +64,12 @@ where only the broker moves it on, in this order.
    kind keeps it in doubt. One row that `copy_differs` finds no difference in is
    looked up by the broker's id, and that answer is stored and named the same
    way. A match journals the `ack`, unless a takeover named the order late
-   under an older lease, whose `ack` the fold refuses, so it halts. Any other
-   row, more than one, or a lookup that disagrees is journaled as an
-   `unmatched_order` and halts.
+   under an older lease, whose `ack` the fold refuses, so it halts. A match
+   whose copy shows the order rejected with nothing filled journals the `ack`
+   and then `rejected`, from the same answer's bytes and time, since the
+   broker took the order and then rejected it. One that shows it rejected with
+   a fill keeps it in doubt and halts. Any other row, more than one, or a
+   lookup that disagrees is journaled as an `unmatched_order` and halts.
 
 **What a person reads holds none of a broker's text.** A reason, an alarm and a
 halt name the order, the step and an error's type or a store's code. Two things
@@ -247,6 +250,7 @@ __all__ = [
     "Unstored",
     "cancel_entry",
     "copy_differs",
+    "ended_entry",
     "judged",
     "unhedged_legs",
     "quietly",
@@ -697,6 +701,12 @@ def _now(order: OrderRecord) -> str:
     """An order's state, with the broker's id where the journal holds one."""
     broker = order.broker_order_id
     return f"{order.state}" if broker is None else f"{order.state}, as the broker's {broker}"
+
+
+def _unheld(view: View, name: str, record: Record) -> Record | None:
+    """`record`, or `None` where the journal already shows what it says of the order `name`."""
+    order = view.orders.get(name)
+    return None if order is not None and _holds(order, record) else record
 
 
 def _holds(order: OrderRecord, record: Record) -> bool:
@@ -1277,7 +1287,16 @@ class OrderPath:
     def _looked_up(
         self, name: str, keep: Callable[[OrderLookup], BlobRef], stage: str, at: datetime
     ) -> tuple[OrderState, str]:
-        """Find an order in doubt in the broker's list, then look it up by the broker's id."""
+        """Find an order in doubt in the broker's list, then look it up by the broker's id.
+
+        A copy that matches journals the `ack`. Where `ended_entry` reads the
+        copy as rejected with nothing filled, a `rejected` follows it, built from
+        the same answer, so the order leaves the book in one settle. An `expired`
+        is left to sync, which reads the fills the book checks it against. Each
+        entry is skipped where the journal already shows it, as another writer
+        may have appended it, and a `rejected` the fold refuses halts naming the
+        stored lookup. A rejected copy with a fill keeps the order in doubt.
+        """
         view = self._view()
         order = view.orders[name]
         sent = order.sent_at
@@ -1360,8 +1379,24 @@ class OrderPath:
             raise self._unmatched((copy,), seq, f"{what}, as {ref.key}")
         if raw is None or came is None:
             raise Halt(f"the lookup of {name} is not plain bytes at a UTC time, as {ref.key}")
-        entry = AckEntry(name, broker, raw[:RAW_LIMIT], len(raw) > RAW_LIMIT, came)
-        return self._journaled(name, lambda v: entry), ""
+        raw, cut = raw[:RAW_LIMIT], len(raw) > RAW_LIMIT
+        ended = ended_entry(name, copy, raw, cut, came)
+        if copy.state is BrokerState.REJECTED and not isinstance(ended, RejectedEntry):
+            raise Halt(
+                f"the lookup of {name} by the broker's {broker} shows it rejected with "
+                f"{copy.filled} filled, as {ref.key}, so it stays in doubt. The account stays "
+                "halted and the owner rules on it"
+            )
+        entry = AckEntry(name, broker, raw, cut, came)
+        state = self._journaled(name, lambda v: _unheld(v, name, entry))
+        if not isinstance(ended, RejectedEntry):
+            # A lookup reads no fills, so an `expired` it cannot check against them is sync's.
+            return state, ""
+        try:
+            return self._journaled(name, lambda v: _unheld(v, name, ended)), ""
+        except Halt as halt:
+            # A refused entry is never stored, so the fold's halt cannot name the lookup itself.
+            raise Halt(f"{halt.reason}, as {ref.key}") from None
 
     def _kept(
         self, keep: Callable[[OrderLookup], BlobRef], found: OrderLookup, stage: str, at: datetime
@@ -3573,6 +3608,27 @@ def copy_differs(
     else:
         pairs.append(("broker_order_id", is_broker_id(copy.broker_order_id), True))
     return [name for name, one, other in pairs if one != other]
+
+
+def ended_entry(
+    name: str, copy: BrokerOrder, raw: bytes, cut: bool, came: datetime
+) -> RejectedEntry | ExpiredEntry | None:
+    """The end entry a broker's copy of the order `name` shows it came to, or `None` where none.
+
+    It is the one rule from a copy's state to an order's end, which a lookup of
+    an order in doubt and sync's lookup of an order the broker no longer lists
+    both run, once each has judged the copy the order's own. An `expired` copy
+    comes to `expired` with its filled quantity, and a `rejected` copy with
+    nothing filled to `rejected`, since the broker took the order and then
+    rejected it. A copy in any other state, a `rejected` one with a fill
+    included, comes to none. `raw`, `cut` and `came` are the answer's bytes as
+    the journal keeps them and when it came.
+    """
+    if copy.state is BrokerState.EXPIRED:
+        return ExpiredEntry(name, copy.filled, raw, cut, came)
+    if copy.state is BrokerState.REJECTED and copy.filled == 0:
+        return RejectedEntry(name, "the broker rejected it after it had taken it", raw, cut, came)
+    return None
 
 
 def _working(ack: object) -> bool:

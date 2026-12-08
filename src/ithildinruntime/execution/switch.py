@@ -27,7 +27,9 @@ sixth ends the pass early.
    cancel.
 3. **It looks up each order the journal holds in doubt**, through
    `OrderPath.settle`, so one the broker holds is acknowledged before the
-   cancels. A lookup that leaves an order in doubt is named.
+   cancels, and one the broker took and then rejected with nothing filled is
+   journaled rejected and needs no cancel. A lookup that leaves an order in
+   doubt is named.
 4. **It cancels each order the journal holds acknowledged or partly filled**,
    whether or not the read lists it, through `OrderPath.cancel`, which journals
    the cancel before the broker's call. So a read that lists nothing, and one
@@ -341,7 +343,7 @@ class KillSwitch:
             return _newest_read(under_lease, part) or under_lease.through.seq
 
         # An order in doubt is looked up first, so one the broker holds is acknowledged and a
-        # cancel by its client order id reaches it.
+        # cancel by its client order id reaches it, and one it rejected leaves the book.
         view = self._doubts(path, view, keep, at, faults, report)
         try:
             cancelled = self._cancel(path, view, cause_of, keep, at, faults, _limit(part), report)
@@ -607,8 +609,10 @@ class KillSwitch:
         """Look up each order the journal holds in doubt, through `OrderPath.settle`.
 
         One the broker holds is acknowledged, so the pass's cancel by client order
-        id reaches it. One the lookup leaves in doubt is named, and a row of it
-        the read lists is cancelled by the broker's id.
+        id reaches it. One the broker took and then rejected with nothing filled
+        is journaled rejected, so no cancel goes out for it. One the lookup
+        leaves in doubt is named, and a row of it the read lists is cancelled by
+        the broker's id.
         """
         looked = False
         for name, order in _live_in_order(view):
