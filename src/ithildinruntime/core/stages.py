@@ -12,8 +12,10 @@ accepted, so a stored halt says what it was judged from. docs/design.md's
 
 It serves a deterministic stage, and a capturing one that stores a capture before
 it judges it and, in a later attempt, goes on from what it stored in the first,
-or stores a new one at each attempt where a read must be new each time. A
-stage that needs another form extends this class rather than writing beside it.
+or stores a new one at each attempt where a read must be new each time. It also
+reads what a stage stored for an earlier decision of the run, as recover reads
+the session's valuation. A stage that needs another form extends this class
+rather than writing beside it.
 Data's stage still stores its capture beside it, until #185 moves it here.
 """
 
@@ -101,7 +103,8 @@ class StageDecision:
         self._at = at
         self._report = report
         self._read: dict[str, BlobRef] = {}
-        self._results: dict[str, DecisionResult] = {}
+        # Each result read, by its stage and its decision's time.
+        self._results: dict[tuple[str, datetime], tuple[DecisionResult, BlobRef]] = {}
         # Each halt `result` raised for an upstream halt, with the result that holds it.
         self._passed_on: list[tuple[Halt, BlobRef]] = []
         # Each capture this decision stored, the one that counts first.
@@ -109,48 +112,76 @@ class StageDecision:
         self._wrote = False
 
     def result(
-        self, upstream: str, config_hashes: Mapping[str, str] | None = None
+        self,
+        upstream: str,
+        config_hashes: Mapping[str, str] | None = None,
+        *,
+        at: datetime | None = None,
     ) -> DecisionResult:
-        """The result stage `upstream` stored for this decision.
+        """The result stage `upstream` stored for this decision, or for the run's decision `at`.
 
         It raises `Halt` where none is stored, where storage refuses the read,
-        and where the result holds a halt, which `halted` then passes on. Given
-        `config_hashes`, the ones the stage table gives `upstream`, it also
-        halts on a result that names any other. Storage compares a file only
-        with the result that lists it, so a backtest rerun into one folder would
-        otherwise read a file that an older configuration wrote.
+        and where the result holds a halt, which `halted` then passes on where
+        the result is this decision's. Given `config_hashes`, the ones the
+        stage table gives `upstream`, it also halts on a result that names any
+        other. Storage compares a file only with the result that lists it, so a
+        backtest rerun into one folder would otherwise read a file that an older
+        configuration wrote.
         """
-        key = result_key(self._run.deployment, self._run.run, self._at, upstream)
-        if upstream not in self._results:
-            found = self._run.storage.read_result(key, self._at)
-            if found is None:
-                raise Halt(f"{key} is not stored, and stage {self._run.stage} reads it")
-            # The codec reads only canonical bytes, so this is the stored blob's SHA-256.
-            ref = BlobRef(key, sha256_of(encode(found)))
-            self._note(ref)
-            if found.halt is not None:
-                halt = Halt(f"{key} holds a halt: {found.halt.reason}")
+        when = self._at if at is None else at
+        result, ref = self._result(upstream, when)
+        if result.halt is not None:
+            halt = Halt(f"{ref.key} holds a halt: {result.halt.reason}")
+            if when == self._at:
                 self._passed_on.append((halt, ref))
-                raise halt
-            self._results[upstream] = found
-        result = self._results[upstream]
+            raise halt
         if config_hashes is not None:
             carried = result.header.config_hashes
             names = sorted({*carried, *config_hashes})
             if odd := [n for n in names if carried.get(n) != config_hashes.get(n)]:
                 raise Halt(
-                    f"{key} does not carry the configuration of {', '.join(odd)} that stage "
+                    f"{ref.key} does not carry the configuration of {', '.join(odd)} that stage "
                     f"{self._run.stage} runs"
                 )
         return result
 
-    def entry[T](self, upstream: str, name: str, kind: type[T]) -> T:
+    def earlier(self, upstream: str, at: datetime) -> DecisionResult:
+        """The result stage `upstream` stored for the run's earlier decision `at`, halted or not.
+
+        It raises `Halt` where none is stored and where storage refuses the
+        read, and names the result in every later header.
+        """
+        if at >= self._at:
+            raise ValueError(f"{at.isoformat()} is not before the decision's own time")
+        return self._result(upstream, at)[0]
+
+    def _result(self, upstream: str, when: datetime) -> tuple[DecisionResult, BlobRef]:
+        """A result as first read in this decision, and the key and SHA-256 it was read under.
+
+        No stage reads a later decision's files, which a replay of this one
+        would not copy.
+        """
+        if when > self._at:
+            raise ValueError(f"{when.isoformat()} is after the decision's own time")
+        if (upstream, when) not in self._results:
+            key = result_key(self._run.deployment, self._run.run, when, upstream)
+            found = self._run.storage.read_result(key, when)
+            if found is None:
+                raise Halt(f"{key} is not stored, and stage {self._run.stage} reads it")
+            # The codec reads only canonical bytes, so this is the stored blob's SHA-256.
+            ref = BlobRef(key, sha256_of(encode(found)))
+            self._note(ref)
+            self._results[(upstream, when)] = (found, ref)
+        return self._results[(upstream, when)]
+
+    def entry[T](self, upstream: str, name: str, kind: type[T], *, at: datetime | None = None) -> T:
         """The one `kind` in the file `name` that stage `upstream` stored for this decision.
 
-        It raises `Halt` where `entries` does, and where the file holds other
-        than one entry.
+        Given `at`, it is the file of the run's decision at that time. It raises
+        `Halt` where `entries` does, and where the file holds other than one
+        entry.
         """
-        counts, found = self._opened(upstream, name, kind)
+        counts, found = self._opened(upstream, name, kind, self._at if at is None else at)
         if len(found) != 1:
             raise Halt(f"{counts} holds {len(found)} entries, not one")
         return found[0]
@@ -162,38 +193,42 @@ class StageDecision:
         once, where storage refuses the read, and where the file holds no entry,
         as one that carries the "trade nothing" mark does.
         """
-        counts, found = self._opened(upstream, name, kind)
+        counts, found = self._opened(upstream, name, kind, self._at)
         if not found:
             raise Halt(f"{counts} holds no entries")
         return found
 
-    def _opened[T](self, upstream: str, name: str, kind: type[T]) -> tuple[str, tuple[T, ...]]:
-        """The key that counts of a file, and its entries."""
-        result = self.result(upstream)
+    def _opened[T](
+        self, upstream: str, name: str, kind: type[T], when: datetime
+    ) -> tuple[str, tuple[T, ...]]:
+        """The key that counts of a file of the decision at `when`, and its entries."""
+        result = self.result(upstream, at=when)
         run = self._run
-        key = result_key(run.deployment, run.run, self._at, upstream)
+        key = result_key(run.deployment, run.run, when, upstream)
         # A capturing stage lists the capture that counts under its own key, and
         # any later capture that differed under an attempt key.
-        counts = output_key(run.deployment, run.run, self._at, upstream, name)
+        counts = output_key(run.deployment, run.run, when, upstream, name)
         listed = [ref for ref in result.outputs if ref.key == counts]
         if len(listed) != 1:
             raise Halt(f"{key} lists {counts} {len(listed)} times, not once")
-        file = run.storage.read_output(key, result, listed[0], self._at, kind)
+        file = run.storage.read_output(key, result, listed[0], when, kind)
         self._note(listed[0])
         return counts, file.entries
 
-    def snapshot(self, data_stage: str) -> Snapshot:
-        """The snapshot `data_stage` stored, which halts where it is of another decision."""
-        snapshot = self.entry(data_stage, SNAPSHOT_OUTPUT, Snapshot)
+    def snapshot(self, data_stage: str, *, at: datetime | None = None) -> Snapshot:
+        """The snapshot `data_stage` stored, which halts where it is of another decision.
+
+        Given `at`, it is the snapshot of the run's decision at that time.
+        """
+        when = self._at if at is None else at
+        snapshot = self.entry(data_stage, SNAPSHOT_OUTPUT, Snapshot, at=when)
         # Storage checks the decision the file's header names. A reader goes by the
         # snapshot's own, which decides what is stale.
-        if snapshot.decision_at != self._at:
-            key = output_key(
-                self._run.deployment, self._run.run, self._at, data_stage, SNAPSHOT_OUTPUT
-            )
+        if snapshot.decision_at != when:
+            key = output_key(self._run.deployment, self._run.run, when, data_stage, SNAPSHOT_OUTPUT)
             raise Halt(
                 f"{key} holds a snapshot of {snapshot.decision_at.isoformat()}, not of "
-                f"{self._at.isoformat()}"
+                f"{when.isoformat()}"
             )
         return snapshot
 

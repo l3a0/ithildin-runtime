@@ -287,7 +287,8 @@ class View:
       entry it adds.
     - `opened_at` is the `opening` entry's `built_at`, and `sent_at` the newest
       `sending` entry's, or `None` where there is none. Recover reads `sent_at` to
-      tell a session's first decision from a second, so a cancel never moves it.
+      halt where an order went out after the prior session's close and no
+      earlier decision of the session stored V, so a cancel never moves it.
     - `sent_or_cancel_at` is the newest `sending` or `cancel` entry's `built_at`,
       or `None` where there is neither, which the lease's first-use test reads,
       since either may have reached the broker.
