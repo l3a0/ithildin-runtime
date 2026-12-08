@@ -2406,9 +2406,43 @@ A note cannot name the public server by its host name, because the command refus
 
 ### Send paper's first order
 
-The first paper order measures what Alpaca does with an order the platform sends, cancels and closes, as [#513](https://github.com/l3a0/ithildin-runtime/issues/513) lists. The command that sends it runs inside execution's container on paper's VM, because only that container's user can read the broker key. It sends each order through `OrderPath`, so the risk gate checks it, the journal holds it before it is sent, and the account's lease covers each send and cancel. Its orders belong to no strategy, so they stay out of every strategy's book, and reconciliation still counts them.
+Paper's first orders measure what Alpaca does with an order the platform sends, cancels and closes, as [#513](https://github.com/l3a0/ithildin-runtime/issues/513) lists. Two runs send them, in this order.
+
+1. **The drill strategy's order comes first.** Paper's own decision sends it once the owner switches `drill_rest` on, as [Send the first order with the drill strategy](#send-the-first-order-with-the-drill-strategy) says. It measures what Alpaca does with a strategy's order from the decision to the next session's recover, and sends no cancel.
+2. **The contract-suite command follows, on a later day with `drill_rest` off.** It sends, cancels and times its own order, which the measurements of a cancel need.
+
+The command runs inside execution's container on paper's VM, because only that container's user can read the broker key. It sends each order through `OrderPath`, so the risk gate checks it, the journal holds it before it is sent, and the account's lease covers each send and cancel. Its orders belong to no strategy, so they stay out of every strategy's book, and reconciliation still counts them.
 
 The command runs inside paper's session, on a day every paper strategy is off. It refuses to start on any account but paper's, while any paper strategy is on, while an earlier run has no record of its end, before the open, and once close−16 has passed. It reads each strategy's switch again just before its order goes out.
+
+#### Send the first order with the drill strategy
+
+`drill_rest` holds one share of GLD on every second session, counted from the `held_on` date in `src/ithildinruntime/strategies/drill_rest.toml`, and none between. Paper's setup switched it off before the broker key was written. Once it is on, the next decision whose target holds a share sends one market-on-close order for one share through `OrderPath`. So the first order passes data, the alpha model, sizing, the risk gate, the journal and Alpaca's adapter, as any strategy's order does. Alpaca's paper account fills a market-on-close order on receipt, so the session after it sells the share. The strategy then trades one share every second session until it is switched off.
+
+1. **Wait for every item under [#513](https://github.com/l3a0/ithildin-runtime/issues/513)'s "Waits on"**, and for step 7 of [Give paper its broker key and open its account](#give-paper-its-broker-key-and-open-its-account) to show a recover with no halt.
+2. **Pick a full trading day on which the target holds a share.** From the `main` checkout, check the day, with its New York date. `True` means that day's decision buys one share, and `False` means it sends nothing while the account holds none.
+
+   ```bash
+   uv run --locked python -c 'import sys, tomllib; from datetime import date; from ithildinruntime.alpha.alternate import held; h = tomllib.load(open("src/ithildinruntime/strategies/drill_rest.toml", "rb"))["alpha"]["held_on"]; print(held(h, date.fromisoformat(sys.argv[1])))' <YYYY-MM-DD>
+   ```
+
+   The check reads `main`'s copy of the file. Where paper's release holds another `held_on`, the order goes out one session later, and step 4 shows which session sent it.
+3. **Switch the strategy on** before that day's decision at close−20, and check that `ithildin status --account paper1` no longer shows it off.
+
+   ```bash
+   uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy drill_rest --reason "paper's first order"
+   ```
+
+4. **Read the order** after the decision, with the session's New York date and the decision's UTC time as `YYYYMMDDTHHMMSSZ`. Expect one line naming `ith-drill_rest-<decision>-01` and its state. None means the decision sent nothing, because it halted or because its target held no share, and `ithildin status --account paper1` says which. Alpaca's paper dashboard shows the fill.
+
+   ```bash
+   aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/runs/paper/<YYYY-MM-DD>/<decision>/execution/send/outcome.json - | jq -r '.body.entries[0].orders[] | .client_order_id + " " + .state'
+   ```
+
+5. **Read the next session's recover** with `ithildin status --account paper1`. No halt means the journal's share of GLD and Alpaca's agree.
+6. **Record the run on [#513](https://github.com/l3a0/ithildin-runtime/issues/513)**: the order's id, its state, the time Alpaca shows it filled, and the status of the session after it.
+
+Before the contract-suite command runs, switch `drill_rest` off, as step 1 of [Run a step](#run-a-step) says.
 
 #### What the command does
 
