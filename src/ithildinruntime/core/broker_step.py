@@ -68,7 +68,9 @@ def site_step(mode: Mode | str | None, step: str) -> str:
     return NO_SITE[0].upper() + NO_SITE[1:] if step[:1].isupper() else NO_SITE
 
 
-def pair_step(names: list[str], unanswered: list[str] | tuple[str, ...] = ()) -> str:
+def pair_step(
+    names: list[str], unanswered: list[str] | tuple[str, ...] = (), unread: bool = False
+) -> str:
     """The rule for the legs `names`, as a page gives it, with no cutoff.
 
     `unanswered` names each of them whose cancel the platform sent, or tried to
@@ -78,18 +80,31 @@ def pair_step(names: list[str], unanswered: list[str] | tuple[str, ...] = ()) ->
     broker answered does not, and neither does one stopped by an outage before
     the broker's call. Some halts come before the call, and counting them errs
     toward cancelling every open leg, which leaves none open alone.
+
+    `unread` says the journal could not be read after the platform's last step,
+    so a cancel it sent of any leg, such as the kill switch's or a dead runner's,
+    may have no answer unseen, and the same rule replaces the test.
     """
     opened = (
         f"On the broker's site, {' and '.join(names)} each count as open where the site lists it "
         "and does not show it fully filled, cancelled, rejected or expired, so a leg partly filled "
         "is open and one it does not list is neither open nor filled. "
     )
-    if unanswered:
+    if unanswered or unread:
+        sent = (
+            f"The platform sent or tried to send a cancel of {' and '.join(unanswered)}, and this "
+            "page holds no answer to it, so the broker may still act on it. "
+            if unanswered
+            else ""
+        )
+        if unread:
+            sent += (
+                "The journal could not be read, so a cancel the platform sent of any of them may "
+                "have no answer, and the broker may still act on it. "
+            )
         return (
-            f"{opened}The platform sent or tried to send a cancel of {' and '.join(unanswered)}, "
-            "and this page holds no answer to it, so the broker may still act on it. Where the "
-            "site shows any leg of the pair fully filled, leave the rest to fill and take no step "
-            "there. Otherwise cancel each one still open at once, "
+            f"{opened}{sent}Where the site shows any leg of the pair fully filled, leave the rest "
+            "to fill and take no step there. Otherwise cancel each one still open at once, "
             "since the platform does not resend"
         )
     return (

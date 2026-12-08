@@ -1503,8 +1503,9 @@ def _unread_step(
 
     Where each order stands is not known, so every one is named by its client
     order id for the person to find on the broker's site. A pair gets the pair's
-    rule, with each leg whose cancel may have reached the broker counted as
-    unanswered. A lone order gets a lookup.
+    rule with no test for a whole pair, since a cancel the journal held unanswered,
+    such as the kill switch's, is not seen. Each leg whose cancel the takeover
+    tried is named as unanswered. A lone order gets a lookup.
     """
     legs = [order for order in orders if order.strategy == strategy]
     if len(legs) < 2:
@@ -1515,16 +1516,19 @@ def _unread_step(
         )
     names = [_what(order, order.client_order_id) for order in legs]
     unanswered = [order.client_order_id for order in legs if order.client_order_id in tried]
-    return _by_hand(names, at, unanswered)
+    return _by_hand(names, at, unanswered, unread=True)
 
 
-def _by_hand(names: list[str], at: datetime, unanswered: list[str] | None = None) -> str:
+def _by_hand(
+    names: list[str], at: datetime, unanswered: list[str] | None = None, unread: bool = False
+) -> str:
     """The step for the failing strategy's legs, named as `names`, with the cancel cutoff.
 
-    `unanswered` names each whose cancel has no answer. `core.broker_step` holds
-    the rule and says why it reads so.
+    `unanswered` names each whose cancel has no answer, and `unread` says the
+    journal could not be read. `core.broker_step` holds the rule and says why it
+    reads so.
     """
-    return f"{pair_step(names, unanswered or [])}{_cutoff(at)}"
+    return f"{pair_step(names, unanswered or [], unread)}{_cutoff(at)}"
 
 
 def _what(order: OrderIntent, name: str) -> str:
