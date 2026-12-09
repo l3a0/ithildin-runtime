@@ -78,7 +78,7 @@ jobs:
       # `require-checksums` fails the step rather than take a checksum the action fetches at
       # run time. No cache, which a job with unpinned actions could have saved under the
       # same key. uv.lock pins every wheel the job installs by SHA-256.
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: latest-known
           require-checksums: true
@@ -87,7 +87,7 @@ jobs:
       - name: Install the runtime package
         run: uv sync --locked --no-dev
 
-      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_PAPER_PROMOTION_ROLE_ARN }}
           aws-region: us-east-1
