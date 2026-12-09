@@ -1229,8 +1229,9 @@ def supervise(
                 "file, so nothing on this machine serves a cancel or the kill switch on this "
                 f"release. Meanwhile, {owner_step(place.mode)}. A release whose strategy files "
                 "load ends this, and a pin moved now takes the next session, because the "
-                "supervisor's unit reads the pin the session's start resolved. A start of this "
-                "unit alone in this session runs the same release and ends with 6 again",
+                "supervisor's unit reads the pin the session's start resolved. So a start of this "
+                "unit alone in this session reads the same release again, which clears only a "
+                "fault outside the files. The unit does not restart on its own",
                 scope=scope,
             )
         )

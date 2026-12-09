@@ -522,7 +522,8 @@ def test_the_supervisor_alarms_naming_the_file_and_ends_with_6(
     # Its unit reads the pin the session's start resolved, so a new pin takes the next session.
     assert "a pin moved now takes the next session" in alarm.reason
     assert (
-        "A start of this unit alone in this session runs the same release and ends with 6 again"
+        "So a start of this unit alone in this session reads the same release again, which "
+        "clears only a fault outside the files. The unit does not restart on its own"
         in alarm.reason
     )
 
