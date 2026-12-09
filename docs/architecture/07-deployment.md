@@ -341,6 +341,8 @@ The release writes every blob with one single-part upload, never a multipart one
 
 The kill switch's two named kinds, `switch_pull_named` and `switch_clear_named`, are a limit on rollback. The release of [#535](https://github.com/l3a0/ithildin-runtime/issues/535) is the first that reads them, so once an account's journal holds one, a pin back past that release halts every fold of that journal, which stops trading rather than flattening. [#355](https://github.com/l3a0/ithildin-runtime/issues/355)'s check would refuse such a digest by reading `core/readers.py`, and it is not built, so until it ships a person lists either kind in the journal before pinning back past that release, as [Roll shadow back](../what-a-person-runs.md#roll-shadow-back) says.
 
+The breakers' kind, `breaker_release`, is a limit on rollback by the same rule. The release of [PR #667](https://github.com/l3a0/ithildin-runtime/pull/667) is the first that reads it, and [#511](https://github.com/l3a0/ithildin-runtime/issues/511)'s breakers write it only from a later release. So once an account's journal holds one, a pin back past that release halts every fold of that journal, and until [#355](https://github.com/l3a0/ithildin-runtime/issues/355)'s check ships, a person lists the kind in the journal before pinning back past it, as [Roll shadow back](../what-a-person-runs.md#roll-shadow-back) says.
+
 ### Rule 7: systemd keeps every process running, up to a limit
 
 **systemd keeps every process running, up to a limit.** Each unit with a start limit restarts up to it, and the host alarms when a unit reaches its limit or fails. Execution's units, and capture's once this platform runs it, have no start limit.
