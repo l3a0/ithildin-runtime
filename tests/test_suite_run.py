@@ -12,7 +12,7 @@ import io
 import json
 import re
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from fnmatch import fnmatch
 from types import SimpleNamespace
@@ -29,6 +29,7 @@ from ithildinruntime.core import (
     OrderState,
     OrderType,
     TimeInForce,
+    build_plan,
     cancel_deadline,
     off_switch_key,
     order_id,
@@ -57,6 +58,7 @@ from ithildinruntime.journal import (
     record_of,
 )
 from ithildinruntime.runtime import suite as command
+from ithildinruntime.runtime.deployment import ENVIRONMENTS
 from ithildinruntime.runtime.suite import CANCEL_AT, SEND_BY, START_AFTER, Suite
 from tests.support.send_world import CHAN, SendWorld
 from tests.support.sim_world import (
@@ -394,6 +396,32 @@ def test_a_run_started_by_close_40_is_refused_and_takes_no_earlier_decision(
     assert suite(made, out=out).order("buy") == 2
     assert "it starts after close−40 of the session of 2026-11-03" in out.getvalue()
     assert made.submits() == [] and made.view().suites == {}
+
+
+def test_a_run_started_a_second_after_close_40_takes_close_20s_decision() -> None:
+    made = world()
+    decided(made)
+    made.clock.at = to_utc(FULL, START_AFTER) + timedelta(seconds=1)
+    suite(made).order("buy")
+    (entry,) = made.view().suites.values()
+    assert entry.started_at == STARTED and made.submits() == [ID]
+
+
+@pytest.mark.parametrize("day", [date(2026, 12, 8), date(2026, 11, 27)], ids=str)
+def test_papers_only_decision_after_close_40_is_its_last_at_close_20(day: date) -> None:
+    """The run takes the one decision after its start, so close−20's must be paper's only one."""
+    plan = build_plan(
+        deployment="paper",
+        mode=Mode.PAPER,
+        release="r",
+        schedules=ENVIRONMENTS["paper"].deployment.schedules,
+        first=day,
+        last=day,
+    ).plan
+    times = [d.at for d in plan.decisions]
+    after = [at for at in times if at > to_utc(day, START_AFTER)]
+    assert after == [times[-1]] == [to_utc(day, BeforeClose(20))]
+    assert to_utc(day, BeforeClose(20)) < to_utc(day, SEND_BY)
 
 
 # 6. A run whose worst loss cannot be computed sends nothing
