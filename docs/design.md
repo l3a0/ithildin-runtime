@@ -3283,7 +3283,7 @@ The one exception is the VM change credential on paper and live, which may chang
 
 On shadow the apply credential makes these changes, and shadow's journal holds simulated fills only, which is the accepted price.
 
-The guard behind these refusals sits where the role it binds cannot edit it. A check on every plan refuses any such change whether or not the store's block is still in the code. [#32](https://github.com/l3a0/ithildin-runtime/issues/32) holds how both are built and tested.
+The guard behind these refusals sits where the role it binds cannot edit it. A check on every plan refuses any such change whether or not the store's block is still in the code. [#656](https://github.com/l3a0/ithildin-runtime/issues/656) holds how the guard is built and tested, and [#654](https://github.com/l3a0/ithildin-runtime/issues/654) holds the check on every plan.
 
 #### Infrastructure code: what the operator may do
 
