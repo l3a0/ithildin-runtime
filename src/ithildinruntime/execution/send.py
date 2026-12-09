@@ -1009,13 +1009,16 @@ class SendStage:
         name = orders[place].client_order_id
         clock = self._account.clock()
         reason = failed.reason
+        # The last view read, so a page sent where a later read fails still names the `sending`.
+        last: View | None = None
         while True:
             said = [reason]
             view = self._read(said, report)
             if view is None:
                 halt = Halt(". ".join(said))
-                self._page_in_doubt(orders, place, view, reason, report, pair, tries)
+                self._page_in_doubt(orders, place, view, reason, report, pair, tries, last=last)
                 self._failed(path, orders, place, halt, sent, report, pair, state)
+            last = view
             found = view.orders.get(name)
             if found is not None:
                 state = found.state
@@ -1048,7 +1051,7 @@ class SendStage:
             except LookupUnstored as unstored:
                 # Only the lookup's blob failed, so the journal is read again and the plan ends.
                 halt = Halt(f"{reason}. {unstored.reason}")
-                self._ended(path, orders, place, sent, halt, report, pair, tries)
+                self._ended(path, orders, place, sent, halt, report, pair, tries, view)
             except Outage as outage:
                 # A journal write failed, so no further write is tried, and the order is named
                 # as the journal last showed it, which may be at the broker.
@@ -1057,10 +1060,10 @@ class SendStage:
                 self._failed(path, orders, place, halt, sent, report, pair, state)
             except Halt as halt:
                 halt = Halt(f"{reason}. {halt.reason}")
-                self._ended(path, orders, place, sent, halt, report, pair, tries)
+                self._ended(path, orders, place, sent, halt, report, pair, tries, view)
             except Exception as error:
                 halt = Halt(f"{reason}. The settle of {name} raised {error_name(error)}")
-                self._ended(path, orders, place, sent, halt, report, pair, tries)
+                self._ended(path, orders, place, sent, halt, report, pair, tries, view)
             state = settled.state
             if state in DOUBTFUL:
                 reason = settled.said or reason
@@ -1098,6 +1101,7 @@ class SendStage:
         report: Progress,
         pair: _Pair,
         tries: _Tries,
+        last: View | None = None,
     ) -> NoReturn:
         """End the tries on a halt that is not `StillInDoubt`, reading the journal again first.
 
@@ -1107,7 +1111,7 @@ class SendStage:
         again, since its last try ended in this halt, so a lookup the store did
         not take leaves the cancel of an accepted leg to go ahead. A journal
         that cannot be read pages the order as still unanswered, since its last
-        read showed it so.
+        read, `last`, showed it so, and the page names its `sending` from that read.
         """
         name = orders[place].client_order_id
         said = [halt.reason]
@@ -1115,7 +1119,7 @@ class SendStage:
         found = None if view is None else view.orders.get(name)
         state = None if found is None else found.state
         if view is None or state in DOUBTFUL:
-            self._page_in_doubt(orders, place, view, halt.reason, report, pair, tries)
+            self._page_in_doubt(orders, place, view, halt.reason, report, pair, tries, last=last)
         settled = frozenset({name}) if name in tries.tried else frozenset()
         self._failed(
             path, orders, place, Halt(". ".join(said)), sent, report, pair, state, settled=settled
@@ -1180,20 +1184,25 @@ class SendStage:
         stopping: bool = False,
         *,
         looked: bool = True,
+        last: View | None = None,
     ) -> None:
         """Send the order's one `in_doubt` page, opening with the step at the broker's site.
 
         It goes through the account's queue, so one that cannot be sent is tried
-        at each later settle, and it goes once for each order.
+        at each later settle, and it goes once for each order. Where `view` is
+        None, the journal could not be read, and the order's `sending` comes from
+        `last`, an earlier read, where there is one.
         """
         order = orders[place]
         name = order.client_order_id
         if name in tries.paged:
             return
         tries.paged.add(name)
-        found = None if view is None else view.orders.get(name)
+        seen = view if view is not None else last
+        found = None if seen is None else seen.orders.get(name)
         sent_at = None if found is None else found.sent_at
-        said = _in_doubt_words(order, orders, sent_at, pair.at, reason, stopping, looked)
+        unread = view is None
+        said = _in_doubt_words(order, orders, sent_at, pair.at, reason, stopping, looked, unread)
         step, rest = said
         self._account.alarm(IN_DOUBT(f"{self._account.site(step)}. {rest}", scope=name), report)
 
@@ -1819,6 +1828,7 @@ def _in_doubt_words(
     reason: str,
     stopping: bool,
     looked: bool = True,
+    unread: bool = False,
 ) -> tuple[str, str]:
     """The step and the rest of the page on an order the send stage's lookups left in doubt.
 
@@ -1828,12 +1838,22 @@ def _in_doubt_words(
     run halts, why, and under a stop that the platform sends no later order of
     the plan and cancels the order where a lookup finds it working and its
     partner was not sent. Where no lookup was made, because the journal could not
-    be read after the send, it says so, and counts the halt from the send.
+    be read after the send, it says so. Where the order's `sending` was not read,
+    the halt is counted from the send rather than named as a clock time. `unread`
+    says the journal could not be read, so the pair's rule cannot rest on a
+    cancel the journal may hold.
     """
     name = order.client_order_id
     sessions = load_sessions()
     cutoff = cancel_cutoff(at, sessions)
-    halts = min((sent_at if sent_at is not None else at) + IN_DOUBT_LIMIT, cutoff)
+    limit = int(IN_DOUBT_LIMIT.total_seconds() // 60)
+    if sent_at is None:
+        halts = (
+            f"at most {limit} minutes after the send, and by the cancel cutoff at "
+            f"{cutoff:%Y-%m-%d %H:%M} UTC at the latest,"
+        )
+    else:
+        halts = f"at {min(sent_at + IN_DOUBT_LIMIT, cutoff):%Y-%m-%d %H:%M:%S} UTC"
     legs = [o for o in orders if o.strategy == order.strategy]
     if len(legs) < 2:
         step = (
@@ -1845,22 +1865,19 @@ def _in_doubt_words(
         names = [leg_name(o, o.client_order_id) for o in legs]
         step = (
             f"Look up {name} by its client order id on the broker's site, and follow this rule "
-            f"for its pair. {_by_hand(names, at)}"
+            f"for its pair. {_by_hand(names, at, unread=unread)}"
         )
     if not looked:
-        limit = int(IN_DOUBT_LIMIT.total_seconds() // 60)
         rest = (
             f"The order {name} may be at the broker, and the send stage made no lookup of it, "
-            f"since the journal could not be read after its send: {reason}. The run halts at "
-            f"most {limit} minutes after the send, and by the cancel cutoff at "
-            f"{cutoff:%Y-%m-%d %H:%M} UTC at the latest, unless a lookup settles it first"
+            f"since the journal could not be read after its send: {reason}. The run halts "
+            f"{halts} unless a lookup settles it first"
         )
         return step, rest
     when = "" if sent_at is None else f", its sending stored at {sent_at.isoformat()}"
     rest = (
         f"The order {name} is in doubt{when}, and the send stage's lookups did not settle it: "
-        f"{reason}. The run halts at {halts:%Y-%m-%d %H:%M:%S} UTC unless a lookup settles it "
-        "first"
+        f"{reason}. The run halts {halts} unless a lookup settles it first"
     )
     if stopping:
         later = [o.client_order_id for o in orders[orders.index(order) + 1 :] if o in legs]

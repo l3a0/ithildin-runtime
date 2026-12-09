@@ -884,6 +884,52 @@ def test_a_lookup_that_halts_with_the_journal_unread_pages_the_order_as_unanswer
     assert causes.index("execution.in-doubt") < causes.index("execution.legs-stand")
     (page,) = in_doubt_pages(made)
     assert "the broker's site" in page.split(". ")[0] and FIRST in page.split(". ")[0]
+    # The last read named the `sending`, so the page counts the halt from it.
+    assert "its sending stored at" in page
+    assert "The run halts at 2026-11-04 20:45:00 UTC" in page
+    if targets is PAIR:
+        # A cancel the journal holds cannot be read, so the pair's rule does not call it whole.
+        assert "The journal could not be read, so a cancel the platform sent" in page
+        assert "the pair is whole" not in page
+
+
+@pytest.mark.parametrize("targets", [SINGLE, PAIR], ids=["one order", "a pair"])
+def test_a_lookup_left_in_doubt_with_the_journal_then_unread_pages_the_order_once(
+    monkeypatch, targets
+) -> None:
+    """The next try's read fails, so the order's page goes out once, before the legs' page."""
+    made = world(Faults(orders={FIRST: OrderFault.LOSE_ANSWER}), targets)
+
+    def settle(self, name, *args, **kwargs):
+        made.store.before = lambda number, op, key: _refuse(key)
+        raise StillInDoubt(f"the lookup of {name} found no row")
+
+    monkeypatch.setattr(OrderPath, "settle", settle)
+    result = made.send_stage()
+    assert result.halt is not None
+    causes = [a.cause.split(":")[0] for a in made.alarms.alarms]
+    assert causes.count("execution.in-doubt") == 1
+    assert causes.index("execution.in-doubt") < causes.index("execution.legs-stand")
+    (page,) = in_doubt_pages(made)
+    assert FIRST in page.split(". ")[0] and "its sending stored at" in page
+
+
+def test_a_lookup_that_settles_the_order_and_then_halts_pages_no_order_in_doubt(
+    monkeypatch,
+) -> None:
+    """The journal shows the order settled, so the plan ends on the halt with no in-doubt page."""
+    made = world(Faults(orders={FIRST: OrderFault.LOSE_ANSWER}), PAIR)
+    real = OrderPath.settle
+
+    def settle(self, name, *args, **kwargs):
+        real(self, name, *args, **kwargs)
+        raise Halt(f"the lookup of {name} halted once it was stored")
+
+    monkeypatch.setattr(OrderPath, "settle", settle)
+    result = made.send_stage()
+    assert result.halt is not None
+    assert "halted once it was stored" in result.halt.reason
+    assert in_doubt_pages(made) == []
 
 
 # What happens around the tries: the quotes, a stop and the kill switch
