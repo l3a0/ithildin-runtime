@@ -99,6 +99,7 @@ from ithildinruntime.core import (
     DecisionResult,
     Halt,
     InstrumentId,
+    Outage,
     OutputFile,
     Progress,
     Snapshot,
@@ -269,21 +270,33 @@ class DataStage:
         call is to read, having waited until the decision time again. Each
         handoff that finds no result opens the next claim, so of two standbys
         whose holder died, one reads and the other stands by again.
+
+        S3 not answering the claim or the standby's read of the result means
+        this call reads all the same. A snapshot not taken at the decision
+        cannot be taken later, and `Storage.put` holds a capture S3 does not
+        store, so the outage costs at most a second capture, which pages.
         """
         attempt = 1
         while True:
             key = capture_claim_key(self._deployment, self._run, at, STAGE, attempt)
             claim = _Claim(_CLAIM_FORMAT, secrets.token_hex(16))
-            claimed = self._storage.claim(key, encode(claim))
+            try:
+                claimed = self._storage.claim(key, encode(claim))
+            except Outage:
+                claimed = True
             report()
             if claimed:
                 if attempt > 1:
                     self._clock.wait_until(at, report)
                 return None
             self._clock.wait_until(at + HANDOFF * attempt, report)
-            found = self._storage.read_result(
-                result_key(self._deployment, self._run, at, STAGE), at
-            )
+            try:
+                found = self._storage.read_result(
+                    result_key(self._deployment, self._run, at, STAGE), at
+                )
+            except Outage:
+                self._clock.wait_until(at, report)
+                return None
             report()
             if found is not None:
                 return found

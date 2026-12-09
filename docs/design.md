@@ -2404,7 +2404,11 @@ is slow, so the call claims again at `data/claim.attempt-2.json`, and so on
 one minute apart. The one call that holds the later claim reads as a
 redelivery does, and the others stand by again, so two instances restarted
 together during a capture still read once. The first capture counts, and a
-later one that differs pages. Shadow's captures took 12 to 13 seconds from
+later one that differs pages. Where S3 does not answer the claim, or a
+standby's read of the result, the call reads all the same. A snapshot not
+taken at the decision cannot be taken later, and storage holds a capture
+S3 does not store, so the outage costs at most a second capture, which
+pages. Shadow's captures took 12 to 13 seconds from
 the decision time to the stored result, by S3's time on data's result, on
 each of 2026-12-03, 12-04, 12-07 and 12-08, so the wait is about four and a
 half times the slowest. The wait is a limit on how long a capture may take,

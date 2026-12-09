@@ -36,6 +36,7 @@ from ithildinruntime.core import (
     result_key,
     sha256_of,
 )
+from ithildinruntime.core.storage import StoreUnavailable
 from ithildinruntime.data import HANDOFF, DataStage, LakeSource, Mirror, differences, spikes
 from ithildinruntime.data.reference import PriceKinds
 from ithildinruntime.runtime.data_worker import DATA_ROW, data_buckets, data_handler
@@ -662,6 +663,70 @@ def test_a_standby_returns_a_stored_halt_and_reads_nothing(lake: Path, tmp_path:
     made._source.read = lambda at, report: reads.append(at)
     assert made(Item(close(LAST), "data"), Reports()) == halted
     assert reads == [] and alarms.reasons == []
+
+
+class Moving(Timer):
+    """A monotonic clock that moves ten seconds at each read, so a retry deadline passes."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def monotonic(self) -> float:
+        self.reads += 1
+        return self.reads * 10.0
+
+
+def test_s3_not_storing_the_claim_still_reads_and_holds_the_capture(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A snapshot not taken at the decision cannot be taken later, so an outage costs no read."""
+    made, storage, _ = stage(lake, tmp_path)
+    storage._timer = Moving()
+
+    def refuse(self, key, data, sha):
+        raise StoreUnavailable(key, "S3 does not answer")
+
+    monkeypatch.setattr(FolderStore, "create", refuse)
+    reads: list[datetime] = []
+    read = made._source.read
+    made._source.read = lambda at, report: reads.append(at) or read(at, report)
+    with pytest.raises(Halt, match="Captures not yet stored: runs/"):
+        made(Item(close(LAST), "data"), Reports())
+    assert reads == [close(LAST)]
+    assert [ref.key for ref in storage.unstored()] == [key()]
+
+
+def test_s3_not_answering_the_standbys_read_of_the_result_still_reads(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    waits: list[datetime] = []
+
+    class Waits(Clock):
+        def wait_until(self, at, report) -> None:
+            waits.append(at)
+            super().wait_until(at, report)
+
+    made, storage, _ = stage(lake, tmp_path, clock=Waits())
+    storage._timer = Moving()
+    claim = capture_claim_key(DEPLOYMENT, RUN, close(LAST), "data")
+    (tmp_path / "store" / claim).parent.mkdir(parents=True)
+    (tmp_path / "store" / claim).write_bytes(b'{"format":1,"token":"another holder"}')
+    get = FolderStore.get
+    result = result_key(DEPLOYMENT, RUN, close(LAST), "data")
+
+    def refuse(self, at: str) -> bytes:
+        if at == result:
+            raise StoreUnavailable(at, "S3 does not answer")
+        return get(self, at)
+
+    monkeypatch.setattr(FolderStore, "get", refuse)
+    reads: list[datetime] = []
+    read = made._source.read
+    made._source.read = lambda at, report: reads.append(at) or read(at, report)
+    made(Item(close(LAST), "data"), Reports())
+    assert reads == [close(LAST)]
+    assert waits[-1] == close(LAST) and close(LAST) + HANDOFF in waits
+    assert (tmp_path / "store" / key()).exists() and storage.unstored() == ()
 
 
 @pytest.mark.parametrize("stops_at", ["handoff", "back to the decision"])
