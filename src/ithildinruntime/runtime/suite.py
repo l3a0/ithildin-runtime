@@ -15,9 +15,10 @@ stops it nor loses what it found:
         release <run> <reason>
 
 1. **`buy`** sends one market-on-close order for one share of GLD and cancels
-   it. It waits for the session's own decision, since only that decision's
-   files hold a quote of today and the V the gate checks against, and sends
-   at once, before close−16. It looks the order up until the broker lists it,
+   it. It waits for the session's first decision made after it starts, since
+   only a decision's files hold a quote and the V the gate checks against, and
+   only a decision that recent holds a quote young enough for the gate, and
+   sends at once, before close−16. It looks the order up until the broker lists it,
    cancels it at close−13, looks it up until the cancel settles or
    `CANCEL_LIMIT` and a minute pass, and times a full order list five times.
    Where a step raises after the send, it cancels the order at once and ends

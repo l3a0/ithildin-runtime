@@ -132,7 +132,7 @@ WORKERS = ("data", "alpha", "cost", "risk", "portfolio", "execution", "monitorin
 # the open, time for the hold and the plan. A working value until shadow measures the start, as
 # docs/what-a-person-runs.md's `#### Measure the session timer's start` says, on #324.
 SESSION_TIMER = ExchangeTime(time(9, 0))
-# How long after the timer the session-ready check is due, before close−20 on the shortest day.
+# How long after the timer the session-ready check is due, before the first decision, at 10:00.
 SESSION_READY_MARGIN = timedelta(minutes=30)
 # When the host's stop timer stops every unit of the run, on the exchange's clock. The run ends at
 # the later of the close and its last ping-only entry, and the supervisor stalls the run
@@ -241,9 +241,18 @@ _SHADOW = ACCOUNTS["shadow1"]
 _PAPER = ACCOUNTS["paper1"]
 # Paper runs shadow's strategies on shadow's schedules, to confirm the release shadow ran, so
 # both rows read these two values and cannot drift apart. Both run the drill strategy alone
-# until #11 lifts the risk stage's halt on two strategies, as `core.accounts` says.
-_SHADOWS_SCHEDULES = {"drill_rest": (BeforeClose(20),)}
-_SHADOWS_CHECK_CRON = "40 15 * * 1-5"
+# until #11 lifts the risk stage's halt on two strategies, as `core.accounts` says. The drill
+# decides every 20 minutes from 10:00 to 15:40 New York time, 18 times on a full day. A half day
+# drops the times at and after its 13:00 close and keeps 9, as `core.plan.decision_on` says. The
+# drill's `[alpha]` section states the same grid, which `tests/test_drill_strategy.py` holds equal
+# to this one. The cron names each minute and each hour, because `tests/test_schedules.py` reads
+# only that form.
+_SHADOWS_SCHEDULES = {
+    "drill_rest": tuple(
+        ExchangeTime(time(hour, minute)) for hour in range(10, 16) for minute in (0, 20, 40)
+    )
+}
+_SHADOWS_CHECK_CRON = "0,20,40 10,11,12,13,14,15 * * 1-5"
 
 ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
     {

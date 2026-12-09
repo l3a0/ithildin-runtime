@@ -139,8 +139,10 @@ DAY_ORDER_WINDOW = timedelta(minutes=5)
 STOP_AFTER_CLOSE = timedelta(minutes=5)
 STALL_AFTER_CLOSE = timedelta(minutes=60)
 # The dead-man check's grace, which #201 reads. It exceeds every deadline above
-# that runs inside a session, and a test holds it there.
-HEARTBEAT_GRACE = timedelta(minutes=45)
+# that runs inside a session, and `START_SETTLE_LIMIT`, 15 minutes, the largest
+# of them, and tests hold it there. It stays under the 20 minutes between two
+# decisions, so a run that misses one decision's ping pages before the next.
+HEARTBEAT_GRACE = timedelta(minutes=16)
 # One cause lasting a whole day then pages 27 times, against 96 at a steady 15 minutes.
 PAGE_AGAIN_FIRST = timedelta(minutes=15)
 PAGE_AGAIN_FIRST_FOR = timedelta(hours=1)

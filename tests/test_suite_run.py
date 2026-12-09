@@ -76,8 +76,11 @@ from tests.support.watched_broker import watch_cancels
 DAYS = [TABLE.before(FULL).day, FULL, after(FULL), after(FULL, 2)]
 CLOSES = {GLD: {day: 100 + n for n, day in enumerate(DAYS)}, USO: {day: 20 for day in DAYS}}
 DECIDED = close_of(FULL) - timedelta(minutes=20)
-# The run starts a few seconds after the session's decision, as the owner's start would.
-STARTED = DECIDED + timedelta(seconds=4)
+# The owner starts the run a few seconds before the session's decision, and the run waits for a
+# decision made after its start, so its quote is fresh at the send. Its start is then the second
+# after the decision, whose send result it never reads.
+START = DECIDED - timedelta(seconds=4)
+STARTED = DECIDED + timedelta(seconds=1)
 ID = order_id(SUITE, STARTED, 1)
 MOC = (OrderType.MARKET_ON_CLOSE, TimeInForce.CLS)
 LOOKUP = ReadFault.FAILS
@@ -90,14 +93,33 @@ def world(faults: Faults | None = None) -> SendWorld:
 
 
 def decided(made: SendWorld, day=FULL) -> None:
-    """The session's own decision at close−20, with every strategy off."""
+    """The session's own decision at close−20, with every strategy off.
+
+    A test then sets the clock back to a run's start before the decision, and the run finds
+    the decision journaled. `suite` moves the clock on to when it was journaled once the run
+    finds it, as a run waiting in real time would be.
+    """
     made.ready(close_of(day) - timedelta(minutes=20))
     result = made.send_stage()
     assert result.halt is None, result.halt.reason
+    made.journaled = made.clock.at  # type: ignore[attr-defined]
 
 
 def suite(made: SendWorld, mode: Mode = Mode.PAPER, out: io.StringIO | None = None) -> Suite:
     made.clock.moves = True
+    run = _suite(made, mode, out)
+    found = run._decision
+
+    def decision(session, since):
+        answer = found(session, since)
+        made.clock.at = max(made.clock.at, getattr(made, "journaled", made.clock.at))
+        return answer
+
+    run._decision = decision  # type: ignore[method-assign]
+    return run
+
+
+def _suite(made: SendWorld, mode: Mode, out: io.StringIO | None) -> Suite:
     return Suite(
         mode=mode,
         account=made.fresh_account(),
@@ -115,7 +137,7 @@ def suite(made: SendWorld, mode: Mode = Mode.PAPER, out: io.StringIO | None = No
 
 def bought(made: SendWorld) -> int:
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     return suite(made).order("buy")
 
 
@@ -163,7 +185,7 @@ def test_1_a_buy_goes_through_the_order_path_and_is_cancelled_at_close_13() -> N
 def test_1_every_blob_the_run_writes_is_where_papers_execution_role_may_create_one() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     before = set(made.store.blobs)
     assert suite(made).order("buy") == 0
     written = sorted(set(made.store.blobs) - before)
@@ -200,7 +222,7 @@ def test_2_and_7_a_fill_stays_out_of_every_strategys_book_and_the_next_day_plans
     assert whole.positions_by_strategy[SUITE] == {GLD: Decimal(1)}
     assert whole.cash == book.cash - Decimal(100 + 1)
     # A sale the session after sells it at the close, and the session after that agrees.
-    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=-4)
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=4)
     assert suite(made).order("sell") == 0
     (sold,) = [o for o in made.view().live.values() if o.intent.strategy == SUITE]
     assert sold.intent.qty == Decimal(-1)
@@ -295,7 +317,7 @@ def test_4_a_release_of_a_run_whose_order_stays_unsettled_journals_nothing() -> 
 def test_5_a_run_refuses_to_start_and_journals_nothing(why: str) -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     mode = Mode.SHADOW if why == "shadow" else Mode.PAPER
     if why == "on":
         del made.store.blobs[off_switch_key(ACCOUNT, CHAN)]
@@ -318,7 +340,7 @@ def test_5_a_run_refuses_to_start_and_journals_nothing(why: str) -> None:
 def test_5_a_strategy_switched_on_before_the_order_abandons_it_and_ends_the_run() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     key = off_switch_key(ACCOUNT, CHAN)
 
     def before(number: int, op: str, key_: str) -> None:
@@ -344,13 +366,28 @@ def test_5_the_run_waits_for_the_sessions_decision_and_refuses_without_one() -> 
     assert made.clock.at >= to_utc(FULL, SEND_BY)
 
 
+def test_a_run_started_after_the_sessions_decision_waits_for_a_later_one_and_takes_none() -> None:
+    """The gate reads a quote's age at the send, so a decision older than the run is not taken.
+
+    With decisions 20 minutes apart, an earlier decision's quote could be 20 minutes old.
+    """
+    made = world()
+    decided(made)
+    made.clock.at = DECIDED + timedelta(seconds=4)
+    out = io.StringIO()
+    assert suite(made, out=out).order("buy") == 2
+    assert "holds no decision of 2026-11-03 made after the run started at" in out.getvalue()
+    assert made.clock.at >= to_utc(FULL, SEND_BY)
+    assert made.submits() == [] and made.view().suites == {}
+
+
 # 6. A run whose worst loss cannot be computed sends nothing
 
 
 def test_6_an_order_with_no_stress_record_behind_it_sends_nothing() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     other = parse_strategy("other", b'instruments = ["GLD"]\n')
     made.store.put(off_switch_key(ACCOUNT, "other"), b"off")
     run = suite(made)
@@ -393,13 +430,16 @@ def test_a_buy_started_before_the_decision_waits_for_it_and_sends_after_it() -> 
 def _racing(
     made: SendWorld, side: str, *, to_end: bool, a: Suite | None = None
 ) -> tuple[int, Suite]:
-    """Run A, inside whose wait for the decision a run B starts 3 s later and is journaled."""
+    """Run A, inside whose wait for the decision a run B starts 3 s later and is journaled.
+
+    Both start before the decision, so both wait for it.
+    """
     a, b = a or suite(made), suite(made)
     found = a._decision
 
-    def decision(session):
-        answer = found(session)
-        made.clock.at += timedelta(seconds=3)
+    def decision(session, since):
+        answer = found(session, since)
+        made.clock.at = since + timedelta(seconds=3)
         if not to_end:
             # B is journaled and has not sent yet when A goes to journal its own run.
             b._steps = lambda *args, **kwargs: 0  # type: ignore[method-assign]
@@ -414,7 +454,7 @@ def _racing(
 def test_a_second_buy_journaled_while_the_first_waits_is_refused_and_sends_nothing() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     code, _ = _racing(made, "buy", to_end=False)
     assert code == 2
     assert len(made.view().suites) == 1 and made.submits() == []
@@ -435,7 +475,7 @@ def test_a_second_buy_started_before_the_same_decision_is_refused_rather_than_ta
 def test_a_run_whose_order_cannot_be_abandoned_after_a_lost_record_fails() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     out = io.StringIO()
     run = suite(made, out=out)
     run._storage = _Failing(run._storage, "-start.json")
@@ -460,7 +500,7 @@ def test_a_runs_own_entry_whose_answer_was_lost_is_its_own_and_not_a_twins() -> 
     # The journal takes a key holding this writer's own bytes as its earlier write.
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     real = made.store.create
     lost: list[str] = []
 
@@ -479,7 +519,7 @@ def test_a_runs_own_entry_whose_answer_was_lost_is_its_own_and_not_a_twins() -> 
 def test_a_run_whose_end_record_cannot_be_stored_fails() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     run = suite(made)
     run._storage = _Failing(run._storage, "-end.json")
     assert run.order("buy") == 1 and made.view().suite_ends
@@ -509,7 +549,7 @@ def test_a_second_sell_of_the_one_share_held_is_refused_and_leaves_the_account_f
     made = world(Faults(cancels={ID: CancelFault.REFUSE}))
     assert bought(made) == 1
     decided(made, after(FULL))
-    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=-4)
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=4)
     code, _ = _racing(made, "sell", to_end=True)
     assert code == 2 and len(made.view().suites) == 2
     decided(made, after(FULL, 2))
@@ -534,7 +574,7 @@ class _Failing:
 def test_a_record_that_cannot_be_stored_fails_the_run_and_its_cancel_still_goes_out() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     out = io.StringIO()
     run = suite(made, out=out)
     run._storage = _Failing(run._storage, "-send.json")
@@ -546,7 +586,7 @@ def test_a_record_that_cannot_be_stored_fails_the_run_and_its_cancel_still_goes_
 def test_a_run_whose_start_record_cannot_be_stored_sends_nothing() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     out = io.StringIO()
     run = suite(made, out=out)
     run._storage = _Failing(run._storage, "-start.json")
@@ -560,7 +600,7 @@ def test_a_run_whose_start_record_cannot_be_stored_sends_nothing() -> None:
 def test_a_step_that_raises_after_the_send_cancels_the_buy_and_ends_with_no_end() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     out = io.StringIO()
     run = suite(made, out=out)
 
@@ -586,7 +626,7 @@ def _raising_listed(run: Suite) -> None:
 def test_a_cancel_that_raises_after_a_step_raised_still_fails_the_run() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     out = io.StringIO()
     run = suite(made, out=out)
 
@@ -607,7 +647,7 @@ def test_a_cancel_that_raises_after_a_step_raised_still_fails_the_run() -> None:
 def test_a_step_that_raises_once_the_order_ended_sends_no_cancel() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     out = io.StringIO()
     run = suite(made, out=out)
 
@@ -624,7 +664,7 @@ def test_a_sell_whose_step_raises_sends_no_cancel(monkeypatch) -> None:
     made = world(Faults(cancels={ID: CancelFault.REFUSE}))
     assert bought(made) == 1
     decided(made, after(FULL))
-    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=-4)
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=4)
     out = io.StringIO()
     run = suite(made, out=out)
     _raising_listed(run)
@@ -636,7 +676,7 @@ def test_a_sell_whose_step_raises_sends_no_cancel(monkeypatch) -> None:
 def test_a_send_that_halts_with_its_order_ended_journals_the_runs_end() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     made.keeper.planted[ID] = [Halt("the gate could not read its inputs")]
     out = io.StringIO()
     assert suite(made, out=out).order("buy") == 1
@@ -653,7 +693,7 @@ def test_a_suite_round_trip_leaves_the_day_loss_the_strategies_alone() -> None:
     made = world(Faults(cancels={ID: CancelFault.REFUSE}))
     assert bought(made) == 1
     decided(made, after(FULL))
-    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=-4)
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=4)
     assert suite(made).order("sell") == 0
     # The sale reduces the account's one share, and the suite's gain on it is no strategy's.
     (sold,) = [
@@ -721,7 +761,7 @@ def _measured(fault=None, **faults: object) -> tuple[int, list[dict]]:
     """
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     reads = {} if fault is None else fault(made.log.reads.get("orders", 0))
     made.faults = Faults(reads=reads, **faults)  # type: ignore[arg-type]
     code = suite(made).order("buy")
@@ -812,7 +852,7 @@ def test_the_end_record_names_each_step_that_failed_and_the_exit_code() -> None:
 def test_a_lookup_whose_answer_cannot_be_stored_fails_the_run_and_stops_no_step() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     run = suite(made)
     run._storage = _Failing(run._storage, "lookup-1.json")
     assert run.order("buy") == 1
@@ -826,7 +866,7 @@ def test_a_lookup_whose_answer_cannot_be_stored_fails_the_run_and_stops_no_step(
 def test_an_error_before_the_run_is_journaled_refuses_it_and_records_why(where: str) -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     out = io.StringIO()
     run = suite(made, out=out)
 
@@ -854,7 +894,7 @@ def test_a_run_started_before_the_open_is_refused_naming_no_session() -> None:
 def test_a_step_that_raises_before_the_order_is_journaled_sends_no_cancel() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     out = io.StringIO()
     run = suite(made, out=out)
 
@@ -882,7 +922,7 @@ def test_a_buy_refuses_while_an_earlier_run_holds_a_share() -> None:
     made = world(Faults(cancels={ID: CancelFault.REFUSE}))
     assert bought(made) == 1
     decided(made, after(FULL))
-    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=-4)
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=4)
     out = io.StringIO()
     assert suite(made, out=out).order("buy") == 2
     assert "an earlier run holds 1 GLD, which `sell` sells" in out.getvalue()
@@ -901,7 +941,7 @@ def test_a_run_waits_for_its_own_sessions_decision_and_not_yesterdays() -> None:
 def test_a_run_past_its_send_time_once_journaled_abandons_its_order() -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
 
     def before(number: int, op: str, key_: str) -> None:
         if "suite" in made.kinds()[-1:]:
@@ -976,7 +1016,7 @@ def test_a_release_that_cannot_build_its_broker_fails_and_journals_nothing() -> 
 def test_a_run_whose_end_is_not_journaled_says_so_with_code_1(monkeypatch) -> None:
     made = world()
     decided(made)
-    made.clock.at = STARTED
+    made.clock.at = START
     real = runs.recorded
 
     def refused(account, view, decide, report):
@@ -995,7 +1035,7 @@ def test_pages_that_agree_fail_where_a_record_cannot_be_stored(monkeypatch) -> N
     made = world(Faults(cancels={ID: CancelFault.REFUSE}))
     assert bought(made) == 1
     decided(made, after(FULL))
-    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=-4)
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=4)
     assert suite(made).order("sell") == 0
     made.clock.at = close_of(after(FULL)) + timedelta(minutes=1)
     # Two orders and two activities, so both reads measure something in pages of one row.
@@ -1034,7 +1074,7 @@ def test_the_pages_step_compares_each_read_after_the_close() -> None:
     made = world(Faults(cancels={ID: CancelFault.REFUSE}))
     assert bought(made) == 1
     decided(made, after(FULL))
-    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=-4)
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=4)
     assert suite(made).order("sell") == 0
     out = io.StringIO()
     # Before the close it reads nothing, and on any account but paper's either.

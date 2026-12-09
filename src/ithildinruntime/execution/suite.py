@@ -183,7 +183,7 @@ class Suite:
             self._may_start(view)
             qty = self._qty(view, side)
             stress = self._stress()
-            seq, decision = self._decision(session)
+            seq, decision = self._decision(session, now)
         except Exception as refused:
             # Nothing is journaled yet, so the run did not start, whatever stopped it.
             records("refused", _reason(refused))
@@ -609,22 +609,31 @@ class Suite:
                 return strategy.name
         raise _Refused(f"no strategy of the deployment trades {INSTRUMENT}, so no stress record")
 
-    def _decision(self, session: Session) -> tuple[int, DecisionEntry]:
-        """Wait for the session's decision, which the run's orders read the files of."""
+    def _decision(self, session: Session, since: datetime) -> tuple[int, DecisionEntry]:
+        """Wait for the session's first decision at or after `since`, whose files the orders read.
+
+        The gate reads the age of the decision's quote at the send, and the
+        session decides every 20 minutes, so an earlier decision's quote could be
+        up to 20 minutes old and past the strategy's maximum age. A decision
+        made after the run starts was quoted at most a few seconds before it is
+        journaled.
+        """
         send_by = to_utc(session.day, SEND_BY)
         while True:
             view = self._view()
-            today = [
+            later = [
                 (seq, entry)
                 for seq, entry in view.decisions.items()
-                if load_sessions().opened_by(entry.decision_at).day == session.day
+                if entry.decision_at >= since
+                and load_sessions().opened_by(entry.decision_at).day == session.day
             ]
-            if today:
-                return max(today, key=lambda found: found[0])
+            if later:
+                return min(later, key=lambda found: found[0])
             if self._clock.now() >= send_by:
                 raise _Refused(
-                    f"the journal holds no decision of {session.day.isoformat()} by "
-                    f"{_minutes(SEND_BY)}, so nothing is sent"
+                    f"the journal holds no decision of {session.day.isoformat()} made after "
+                    f"the run started at {since.isoformat()}, by {_minutes(SEND_BY)}, so "
+                    "nothing is sent"
                 )
             self._sleep(_POLL.total_seconds())
 
