@@ -865,6 +865,27 @@ def test_an_order_the_send_left_abandoned_with_the_journal_unread_pages_no_order
     assert "execution.legs-stand" in causes
 
 
+@pytest.mark.parametrize("targets", [SINGLE, PAIR], ids=["one order", "a pair"])
+def test_a_lookup_that_halts_with_the_journal_unread_pages_the_order_as_unanswered(
+    monkeypatch, targets
+) -> None:
+    """The last read showed the order in doubt, so its page goes out before the legs' page."""
+    made = world(Faults(orders={FIRST: OrderFault.LOSE_ANSWER}), targets)
+
+    def settle(self, name, *args, **kwargs):
+        made.store.before = lambda number, op, key: _refuse(key)
+        raise Halt(f"the lookup of {name} halted")
+
+    monkeypatch.setattr(OrderPath, "settle", settle)
+    result = made.send_stage()
+    assert result.halt is not None
+    causes = [a.cause.split(":")[0] for a in made.alarms.alarms]
+    assert causes.count("execution.in-doubt") == 1
+    assert causes.index("execution.in-doubt") < causes.index("execution.legs-stand")
+    (page,) = in_doubt_pages(made)
+    assert "the broker's site" in page.split(". ")[0] and FIRST in page.split(". ")[0]
+
+
 # What happens around the tries: the quotes, a stop and the kill switch
 
 

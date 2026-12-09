@@ -1365,8 +1365,9 @@ any later order of its plan goes out. Its lookups stop 2 minutes after the
 `sending` of the first order the stage looks up, so a later leg gets only
 what is left of that window. A stop asked during them ends the plan once
 they finish, and no later order goes out.
-The order alarms once those lookups end with it still unanswered, or at
-once, saying no lookup ran, where the journal cannot be read after a send
+The order alarms once those lookups end with it still unanswered, before
+the next lookup where a stop is asked during them, or at once, saying no
+lookup ran, where the journal cannot be read after a send
 that may have reached the broker. An
 order another caller leaves in doubt alarms the moment it is first
 journaled `InDoubt`. One still unsettled a written time after it was sent

@@ -1105,14 +1105,16 @@ class SendStage:
         switch cancelled ends the plan by its state, and the switch check before
         each send stops any later leg. `_kept_whole` does not settle the order
         again, since its last try ended in this halt, so a lookup the store did
-        not take leaves the cancel of an accepted leg to go ahead.
+        not take leaves the cancel of an accepted leg to go ahead. A journal
+        that cannot be read pages the order as still unanswered, since its last
+        read showed it so.
         """
         name = orders[place].client_order_id
         said = [halt.reason]
         view = self._read(said, report)
         found = None if view is None else view.orders.get(name)
         state = None if found is None else found.state
-        if state in DOUBTFUL:
+        if view is None or state in DOUBTFUL:
             self._page_in_doubt(orders, place, view, halt.reason, report, pair, tries)
         settled = frozenset({name}) if name in tries.tried else frozenset()
         self._failed(
