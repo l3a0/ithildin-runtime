@@ -461,7 +461,7 @@ read from 2026-11-02 to 2026-11-25, and none of 34 of SPY and QQQ from
 at the 18 decision times [#578](https://github.com/l3a0/ithildin-runtime/issues/578)
 plans for the drill strategy, every 20 minutes from 10:00 to 15:40, it refused,
 at the decision or at a stand-in send 30 seconds after it, none of the 20 sessions of GLD and USO it could read from 2026-11-02 to
-2026-12-08, 19 from 13:20 on.
+2026-12-08, 19 from 13:20 on, at a commit that still read a half day's 13:00.
 
 ##### What the clock bound covers
 
