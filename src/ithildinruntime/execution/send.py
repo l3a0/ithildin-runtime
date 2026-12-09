@@ -1025,8 +1025,9 @@ class SendStage:
                 if name in tries.tried:
                     due = clock.now() + timedelta(seconds=INTERVAL)
                     # A leg is tried only once the window's end is set. Should it ever be
-                    # unset, the leg is settled again and the cancel still runs: a guard on
-                    # the order path never raises through `assert`, which `python -O` drops.
+                    # unset, the cancel still runs, where an `assert` would raise before it,
+                    # and a leg with tries left is settled again. #630 holds two more `assert`s
+                    # in this stage.
                     if tries.made >= TRIES or (tries.end is not None and due > tries.end):
                         settled = frozenset({name})
                 self._failed(path, orders, place, halt, sent, report, pair, state, settled=settled)
