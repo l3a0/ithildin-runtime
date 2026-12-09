@@ -36,9 +36,9 @@ then stalls, and the next start holds every strategy. Five rules hold.
    stop is stored on the first such tick where none is found or every blob
    each found one names is stored, so one that lands after that tick is never
    read. So it costs one read of each send decision's key at the stop, more
-   only after a found one's blob kept the stop out, and none before. A stall
-   reads them too, so its alarm names their blobs. One that cannot be read
-   keeps the stop out and is read again on every tick, as a result is.
+   only after a found one's blob kept the stop out, and none before. The tick
+   that stalls reads them too, so its alarm names their blobs. One that cannot
+   be read keeps the stop out and is read again on every tick, as a result is.
 
 It waits only for what a stored halt names. A loss stop's firing the journal
 never took, for which the latch has not tried `stop.json`, gets no wait, and
@@ -146,8 +146,9 @@ class Marks:
         self._unread.pop(key, None)
         self._unread_waits.pop(key, None)
         if result is None:
-            # None stored yet. The next tick where nothing else keeps the stop out reads again,
-            # and where none comes, because none was owed, the stop is stored on this one.
+            # None stored yet. The next tick where nothing else keeps the stop out, or that
+            # stalls, reads again, and where none comes, because none was owed, the stop is
+            # stored on this one.
             return
         self._read.add(key)
         if result.halt is not None:

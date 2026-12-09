@@ -657,15 +657,17 @@ class Supervisor:
             # entry monitoring has not recorded from that entry.
             stalled = close is not None and now >= close + STALL_AFTER_CLOSE
             results = missing if stalled else []
-            # A waiting instance's halt is read above only once nothing else keeps the stop out,
-            # so a stall reads it here too, and its alarm names its blobs. `waits` gives what
-            # `owed` gave as well, less any blob that landed since.
-            blobs = marks.waits(stored) if stalled and self._trading else []
+            blobs = owed if stalled else []
             pings = [at for at in unrecorded if now >= at + STALL_AFTER_CLOSE]
             unmatched = (
                 close is not None and now >= close + STALL_AFTER_CLOSE and not self._matched(last)
             )
             if self._trading and (results or pings or unmatched or blobs):
+                # A waiting instance's halt is read above only once nothing else keeps the stop
+                # out, so the tick that stalls reads it here, and its alarm names its blobs.
+                # `waits` gives what `owed` gave, less any blob that landed since, and where that
+                # leaves nothing, `owed`'s list stands, so the reason is never empty.
+                blobs = marks.waits(stored) or blobs
                 parts = []
                 if results:
                     stages = "; ".join(f"{stage} at {at:%Y-%m-%dT%H:%M}Z" for stage, at in results)

@@ -2704,7 +2704,7 @@ Before close−25, make a worktree of the commit shadow's release was built from
    sudo docker inspect ithildin-execution-2 --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -c -x 'INVOCATION_ID=<INVOCATION_ID from step 3>'
    ```
 
-6. **Expect the long wait's page** about 70 seconds after the send stage meets the claim, a minute or two after close−20. It is titled `ithildin shadow: execution.claim-wait-long:` and the claim's key. Its body says the key `holds the claim of handler <handler> in ithildin-execution-2 on this VM, invocation <INVOCATION_ID>, whose runner reads as alive`, how long the call has waited, storing nothing, and the step to pull `claim-wait`. Expect no `execution.claim-no-runner` page. Where both instances received the event, a page may come from each.
+6. **Expect the long wait's page** about 70 seconds after the send stage meets the claim, a minute or two after close−20. It is titled `ithildin shadow: execution.claim-wait-long:` and the claim's key. Its body says the key `holds the claim of handler <handler> in ithildin-execution-2 on this VM, invocation <INVOCATION_ID>, whose runner reads as alive`, how long the call has waited, storing no result, and the step to pull `claim-wait`. Expect no `execution.claim-no-runner` page. Where both instances received the event, a page may come from each.
 7. **Pull the switch at once**, from the `main` checkout, as the page says. Nothing rests in the account, since the decision sent nothing and close−40's market order filled, so the pull cancels nothing, unless the read at close−15 led here.
 
    ```bash

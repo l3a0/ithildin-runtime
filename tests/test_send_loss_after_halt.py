@@ -595,11 +595,17 @@ def test_a_waiting_instances_halt_whose_blobs_get_no_wait_writes_a_line(
     said = capsys.readouterr().err
     if case == "another":
         assert made.store.blobs[key] == b"another instance's halt"
-        assert f"{key} holds an earlier halt with other bytes" in said
+        assert said == (
+            f"ithildin-execution: {key} holds an earlier halt with other bytes, which stands for "
+            "this one, so the run's stop waits only for the blobs that halt names\n"
+        )
     else:
         assert key not in made.store.blobs
         assert key not in [ref.key for ref in storage.unstored()]
-        assert f"{key} was neither stored nor held: ValueError" in said
+        assert said == (
+            f"ithildin-execution: {key} was neither stored nor held: ValueError, so the run's "
+            "stop waits for no blob through this halt\n"
+        )
 
 
 # 15 and 16. A wrong send row builds no broker, and the loss is read all the same.

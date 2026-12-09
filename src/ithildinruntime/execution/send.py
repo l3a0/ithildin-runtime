@@ -614,10 +614,12 @@ class SendStage:
         too: every later halt names it, the receive loop retries it and keeps the
         process alive until it lands. Its error is swallowed, because one raised
         here would be stored as the decision's send result, in place of the
-        runner's whenever it landed first. Two cases leave the record's blobs with
-        no wait, and each writes a line to standard error: an error before the
+        runner's whenever it landed first. Two cases leave this record unread by
+        the stop, and each writes a line to standard error: an error before the
         store held the record, and an earlier halt with other bytes already at the
-        key, which stands for this one.
+        key, which stands for this one. A line pages nobody. The store's outage
+        page and the stop timer's page for a worker that still holds a blob tell
+        the owner, and the line says why the stop did not wait.
         """
         if not self._storage.unstored():
             return
@@ -631,13 +633,13 @@ class SendStage:
             if not any(ref.key == key for ref in self._storage.unstored()):
                 _line(
                     f"{key} was neither stored nor held: {type(error).__name__}, so the run's "
-                    "stop waits for none of its blobs"
+                    "stop waits for no blob through this halt"
                 )
             return
         if stands.sha256 != sha256_of(data):
             _line(
                 f"{key} holds an earlier halt with other bytes, which stands for this one, so "
-                "the run's stop waits for none of this one's blobs"
+                "the run's stop waits only for the blobs that halt names"
             )
 
     def _held_until(self, at: datetime, report: Callable[[], None]) -> datetime | None:

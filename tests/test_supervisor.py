@@ -3900,3 +3900,38 @@ def test_an_answered_cancel_by_the_brokers_id_halts_nothing_past_its_deadline(
     world.most_ticks = 1
     outcome_ = world.supervisor().run(TODAY)
     assert world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())) is None, outcome_.line
+
+
+def test_an_early_closes_waiting_halts_are_read_only_on_the_tick_that_stores_the_stop(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On an early close the run is past its stall time an hour before its stop is due. A
+    waiting instance's halt is read only on a tick where nothing else keeps the stop out, or
+    that stalls, so a run that ends clean reads it once, at the stop."""
+    world.timer.at = SESSIONS.session(HALF).open
+    _records_pings(world, HALF.isoformat())
+    decided = to_utc(HALF, BeforeClose(20), SESSIONS)
+    DECIDED[HALF] = decided
+    records = world.on_tick
+    reads: list[datetime] = []
+    read_result = world.storage.read_result
+
+    def counted(key: str, at: datetime) -> object:
+        if key.endswith("/execution/send/wait-halt.json"):
+            reads.append(world.timer.at)
+        return read_result(key, at)
+
+    monkeypatch.setattr(world.storage, "read_result", counted)
+
+    def tick(world: World) -> None:
+        records(world)
+        if world.timer.at >= decided:
+            world.results(day=HALF)
+
+    try:
+        world.on_tick = tick
+        outcome = world.supervisor().run(HALF)
+    finally:
+        del DECIDED[HALF]
+    assert outcome.code == 0, outcome.line
+    assert len(reads) == 1, reads
