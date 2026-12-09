@@ -23,6 +23,7 @@ from ithildinruntime.core import (
     CANCEL_LIMIT,
     SUITE,
     BeforeClose,
+    BrokerUnavailable,
     Halt,
     Mode,
     OrderIntent,
@@ -40,7 +41,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.storage import StoreUnavailable
 from ithildinruntime.execution import suite as runs
 from ithildinruntime.execution import switch
-from ithildinruntime.execution.brokers.alpaca import ORDER_PAGE, RECORD_PAGE
+from ithildinruntime.execution.brokers.alpaca import ORDER_PAGE, RECORD_PAGE, RateLimited
 from ithildinruntime.execution.brokers.faults import (
     CancelFault,
     CancelUntil,
@@ -1176,7 +1177,9 @@ Read = tuple[list[str], bool]
 SAME: Read = (["a", "b", "c"], True)
 
 
-def _paging(monkeypatch, name: str, paged: Read, whole: Read, page: int = 1) -> tuple[int, dict]:
+def _paging(
+    monkeypatch, name: str, paged: Read | Exception, whole: Read | Exception, page: int = 1
+) -> tuple[int, dict]:
     """The pages step in pages of `page` rows, where list `name` reads `paged` in pages and `whole`
     whole, and its exit code and `name`'s record.
 
@@ -1188,14 +1191,28 @@ def _paging(monkeypatch, name: str, paged: Read, whole: Read, page: int = 1) -> 
     bought(made)
     made.clock.at = close_of(FULL) + timedelta(minutes=1)
     reads = {"orders": (SAME, SAME), "activities": (SAME, SAME), name: (paged, whole)}
-    # The step reads each list in pages first and then whole, so a list's first read is the
-    # one in pages.
-    calls = {"orders": 0, "activities": 0}
+    run = suite(made)
+    small = made.broker()
+    run._paged = lambda page: small  # type: ignore[method-assign]
+    # The order paths built on the broker with small pages, so a read is told apart by the
+    # broker its path holds rather than by the order the step reads in.
+    paging: set[int] = set()
+    built = run._account.path
+
+    def path(broker, report) -> OrderPath:
+        made_path = built(broker, report)
+        if broker is small:
+            paging.add(id(made_path))
+        return made_path
+
+    monkeypatch.setattr(run._account, "path", path)
 
     def listed(kind: str):
         def read(path: OrderPath, since: datetime) -> SimpleNamespace:
-            calls[kind] += 1
-            ids, is_whole = reads[kind][calls[kind] - 1]
+            got = reads[kind][0 if id(path) in paging else 1]
+            if isinstance(got, Exception):
+                raise got
+            ids, is_whole = got
             rows = tuple(SimpleNamespace(broker_order_id=i, record_id=i) for i in ids)
             return SimpleNamespace(orders=rows, records=rows, whole=is_whole)
 
@@ -1203,7 +1220,7 @@ def _paging(monkeypatch, name: str, paged: Read, whole: Read, page: int = 1) -> 
 
     monkeypatch.setattr(OrderPath, "orders", listed("orders"))
     monkeypatch.setattr(OrderPath, "activities", listed("activities"))
-    code = suite(made).pages(page)
+    code = run.pages(page)
     (found,) = [
         json.loads(data) for key, data in made.store.blobs.items() if key.endswith(f"-{name}.json")
     ]
@@ -1212,6 +1229,10 @@ def _paging(monkeypatch, name: str, paged: Read, whole: Read, page: int = 1) -> 
 
 CUT = "unmeasured: the read in pages was cut short"
 TWICE = "so the broker broke a paging rule, which a rerun with a larger page can hide"
+MOVED = (
+    "so a paging rule broke or a row was booked between the reads, which a rerun with --page 1 "
+    "tells apart"
+)
 
 
 @pytest.mark.parametrize("name", ["orders", "activities"])
@@ -1260,34 +1281,49 @@ TWICE = "so the broker broke a paging rule, which a rerun with a larger page can
             "page is named to rerun with",
         ),
         # A read cut short whose rows are not the first rows of the other read, which is a
-        # difference and names no page.
+        # difference that a rerun with the same page tells apart from a row booked between
+        # the reads.
         (
             (["a", "c"], False),
             SAME,
             False,
             f"2 rows in pages of 1 and 3 read whole, not the same: the reads disagree within "
-            f"their first 2 rows, {TWICE}",
+            f"their first 2 rows, {MOVED}",
         ),
         (
             SAME,
             (["b"], False),
             False,
             f"3 rows in pages of 1 and 1 read whole, not the same: the reads disagree within "
-            f"their first 1 rows, {TWICE}",
+            f"their first 1 rows, {MOVED}",
         ),
         (
             (["b", "a"], False),
             SAME,
             False,
             f"2 rows in pages of 1 and 3 read whole, not the same: the reads disagree within "
-            f"their first 2 rows, {TWICE}",
+            f"their first 2 rows, {MOVED}",
         ),
         (
             (["a", "b", "c", "d"], False),
             SAME,
             False,
             f"4 rows in pages of 1 and 3 read whole, not the same: the reads disagree within "
-            f"their first 4 rows, {TWICE}",
+            f"their first 4 rows, {MOVED}",
+        ),
+        (
+            (["b"], False),
+            (["a", "b"], False),
+            False,
+            f"1 rows in pages of 1 and 2 read whole, not the same: the reads disagree within "
+            f"their first 1 rows, {MOVED}",
+        ),
+        (
+            (["a"], True),
+            (["a", "b"], False),
+            False,
+            f"1 rows in pages of 1 and 2 read whole, not the same: the reads disagree within "
+            f"their first 2 rows, {MOVED}",
         ),
         # A read not whole that holds an id twice, which is a difference and names no page.
         (
@@ -1323,6 +1359,20 @@ def test_pages_compare_only_two_whole_reads_and_read_an_id_twice_as_a_difference
     assert found["measured"] is (same is not None)
     assert (found["paged_rows"], found["paged_whole"]) == (len(paged[0]), paged[1])
     assert (found["rows"], found["whole"]) == (len(whole[0]), whole[1])
+
+
+@pytest.mark.parametrize("name", ["orders", "activities"])
+@pytest.mark.parametrize("failed", ["paged", "whole"])
+def test_a_read_that_fails_fails_the_step_and_names_the_error(monkeypatch, name, failed) -> None:
+    """A read that raises fails the step, though the other list read the same both ways."""
+    refused = BrokerUnavailable(name, RateLimited)
+    reads = {"paged": SAME, "whole": SAME, failed: refused}
+    code, found = _paging(monkeypatch, name, reads["paged"], reads["whole"])
+    assert code == 1
+    assert (
+        found["said"]
+        == f"a read failed: BrokerUnavailable: the broker's {name} failed with RateLimited"
+    )
 
 
 def test_a_list_cut_short_in_pages_names_a_page_alpacas_adapter_takes() -> None:

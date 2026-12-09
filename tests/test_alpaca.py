@@ -880,7 +880,10 @@ def test_a_page_that_repeats_an_id_ends_the_list_not_whole(call) -> None:
 def test_a_page_that_repeats_an_id_keeps_it_twice_in_the_rows_the_contract_suite_compares(
     call,
 ) -> None:
-    """The contract suite's paging step reads a repeated id in a list's rows as a difference."""
+    """A list whose later page repeats an id keeps the id twice in its rows and is not whole.
+
+    The contract suite's paging step reads an id twice in a list's rows as a difference.
+    """
     if call == "orders":
         first, second = [an_order(1, "o-1"), an_order(2, "o-2")], [an_order(2, "o-2"), an_order(3)]
     else:
