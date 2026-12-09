@@ -719,7 +719,7 @@ uv run python -m ithildinruntime.runtime.quote_refusals --lake <folder> --instru
 
 1. The folder needs `manifest.jsonl`, `quarantine.jsonl`, `actions/corporate_actions.jsonl`, each file under `reference/` that the manifest lists, and each instrument's sealed quotes, `quotes/ticker=<ticker>/date=<YYYY-MM-DD>.parquet`, for every session from `--from` to `--through`. Each file must have the SHA-256 the manifest records.
 2. `--normal-status` is needed only for a session no row of `data/quote_kinds.csv` covers, and a run without it stops naming the first such session. It is the security status a stand-in row states for each such session. The stand-in also holds a placeholder for the price kind, the last sale's kind, the venues and the volume, so no session it covers is refused for an unstated kind. Once a row covers every session, leave it out.
-3. `--decision` takes one or more times to read at, each written `HH:MM` on New York's clock, such as `10:00`, or `close-N` for N minutes before the close, such as `close-20`. These are the two forms a strategy's schedule holds. Without it a run reads at close−20. A time places on each session as a plan places it, so a time such as 15:40 that falls past a half day's close skips that session, and what it prints counts the skip. A time before the open or past 16:00, a time that is neither form, and a time given twice each refuse the run before anything is read.
+3. `--decision` takes one or more times to read at, each written `HH:MM` on New York's clock, such as `10:00`, or `close-N` for N minutes before the close, such as `close-20`. These are the two forms a strategy's schedule holds. Without it a run reads at close−20. A time places on each session as a plan places it, so a time on New York's clock at or after a half day's close, such as 13:00 or 15:40, skips that session, and what it prints counts the skip. A time before the open or past 16:00, a time that is neither form, and a time given twice each refuse the run before anything is read.
 4. A run reads each session once for each age at each time. One time takes a minute or more, and each further time adds about as long again.
 5. A run that refuses prints one line to stderr, nothing to stdout, and exits nonzero. A session the manifest lists no quotes for, a file the manifest lists and the folder lacks, and a file whose bytes differ from the manifest, each refuse the run, because none is a refusal a decision would meet.
 
@@ -732,7 +732,7 @@ Every table is exploratory, and none holds a price. A run of one time prints the
 | Column | What it holds |
 | --- | --- |
 | Sessions read | The sessions a decision at that time falls in. |
-| Skipped, closed early | The half days that closed before that time. |
+| Skipped, closed early | The half days that closed at or before that time. |
 | Refused at the widest steps, and at the send | The sessions refused at 900 seconds and 0.01 of the midpoint, at the decision and at a send 30 seconds after. No step the command counts at lifts these. |
 | Narrowest age, and at the send | The smallest age at which, and at every larger one, no session outside those is refused, with the spread at its widest. |
 | Narrowest spread, and at the send | The same for the spread, with the age at its widest. |
