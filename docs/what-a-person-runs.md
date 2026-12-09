@@ -2646,10 +2646,10 @@ The drill costs shadow's health on its digest, as above, and the decision's one 
 
 One failure ends the drill early. Where execution@2 starts again between step 3's read and the send stage's claim, its new start reads the claim as gone at once, so the decision halts with no long-wait page. Step 5's check catches it. Make no pull then, since no wait stands, then record the run as failed and tell the owner.
 
-A wait stands exactly while close−20's send result is not stored, and only execution@2's restart ends it before the 17:30 stop. So where step 6's page has not come by close−15, read whether that result is stored, with step 2's command and close−20's time.
+A wait on the planted claim leaves close−20's send result unstored, and only execution@2's restart ends it before the 17:30 stop. So where step 6's page has not come by close−15, read whether that result is stored, with step 2's command and close−20's time. A read that errors, such as on an expired login, is neither answer, so log in again and read again.
 
-1. **Not stored.** A claim of this drill holds the decision, so do steps 7, 8 and 10 all the same, and record the run as failed. Otherwise the run stalls, and the next session's start holds every strategy until a person clears the hold.
-2. **Stored.** No wait stands, so make no pull. Record the run as failed where step 5's write printed a time. Where it printed none, nothing was planted, so the session is no drill and nothing is recorded.
+1. **Not stored.** A claim of this drill may hold the decision, or the decision's own send may still be running. Do steps 7, 8 and 10 all the same, and record the run as failed. The pull may then cancel that send's market-on-close order, which is the order the drill gives up anyway. A wait left standing would stall the run, and the next session's start would hold every strategy until a person clears the hold.
+2. **Stored.** No wait stands, so make no pull, and record the run as failed.
 
 **Table:** The long wait's times in December
 
@@ -2696,7 +2696,7 @@ Before close−25, make a worktree of the commit shadow's release was built from
    aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/claim.json --body "$f" --if-none-match '*' && date -u +%T
    ```
 
-   Where the write prints no time, its answer was lost or the write failed, so go on all the same. Whether a claim stands shows at step 6, or at close−15 as the paragraph after the failure above says.
+   Where the write prints no time, its answer was lost or the write failed, so go on all the same. Whether a wait stands shows at step 6, or at close−15 as the paragraph after the failure above says.
 
    Then, on the VM, expect `1`. Run it again at close−19, whether or not the long wait's page has come. A `0` at either read means execution@2 started again, which is the failure named above.
 
@@ -2705,7 +2705,7 @@ Before close−25, make a worktree of the commit shadow's release was built from
    ```
 
 6. **Expect the long wait's page** about 70 seconds after the send stage meets the claim, a minute or two after close−20. It is titled `ithildin shadow: execution.claim-wait-long:` and the claim's key. Its body says the key `holds the claim of handler <handler> in ithildin-execution-2 on this VM, invocation <INVOCATION_ID>, whose runner reads as alive`, how long the call has waited, storing nothing, and the step to pull `claim-wait`. Expect no `execution.claim-no-runner` page. Where both instances received the event, a page may come from each.
-7. **Pull the switch at once**, from the `main` checkout, as the page says. Nothing rests in the account, since the decision sent nothing and close−40's market order filled, so the pull cancels nothing.
+7. **Pull the switch at once**, from the `main` checkout, as the page says. Nothing rests in the account, since the decision sent nothing and close−40's market order filled, so the pull cancels nothing, unless the read at close−15 led here.
 
    ```bash
    uv run --locked --extra ithildin ithildin switch pull --account shadow1 --name claim-wait --reason "long-wait drill, step 7; ends at step 10's clear"
