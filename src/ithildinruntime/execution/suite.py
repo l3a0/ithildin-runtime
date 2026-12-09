@@ -57,6 +57,7 @@ __all__ = [
     "INSTRUMENT",
     "LISTS",
     "SEND_BY",
+    "START_AFTER",
     "UNRUN",
     "Suite",
 ]
@@ -68,6 +69,10 @@ INSTRUMENT: InstrumentId = "GLD"
 # it the whole limit.
 SEND_BY = BeforeClose(16)
 CANCEL_AT = BeforeClose(13)
+# The earliest a run may start. Paper decides every 20 minutes, and its last decision is at
+# close−20, so a run started after close−40 takes close−20's decision. A run started earlier
+# would send its market-on-close order hours before the close, while later decisions run.
+START_AFTER = BeforeClose(40)
 # How many times the run times a full order list.
 LISTS = 5
 # How often the run reads the journal for the decision, the broker's list for its order and
@@ -574,6 +579,13 @@ class Suite:
             raise _Refused(
                 f"no session is open at {now.isoformat()}, so the run starts after the next open"
             )
+        start_after = to_utc(session.day, START_AFTER)
+        if now <= start_after:
+            raise _Refused(
+                f"it starts after {_minutes(START_AFTER)} of the session of "
+                f"{session.day.isoformat()}, {start_after.isoformat()}, so the decision it "
+                "takes is the session's last"
+            )
         send_by = to_utc(session.day, SEND_BY)
         if now >= send_by:
             raise _Refused(
@@ -616,7 +628,8 @@ class Suite:
         session decides every 20 minutes, so an earlier decision's quote could be
         up to 20 minutes old and past the strategy's maximum age. A decision
         made after the run starts was quoted at most a few seconds before it is
-        journaled.
+        journaled. A run starts after close−40, so the one decision it can take
+        is close−20's.
         """
         send_by = to_utc(session.day, SEND_BY)
         while True:

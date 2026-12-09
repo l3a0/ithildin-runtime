@@ -57,7 +57,7 @@ from ithildinruntime.journal import (
     record_of,
 )
 from ithildinruntime.runtime import suite as command
-from ithildinruntime.runtime.suite import CANCEL_AT, SEND_BY, Suite
+from ithildinruntime.runtime.suite import CANCEL_AT, SEND_BY, START_AFTER, Suite
 from tests.support.send_world import CHAN, SendWorld
 from tests.support.sim_world import (
     ACCOUNT,
@@ -359,7 +359,7 @@ def test_5_a_strategy_switched_on_before_the_order_abandons_it_and_ends_the_run(
 def test_5_the_run_waits_for_the_sessions_decision_and_refuses_without_one() -> None:
     made = world()
     made.ready(DECIDED)
-    made.clock.at = DECIDED - timedelta(minutes=30)
+    made.clock.at = DECIDED - timedelta(minutes=10)
     out = io.StringIO()
     assert suite(made, out=out).order("buy") == 2
     assert "holds no decision of 2026-11-03" in out.getvalue()
@@ -378,6 +378,21 @@ def test_a_run_started_after_the_sessions_decision_waits_for_a_later_one_and_tak
     assert suite(made, out=out).order("buy") == 2
     assert "holds no decision of 2026-11-03 made after the run started at" in out.getvalue()
     assert made.clock.at >= to_utc(FULL, SEND_BY)
+    assert made.submits() == [] and made.view().suites == {}
+
+
+@pytest.mark.parametrize("before", [timedelta(0), timedelta(hours=4)])
+def test_a_run_started_by_close_40_is_refused_and_takes_no_earlier_decision(
+    before: timedelta,
+) -> None:
+    """A run started earlier would take an earlier decision and rest its order for hours."""
+    assert START_AFTER == BeforeClose(40)
+    made = world()
+    decided(made)
+    made.clock.at = to_utc(FULL, START_AFTER) - before
+    out = io.StringIO()
+    assert suite(made, out=out).order("buy") == 2
+    assert "it starts after close−40 of the session of 2026-11-03" in out.getvalue()
     assert made.submits() == [] and made.view().suites == {}
 
 

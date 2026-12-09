@@ -39,7 +39,7 @@ holds it before it is sent, and the account's lease covers each send and
 cancel. A run's orders are held to the hard caps alone, under the stress record
 of the deployment's strategy that trades GLD. The run refuses to start on any
 account but paper's, while any of paper's strategies is on, while an earlier
-run has no record of its end, before the open, and once its sending step's
+run has no record of its end, by close−40, and once its sending step's
 time has passed. It
 reads each strategy's switch again just before its order. A cancel is never
 refused for its time, since nothing stops a cancel.
@@ -64,10 +64,10 @@ from typing import Any
 
 from ithildinruntime.core import Mode, read_records
 from ithildinruntime.execution.account import Account
-from ithildinruntime.execution.suite import CANCEL_AT, FAILED, SEND_BY, UNRUN, Suite
+from ithildinruntime.execution.suite import CANCEL_AT, FAILED, SEND_BY, START_AFTER, UNRUN, Suite
 from ithildinruntime.risk import Gate
 
-__all__ = ["CANCEL_AT", "SEND_BY", "Suite", "main"]
+__all__ = ["CANCEL_AT", "SEND_BY", "START_AFTER", "Suite", "main"]
 
 
 def _quiet() -> None:
