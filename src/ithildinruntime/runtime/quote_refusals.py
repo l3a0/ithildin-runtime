@@ -16,9 +16,10 @@ It reads a folder that holds a copy of marketlake's lake, through
 1. **Each decision time is placed on each session** by `core.decision_on`,
    the rule the plan builder places a schedule's times by. `--decision` takes
    one or more times, each `HH:MM` on the exchange's clock or `close-N`, and
-   reads at close−20 when none is given. A time past an early close, and not
-   past the regular close, skips that session, and what it prints counts the
-   skip. Any other time outside a session stops the run before anything is read.
+   reads at close−20 when none is given. A time on the exchange's clock at or
+   after an early close, and not after the regular close, skips that session,
+   and what it prints counts the skip. Any other time outside a session stops
+   the run before anything is read.
 2. **Each session is read once for each age at each time**, through
    `data.sealed.read_sealed`, the read a decision takes on a sealed day. The
    read cuts 15 seconds before the decision, and its walk stops a leg by the
@@ -242,7 +243,7 @@ class Measurement:
     manifest: str
     normal_status: str | None
     decision: ScheduleTime = DECISION
-    # The sessions that closed early, before a decision at this time.
+    # The sessions that closed early, at or before a decision at this time.
     skipped: tuple[date, ...] = ()
 
     def judged(self, moment: int) -> tuple[Day, ...]:
@@ -322,9 +323,10 @@ def placed(
 ) -> tuple[dict[date, datetime], tuple[date, ...]]:
     """Each session's decision at this time in UTC, and the sessions it skips, or a `Halt`.
 
-    `core.decision_on` decides, as it does for a plan. A time past an early close
-    and not past the regular close skips the session. Any other time outside a
-    session halts, naming the time and the session.
+    `core.decision_on` decides, as it does for a plan. A time on the exchange's
+    clock at or after an early close and not after the regular close skips the
+    session. Any other time outside a session halts, naming the time and the
+    session.
     """
     days = [d for d in sorted(table.sessions) if first <= d <= last]
     if not days:
@@ -464,7 +466,7 @@ def render(m: Measurement, *, named: bool = False) -> str:
         return (
             f"## Quote refusals of {names}, {span}{when}, exploratory\n\n"
             f"No session is read at {_at(m.decision)}, because every session from {span} "
-            "closed early, before it.\n"
+            "closed early, at or before it.\n"
         )
     took = sum(d.stand_in for d in m.days)
     shown = range(len(MOMENTS)) if m.judged(2) else range(len(MOMENTS) - 1)
@@ -477,8 +479,8 @@ def render(m: Measurement, *, named: bool = False) -> str:
         "",
         *(
             [
-                f"{len(m.skipped)} of the {n + len(m.skipped)} sessions closed early, before a "
-                f"decision at {_at(m.decision)}, so the read leaves out "
+                f"{len(m.skipped)} of the {n + len(m.skipped)} sessions closed early, at or "
+                f"before a decision at {_at(m.decision)}, so the read leaves out "
                 f"{', '.join(str(d) for d in m.skipped)}.",
                 "",
             ]

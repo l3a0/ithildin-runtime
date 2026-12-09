@@ -247,7 +247,7 @@ class AwsClients:
         return SecretParameter(self._session.client("ssm", config=config), name)
 
     def iam(self) -> IamAnswers:
-        """What IAM answers the key-read drill: roles, their policies and simulated reads."""
+        """What IAM answers the key-read drill: roles, users, their policies and simulated reads."""
         return IamAnswers(self._session.client("iam"))
 
     def sqs(self) -> Any:
@@ -412,11 +412,11 @@ class SecretParameter:
 
 
 class IamAnswers:
-    """What IAM answers `runtime/key_read.py`'s drill: roles, their policies, and simulated reads.
+    """What IAM answers `runtime/key_read.py`'s drill: roles, users, policies and simulations.
 
-    Each answer is complete or raises `IamUnanswered`, because a role left out of
-    the listing, a policy left out of a role's, or an action left out of a
-    simulation, would read as one refused.
+    Each answer is complete or raises `IamUnanswered`, because a role or a user
+    left out of the listing, a policy left out of one's, or an action left out of
+    a simulation, would read as one refused.
     """
 
     def __init__(self, client: Any) -> None:
@@ -430,18 +430,28 @@ class IamAnswers:
         except (BotoCoreError, ClientError, KeyError, TypeError) as error:
             raise IamUnanswered(_code(error)) from None
 
+    def users(self) -> list[tuple[str, str]]:
+        """Every IAM user's name and ARN, from every page of `ListUsers`."""
+        try:
+            pages = self._client.get_paginator("list_users").paginate()
+            return [(user["UserName"], user["Arn"]) for page in pages for user in page["Users"]]
+        except (BotoCoreError, ClientError, KeyError, TypeError) as error:
+            raise IamUnanswered(_code(error)) from None
+
     def decisions(
         self, role: str, actions: list[str], resources: list[str]
     ) -> list[tuple[str, str, str, tuple[str, ...]]]:
         """IAM's policy simulator's decision on each action and resource for `role`.
 
-        Each is `(action, resource, decision, lacked)`, where the decision is
-        `allowed`, `explicitDeny` or `implicitDeny`, and `lacked` names each context
-        key the simulator was not given and needed, whether a policy's condition
-        reads it or a policy variable in a resource names it. The simulator
-        evaluates the role's own policies and any service control policy on its
-        account, and assumes no role. A result's overall decision and each of its
-        per-resource decisions are all returned, so an allow in either shows.
+        `role` is the ARN of a role or of a user. Each answer is `(action,
+        resource, decision, lacked)`, where the decision is `allowed`,
+        `explicitDeny` or `implicitDeny`, and `lacked` names each context key the
+        simulator was not given and needed, whether a policy's condition reads it
+        or a policy variable in a resource names it. The simulator evaluates the
+        principal's own policies, a user's groups' policies, and any service
+        control policy on its account, a service-linked role's included, and
+        assumes no role. A result's overall decision and each of its per-resource
+        decisions are all returned, so an allow in either shows.
         """
         found = []
         try:
@@ -472,24 +482,39 @@ class IamAnswers:
             raise IamUnanswered(_code(error)) from None
         return found
 
-    def policies(self, role: str) -> list[Any]:
-        """Every policy document of the role named `role`: its inline ones and its attached ones."""
-        found: list[Any] = []
+    def policies(self, name: str, kind: str = "role") -> list[Any]:
+        """Every policy document, inline and attached, of the role or user named `name`.
+
+        `kind` is `role` or `user`. A user's include every policy of each group it
+        is in, because the simulator counts a group's policies as its members'.
+        """
         try:
-            inline = self._client.get_paginator("list_role_policies").paginate(RoleName=role)
-            for page in inline:
-                for name in page["PolicyNames"]:
-                    got = self._client.get_role_policy(RoleName=role, PolicyName=name)
-                    found.append(_document(got["PolicyDocument"]))
-            attached = self._client.get_paginator("list_attached_role_policies")
-            for page in attached.paginate(RoleName=role):
-                for each in page["AttachedPolicies"]:
-                    arn = each["PolicyArn"]
-                    version = self._client.get_policy(PolicyArn=arn)["Policy"]["DefaultVersionId"]
-                    got = self._client.get_policy_version(PolicyArn=arn, VersionId=version)
-                    found.append(_document(got["PolicyVersion"]["Document"]))
+            found = self._own_policies(kind, name)
+            if kind == "user":
+                groups = self._client.get_paginator("list_groups_for_user")
+                for page in groups.paginate(UserName=name):
+                    for group in page["Groups"]:
+                        found += self._own_policies("group", group["GroupName"])
         except (BotoCoreError, ClientError, KeyError, TypeError, ValueError) as error:
             raise IamUnanswered(_code(error)) from None
+        return found
+
+    def _own_policies(self, kind: str, name: str) -> list[Any]:
+        """The inline and attached policy documents of one role, user or group."""
+        given = {f"{kind.capitalize()}Name": name}
+        found: list[Any] = []
+        inline = self._client.get_paginator(f"list_{kind}_policies").paginate(**given)
+        for page in inline:
+            for each in page["PolicyNames"]:
+                got = getattr(self._client, f"get_{kind}_policy")(**given, PolicyName=each)
+                found.append(_document(got["PolicyDocument"]))
+        attached = self._client.get_paginator(f"list_attached_{kind}_policies")
+        for page in attached.paginate(**given):
+            for each in page["AttachedPolicies"]:
+                arn = each["PolicyArn"]
+                version = self._client.get_policy(PolicyArn=arn)["Policy"]["DefaultVersionId"]
+                got = self._client.get_policy_version(PolicyArn=arn, VersionId=version)
+                found.append(_document(got["PolicyVersion"]["Document"]))
         return found
 
     def custom_decisions(

@@ -17,11 +17,22 @@ USO = 2006-04-26
 # The oldest quote a decision or an order may read, in seconds, and the widest
 # spread, as a share of the midpoint. The owner ruled both on #133 at
 # https://github.com/l3a0/ithildin-runtime/issues/133#issuecomment-7199939899
-# from an exploratory count over the 12 readable sessions of 18. The age is
-# revisited once the order path's send time is measured.
+# from an exploratory count at close−20 over the 12 readable sessions of 18,
+# where 180 seconds and 0.001 refused none. The owner raised the spread to 0.002
+# on #583 at
+# https://github.com/l3a0/ithildin-runtime/issues/583#issuecomment-7537738765
+# from an exploratory count at the 18 times #578 plans for the drill strategy,
+# 10:00 to 15:40, over 20 readable sessions, where 0.001 refused USO quotes at
+# four of those times and 0.002 refused none. The drill strategy's file lists
+# both instruments and must write the same values, or every decision of a
+# deployment that runs both halts. A file writes one spread for every
+# instrument it lists, so GLD moves to 0.002 too, though every refusal was
+# USO's. So this file now lets quotes up to 0.002 wide through, where #133's
+# count at close−20 and #583's at 15:40 needed only 0.001. The age is revisited
+# once the order path's send time is measured.
 [data.quotes]
 max_age_seconds = 180
-max_spread_share = 0.001
+max_spread_share = 0.002
 
 # The replication charges no transaction cost, so every term is a written
 # zero. `cost/model.py` holds the form.

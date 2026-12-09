@@ -197,7 +197,7 @@ Inside each environment's account four controls hold.
 
    This doc proposes for [#11](https://github.com/l3a0/ithildin-runtime/issues/11) that `sts:AssumeRoot` and IAM Identity Center administration there are limited to the owner's identity, behind a hardware key, and that an alarm reads the organization trail for a service control policy detached or edited, a root password created and a permission set assigned.
 3. **The parameter lives in us-east-1**, and the owner writes its value by hand through standard input, as marketlake writes its own. No OpenTofu configuration, state or variable ever holds it.
-4. **A [drill](../halts-and-drills.md#drills-with-no-alarm)** tries to read the key with every role but execution's.
+4. **A [drill](../halts-and-drills.md#drills-with-no-alarm)** tries to read the key with every role but execution's and every IAM user.
 
 #### What the separate accounts cost
 

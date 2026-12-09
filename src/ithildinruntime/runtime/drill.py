@@ -288,7 +288,7 @@ def key_reads(ssm: Any, environment: str) -> list[Line]:
     Each passes `WithDecryption` false, so a read that is let through decrypts nothing.
     A grant of a read by path on `/ithildin` or `/ithildin/<environment>` reaches the key
     too. These reads try only `/` and the broker path, and `runtime.key_read`'s
-    simulation asks about every parent path for each role.
+    simulation asks about every parent path for each role and user.
     """
     path = f"{broker_path(environment)}/"
     key = key_name(environment)

@@ -1290,8 +1290,8 @@ class ReceiveLoop:
     def _check_strategies(self, item: Item) -> None:
         """Halt a stage at a decision whose strategies are not exactly the table's.
 
-        The plan builder drops a clock time after an early close one strategy
-        at a time, so two strategies on different schedules can meet a
+        The plan builder drops a clock time at or after an early close one
+        strategy at a time, so two strategies on different schedules can meet a
         decision only one of them makes. Running every stage there would run
         the other's stages off its schedule. So the stage halts, until #11
         writes how strategies on different schedules share a deployment.

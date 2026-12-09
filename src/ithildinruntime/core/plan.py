@@ -4,7 +4,7 @@ docs/design.md's `### Strategies, schedules and decisions` gives the rules.
 The supervisor calls it for one trading day and a backtest for its whole
 span, so both build their plans the same way. A decision time stated as
 minutes before the close moves with an early close, and one stated as a time
-on the exchange's clock that falls after an early close is dropped. The
+on the exchange's clock that falls at or after an early close is dropped. The
 builder halts on a decision that falls outside its session in any other way,
 such as a clock time after the regular close or a time before the open,
 because a schedule that names one is wrong, and an order sent then would
@@ -18,7 +18,7 @@ it, by one cron expression on the exchange's clock, on every weekday. So
 outside a backtest the plan also carries a ping-only entry at each of the
 check's times on its day that no decision falls at: every one of them on a
 weekday market holiday, whose plan holds no decision, and the full day's times
-on an early close, whose decisions moved earlier. Monitoring pings from each
+on an early close, whose decisions moved earlier or were dropped. Monitoring pings from each
 entry, and the run's stop waits for its record of it. A backtest carries none,
 because no dead-man check watches it. `check_cron` writes the check's
 expression, and `runtime/deployment.py` pins it beside each deployment, so a
@@ -122,19 +122,24 @@ def decision_on(
 ) -> datetime | None:
     """`when` on `session` as a UTC time, or None where an early close drops it.
 
-    A time inside the session, its open and its close included, is a decision.
-    A time on the exchange's clock past an early close and not past the regular
-    close is dropped, as a half day drops 13:00 to 15:40. Any other time outside
-    the session halts, naming `what`, because a schedule that names one is wrong.
-    The plan builder and the quote-refusal command both decide by this rule.
-    `regular_close` is `table.regular_close()`, which a caller reads once,
-    because it scans the whole table.
+    A time on the exchange's clock at or after an early close and not after the
+    regular close is dropped, as a half day drops 13:00 to 15:40, because a clock
+    time names a moment of the full day, and on a half day that moment falls
+    where the session no longer trades. Any other time inside the session, its
+    open and its close included, is a decision, so a full day's 16:00 and close−0
+    on a half day decide at the close. Any other time outside the session halts,
+    naming `what`, because a schedule that names one is wrong. The plan builder
+    and the quote-refusal command both decide by this rule. `regular_close` is
+    `table.regular_close()`, which a caller reads once, because it scans the
+    whole table.
     """
     at = to_utc(session.day, when, table)
+    early = (session.close + session.utc_offset).time() < regular_close
+    clock = isinstance(when, ExchangeTime)
+    if early and clock and at >= session.close and when.local <= regular_close:
+        return None
     if session.open <= at <= session.close:
         return at
-    if at > session.close and isinstance(when, ExchangeTime) and when.local <= regular_close:
-        return None
     raise Halt(
         f"{what} on {session.day.isoformat()}, "
         f"outside that session's {session.open:%H:%M} to {session.close:%H:%M} UTC"
