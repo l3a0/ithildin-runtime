@@ -81,9 +81,10 @@ shadow's send, and it reads as `differs` too. So does a clock fault or a late
 order on shadow, which the replay, on the decision's own time, cannot raise.
 The comparison reads no drill's own record, the file `ithildin drill record`
 writes outside the journal, so a drill explains a difference only through a
-journaled record of the kinds listed above. Shadow decides once a session, and
-a drill's own record is written after the drill, so even if this stage read it,
-a drill that acts on that decision would write its own record too late. #440,
+journaled record of the kinds listed above. This stage writes its result once a
+session, right after the send stage of the session's last decision, and a
+drill's own record is written after the drill, so even if this stage read it, a
+drill that acts on that last decision would write its own record too late. #440,
 deferred, holds the plan for code that would read a marker a drill writes before
 it acts.
 

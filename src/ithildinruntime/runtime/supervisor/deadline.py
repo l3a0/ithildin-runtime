@@ -23,9 +23,10 @@ builds fires only once a deadline has had its chance.
    from `sent_at`, so a cancel the broker refused earlier lends a later cancel
    none of its age, and a repeat of the cancel the order waits on does not
    reset it. It is the earlier of `core.CANCEL_LIMIT` later and the same
-   cutoff. Slice 1 decides 20 minutes before the close and its cutoff is 10
-   minutes before it, so a limit of 30 minutes would always land on the
-   cutoff, and the page would leave a person no time before it.
+   cutoff. Slice 1's last decision of a session is 20 minutes before the close
+   and its cutoff is 10 minutes before it, so a limit of 30 minutes would
+   always land on the cutoff for that decision's orders, and the page would
+   leave a person no time before it.
    A cancel by the broker's id that no answer has settled or refused, a
    `row_cancel` the kill switch's pass journals for a row no cancel by client
    order id reaches, has the same deadline, counted from its own entry and

@@ -2208,8 +2208,10 @@ Five rules keep a day of decisions safe.
       whose answer is lost stays `CancelSent`, and [Faults
       are expected](#faults-are-expected-and-the-platform-checks-itself-while-it-runs)
       says when a lookup settles it, when it is sent again, and when it
-      halts new orders. No stage resends a plan's cancel yet, because that path has run zero times and a daily
-      market-on-close plan leaves nothing resting at its next decision. The
+      halts new orders. No stage resends a plan's cancel yet, because that path has run zero times and the
+      drill strategy's orders leave nothing resting at its next decision: a market
+      order fills at once, and the market-on-close order of the session's last
+      decision fills or ends at the close, before the next session. The
       cancel stays `CancelSent`, counted at its worst case, and the next
       recover stage settles what it can by lookup, so the written time for a
       lost cancel decides the rest. A strategy that rests orders across decisions names
@@ -2502,18 +2504,23 @@ Shadow needs no broker account. Its simulated account lives in the shadow
 environment's bucket, so a shadow deployment can run the same portfolio as
 a paper one without touching paper's account.
 
-Shadow and paper each run one strategy today, the drill strategy `drill_rest`,
-whose file `src/ithildinruntime/strategies/drill_rest.toml` holds one share of
-GLD on every second session and none between, through the model in
-`alpha/alternate.py`. So each decision sends one market-on-close order of one
-share, through the one order path, the risk gate and the journal. A session
-whose order was cancelled, refused or never sent leaves the book where it was,
-so the next decision finds nothing to change and sends nothing. Shadow's
-simulated broker rests the order until the close, so a drill that needs an
-order resting after a decision waits on no market move. Alpaca's paper account
-fills it on receipt, as [How each mode fills a market-on-close
-order](architecture/09-decisions.md#how-each-mode-fills-a-market-on-close-order) says, so paper's first order
-can be sent on a session known in advance, with nothing left resting to cancel.
+Shadow and paper each run one strategy today, the drill strategy `drill_rest`.
+It decides every 20 minutes, 18 times on a full session from 10:00 to 15:40
+New York time and 9 times on a half day from 10:00 to 12:40, so a fault in the
+order path shows within the hour it happens rather than at the close. Its file
+`src/ithildinruntime/strategies/drill_rest.toml` holds one share of GLD after a
+session's first decision and after every second decision after it, and none
+after the decisions between, through the model in `alpha/alternate.py`. So a
+full session ends flat and a half session ends holding the share. Each
+decision sends one order of one share, through the one order path, the risk
+gate and the journal: a market order for the day, which fills at once, and at
+close−20 a market-on-close order. A decision whose order was cancelled, refused
+or never sent leaves the book where it was, so the next decision finds nothing
+to change and sends nothing. Shadow's simulated broker rests the
+market-on-close order until the close, so a drill that needs an order resting
+after a decision waits on no market move. Alpaca's paper account fills it on
+receipt, as [How each mode fills a market-on-close
+order](architecture/09-decisions.md#how-each-mode-fills-a-market-on-close-order) says, with nothing left resting to cancel.
 The file lists USO at zero shares, so that its stress record is
 `chan_bollinger`'s, and `tests/test_stress.py` holds every record to its own
 strategy's legs and first sessions. The price is that a stale or missing USO
@@ -4848,6 +4855,7 @@ This section lists every decision made on the project, oldest first, one heading
 7. The owner ruled that the session's earliest recover that stores V builds it, in place of the first recover whose journal holds no `sending` entry stamped after the prior session's close, which entry 14 of [2026-11-25](#2026-11-25) named. Every later decision of the session copies that V. It halts on a change of series or a replaced close of V's session, and on an earlier result or file of the session it cannot read. The owner answered "k" to the recommendation in [round 5 of the review of PR #593](https://github.com/l3a0/ithildin-runtime/pull/593#issuecomment-7530930149). The metric was whether a fee or a broker's correction journaled after a decision that sent nothing reaches the day's loss and the gate's check on the book. The price is that such a halt stops the rest of the session, and that no decision reads the day's loss until the next session's first recover, while [#264](https://github.com/l3a0/ithildin-runtime/issues/264) holds the account on such a decision once it lands. Governs: "Where V's parts live" and recover's check in `#### A lookback that crosses a change of series` in design.md, `##### When the session's valuation is built` and step 5 of the replay, on what recover reads of the session's valuation, in architecture/06-runtime.md, the three rows on a later decision's copy of the valuation in halts-and-drills.md, `RecoverStage` and its `_session_value` in `execution/recover.py`, `earlier_in_session` in `journal/sessions.py`, `_session_value` in `runtime/replay.py`, and `_valuation` in `monitoring/report.py`.
 
 8. The owner ruled that the send stage looks up an order it sent and has no answer for, every 30 seconds for 2 minutes of lookups, and that an order in doubt halts the run past the smaller of 5 minutes and the time left before the cancel cutoff, in place of 30 minutes. The stage finishes its lookups before it honours a stop, so execution's stop timeout is raised to cover them. The owner first ruled that `IN_DOUBT_LIMIT` drops below 20 minutes, as [the first ruling on #578](https://github.com/l3a0/ithildin-runtime/issues/578#issuecomment-7521610319) records, and then set the 5 minutes and the 2 minutes of lookups, as [the second ruling on #578](https://github.com/l3a0/ithildin-runtime/issues/578#issuecomment-7524012288) records. [#580](https://github.com/l3a0/ithildin-runtime/issues/580) builds it. The metric was whether every deadline fits inside the 20-minute gap between the drill strategy's decisions. Turned down: keeping 30 minutes with an exception to the rules that a deadline fits inside that gap, under which an order the next decision could not look up in time halts the run. The price is threefold. A broker that answers later than about 2 minutes halts the run at 5 minutes, which ends the session. A stop while the stage looks an order up waits up to 530 seconds, and a pull of the kill switch during a deploy waits for the next start. The new stop timeout reaches paper's VM only through the owner's VM apply between sessions. Governs: `### Rule 9: what an order in doubt blocks`, `### Every fact has one writer` and `**How long a pull waits when the instance that heard it stops serving it.**` in design.md, `#### Send, once per order` in architecture/06-runtime.md, `IN_DOUBT_LIMIT` in `core/runs.py`, `execution/retrying.py`, `STOP_TIMEOUTS` in `runtime/units.py`, `KEPT_DRAIN` in `runtime/loop/receive.py`, and the in-doubt row in halts-and-drills.md.
+9. The owner ruled that the drill strategy decides every 20 minutes, 18 times on a full session from 10:00 to 15:40 New York time, and that its target alternates within the session, holding one share after the session's 1st, 3rd and 5th decision and so on and none after the others. So a full session of 18 ends flat at the close, and a half session ends holding the share. The dead-man check's grace drops from 45 to 16 minutes, the least above the 15 minutes execution's start may spend settling an earlier session's orders, so a run that misses one decision's ping pages before the next decision. The owner chose 20 minutes over the hourly spacing offered and the alternation within the session over one across sessions, as [the ruling on #578](https://github.com/l3a0/ithildin-runtime/issues/578#issuecomment-7521248969) records, and [the later ruling](https://github.com/l3a0/ithildin-runtime/issues/578#issuecomment-7524012288) set the grace. The metric was how soon a fault in the order path shows: within 20 minutes, against once a session at the close. [#578](https://github.com/l3a0/ithildin-runtime/issues/578) builds it. Turned down: an hour between decisions, which left the 30-minute limit on an order in doubt and the 45-minute grace in place, at 6 decisions a session. The price is that every deadline over 20 minutes had to shrink first, through [#580](https://github.com/l3a0/ithildin-runtime/issues/580), [#581](https://github.com/l3a0/ithildin-runtime/issues/581) and [#585](https://github.com/l3a0/ithildin-runtime/issues/585), that the replay's folder fills about 18 times faster, an estimate, that a halt of the run at 10:00 gives up the session's other 17 decisions, and that the owner sets each environment's check on healthchecks.io to the new schedule and grace by hand once the release reaches it. Governs: `### Strategies, schedules and decisions` in design.md, the `[alpha]` section of `strategies/drill_rest.toml` and `alpha/alternate.py`, `_SHADOWS_SCHEDULES` and `_SHADOWS_CHECK_CRON` in `runtime/deployment.py`, `HEARTBEAT_GRACE` in `runtime/supervisor/deadline.py`, and [Set the dead-man check's schedule](what-a-person-runs.md#set-the-dead-man-checks-schedule).
 
 ### 2026-12-09
 
