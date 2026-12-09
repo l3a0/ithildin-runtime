@@ -1900,11 +1900,12 @@ A halt is final for its decision, which is this doc's choice. The owner or the o
 
 ### When the run stops
 
-The run's stop waits for three things, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
+The run's stop waits for four things, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
 
 1. Every decision has a result.
-2. Monitoring has recorded each of the plan's ping-only entries.
-3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close, monitoring's daily report and its comparison with a replay of the same day each have a result at the session's last decision, a halted one included, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says. The outcome match has also run at or after thirty minutes past the close, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says.
+2. Every blob a stored halt of the run names is stored, such as a fired loss stop's blob that S3 refused while the process holding it lives.
+3. Monitoring has recorded each of the plan's ping-only entries.
+4. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close, monitoring's daily report and its comparison with a replay of the same day each have a result at the session's last decision, a halted one included, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says. The outcome match has also run at or after thirty minutes past the close, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says.
 
 So execution serves a pull of the kill switch until the last moment a cancel could land, and the closing auction's fills are reconciled the same evening.
 

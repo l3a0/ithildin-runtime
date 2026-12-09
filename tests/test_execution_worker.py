@@ -1185,6 +1185,17 @@ def test_10_the_last_settle_journals_a_firing_the_process_holds(case: Case) -> N
     assert any("the loss stop's firing" in reason for reason in case.alarms.reasons)
 
 
+def test_10_the_loops_hold_names_what_the_account_keeps_for_its_journal(case: Case) -> None:
+    """#472: the loop's hold names a firing held in memory, which a kill would lose."""
+    case.opened()
+    worker = case.worker()
+    assert worker.beside.owed() == ()
+    latch = worker.account._shared.latch
+    latch._pending.append(StopFiredEntry("c" * 32, DEPLOYMENT, RUN, AT[0], None, "no write took"))
+    (owed,) = worker.beside.owed()
+    assert owed.startswith(f"the loss stop's firing {'c' * 32}")
+
+
 def test_10_a_firing_that_may_end_with_the_process_pages_to_hold_the_account(case: Case) -> None:
     case.opened()
     worker = case.worker()

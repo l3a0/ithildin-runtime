@@ -762,11 +762,12 @@ Every worker, in every mode, finishes its decision loop once it has a result for
 
 #### Who stores the stop, and when
 
-A supervisor instance stores the run's stop once three things hold.
+A supervisor instance stores the run's stop once four things hold.
 
 1. Every decision has a result.
-2. Monitoring has recorded each of the plan's ping-only entries, which a weekday market holiday's plan and an early close's carry, as the rule that the dead-man check follows the schedule says.
-3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close, monitoring's daily report and its comparison with a replay of the same day each have a result at the session's last decision, a halted one included. The outcome match has also run at or after thirty minutes past the close. A request still in flight then, such as an order on the close the broker still holds working, is judged by a later run, which reads how far this one judged from its record.
+2. Every blob a stored halt of the run names is stored with the bytes the halt names. A process that cannot store a capture, or a mark such as a fired loss stop's `stop.json` or the account's hold, keeps it in memory and retries it, and every later halt names it. Once that process is gone nothing else holds the mark, and a clean stop would let the next start trade with no hold. So the stop waits, and where a blob is still not stored an hour after the close the run stalls and the next start holds every strategy. A blob counts from the first time the supervisor finds it, because `ithildin stop clear` deletes `stop.json` once the journal holds its firing.
+3. Monitoring has recorded each of the plan's ping-only entries, which a weekday market holiday's plan and an early close's carry, as the rule that the dead-man check follows the schedule says.
+4. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close, monitoring's daily report and its comparison with a replay of the same day each have a result at the session's last decision, a halted one included. The outcome match has also run at or after thirty minutes past the close. A request still in flight then, such as an order on the close the broker still holds working, is judged by a later run, which reads how far this one judged from its record.
 
 Then the run ends in three steps.
 

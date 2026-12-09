@@ -45,6 +45,7 @@ One start runs in this order.
    weekday morning, and a report that fails is dropped as a beat is, since the
    check pages when reports stop.
 8. It stores the run's stop once every stage has a result for every decision,
+   every blob a stored halt of the run names is stored, as `marks` says,
    monitoring has recorded every ping-only entry, and, outside a backtest, the
    run's end has passed by `STOP_AFTER_CLOSE`, and the outcome match has run at or
    after `IN_FLIGHT_AFTER_CLOSE` past the close. The run's end is the later of its
@@ -63,7 +64,9 @@ One start runs in this order.
    halt from it and ends with 3, and halts the run where those halts cannot be
    read. The stop reads them again, and stores no stop and ends with 1 where it
    cannot.
-9. A result still missing `STALL_AFTER_CLOSE` past the close, an outcome match
+9. A result still missing `STALL_AFTER_CLOSE` past the close, a blob a stored
+   halt names that is still not stored or a result that cannot be read that
+   long past the close, an outcome match
    that has not run since `IN_FLIGHT_AFTER_CLOSE` past the close, or a ping-only
    entry monitoring has not recorded that long past the entry's own time,
    alarms, naming each against its own time, and the start ends with no stop.
@@ -175,6 +178,7 @@ from .hold import (
     who,
     write_halts,
 )
+from .marks import Marks
 from .match import Match
 
 __all__ = [
@@ -603,6 +607,7 @@ class Supervisor:
         # decision. A request still in flight then is left for a later run, as `match` says.
         last = None if close is None else close + IN_FLIGHT_AFTER_CLOSE
         first_open = dict.fromkeys(stages, 0)
+        marks = Marks(self._storage, self._store, self._deployment, plan.run)
         unrecorded = list(plan.pings)
         journal = Journal(self._store, self._account)
         # Until when an earlier session's unsettled order waits for execution's start, or `None`.
@@ -631,9 +636,11 @@ class Supervisor:
                 self._report_ready()
                 self._check(record=last is not None and now >= last and not self._matched(last))
             missing = self._missing(plan.run, stages, decisions, first_open)
+            owed = marks.owed((s, at) for s in stages for at in decisions[: first_open[s]])
             unrecorded = self._unrecorded(plan.run, unrecorded)
             if (
                 not missing
+                and not owed
                 and not unrecorded
                 and (not self._trading or (now >= end + STOP_AFTER_CLOSE and self._matched(last)))
             ):
@@ -641,15 +648,21 @@ class Supervisor:
             # Each counts from its own time: a missing result from the close, and a ping-only
             # entry monitoring has not recorded from that entry.
             results = missing if close is not None and now >= close + STALL_AFTER_CLOSE else []
+            blobs = owed if close is not None and now >= close + STALL_AFTER_CLOSE else []
             pings = [at for at in unrecorded if now >= at + STALL_AFTER_CLOSE]
             unmatched = (
                 close is not None and now >= close + STALL_AFTER_CLOSE and not self._matched(last)
             )
-            if self._trading and (results or pings or unmatched):
+            if self._trading and (results or pings or unmatched or blobs):
                 parts = []
                 if results:
                     stages = "; ".join(f"{stage} at {at:%Y-%m-%dT%H:%M}Z" for stage, at in results)
                     parts.append(f"{plan.run} has no result for {stages} an hour after the close")
+                if blobs:
+                    parts.append(
+                        f"{plan.run}'s stop still waits an hour after the close for what its "
+                        f"stored halts name: {'; '.join(blobs)}"
+                    )
                 if unmatched:
                     parts.append(
                         f"the outcome match of {plan.run} has not run since thirty minutes after "
@@ -665,18 +678,19 @@ class Supervisor:
                     after = (
                         "Each strategy this start's alarms name as held stays held while a halt "
                         "no clear has released is there. Once every missing result and record "
-                        "lands, a person who starts the supervisor's unit again on this boot "
-                        "before midnight in New York on the run's day still stores the stop, or "
-                        "the run's halt "
-                        "where one is owed, and otherwise the next session's start holds every "
+                        "lands, and every blob a stored halt names is stored, a person who "
+                        "starts the supervisor's unit again on this boot before midnight in New "
+                        "York on the run's day still stores the stop, or the run's halt where "
+                        "one is owed, and otherwise the next session's start holds every "
                         "strategy"
                     )
                 else:
                     after = (
                         "The next session's start holds every strategy, unless every missing "
-                        "result and record lands and a person starts the supervisor's unit "
-                        "again on this boot before midnight in New York on the run's day, which "
-                        "stores the stop, or the run's halt where one is owed"
+                        "result and record lands, every blob a stored halt names is stored, and "
+                        "a person starts the supervisor's unit again on this boot before "
+                        "midnight in New York on the run's day, which stores the stop, or the "
+                        "run's halt where one is owed"
                     )
                 self._raise(
                     STALL,

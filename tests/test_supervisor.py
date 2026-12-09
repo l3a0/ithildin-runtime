@@ -31,8 +31,12 @@ from ithildinruntime.core import (
     SUITE,
     Alarm,
     BeforeClose,
+    BlobHeader,
+    BlobRef,
     Clears,
+    DecisionResult,
     Halt,
+    HaltRecord,
     Heartbeat,
     MatchRecord,
     Mode,
@@ -57,6 +61,7 @@ from ithildinruntime.core import (
     journal_entry_key,
     kill_switch_key,
     load_sessions,
+    loss_stop_key,
     match_key,
     match_prefix,
     order_id,
@@ -219,9 +224,25 @@ class World:
 
     def results(self, day: date = TODAY, stages=STAGES, run: str | None = None) -> None:
         for stage in stages:
-            key = result_key(DEPLOYMENT, run or day.isoformat(), DECIDED[day], stage)
-            if not (self.root / key).exists():
-                self.put(key, b"{}")
+            self.result(run or day.isoformat(), DECIDED[day], stage)
+
+    def result(self, run: str, at: datetime, stage: str, halt: HaltRecord | None = None) -> str:
+        """Store a stage's result at a decision, as its worker writes one, and give its key."""
+        key = result_key(DEPLOYMENT, run, at, stage)
+        if not (self.root / key).exists():
+            header = BlobHeader(
+                format=1,
+                deployment=DEPLOYMENT,
+                run=run,
+                stage=stage,
+                kind="deterministic",
+                decision_at=at,
+                inputs={},
+                release=RELEASE,
+                config_hashes={CHAN: "0" * 64},
+            )
+            self.put(key, encode(DecisionResult(header, (), halt)))
+        return key
 
     def put(self, key: str, data: bytes) -> None:
         path = self.root / key
@@ -387,6 +408,142 @@ def test_the_stop_waits_for_the_read_after_the_close(world: World) -> None:
     assert outcome.code == EXIT_STOPPED, outcome.line
     stop = _stop_of(world)
     assert stop is not None and stop.stopped_at >= added[0]
+
+
+# The run's stop and the marks a process holds
+
+
+class _RefusesTheStop(FolderStore):
+    """A store that refuses every write of the account's loss stop, as S3 in an outage does."""
+
+    def create(self, key: str, data: bytes, sha256: str) -> str:
+        if key == loss_stop_key(ACCOUNT):
+            raise StoreUnavailable(key, "503 SlowDown")
+        return super().create(key, data, sha256)
+
+
+def _fired_unstored(world: World) -> tuple[str, bytes]:
+    """A loss stop whose firing S3 refuses, and the send stage's halt that names it.
+
+    The firing is written as the latch writes it, through `hold_create`, so the
+    halt names it as `Storage.halt_record` does for every halt after it.
+    """
+    timer = Timer(world.timer.at)
+
+    def pause(seconds: float) -> None:
+        timer.mono += seconds
+
+    storage = Storage(
+        _RefusesTheStop(world.root),
+        timer=timer,
+        pause=pause,
+        retry=Retry(timedelta(seconds=1), 0.01, 0.01),
+        alerts=world.alerts,
+        owner_step="nothing to do: a test",
+    )
+    firing = b'{"firing": "a test"}'
+    with pytest.raises(Halt):
+        storage.hold_create(loss_stop_key(ACCOUNT), firing)
+    halt = storage.halt_record(Halt("the loss stop fired, and S3 did not store its blob"))
+    assert halt.unstored == (BlobRef(loss_stop_key(ACCOUNT), sha256_of(firing)),)
+    world.lines.truncate(0)
+    world.lines.seek(0)
+    world.results(stages=BUT_SEND)
+    world.result(TODAY.isoformat(), DECIDED[TODAY], "execution/send", halt)
+    return loss_stop_key(ACCOUNT), firing
+
+
+def test_the_stop_waits_for_a_loss_stop_a_halt_names_until_storage_holds_it(world: World) -> None:
+    world.opened()
+    world.ran()
+    key, firing = _fired_unstored(world)
+    world.timer.at = CLOSE
+    landed = []
+
+    def tick(w: World) -> None:
+        # The holding process stores the firing forty minutes past the close, after the thirty
+        # the outcome match makes the stop wait anyway.
+        if w.timer.at >= CLOSE + timedelta(minutes=40) and not landed:
+            assert _stop_of(w) is None
+            w.put(key, firing)
+            landed.append(w.timer.at)
+
+    world.on_tick = tick
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    stop = _stop_of(world)
+    assert stop is not None and stop.stopped_at >= landed[0]
+    assert world.alarms() == []
+
+
+@pytest.mark.parametrize("stored", [None, b'{"firing": "another writer"}'], ids=["none", "other"])
+def test_a_named_blob_still_not_held_an_hour_after_the_close_stalls_naming_it(
+    world: World, stored: bytes | None
+) -> None:
+    world.opened()
+    world.ran()
+    key, firing = _fired_unstored(world)
+    if stored is not None:
+        world.put(key, stored)
+    world.timer.at = CLOSE
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    assert _stop_of(world) is None
+    hour = timedelta(minutes=60)
+    assert hour <= world.timer.at - CLOSE < hour + timedelta(seconds=TICK)
+    (alarm,) = world.alarms()
+    assert f"{key} with SHA-256 {sha256_of(firing)}" in alarm
+    assert "which the halt of execution/send at 2026-10-02T19:40Z names" in alarm
+    assert "every blob a stored halt names" in alarm
+    assert "has no result for" not in alarm
+
+
+def test_a_named_blob_a_clear_deletes_once_it_landed_still_lets_the_stop_be_stored(
+    world: World,
+) -> None:
+    world.opened()
+    world.ran()
+    key, firing = _fired_unstored(world)
+    world.timer.at = CLOSE - timedelta(minutes=30)
+    seen = []
+
+    def tick(w: World) -> None:
+        # The firing lands, and a person's `ithildin stop clear` deletes it two ticks later.
+        if w.ticks == 1:
+            w.put(key, firing)
+        if w.ticks == 3:
+            (w.root / key).unlink()
+            seen.append(w.timer.at)
+
+    world.on_tick = tick
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert seen and world.blob(key) is None
+
+
+def test_a_result_that_cannot_be_read_keeps_the_stop_out_and_its_stall_names_it(
+    world: World,
+) -> None:
+    world.opened()
+    world.ran()
+    world.results(stages=BUT_SEND)
+    world.put(result_key(DEPLOYMENT, TODAY.isoformat(), DECIDED[TODAY], "execution/send"), b"{}")
+    world.timer.at = CLOSE
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    assert _stop_of(world) is None
+    (alarm,) = world.alarms()
+    assert "execution/send at 2026-10-02T19:40Z, whose result cannot be read" in alarm
+
+
+def test_a_halt_that_names_no_blob_lets_the_stop_be_stored(world: World) -> None:
+    world.opened()
+    world.ran()
+    world.results(stages=BUT_SEND)
+    halt = HaltRecord("a test", None, (), (), ())
+    world.result(TODAY.isoformat(), DECIDED[TODAY], "execution/send", halt)
+    assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    assert _stop_of(world) is not None
 
 
 def test_a_halted_run_stores_no_stop_and_a_restart_after_its_halt_stores_none(
@@ -1454,9 +1611,9 @@ def test_a_stall_alarm_says_a_later_restart_can_still_store_the_stop(world: Worl
     world.supervisor().run(TODAY)
     (alarm,) = world.alarms()
     assert (
-        "unless every missing result and record lands and a person starts the supervisor's unit "
-        "again on this boot before midnight in New York on the run's day, which stores the stop"
-        in alarm
+        "unless every missing result and record lands, every blob a stored halt names is "
+        "stored, and a person starts the supervisor's unit again on this boot before midnight in "
+        "New York on the run's day, which stores the stop" in alarm
     )
     assert world.raised()[0].clears is Clears.OPERATOR
 
@@ -1553,8 +1710,9 @@ def test_a_stall_alarm_after_a_hold_says_every_strategy_is_already_held(world: W
     assert stall.endswith(
         "so the supervisor ends with no stop. Each strategy this start's alarms name as held "
         "stays held while a halt no clear has released is there. Once every missing result and "
-        "record lands, a person who starts the supervisor's unit again on this boot before "
-        "midnight in New York on the run's day still stores the stop, or the run's halt where "
+        "record lands, and every blob a stored halt names is stored, a person who starts the "
+        "supervisor's unit again on this boot before midnight in New York on the run's day "
+        "still stores the stop, or the run's halt where "
         "one is owed, and "
         "otherwise the next session's start holds every strategy"
     )
@@ -2140,7 +2298,7 @@ def test_a_result_missing_at_the_second_decision_stores_no_stop(world: World) ->
     first, second = to_utc(TODAY, BeforeClose(60), SESSIONS), DECIDED[TODAY]
     twice = {CHAN: (BeforeClose(60), BeforeClose(20))}
     for stage in STAGES:
-        world.put(result_key(DEPLOYMENT, TODAY.isoformat(), first, stage), b"{}")
+        world.result(TODAY.isoformat(), first, stage)
     world.timer.at = CLOSE
     outcome = world.supervisor(schedules=twice).run(TODAY)
     assert outcome.code == EXIT_STALLED and _stop_of(world) is None
@@ -2458,7 +2616,7 @@ def test_two_decisions_whose_results_are_all_stored_stop_the_run(world: World) -
     first = to_utc(TODAY, BeforeClose(60), SESSIONS)
     for at in (first, DECIDED[TODAY]):
         for stage in STAGES:
-            world.put(result_key(DEPLOYMENT, TODAY.isoformat(), at, stage), b"{}")
+            world.result(TODAY.isoformat(), at, stage)
     twice = {CHAN: (BeforeClose(60), BeforeClose(20))}
     assert world.supervisor(schedules=twice).run(TODAY).code == EXIT_STOPPED
     assert _stop_of(world) is not None
