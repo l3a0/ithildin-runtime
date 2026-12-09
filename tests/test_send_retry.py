@@ -45,7 +45,7 @@ from ithildinruntime.core import (
 from ithildinruntime.execution import order_path, retrying
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.alarms import CLAIM_WAIT_LONG
-from ithildinruntime.execution.brokers.faults import Faults, Late, OrderFault
+from ithildinruntime.execution.brokers.faults import CancelFault, Faults, Late, OrderFault
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.latch import Latch
 from ithildinruntime.execution.order_path import (
@@ -678,7 +678,7 @@ def test_a_lookup_the_store_does_not_take_ends_the_tries_and_cancels_the_accepte
     assert causes == ["storage.outage", "execution.in-doubt", "execution.legs-stand"]
     # The order whose lookup was lost may be at the broker, and the page says to look it up.
     (page,) = in_doubt_pages(made)
-    assert f"Look up {SECOND} by its client order id on the broker's site" in page
+    assert f"On the broker's site, look up {SECOND} to sell 5 USO by its client order id" in page
     assert "never sent" not in page
 
 
@@ -706,7 +706,7 @@ def test_a_journal_write_that_fails_mid_try_ends_it_with_no_further_write(monkey
     assert cancels == []
     assert made.states() == {FIRST: "Acknowledged", SECOND: "InDoubt"}
     (page,) = in_doubt_pages(made)
-    assert f"Look up {SECOND} by its client order id on the broker's site" in page
+    assert f"On the broker's site, look up {SECOND} to sell 5 USO by its client order id" in page
 
 
 def one_writes_attempts(made: SendWorld) -> int:
@@ -888,10 +888,10 @@ def test_a_lookup_that_halts_with_the_journal_unread_pages_the_order_as_unanswer
     assert "its sending stored at" in page
     assert "The run halts at 2026-11-04 20:45:00 UTC" in page
     if targets is PAIR:
-        # The legs' page that follows gives the pair the same rule, so a person is told one thing.
+        # Only the legs' page, sent after any cancel that keeps the pair whole, states the rule.
         (legs,) = [a.reason for a in made.alarms.alarms if a.cause.startswith("execution.legs")]
-        rule = "Where every one is open or fully filled and none has a cancel pending"
-        assert rule in page and rule in legs
+        assert "The step for its pair opens the page that names the plan's orders" in page
+        assert "fully filled" not in page and "fully filled" in legs
 
 
 @pytest.mark.parametrize("targets", [SINGLE, PAIR], ids=["one order", "a pair"])
@@ -915,28 +915,19 @@ def test_a_lookup_left_in_doubt_with_the_journal_then_unread_pages_the_order_onc
     assert FIRST in page.split(". ")[0] and "its sending stored at" in page
 
 
-def test_a_pairs_in_doubt_page_names_a_cancel_the_journal_holds_with_no_answer() -> None:
-    """A leg the read holds `CancelSent` is named as the legs' page names it, so the rule agrees."""
-    made = world(Faults(orders={FIRST: OrderFault.LOSE_ANSWER}), PAIR)
+def test_a_pairs_in_doubt_page_leaves_the_step_to_the_legs_page_sent_after_its_cancel() -> None:
+    """The first leg's cancel goes after the in-doubt page, so only the legs' page can name it."""
+    made = world(
+        Faults(orders={SECOND: Late(TRIES + 1)}, cancels={FIRST: CancelFault.LOSE_CONFIRMATION}),
+        PAIR,
+    )
     made.send_stage()
-    orders = tuple(
-        sorted((o.intent for o in made.view().orders.values()), key=lambda i: i.client_order_id)
-    )
-    entry = SimpleNamespace(state=OrderState.CANCEL_SENT, sent_at=DECIDED)
-    read = SimpleNamespace(orders={FIRST: entry, SECOND: SimpleNamespace(state=None)})
-    SendStage._page_in_doubt(
-        SimpleNamespace(_account=made.account),  # type: ignore[arg-type]
-        orders,
-        0,
-        read,  # type: ignore[arg-type]
-        "the lookups ended",
-        lambda: None,
-        SimpleNamespace(at=DECIDED),  # type: ignore[arg-type]
-        SimpleNamespace(paged=set()),  # type: ignore[arg-type]
-    )
-    page = in_doubt_pages(made)[-1]
-    assert f"The platform sent or tried to send a cancel of {FIRST}" in page
+    assert made.states() == {FIRST: "CancelSent", SECOND: "InDoubt"}
+    (page,) = in_doubt_pages(made)
+    (legs,) = [a.reason for a in made.alarms.alarms if a.cause.startswith("execution.legs")]
+    assert "The step for its pair opens the page that names the plan's orders" in page
     assert "the pair is whole" not in page
+    assert "The platform sent or tried to send a cancel of sim-o-1" in legs
 
 
 def test_a_lookup_that_settles_the_order_and_then_halts_pages_no_order_in_doubt(
