@@ -73,8 +73,8 @@ class Marks:
         self._run = run
         # Each result read whole, which is never read again.
         self._read: set[str] = set()
-        # Each result, or waiting instance's halt, whose read failed or found nothing it needs,
-        # by key, as the stall names it.
+        # Each result whose read failed or found nothing, and each waiting instance's halt whose
+        # read failed, by key, as the stall names it.
         self._unread: dict[str, str] = {}
         # Each blob a halt names that this start has not found stored, with the halt naming it.
         self._waiting: dict[BlobRef, str] = {}
