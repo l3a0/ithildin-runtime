@@ -688,6 +688,36 @@ def test_a_waiting_instances_halt_that_never_reads_stalls_naming_it(world: World
     ), alarm
 
 
+def test_a_restart_stalls_on_an_unreadable_waiting_halt_and_stores_the_stop_once_it_is_gone(
+    world: World,
+) -> None:
+    """A waiting halt the codec refuses stalls every restart, and once its key reads as missing a
+    restart stores the stop, as the stall row in halts-and-drills.md tells a person."""
+    from zoneinfo import ZoneInfo
+
+    from ithildinruntime.runtime.entry import trading_day
+
+    new_york = ZoneInfo("America/New_York")
+    world.opened()
+    world.ran()
+    world.results()
+    key = wait_halt_key(DEPLOYMENT, TODAY.isoformat(), DECIDED[TODAY])
+    world.put(key, b"{}")
+    world.timer.at = CLOSE
+    assert world.supervisor().run(TODAY).code == EXIT_STALLED
+    world.timer.at = datetime(2026, 10, 2, 22, 0, tzinfo=new_york).astimezone(UTC)
+    world.ticks = 0
+    outcome = world.supervisor().run(trading_day(world.timer.now()))
+    assert outcome.code == EXIT_STALLED, outcome.line
+    assert _stop_of(world) is None
+    (world.root / key).unlink()
+    world.timer.at = datetime(2026, 10, 2, 23, 0, tzinfo=new_york).astimezone(UTC)
+    world.ticks = 0
+    outcome = world.supervisor().run(trading_day(world.timer.now()))
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert _stop_of(world) is not None
+
+
 def test_a_waiting_instances_halt_not_found_is_read_again_while_another_ones_blob_holds_the_stop(
     world: World,
 ) -> None:
