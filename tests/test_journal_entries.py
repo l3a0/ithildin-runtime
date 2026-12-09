@@ -1382,6 +1382,25 @@ def test_2_only_a_persons_kinds_are_kept_as_a_persons_and_the_readers_name_them(
     assert READERS["switch_pull_named"] == READERS["switch_clear_named"] == 538
 
 
+def test_2_a_reading_taken_before_a_release_holds_no_release(tmp_path: Path) -> None:
+    """A view the journal read before entry 85 keeps holding none, after the journal reads it.
+
+    One `Journal` folds into state its views share, so a count of a session's releases from an
+    earlier reading counts only what that reading saw.
+    """
+    shutil.copytree(ORDERS / "journal", tmp_path / "journal")
+    last = tmp_path / "journal" / FIXED / "000000000085.json"
+    body = last.read_bytes()
+    last.unlink()
+    journal = Journal(FolderStore(tmp_path), FIXED)
+    before = journal.view()
+    last.write_bytes(body)
+    after = journal.view()
+    assert (before.through.seq, after.through.seq) == (84, 85)
+    assert list(after.breaker_releases) == [85]
+    assert dict(before.breaker_releases) == {}
+
+
 def test_2_the_committed_folder_holds_nothing_else() -> None:
     assert sorted(p.name for p in ORDERS.iterdir()) == ["journal", "replay.json"]
     assert [p.name for p in (ORDERS / "journal").iterdir()] == [FIXED]

@@ -264,8 +264,8 @@ class _Shared:
         self.suites: _Kept[int, SuiteEntry] = _Kept()
         self.suite_started: _Kept[datetime, int] = _Kept()
         self.suite_ends: _Kept[int, int] = _Kept()
-        # Each `breaker_release` entry, by its number, a retry's second entry of one release
-        # included, which the breakers' count of a session's releases reads.
+        # Each `breaker_release` entry, by its number, a second entry of one key included, which
+        # the breakers' count of a session's releases reads, each entry as a release.
         self.breakers: _Kept[int, BreakerReleaseEntry] = _Kept()
 
 
@@ -301,7 +301,7 @@ class View:
     - `suites` holds each contract-suite run's `suite` entry by its number, and
       `suite_ends` the number of each run's first `suite_end` by the run's.
     - `breaker_releases` holds each `breaker_release` entry by its number, a
-      second entry of one release included.
+      second entry of one key included.
 
     A suite run's orders, fills and cash stay out of `book`, which recover
     stores and every strategy's stage reads, and `account_book` adds them.
@@ -355,12 +355,12 @@ class View:
 
     @property
     def breaker_releases(self) -> Mapping[int, BreakerReleaseEntry]:
-        """Each `breaker_release` entry, by its number, a second entry of one release included.
+        """Each `breaker_release` entry, by its number, a second entry of one key included.
 
-        A breaker counts a session's releases by `(breaker, deployment, run,
-        count)`, so a second entry of one release counts once there. Each one
-        is here, so the send's check for another writer can let every one
-        through, since none moves a book.
+        Each one counts toward its session's releases, a second entry of one
+        `(breaker, deployment, run, count)` too, so the count errs toward the
+        hold. Each one is here, so the send's check for another writer can let
+        every one through, since none moves a book.
         """
         return _Upto(self._shared.breakers, self.through.seq)
 
@@ -888,9 +888,10 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             # them, and this release reads them first.
             pass
         case BreakerReleaseEntry():
-            # It moves no order or the book. The breaker's own stored halt is what stopped new
-            # work, and the breakers count a session's releases from these. #511's breakers write
-            # them, and this release reads them first. Every one is kept under its own number.
+            # It moves no order or the book. The breaker's own stored halt, once #511 builds it,
+            # is what stops new work, and the breakers count a session's releases from these.
+            # #511's breakers write them, and this release reads them first. Every one is kept
+            # under its own number.
             step.add(view._shared.breakers, seq, record)
         case HoldEntry():
             # It moves no order. The blob in the account's halts folder is what holds, and a

@@ -2199,9 +2199,9 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
     # The account's book, so an order in doubt halts and the broker reconciles whoever's it is,
     # a contract-suite run's included.
     book = view.account_book
-    # Recover halts on any order in doubt, and the check above on any entry but a read before
-    # this sync's own. So only another writer's entries after it reach this, such as a
-    # handler's whose lease was taken over before its answer was journaled.
+    # Recover halts on any order in doubt, and the check above on any entry before this sync's
+    # own that the docstring does not list. So only another writer's entries after it reach
+    # this, such as a handler's whose lease was taken over before its answer was journaled.
     if book.in_doubt:
         raise Halt(f"an order is in doubt in {', '.join(book.in_doubt)}")
     if found := reconcile(book, view.live.values(), read, view.late):

@@ -750,8 +750,9 @@ def test_another_instances_breaker_release_between_recovers_book_and_the_sync_mo
 ):
     """A release another instance's breaker journals mid-decision halts no strategy's send.
 
-    #511's breakers write the kind, and this release reads it first. A retry's second entry of
-    one release is let through as well, since neither moves a book.
+    #511's breakers write the kind, and this release reads it first. A second entry of one key,
+    such as a writer that skipped its key check leaves, is let through as well, since neither
+    moves a book.
     """
     made = world()
     made.ready(close_of(FULL), PAIR)

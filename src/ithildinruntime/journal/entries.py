@@ -776,24 +776,30 @@ class BreakerReleaseEntry:
 
     #511's breakers write it, and this release reads it first, one release
     before any release writes it, so a pin back still reads what the journal
-    holds. It moves no order and nothing in the book. The breaker's own halt
-    is what stopped new work, and this entry is the record each release is
-    counted by, since a breaker's count of failures lives in its process and a
-    restart forgets it.
+    holds. It moves no order and nothing in the book. The breaker's own halt,
+    once #511 builds it, is what stops new work, and this entry is the record
+    each release is counted by, since a breaker's count of failures lives in
+    its process and a restart forgets it.
 
     - `breaker` names the breaker, one of `BREAKERS`.
     - `deployment` and `run` name the session whose releases it counts.
     - `count` is this release's number among that breaker's releases in the
       session, from 1.
-    - `opened_at` is when the opening it releases began, in UTC.
+    - `opened_at` is when the breaker first opened after its last release in
+      the session, or after the session began, in UTC. A failed probe opens
+      it again without moving `opened_at`, so `opened_at` to the entry's
+      `built_at` spans the whole outage the release ends.
     - `clear` is the number of the `clear` entry that let this release go past
       the session's count, or `None` for a release inside it. One clear allows
       one release.
     - `reason` names the failures that opened the breaker and the read that
       closed it.
 
-    A retry recognises its entry by `(breaker, deployment, run, count)`, and a
-    second entry of one key, such as a writer's retry could leave, counts once.
+    A retry recognises its entry by `(breaker, deployment, run, count)`, and
+    works its count out again from the view on every attempt. A second entry
+    of one key comes only from a writer that skipped that check, such as a
+    second instance or a restarted process, and counts as a release of its
+    own, so a session's count errs toward the hold.
     """
 
     breaker: str
