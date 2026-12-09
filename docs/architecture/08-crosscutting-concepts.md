@@ -767,7 +767,7 @@ A writer builds an entry once and resends the same bytes on a retry, so a live p
 | A halt's own entry, such as `hold` | The firing's id, so a firing the view's `holds` names is not journaled again |
 | `switch_pull_named` | The version, the name and the pull's random value together, `(switch, pulled_at, name, nonce)`, since two pulls under one name can read back the same version |
 | `switch_clear_named` | The version and the name together, `(switch, pulled_at, name)` |
-| `breaker_release` | The breaker, the session and the count together, `(breaker, deployment, run, count)`, which a writer works out again from the view on every attempt. A second entry of one key comes only from a writer that skipped that check, such as a second instance or a restarted process, and counts as another release, so a session's count errs toward the hold |
+| `breaker_release` | The breaker, the session and the count together, `(breaker, deployment, run, count)`. The view keeps a second entry of one key too, and [#511](https://github.com/l3a0/ithildin-runtime/issues/511) says how the breakers count and report one |
 
 A pull writes a new version on every run, even over a switch already pulled, so each run journals a `switch_pull_named` of its own, and only that run's own retries find it by the key above.
 

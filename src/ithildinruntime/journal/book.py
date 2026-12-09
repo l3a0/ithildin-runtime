@@ -265,7 +265,7 @@ class _Shared:
         self.suite_started: _Kept[datetime, int] = _Kept()
         self.suite_ends: _Kept[int, int] = _Kept()
         # Each `breaker_release` entry, by its number, a second entry of one key included, which
-        # the breakers' count of a session's releases reads, each entry as a release.
+        # the breakers' count of a session's releases reads.
         self.breakers: _Kept[int, BreakerReleaseEntry] = _Kept()
 
 
@@ -357,10 +357,9 @@ class View:
     def breaker_releases(self) -> Mapping[int, BreakerReleaseEntry]:
         """Each `breaker_release` entry, by its number, a second entry of one key included.
 
-        Each one counts toward its session's releases, a second entry of one
-        `(breaker, deployment, run, count)` too, so the count errs toward the
-        hold. Each one is here, so the send's check for another writer can let
-        every one through, since none moves a book.
+        Each one is here, so the send's check for another writer can let every
+        one through, since none moves a book. #511's breakers say how a
+        session's count reads them.
         """
         return _Upto(self._shared.breakers, self.through.seq)
 

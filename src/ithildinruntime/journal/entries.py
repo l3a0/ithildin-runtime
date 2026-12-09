@@ -795,11 +795,11 @@ class BreakerReleaseEntry:
     - `reason` names the failures that opened the breaker and the read that
       closed it.
 
-    A retry recognises its entry by `(breaker, deployment, run, count)`, and
-    works its count out again from the view on every attempt. A second entry
-    of one key comes only from a writer that skipped that check, such as a
-    second instance or a restarted process, and counts as a release of its
-    own, so a session's count errs toward the hold.
+    A retry recognises its entry by `(breaker, deployment, run, count)`. The
+    journal takes an entry only right after the view it was decided on, so a
+    writer that decides each release on its own view leaves no second entry
+    of one key. The view keeps every entry, a second of one key included, and
+    #511 says how the breakers count and report one.
     """
 
     breaker: str
