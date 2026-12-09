@@ -315,8 +315,12 @@ def _read_on_the_vm(runner: Runner) -> list[str]:
             "ITHILDIN_CONTAINER=ithildin-execution-2",
         ]
     )
+    # Each stand-in answers only what step 3 asks of it, so a read of another container or
+    # another file fails here.
+    asked = "docker inspect ithildin-execution-2 --format {{range .Config.Env}}{{println .}}{{end}}"
     stand_ins = (
-        f"sudo() {{ printf '{env}\\n'; }}; cat() {{ echo {runner.boot}; }}; "
+        f"sudo() {{ [ \"$*\" = '{asked}' ] || exit 9; printf '{env}\\n'; }}; "
+        f'cat() {{ [ "$1" = /proc/sys/kernel/random/boot_id ] || exit 9; echo {runner.boot}; }}; '
         "command -v sha256sum >/dev/null || sha256sum() { shasum -a 256; }; "
     )
     printed = subprocess.run(
