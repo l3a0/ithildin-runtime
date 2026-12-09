@@ -21,7 +21,8 @@ send stage that sent it looks it up through `OrderPath.settle` every
    the order's in-doubt page and `_failed`'s read, and after it come a read
    and the page that names the plan's legs. `_failed` reads again only after an
    abandon, and `_kept_whole` only after a settle, so a pair whose second leg
-   the lookups leave in doubt takes exactly these five.
+   the lookups leave in doubt takes at most these five, and four where a stop
+   sent the page before the last try.
 5. **A cancel takes `CANCEL`**, seven steps, `CANCEL_BEFORE_CALL` of them before
    its broker call: a read and the take of the lease, a read, the `cancel`
    entry, the lease's renewal, then the broker's call, its answer's entry and
@@ -39,12 +40,20 @@ than cutting it. Every figure here is an estimate built from the call
 sequence, and `tests/test_send_retry.py` pins each to exact seconds, and the
 steps each route of a pair takes after the last lookup.
 
-Four routes of a pair take more than `FAILED` and `CANCEL`'s 12 steps, and
-none has run, since shadow and paper send one order a plan. A copy in a state
-the platform does not map takes a second cancel, a later strategy's order an
-abandon and a read each, and a second leg the gate refuses after the first
-leg's lookups leaves the refused send's steps after them. #620 holds them, and
-the owner's choice between pinning them over the bound and raising the stop.
+Some routes of a pair take more than `FAILED` and `CANCEL`'s 12 steps, and
+none has run, since shadow and paper send one order a plan.
+
+1. A copy in a state the platform does not map takes a second cancel.
+2. A later strategy's order takes an abandon and a read.
+3. A second leg the gate or a switch refuses after the first leg's lookups
+   leaves the refused send's steps after them.
+4. A quote the lookups aged takes the account's hold, an abandon and a read.
+
+One more misses `MARGIN` while it fits `BOUND`. A second leg sent after the
+first leg's lookups closed the window gets one settle and no try, so its cancel
+reaches the broker 21 steps after its own `sending`. #620 holds these five,
+and the owner's choice between pinning them and changing the bound or the
+stage.
 """
 
 from __future__ import annotations

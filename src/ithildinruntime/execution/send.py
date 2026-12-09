@@ -1017,7 +1017,9 @@ class SendStage:
             if view is None:
                 halt = Halt(". ".join(said))
                 self._page_in_doubt(orders, place, view, reason, report, pair, tries, last=last)
-                self._failed(path, orders, place, halt, sent, report, pair, state)
+                # A leg its last try looked up is not settled again, as `_ran_out` says.
+                settled = frozenset({name}) if name in tries.tried else frozenset()
+                self._failed(path, orders, place, halt, sent, report, pair, state, settled=settled)
             last = view
             found = view.orders.get(name)
             if found is not None:
