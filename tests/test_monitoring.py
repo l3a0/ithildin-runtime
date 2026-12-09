@@ -2222,20 +2222,24 @@ def test_a_flag_on_a_halted_decisions_snapshot_still_pages(world: World) -> None
     assert rows == sorted([HALT_STORED.row, MOVE_FLAG.row])
 
 
-def test_decisions_forty_minutes_apart_still_take_the_check_down_after_a_refusal(
+def test_decisions_twenty_minutes_apart_still_take_the_check_down_after_a_refusal(
     world: World,
 ) -> None:
     from ithildinruntime.runtime.supervisor.deadline import HEARTBEAT_GRACE
 
     sent = [world.dead_man.finish([]).sent]
     world.refused_at = world.timer.now() + timedelta(minutes=1)
-    for _ in range(4):
-        world.timer.move(40 * 60)
+    for _ in range(5):
+        world.timer.move(20 * 60)
         sent.append(world.dead_man.finish([]).sent)
-    # Minutes 0, 40, 80, 120 and 160. The withhold runs an hour from the first one withheld,
-    # so no ping lands within the check's grace of the slot missed at minute 40.
-    assert sent == [True, False, False, True, True]
-    assert timedelta(minutes=80) - timedelta(minutes=40) < HEARTBEAT_GRACE
+    # Minutes 0, 20, 40, 60, 80 and 100, as the drill decides. The withhold runs an hour from
+    # the first one withheld, at minute 20, so no ping lands within the check's grace of that
+    # slot, and the check goes down.
+    assert sent == [True, False, False, False, True, True]
+    missed, next_sent = timedelta(minutes=20), timedelta(minutes=80)
+    assert next_sent - missed > HEARTBEAT_GRACE
+    # The grace also ends before the next decision's slot, so one missed ping pages by itself.
+    assert HEARTBEAT_GRACE < timedelta(minutes=20)
 
 
 def test_the_withhold_ends_exactly_an_hour_after_the_first_one_withheld(world: World) -> None:

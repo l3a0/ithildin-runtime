@@ -109,15 +109,34 @@ def test_the_holiday_and_the_half_day_carry_the_ping_the_check_expects() -> None
         )
         return built.plan
 
+    def every_20_minutes(day: date, first: time, last: time) -> list[datetime]:
+        """Each time from `first` to `last` on `day`, 20 minutes apart, in UTC, 5 hours ahead."""
+        start, end = (datetime.combine(day, t, UTC) + timedelta(hours=5) for t in (first, last))
+        return [start + timedelta(minutes=20 * n) for n in range((end - start) // MINUTES_20 + 1)]
+
     thanksgiving, half, monday = date(2026, 11, 26), date(2026, 11, 27), date(2026, 11, 30)
+    # The holiday holds no decision and a ping at each of the 18 times, 10:00 to 15:40.
     assert plan(thanksgiving).decisions == ()
-    assert plan(thanksgiving).pings == (datetime(2026, 11, 26, 20, 40, tzinfo=UTC),)
-    assert [d.at for d in plan(half).decisions] == [datetime(2026, 11, 27, 17, 40, tzinfo=UTC)]
-    assert plan(half).pings == (datetime(2026, 11, 27, 20, 40, tzinfo=UTC),)
+    assert list(plan(thanksgiving).pings) == every_20_minutes(thanksgiving, time(10), time(15, 40))
+    assert len(plan(thanksgiving).pings) == 18
+    # The half day closes at 13:00 and decides at the 9 times before it, 10:00 to 12:40, and
+    # pings at the 9 from 13:00 to 15:40, which the check still expects.
+    decided = [d.at for d in plan(half).decisions]
+    assert decided == every_20_minutes(half, time(10), time(12, 40)) and len(decided) == 9
+    assert list(plan(half).pings) == every_20_minutes(half, time(13), time(15, 40))
+    assert len(plan(monday).decisions) == 18
     assert plan(monday).pings == ()
     # A weekend is no day of the check's, so it starts no run at all.
     assert core.ping_times(date(2026, 11, 28), schedules) == ()
     assert core.ping_times(date(2026, 11, 29), schedules) == ()
+
+
+MINUTES_20 = timedelta(minutes=20)
+
+
+def test_shadows_check_fires_every_20_minutes_from_10_00_to_15_40() -> None:
+    # The prose quotes this expression, so the pinned value is held here as well as derived.
+    assert ENVIRONMENTS["shadow"].deployment.check_cron == "0,20,40 10,11,12,13,14,15 * * 1-5"
 
 
 def test_a_backtest_plan_carries_no_ping_only_entry() -> None:
@@ -267,9 +286,18 @@ def test_the_session_ready_check_is_due_the_margin_after_the_timer_each_weekday(
     for day in _weekdays():
         fired = datetime.combine(day, due, ZoneInfo(zone)).astimezone(UTC)
         assert fired == _timer_utc(day) + SESSION_READY_MARGIN, day
-    # Due in the morning, well before the decision it guards on the shortest day.
-    decided = core.to_utc(date(2026, 11, 27), BeforeClose(20), SESSIONS)
-    assert _timer_utc(date(2026, 11, 27)) + SESSION_READY_MARGIN < decided
+    # Due in the morning, before the first decision it guards, on every day the plan decides.
+    for day in _weekdays():
+        plan = core.build_plan(
+            deployment="shadow",
+            mode=Mode.SHADOW,
+            release="r",
+            schedules=ENVIRONMENTS["shadow"].deployment.schedules,
+            first=day,
+            last=day,
+        ).plan
+        if plan.decisions:
+            assert _timer_utc(day) + SESSION_READY_MARGIN < plan.decisions[0].at, day
 
 
 def test_a_due_time_past_midnight_is_refused() -> None:

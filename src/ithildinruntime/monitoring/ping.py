@@ -20,7 +20,7 @@ channel refused. The answer is this withhold, in three cases.
    is a `PingRecord` at `heartbeat_key(deployment, "monitoring", at)`, which
    says whether it withheld. Monitoring withholds every ping until it has
    recorded a withhold after the refusal, and then every ping for
-   `WITHHOLD_FOR` from that first withhold, which exceeds the check's 45-minute
+   `WITHHOLD_FOR` from that first withhold, which exceeds the check's 16-minute
    grace. A ping sent after the refusal but before the forwarder wrote its
    marker therefore starts nothing. So every ping due within the grace of the
    first missed one is withheld, the check goes down once and pages whatever
@@ -89,7 +89,7 @@ __all__ = [
 
 WRITER = "monitoring"
 # How long every ping is withheld from the first withhold after a refused push: past the
-# dead-man check's 45-minute grace, `HEARTBEAT_GRACE`, which tests/test_monitoring.py holds
+# dead-man check's 16-minute grace, `HEARTBEAT_GRACE`, which tests/test_monitoring.py holds
 # it above.
 WITHHOLD_FOR = timedelta(hours=1)
 _FORMAT = 1

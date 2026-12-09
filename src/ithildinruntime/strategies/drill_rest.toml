@@ -1,11 +1,11 @@
-# A drill strategy: one share of GLD on every second session and none between,
-# so each decision sends one order, unless the session before sent none or its
-# order did not fill. A decision at or after close−20 sends a market-on-close
-# order, which shadow's simulated broker rests until the close, as the
-# late-cancel drill needs, and Alpaca's paper account fills on receipt, so
-# paper's first order can be sent on a session known in advance. An earlier
-# decision sends a market order for the day. It trades no edge. Each module that
-# reads a setting of this strategy adds a section of its own.
+# A drill strategy: one share of GLD after every second decision of a session
+# and none between, so each decision sends one order, unless the decision before
+# sent none or its order did not fill. A decision at or after close−20 sends a
+# market-on-close order, which shadow's simulated broker rests until the close,
+# as the late-cancel drill needs, and Alpaca's paper account fills on receipt.
+# An earlier decision sends a market order for the day, which fills at once. It
+# trades no edge. Each module that reads a setting of this strategy adds a
+# section of its own.
 #
 # It lists chan_bollinger's two instruments and holds only GLD, so its stress
 # record measures the same bars as chan_bollinger's and names the vintage the
@@ -26,8 +26,8 @@ GLD = 2006-04-26
 USO = 2006-04-26
 
 # The oldest quote and the widest spread, chan_bollinger's values, which this
-# file must match. #583 counted them at the 18 decision times #578 plans for
-# this strategy, 10:00 to 15:40, over 20 readable sessions, exploratory, at
+# file must match. #583 counted them at the 18 decision times of this
+# strategy, 10:00 to 15:40, over 20 readable sessions, exploratory, at
 # https://github.com/l3a0/ithildin-runtime/issues/583#issuecomment-7534676398.
 # 180 seconds refused none, at the decision or at a send 30 seconds after it.
 # A spread of 0.001 refused USO quotes at 10:00, 10:20, 11:00 and 12:40, and
@@ -73,13 +73,18 @@ per_share = 0
 per_dollar = 0
 source = "placeholder: a drill of one share models no transaction cost"
 
-# The target holds one share of GLD on 2026-12-08 and on every second session
-# before and after it, counted in the exchange's calendar, and none on the
-# sessions between. `alpha/alternate.py` holds the form.
+# The target holds one share of GLD after a session's first decision, 30
+# minutes after its 09:30 New York open, and after every second decision after
+# it, 20 minutes apart, and none after the decisions between. So a full day's 18
+# decisions, 10:00 to 15:40, end flat, and a half day's 9, 10:00 to 12:40, end
+# holding the share. These are the times `runtime/deployment.py` schedules for
+# shadow and paper, and `tests/test_drill_strategy.py` holds the two equal.
+# `alpha/alternate.py` holds the form.
 [alpha]
 model = "alternate"
 instrument = "GLD"
-held_on = 2026-12-08
+after_open = 30
+every = 20
 
 # The type each order of this strategy takes: a market order for the day, and
 # the closing auction from close−20 of the decision's own session on.

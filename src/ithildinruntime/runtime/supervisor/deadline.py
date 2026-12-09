@@ -23,9 +23,10 @@ builds fires only once a deadline has had its chance.
    from `sent_at`, so a cancel the broker refused earlier lends a later cancel
    none of its age, and a repeat of the cancel the order waits on does not
    reset it. It is the earlier of `core.CANCEL_LIMIT` later and the same
-   cutoff. Slice 1 decides 20 minutes before the close and its cutoff is 10
-   minutes before it, so a limit of 30 minutes would always land on the
-   cutoff, and the page would leave a person no time before it.
+   cutoff. Slice 1's last decision of a session is 20 minutes before the close
+   and its cutoff is 10 minutes before it, so a limit of 30 minutes would
+   always land on the cutoff for that decision's orders, and the page would
+   leave a person no time before it.
    A cancel by the broker's id that no answer has settled or refused, a
    `row_cancel` the kill switch's pass journals for a row no cancel by client
    order id reaches, has the same deadline, counted from its own entry and
@@ -139,8 +140,10 @@ DAY_ORDER_WINDOW = timedelta(minutes=5)
 STOP_AFTER_CLOSE = timedelta(minutes=5)
 STALL_AFTER_CLOSE = timedelta(minutes=60)
 # The dead-man check's grace, which #201 reads. It exceeds every deadline above
-# that runs inside a session, and a test holds it there.
-HEARTBEAT_GRACE = timedelta(minutes=45)
+# that runs inside a session, and `START_SETTLE_LIMIT`, 15 minutes, the largest
+# of them, and tests hold it there. It stays under the 20 minutes between two
+# decisions, so a run that misses one decision's ping pages before the next.
+HEARTBEAT_GRACE = timedelta(minutes=16)
 # One cause lasting a whole day then pages 27 times, against 96 at a steady 15 minutes.
 PAGE_AGAIN_FIRST = timedelta(minutes=15)
 PAGE_AGAIN_FIRST_FOR = timedelta(hours=1)

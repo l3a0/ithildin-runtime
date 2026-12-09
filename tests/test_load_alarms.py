@@ -24,11 +24,12 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 import pytest
 
+from ithildinruntime import core
 from ithildinruntime.adapters import ProcHost
 from ithildinruntime.core import (
     Halt,
@@ -112,12 +113,23 @@ def named(found: tuple[LoadFinding, ...]) -> list[tuple[bool, str, str, bool]]:
 # 1. What the release fixes
 
 
-def test_todays_shadow_release_and_plan_page_nothing() -> None:
-    times = [SESSIONS.session(FULL).close - timedelta(minutes=20)]
+@pytest.mark.parametrize(("day", "count"), [(FULL, 18), (HALF, 9)])
+def test_todays_shadow_release_and_plan_page_nothing(day: date, count: int) -> None:
     assert SHADOW.deployments == (SHADOW.deployment,)
-    # Shadow's one strategy decides at close-20, 20:40 UTC on a full day in November.
-    assert times == [datetime(2026, 11, 30, 20, 40, tzinfo=UTC)]
-    assert release_load(SHADOW, plan_of(times), sessions=SESSIONS) == ()
+    # Shadow's one strategy decides every 20 minutes from 10:00 to close-20, 15:00 UTC to
+    # 20:40 UTC on a full day in November and 17:40 UTC on the half day.
+    plan = core.build_plan(
+        deployment=SHADOW.deployment.name,
+        mode=Mode.SHADOW,
+        release="r1",
+        schedules=SHADOW.deployment.schedules,
+        first=day,
+        last=day,
+    ).plan
+    times = [d.at for d in plan.decisions]
+    assert len(times) == count and times[0] == datetime.combine(day, time(15), UTC)
+    assert times[-1] == SESSIONS.session(day).close - timedelta(minutes=20)
+    assert release_load(SHADOW, plan, sessions=SESSIONS) == ()
 
 
 def test_the_count_follows_every_deployment_the_environment_lists() -> None:

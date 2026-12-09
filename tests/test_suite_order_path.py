@@ -41,7 +41,7 @@ from ithildinruntime.core import (
 from tests.support.send_world import SendWorld
 from tests.support.sim_world import DEPLOYMENT, FULL, GLD, after, close_of
 from tests.support.watched_broker import watch_submits
-from tests.test_suite_run import DECIDED, ID, STARTED, _suite_entry, decided, suite, world
+from tests.test_suite_run import DECIDED, ID, START, STARTED, _suite_entry, decided, suite, world
 
 # A second run of the same session, started after the first was journaled.
 LATER = STARTED + timedelta(seconds=5)
@@ -75,7 +75,7 @@ def test_a_suite_order_halts_on_a_file_that_is_not_the_one_its_decision_names(na
     made = world()
     decided(made)
     _relisted(made, name)
-    made.clock.at = STARTED
+    made.clock.at = START
     out = io.StringIO()
     assert suite(made, out=out).order("buy") == 1
     said = out.getvalue()
@@ -117,7 +117,7 @@ def test_a_decision_between_the_runs_decision_and_its_start_stops_its_order() ->
     decided(made)
     made._record(_suite_entry(made))
     ((_, decision),) = made.view().decisions.items()
-    between = DECIDED + timedelta(seconds=2)
+    between = DECIDED + timedelta(milliseconds=500)
     assert decision.decision_at < between < STARTED
     made._record(replace(decision, decision_at=between, orders=()))
     made.clock.at = STARTED + timedelta(seconds=1)

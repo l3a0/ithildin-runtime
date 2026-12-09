@@ -559,6 +559,10 @@ def test_the_deadline_sits_inside_the_heartbeat_grace() -> None:
     assert max(IN_DOUBT_LIMIT, CANCEL_LIMIT, DAY_ORDER_WINDOW) < HEARTBEAT_GRACE
     # #470: the time an earlier session's order waits for execution's start sits inside it too.
     assert START_SETTLE_LIMIT < HEARTBEAT_GRACE
+    # #578: the grace is the least whole number of minutes above that, and stays under the 20
+    # minutes between two of the drill's decisions. The owner's step on healthchecks.io and the
+    # prose quote it as 16 minutes.
+    assert HEARTBEAT_GRACE == START_SETTLE_LIMIT + timedelta(minutes=1) == timedelta(minutes=16)
     # docs/architecture/06-runtime.md, design.md, halts-and-drills.md and what-a-person-runs.md
     # quote it as 15 minutes.
     assert timedelta(minutes=15) == START_SETTLE_LIMIT

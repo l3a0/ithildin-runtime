@@ -567,9 +567,10 @@ failure on one VM leaves the other running.
 
 At each decision the data
 worker downloads what that decision's lookback names and the mirror lacks.
-For the skeleton's one daily decision that is once a day at close−20: the
-previous session's sealed partition, and the newest five of the day's segments
-of each instrument. Where the manifest lists the day's quotes partitions, it
+For the drill strategy's decisions every 20 minutes, from 10:00 to close−20,
+that is the previous session's sealed partition once, at the session's first
+decision, and at each decision the newest five of the day's segments of each
+instrument. Where the manifest lists the day's quotes partitions, it
 downloads those in their place and opens no segment. A strategy deciding once a
 minute lists the day again and downloads its newest five as each decision comes.
 
@@ -1286,7 +1287,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    Monitoring's stage `monitoring/replay` records the comparison, in a row after the send stage, once per session at its last decision, as [The comparison with a replay of the same day](06-runtime.md#the-comparison-with-a-replay-of-the-same-day) says. Its result names the release digest the run's plan names, and the promotion job finds it through the run's `plan.json`. A decision where the send stage and one of its inputs halted plans no order on either side, so it matches with no replay. Every other decision's stages run again in a folder of monitoring's own, on what shadow recorded, with a broker that answers from shadow's stored reads and sends nothing, as [How a decision is replayed](06-runtime.md#how-a-decision-is-replayed) says.
 
-   The ping leg reads status changes rather than a count, because a read-only key cannot list pings, and a rise in `n_pings` needs a count from before the sessions, which no record holds and the promotion role cannot write. A withheld ping takes the check down once its 45-minute grace passes, so the leg still sees it. The price is that one lost ping followed by another inside the grace goes unseen. The job finds each deployment's check by its name, `ithildin-<environment>-<deployment>`, and refuses unless exactly one check matches.
+   The ping leg reads status changes rather than a count, because a read-only key cannot list pings, and a rise in `n_pings` needs a count from before the sessions, which no record holds and the promotion role cannot write. A withheld ping takes the check down once its 16-minute grace passes, so the leg still sees it. The price is that a lost ping followed by another inside the grace goes unseen, which pings 20 minutes apart leave room for only when a ping arrives late. The job finds each deployment's check by its name, `ithildin-<environment>-<deployment>`, and refuses unless exactly one check matches.
 
    For slice 1, N is one session and M is one decision. Health is counted per digest, so a larger N would stall paper while merges come faster than every N sessions, and a bad promotion costs a halted paper session and no money. N rises once merges come less often than weekly, or the first time a defect gets past shadow.
 

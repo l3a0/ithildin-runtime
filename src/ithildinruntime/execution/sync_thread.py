@@ -245,8 +245,8 @@ class SyncPass:
         self._stuck: tuple[datetime, str] | None = None
         # The decision whose pass last halted on an answer showing more shares filled than the
         # journal holds, on the order's side and within its size, which the broker's fills may
-        # only be slow to show, so the next pass reads again. A run is one session, and slice 1
-        # decides once a session.
+        # only be slow to show, so the next pass reads again. Both name their decision, so the
+        # next decision of the session, 20 minutes later on shadow and paper, starts afresh.
         self._ahead: datetime | None = None
 
     def __call__(self, ending: Callable[[], bool] = lambda: False) -> str:

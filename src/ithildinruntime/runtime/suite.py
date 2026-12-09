@@ -15,9 +15,10 @@ stops it nor loses what it found:
         release <run> <reason>
 
 1. **`buy`** sends one market-on-close order for one share of GLD and cancels
-   it. It waits for the session's own decision, since only that decision's
-   files hold a quote of today and the V the gate checks against, and sends
-   at once, before close−16. It looks the order up until the broker lists it,
+   it. It waits for the session's first decision made after it starts, since
+   only a decision's files hold a quote and the V the gate checks against, and
+   only a decision that recent holds a quote young enough for the gate, and
+   sends at once, before close−16. It looks the order up until the broker lists it,
    cancels it at close−13, looks it up until the cancel settles or
    `CANCEL_LIMIT` and a minute pass, and times a full order list five times.
    Where a step raises after the send, it cancels the order at once and ends
@@ -38,7 +39,7 @@ holds it before it is sent, and the account's lease covers each send and
 cancel. A run's orders are held to the hard caps alone, under the stress record
 of the deployment's strategy that trades GLD. The run refuses to start on any
 account but paper's, while any of paper's strategies is on, while an earlier
-run has no record of its end, before the open, and once its sending step's
+run has no record of its end, by close−40, and once its sending step's
 time has passed. It
 reads each strategy's switch again just before its order. A cancel is never
 refused for its time, since nothing stops a cancel.
@@ -63,10 +64,10 @@ from typing import Any
 
 from ithildinruntime.core import Mode, read_records
 from ithildinruntime.execution.account import Account
-from ithildinruntime.execution.suite import CANCEL_AT, FAILED, SEND_BY, UNRUN, Suite
+from ithildinruntime.execution.suite import CANCEL_AT, FAILED, SEND_BY, START_AFTER, UNRUN, Suite
 from ithildinruntime.risk import Gate
 
-__all__ = ["CANCEL_AT", "SEND_BY", "Suite", "main"]
+__all__ = ["CANCEL_AT", "SEND_BY", "START_AFTER", "Suite", "main"]
 
 
 def _quiet() -> None:
