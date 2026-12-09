@@ -28,9 +28,9 @@ sixth ends the pass early.
 3. **It looks up each order the journal holds in doubt**, through
    `OrderPath.settle`, so one the broker holds is acknowledged before the
    cancels, and one the broker took and then rejected with nothing filled is
-   journaled rejected and needs no cancel, unless its list row shows a fill or
-   a state no rejection follows. A lookup that leaves an order in doubt is
-   named.
+   journaled rejected and needs no cancel, unless its list row shows a fill,
+   or a state other than working, pending a cancel or rejected. A lookup that
+   leaves an order in doubt is named.
 4. **It cancels each order the journal holds acknowledged or partly filled**,
    whether or not the read lists it, through `OrderPath.cancel`, which journals
    the cancel before the broker's call. So a read that lists nothing, and one
@@ -612,7 +612,8 @@ class KillSwitch:
         One the broker holds is acknowledged, so the pass's cancel by client order
         id reaches it. One the broker took and then rejected with nothing filled
         is journaled rejected, so no cancel goes out for it, unless its list row
-        shows a fill or a state no rejection follows. One the lookup
+        shows a fill, or a state other than working, pending a cancel or
+        rejected. One the lookup
         leaves in doubt is named, and a row of it the read lists is cancelled by
         the broker's id.
         """

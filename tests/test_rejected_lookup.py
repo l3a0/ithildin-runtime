@@ -5,8 +5,8 @@ Where the broker took the order and then rejected it with nothing filled, the
 lookup journals `ack` and then `rejected` in one settle, so the order leaves
 the book and a pair's accepted leg is cancelled. A rejected copy with a fill
 keeps the order in doubt with a halt, and so does one whose list row shows a
-fill or a state no rejection follows. A copy in any other state journals the
-`ack` alone, as before.
+fill, or a state other than working, pending a cancel or rejected. A copy in
+any other state journals the `ack` alone, as before.
 
 The first cases run through each of the six callers that settle an order in
 doubt: recover, execution's start, the send stage's pair check, the takeover of

@@ -70,7 +70,8 @@ where only the broker moves it on, in this order.
    broker took the order and then rejected it. One that shows it rejected with
    a fill keeps it in doubt and halts, and so does a rejected copy whose row
    shows a fill, or a state other than working, pending a cancel or rejected,
-   since a fill never shrinks and an end never changes. Any other row, more than one, or a
+   since a fill never shrinks, an end never changes and a state the adapter
+   does not map may hold a fill. Any other row, more than one, or a
    lookup that disagrees is journaled as an `unmatched_order` and halts.
 
 **What a person reads holds none of a broker's text.** A reason, an alarm and a
@@ -1402,7 +1403,7 @@ class OrderPath:
         if isinstance(ended, RejectedEntry) and (
             row.filled != 0 or row.state not in _BEFORE_REJECTION
         ):
-            # A fill never shrinks and an end never changes, so the list contradicts the lookup.
+            # A fill never shrinks, an end never changes and an unmapped state may hold a fill.
             state = row.state.value if isinstance(row.state, BrokerState) else "in no state"
             raise Halt(
                 f"the broker's row for {name} shows it {state} with {row.filled} filled, as "

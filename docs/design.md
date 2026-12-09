@@ -3040,7 +3040,7 @@ A halt still stops no cancel except a plan's own, as [What a cancel checks](#rul
 
 #### Timeouts and breakers: an order in doubt, and a store that is down
 
-An order in doubt is first looked up, through the broker's order list, and cancelled by its client order id once the lookup acknowledges it. One the lookup finds rejected with nothing filled is journaled `Rejected` and needs no cancel, unless its list row shows a fill or a state no rejection follows, which keeps it in doubt. Where the lookup leaves it in doubt and a read of the kill switch's pass lists its row, the pass cancels that row by its broker id alone, journaled first as a `row_cancel`, and the order stays `InDoubt` until a lookup settles it, since the row is not its acknowledgment. No other cancel reaches a row a list returned.
+An order in doubt is first looked up, through the broker's order list, and cancelled by its client order id once the lookup acknowledges it. One the lookup finds rejected with nothing filled is journaled `Rejected` and needs no cancel, unless its list row shows a fill, or a state other than working, pending a cancel or rejected, which keeps it in doubt. Where the lookup leaves it in doubt and a read of the kill switch's pass lists its row, the pass cancels that row by its broker id alone, journaled first as a `row_cancel`, and the order stays `InDoubt` until a lookup settles it, since the row is not its acknowledgment. No other cancel reaches a row a list returned.
 
 When the store itself is down, no cancel can be journaled, so none is sent. The page says so, and the owner's step is to cancel in the broker's own interface, which reconciliation later journals as outside entries once the owner confirms them.
 
