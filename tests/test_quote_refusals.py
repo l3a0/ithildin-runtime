@@ -654,7 +654,8 @@ def test_a_half_day_skips_a_time_past_its_close_and_moves_close_20(
     assert moved.skipped == () and all(d.at_cutoff for d in moved.days)
     shown = qr.render(late)
     assert (
-        "1 of the 2 sessions closed early, before a decision at 15:40 in New York, so the read "
+        "1 of the 2 sessions closed early, at or before a decision at 15:40 in New York, so the "
+        "read "
         f"leaves out {HALF}."
     ) in shown
 
@@ -711,7 +712,7 @@ def test_a_time_every_session_skips_reads_none(half_lake: Path) -> None:
     assert "| 15:40 | 0 | 1 |" + " no session read |" * 6 in out
     assert (
         "No session is read at 15:40 in New York, because every session from 2012-07-03 to "
-        "2012-07-03 closed early, before it."
+        "2012-07-03 closed early, at or before it."
     ) in out
 
 
@@ -754,8 +755,10 @@ def test_the_command_places_a_time_as_a_plan_does(when: object) -> None:
         table=TABLE,
     ).plan
     assert sorted(at_.values()) == [d.at for d in plan.decisions]
-    # 13:00 is the half day's close, which is inside it, and 13:20 is past it.
+    # 13:00 is the half day's close and 13:20 is past it, so both skip it, while
+    # close−0 moves with the close and decides there.
     late = when in (
+        ExchangeTime(time(13, 0)),
         ExchangeTime(time(13, 20)),
         ExchangeTime(time(15, 40)),
         ExchangeTime(time(16, 0)),
@@ -778,8 +781,11 @@ def test_a_time_outside_a_session_halts_as_a_plan_does() -> None:
         # The send, 30 seconds after the decision, falls past the cutoff.
         (BeforeClose(12), []),
         (BeforeClose(11), []),
-        # The half day's close, eight minutes past its cutoff, and before the full day's close−20.
+        # 13:00 judges neither: it falls before the full day's close−20, and the half day,
+        # whose close it is, is skipped, as test_the_command_places_a_time_as_a_plan_does holds.
         (ExchangeTime(time(13, 0)), []),
+        # The half day's close stated from the close, eight minutes past its cutoff.
+        (BeforeClose(0), []),
     ],
 )
 def test_the_cutoff_judges_no_session_past_it(

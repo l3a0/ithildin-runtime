@@ -225,18 +225,36 @@ def test_a_one_day_plan_holds_that_days_decisions() -> None:
     assert built.sessions_left == 0
 
 
-def test_a_clock_time_after_an_early_close_is_dropped() -> None:
+def test_a_clock_time_at_or_after_an_early_close_is_dropped() -> None:
+    # 2026-11-27 closes at 13:00 in New York, 18:00 UTC. 12:40 decides, and 13:00
+    # and 15:40 are dropped, each leaving a ping-only entry at its time.
     built = core.build_plan(
         deployment="paper",
         mode=Mode.PAPER,
         release="r1",
-        schedules={"late": [ExchangeTime(time(15, 40)), ExchangeTime(time(13, 0))]},
+        schedules={
+            "late": [
+                ExchangeTime(time(15, 40)),
+                ExchangeTime(time(13, 0)),
+                ExchangeTime(time(12, 40)),
+            ]
+        },
         first=date(2026, 11, 27),
         last=date(2026, 11, 27),
         table=_table(SMALL),
     )
-    assert [d.at for d in built.plan.decisions] == [datetime(2026, 11, 27, 18, 0, tzinfo=UTC)]
+    assert [d.at for d in built.plan.decisions] == [datetime(2026, 11, 27, 17, 40, tzinfo=UTC)]
+    assert built.plan.pings == (
+        datetime(2026, 11, 27, 18, 0, tzinfo=UTC),
+        datetime(2026, 11, 27, 20, 40, tzinfo=UTC),
+    )
     assert built.sessions_left == 1
+
+
+def test_close_minus_0_on_an_early_close_decides_at_the_close() -> None:
+    # The close stated from the close moves with it, where 13:00 on the clock is dropped.
+    built = _plan([BeforeClose(0)], day=date(2026, 11, 27))
+    assert [d.at for d in built.plan.decisions] == [datetime(2026, 11, 27, 18, 0, tzinfo=UTC)]
 
 
 def test_a_backtest_plan_spans_every_session() -> None:
@@ -365,9 +383,32 @@ def test_the_bounds_of_a_session_are_inside_it() -> None:
     ]
 
 
-def test_a_clock_time_after_the_regular_close_halts_even_on_an_early_close() -> None:
-    with pytest.raises(Halt):
-        _plan([ExchangeTime(time(16, 30))], day=date(2026, 11, 27))
+def test_a_full_days_close_on_the_clock_decides_alone() -> None:
+    # Only an early close drops a clock time at the close. close−0 is left out, because it
+    # falls at the same instant and would hide a dropped 16:00.
+    built = _plan([ExchangeTime(time(16, 0))])
+    assert [d.at for d in built.plan.decisions] == [datetime(2026, 11, 30, 21, 0, tzinfo=UTC)]
+
+
+@pytest.mark.parametrize("local", [time(16, 1), time(16, 30)], ids=["16:01", "16:30"])
+def test_a_clock_time_after_the_regular_close_halts_even_on_an_early_close(local: time) -> None:
+    # 16:01 is a minute past the regular close, the last clock time the drop reaches.
+    with pytest.raises(Halt) as raised:
+        _plan([ExchangeTime(local)], day=date(2026, 11, 27))
+    assert "outside that session's 14:30 to 18:00 UTC" in raised.value.reason
+
+
+def test_a_clock_time_before_the_open_halts_on_an_early_close() -> None:
+    # The drop is for a time at or after the close, so a time before the open still halts.
+    with pytest.raises(Halt) as raised:
+        _plan([ExchangeTime(time(9, 0))], day=date(2026, 11, 27))
+    assert "outside that session's 14:30 to 18:00 UTC" in raised.value.reason
+
+
+def test_a_clock_time_a_minute_before_an_early_close_decides() -> None:
+    # The drop starts at the early close, 13:00, so 12:59 still decides.
+    built = _plan([ExchangeTime(time(12, 59))], day=date(2026, 11, 27))
+    assert [d.at for d in built.plan.decisions] == [datetime(2026, 11, 27, 17, 59, tzinfo=UTC)]
 
 
 def test_a_plan_records_its_format() -> None:
