@@ -124,9 +124,11 @@ def lookups(made: SendWorld) -> int:
 
 # A pair's in-doubt page: the rule that holds whatever cancel it cannot see, and what replaces it.
 SAFE_RULE = (
-    "where the site shows any leg fully filled, leave the rest to fill. Otherwise cancel each one "
-    "still open"
+    "Where the site shows any leg of the pair fully filled, leave the rest to fill and take no "
+    "step there. Otherwise cancel each one still open at once"
 )
+# The page on a leg whose partner comes after it, which is never sent.
+FIRST_LEG = "cancel it at once if it is open, a leg partly filled included"
 REPLACED = "A later page that names the plan's orders replaces this step"
 
 
@@ -896,9 +898,9 @@ def test_a_lookup_that_halts_with_the_journal_unread_pages_the_order_as_unanswer
     assert "its sending stored at" in page
     assert "The run halts at 2026-11-04 20:45:00 UTC" in page
     if targets is PAIR:
-        # The page's rule holds whatever cancel it cannot see, and the legs' page replaces it.
-        assert SAFE_RULE in page and REPLACED in page
-        assert "the pair is whole" not in page
+        # The first leg's partner is never sent, so its page gives the one-order step.
+        assert FIRST_LEG in page and f"Its partner {SECOND}" in page and REPLACED in page
+        assert "leave the rest to fill" not in page
 
 
 @pytest.mark.parametrize("targets", [SINGLE, PAIR], ids=["one order", "a pair"])
@@ -935,6 +937,19 @@ def test_a_pairs_in_doubt_page_claims_nothing_the_cancel_after_it_makes_stale() 
     assert SAFE_RULE in page and REPLACED in page
     assert "the pair is whole" not in page
     assert "The platform sent or tried to send a cancel of sim-o-1" in legs
+
+
+@pytest.mark.parametrize("stopped", [False, True], ids=["no stop", "a stop"])
+def test_a_first_legs_in_doubt_page_names_its_partner_as_not_sent(stopped: bool) -> None:
+    """The second leg goes only once the first settles accepted, so a filled first leg is alone."""
+    made = world(Faults(orders={FIRST: Late(99)}), PAIR)
+    report = Waits()
+    report.stopped = stopped
+    made.send_stage(report=report)
+    assert made.states()[SECOND] == "Abandoned"
+    (page,) = in_doubt_pages(made)
+    assert FIRST_LEG in page and f"Its partner {SECOND}" in page
+    assert "leave the rest to fill" not in page
 
 
 def test_a_lookup_that_settles_the_order_and_then_halts_pages_no_order_in_doubt(

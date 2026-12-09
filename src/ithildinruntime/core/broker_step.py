@@ -1,8 +1,10 @@
 """The step a page gives a person at the broker for one strategy's pair of legs.
 
-Three pages give it: the send stage's page when a plan stops with a leg that
+Four pages give it: the send stage's page when a plan stops with a leg that
 may be alone at the broker, the same page after a takeover of a dead runner's
-stage, and the supervisor's page for a cancel left unsettled past its deadline.
+stage, the send stage's page on a pair's last leg left in doubt by its
+lookups, and the supervisor's page for a cancel left unsettled past its
+deadline.
 All state one rule from here, so a person who reads them about one pair is
 never told two things, apart from one case. Where the supervisor or a takeover
 finds a cancel with no answer and the account's kill switch pulled, or cannot
@@ -37,6 +39,12 @@ journal holds the partner in doubt, rejected, lost, abandoned, unsent or with a
 cancel unanswered. So two cases break a pair that filling would have kept: a
 partner in doubt that the broker in fact took, and, in a takeover of a dead
 runner's stage, a partner whose cancel the broker in fact lost.
+
+The send stage's page on a pair's last leg in doubt gives the same rule in
+place of the test, with no reason, since it goes out before the stage's own
+cancels and a stop may end the process before any later page, so a cancel the
+stage sends after it would not be seen. A later page that names the plan's
+orders replaces it.
 
 Where a takeover could not read the journal, the same rule stands in for the
 test for a whole pair, since a cancel the journal holds, such as the kill
@@ -75,7 +83,10 @@ def site_step(mode: Mode | str | None, step: str) -> str:
 
 
 def pair_step(
-    names: list[str], unanswered: list[str] | tuple[str, ...] = (), unread: bool = False
+    names: list[str],
+    unanswered: list[str] | tuple[str, ...] = (),
+    unread: bool = False,
+    early: bool = False,
 ) -> str:
     """The rule for the legs `names`, as a page gives it, with no cutoff.
 
@@ -90,13 +101,16 @@ def pair_step(
     `unread` says the journal could not be read after the platform's last step,
     so a cancel it sent of any leg, such as the kill switch's or a dead runner's,
     may have no answer unseen, and the same rule replaces the test.
+
+    `early` says the page goes out before the platform's own cancels of these
+    legs, so the same rule replaces the test, with no reason given.
     """
     opened = (
         f"On the broker's site, {' and '.join(names)} each count as open where the site lists it "
         "and does not show it fully filled, cancelled, rejected or expired, so a leg partly filled "
         "is open and one it does not list is neither open nor filled. "
     )
-    if unanswered or unread:
+    if unanswered or unread or early:
         sent = (
             f"The platform sent or tried to send a cancel of {' and '.join(unanswered)}, and this "
             "page holds no answer to it, so the broker may still act on it. "

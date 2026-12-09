@@ -1833,10 +1833,12 @@ def _in_doubt_words(
 
     The step comes first: look the order up on the broker's site by its client
     order id, and before the cancel cutoff cancel it if it is open where the
-    plan has one order. A pair gets the rule that holds whatever cancel this
-    page cannot see, since it goes out before `_kept_whole` may cancel a leg
+    plan has one order, and where a later leg of the pair comes after it, since
+    that leg goes only once this one settles accepted and so was never sent.
+    The pair's last leg gets the rule that holds whatever cancel this page
+    cannot see, since the page goes out before `_kept_whole` may cancel a leg
     and a stop may end the process before any later page. The page that names
-    the plan's orders, where one follows, replaces it. The rest says when the
+    the plan's orders, where one follows, replaces either step. The rest says when the
     run halts, why, and under a stop that the platform sends no later order of
     the plan and cancels the order where a lookup finds it working and its
     partner was not sent. Where no lookup was made, because the journal could not
@@ -1855,20 +1857,27 @@ def _in_doubt_words(
     else:
         halts = f"at {min(sent_at + IN_DOUBT_LIMIT, cutoff):%Y-%m-%d %H:%M:%S} UTC"
     legs = [o for o in orders if o.strategy == order.strategy]
+    after = legs[legs.index(order) + 1 :] if order in legs else []
+    by = f"before the platform's cancel cutoff at {cutoff:%Y-%m-%d %H:%M} UTC"
     if len(legs) < 2:
         step = (
             f"On the broker's site, look up {leg_name(order, name)} by its client order id, and "
-            f"cancel it if it is open, before the platform's cancel cutoff at "
-            f"{cutoff:%Y-%m-%d %H:%M} UTC"
+            f"cancel it if it is open, {by}"
+        )
+    elif after:
+        # A later leg goes only once this one settles accepted, so none of them was sent.
+        unsent = " and ".join(leg_name(o, o.client_order_id) for o in after)
+        step = (
+            f"On the broker's site, look up {leg_name(order, name)} by its client order id, and "
+            f"cancel it at once if it is open, a leg partly filled included, {by}. Its partner "
+            f"{unsent} is not sent. A later page that names the plan's orders replaces this step"
         )
     else:
-        names = " and ".join(leg_name(o, o.client_order_id) for o in legs)
+        names = [leg_name(o, o.client_order_id) for o in legs]
         step = (
-            f"On the broker's site, look up {leg_name(order, name)} by its client order id. For "
-            f"its pair, {names}, where the site shows any leg fully filled, leave the rest to "
-            "fill. Otherwise cancel each one still open, before the platform's cancel cutoff at "
-            f"{cutoff:%Y-%m-%d %H:%M} UTC. A later page that names the plan's orders replaces "
-            "this step"
+            f"On the broker's site, look up {leg_name(order, name)} by its client order id, and "
+            f"follow this rule for its pair. {_by_hand(names, at, early=True)}. A later page "
+            "that names the plan's orders replaces this step"
         )
     if not looked:
         rest = (
@@ -2062,7 +2071,11 @@ def _unread_step(
 
 
 def _by_hand(
-    names: list[str], at: datetime, unanswered: list[str] | None = None, unread: bool = False
+    names: list[str],
+    at: datetime,
+    unanswered: list[str] | None = None,
+    unread: bool = False,
+    early: bool = False,
 ) -> str:
     """The step for the failing strategy's legs, named as `names`, with the cancel cutoff.
 
@@ -2070,7 +2083,7 @@ def _by_hand(
     journal could not be read. `core.broker_step` holds the rule and says why it
     reads so.
     """
-    return f"{pair_step(names, unanswered or [], unread)}{_cutoff(at)}"
+    return f"{pair_step(names, unanswered or [], unread, early)}{_cutoff(at)}"
 
 
 def _what(order: OrderIntent, name: str) -> str:
