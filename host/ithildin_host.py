@@ -691,11 +691,11 @@ def _provision() -> object:
 class Bucket:
     """Creates a blob in the environment's bucket, under the VM's own role.
 
-    Only root reaches the instance metadata service. The VM's role is to create
-    a run's halt and its cap records and nothing a clear writes, a grant #648
-    still holds, so until the owner applies it the bucket refuses the create and
-    the handler pages to pull the kill switch. Each create carries
-    `If-None-Match`, which the bucket requires, so a key that exists is kept.
+    Only root reaches the instance metadata service. The VM's role creates a
+    run's halt and its cap records and nothing a clear writes, by the bootstrap's
+    `CreateARunsHaltAndItsCapRecords`, so until the owner applies that the bucket
+    refuses the create and the handler pages to pull the kill switch. Each create
+    carries `If-None-Match`, which the bucket requires, so a key that exists is kept.
     """
 
     def __init__(self, bucket: str, region: str) -> None:

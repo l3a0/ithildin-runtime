@@ -1211,6 +1211,19 @@ resource "aws_iam_role_policy" "vm" {
         ]
       },
       {
+        # The host's failure handler, as root, halts a run when a component the order path
+        # needs reaches its restart cap: it creates the component's cap record, then the
+        # run's halt, each only where absent, as 07-deployment.md's "What reaching a
+        # component's restart cap does" says. It can add a halt and never clear one.
+        Sid    = "CreateARunsHaltAndItsCapRecords"
+        Effect = "Allow"
+        Action = ["s3:PutObject"]
+        Resource = [
+          "${local.runs}/*/halt.json",
+          "${local.runs}/*/caps/*",
+        ]
+      },
+      {
         Sid      = "ReadThePingAndPushAddresses"
         Effect   = "Allow"
         Action   = ["ssm:GetParameter", "ssm:GetParameters"]

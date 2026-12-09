@@ -26,6 +26,17 @@
     },
     {
       "Action": [
+        "s3:PutObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/halt.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/caps/*"
+      ],
+      "Sid": "CreateARunsHaltAndItsCapRecords"
+    },
+    {
+      "Action": [
         "ssm:GetParameter",
         "ssm:GetParameters"
       ],
