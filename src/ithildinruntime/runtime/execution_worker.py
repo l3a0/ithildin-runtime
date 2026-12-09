@@ -141,6 +141,7 @@ __all__ = [
     "ExecutionWorker",
     "StoredAnswers",
     "StoredBrokers",
+    "SwitchWorker",
     "paper_brokers",
 ]
 
@@ -229,12 +230,12 @@ class ExecutionWorker:
         self._name = account
         self.storage = storage
         writer = secrets.token_hex(16)
-        self.account = Account(
+        self.account = _account(
             store=store,
             storage=storage,
             account=account,
             writer=writer,
-            gate=Gate(read_records(stress_moves)),
+            stress_moves=stress_moves,
             clock=clock,
             alerts=alerts,
             retry=retry,
@@ -433,14 +434,7 @@ class ExecutionWorker:
     @property
     def kept(self) -> Kept:
         """The handler the loop keeps for the account's kill switch."""
-        return Kept(
-            key=self.switch.key,
-            handler=self.switch,
-            failed=SWITCH_NOT_DONE,
-            held=LEASE_HELD_LONG,
-            overdue=SWITCH_CANCEL_LATE,
-            held_after=HELD_AFTER,
-        )
+        return _kept(self.switch)
 
     @property
     def beside(self) -> Beside:
@@ -553,53 +547,211 @@ class ExecutionWorker:
         )
 
     def _settle(self) -> None:
-        # The loop has ended, so there is nothing left to report to, and nothing beats.
-        account, plain = self.account, f"The owner's step: {self._owner_step}"
-        held = f"{_hold(self._name)} {plain}"
-        if owed := account.unstored():
-            # A firing the journal has not taken may reach the next process as the blob alone,
-            # and the host restarts execution on its own.
-            step = held if _fired(owed) else plain
-            # Paged ahead of the tries, which can outlast the host's stop.
-            account.alarm(
-                PROCESS_ENDING(
-                    f"the process is ending before the journal holds {'; '.join(owed)}, and "
-                    f"tries once more. {step}"
-                ),
-                lambda: None,
-            )
-        failed = False
+        _settle(self.account, self._name, self._owner_step)
+
+
+class SwitchWorker:
+    """Execution where the deployment's strategy files do not load: the kill switch's pass alone.
+
+    No stage table builds, so no stage runs and no order goes out, and the
+    loop that keeps this pass runs no stage either, as #307 asks. It builds the
+    account and the pass as `ExecutionWorker` does, over the same broker the
+    mode builds, with shadow's faults read leniently so a drill stops no
+    cancel. Its parts come from what does not need the files.
+
+    1. `decisions` and `closed` come from the plan the deployment's schedules
+       and the session table give the run, which `runtime.entry` builds and
+       stores nowhere, since the supervisor stores none either.
+    2. `hashes` are what each blob of the pass names, as
+       `runtime.deployment.strategy_hashes` gives them: each file's own
+       SHA-256, or the SHA-256 of no bytes where it cannot be read.
+
+    Nothing runs beside the loop. The send stage's claim, its takeover, its
+    sync thread and its lookups belong to a send stage, and none is built.
+    The start's lookups of what an earlier session left are left out too,
+    because the supervisor that would page an order they leave unsettled is
+    down as well. The pass's own lookup of each order in doubt still runs.
+    """
+
+    def __init__(
+        self,
+        *,
+        mode: Mode | str,
+        store: BlobStore,
+        storage: Storage,
+        account: str,
+        clock: Clock,
+        alerts: Alerts,
+        retry: Retry,
+        pause: Callable[[float], None],
+        deployment: str,
+        run: str,
+        release: str,
+        hashes: Mapping[str, str],
+        stress_moves: Path,
+        measured: bool,
+        decisions: tuple[datetime, ...],
+        closed: bool,
+        key: Callable[[], str] | None = None,
+        runner: Runner | None = None,
+    ) -> None:
+        self._owner_step = storage.owner_step
+        self._name = account
+        self.storage = storage
+        self.account = _account(
+            store=store,
+            storage=storage,
+            account=account,
+            writer=secrets.token_hex(16),
+            stress_moves=stress_moves,
+            clock=clock,
+            alerts=alerts,
+            retry=retry,
+            pause=pause,
+            measured=measured,
+            release=release,
+            run=run,
+            mode=mode,
+            runner=runner,
+        )
+        brokers = _brokers(
+            mode,
+            store,
+            storage,
+            account,
+            clock,
+            deployment,
+            run,
+            Faults(),
+            key=key,
+            alarm=lambda alarm: self.account.alarm(alarm, lambda: None),
+        )
+        if isinstance(brokers, _Shadow):
+            brokers = brokers.lenient()
+        self.switch = KillSwitch(
+            self.account,
+            brokers,
+            store,
+            storage,
+            clock,
+            decisions=decisions,
+            deployment=deployment,
+            run=run,
+            release=release,
+            config_hashes=dict(hashes),
+            closed=closed,
+        )
+
+    @property
+    def kept(self) -> Kept:
+        """The handler the loop keeps for the account's kill switch."""
+        return _kept(self.switch)
+
+    def run(self, loop: ReceiveLoop) -> None:
+        """Run the loop to its end, then store what the journal still lacks, as execution does."""
         try:
-            # The loss stop's firing too, which no stage's settle tries.
-            account.settle(lambda: None, stop=True)
-            said = ""
-        except Halt as halt:
-            said = f": {halt.reason}"
-        except Exception as error:
-            said, failed = f": {type(error).__name__}", True
-        owed = account.unstored()
-        firing = _fired(owed)
-        step = held if firing else plain
-        if owed:
-            reason = f"the process ends and the journal was not given {'; '.join(owed)}{said}"
-            account.alarm(PROCESS_ENDS(f"{reason}. {step}"), lambda: None)
-        unsent = account.unsent()
-        if not owed and not unsent and not failed:
-            # An account that cannot be used holds nothing, so it loses nothing.
-            return
-        lost = [*(f"the journal was not given {one}" for one in owed)]
-        lost += [f"the alarm '{one}' was not sent" for one in unsent]
-        reason = f"the process ends and {'; '.join(lost) or 'its last settle failed'}{said}"
-        if firing:
-            reason = f"{reason}. {_hold(self._name)}"
-        if failed and not owed:
-            # A settle that failed cannot vouch for its own count of what it owes,
-            # so the owner checks the broker's site as where something was lost.
-            reason = f"{reason}. {step}"
-            if account.alarm(PROCESS_ENDS(reason), lambda: None):
-                reason = f"{reason}. The alarm that says so was not sent"
-        # Raised outside each handler, so what ended the loop is what it shows beside it.
-        raise Halt(reason)
+            loop.run()
+        finally:
+            _settle(self.account, self._name, self._owner_step)
+
+
+def _account(
+    *,
+    store: BlobStore,
+    storage: Storage,
+    account: str,
+    writer: str,
+    stress_moves: Path,
+    clock: Clock,
+    alerts: Alerts,
+    retry: Retry,
+    pause: Callable[[float], None],
+    measured: bool,
+    release: str,
+    run: str,
+    mode: Mode | str,
+    runner: Runner | None,
+) -> Account:
+    """One execution process's `Account`, which both workers build the same way."""
+    return Account(
+        store=store,
+        storage=storage,
+        account=account,
+        writer=writer,
+        gate=Gate(read_records(stress_moves)),
+        clock=clock,
+        alerts=alerts,
+        retry=retry,
+        pause=pause,
+        measured=measured,
+        release=release,
+        run=run,
+        mode=mode,
+        runner=runner,
+    )
+
+
+def _kept(switch: KillSwitch) -> Kept:
+    """The handler the loop keeps for the account's kill switch, and how it pages."""
+    return Kept(
+        key=switch.key,
+        handler=switch,
+        failed=SWITCH_NOT_DONE,
+        held=LEASE_HELD_LONG,
+        overdue=SWITCH_CANCEL_LATE,
+        held_after=HELD_AFTER,
+    )
+
+
+def _settle(account: Account, name: str, owner_step: str) -> None:
+    """Store what the journal still lacks once the loop has ended, as `ExecutionWorker.run` says."""
+    # The loop has ended, so there is nothing left to report to, and nothing beats.
+    plain = f"The owner's step: {owner_step}"
+    held = f"{_hold(name)} {plain}"
+    if owed := account.unstored():
+        # A firing the journal has not taken may reach the next process as the blob alone,
+        # and the host restarts execution on its own.
+        step = held if _fired(owed) else plain
+        # Paged ahead of the tries, which can outlast the host's stop.
+        account.alarm(
+            PROCESS_ENDING(
+                f"the process is ending before the journal holds {'; '.join(owed)}, and "
+                f"tries once more. {step}"
+            ),
+            lambda: None,
+        )
+    failed = False
+    try:
+        # The loss stop's firing too, which no stage's settle tries.
+        account.settle(lambda: None, stop=True)
+        said = ""
+    except Halt as halt:
+        said = f": {halt.reason}"
+    except Exception as error:
+        said, failed = f": {type(error).__name__}", True
+    owed = account.unstored()
+    firing = _fired(owed)
+    step = held if firing else plain
+    if owed:
+        reason = f"the process ends and the journal was not given {'; '.join(owed)}{said}"
+        account.alarm(PROCESS_ENDS(f"{reason}. {step}"), lambda: None)
+    unsent = account.unsent()
+    if not owed and not unsent and not failed:
+        # An account that cannot be used holds nothing, so it loses nothing.
+        return
+    lost = [*(f"the journal was not given {one}" for one in owed)]
+    lost += [f"the alarm '{one}' was not sent" for one in unsent]
+    reason = f"the process ends and {'; '.join(lost) or 'its last settle failed'}{said}"
+    if firing:
+        reason = f"{reason}. {_hold(name)}"
+    if failed and not owed:
+        # A settle that failed cannot vouch for its own count of what it owes,
+        # so the owner checks the broker's site as where something was lost.
+        reason = f"{reason}. {step}"
+        if account.alarm(PROCESS_ENDS(reason), lambda: None):
+            reason = f"{reason}. The alarm that says so was not sent"
+    # Raised outside each handler, so what ended the loop is what it shows beside it.
+    raise Halt(reason)
 
 
 # The kill switch entry a firing of the loss stop the journal has not taken is pulled under.

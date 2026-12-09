@@ -54,12 +54,21 @@ from .halt import Halt
 from .names import SUITE, is_name
 from .records import InstrumentId
 
-__all__ = ["STRATEGIES", "StrategyConfig", "load_strategies", "parse_strategy"]
+__all__ = [
+    "NO_BYTES",
+    "STRATEGIES",
+    "StrategyConfig",
+    "file_hashes",
+    "load_strategies",
+    "parse_strategy",
+]
 
 # The tracked strategy files, which ship inside the package. The import rule
 # refuses `importlib.resources`, so they are read through a path, as
 # `sessions.py` reads its table.
 STRATEGIES = Path(__file__).parents[1] / "strategies"
+# The SHA-256 of no bytes, which `file_hashes` names for a file it cannot read.
+NO_BYTES = hashlib.sha256(b"").hexdigest()
 
 
 @dataclass(frozen=True)
@@ -164,6 +173,28 @@ def load_strategies(folder: Path, names: Iterable[str]) -> tuple[StrategyConfig,
             raise Halt(f"strategy {name}'s configuration {path} cannot be read: {error}") from None
         loaded.append(parse_strategy(name, data, source=f"{folder.name}/{path.name}"))
     return tuple(loaded)
+
+
+def file_hashes(folder: Path, names: Iterable[str]) -> dict[str, str]:
+    """The SHA-256 of each named strategy's file in `folder`, whether or not it loads.
+
+    It is what a header names where `load_strategies` refuses the deployment's
+    files, as execution's kill switch does when no stage table builds. A file
+    that loads gets its `config_hash`, since both hash the same bytes. A file
+    that is missing or cannot be read gets `NO_BYTES`, the hash of no bytes,
+    so every strategy the deployment names still has a valid hash. A name the
+    key builder refuses is left out, since no header can name it.
+    """
+    found: dict[str, str] = {}
+    for name in names:
+        if not is_name(name):
+            continue
+        try:
+            data = (folder / f"{name}.toml").read_bytes()
+        except OSError:
+            data = b""
+        found[name] = hashlib.sha256(data).hexdigest()
+    return found
 
 
 def _instruments(value: object, refuse) -> tuple[InstrumentId, ...]:
