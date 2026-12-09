@@ -676,11 +676,25 @@ class Moving(Timer):
         return self.reads * 10.0
 
 
+class Waits(Clock):
+    """A clock that records each wait, and fails a call that keeps on waiting."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waits: list[datetime] = []
+
+    def wait_until(self, at, report) -> None:
+        self.waits.append(at)
+        assert len(self.waits) < 5, "the call keeps on waiting"
+        super().wait_until(at, report)
+
+
 def test_s3_not_storing_the_claim_still_reads_and_holds_the_capture(
     lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A snapshot not taken at the decision cannot be taken later, so an outage costs no read."""
-    made, storage, _ = stage(lake, tmp_path)
+    clock = Waits()
+    made, storage, _ = stage(lake, tmp_path, clock=clock)
     storage._timer = Moving()
 
     def refuse(self, key, data, sha):
@@ -692,21 +706,15 @@ def test_s3_not_storing_the_claim_still_reads_and_holds_the_capture(
     made._source.read = lambda at, report: reads.append(at) or read(at, report)
     with pytest.raises(Halt, match="Captures not yet stored: runs/"):
         made(Item(close(LAST), "data"), Reports())
-    assert reads == [close(LAST)]
+    assert reads == [close(LAST)] and clock.waits == [close(LAST)]
     assert [ref.key for ref in storage.unstored()] == [key()]
 
 
 def test_s3_not_answering_the_standbys_read_of_the_result_still_reads(
     lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    waits: list[datetime] = []
-
-    class Waits(Clock):
-        def wait_until(self, at, report) -> None:
-            waits.append(at)
-            super().wait_until(at, report)
-
-    made, storage, _ = stage(lake, tmp_path, clock=Waits())
+    clock = Waits()
+    made, storage, _ = stage(lake, tmp_path, clock=clock)
     storage._timer = Moving()
     claim = capture_claim_key(DEPLOYMENT, RUN, close(LAST), "data")
     (tmp_path / "store" / claim).parent.mkdir(parents=True)
@@ -725,8 +733,27 @@ def test_s3_not_answering_the_standbys_read_of_the_result_still_reads(
     made._source.read = lambda at, report: reads.append(at) or read(at, report)
     made(Item(close(LAST), "data"), Reports())
     assert reads == [close(LAST)]
-    assert waits[-1] == close(LAST) and close(LAST) + HANDOFF in waits
+    assert clock.waits == [close(LAST), close(LAST) + HANDOFF, close(LAST)]
     assert (tmp_path / "store" / key()).exists() and storage.unstored() == ()
+    later = capture_claim_key(DEPLOYMENT, RUN, close(LAST), "data", 2)
+    assert not (tmp_path / "store" / later).exists()
+
+
+def test_a_standby_halts_on_a_result_it_cannot_read_and_reads_nothing(
+    lake: Path, tmp_path: Path
+) -> None:
+    """Only an outage sends a standby to read; a result that is there and wrong halts."""
+    made, storage, alarms = stage(lake, tmp_path, clock=Waits())
+    claim = capture_claim_key(DEPLOYMENT, RUN, close(LAST), "data")
+    result = result_key(DEPLOYMENT, RUN, close(LAST), "data")
+    for at, data in ((claim, b'{"format":1,"token":"another holder"}'), (result, b"not json")):
+        (tmp_path / "store" / at).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "store" / at).write_bytes(data)
+    reads: list[datetime] = []
+    made._source.read = lambda at, report: reads.append(at)
+    with pytest.raises(Halt, match="holds no decision result the codec reads"):
+        made(Item(close(LAST), "data"), Reports())
+    assert reads == [] and not (tmp_path / "store" / key()).exists()
 
 
 @pytest.mark.parametrize("stops_at", ["handoff", "back to the decision"])

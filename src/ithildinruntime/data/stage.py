@@ -26,7 +26,10 @@ says. Its handler does six things, in order.
    one alone reads. The one that holds the later claim waits until the
    decision time again, which sets a history clock's read time back, and
    goes on to step 3 as a redelivery does. The others stand by for another
-   `HANDOFF`. A stop ends the wait
+   `HANDOFF`. Where S3 does not answer the claim, or a standby's read of the
+   result, the call goes on to step 3 all the same, because a snapshot not
+   taken at the decision cannot be taken later. The price is at most one more
+   capture for each data instance, each of which pages. A stop ends the wait
    with `Stopped`, as in step 1, since the call has stored nothing of its
    own. The price is a decision whose holder dies after its claim: its
    result comes `HANDOFF` late, and a restarted process that finds its own
@@ -274,7 +277,8 @@ class DataStage:
         S3 not answering the claim or the standby's read of the result means
         this call reads all the same. A snapshot not taken at the decision
         cannot be taken later, and `Storage.put` holds a capture S3 does not
-        store, so the outage costs at most a second capture, which pages.
+        store, so the outage costs at most one more capture for each data
+        instance, each of which pages.
         """
         attempt = 1
         while True:
