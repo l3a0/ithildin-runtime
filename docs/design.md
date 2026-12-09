@@ -2133,7 +2133,7 @@ cannot be named `send` beside the shared stage `execution/send`.
 
 Every worker loads every strategy its deployment names, so a strategy file
 that fails to load stops every worker's stages at the start. It halts new orders
-only, and execution's process still serves cancels and the kill switch, as
+from that release only, and execution's process still serves cancels and the kill switch, as
 [Every change can be undone or switched off](#every-change-can-be-undone-or-switched-off)
 says. On a host that process does not start on such a release, as item 2 says.
 What each process does follows.
@@ -2141,7 +2141,7 @@ What each process does follows.
 1. **Every worker but execution, and the supervisor, stop at their start.** Each
    alarms under `A strategy file that does not load`, naming the strategy and
    the file, and ends with 6, which its unit does not restart into. So the
-   supervisor writes no plan and no worker runs a stage.
+   supervisor writes no plan and no worker on that release runs a stage.
 2. **Execution's process serves the kill switch alone.** It alarms the same
    way, then runs a receive loop with no stage that keeps the switch's pass.
    The pass builds its broker for the plan the deployment's schedules and the

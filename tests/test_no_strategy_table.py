@@ -497,13 +497,17 @@ def test_a_supervisor_restart_that_fails_to_load_leaves_the_earlier_release_file
     tmp_path, boot, broken
 ) -> None:
     """Workers released earlier in the session run on, so the supervisor removes nothing."""
+    from ithildinruntime.runtime.supervisor import read_release_file
     from tests.test_commands import _settings_in
 
     settings = _settings_in(tmp_path, boot, "paper")
     released = settings.release_file
     released.parent.mkdir(parents=True, exist_ok=True)
-    # What the first, successful start of this session wrote.
-    released.write_text(f"sha256:{'a' * 64}\npaper-20261209\n{boot.read_text().strip()}\n")
+    # What the first, successful start of this session wrote: its release, today's run and boot.
+    today = entry.trading_day(NOON.now()).isoformat()
+    booted = boot.read_text().strip()
+    released.write_text(f"sha256:{'a' * 64}\n{today}\n{booted}\n")
+    assert read_release_file(released) == (f"sha256:{'a' * 64}", today, booted)
     before = released.read_bytes()
     outcome = entry.supervise(settings, threading.Event(), StandInClients(), NOON)
     assert outcome.code == 6
@@ -536,8 +540,9 @@ def test_the_supervisor_alarms_naming_the_file_and_ends_with_6(
     assert "writes no plan and no local release file" in alarm.reason
     assert (
         "workers this machine released earlier in the session run on with no supervisor and "
-        "may send orders. So pull the kill switch, whose output says whether anything served it"
-        in alarm.reason
+        "may send orders. So pull the kill switch as step 1 of what-a-person-runs.md's Roll a "
+        "release back during a session says, and clear it as its step 3 says. The pull's output "
+        "says whether anything served it" in alarm.reason
     )
     assert f"meanwhile, {step}" in alarm.reason
     # Its unit reads the pin the session's start resolved, so a new pin takes the next session.

@@ -41,7 +41,8 @@ deployment's schedules give the run, which it stores nowhere. The process waits
 for neither a stored plan nor the local release file, and it sends nothing. On a
 host the unit waits for that file all the same, since it runs the image the file
 names, and the supervisor writes none on such a release. So there no worker
-starts on it, and the supervisor's alarm gives the broker's step.
+starts on it, while workers released earlier in the session run on, and the
+supervisor's alarm says to pull the kill switch and gives the broker's step.
 
 Each command ends with one of these codes, which #202's units read.
 
@@ -1196,7 +1197,7 @@ def _unloaded(settings: Settings, component: str, parts: Parts, unloaded: Halt) 
     worker.alerts.alarm(
         STRATEGY_UNLOADED(
             f"{scope}: {unloaded.reason}, so no stage table builds and {component} runs no "
-            "stage, and no new order goes out. Execution serves cancels and the kill switch "
+            "stage. Execution serves cancels and the kill switch "
             "only where it started on these files. Where it did not, nothing serves them. "
             f"Meanwhile, {owner_step(worker.mode)}. A release whose strategy files load ends "
             "this, and a pin moved now takes the next session. On a host, where the supervisor "
@@ -1227,8 +1228,10 @@ def supervise(
                 f"{scope}: {halt.reason}, so no stage table builds, and the supervisor writes "
                 "no plan and no local release file. The host starts no worker without that "
                 "file, but workers this machine released earlier in the session run on with no "
-                "supervisor and may send orders. So pull the kill switch, whose output says "
-                f"whether anything served it, and meanwhile, {owner_step(place.mode)}. A "
+                "supervisor and may send orders. So pull the kill switch as step 1 of "
+                "what-a-person-runs.md's Roll a release back during a session says, and clear "
+                "it as its step 3 says. The pull's output says whether anything served it, and "
+                f"meanwhile, {owner_step(place.mode)}. A "
                 "release whose strategy files "
                 "load ends this, and a pin moved now takes the next session, because the "
                 "supervisor's unit reads the pin the session's start resolved. So a start of this "
