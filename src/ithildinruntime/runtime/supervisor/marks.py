@@ -28,8 +28,8 @@ then stalls, and the next start holds every strategy. Four rules hold.
    the blob.
 
 It waits only for what a stored halt names. A loss stop's firing the journal
-never took, which the latch holds without trying `stop.json`, and a firing by
-an execution instance waiting on another's claim, which stores no halt, get no
+never took, for which the latch has not tried `stop.json`, and a firing by an
+execution instance waiting on another's claim, which stores no halt, get no
 wait. Issue 638 tracks both.
 """
 

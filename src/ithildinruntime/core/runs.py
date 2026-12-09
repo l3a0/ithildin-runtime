@@ -139,8 +139,8 @@ def day_start(day: date, sessions: SessionTable | None = None) -> datetime:
 class RunStop(_Record):
     """The run's clean-shutdown record.
 
-    Every decision had a result, every blob a stored halt names was stored, and
-    the run ended.
+    Every decision had a result, outside a backtest every blob a stored halt
+    names was stored, and the run ended.
     """
 
     format: int
