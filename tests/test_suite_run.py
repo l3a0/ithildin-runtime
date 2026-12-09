@@ -1355,7 +1355,7 @@ def test_pages_compare_only_two_whole_reads_and_read_an_id_twice_as_a_difference
     code, found = _paging(monkeypatch, name, paged, whole)
     assert code == (0 if same else 1)
     assert found["said"] == said and found["same"] is same
-    # A list cut short is unmeasured, and an id read twice measured a broken paging rule.
+    # A list cut short is unmeasured unless its rows show a difference, which is measured.
     assert found["measured"] is (same is not None)
     assert (found["paged_rows"], found["paged_whole"]) == (len(paged[0]), paged[1])
     assert (found["rows"], found["whole"]) == (len(whole[0]), whole[1])
@@ -1363,16 +1363,21 @@ def test_pages_compare_only_two_whole_reads_and_read_an_id_twice_as_a_difference
 
 @pytest.mark.parametrize("name", ["orders", "activities"])
 @pytest.mark.parametrize("failed", ["paged", "whole"])
-def test_a_read_that_fails_fails_the_step_and_names_the_error(monkeypatch, name, failed) -> None:
+@pytest.mark.parametrize("halted", [False, True])
+def test_a_read_that_fails_fails_the_step_and_names_the_error(
+    monkeypatch, name, failed, halted
+) -> None:
     """A read that raises fails the step, though the other list read the same both ways."""
-    refused = BrokerUnavailable(name, RateLimited)
+    if halted:
+        refused: Exception = Halt("the broker answered for another account")
+        said = "a read failed: the broker answered for another account"
+    else:
+        refused = BrokerUnavailable(name, RateLimited)
+        said = f"a read failed: BrokerUnavailable: the broker's {name} failed with RateLimited"
     reads = {"paged": SAME, "whole": SAME, failed: refused}
     code, found = _paging(monkeypatch, name, reads["paged"], reads["whole"])
     assert code == 1
-    assert (
-        found["said"]
-        == f"a read failed: BrokerUnavailable: the broker's {name} failed with RateLimited"
-    )
+    assert found["said"] == said
 
 
 def test_a_list_cut_short_in_pages_names_a_page_alpacas_adapter_takes() -> None:
