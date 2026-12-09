@@ -1931,7 +1931,7 @@ A change to either is a pull request of its own. The timer's unit reads `SESSION
 
 ### Drill shadow before paper's gate
 
-Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Six drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel, the move flag and the day order's window. Six mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run, the clock's halts, the sync thread's alarm, the claim with no runner and the long wait on a claim. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from seven that change it on purpose: the supervisor's restart, the stored halt's drill, which halts the session's last decision, the late cancel's drill, which pulls the kill switch and halts the run, the clock's drill, which halts the session's last decision and then steps the host's clock before the close, the day order's window's drill, which halts the drill strategy for the rest of the session, the claim with no runner's drill, which restarts execution@1 twice and execution@2 where it started with no VM, and the long wait's drill, which pulls and clears the kill switch, halts the session's last decision, restarts execution@2, and leaves the session unhealthy until [#640](https://github.com/l3a0/ithildin-runtime/issues/640) lands. The sync thread's drill fails the broker's fills from the blob's write until close−8, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
+Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Six drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel, the move flag and the day order's window. Six mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run, the clock's halts, the sync thread's alarm, the claim with no runner and the long wait on a claim. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from seven that change it on purpose: the supervisor's restart, the stored halt's drill, which halts the session's last decision, the late cancel's drill, which pulls the kill switch and halts the run, the clock's drill, which halts the session's last decision and then steps the host's clock before the close, the day order's window's drill, which halts the drill strategy for the rest of the session, the claim with no runner's drill, which restarts execution@1 twice and execution@2 where it started with no VM, and the long wait's drill, which pulls and clears the kill switch, halts the session's last decision, restarts execution@2, and, until [#640](https://github.com/l3a0/ithildin-runtime/issues/640) lands, leaves its session unhealthy. The sync thread's drill fails the broker's fills from the blob's write until close−8, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
 
 Before the first drill is recorded, the owner applies `infra/shadow/bucket` from a checkout of `main`, once [PR #433](https://github.com/l3a0/ithildin-runtime/pull/433), which made `drills/` create-only, has merged, with the `init` and `apply` of step 4 of [Set up the shadow environment](#set-up-the-shadow-environment). Until then nothing in the bucket refuses a rewrite or a delete of a record. Then read the policy back and expect `2`, one for each refusal that names the prefix:
 
@@ -2646,7 +2646,10 @@ The drill costs shadow's health on its digest, as above, and the decision's one 
 
 One failure ends the drill early. Where execution@2 starts again between step 3's read and the send stage's claim, its new start reads the claim as gone at once, so the decision halts with no long-wait page. Step 5's check catches it. Make no pull then, since no wait stands, then record the run as failed and tell the owner.
 
-Where step 5 planted the claim and its check printed `1` at close−19, a wait stands that only execution@2's restart ends before the 17:30 stop. So from then on, however the drill goes, a page that never comes included, do steps 7, 8 and 10, and record the run as failed where anything failed. Otherwise the run stalls, and the next session's start holds every strategy until a person clears the hold.
+A wait stands exactly while close−20's send result is not stored, and only execution@2's restart ends it before the 17:30 stop. So where step 6's page has not come by close−15, read whether that result is stored, with step 2's command and close−20's time.
+
+1. **Not stored.** A claim of this drill holds the decision, so do steps 7, 8 and 10 all the same, and record the run as failed. Otherwise the run stalls, and the next session's start holds every strategy until a person clears the hold.
+2. **Stored.** No wait stands, so make no pull. Record the run as failed where step 5's write printed a time. Where it printed none, nothing was planted, so the session is no drill and nothing is recorded.
 
 **Table:** The long wait's times in December
 
@@ -2657,6 +2660,7 @@ Where step 5 planted the claim and its check printed `1` at close−19, a wait s
 | close−25 | 20:35 UTC | 17:35 UTC | Read execution@2's start and plant the claim, from here until close−21 |
 | close−20 | 20:40 UTC | 17:40 UTC | The session's last decision, whose send stage meets the claim |
 | close−18 | 20:42 UTC | 17:42 UTC | About when the long wait's page comes |
+| close−15 | 20:45 UTC | 17:45 UTC | Where no page has come, read whether close−20's send result is stored |
 
 From New York's change of clocks in March to the one in November, each time is an hour earlier in UTC.
 
@@ -2692,11 +2696,7 @@ Before close−25, make a worktree of the commit shadow's release was built from
    aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/claim.json --body "$f" --if-none-match '*' && date -u +%T
    ```
 
-   Where the write prints no time, read the key back before close−20. `planted` means the claim standing is this one, so go on. Anything else means nothing of this drill stands, so the session is no drill, nothing is recorded, and no later step runs.
-
-   ```bash
-   aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/claim.json - | cmp -s - "$f" && echo planted
-   ```
+   Where the write prints no time, its answer was lost or the write failed, so go on all the same. Whether a claim stands shows at step 6, or at close−15 as the paragraph after the failure above says.
 
    Then, on the VM, expect `1`. Run it again at close−19, whether or not the long wait's page has come. A `0` at either read means execution@2 started again, which is the failure named above.
 
