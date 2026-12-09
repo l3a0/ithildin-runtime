@@ -540,9 +540,10 @@ def test_the_supervisor_alarms_naming_the_file_and_ends_with_6(
     assert "writes no plan and no local release file" in alarm.reason
     assert (
         "workers this machine released earlier in the session run on with no supervisor and "
-        "may send orders. So pull the kill switch as step 1 of what-a-person-runs.md's Roll a "
-        "release back during a session says, and clear it as its step 3 says. The pull's output "
-        "says whether anything served it" in alarm.reason
+        "may send orders. So pull the kill switch at once, with --name strategy-unloaded and a "
+        "reason saying it ends once the supervisor starts without this alarm, as "
+        "what-a-person-runs.md's Every kill switch pull in these steps says, and clear it then. "
+        "The pull's output says whether anything served it" in alarm.reason
     )
     assert f"meanwhile, {step}" in alarm.reason
     # Its unit reads the pin the session's start resolved, so a new pin takes the next session.
