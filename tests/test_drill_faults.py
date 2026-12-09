@@ -908,7 +908,8 @@ def test_the_window_drills_rested_order_halts_the_next_send_only_where_its_targe
         OrderState.ACKNOWLEDGED if rested else OrderState.FILLED
     )
     halt = made.send_stage().halt
-    # The strategy's halt stands, so no case plans an order at close−20.
+    # No case plans an order at close−20. The strategy's halt stops the filled case, the send
+    # stage's halt stops the rested ones, and a target that holds needs none.
     assert order_id(CHAN, DECIDED, 1) not in made.view().orders
     if needs is None:
         assert halt is None
