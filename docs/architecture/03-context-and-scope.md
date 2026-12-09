@@ -459,11 +459,11 @@ read from 2026-11-02 to 2026-11-25, and none of 34 of SPY and QQQ from
 2026-09-15 to 2026-10-30, for age. In
 [#583's exploratory count](https://github.com/l3a0/ithildin-runtime/issues/583#issuecomment-7534676398)
 at the 18 decision times [#578](https://github.com/l3a0/ithildin-runtime/issues/578)
-plans for the drill strategy, every 20 minutes from 10:00 to 15:40, it refused
-none of the sessions of GLD and USO it could read from 2026-11-02 to
-2026-12-08, at the decision or at a stand-in send 30 seconds after it. The
-2026-12-09 entry in [design.md's decisions](../design.md#2026-12-09) gives the
-sessions it read.
+plans for the drill strategy, every 20 minutes from 10:00 to 15:40, a maximum of
+180 seconds refused none of the sessions of GLD and USO the count could read
+from 2026-11-02 to 2026-12-08, for age, at the decision or at a stand-in send
+30 seconds after it. Entry 2 of [2026-12-09](../design.md#2026-12-09) in
+design.md's decisions gives the sessions it read.
 
 ##### What the clock bound covers
 
