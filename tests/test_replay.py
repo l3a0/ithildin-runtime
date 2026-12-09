@@ -566,6 +566,32 @@ def test_4_a_takeover_journaled_from_the_decision_on_explains_shadows_send_halt(
     assert f"which the takeover at entry {seq} explains" in one.why
 
 
+def test_4_a_named_pull_journaled_after_the_decision_explains_a_taken_over_send_halt(
+    made: Replaying,
+) -> None:
+    """The long wait's drill: a planted claim, a pull under claim-wait, then a takeover's halt.
+
+    The takeover sent nothing and journaled no takeover, since the journal held no plan, so
+    only the pull journaled after the decision can explain the halt on shadow alone. The
+    decision is the session's last, at close-20, so a pull before the close still counts.
+    """
+    at = made.decide(0, before=timedelta(minutes=20))
+    _send_halted(
+        made,
+        at,
+        "runs/x/execution/send/claim.json holds another call's claim, whose runner is gone, so "
+        "this one sends no new order, and its stage was taken over: the journal holds no plan",
+    )
+    # The owner pulls once the long wait's page comes, a couple of minutes after the decision.
+    pulled = at + timedelta(minutes=2)
+    pull = SwitchPullNamedEntry('"p"', pulled, "claim-wait", "0f" * 16, True, "drill", BY)
+    seq = journaled(made, pull, pulled)
+    one = only(made.compare(at, made.replayer))
+    assert one.end is Compared.EXPLAINED, one.why
+    assert f"the kill switch pulled at entry {seq}" in one.why
+    assert pages(made) == []
+
+
 def test_4_a_switch_off_journaled_before_the_decision_explains_no_send_halt(
     made: Replaying,
 ) -> None:

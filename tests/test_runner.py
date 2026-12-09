@@ -278,19 +278,20 @@ def _drill_section() -> str:
 
 def _planted(tmp_path: Path, runner: Runner) -> tuple[str, Claim | None]:
     """What the runbook's command prints and writes, given `runner`'s facts as step 3 reads them."""
-    [command] = re.findall(r"uv run --locked python -c '([^']+)' \"\$f\"", _drill_section())
+    [(command, names)] = re.findall(
+        r"uv run --locked python -c '([^']+)' \"\$f\" ((?:<[^>]+> ?)+)$", _drill_section(), re.M
+    )
+    facts = {
+        "ITHILDIN_VM": runner.vm,
+        "boot id": runner.boot,
+        "INVOCATION_ID": runner.invocation,
+        "ITHILDIN_RESTARTS": runner.restart_count,
+    }
+    # The values go in the order the runbook names them, so a swap of two shows here.
+    given = [str(facts[name]) for name in re.findall(r"<([^>]+)>", names)]
     path = tmp_path / "claim.json"
     printed = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            command,
-            str(path),
-            str(runner.vm),
-            str(runner.boot),
-            str(runner.invocation),
-            str(runner.restart_count),
-        ],
+        [sys.executable, "-c", command, str(path), *given],
         capture_output=True,
         text=True,
         check=True,
@@ -298,11 +299,39 @@ def _planted(tmp_path: Path, runner: Runner) -> tuple[str, Claim | None]:
     return printed.strip(), read_claim(path.read_bytes())
 
 
+def _read_on_the_vm(runner: Runner) -> list[str]:
+    """What step 3's command prints on the VM where execution@2 runs as `runner`.
+
+    `sudo` stands in for `docker inspect`, `cat` for the boot id's file, and `sha256sum`
+    for the tool a Linux host carries, so the rest of the line runs as written.
+    """
+    [command] = re.findall(r"^   (e=\$\(sudo docker inspect .+)$", _drill_section(), re.M)
+    env = "\\n".join(
+        [
+            "PATH=/usr/bin",
+            f"ITHILDIN_VM={runner.vm}",
+            f"INVOCATION_ID={runner.invocation}",
+            f"ITHILDIN_RESTARTS={runner.restart_count}",
+            "ITHILDIN_CONTAINER=ithildin-execution-2",
+        ]
+    )
+    stand_ins = (
+        f"sudo() {{ printf '{env}\\n'; }}; cat() {{ echo {runner.boot}; }}; "
+        "command -v sha256sum >/dev/null || sha256sum() { shasum -a 256; }; "
+    )
+    printed = subprocess.run(
+        ["sh", "-c", stand_ins + command], capture_output=True, text=True, check=True
+    ).stdout
+    return printed.splitlines()
+
+
 def test_the_runbooks_planted_claim_reads_as_alive_until_its_runner_restarts(
     tmp_path: Path,
 ) -> None:
     printed, claim = _planted(tmp_path, TWO)
-    assert printed == "True ithildin-execution-2"
+    *values, fingerprint = _read_on_the_vm(TWO)
+    assert values == [str(TWO.vm), str(TWO.boot), str(TWO.invocation), str(TWO.restart_count)]
+    assert printed == f"True ithildin-execution-2 {fingerprint}"
     assert claim is not None and claim.runner == TWO
     # A token and a handler of their own, so the claim is no call's that either instance made.
     assert claim.handler != claim.token and len(claim.handler) == 32
@@ -330,8 +359,15 @@ def test_the_runbooks_planted_claim_names_no_runner_where_a_value_is_mistyped(
 ) -> None:
     # Step 4 builds it again on False rather than plant a claim whose page says it names no runner.
     printed, claim = _planted(tmp_path, replace(TWO, vm="i-not-hex"))
-    assert printed == "False ithildin-execution-2" or printed == "False None"
+    assert printed.split()[:2] == ["False", "None"]
     assert claim is not None and not claim.runner.whole
+
+
+def test_the_runbooks_fingerprint_differs_where_a_value_is_copied_wrong(tmp_path: Path) -> None:
+    # A well formed VM id that is not this VM's would leave a wait no restart ends.
+    printed, claim = _planted(tmp_path, replace(TWO, vm="i-0123456789abcdef1"))
+    assert claim is not None and claim.runner.whole
+    assert printed.split()[2] != _read_on_the_vm(TWO)[-1]
 
 
 def test_an_execution_container_reads_only_the_stop_records_of_execution_1_and_2() -> None:
