@@ -1713,7 +1713,7 @@ stateDiagram-v2
     Approved --> Sending: execution journals the sending entry
     Sending --> Acknowledged: the broker acknowledges it in an answer<br/>read whole, unless it is a late order,<br/>which halts
     Sending --> InDoubt: no answer, a crash, a refusal saying<br/>the broker already holds the id, or an answer this<br/>release cannot read, that was cut short, that differs<br/>from the order or that says two things of it
-    InDoubt --> Acknowledged: a lookup by the broker's id finds it, unless it is<br/>a late order under an older lease, disagrees<br/>with its sending entry, shows it rejected with a fill<br/>or rejected where its list row shows a fill,<br/>or a state other than working,<br/>pending a cancel or rejected,<br/>which halts first, or the process<br/>that sent it journals the answer it kept
+    InDoubt --> Acknowledged: a lookup by the broker's id finds it, unless it is<br/>a late order under an older lease, disagrees<br/>with its sending entry, shows it rejected with a fill,<br/>or shows it rejected while its list row shows<br/>a fill or a state other than working,<br/>pending a cancel or rejected,<br/>which halts first, or the process<br/>that sent it journals the answer it kept
     InDoubt --> Lost: a whole order list read past its close<br/>and twice the clock's bound omits<br/>a closing-auction order
     Acknowledged --> PartlyFilled: some shares fill
     PartlyFilled --> Filled: the rest fill

@@ -344,7 +344,8 @@ class KillSwitch:
             return _newest_read(under_lease, part) or under_lease.through.seq
 
         # An order in doubt is looked up first, so one the broker holds is acknowledged and a
-        # cancel by its client order id reaches it, and one it rejected leaves the book.
+        # cancel by its client order id reaches it, and one it rejected leaves the book unless
+        # the lookup leaves it in doubt.
         view = self._doubts(path, view, keep, at, faults, report)
         try:
             cancelled = self._cancel(path, view, cause_of, keep, at, faults, _limit(part), report)
