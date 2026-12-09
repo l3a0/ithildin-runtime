@@ -632,8 +632,9 @@ def run_switch(
             f"{scope}: {unloaded.reason}, so no stage table builds. Execution sends no new "
             "order, and serves cancels and the kill switch alone. On a host the supervisor "
             "read these files from the same release, so the fault is in execution's own read, "
-            "and a restart of execution's unit reads them again in this session. A pin moved "
-            "now takes the next session",
+            "and a restart of execution's unit reads them again in this session, which clears "
+            "only a fault outside the files themselves. A pin moved now takes the next "
+            f"session. Meanwhile, {owner_step(worker.mode)}",
             scope=scope,
         )
     )
@@ -1199,8 +1200,8 @@ def _unloaded(settings: Settings, component: str, parts: Parts, unloaded: Halt) 
             "stage, and no new order goes out. Execution serves cancels and the kill switch "
             "only where it started on these files. Where it did not, nothing serves them. "
             f"Meanwhile, {owner_step(worker.mode)}. A release whose strategy files load ends "
-            "this, and a pin moved now takes the next session. The unit does not restart "
-            "until a person starts it",
+            "this, and a pin moved now takes the next session. The unit does not restart in "
+            "this session until a person starts it",
             scope=scope,
         )
     )

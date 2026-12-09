@@ -2160,7 +2160,8 @@ so there nothing serves them. What each process does follows.
    strategy's configuration hash where the file loads, and the SHA-256 of no
    bytes where the file cannot be read.
 
-A release whose strategy files load ends it. CI loads every tracked strategy
+A release whose strategy files load ends it, from the next session, because the
+supervisor's unit reads the pin the session's start resolved. CI loads every tracked strategy
 file and builds every environment's table for every worker and the supervisor,
 so such a file reaches a machine only where CI was bypassed, and the drill runs
 in CI alone, as [Alarms of the supervisor and the

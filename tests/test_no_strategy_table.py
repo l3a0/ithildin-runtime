@@ -331,6 +331,7 @@ def test_every_worker_but_execution_alarms_naming_the_file_and_ends_with_6(
     assert "Execution serves cancels and the kill switch only where it started" in alarm.reason
     assert f"nothing serves them. Meanwhile, {step}" in alarm.reason
     assert "a pin moved now takes the next session" in alarm.reason
+    assert "The unit does not restart in this session until a person starts it" in alarm.reason
 
 
 def test_execution_with_no_table_serves_the_switch_alone_from_its_start(
@@ -484,6 +485,7 @@ def test_the_supervisor_alarms_naming_the_file_and_ends_with_6(
     assert f"Meanwhile, {step}" in alarm.reason
     # Its unit reads the pin the session's start resolved, so a new pin takes the next session.
     assert "a pin moved now takes the next session" in alarm.reason
+    assert "The unit does not restart on its own" in alarm.reason
 
 
 def test_the_supervisor_lets_any_other_halt_at_its_build_pass(tmp_path, boot, monkeypatch) -> None:
@@ -599,6 +601,9 @@ def test_execution_with_no_table_runs_its_real_loop_and_settles_once_it_stops(
         assert alarm.cause == f"{STRATEGY_UNLOADED.cause}:execution@ci"
         assert "strategy chan_bollinger has no configuration file" in alarm.reason
         assert "a restart of execution's unit reads them again" in alarm.reason
+        assert "A pin moved now takes the next session" in alarm.reason
+        # The ci environment runs a shadow-mode broker, so its step is shadow's.
+        assert "Meanwhile, no step waits at a broker on shadow" in alarm.reason
         time.sleep(1.0)
         assert thread.is_alive() and settled == []
     finally:
