@@ -436,6 +436,10 @@ class SendStage:
 
         # Step 3
         account.settle(report)
+        # The claim is this call's own, so an open breaker refuses here, or probes once it is due.
+        account.breakers(
+            at, lambda: broker_at(brokers, at, decision.names).account(), report, hold=True
+        )
         path = account.path(broker_at(brokers, at, decision.names), report)
         view = account.view(report)
         made = read_broker(path, fills_since(view))

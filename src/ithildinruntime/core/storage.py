@@ -306,6 +306,16 @@ class Storage:
         self._claimed: list[_Held] = []
         self._files: OrderedDict[tuple[str, type], OutputFile] = OrderedDict()
         self._lock = threading.Lock()
+        self._count: Callable[[str | None], None] | None = None
+
+    def count_by(self, count: Callable[[str | None], None]) -> None:
+        """Tell `count` of each call, where its retries give up or where S3 answers.
+
+        Execution's store breaker counts by it, once per call and never per
+        try. A `Conflict`, the race of two conditional writes, counts nowhere,
+        since two instances write one journal all day.
+        """
+        self._count = count
 
     @property
     def owner_step(self) -> str:
@@ -770,10 +780,17 @@ class Storage:
         pause = self._retry.pause
         while True:
             try:
-                return call()
+                found = call()
             except (StoreUnavailable, ChecksumMismatch) as error:
                 answer = f"{type(error).__name__}: {error.answer}"
+                last: BaseException = error
+            else:
+                if self._count is not None:
+                    self._count(None)
+                return found
             if once or self._timer.monotonic() - start >= deadline:
+                if self._count is not None and not isinstance(last, Conflict):
+                    self._count(f"S3 gave up on {key}")
                 raise _Deadline(key, answer)
             self._pause(pause)
             pause = min(pause * 2, self._retry.longest_pause)

@@ -887,10 +887,10 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             # them, and this release reads them first.
             pass
         case BreakerReleaseEntry():
-            # It moves no order or the book. The breaker's own stored halt, once #511 builds it,
-            # is what stops new work, and the breakers count a session's releases from these.
-            # #511's breakers write them, and this release reads them first. Every one is kept
-            # under its own number.
+            # It moves no order or the book. The breaker's own stored halt is what stops new
+            # work, and the breakers count a session's releases from these. `execution/breaker.py`
+            # writes them, and the release before it read them first. Every one is kept under its
+            # own number.
             step.add(view._shared.breakers, seq, record)
         case HoldEntry():
             # It moves no order. The blob in the account's halts folder is what holds, and a

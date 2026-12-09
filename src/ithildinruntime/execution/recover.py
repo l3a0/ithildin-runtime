@@ -192,7 +192,13 @@ class RecoverStage:
             raise decision.joined(halt, f"{halt.reason}{held}") from None
         snapshot = decision.snapshot(self._data_stage)
 
+        # Answers held only in memory are stored first. Then an open breaker refuses the decision
+        # before recover's first call of the broker or the journal, or probes once it is due. Data's
+        # result is read before, so the halt names the decision's inputs as every halt does.
         account.settle(report)
+        account.breakers(
+            at, lambda: broker_at(brokers, at, decision.names).account(), report, hold=True
+        )
         view = account.view(report)
         if view.opened_at is None:
             # A journal with no entry has no book, whose own halt says so.

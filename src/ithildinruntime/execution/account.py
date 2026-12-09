@@ -42,10 +42,13 @@ from ithildinruntime.core import (
     StoreError,
     StrategyConfig,
     SwitchUnreadable,
+    caps_key,
+    find_in,
     read_kill_switch,
 )
 from ithildinruntime.core.broker_step import site_step
 from ithildinruntime.journal import (
+    BreakerReleaseEntry,
     DecisionEntry,
     DisputedFillEntry,
     ExpiredEntry,
@@ -64,8 +67,9 @@ from ithildinruntime.journal import (
     kind_of,
 )
 
+from .breaker import Breakers
 from .controls import Controls
-from .holds import holding_keys, journal_holds
+from .holds import held, holding_keys, journal_holds
 from .latch import Latch
 from .lease import AccountLease, Holder
 from .order_path import Named, OrderPath, Shared, Unread, Unstored, judged, quietly, read_loss
@@ -169,6 +173,7 @@ class Account:
         run: str | None = None,
         mode: Mode | str | None = None,
         runner: Runner | None = None,
+        breakers: Breakers | None = None,
     ) -> None:
         self.alias = account
         self._mode = mode
@@ -176,7 +181,8 @@ class Account:
         self._pause = pause
         self._measured = measured
         self._shared: Shared | Halt
-        patience = Patience(clock, retry, pause)
+        count = None if breakers is None else breakers.store.record
+        patience = Patience(clock, retry, pause, count)
         try:
             journal = Journal(store, account, writer)
             lease = AccountLease(store, account, clock)
@@ -201,6 +207,7 @@ class Account:
                 holder=_holder(writer, release, run, runner),
                 measured=measured,
                 lock=lock,
+                breakers=breakers,
             )
 
     def pause(self, seconds: float) -> None:
@@ -359,6 +366,24 @@ class Account:
         else:
             held.unstored.settle(quietly(report))
 
+    def breakers(
+        self,
+        at: datetime,
+        probe: Callable[[], object],
+        report: Callable[[], None],
+        *,
+        hold: bool,
+    ) -> None:
+        """Refuse new work at the decision `at` while a breaker is open: `Breakers.check`.
+
+        `probe` makes one read of the broker. `hold` is whether a refusal asks
+        whether the account holds. A process built with no breakers, such as a
+        replay, refuses nothing.
+        """
+        shared = self._held()
+        if shared.breakers is not None:
+            shared.breakers.check(at, _Ledger(shared, quietly(report)), probe, hold=hold)
+
     def unstored(self) -> tuple[str, ...]:
         """Each entry this process holds that the journal has not taken, a firing included."""
         if isinstance(self._shared, Halt):
@@ -373,3 +398,45 @@ class Account:
         if isinstance(self._shared, Halt):
             raise Halt(self._shared.reason)
         return self._shared
+
+
+class _Ledger:
+    """What a breaker's check reads and writes for one stage's call, over the account's `Shared`."""
+
+    def __init__(self, shared: Shared, report: Callable[[], None]) -> None:
+        self._shared = shared
+        self._report = report
+
+    def _tries(self, once: bool) -> Tries:
+        patience = self._shared.patience
+        return patience.once(self._report) if once else patience.tries(self._report)
+
+    def view(self, once: bool) -> View:
+        return self._tries(once)(self._shared.journal.view)
+
+    def append(self, view: View, entry: BreakerReleaseEntry) -> None:
+        shared = self._shared
+        at, tries = shared.clock.now(), self._tries(False)
+        tries(lambda: shared.journal.record(view, entry, at))
+
+    def hold(
+        self, cause: str, at: datetime, reason: str, force: str | None, once: bool
+    ) -> tuple[bool, str]:
+        shared = self._shared
+        return held(
+            shared.store,
+            shared.storage,
+            shared.journal,
+            shared.clock,
+            shared.alarm,
+            shared.account,
+            cause,
+            at,
+            reason,
+            self._tries(once),
+            force,
+        )
+
+    def probe_store(self) -> None:
+        # One read with no retry, which a missing blob answers as well as a stored one.
+        find_in(self._shared.store.get)(caps_key(self._shared.account))

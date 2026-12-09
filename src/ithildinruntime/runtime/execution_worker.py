@@ -116,6 +116,7 @@ from ithildinruntime.execution.alarms import (
     SWITCH_CANCEL_LATE,
     SWITCH_NOT_DONE,
 )
+from ithildinruntime.execution.breaker import Breakers, KeyFailed
 from ithildinruntime.execution.brokers.alpaca import AlpacaBroker
 from ithildinruntime.execution.brokers.faults import Faults, read_drill
 from ithildinruntime.execution.brokers.log import SimulatedAccount
@@ -229,6 +230,19 @@ class ExecutionWorker:
         self._name = account
         self.storage = storage
         writer = secrets.token_hex(16)
+        # The broker's and the store's breakers, which a replay, on stored answers, has none of.
+        self.breakers: Breakers | None = None
+        if brokers is None:
+            self.breakers = Breakers(
+                clock,
+                account=account,
+                deployment=deployment,
+                run=run,
+                decisions=decisions,
+                alarm=lambda alarm: self.account.alarm(alarm, lambda: None),
+                owner_step=storage.owner_step,
+            )
+            storage.count_by(self.breakers.store.record)
         self.account = Account(
             store=store,
             storage=storage,
@@ -244,15 +258,17 @@ class ExecutionWorker:
             run=run,
             mode=mode,
             runner=runner,
+            breakers=self.breakers,
         )
         self._wait = wait
         self._runner = runner
         self._stops = stops
         made = (store, storage, account, clock, deployment, run, faults or Faults())
         # The replay's broker is chosen by this argument alone, on shadow alone.
-        self._brokers: Callable[[datetime], Broker] | Halt = (
+        built: Callable[[datetime], Broker] | Halt = (
             _brokers(mode, *made, key=key, alarm=self._key_alarm) if brokers is None else brokers
         )
+        self._brokers = self._counted(built)
         stage = table.stage(RECOVER_STAGE)
         if stage != RECOVER_ROW:
             # Recover would read the broker before the last send went out, or before the
@@ -314,8 +330,8 @@ class ExecutionWorker:
         # The kill switch's pass, which the loop's kept handler runs. On shadow it builds its
         # broker with no fault on any error reading the faults blob, so a drill stops no cancel.
         switch_brokers = self._brokers
-        if isinstance(switch_brokers, _Shadow):
-            switch_brokers = switch_brokers.lenient()
+        if isinstance(built, _Shadow) and not isinstance(self._brokers, Halt):
+            switch_brokers = self._counted(built.lenient())
         hashes = (
             table.hashes_for(SEND_STAGE) if SEND_STAGE in {r.name for r in table.stages} else {}
         )
@@ -373,6 +389,12 @@ class ExecutionWorker:
         )
         # Set when this worker stores a send result, or when the process ends, so the sync wakes.
         self._wake = threading.Event()
+
+    def _counted(
+        self, brokers: Callable[[datetime], Broker] | Halt
+    ) -> Callable[[datetime], Broker] | Halt:
+        """`brokers`, counted by the broker's breaker where this process has breakers."""
+        return brokers if self.breakers is None else self.breakers.counted(brokers)
 
     def _key_alarm(self, alarm: Alarm) -> None:
         """Page that paper's broker key could not be read, before the decision halts."""
@@ -762,7 +784,8 @@ class _Paper:
             f"at {at.isoformat()}"
         )
         self._alarm(KEY_UNREADABLE(reason))
-        raise Halt(reason)
+        # A failed call of the broker, which its breaker counts.
+        raise KeyFailed(reason)
 
 
 def paper_brokers(

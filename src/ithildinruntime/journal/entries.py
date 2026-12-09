@@ -774,10 +774,10 @@ class HoldEntry:
 class BreakerReleaseEntry:
     """A breaker on the order path closed, and released the halt it stored, in one session.
 
-    #511's breakers write it, and this release reads it first, one release
-    before any release writes it, so a pin back still reads what the journal
-    holds. It moves no order and nothing in the book. The breaker's own halt,
-    once #511 builds it, is what stops new work, and this entry is the record
+    `execution/breaker.py` writes it, from #511's second release, and the
+    release before it reads it first, so a pin back still reads what the
+    journal holds. It moves no order and nothing in the book. The breaker's own
+    halt is what stops new work, and this entry is the record
     each release is counted by, since a breaker's count of failures lives in
     its process and a restart forgets it.
 

@@ -94,6 +94,7 @@ from ithildinruntime.core import (
     SYNC_STAGE,
     AccountRead,
     Alarm,
+    BlobRef,
     Broker,
     Clock,
     Halt,
@@ -109,6 +110,7 @@ from ithildinruntime.journal import DOUBTFUL, View
 
 from .account import Account, broker_at
 from .alarms import SYNC_LATE
+from .breaker import Refused
 from .recover import fills_since
 from .sync import (
     LOOKUP_LIMIT,
@@ -272,8 +274,15 @@ class SyncPass:
                 f"before {bound.isoformat()}, and the next recover reads it: {self._stuck[1]}"
             )
         guard = _Guard(self._clock, bound, ending)
-        account, report = self._account, _quiet
+        account, report, brokers = self._account, _quiet, self._brokers
         guard(WRITE_LIMIT)
+        try:
+            account.breakers(
+                at, lambda: broker_at(brokers, at, _unnamed).account(), report, hold=False
+            )
+        except Refused as refused:
+            # A refusal finishes the pass, so `SyncWatch` adds no page beside the breaker's own.
+            return f"refused: {refused.reason}"
         key = result_key(self._deployment, self._run_name, at, SEND_STAGE)
         if self._storage.read_result(key, at) is None:
             return f"skipped: {key} is not stored"
@@ -373,6 +382,10 @@ def _held_only(account: Account, halt: Halt) -> bool:
 
 def _quiet() -> None:
     """The thread runs on no handler's thread, so nothing reads its progress."""
+
+
+def _unnamed(ref: BlobRef) -> None:
+    """A probe's broker names no faults blob, since the pass names its own later."""
 
 
 # A restart while this instance sends would hand its send to the other instance, and one after

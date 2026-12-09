@@ -221,6 +221,7 @@ from .alarms import (
     TAKEOVER_FAILED,
     UNJOURNALED,
 )
+from .breaker import Breakers
 from .controls import Controls, Stopping, Where
 from .holds import hold
 from .inputs import Inputs, read_held_to_caps, read_inputs, read_measured
@@ -821,6 +822,8 @@ class Shared:
     # Each `sending` entry whose order the broker was called with, by its number.
     called: set[int] = field(default_factory=set)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # The process's breakers, whose open one refuses each `sending` entry, or `None` for none.
+    breakers: Breakers | None = None
 
     def alarm(self, alarm: Alarm) -> str:
         """Send one alarm, and say what a halt adds where it could not be sent."""
@@ -2939,6 +2942,9 @@ class OrderPath:
         try:
             # The verdict may have waited past it, and a `sending` on its own reads as in doubt.
             self._before(name, approved.last)
+            # A breaker that opened partway through the plan stops its later orders too.
+            if self._shared.breakers is not None:
+                self._shared.breakers.refusing()
         except ClockFault as fault:
             # The clock, not the quote, is at fault, so the account is not held.
             raise self._ended(name, fault.reason) from None

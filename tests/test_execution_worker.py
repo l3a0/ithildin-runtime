@@ -561,7 +561,7 @@ def test_9_two_starts_of_one_run_draw_two_writers(case: Case) -> None:
     for _ in range(2):
         worker = case.worker()
         journals = worker.account._shared.journal._writer
-        log = worker._brokers(AT[0])._log  # type: ignore[operator]
+        log = worker._brokers(AT[0]).inner._log  # type: ignore[operator]
         writers += [journals, log.writer]
     assert len(set(writers)) == 4
     for writer in writers:
@@ -627,10 +627,12 @@ def test_the_shadow_worker_hands_only_its_kill_switch_a_builder_no_drill_blob_ha
     worker = case.worker(Mode.SHADOW)
     assert worker.close is not None
     # This table's send row is a stand-in, so the worker hands send its halt here.
+    # Each builder is counted by the broker's breaker, #511's, around shadow's own.
     for stage in (worker.recover, worker.close):
-        assert isinstance(stage._brokers, execution_worker._Shadow) and stage._brokers._strict
+        inner = stage._brokers.inner
+        assert isinstance(inner, execution_worker._Shadow) and inner._strict
     built = worker.switch._brokers
-    assert isinstance(built, execution_worker._Shadow) and not built._strict
+    assert isinstance(built.inner, execution_worker._Shadow) and not built.inner._strict
     # The sync thread reads with the kill switch's builder, so a bad blob halts none of its passes.
     assert worker.sync._brokers is built
     key = drill_faults_key(DEPLOYMENT, RUN)
@@ -638,7 +640,7 @@ def test_the_shadow_worker_hands_only_its_kill_switch_a_builder_no_drill_blob_ha
     with pytest.raises(Halt, match=f"^{key} holds no drill"):
         worker.recover._brokers.drilled(AT[0])
     broker, ref = built.drilled(AT[0])
-    assert ref is None and broker._faults == Faults()
+    assert ref is None and broker.inner._faults == Faults()
 
 
 def test_recover_and_the_read_after_the_close_name_a_drill_blob_in_their_results(
