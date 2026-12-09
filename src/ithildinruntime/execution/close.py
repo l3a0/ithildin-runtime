@@ -104,7 +104,8 @@ READ_AFTER = timedelta(minutes=5)
 # take 100 seconds, and this is three times that, which also covers a few lookups while S3
 # answers. A holder that dies makes the close's result, and the daily report that reads it, this
 # much later. Both still land before the run's stop, which waits for the outcome match 30 minutes
-# after the close, and a test holds `READ_AFTER` and this inside those 30 minutes.
+# after the close, and a test holds `READ_AFTER`, this and five reads at `CALL_DEADLINE` inside
+# those 30 minutes.
 HANDOFF = timedelta(minutes=5)
 
 

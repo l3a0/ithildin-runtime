@@ -26,7 +26,7 @@ says. Its handler does six things, in order.
    one alone reads. The one that holds the later claim waits until the
    decision time again, which sets a history clock's read time back, and
    goes on to step 3 as a redelivery does. The others stand by for another
-   `HANDOFF`. A stop ends the wait with `Stopped`, as in step 1, since a
+   `HANDOFF`. A stop ends the wait with `Stopped`, as in step 1, since the
    call has stored nothing of its own. Where S3 does not answer the claim,
    the call goes on to step 3 all the same, because a snapshot not taken at
    the decision cannot be taken later. Where S3 does not answer a standby's
