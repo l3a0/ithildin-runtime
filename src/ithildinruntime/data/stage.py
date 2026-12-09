@@ -26,14 +26,16 @@ says. Its handler does six things, in order.
    one alone reads. The one that holds the later claim waits until the
    decision time again, which sets a history clock's read time back, and
    goes on to step 3 as a redelivery does. The others stand by for another
-   `HANDOFF`. Where S3 does not answer the claim, or a standby's read of the
-   result, the call goes on to step 3 all the same, because a snapshot not
-   taken at the decision cannot be taken later. The price is at most one more
-   capture for each data instance, each of which pages. A stop ends the wait
-   with `Stopped`, as in step 1, since the call has stored nothing of its
-   own. The price is a decision whose holder dies after its claim: its
-   result comes `HANDOFF` late, and a restarted process that finds its own
-   earlier claim waits the same, since the token tells no process apart.
+   `HANDOFF`. A stop ends the wait with `Stopped`, as in step 1, since the
+   call has stored nothing of its own. Where S3 does not answer the claim,
+   the call goes on to step 3 all the same, because a snapshot not taken at
+   the decision cannot be taken later. Where S3 does not answer a standby's
+   read of the result, the standby waits until the decision time again, as a
+   later claim's holder does, and goes on to step 3. The price is twofold. A
+   decision whose holder dies after its claim gets its result `HANDOFF` late,
+   and a restarted process that finds its own earlier claim waits the same,
+   since the token tells no process apart. An outage costs at most one more
+   capture for each data instance, each of which pages.
 3. **It reads the snapshot** through `LakeSource`. A read that cannot give a
    snapshot raises `Halt`, which the loop stores as data's result. The read
    comes before the store, so it halts this way even when a redelivery finds

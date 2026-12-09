@@ -714,7 +714,7 @@ def test_s3_not_answering_the_standbys_read_of_the_result_still_reads(
     lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     clock = Waits()
-    made, storage, _ = stage(lake, tmp_path, clock=clock)
+    made, storage, alarms = stage(lake, tmp_path, clock=clock)
     storage._timer = Moving()
     claim = capture_claim_key(DEPLOYMENT, RUN, close(LAST), "data")
     (tmp_path / "store" / claim).parent.mkdir(parents=True)
@@ -737,6 +737,31 @@ def test_s3_not_answering_the_standbys_read_of_the_result_still_reads(
     assert (tmp_path / "store" / key()).exists() and storage.unstored() == ()
     later = capture_claim_key(DEPLOYMENT, RUN, close(LAST), "data", 2)
     assert not (tmp_path / "store" / later).exists()
+    assert [r for r in alarms.reasons if "S3 did not answer a read of " + result in r] != []
+
+
+def test_s3_not_storing_the_claim_alone_pages_and_the_decision_goes_on(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = Waits()
+    made, storage, alarms = stage(lake, tmp_path, clock=clock)
+    storage._timer = Moving()
+    claim = capture_claim_key(DEPLOYMENT, RUN, close(LAST), "data")
+    create = FolderStore.create
+
+    def refuse(self, at, data, sha):
+        if at == claim:
+            raise StoreUnavailable(at, "S3 does not answer")
+        return create(self, at, data, sha)
+
+    monkeypatch.setattr(FolderStore, "create", refuse)
+    reads: list[datetime] = []
+    read = made._source.read
+    made._source.read = lambda at, report: reads.append(at) or read(at, report)
+    made(Item(close(LAST), "data"), Reports())
+    assert reads == [close(LAST)] and clock.waits == [close(LAST)]
+    assert (tmp_path / "store" / key()).exists() and storage.unstored() == ()
+    assert [r for r in alarms.reasons if "S3 did not store " + claim in r] != []
 
 
 def test_a_standby_halts_on_a_result_it_cannot_read_and_reads_nothing(
