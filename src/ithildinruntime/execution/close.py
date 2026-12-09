@@ -57,7 +57,8 @@ Every halt pages once in a process, through `execution.close-read`, since
 monitoring reads no result of this stage. A run with no broker halts the read
 with the reason and pages nothing, because recover's halt at every decision
 already says so. The supervisor stores the stop after a halted read as after any
-halted stage, and the next recover reads the same fills again before any order.
+halted stage, unless its halt names a blob storage does not hold, and the next
+recover reads the same fills again before any order.
 """
 
 from __future__ import annotations

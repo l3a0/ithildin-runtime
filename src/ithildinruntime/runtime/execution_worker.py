@@ -444,8 +444,9 @@ class ExecutionWorker:
 
     @property
     def beside(self) -> Beside:
-        """What the loop runs beside its handlers: the sync's alarm, and its wake on a result."""
-        return Beside(tick=self._watch.tick, stored=self._stored)
+        """What the loop runs beside its handlers: the sync's alarm, its wake on a result, and
+        the entries the account keeps for its journal, which the loop's hold names."""
+        return Beside(tick=self._watch.tick, stored=self._stored, owed=self.account.unstored)
 
     def _stored(self, stage: str, at: datetime) -> None:
         """Wake the sync once the loop has stored a send result, so a fill reaches the journal at

@@ -100,8 +100,9 @@ How the loop runs, in order.
    contract holds every `extend_every`, quietly, since the first refusal or
    the alarm below said so. It beats whatever its handlers do while it holds
    them, as item 7 says, so the host's watchdog does not kill it, and it
-   alarms naming each blob and why receiving stopped, again until the alert
-   channel takes it. A halt S3 answered and will not store, such as one whose
+   alarms naming each blob, each entry the worker keeps for its journal that
+   the journal has not taken, as item 14 says, and why receiving stopped,
+   again until the alert channel takes it. A halt S3 answered and will not store, such as one whose
    key holds bytes nothing reads or another result, is dropped with an alarm
    giving its reason. A capture is never dropped, so one S3 keeps answering
    with an error holds the process until a person acts. `run` returns or
@@ -180,7 +181,9 @@ How the loop runs, in order.
     with the stage and the decision once a result is stored, a halt's too, so
     that work can wake at once. Each is the worker's to keep short, and what
     either raises goes to standard error and stops neither the ticker nor the
-    handler that stored the result.
+    handler that stored the result. Its `owed` names each entry the worker
+    keeps for its journal that the journal has not taken, which item 9's
+    alarm names beside each blob.
 
 Every limit is measured on the timer's monotonic reading.
 """
@@ -333,10 +336,14 @@ class Beside:
     - `tick` is called on each tick with the timer's monotonic reading.
     - `stored` is called with a stage's name and a decision's time once the
       loop has stored that stage's result for that decision.
+    - `owed` names each entry the worker keeps for its journal that the
+      journal has not taken, which the hold's alarm names beside each blob,
+      since a kill loses those too. Execution's names its account's.
     """
 
     tick: Callable[[float], None]
     stored: Callable[[str, datetime], None]
+    owed: Callable[[], tuple[str, ...]] = lambda: ()
 
 
 class LoopFailed(Exception):
@@ -735,6 +742,17 @@ class ReceiveLoop:
             self._hold_alarmed = self._alarm_holding(held)
         self._store_held()
 
+    def _owed(self) -> tuple[str, ...]:
+        """Each entry the worker keeps for its journal, or none where it cannot say."""
+        if (beside := self._beside) is None:
+            return ()
+        try:
+            return tuple(beside.owed())
+        except Exception as error:
+            # The hold's alarm names the blobs whatever the worker's call raises.
+            # A page carries the error's type alone, never its words.
+            return (f"what the worker keeps for its journal, unread: {type(error).__name__}",)
+
     def _why_stopped(self) -> str:
         """Why receiving stopped, as a clause that reads after "because"."""
         if self._failed_because is None:
@@ -751,14 +769,23 @@ class ReceiveLoop:
     def _alarm_holding(self, held: list[str]) -> bool:
         """Say the process holds what S3 has not stored, and whether the alarm went out."""
         blobs = "blob" if len(held) == 1 else "blobs"
+        kept = self._owed()
+        also = ""
+        if kept:
+            also = (
+                f" It also keeps {len(kept)} {'entry' if len(kept) == 1 else 'entries'} the "
+                f"journal has not taken: {', '.join(kept)}. It tries those once more as it "
+                "ends, and a kill loses them too."
+            )
         try:
             self._alerts.alarm(
                 HOLDING(
                     f"{self._worker} holds {len(held)} {blobs} S3 has not stored: "
-                    f"{', '.join(held)}. It stopped receiving because {self._why_stopped()}. "
-                    "It keeps retrying them, and exits once they are stored, unless the host "
-                    "kills it first, which loses them. A capture S3 keeps answering with an "
-                    "error is never dropped, so it holds the process until a person acts"
+                    f"{', '.join(held)}. It stopped receiving because {self._why_stopped()}."
+                    f"{also} It keeps retrying the {blobs}, and exits once they are stored, "
+                    "unless the host kills it first, which loses them. A capture S3 keeps "
+                    "answering with an error is never dropped, so it holds the process until a "
+                    "person acts"
                 )
             )
         except BaseException:

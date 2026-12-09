@@ -51,8 +51,9 @@ Each command ends with one of these codes, which #202's units read.
   before a run's halt it could not store, or any halt in its place, had landed,
   and alarms that nothing records the halt.
 - 4: the supervisor found a result still missing an hour after the close, a
-  ping-only entry monitoring had not recorded an hour after its time, or the
-  outcome match not run since thirty minutes after the close.
+  ping-only entry monitoring had not recorded an hour after its time, the
+  outcome match not run since thirty minutes after the close, or a blob a
+  stored halt names still not stored an hour after the close.
 - 5: the hold check after an unclean stop could not finish, or the start could
   not be recorded or its records read, so the supervisor writes no plan and no release file.
   Workers this machine released before run on with no supervisor, and no

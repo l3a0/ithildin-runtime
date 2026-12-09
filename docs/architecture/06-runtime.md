@@ -510,8 +510,8 @@ sequenceDiagram
     M->>F: reads that result, a halt included,<br/>and stores the session's daily report once
     V->>F: waits for the close's, the report's and the comparison's results,<br/>as for every stage's
     V->>J: thirty minutes after the close, judges each request<br/>that has left flight against its outcome
-    V->>F: once the run's end has passed, monitoring has recorded<br/>each ping-only entry and that judgement has run,<br/>stores the run's stop
-    Note over V,J: A read that fails or finds a difference halts and pages,<br/>and the supervisor still stores the stop.<br/>A read that misses its written time stalls,<br/>and the supervisor stores no stop
+    V->>F: once the run's end has passed, monitoring has recorded<br/>each ping-only entry, that judgement has run<br/>and every blob a stored halt names is stored,<br/>stores the run's stop
+    Note over V,J: A read that fails or finds a difference halts and pages,<br/>and the supervisor still stores the stop<br/>unless its halt names a blob storage does not hold.<br/>A read that misses its written time stalls,<br/>and the supervisor stores no stop
 ```
 
 ### Before the first decision
@@ -883,9 +883,9 @@ Once the send stage has a result for a session's last decision, the day ends in 
 2. Execution stores `after_close.json`, naming each order of the session's decisions as settled or still open, and then the stage's result.
 3. Monitoring reads that result, a halt included, and writes the session's daily report once, under `monitoring/report/`. It shows the reconciliation the read found, or the reason the read halted, and five figures it reads from the account's journal and the session's last decision's stored inputs, as `monitoring/report.py` lists them. A part it cannot read shows as missing and pages, except a figure missing by construction on a backtest or shadow, and its own halt pages too, since monitoring's stage never reads this row's result. Each later entry reads whether the report was written, as [What a missing daily report pages](#what-a-missing-daily-report-pages) says.
 4. The supervisor's outcome match judges each request of the session once it leaves flight, thirty minutes after the close for an order on the close, or thirty minutes after the next session's close for one the broker still holds working, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says.
-5. The supervisor stores the run's stop once every stage, these two and the comparison with a replay of the same day included, has a result for every decision, the run's end has passed, monitoring has recorded each ping-only entry and the outcome match has run at or after thirty minutes past the close, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
+5. The supervisor stores the run's stop once every stage, these two and the comparison with a replay of the same day included, has a result for every decision, every blob a stored halt names is stored, the run's end has passed, monitoring has recorded each ping-only entry and the outcome match has run at or after thirty minutes past the close, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
 
-At a session's other decisions the stage reads nothing and stores its result at once, since the session's last decision reads. Recover's row follows this stage within a plan, so in a backtest a later session's first read of the broker comes after it. In shadow, paper and live a run is one session, and the next one starts the next morning, after this run's stop or its stall an hour after the close. Monitoring's own stage reads none of its results, so no decision's ping waits for the close, and the daily report reads them in a row of its own. A read that halts still lets the stop be stored, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says.
+At a session's other decisions the stage reads nothing and stores its result at once, since the session's last decision reads. Recover's row follows this stage within a plan, so in a backtest a later session's first read of the broker comes after it. In shadow, paper and live a run is one session, and the next one starts the next morning, after this run's stop or its stall an hour after the close. Monitoring's own stage reads none of its results, so no decision's ping waits for the close, and the daily report reads them in a row of its own. A read that halts still lets the stop be stored, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says, unless its halt names a blob storage does not hold.
 
 ### What a missing daily report pages
 
@@ -1900,11 +1900,12 @@ A halt is final for its decision, which is this doc's choice. The owner or the o
 
 ### When the run stops
 
-The run's stop waits for three things, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
+The run's stop waits for four things, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
 
 1. Every decision has a result.
-2. Monitoring has recorded each of the plan's ping-only entries.
-3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close, monitoring's daily report and its comparison with a replay of the same day each have a result at the session's last decision, a halted one included, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says. The outcome match has also run at or after thirty minutes past the close, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says.
+2. In shadow, paper and live, every blob a stored halt of the run names is stored, such as a fired loss stop's blob that S3 refused while the process holding it lives. A firing that no stored halt names gets no wait, as [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
+3. Monitoring has recorded each of the plan's ping-only entries.
+4. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close, monitoring's daily report and its comparison with a replay of the same day each have a result at the session's last decision, a halted one included, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says. The outcome match has also run at or after thirty minutes past the close, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says.
 
 So execution serves a pull of the kill switch until the last moment a cancel could land, and the closing auction's fills are reconciled the same evening.
 
@@ -1928,6 +1929,6 @@ Three cases go wrong, and the stage `execution/close` handles each.
 
 | What goes wrong | What happens |
 | --- | --- |
-| The read fails, such as a broker that does not answer or a read that does not come whole | The stage halts and pages the owner once in a process through `execution.close-read`. The supervisor stores the stop as after any halted stage, and the next recover stage, where execution settles orders and journals fills before a decision, reads the same fills and reconciles before any order |
+| The read fails, such as a broker that does not answer or a read that does not come whole | The stage halts and pages the owner once in a process through `execution.close-read`. The supervisor stores the stop as after any halted stage, unless the halt names a blob storage does not hold, and the next recover stage, where execution settles orders and journals fills before a decision, reads the same fills and reconciles before any order |
 | The read misses a written time | The supervisor's stall alarm pages an hour after the close, naming the stage and its decision, and the start ends with no stop, as [The life of a run](#the-life-of-a-run) says |
 | The read finds a difference | The same as a read that fails. It holds nothing there, as the owner ruled on 2026-12-01, because the next recover reads the same fills before any order and holds the account where the difference still stands |

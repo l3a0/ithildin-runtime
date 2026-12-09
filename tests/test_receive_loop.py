@@ -405,6 +405,57 @@ def test_a_stop_waits_until_s3_stores_each_capture_the_process_holds(tmp_path) -
     assert (folder.root / capture).exists() and made._storage.unstored() == ()
 
 
+@pytest.mark.parametrize("raises", [False, True], ids=["names", "raises"])
+def test_the_hold_names_each_entry_the_worker_keeps_for_its_journal(tmp_path, raises) -> None:
+    """A kill loses what the worker keeps for its journal too, so the hold's alarm names it."""
+    from ithildinruntime.core import StageKind, output_key
+
+    refusing: list = []
+
+    def wrap(base):
+        refusing.append(Refusing(base, creates=("/alpha/capture.json",)))
+        return refusing[0]
+
+    holder: dict = {}
+    capture = output_key(DEPLOYMENT, RUN, FIRST, "alpha", "capture")
+    kept = "the submit of 0000000000000000000000-1, which was sent"
+
+    def alpha(item: Item, report):
+        holder["store"].put(StageKind.CAPTURING, capture, b"what the broker said")
+        raise AssertionError("put should halt while S3 refuses the capture")
+
+    def owed() -> tuple[str, ...]:
+        if raises:
+            raise RuntimeError("the account's words")
+        return (kept,)
+
+    beside = Beside(tick=lambda now: None, stored=lambda stage, at: None, owed=owed)
+    folder, the_plan, store, made, _, alarms = _stub_loop(
+        tmp_path, alpha, wrap=wrap, decisions=1, extend_every=0.1, tick=0.02, beside=beside
+    )
+    holder["store"] = made._storage
+    _feed(store, the_plan)
+    thread, failures = _run_in_thread(made)
+    assert _wait(lambda: (folder.root / _key("alpha")).exists(), 10)
+    made.stop()
+    assert _wait(lambda: any("S3 has not stored" in r for r in alarms.reasons), 10)
+    (holding,) = [r for r in alarms.reasons if "S3 has not stored" in r]
+    assert capture in holding
+    if raises:
+        assert "unread: RuntimeError" in holding and "the account's words" not in holding
+    else:
+        assert f"It also keeps 1 entry the journal has not taken: {kept}." in holding
+        assert "a kill loses them too" in holding
+    refusing[0].down = False
+    thread.join(10)
+    assert not thread.is_alive() and not failures
+
+
+def test_a_worker_with_nothing_beside_the_loop_names_no_entry(tmp_path) -> None:
+    beside = Beside(tick=lambda now: None, stored=lambda stage, at: None)
+    assert beside.owed() == ()
+
+
 class AnswersCaptureWithAnError(RefusingResults):
     """S3 answers the capture with an error, not a refusal to answer, until a case lets it."""
 

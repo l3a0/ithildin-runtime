@@ -54,11 +54,13 @@ builds fires only once a deadline has had its chance.
 3. **A stalled run alarms.** At `STALL_AFTER_CLOSE` past the close, a result
    still missing alarms, naming each stage and decision without one, and so
    do an outcome match that has not run since `IN_FLIGHT_AFTER_CLOSE` past the
-   close and a ping-only entry monitoring has not recorded that long past its own time.
+   close and a ping-only entry monitoring has not recorded that long past its own time,
+   and a blob a stored halt names that storage still does not hold.
    The supervisor then exits with no stop. The host's timer, which #202 sets
    later than this, ends the run, and the next session's start holds its strategies,
    unless a start on the same boot before midnight in New York on the run's
-   day finds every result and record landed and stores the stop. A strategy a
+   day finds every result and record landed and every such blob stored, and
+   stores the stop. A strategy a
    halt already holds stays held until a person clears it either way.
 4. **A page repeats while its cause lasts.** The forwarder and monitoring page
    a cause at once, again every `PAGE_AGAIN_FIRST` for its first
