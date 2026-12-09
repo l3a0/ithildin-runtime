@@ -4,13 +4,16 @@
 environment's drift role, which may read every root's state and what the account holds, and
 write only its own report and its two metrics. A run does five things.
 
-1. It asks GitHub whether an apply of the environment is unfinished: a run of `infra.yml` on
-   `main` that has not completed, and whose apply job for the environment has not completed
-   or not yet started. A difference found then is the apply's own work in flight, so it is
-   reported in the account and pages no one.
+1. It asks GitHub which of the environment's roots an unfinished run of `infra.yml` on
+   `main` is still to apply: a root whose apply job in that run has not completed, waiting
+   for approval or not yet started included. A difference in such a root is the apply's own
+   work, so it is reported in the account and pages no one. No workflow applies a bootstrap
+   or a bucket root, so a run of `infra.yml` never holds back a difference in one.
 2. For each root the environment's state bucket holds a key for, it initialises the root
    against that key and plans with `-lock=false`, so it never writes state or a lock file.
-   A lock file that exists counts as an apply in flight for that root, the same way.
+   A lock file younger than `LOCK_AGE` holds back that root's differences the same way, as
+   an apply from the laptop in flight. An older one is itself a difference, because no
+   apply runs that long, so a lock a cancelled apply left behind pages.
 3. For each VM group, it compares the launch template version the group names and the
    version each VM runs with the newest version the code makes, which the VM root's state
    records. A rollout that failed or rolled back leaves them apart.
@@ -43,12 +46,14 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).parent))
 
 from plan_summary import rows  # noqa: E402
+from vm_rollout import versions  # noqa: E402
 
 ROOT = Path(__file__).parents[2]
 NAMESPACE = "Ithildin/Drift"
@@ -62,6 +67,11 @@ ERROR_CODE = re.compile(
 )
 
 PASS, FOUND, NO_RESULT = 0, 1, 2
+
+# The longest an apply holds a root's lock. infra.yml's longest apply job times out at 155
+# minutes, so a lock older than this was left behind. tests/test_drift.py holds it above
+# every apply job's timeout.
+LOCK_AGE = timedelta(hours=3)
 
 
 class Root(NamedTuple):
@@ -157,13 +167,17 @@ HOST_FILES = {
     "paper": ("host/ithildin_host.py", "host/ithildin_provision.py", "host/paper/"),
 }
 
-# The jobs of infra.yml that apply each environment, by their names.
-# tests/test_drift.py holds each to infra.yml.
+# The jobs of infra.yml that apply each environment, by their names, and the root each one
+# applies. tests/test_drift.py holds each name to infra.yml and each root to the folder the
+# job's steps name.
 APPLY_JOBS = {
-    "test": ("tofu apply (test)",),
-    "shadow": ("tofu apply (shadow)",),
-    "paper": ("tofu apply (paper)", "tofu apply (paper VM)"),
+    "test": {"tofu apply (test)": "test"},
+    "shadow": {"tofu apply (shadow)": "shadow"},
+    "paper": {"tofu apply (paper)": "paper", "tofu apply (paper VM)": "paper-vm"},
 }
+
+# The statuses of a workflow run that has not finished, as GitHub's API names them.
+UNFINISHED = ("in_progress", "queued", "waiting", "requested", "pending")
 
 
 class Done(NamedTuple):
@@ -197,38 +211,45 @@ def code(text: str) -> str:
     return found.group(1) if found else "no error code"
 
 
-def applying(environment: str, call: Run = run) -> bool:
-    """Whether a run of infra.yml on main has not finished applying the environment."""
-    done = call(
-        [
-            "gh",
-            "api",
-            "repos/{owner}/{repo}/actions/workflows/infra.yml/runs?branch=main&per_page=50",
-        ],
-        None,
-    )
-    if done.returncode != 0:
-        raise NoResult(f"GitHub's runs of infra.yml could not be read, {code(done.stderr)}")
-    for workflow_run in json.loads(done.stdout).get("workflow_runs", []):
-        if workflow_run.get("status") == "completed" or workflow_run.get("event") == "pull_request":
-            continue
-        jobs = call(
+def applying(environment: str, call: Run = run) -> set[str]:
+    """The environment's roots that an unfinished run of infra.yml on main is still to apply."""
+    roots: set[str] = set()
+    for status in UNFINISHED:
+        done = call(
             [
                 "gh",
                 "api",
-                f"repos/{{owner}}/{{repo}}/actions/runs/{workflow_run['id']}/jobs?per_page=100",
+                "repos/{owner}/{repo}/actions/workflows/infra.yml/runs"
+                f"?branch=main&status={status}&per_page=100",
             ],
             None,
         )
-        if jobs.returncode != 0:
-            raise NoResult(
-                f"the jobs of an unfinished run of infra.yml could not be read, {code(jobs.stderr)}"
+        if done.returncode != 0:
+            raise NoResult(f"GitHub's runs of infra.yml could not be read, {code(done.stderr)}")
+        for workflow_run in json.loads(done.stdout).get("workflow_runs", []):
+            if workflow_run.get("event") == "pull_request":
+                continue
+            jobs = call(
+                [
+                    "gh",
+                    "api",
+                    f"repos/{{owner}}/{{repo}}/actions/runs/{workflow_run['id']}/jobs?per_page=100",
+                ],
+                None,
             )
-        status = {job["name"]: job.get("status") for job in json.loads(jobs.stdout).get("jobs", [])}
-        # A job not yet started, such as one waiting on validate, counts as in flight.
-        if any(status.get(name) != "completed" for name in APPLY_JOBS[environment]):
-            return True
-    return False
+            if jobs.returncode != 0:
+                raise NoResult(
+                    "the jobs of an unfinished run of infra.yml could not be read, "
+                    f"{code(jobs.stderr)}"
+                )
+            state = {j["name"]: j.get("status") for j in json.loads(jobs.stdout).get("jobs", [])}
+            # A job not yet started, such as one waiting on validate or on approval, counts.
+            roots |= {
+                root
+                for name, root in APPLY_JOBS[environment].items()
+                if state.get(name) != "completed"
+            }
+    return roots
 
 
 def host_commit(environment: str, call: Run = run) -> str:
@@ -254,7 +275,10 @@ class Compared(NamedTuple):
     root: str
     # Each change as plan_summary's rows give it: address, action, attribute names.
     changes: list[tuple[str, str, str]]
+    # Whether a lock younger than LOCK_AGE holds the root's state.
     locked: bool
+    # A lock older than LOCK_AGE, which the report counts as a difference, or "".
+    stale: str
 
 
 def compare(
@@ -290,11 +314,17 @@ def compare(
         ],
         None,
     )
-    if lock.returncode != 0 and "Not Found" not in lock.stderr and "(404)" not in lock.stderr:
+    absent = "Not Found" in lock.stderr or "(404)" in lock.stderr
+    if lock.returncode != 0 and not absent:
         raise NoResult(
             f"{root.name}: whether its state is locked could not be read, {code(lock.stderr)}",
             lock.stderr,
         )
+    stale = ""
+    if lock.returncode == 0:
+        taken = datetime.fromisoformat(json.loads(lock.stdout)["LastModified"])
+        if datetime.now(UTC) - taken > LOCK_AGE:
+            stale = f"{root.name}: its state has been locked since {taken:%Y-%m-%dT%H:%MZ}"
     plan = scratch / f"{root.name}.tfplan"
     done = call(
         [
@@ -316,7 +346,7 @@ def compare(
     # rows() already leaves out a resource the plan leaves alone. A data source read at the
     # apply changes nothing in the account, so it is no difference either.
     changes = [r for r in rows(json.loads(shown.stdout)) if r[1] != "read"]
-    return Compared(root.name, changes, lock.returncode == 0)
+    return Compared(root.name, changes, lock.returncode == 0 and not stale, stale)
 
 
 def aws(args: Sequence[str], call: Run = run) -> dict:
@@ -335,28 +365,24 @@ def vm_versions(root: Root, call: Run = run) -> list[str]:
         )
     vm = json.loads(done.stdout)
     newest = str(vm["latest_version"])
-    groups = aws(
-        ["autoscaling", "describe-auto-scaling-groups", "--auto-scaling-group-names", vm["group"]],
-        call,
-    ).get("AutoScalingGroups", [])
-    templates = aws(
-        ["ec2", "describe-launch-templates", "--launch-template-ids", vm["launch_template"]], call
-    ).get("LaunchTemplates", [])
-    if not groups or not templates:
+    read = versions(vm["group"], vm["launch_template"], lambda args: aws(args, call))
+    if not read.named or not read.newest:
         return [f"{root.name}: the VM group or its launch template is gone"]
     off = []
-    held = str(templates[0].get("LatestVersionNumber", ""))
-    if held != newest:
+    if read.newest != newest:
         off.append(
-            f"{root.name}: the launch template's newest version is {held}, the code's {newest}"
+            f"{root.name}: the launch template's newest version is {read.newest}, "
+            f"the code's {newest}"
         )
-    named = str(groups[0].get("LaunchTemplate", {}).get("Version", ""))
-    if named != newest:
-        off.append(f"{root.name}: the VM group names launch template version {named}, not {newest}")
-    for instance in groups[0].get("Instances", []):
-        running = str(instance.get("LaunchTemplate", {}).get("Version", ""))
-        if running != newest:
-            off.append(f"{root.name}: a VM runs launch template version {running}, not {newest}")
+    if read.named != newest:
+        off.append(
+            f"{root.name}: the VM group names launch template version {read.named}, not {newest}"
+        )
+    off += [
+        f"{root.name}: a VM runs launch template version {running}, not {newest}"
+        for running in read.running
+        if running != newest
+    ]
     return off
 
 
@@ -414,12 +440,13 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
     differences = 0
     compared = 0
     failed = ""
-    in_flight = False
+    in_flight: set[str] = set()
     try:
         in_flight = applying(environment, call)
         if in_flight:
             lines.append(
-                "An apply of this environment is unfinished, so a difference pages no one."
+                f"An apply of {', '.join(sorted(in_flight))} is unfinished, "
+                "so a difference there pages no one."
             )
         commit = host_commit(environment, call) if environment in HOST_FILES else ""
     except NoResult as error:
@@ -438,7 +465,8 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
                 lines.extend(f"  {line}" for line in "".join(error.args[1:]).splitlines()[-40:])
                 break
             compared += 1
-            root_applying = in_flight or found.locked
+            root_applying = root.name in in_flight or found.locked
+            off += [found.stale] if found.stale else []
             lines.append(
                 f"{root.name}: {len(found.changes)} changes, {len(off)} versions off"
                 + (", while an apply is in flight" if root_applying else "")
@@ -487,7 +515,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if summary:
         with open(summary, "a", encoding="utf-8") as out:
             out.write(f"Drift check of {args[0]}: {outcome.summary}\n")
-    return outcome.status
+    # A found difference pages through its alarm, so the job stays green, and GitHub sends
+    # no mail for each run until the difference is put right. A run with no result fails.
+    return NO_RESULT if outcome.status == NO_RESULT else PASS
 
 
 if __name__ == "__main__":

@@ -116,6 +116,6 @@ output "route_boundary_arn" {
 }
 
 output "drift_role_arn" {
-  description = "The drift check's role, for the shadow-drift environment's AWS_SHADOW_DRIFT_ROLE_ARN secret and infra/shadow/bucket's drift_principal_arns."
+  description = "The drift check's role, for the shadow-drift environment's AWS_SHADOW_DRIFT_ROLE_ARN secret. infra/shadow/bucket names the role by itself, in configuration_reader_arns."
   value       = module.bootstrap.drift_role_arn
 }

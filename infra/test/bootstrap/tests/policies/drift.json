@@ -60,10 +60,11 @@
       ],
       "Effect": "Allow",
       "Resource": [
-        "arn:aws:iam::000000000000:role/*",
-        "arn:aws:iam::000000000000:policy/*",
-        "arn:aws:iam::000000000000:instance-profile/*",
-        "arn:aws:iam::000000000000:oidc-provider/*"
+        "arn:aws:iam::000000000000:role/ithildin-test-*",
+        "arn:aws:iam::000000000000:role/aws-service-role/*",
+        "arn:aws:iam::000000000000:policy/ithildin-test-*",
+        "arn:aws:iam::000000000000:instance-profile/ithildin-test-*",
+        "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"
       ],
       "Sid": "ReadTheAccountsRolesAndPolicies"
     },
@@ -141,12 +142,22 @@
     },
     {
       "Action": [
-        "logs:DescribeLogGroups",
-        "logs:ListTagsForResource"
+        "logs:DescribeLogGroups"
       ],
       "Effect": "Allow",
       "Resource": [
         "arn:aws:logs:us-east-1:000000000000:log-group:*"
+      ],
+      "Sid": "ListTheLogGroups"
+    },
+    {
+      "Action": [
+        "logs:ListTagsForResource"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/test/drift",
+        "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/test/drift:*"
       ],
       "Sid": "ReadItsLogGroup"
     },
@@ -229,15 +240,30 @@
       "Sid": "ReportToTheDriftCheck"
     },
     {
-      "Action": [
-        "s3:PutObject",
-        "s3:DeleteObject",
-        "s3:DeleteObjectVersion",
-        "s3:PutObjectAcl",
-        "s3:RestoreObject"
-      ],
       "Effect": "Deny",
+      "NotAction": [
+        "s3:GetObject",
+        "s3:ListBucket",
+        "s3:GetBucketLocation",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCORS",
+        "s3:GetBucketWebsite",
+        "s3:GetBucketVersioning",
+        "s3:GetAccelerateConfiguration",
+        "s3:GetBucketRequestPayment",
+        "s3:GetBucketLogging",
+        "s3:GetLifecycleConfiguration",
+        "s3:GetReplicationConfiguration",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketObjectLockConfiguration",
+        "s3:GetBucketTagging",
+        "s3:GetBucketPolicy",
+        "s3:GetBucketOwnershipControls",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketNotification"
+      ],
       "Resource": [
+        "arn:aws:s3:::example-state",
         "arn:aws:s3:::example-state/*"
       ],
       "Sid": "RefuseWritingStateOrALock"

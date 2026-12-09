@@ -21,6 +21,7 @@ import json
 import re
 import sys
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -113,6 +114,31 @@ def test_the_apply_jobs_are_infra_ymls_and_name_their_environment() -> None:
             assert names[name] in (environment, f"{environment}-vm"), name
 
 
+def test_each_apply_job_holds_back_the_root_whose_folder_it_applies() -> None:
+    jobs = {job["name"]: job for job in INFRA_YML["jobs"].values()}
+    for environment, applies in drift.APPLY_JOBS.items():
+        folders = {r.name: r.folder for r in drift.ROOTS[environment]}
+        for name, root in applies.items():
+            steps = json.dumps(jobs[name]["steps"])
+            # The job's steps name its root's folder, and no other root of the environment's.
+            assert re.search(rf"{re.escape(folders[root])}(?![/\w-])", steps), name
+            for other, folder in folders.items():
+                if other != root:
+                    assert not re.search(rf"{re.escape(folder)}(?![/\w-])", steps), (name, other)
+    # No workflow applies a bootstrap or a bucket root, so no job holds one back.
+    held = {root for applies in drift.APPLY_JOBS.values() for root in applies.values()}
+    assert not held & {"bootstrap", "bucket"}
+
+
+def test_a_lock_is_stale_once_older_than_every_apply_jobs_timeout() -> None:
+    longest = max(
+        job["timeout-minutes"]
+        for job in INFRA_YML["jobs"].values()
+        if job["name"] in {n for jobs in drift.APPLY_JOBS.values() for n in jobs}
+    )
+    assert drift.LOCK_AGE.total_seconds() / 60 > longest
+
+
 def test_the_host_files_are_the_ones_infra_yml_finds_the_commit_by() -> None:
     text = (ROOT / ".github" / "workflows" / "infra.yml").read_text()
     for environment, files in drift.HOST_FILES.items():
@@ -127,7 +153,31 @@ def test_the_schedule_and_the_bound_are_infra_drift_jsons() -> None:
     assert TIMING["schedule"] == "*/15 * * * *"
     assert isinstance(TIMING["bound_hours"], int)
     assert 1 <= TIMING["bound_hours"] <= 24
+    # A bound of at least four hours spans 16 slots, so GitHub would have to drop 16 runs in
+    # a row before the silent alarm paged a healthy check.
     assert TIMING["bound_hours"] * 4 >= 16
+
+
+def _silent_pages(last_ran_hours_ago: float | None, ran_sum: int = 1) -> bool:
+    """What the silent alarm does with the settings drift.tftest.hcl pins it to.
+
+    It sums Ran over one period of bound_hours and pages below 1, a missing value counting
+    as breaching. The drill for "A scheduled check's result is missing past its bound"
+    records when the real page arrives against the last Ran.
+    """
+    bound = TIMING["bound_hours"]
+    inside = last_ran_hours_ago is not None and last_ran_hours_ago < bound
+    return not inside or ran_sum < 1
+
+
+def test_the_missing_result_bound_one_step_either_side() -> None:
+    step = 0.25  # one slot of the 15-minute schedule
+    bound = TIMING["bound_hours"]
+    assert not _silent_pages(bound - step)
+    assert _silent_pages(bound + step)
+    assert _silent_pages(None)
+    assert _silent_pages(step, ran_sum=0)
+    assert not _silent_pages(step, ran_sum=1)
 
 
 def test_each_job_runs_its_environment_with_that_environments_role_and_secrets() -> None:
@@ -216,15 +266,23 @@ class Fake:
         plans: Mapping[str, dict] | None = None,
         failing: Sequence[str] = (),
         locked: Sequence[str] = (),
+        stale: Sequence[str] = (),
         unfinished_apply: str | None = None,
+        run_status: str = "waiting",
         github_fails: bool = False,
+        fail: Mapping[str, str] | None = None,
         vm: Mapping[str, str] | None = None,
     ) -> None:
         self.plans = plans or {}
         self.failing = set(failing)
         self.locked = set(locked)
+        self.stale = set(stale)
         self.unfinished_apply = unfinished_apply
+        self.run_status = run_status
         self.github_fails = github_fails
+        # A call to fail, by its verb, and the error it fails with.
+        self.fail = dict(fail or {})
+        # newest is the version the code makes, held the template's newest in AWS.
         self.vm = {"named": "3", "newest": "3", "running": "3", **(vm or {})}
         self.calls: list[tuple[list[str], dict[str, str] | None]] = []
         self.metrics: dict[str, int] = {}
@@ -235,10 +293,15 @@ class Fake:
         args = list(args)
         self.calls.append((args, dict(env) if env is not None else None))
         tool = args[0]
+        verb = args[2] if len(args) > 2 else ""
+        if tool == "gh" and args[2].endswith("/jobs?per_page=100"):
+            verb = "jobs"
+        if verb in self.fail:
+            return drift.Done(1, "", self.fail[verb])
         if tool == "gh":
             if self.github_fails:
                 return drift.Done(1, "", "HTTP 401: Bad credentials (AuthorizationDenied)")
-            if args[2].endswith("/jobs?per_page=100"):
+            if verb == "jobs":
                 # Past validate, a run lists every job, a skipped one as completed.
                 jobs = [
                     {"name": n, "status": "waiting" if n == self.unfinished_apply else "completed"}
@@ -246,17 +309,17 @@ class Fake:
                     for n in names
                 ]
                 return drift.Done(0, json.dumps({"jobs": jobs}), "")
+            # GitHub lists only the runs in the status the query names.
+            asked = re.search(r"status=(\w+)", args[2]).group(1)
             runs = []
-            if self.unfinished_apply:
-                runs = [{"id": 7, "status": "in_progress", "event": "push"}]
-            runs.append({"id": 6, "status": "completed", "event": "push"})
+            if self.unfinished_apply and asked == self.run_status:
+                runs = [{"id": 7, "status": self.run_status, "event": "push"}]
             return drift.Done(0, json.dumps({"workflow_runs": runs}), "")
         if tool == "git":
             return drift.Done(0, "a" * 40 + "\n", "")
         if tool == "tofu":
             folder = args[1].removeprefix("-chdir=")
             name = next(r.name for rs in drift.ROOTS.values() for r in rs if r.folder == folder)
-            verb = args[2]
             if verb == "plan" and name in self.failing:
                 return drift.Done(1, "", f"Error: reading bucket {SECRET_VALUE}: AccessDenied")
             if verb == "plan":
@@ -276,8 +339,13 @@ class Fake:
             service, operation = args[1], args[2]
             if (service, operation) == ("s3api", "head-object"):
                 key = args[args.index("--key") + 1]
-                if any(key == f"{r}/terraform.tfstate.tflock" for r in self.locked):
-                    return drift.Done(0, "{}", "")
+                taken = {
+                    **{r: "2026-01-01T10:00:00+00:00" for r in self.stale},
+                    **{r: datetime.now(UTC).isoformat() for r in self.locked},
+                }
+                for r, when in taken.items():
+                    if key == f"{r}/terraform.tfstate.tflock":
+                        return drift.Done(0, json.dumps({"LastModified": when}), "")
                 return drift.Done(
                     254, "", "An error occurred (404) when calling HeadObject: Not Found"
                 )
@@ -286,9 +354,10 @@ class Fake:
                     "LaunchTemplate": {"Version": self.vm["named"]},
                     "Instances": [{"LaunchTemplate": {"Version": self.vm["running"]}}],
                 }
-                return drift.Done(0, json.dumps({"AutoScalingGroups": [group]}), "")
+                groups = [] if self.vm.get("gone") else [group]
+                return drift.Done(0, json.dumps({"AutoScalingGroups": groups}), "")
             if operation == "describe-launch-templates":
-                held = {"LatestVersionNumber": int(self.vm["newest"])}
+                held = {"LatestVersionNumber": int(self.vm.get("held", self.vm["newest"]))}
                 return drift.Done(0, json.dumps({"LaunchTemplates": [held]}), "")
             if operation == "put-log-events":
                 events = json.loads(args[args.index("--log-events") + 1])
@@ -370,6 +439,33 @@ def test_a_difference_while_an_apply_of_the_environment_is_unfinished_pages_no_o
     assert any("while an apply is in flight" in line for line in fake.report)
 
 
+def test_a_paper_vm_apply_waiting_for_approval_holds_back_paper_vm_alone(tmp_path) -> None:
+    changed = {r: _changed() for r in ("bootstrap", "bucket", "paper", "paper-vm")}
+    fake = Fake(plans=changed, unfinished_apply="tofu apply (paper VM)")
+    outcome = _check("paper", fake, tmp_path)
+    assert outcome.status == drift.FOUND
+    assert fake.metrics == {"Differences": 3, "Ran": 1}
+    assert "paper-vm: 1 changes, 0 versions off, while an apply is in flight" in fake.report
+    assert "bootstrap: 1 changes, 0 versions off" in fake.report
+
+
+def test_an_unfinished_run_is_found_in_every_unfinished_status() -> None:
+    asked = []
+
+    def call(args, env):
+        if args[2].endswith("/jobs?per_page=100"):
+            return drift.Done(0, json.dumps({"jobs": []}), "")
+        status = re.search(r"status=(\w+)", args[2]).group(1)
+        asked.append(status)
+        # A run waiting days for approval sits past any page of the newest runs.
+        runs = [{"id": 7, "status": status, "event": "push"}] if status == "waiting" else []
+        return drift.Done(0, json.dumps({"workflow_runs": runs}), "")
+
+    assert drift.applying("paper", call) == {"paper", "paper-vm"}
+    assert sorted(asked) == sorted(drift.UNFINISHED)
+    assert set(drift.UNFINISHED) == {"in_progress", "queued", "waiting", "requested", "pending"}
+
+
 def test_another_environments_unfinished_apply_holds_nothing_back(tmp_path) -> None:
     fake = Fake(plans={"paper": _changed()}, unfinished_apply="tofu apply (shadow)")
     assert _check("paper", fake, tmp_path).status == drift.FOUND
@@ -385,7 +481,7 @@ def test_an_apply_job_not_yet_started_counts_as_in_flight() -> None:
         runs = [{"id": 7, "status": "queued", "event": "push"}]
         return drift.Done(0, json.dumps({"workflow_runs": runs}), "")
 
-    assert drift.applying("test", call)
+    assert drift.applying("test", call) == {"test"}
 
 
 def test_an_unfinished_pull_requests_run_is_no_apply() -> None:
@@ -395,7 +491,7 @@ def test_an_unfinished_pull_requests_run_is_no_apply() -> None:
         runs = [{"id": 7, "status": "in_progress", "event": "pull_request"}]
         return drift.Done(0, json.dumps({"workflow_runs": runs}), "")
 
-    assert not drift.applying("test", call)
+    assert drift.applying("test", call) == set()
 
 
 def test_a_roots_lock_file_counts_as_an_apply_of_that_root_alone(tmp_path) -> None:
@@ -405,13 +501,90 @@ def test_a_roots_lock_file_counts_as_an_apply_of_that_root_alone(tmp_path) -> No
     assert fake.metrics == {"Differences": 1, "Ran": 1}
 
 
+def test_a_lock_older_than_any_apply_is_a_difference(tmp_path) -> None:
+    fake = Fake(plans={"bucket": _changed()}, stale=["bucket"])
+    outcome = _check("shadow", fake, tmp_path)
+    assert outcome.status == drift.FOUND
+    assert fake.metrics == {"Differences": 2, "Ran": 1}
+    assert "  bucket: its state has been locked since 2026-01-01T10:00Z" in fake.report
+
+
+@pytest.mark.parametrize(
+    ("verb", "error", "summary"),
+    [
+        (
+            "init",
+            "Error: AccessDenied",
+            "compared 0 of 3 roots. bootstrap: tofu init failed, AccessDenied",
+        ),
+        (
+            "show",
+            "Error: Throttling",
+            "compared 0 of 3 roots. bootstrap: tofu show failed, Throttling",
+        ),
+        (
+            "head-object",
+            "An error occurred (403) when calling HeadObject: Forbidden",
+            "compared 0 of 3 roots. bootstrap: whether its state is locked could not be read, "
+            "no error code",
+        ),
+        (
+            "jobs",
+            "HTTP 403 (AccessDenied)",
+            "compared 0 of 3 roots. the jobs of an unfinished run of infra.yml could not be "
+            "read, AccessDenied",
+        ),
+        (
+            "describe-auto-scaling-groups",
+            "An error occurred (AccessDenied)",
+            "compared 2 of 3 roots. aws autoscaling describe-auto-scaling-groups failed, "
+            "AccessDenied",
+        ),
+        (
+            "create-log-stream",
+            "An error occurred (AccessDeniedException)",
+            "the report or a metric could not be written, aws logs create-log-stream failed, "
+            "AccessDeniedException",
+        ),
+        (
+            "put-log-events",
+            "An error occurred (AccessDeniedException)",
+            "the report or a metric could not be written, aws logs put-log-events failed, "
+            "AccessDeniedException",
+        ),
+        (
+            "put-metric-data",
+            "An error occurred (AccessDenied)",
+            "the report or a metric could not be written, aws cloudwatch put-metric-data "
+            "failed, AccessDenied",
+        ),
+    ],
+)
+def test_a_failed_call_is_no_result_and_sends_no_ran(verb, error, summary, tmp_path) -> None:
+    fake = Fake(fail={verb: error}, unfinished_apply="tofu apply (shadow)")
+    outcome = _check("shadow", fake, tmp_path)
+    assert outcome.status == drift.NO_RESULT
+    assert "Ran" not in fake.metrics
+    assert outcome.summary == f"no result: {summary}"
+    assert not [v for v in GIVEN.values() if v in outcome.summary]
+
+
+def test_a_partial_run_still_sends_the_differences_it_found(tmp_path) -> None:
+    fake = Fake(plans={"bootstrap": _changed()}, failing=["paper"])
+    assert _check("paper", fake, tmp_path).status == drift.NO_RESULT
+    assert fake.metrics == {"Differences": 1}
+
+
 @pytest.mark.parametrize("failing", ["bootstrap", "bucket", "paper", "paper-vm"])
 def test_a_root_that_could_not_be_compared_sends_no_ran(failing, tmp_path) -> None:
     fake = Fake(failing=[failing])
     outcome = _check("paper", fake, tmp_path)
     assert outcome.status == drift.NO_RESULT
     assert "Ran" not in fake.metrics
-    assert f"{failing}: tofu plan failed, AccessDenied" in outcome.summary
+    at = [r.name for r in drift.ROOTS["paper"]].index(failing)
+    assert outcome.summary == (
+        f"no result: compared {at} of 4 roots. {failing}: tofu plan failed, AccessDenied"
+    )
     # What the tool printed reaches the report in the account, never the summary.
     assert SECRET_VALUE not in outcome.summary
     assert any(SECRET_VALUE in line for line in fake.report)
@@ -454,6 +627,8 @@ def test_each_roots_inputs_reach_its_plan_alone(tmp_path) -> None:
     [
         ({"named": "2"}, "the VM group names launch template version 2, not 3"),
         ({"running": "2"}, "a VM runs launch template version 2, not 3"),
+        ({"held": "4"}, "the launch template's newest version is 4, the code's 3"),
+        ({"gone": "yes"}, "the VM group or its launch template is gone"),
     ],
 )
 def test_a_vm_group_or_vm_off_the_codes_version_is_a_difference(versions, off, tmp_path) -> None:
@@ -461,6 +636,19 @@ def test_a_vm_group_or_vm_off_the_codes_version_is_a_difference(versions, off, t
     assert _check("shadow", fake, tmp_path).status == drift.FOUND
     assert fake.metrics == {"Differences": 1, "Ran": 1}
     assert f"  shadow: {off}" in fake.report
+
+
+@pytest.mark.parametrize(
+    ("status", "code"), [(drift.PASS, 0), (drift.FOUND, 0), (drift.NO_RESULT, 2)]
+)
+def test_the_job_fails_only_on_no_result(status, code, monkeypatch, tmp_path) -> None:
+    # A found difference pages through its alarm, so the job stays green and GitHub sends no
+    # mail every 15 minutes. A run with no result fails, which the silent page points to.
+    monkeypatch.setattr(drift, "check", lambda *_: drift.Outcome(status, "the summary"))
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary"))
+    assert drift.main(["test"]) == code
+    assert (tmp_path / "summary").read_text() == "Drift check of test: the summary\n"
 
 
 def test_the_summary_names_no_address_and_no_value(tmp_path) -> None:
@@ -537,6 +725,24 @@ def test_each_data_bucket_admits_its_drift_role_to_the_settings_reads_alone(envi
     ]
     # No other statement allows the drift role anything.
     assert not [s for s in statements if s["Effect"] == "Allow" and role in json.dumps(s)]
+
+
+@pytest.mark.parametrize("environment", sorted(DRIFT_POLICIES))
+def test_the_drift_role_writes_its_report_and_its_metrics_alone(environment) -> None:
+    writes = {"logs:CreateLogStream", "logs:PutLogEvents", "cloudwatch:PutMetricData"}
+    policy = json.loads(DRIFT_POLICIES[environment].read_text())
+    for statement in policy["Statement"]:
+        if statement["Effect"] != "Allow":
+            continue
+        for action in statement["Action"]:
+            verb = action.split(":")[1]
+            assert action in writes or re.match(r"(Get|List|Describe|View)", verb), action
+
+
+def test_setup_repo_makes_each_environment_a_drift_job_runs_in() -> None:
+    script = (ROOT / "scripts" / "setup-repo.sh").read_text()
+    for job in WORKFLOW["jobs"].values():
+        assert re.search(rf"^limit_environment_to_main {job['environment']}$", script, re.M), job
 
 
 @pytest.mark.parametrize("environment", sorted(DRIFT_POLICIES))

@@ -75,6 +75,18 @@ run "with_no_reader_the_policy_names_none" {
   }
 }
 
+# A reader whose name holds a wildcard would refuse every role but the settings reads,
+# the journal's and the capture's writes among them.
+run "a_reader_whose_name_holds_a_wildcard_is_refused" {
+  command = plan
+
+  variables {
+    configuration_reader_arns = ["arn:aws:iam::000000000000:role/*"]
+  }
+
+  expect_failures = [var.configuration_reader_arns]
+}
+
 run "a_reader_that_is_not_a_role_is_refused" {
   command = plan
 

@@ -135,6 +135,6 @@ output "promotion_role_arn" {
 }
 
 output "drift_role_arn" {
-  description = "The drift check's role, for the paper-drift environment's AWS_PAPER_DRIFT_ROLE_ARN secret and infra/paper/bucket's drift_principal_arns."
+  description = "The drift check's role, for the paper-drift environment's AWS_PAPER_DRIFT_ROLE_ARN secret. infra/paper/bucket names the role by itself, in configuration_reader_arns."
   value       = module.bootstrap.drift_role_arn
 }

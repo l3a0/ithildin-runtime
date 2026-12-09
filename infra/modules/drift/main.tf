@@ -38,8 +38,8 @@ locals {
   account_id  = var.account_id
 
   # The schedule and the bound are written once, in infra/drift.json. The drift workflow's
-  # cron and tests/test_drift.py read the same file, so the alarm, the schedule and the
-  # test that moves the bound one step either side cannot disagree.
+  # cron and tests/test_drift.py read the same file, so the alarm, the schedule and
+  # test_the_missing_result_bound_one_step_either_side cannot disagree.
   timing       = jsondecode(file("${path.module}/../../drift.json"))
   bound_second = local.timing.bound_hours * 3600
 
@@ -125,8 +125,10 @@ locals {
         Resource = [local.state_bucket, local.data_bucket]
       },
       {
-        # Roles, their inline and managed policies, instance profiles, the service-linked
-        # roles and GitHub's OIDC provider, which every bootstrap holds.
+        # The environment's roles, their inline and managed policies, its instance profiles,
+        # the service-linked roles and GitHub's OIDC provider, which every bootstrap holds.
+        # Every role, policy and profile infra/ declares is named ithildin-<environment>-…,
+        # so a role made by hand, OrganizationAccountAccessRole among them, stays unread.
         Sid    = "ReadTheAccountsRolesAndPolicies"
         Effect = "Allow"
         Action = [
@@ -146,10 +148,11 @@ locals {
           "iam:ListOpenIDConnectProviderTags",
         ]
         Resource = [
-          "arn:aws:iam::${local.account_id}:role/*",
-          "arn:aws:iam::${local.account_id}:policy/*",
-          "arn:aws:iam::${local.account_id}:instance-profile/*",
-          "arn:aws:iam::${local.account_id}:oidc-provider/*",
+          "arn:aws:iam::${local.account_id}:role/${local.prefix}-*",
+          "arn:aws:iam::${local.account_id}:role/aws-service-role/*",
+          "arn:aws:iam::${local.account_id}:policy/${local.prefix}-*",
+          "arn:aws:iam::${local.account_id}:instance-profile/${local.prefix}-*",
+          local.oidc_provider_arn,
         ]
       },
       {
@@ -192,10 +195,17 @@ locals {
         ]
       },
       {
+        # Listing log groups takes every group, and reading tags takes its own alone.
+        Sid      = "ListTheLogGroups"
+        Effect   = "Allow"
+        Action   = ["logs:DescribeLogGroups"]
+        Resource = ["${format(local.region, "logs")}:log-group:*"]
+      },
+      {
         Sid      = "ReadItsLogGroup"
         Effect   = "Allow"
-        Action   = ["logs:DescribeLogGroups", "logs:ListTagsForResource"]
-        Resource = ["${format(local.region, "logs")}:log-group:*"]
+        Action   = ["logs:ListTagsForResource"]
+        Resource = ["${format(local.region, "logs")}:log-group:${local.log_group}", "${format(local.region, "logs")}:log-group:${local.log_group}:*"]
       },
       {
         # Reads EC2 and Auto Scaling give no narrower resource for: the VM's network, its
@@ -268,12 +278,13 @@ locals {
       },
       {
         # A plan that takes a lock writes a lock file beside the state, and an apply waiting
-        # on it fails. So the check plans with -lock=false, and this refuses it every write
-        # in the state bucket whatever a later grant says.
-        Sid      = "RefuseWritingStateOrALock"
-        Effect   = "Deny"
-        Action   = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion", "s3:PutObjectAcl", "s3:RestoreObject"]
-        Resource = ["${local.state_bucket}/*"]
+        # on it fails. So the check plans with -lock=false, and this refuses it everything
+        # on the state bucket and its objects but the reads above, whatever a later grant
+        # says: no write of state, a lock, a version, a lifecycle rule or the policy.
+        Sid       = "RefuseWritingStateOrALock"
+        Effect    = "Deny"
+        NotAction = concat(["s3:GetObject"], local.bucket_reads)
+        Resource  = [local.state_bucket, "${local.state_bucket}/*"]
       },
       {
         # The data bucket's settings are read above. Its objects, the journal and every

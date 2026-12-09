@@ -193,15 +193,43 @@ def classify(plan: dict, environment: str = "shadow") -> tuple[str, int]:
     return "none", int(before)
 
 
-def check(group: str, template: str, call: Aws = aws, environment: str = "shadow") -> int:
-    """Fail unless the group runs the template's newest version, with a VM in service."""
+class Versions(NamedTuple):
+    """The launch template versions AWS holds for one VM group, each "" where none is read."""
+
+    # The version the group names.
+    named: str
+    # The template's newest version.
+    newest: str
+    # The version each of the group's VMs was launched from.
+    running: tuple[str, ...]
+    # The group's desired capacity.
+    capacity: int
+
+
+def versions(group: str, template: str, call: Aws = aws) -> Versions:
+    """Read the group's and the template's versions. check and infra/ci/drift.py both use it."""
     groups = call(
         ["autoscaling", "describe-auto-scaling-groups", "--auto-scaling-group-names", group]
     ).get("AutoScalingGroups", [])
-    found = call(["ec2", "describe-launch-templates", "--launch-template-ids", template])
-    templates = found.get("LaunchTemplates", [])
-    named = str(groups[0].get("LaunchTemplate", {}).get("Version", "")) if groups else ""
-    newest = str(templates[0].get("LatestVersionNumber", "")) if templates else ""
+    templates = call(["ec2", "describe-launch-templates", "--launch-template-ids", template]).get(
+        "LaunchTemplates", []
+    )
+    first = groups[0] if groups else {}
+    return Versions(
+        named=str(first.get("LaunchTemplate", {}).get("Version", "")),
+        newest=str(templates[0].get("LatestVersionNumber", "")) if templates else "",
+        running=tuple(
+            str(vm.get("LaunchTemplate", {}).get("Version", ""))
+            for vm in first.get("Instances", [])
+        ),
+        capacity=int(first.get("DesiredCapacity", 0)),
+    )
+
+
+def check(group: str, template: str, call: Aws = aws, environment: str = "shadow") -> int:
+    """Fail unless the group runs the template's newest version, with a VM in service."""
+    read = versions(group, template, call)
+    named, newest = read.named, read.newest
     if not named or not newest:
         print(f"{group}: the group's or the template's version could not be read", file=sys.stderr)
         return 1
@@ -213,7 +241,7 @@ def check(group: str, template: str, call: Aws = aws, environment: str = "shadow
             file=sys.stderr,
         )
         return 1
-    if groups[0].get("DesiredCapacity", 0) > 0 and not in_service(group, call):
+    if read.capacity > 0 and not in_service(group, call):
         print(f"{group}: runs version {newest}, and no VM is in service", file=sys.stderr)
         return 1
     print(f"{group}: runs the template's newest version, {newest}")
