@@ -1162,10 +1162,12 @@ def test_4_a_lookup_that_finds_a_late_order_halts_before_acknowledged() -> None:
 
     with pytest.raises(
         Halt, match="a late order under an older lease.*so a person looks it up there"
-    ):
+    ) as raised:
         world.path().settle(late, keep, "execution/recover", NOW)
     assert world.state(1) is OrderState.IN_DOUBT
     assert len(kept) == 2
+    # The refused `ack` is never stored, so the halt names the stored lookup it came from.
+    assert raised.value.reason.endswith(f", as runs/{DEPLOYMENT}/{RUN}/lookup-2.json")
 
 
 def test_4_a_reconcile_names_a_late_order_the_broker_lists_open() -> None:

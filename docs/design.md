@@ -1549,7 +1549,7 @@ Alpaca's adapter, which [#153](https://github.com/l3a0/ithildin-runtime/issues/1
    names both ids.
 2. It returns the broker's order id from the row that carries the order's client
    order id.
-3. `OrderPath` looks the order up by that id and journals the answer. The ack maps the order like any other, apart from a late order under an older lease or an answer that disagrees with the `sending` entry, which halts first.
+3. `OrderPath` looks the order up by that id and journals the answer. The ack maps the order like any other, apart from a late order under an older lease or an answer that disagrees with the `sending` entry, which halts first. A copy that shows the order rejected with nothing filled journals a `rejected` straight after the `ack`. One rejected with a fill keeps the order in doubt and halts, and so does one rejected beside a list row that shows a fill, or a state other than working, pending a cancel or rejected.
 
 Four things must hold of that read, and [#10](https://github.com/l3a0/ithildin-runtime/issues/10#issuecomment-6698065147) holds how.
 
@@ -3040,7 +3040,7 @@ A halt still stops no cancel except a plan's own, as [What a cancel checks](#rul
 
 #### Timeouts and breakers: an order in doubt, and a store that is down
 
-An order in doubt is first looked up, through the broker's order list, and cancelled by its client order id once the lookup acknowledges it. Where the lookup leaves it in doubt and a read of the kill switch's pass lists its row, the pass cancels that row by its broker id alone, journaled first as a `row_cancel`, and the order stays `InDoubt` until a lookup settles it, since the row is not its acknowledgment. No other cancel reaches a row a list returned.
+An order in doubt is first looked up, through the broker's order list, and cancelled by its client order id once the lookup acknowledges it. One the lookup finds rejected with nothing filled is journaled `Rejected` and needs no cancel, unless its list row shows a fill, or a state other than working, pending a cancel or rejected, which keeps it in doubt. Where the lookup leaves it in doubt and a read of the kill switch's pass lists its row, the pass cancels that row by its broker id alone, journaled first as a `row_cancel`, and the order stays `InDoubt` until a lookup settles it, since the row is not its acknowledgment. No other cancel reaches a row a list returned.
 
 When the store itself is down, no cancel can be journaled, so none is sent. The page says so, and the owner's step is to cancel in the broker's own interface, which reconciliation later journals as outside entries once the owner confirms them.
 

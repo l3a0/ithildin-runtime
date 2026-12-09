@@ -542,6 +542,26 @@ def test_the_start_leaves_todays_orders_alone(world: World) -> None:
     assert row.entry.broker_order_id == TODAYS_ROW
 
 
+def test_an_earlier_sessions_order_a_lookup_finds_rejected_is_journaled_rejected(
+    world: World,
+) -> None:
+    world.left()
+    name = IN_DOUBT.client_order_id
+    world.broker.copies["b-1"] = copy(IN_DOUBT, BrokerState.REJECTED)
+    ends = {**ENDS, name: "Rejected"}
+
+    def ended() -> bool:
+        view = world.journal.view()
+        return all(str(view.orders[n].state) == s for n, s in ends.items())
+
+    with world.serving(world.worker()):
+        assert wait_for(ended), world.states()
+    # The `ack` and the `rejected` come from the one lookup, after its `read`.
+    assert world.kinds(name)[-3:] == ["in_doubt", "ack", "rejected"]
+    assert world.broker.sent() == []
+    assert world.faults() == []
+
+
 # Item 2.3: a lookup that fails, or settles nothing, leaves the order as rule 6 says
 
 
