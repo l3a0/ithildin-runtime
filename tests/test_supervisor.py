@@ -114,6 +114,7 @@ from ithildinruntime.runtime.supervisor.deadline import (
     past_deadline,
 )
 from ithildinruntime.runtime.supervisor.hold import CAUSE, COMPONENT
+from ithildinruntime.runtime.supervisor.marks import Marks
 from tests.support.journals import (
     ACCOUNT,
     AT,
@@ -679,9 +680,10 @@ def test_a_waiting_instances_halt_that_never_reads_stalls_naming_it(world: World
     outcome = world.supervisor().run(TODAY)
     assert outcome.code == EXIT_STALLED, outcome.line
     (alarm,) = world.alarms()
+    key = wait_halt_key(DEPLOYMENT, TODAY.isoformat(), DECIDED[TODAY])
     assert (
-        "the halt the instance waiting on execution/send at 2026-10-02T19:40Z stored, "
-        "which cannot be read" in alarm
+        f"{key}, where the instance waiting on execution/send at 2026-10-02T19:40Z may have "
+        "stored a halt, which cannot be read" in alarm
     )
 
 
@@ -739,6 +741,40 @@ def test_a_stall_for_a_missing_result_names_a_blob_a_waiting_instances_halt_name
     assert f"has no result for {STAGES[0]}" in alarm
     assert f"{key} with SHA-256 {sha256_of(firing)}" in alarm
     assert "which the halt the instance waiting on execution/send" in alarm
+
+
+def test_a_stall_names_the_blobs_of_a_stored_halt_and_a_waiting_instances_halt_together(
+    world: World,
+) -> None:
+    """Where a stored halt keeps the stop out, the stall still reads the waiting instance's halt,
+    so its alarm names each one's blob."""
+    world.opened()
+    world.ran()
+    key, firing = _fired_unstored(world)
+    other = BlobRef("accounts/paper-1/hold.json", sha256_of(b'{"hold": "a test"}'))
+    _waited(world, HaltRecord("a test", None, (), (), (other,)))
+    world.timer.at = CLOSE
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    (alarm,) = world.alarms()
+    assert f"{key} with SHA-256 {sha256_of(firing)}" in alarm
+    assert f"{other.key} with SHA-256 {other.sha256}" in alarm
+
+
+def test_a_stall_whose_named_blobs_landed_since_its_first_read_still_names_them(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A blob can land between the read that stalls and the stall's read of the waiting halts.
+    The alarm then names what the first read found, so its reason is never empty."""
+    world.opened()
+    world.ran()
+    key, firing = _fired_unstored(world)
+    world.timer.at = CLOSE
+    monkeypatch.setattr(Marks, "waits", lambda self, stored: [])
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    (alarm,) = world.alarms()
+    assert f"{key} with SHA-256 {sha256_of(firing)}" in alarm
 
 
 def test_a_backtest_waits_for_no_blob_and_no_unreadable_result(world: World) -> None:

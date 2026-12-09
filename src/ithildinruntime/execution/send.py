@@ -614,10 +614,10 @@ class SendStage:
         too: every later halt names it, the receive loop retries it and keeps the
         process alive until it lands. Its error is swallowed, because one raised
         here would be stored as the decision's send result, in place of the
-        runner's whenever it landed first. Two cases leave this record unread by
-        the stop, and each writes a line to standard error: an error before the
-        store held the record, and an earlier halt with other bytes already at the
-        key, which stands for this one. A line pages nobody. The store's outage
+        runner's whenever it landed first. Of the cases design.md's `#### Who
+        stores the stop, and when` names, two write a line to standard error: an
+        error before the store held the record, and an earlier halt with other
+        bytes already at the key, which stands for this one. A line pages nobody. The store's outage
         page and the stop timer's page for a worker that still holds a blob tell
         the owner, and the line says why the stop did not wait.
         """
@@ -639,7 +639,7 @@ class SendStage:
         if stands.sha256 != sha256_of(data):
             _line(
                 f"{key} holds an earlier halt with other bytes, which stands for this one, so "
-                "the run's stop waits only for the blobs that halt names"
+                "the run's stop waits for what that halt names, not this one"
             )
 
     def _held_until(self, at: datetime, report: Callable[[], None]) -> datetime | None:

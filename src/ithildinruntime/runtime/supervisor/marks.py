@@ -77,7 +77,7 @@ class Marks:
         self._unread: dict[str, str] = {}
         # Each blob a halt names that this start has not found stored, with the halt naming it.
         self._waiting: dict[BlobRef, str] = {}
-        # Each waiting instance's halt that exists and could not be read, by key, with its decision.
+        # Each waiting instance's halt whose read failed, by key, with its decision.
         self._unread_waits: dict[str, datetime] = {}
 
     def owed(self, stored: Iterable[tuple[str, datetime]]) -> list[str]:
@@ -140,7 +140,11 @@ class Marks:
             result = self._storage.read_result(key, at)
         except Exception as error:
             said = error.reason if isinstance(error, Halt) else type(error).__name__
-            self._unread[key] = f"{named}, which cannot be read: {said}"
+            # A read that fails cannot say whether a halt is there, so the alarm names the key.
+            self._unread[key] = (
+                f"{key}, where the instance waiting on {SEND_STAGE} at {at:%Y-%m-%dT%H:%M}Z may "
+                f"have stored a halt, which cannot be read: {said}"
+            )
             self._unread_waits[key] = at
             return
         self._unread.pop(key, None)

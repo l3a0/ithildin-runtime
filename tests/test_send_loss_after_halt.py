@@ -597,7 +597,7 @@ def test_a_waiting_instances_halt_whose_blobs_get_no_wait_writes_a_line(
         assert made.store.blobs[key] == b"another instance's halt"
         assert said == (
             f"ithildin-execution: {key} holds an earlier halt with other bytes, which stands for "
-            "this one, so the run's stop waits only for the blobs that halt names\n"
+            "this one, so the run's stop waits for what that halt names, not this one\n"
         )
     else:
         assert key not in made.store.blobs
