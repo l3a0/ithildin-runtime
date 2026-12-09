@@ -40,20 +40,11 @@ than cutting it. Every figure here is an estimate built from the call
 sequence, and `tests/test_send_retry.py` pins each to exact seconds, and the
 steps each route of a pair takes after the last lookup.
 
-Some routes of a pair take more than `FAILED` and `CANCEL`'s 12 steps, and
-none has run, since shadow and paper send one order a plan.
-
-1. A copy in a state the platform does not map takes a second cancel.
-2. A later strategy's order takes an abandon and a read.
-3. A second leg the gate or a switch refuses after the first leg's lookups
-   leaves the refused send's steps after them.
-4. A quote the lookups aged takes the account's hold, an abandon and a read.
-
-One more misses `MARGIN` while it fits `BOUND`. A second leg sent after the
-first leg's lookups closed the window gets one settle and no try, so its cancel
-reaches the broker 21 steps after its own `sending`. #620 holds these five,
-and the owner's choice between pinning them and changing the bound or the
-stage.
+Some routes of a pair take more than `FAILED` and `CANCEL`'s 12 steps, or
+reach the cancel's broker call past `MARGIN`, and none has run, since shadow
+and paper send one order a plan. `tests/test_send_retry.py` pins the steps of
+each, and #620 holds them and the owner's choice between pinning them and
+changing the bound or the stage.
 """
 
 from __future__ import annotations

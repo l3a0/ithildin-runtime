@@ -1017,8 +1017,12 @@ class SendStage:
             if view is None:
                 halt = Halt(". ".join(said))
                 self._page_in_doubt(orders, place, view, reason, report, pair, tries, last=last)
-                # A leg its last try looked up is not settled again, as `_ran_out` says.
-                settled = frozenset({name}) if name in tries.tried else frozenset()
+                # Where no further try could start, a leg its last try looked up is not settled
+                # again, as `_ran_out` says. With the window still open it is, so a read that
+                # fails once mid-window does not cancel a pair a settle would keep whole.
+                due = clock.now() + timedelta(seconds=INTERVAL)
+                over = tries.made >= TRIES or (tries.end is not None and due > tries.end)
+                settled = frozenset({name}) if name in tries.tried and over else frozenset()
                 self._failed(path, orders, place, halt, sent, report, pair, state, settled=settled)
             last = view
             found = view.orders.get(name)

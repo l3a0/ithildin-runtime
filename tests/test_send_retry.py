@@ -42,7 +42,7 @@ from ithildinruntime.core import (
     order_id,
     sha256_of,
 )
-from ithildinruntime.execution import order_path, retrying
+from ithildinruntime.execution import order_path, patience, retrying
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.alarms import CLAIM_WAIT_LONG
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults, Late, OrderFault
@@ -175,20 +175,53 @@ def test_the_stages_bound_is_built_from_the_window_and_each_calls_deadline() -> 
     assert BOUND < HEARTBEAT_GRACE
 
 
-# Each call after the last lookup, logged by the method that makes it. A cancel takes `CANCEL`'s
-# steps, and a read, a page or an abandon one. A send's own steps are not counted.
-# A hold takes four: the caps' read, the hold's blob, its journal entry and its page.
-_STEPS = {"read": 1, "page": 1, "abandon": 1, "cancel": CANCEL // STEP, "send": 0, "hold": 4}
+# The steps a call takes beside the deadlines it builds: a page goes through the pager's own,
+# and a hold also stores its blob under storage's own deadline and pages.
+_BESIDE = {"page": 1, "hold": 2}
+# A settle is counted as `SETTLE` says.
+_FIXED = {"settle": SETTLE // STEP}
+# A read a test's fault refuses before its deadline is built still waits out that deadline.
+_LEAST = {"read": 1}
 
 
-def logged_calls(monkeypatch) -> list[str]:
-    """Each journal read, page, settle, abandon, cancel and send the stage makes, in order."""
-    calls: list[str] = []
+class Log(list):
+    """The calls' names in order, with `steps` the steps each took, as `logged_calls` counts."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.steps: list[int] = []
+
+
+def logged_calls(monkeypatch) -> Log:
+    """Each journal read, page, settle, abandon, cancel, send and hold the stage makes, in order.
+
+    A call's steps are the `patience.Tries` deadlines it builds and `_BESIDE`'s, so a deadline
+    added inside any of them moves the count. A call made inside another is not logged.
+    """
+    calls = Log()
+    built = {"deadlines": 0, "depth": 0}
+    real_init = patience.Tries.__init__
+
+    def init(self, *args, **kwargs):
+        built["deadlines"] += 1
+        real_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(patience.Tries, "__init__", init)
 
     def log(real, name: str):
         def logged(self, *args, **kwargs):
+            if built["depth"]:
+                return real(self, *args, **kwargs)
             calls.append(name)
-            return real(self, *args, **kwargs)
+            calls.steps.append(0)
+            at, start = len(calls) - 1, built["deadlines"]
+            built["depth"] += 1
+            try:
+                return real(self, *args, **kwargs)
+            finally:
+                built["depth"] -= 1
+                made = built["deadlines"] - start + _BESIDE.get(name, 0)
+                calls.steps[at] = _FIXED.get(name, max(made, _LEAST.get(name, 0)))
 
         return logged
 
@@ -205,8 +238,11 @@ def logged_calls(monkeypatch) -> list[str]:
     return calls
 
 
-def unread_after_last_try(monkeypatch) -> None:
-    """The journal's first read after the stage's last try fails, and every later one answers."""
+def unread_after_last_try(monkeypatch, made_by: int = TRIES) -> None:
+    """The journal's first read after try `made_by` fails, the stage's last by default.
+
+    Every later read answers.
+    """
     settle, view = OrderPath.settle, Account.view
     made = {"tries": 0, "failed": False}
 
@@ -215,7 +251,7 @@ def unread_after_last_try(monkeypatch) -> None:
         return settle(self, *args, **kwargs)
 
     def read(self, report):
-        if made["tries"] == TRIES and not made["failed"]:
+        if made["tries"] == made_by and not made["failed"]:
             made["failed"] = True
             raise Halt("the journal could not be read")
         return view(self, report)
@@ -247,9 +283,9 @@ class Route:
     """One route of a pair, the steps it takes after the last lookup and where it ends.
 
     `how` is `True` for a stop asked, `"halts"` for a last try that halts, `"unread"` for a
-    read after it that fails, and `"moves"` for a clock the calls move. `before` is the steps
-    before the cancel that keeps the pair whole, `states` each order's state in plan order,
-    and `said` words the halt names.
+    read after try `unread` that fails, and `"moves"` for a clock the calls move. `before` is
+    the steps before the cancel that keeps the pair whole, `states` each order's state in plan
+    order, and `said` words the halt names.
     """
 
     faults: dict
@@ -260,10 +296,11 @@ class Route:
     targets: dict = field(default_factory=lambda: PAIR)
     shown: BrokerState | None = None
     how: object = False
+    unread: int = TRIES
 
 
-# The counts are issue #617's measured table with the cuts. Those at 12 are `FAILED`'s five
-# steps and `CANCEL`'s seven by hand, and each over 12 is #620's.
+# The counts are as `logged_calls` measures them. Those at 12 are `FAILED`'s five steps and
+# `CANCEL`'s seven, and each over 12 is #620's.
 NO_LOOKUP = "No lookup settled it by"
 ROUTES = {
     "the second leg never answers": Route({SECOND: Late(99)}, 12, 3, (CAN, IND), NO_LOOKUP),
@@ -282,31 +319,34 @@ ROUTES = {
         shown=BrokerState.CANCELLED,
     ),
     "the first leg settles, a stop asked": Route(
-        {FIRST: Late(TRIES)}, 12, 3, (CAN, ABA), "sends no later order of its plan", how=True
+        {FIRST: Late(TRIES)}, 15, 6, (CAN, ABA), "sends no later order of its plan", how=True
     ),
     "a read after the last try fails": Route(
         {SECOND: Late(99)}, 12, 3, (CAN, IND), "the journal could not be read", how="unread"
+    ),
+    "a read fails once the first leg settled": Route(
+        {FIRST: Late(2)}, 16, 7, (CAN, ABA), "the journal could not be read", how="unread", unread=2
     ),
     "an unmapped copy": Route(
         {SECOND: Late(TRIES)}, 17, 1, (CAN, CAN), "sim-o-2, is confirmed", shown=BrokerState.UNKNOWN
     ),
     "a later strategy's order": Route(
-        {SECOND: Late(99)}, 14, 5, (CAN, IND, ABA), NO_LOOKUP, targets=LATER
+        {SECOND: Late(99)}, 17, 8, (CAN, IND, ABA), NO_LOOKUP, targets=LATER
     ),
     "both": Route(
         {SECOND: Late(TRIES)},
-        19,
-        3,
+        22,
+        6,
         (CAN, CAN, ABA),
         "sim-o-2, is confirmed",
         targets=LATER,
         shown=BrokerState.UNKNOWN,
     ),
     "the gate refuses the second leg": Route(
-        {FIRST: Late(TRIES)}, 12, 3, (CAN, ABA), "quote cannot be read", how="moves"
+        {FIRST: Late(TRIES)}, 24, 15, (CAN, ABA), "quote cannot be read", how="moves"
     ),
     "a quote the lookups aged": Route(
-        {FIRST: Late(2)}, 17, 8, (CAN, ABA), "a quote would not last its plan", how="moves"
+        {FIRST: Late(2)}, 19, 10, (CAN, ABA), "a quote would not last its plan", how="moves"
     ),
 }
 
@@ -315,19 +355,19 @@ ROUTES = {
 def test_each_route_of_a_pair_takes_the_steps_the_bound_counts_after_the_last_lookup(
     monkeypatch, route: Route
 ) -> None:
-    """Each call after the last `OrderPath.settle`, so a read added on any route fails here.
+    """Each call after the last `OrderPath.settle`, so a deadline added on any route fails here.
 
     `_failed` reads again only after an abandon and `_kept_whole` only after a settle, so a
     pair's route takes `FAILED`'s five steps and `CANCEL`'s seven. The steps before the cancel
     are pinned too, so a step moved ahead of it fails. The gate's refusal sends no second
-    `sending`, so its route counts the refused send's own steps on top, which #620 holds.
+    `sending`, so its route counts the refused send's own deadlines too.
     """
     if route.shown is not None:
         copied(monkeypatch, {SECOND: (route.shown, Decimal(0))})
     if route.how == "halts":
         halted_on_last_try(monkeypatch)
     if route.how == "unread":
-        unread_after_last_try(monkeypatch)
+        unread_after_last_try(monkeypatch, made_by=route.unread)
     calls = logged_calls(monkeypatch)
     other = None if route.targets is PAIR else gates.OTHER
     made = world(
@@ -338,17 +378,63 @@ def test_each_route_of_a_pair_takes_the_steps_the_bound_counts_after_the_last_lo
     result = made.send_stage(report=report)
     assert result.halt is not None and route.said in result.halt.reason
     assert tuple(made.states()[name] for name in sorted(made.states())) == route.states
-    # No leg is looked up more than the tries allow, so no settle hides after the last try.
+    # No route looks its legs up more than `TRIES` times in all.
     assert calls.count("settle") <= TRIES
     last = len(calls) - 1 - calls[::-1].index("settle")
-    after = calls[last + 1 :]
-    assert sum(_STEPS[call] for call in after) == route.steps, after
-    before = sum(_STEPS[call] for call in after[: after.index("cancel")])
-    assert before == route.before, after
+    after, steps = calls[last + 1 :], calls.steps[last + 1 :]
+    assert sum(steps) == route.steps, list(zip(after, steps, strict=True))
+    before = sum(steps[: after.index("cancel")])
+    assert before == route.before, list(zip(after, steps, strict=True))
     # Where the route fits the bound, the cancel that keeps the pair whole reaches the broker
     # inside `MARGIN` of a window that ended at the cutoff less `MARGIN`.
     if route.steps * STEP <= FAILED + CANCEL:
         assert SETTLE + before * STEP + CANCEL_BEFORE_CALL <= MARGIN
+
+
+def test_a_read_that_fails_after_an_early_try_still_settles_and_keeps_the_pair_whole(
+    monkeypatch,
+) -> None:
+    """With the window still open, the leg the failed read left in doubt is settled once more.
+
+    The broker lists the second leg on the stage's second call, so that settle finds it working
+    and the plan goes on with both legs, where skipping it would cancel the first leg.
+    """
+    unread_after_last_try(monkeypatch, made_by=1)
+    made = world(Faults(orders={SECOND: Late(2)}), PAIR)
+    made.send_stage()
+    assert made.states() == {FIRST: ACK, SECOND: ACK}
+
+
+def test_a_read_that_fails_before_a_leg_was_tried_leaves_it_its_one_settle(monkeypatch) -> None:
+    """The first leg's lookups closed the window, and the read after the second send fails.
+
+    No try of the second leg was made, so `_kept_whole` settles it once, finds it working and
+    cancels nothing, where skipping that settle would cancel the first leg and leave it alone.
+    """
+    send, view = OrderPath.send, Account.view
+    made_sends = {"sends": 0, "reads": 0, "failed": False}
+
+    def counted(self, *args, **kwargs):
+        made_sends["sends"] += 1
+        return send(self, *args, **kwargs)
+
+    def read(self, report):
+        # The second read after the second send is the stage's first read of its lookups.
+        made_sends["reads"] += made_sends["sends"] == 2
+        if made_sends["reads"] == 2 and not made_sends["failed"]:
+            made_sends["failed"] = True
+            raise Halt("the journal could not be read")
+        return view(self, report)
+
+    monkeypatch.setattr(OrderPath, "send", counted)
+    monkeypatch.setattr(Account, "view", read)
+    calls = logged_calls(monkeypatch)
+    made = world(Faults(orders={FIRST: Late(TRIES), SECOND: Late(1)}), PAIR)
+    result = made.send_stage()
+    assert made_sends["failed"]
+    assert result.halt is not None and "the journal could not be read" in result.halt.reason
+    assert made.states() == {FIRST: ACK, SECOND: ACK}
+    assert "cancel" not in calls
 
 
 def test_a_second_leg_sent_once_the_window_closed_takes_one_settle_and_fits_the_bound(
@@ -363,14 +449,15 @@ def test_a_second_leg_sent_once_the_window_closed_takes_one_settle_and_fits_the_
     made = world(Faults(orders={FIRST: Late(TRIES), SECOND: Late(99)}), PAIR)
     made.send_stage()
     assert made.states() == {FIRST: "Cancelled", SECOND: "InDoubt"}
-    after = calls[len(calls) - calls[::-1].index("send") :]
+    sent = len(calls) - calls[::-1].index("send")
+    after, steps = calls[sent:], calls.steps[sent:]
     assert after.count("settle") == 1
-    counted = sum(SETTLE // STEP if call == "settle" else _STEPS[call] for call in after)
-    assert counted == 22, after
+    counted = sum(steps)
+    assert counted == 22, list(zip(after, steps, strict=True))
     assert (counted + 3) * STEP <= BOUND
     # Its cancel's broker call comes 21 steps after the `sending`, past `MARGIN`, as #620 holds.
     cancel = after.index("cancel")
-    to_call = 3 + sum(SETTLE // STEP if c == "settle" else _STEPS[c] for c in after[:cancel])
+    to_call = 3 + sum(steps[:cancel])
     assert to_call * STEP + CANCEL_BEFORE_CALL == timedelta(seconds=420) > MARGIN
 
 
