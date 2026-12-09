@@ -157,7 +157,8 @@ def test_the_stages_bound_is_built_from_the_window_and_each_calls_deadline() -> 
     its broker call. The bound sits past the run's halt on an order in doubt, inside the stop
     timeout of execution's loop and inside the supervisor's heartbeat grace.
     `test_each_route_of_a_pair_takes_the_steps_the_bound_counts_after_the_last_lookup`
-    counts the steps each route takes after the last lookup, which `FAILED` and `CANCEL` add up.
+    counts each route's calls after the last lookup by these estimates, which #620 states as
+    lower bounds.
     """
     from ithildinruntime.core import IN_DOUBT_LIMIT
     from ithildinruntime.execution.brokers.alpaca import CALL_DEADLINE
@@ -201,8 +202,9 @@ class Log(list):
 def logged_calls(monkeypatch) -> Log:
     """Each journal read, page, settle, abandon, cancel, send and hold the stage makes, in order.
 
-    A call made inside another is not logged, so a call the log names, added on any route,
-    moves its count. A step added inside a call does not.
+    A call made inside another is not logged, so a read, page, settle, abandon, cancel or hold
+    added on any route moves its count. A send, which counts none, and a step added inside a
+    call do not.
     """
     calls = Log()
     depth = {"in": 0}
@@ -351,7 +353,7 @@ ROUTES = {
 def test_each_route_of_a_pair_takes_the_steps_the_bound_counts_after_the_last_lookup(
     monkeypatch, route: Route
 ) -> None:
-    """Each call after the last `OrderPath.settle`, so a call added on any route fails here.
+    """Each call after the last `OrderPath.settle`, so a counted call added on a route fails here.
 
     `_failed` reads again only after an abandon and `_kept_whole` only after a settle, so a
     pair's route takes `FAILED`'s five steps and `CANCEL`'s seven. The steps before the cancel
@@ -401,15 +403,15 @@ def test_a_read_that_fails_after_an_early_try_still_settles_and_keeps_the_pair_w
     assert made.states() == {FIRST: ACK, SECOND: ACK}
 
 
-@pytest.mark.parametrize("seconds", [45, 60])
+@pytest.mark.parametrize("seconds", [30.5, 45, 60])
 def test_a_read_that_fails_once_slow_lookups_left_no_room_for_a_try_settles_no_more(
-    monkeypatch, seconds: int
+    monkeypatch, seconds: float
 ) -> None:
     """Lookups of `seconds` each leave the window no room for a third try, and a read then fails.
 
     No further try could start, so `_kept_whole` does not settle the leg again and cancels the
-    first leg. At 45 seconds the next try would start 15 seconds inside the window's end, which
-    the pause between tries carries past it.
+    first leg. At 30.5 seconds the read fails 29 seconds before the window's end, so the next try
+    would start one second past it. At 45 it fails at the window's end and at 60 past it.
     """
     made: dict = {}
     real = OrderPath.settle

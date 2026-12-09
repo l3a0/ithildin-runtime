@@ -37,8 +37,8 @@ window, one settle, the failure's steps and the cancel. It sits above
 cancel, which no halt stops. `STOP_TIMEOUT`, the seconds execution's receive loop
 waits on a stop, covers `BOUND`, so a deploy waits for a retry to finish rather
 than cutting it. Every figure here is an estimate built from the call
-sequence, and `tests/test_send_retry.py` pins each to exact seconds, and the
-steps each route of a pair takes after the last lookup.
+sequence, and `tests/test_send_retry.py` pins each to exact seconds, and
+counts each route's calls after the last lookup by them.
 
 Some routes of a pair take more than `FAILED` and `CANCEL`'s 12 steps, or
 reach the cancel's broker call past `MARGIN`, and none has run, since shadow
