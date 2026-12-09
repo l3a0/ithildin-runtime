@@ -11,17 +11,20 @@ reads and simulates, and changes nothing.
         [--probe-own-account]
 
 1. **`inside`**, in the environment's own account. It assumes the role the
-   profile names afresh, under a session policy that allows only listing roles,
-   reading and simulating a role's policies and the four reads, and denies
-   every `sts:` and `kms:` action, so the session can assume no other role and
-   can decrypt nothing. It lists every role in the account, stops where none
-   is the environment's execution role, and for each but execution's asks
-   IAM's policy simulator whether the role may read the key
-   (`GetParameter`, `GetParameters` and `GetParameterHistory`), or read every
-   parameter under `/`, `/ithildin`, the environment's path or the broker path
-   (`GetParametersByPath`). Every decision must be a denial. The simulator
-   evaluates the role's own policies and any service control policy on the
-   account, so no role is assumed to learn its answer. Then the session makes
+   profile names afresh, under a session policy that allows only listing roles
+   and users, reading and simulating their policies and the four reads, and
+   denies every `sts:` and `kms:` action, so the session can assume no other
+   role and can decrypt nothing. It lists every role in the account, stops
+   where none is the environment's execution role, and for each but
+   execution's, and for every IAM user, asks IAM's policy simulator whether it
+   may read the key (`GetParameter`, `GetParameters` and
+   `GetParameterHistory`), or read every parameter under `/`, `/ithildin`, the
+   environment's path or the broker path (`GetParametersByPath`). Every
+   decision must be a denial. The simulator evaluates the principal's own
+   policies, a user's groups' policies, and any service control policy on the
+   account, so no role is assumed to learn its answer. After the users it
+   prints one line, `held: every IAM user is simulated: <n> listed`, which a
+   run from a commit that does not list users never prints. Then the session makes
    `runtime.drill`'s five reads of the key itself, which tries by a real call
    the role the profile names, and each must answer access denied.
 2. **`outside`**, from another account. Its session reads the key by its full
@@ -34,20 +37,27 @@ reads and simulates, and changes nothing.
    a line starting `unrun` and reads nothing more, because a refusal by the
    caller's own account would answer access denied too.
 
-Two kinds of role need more than the simulator's decision.
+Two kinds of principal need more than the simulator's decision.
 
 1. **A denial that names values the simulator was not given.** The simulator
-   names every condition key in a role's policies, including keys of
+   names every condition key in a principal's policies, including keys of
    statements that cannot apply to a read of the key. So the check reads the
-   role's policies and simulates their widest reading: every allow with its
-   condition removed, and only the denies that carry none. Where even that
+   principal's policies, a user's groups' included, and simulates their
+   widest reading: every allow with its condition removed, and only the
+   denies that carry none. Where even that
    refuses every read and lacks no value, no missing condition value can grant
    one, and the role holds. Otherwise it fails. A value the widest reading still
    lacks, such as one a policy variable in a resource names, fails it too.
 2. **AWS's own service-linked role.** Only its AWS service can assume it, and
    nobody can widen its policy. Where its policy grants a read, it prints a
    line of its own, starting `service-linked`, that does not fail the drill.
-   A simulation that left out a decision, or gave no answer, still fails.
+   A simulation that left out a decision, or gave no answer, still fails. A
+   service control policy binds no service-linked role in a real call, while
+   the principal's simulation applies the account's policy to one, as paper's
+   run of 2026-12-05 showed. So such a role's own policies are simulated alone,
+   through `SimulateCustomPolicy`, which no service control policy enters, and
+   its line says what it may read in a real call whether or not the account
+   holds a policy.
 
 Each read sends `WithDecryption` false. AWS decides whether a request is
 authorized before the service acts on it, so a session refused a read answers
@@ -57,7 +67,7 @@ access denied holds, and `ParameterNotFound` fails, as a read let through.
 
 It prints one line a check, starting `held`, `FAILED` or `service-linked`, and
 ends with 0 only where no check failed, 1 where one failed, and 2 where it could not run, such
-as a profile with no role, a listing of roles that failed, or an
+as a profile with no role, a listing of roles or of users that failed, or an
 `outside` run from the key's own account. It reads the key as
 `/ithildin/<environment>/broker/key`, the name `runtime.drill` reads, as
 07-deployment.md's `#### What guards the key inside each environment's account`
@@ -91,6 +101,7 @@ __all__ = [
     "INSIDE_POLICY",
     "OUTSIDE_POLICY",
     "ServiceLinked",
+    "kind",
     "main",
     "service_linked",
     "simulated",
@@ -104,12 +115,21 @@ _DENIALS = ("explicitDeny", "implicitDeny")
 _ACCOUNT = re.compile(r"[0-9]{12}")
 # IAM places every service-linked role under this path, and lets no one else create one there.
 _SERVICE_LINKED = "role/aws-service-role/"
-# What `inside` asks of IAM: the listing, each role's policies, and the two simulations.
+# What `inside` asks of IAM: the listings, each role's and user's policies, a user's
+# groups' policies, and the two simulations.
 _IAM_READS = (
     "iam:ListRoles",
     "iam:ListRolePolicies",
     "iam:GetRolePolicy",
     "iam:ListAttachedRolePolicies",
+    "iam:ListUsers",
+    "iam:ListUserPolicies",
+    "iam:GetUserPolicy",
+    "iam:ListAttachedUserPolicies",
+    "iam:ListGroupsForUser",
+    "iam:ListGroupPolicies",
+    "iam:GetGroupPolicy",
+    "iam:ListAttachedGroupPolicies",
     "iam:GetPolicy",
     "iam:GetPolicyVersion",
     "iam:SimulatePrincipalPolicy",
@@ -202,29 +222,51 @@ def widest(document: Any) -> dict[str, Any]:
     return {"Version": "2012-10-17", "Statement": kept}
 
 
+def kind(principal: str) -> str:
+    """`user` where `principal`'s ARN names an IAM user, and `role` otherwise.
+
+    Only `ListRoles`' and `ListUsers`' ARNs reach it, so a user's is the one to tell apart.
+    """
+    return "user" if principal.split(":", 5)[-1].startswith("user/") else "role"
+
+
 def simulated(
     iam: Any, name: str, role: str, account: str, environment: str, service_linked: bool = False
 ) -> Line:
     """Whether IAM's simulator refuses `role` every read of the key and every read by path.
 
-    `iam` is `adapters.IamAnswers`. It holds only where each action asked has a
-    decision on each resource asked, and every decision is `explicitDeny` or
-    `implicitDeny`. A denial that lacked a context key could be an allow in a
-    real call, such as a grant on a condition of the network the call comes
-    from, so the role's policies are simulated again at their widest, and the
-    role holds only where that reading refuses every read and lacks no value
-    too. Where a
-    service-linked role's policy grants a read, the line is a `ServiceLinked`.
+    `iam` is `adapters.IamAnswers`, and `role` is the ARN of a role or of an IAM
+    user. It holds only where each action asked has a decision on each resource
+    asked, and every decision is `explicitDeny` or `implicitDeny`. A denial that
+    lacked a context key could be an allow in a real call, such as a grant on a
+    condition of the network the call comes from, so the principal's policies
+    are simulated again at their widest, and it holds only where that reading
+    refuses every read and lacks no value too. A service-linked role's first
+    simulation is of its own policies alone, because no service control policy
+    binds it in a real call. Where its policy grants a read, the line is a
+    `ServiceLinked`.
     """
     region = ENVIRONMENTS[environment].region
     key = parameter_arn(region, account, key_name(environment))
     paths = {parameter_arn(region, account, path): path for path in parents(environment)}
     shown = {key: key_name(environment), **paths}
     asked = [(action, key) for action in KEY_READS] + [(PATH_READ, arn) for arn in paths]
-    tried = f"role {name} is refused the key and every read by path, by IAM's simulator"
+    principal = kind(role)
+    tried = f"{principal} {name} is refused the key and every read by path, by IAM's simulator"
+    unread = "its policies could not be read or simulated ({})"
     try:
-        found = iam.decisions(role, list(KEY_READS), [key])
-        found += iam.decisions(role, [PATH_READ], list(paths))
+        if service_linked:
+            try:
+                own = [json.dumps(each) for each in iam.policies(name)]
+            except IamUnanswered as error:
+                return Line(tried, False, unread.format(error))
+            if not own:
+                return Line(tried, True, "it holds no policy")
+            found = iam.custom_decisions(own, list(KEY_READS), [key])
+            found += iam.custom_decisions(own, [PATH_READ], list(paths))
+        else:
+            found = iam.decisions(role, list(KEY_READS), [key])
+            found += iam.decisions(role, [PATH_READ], list(paths))
     except IamUnanswered as error:
         return Line(tried, False, f"the simulator gave no answer ({error})")
     decided = {(action, arn) for action, arn, _, _ in found}
@@ -245,9 +287,8 @@ def simulated(
     lacked = sorted({value for *_, values in found for value in values})
     if not lacked:
         return Line(tried, True, said)
-    unread = "its policies could not be read or simulated ({})"
     try:
-        documents = iam.policies(name)
+        documents = iam.policies(name, principal)
     except IamUnanswered as error:
         return Line(tried, False, unread.format(error))
     try:
@@ -409,6 +450,14 @@ def _run(given: argparse.Namespace, opened: Open) -> list[Line]:
             simulated(iam, name, role, account, environment, service_linked(role))
             for name, role in roles
         ]
+        try:
+            users = iam.users()
+        except IamUnanswered as error:
+            raise _Unrun(f"the listing of IAM users answered {error}") from None
+        lines += [simulated(iam, name, user, account, environment) for name, user in users]
+        # A run from a commit that lists no users prints no such line, so the runbook's
+        # gate can tell it from a run that found none.
+        lines.append(Line("every IAM user is simulated", True, f"{len(users)} listed"))
         return [*lines, *key_reads(clients.ssm(), environment)]
     clients = opened(given.profile, region, OUTSIDE_POLICY, SESSION)
     if clients.caller().split(":")[4] == given.key_account:

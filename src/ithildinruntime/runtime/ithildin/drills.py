@@ -28,7 +28,7 @@ what a gate reads, so a drill with no record counts for nothing.
    refuses, or whose plan it cannot read, has its note checked too, with
    nothing passed over where no plan of the session was accepted. Its starts are
    read after the note is checked. A name with no fixed form, such as the push
-   topic's, is the person's to leave out.
+   topic's or an IAM user's, is the person's to leave out.
 5. It reads the caller's ARN from STS before it writes, so the record names
    who ran the drill, and it writes create-only, so no record is written over.
 6. It runs no release check. No release reads a drill's record, and a gate
