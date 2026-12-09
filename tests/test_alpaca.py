@@ -876,6 +876,29 @@ def test_a_page_that_repeats_an_id_ends_the_list_not_whole(call) -> None:
     assert [page.body for page in found.received] == [body(first), body(second)]
 
 
+@pytest.mark.parametrize("call", ["orders", "activities"])
+def test_a_page_that_repeats_an_id_keeps_it_twice_in_the_rows_the_contract_suite_compares(
+    call,
+) -> None:
+    """The contract suite's paging step reads a repeated id in a list's rows as a difference."""
+    if call == "orders":
+        first, second = [an_order(1, "o-1"), an_order(2, "o-2")], [an_order(2, "o-2"), an_order(3)]
+    else:
+        first = [a_record(1, "DIV", "1"), a_record(2, "FEE", "-1")]
+        second = [a_record(2, "FEE", "-1"), a_record(3, "INT", "1")]
+    script = Script(Reply(200, body(first)), Reply(200, body(second)))
+    made = AlpacaBroker(
+        ACCOUNT, KEY_ID, SECRET, BASE, Clock(AT), transport=script, order_page=2, record_page=2
+    )
+    found = getattr(made, call)(AT)
+    ids = (
+        [o.broker_order_id for o in found.orders]
+        if call == "orders"
+        else [r.record_id for r in found.records]
+    )
+    assert found.whole is False and len(ids) == 4 and ids[1] == ids[2]
+
+
 @pytest.mark.parametrize("call", ["open_orders", "fills"])
 def test_a_page_that_repeats_an_id_of_its_own_ends_the_list_not_whole(call) -> None:
     if call == "open_orders":

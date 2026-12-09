@@ -40,7 +40,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.storage import StoreUnavailable
 from ithildinruntime.execution import suite as runs
 from ithildinruntime.execution import switch
-from ithildinruntime.execution.brokers.alpaca import RECORD_PAGE
+from ithildinruntime.execution.brokers.alpaca import ORDER_PAGE, RECORD_PAGE
 from ithildinruntime.execution.brokers.faults import (
     CancelFault,
     CancelUntil,
@@ -1176,8 +1176,8 @@ Read = tuple[list[str], bool]
 SAME: Read = (["a", "b", "c"], True)
 
 
-def _paging(monkeypatch, name: str, paged: Read, whole: Read) -> tuple[int, dict]:
-    """The pages step in pages of one row, where list `name` reads `paged` in pages and `whole`
+def _paging(monkeypatch, name: str, paged: Read, whole: Read, page: int = 1) -> tuple[int, dict]:
+    """The pages step in pages of `page` rows, where list `name` reads `paged` in pages and `whole`
     whole, and its exit code and `name`'s record.
 
     The other list reads three rows the same both ways, so only `name` can fail the step. A
@@ -1202,7 +1202,7 @@ def _paging(monkeypatch, name: str, paged: Read, whole: Read) -> tuple[int, dict
     monkeypatch.setattr(OrderPath, "activities", listed("activities"))
     run = suite(made)
     run._paged = lambda page: small  # type: ignore[assignment]
-    code = run.pages(1)
+    code = run.pages(page)
     (found,) = [
         json.loads(data) for key, data in made.store.blobs.items() if key.endswith(f"-{name}.json")
     ]
@@ -1219,8 +1219,14 @@ TWICE = "so the broker broke a paging rule, which a rerun with a larger page can
     [
         # Both whole and the same, which is the one case that holds.
         (SAME, SAME, True, "3 rows in pages of 1 and 3 read whole, the same"),
-        # Both whole and different.
+        # Both whole and different, by a row or by the order of the rows.
         ((["a", "c"], True), SAME, False, "2 rows in pages of 1 and 3 read whole, not the same"),
+        (
+            (["b", "a", "c"], True),
+            SAME,
+            False,
+            "3 rows in pages of 1 and 3 read whole, not the same",
+        ),
         # The read in pages cut short, which is no difference, and names a page to rerun with.
         (
             (["a"], False),
@@ -1251,6 +1257,36 @@ TWICE = "so the broker broke a paging rule, which a rerun with a larger page can
             "1 rows in pages of 1 and 2 read whole, unmeasured: the whole read was cut short, "
             "and so was the read in pages, so how many rows the list holds is unknown and no "
             "page is named to rerun with",
+        ),
+        # A read cut short whose rows are not the first rows of the other read, which is a
+        # difference and names no page.
+        (
+            (["a", "c"], False),
+            SAME,
+            False,
+            f"2 rows in pages of 1 and 3 read whole, not the same: the reads disagree within "
+            f"their first 2 rows, {TWICE}",
+        ),
+        (
+            SAME,
+            (["b"], False),
+            False,
+            f"3 rows in pages of 1 and 1 read whole, not the same: the reads disagree within "
+            f"their first 1 rows, {TWICE}",
+        ),
+        (
+            (["b", "a"], False),
+            SAME,
+            False,
+            f"2 rows in pages of 1 and 3 read whole, not the same: the reads disagree within "
+            f"their first 2 rows, {TWICE}",
+        ),
+        (
+            (["a", "b", "c", "d"], False),
+            SAME,
+            False,
+            f"4 rows in pages of 1 and 3 read whole, not the same: the reads disagree within "
+            f"their first 4 rows, {TWICE}",
         ),
         # A read not whole that holds an id twice, which is a difference and names no page.
         (
@@ -1289,22 +1325,62 @@ def test_pages_compare_only_two_whole_reads_and_read_an_id_twice_as_a_difference
 
 
 def test_a_list_cut_short_in_pages_names_a_page_alpacas_adapter_takes() -> None:
-    # One `--page` sets both lists' page, and the adapter refuses an activity page past 100.
-    assert runs.RERUN_PAGE == RECORD_PAGE
+    # One `--page` sets both lists' page, and the adapter refuses an order page past 500 and
+    # an activity page past 100.
+    assert runs.RERUN_PAGE == min(ORDER_PAGE, RECORD_PAGE)
 
 
 @pytest.mark.parametrize("name", ["orders", "activities"])
-def test_a_list_cut_short_in_pages_names_a_page_of_at_most_100(monkeypatch, name) -> None:
-    many = [str(n) for n in range(250)]
-    code, found = _paging(monkeypatch, name, (many[:40], False), (many, True))
-    assert code == 1
-    assert found["said"].endswith(f"{CUT}, so rerun with --page 100 to measure this list")
+def test_a_list_that_fills_one_page_exactly_measures_nothing(monkeypatch, name) -> None:
+    code, found = _paging(monkeypatch, name, SAME, SAME, page=3)
+    assert code == 1 and (found["same"], found["measured"]) == (True, False)
+    assert found["said"] == (
+        "3 rows in pages of 3 and 3 read whole, the same, and 3 rows a page reads them in one "
+        "page, which measures nothing"
+    )
+
+
+MANY = [str(n) for n in range(250)]
+
+
+@pytest.mark.parametrize("name", ["orders", "activities"])
+@pytest.mark.parametrize(
+    ("kept", "total", "page", "ending"),
+    [
+        (40, 250, 1, "so rerun with --page 100 to measure this list"),
+        # Pages of 100 cut short again name the same page, and say a rerun may be cut short.
+        (
+            200,
+            250,
+            100,
+            "so rerun with --page 100, though no page of at most 100 that measures this list "
+            "reads it in fewer requests than pages of 100, so the rerun may be cut short again",
+        ),
+        # A page smaller than the one cut short, which reads the list in as few requests.
+        (
+            49,
+            50,
+            50,
+            "so rerun with --page 49, though no page of at most 100 that measures this list "
+            "reads it in fewer requests than pages of 50, so the rerun may be cut short again",
+        ),
+    ],
+)
+def test_a_list_cut_short_in_pages_names_a_page_of_at_most_100(
+    monkeypatch, name, kept, total, page, ending
+) -> None:
+    paged, whole = (MANY[:kept], False), (MANY[:total], True)
+    code, found = _paging(monkeypatch, name, paged, whole, page=page)
+    assert code == 1 and found["said"].endswith(f"{CUT}, {ending}")
 
 
 @pytest.mark.parametrize(
     ("nth", "said"),
     [
-        (1, f"orders: 1 rows in pages of 1 and 2 read whole, {CUT}, so rerun with --page 1"),
+        (
+            1,
+            f"orders: 1 rows in pages of 1 and 2 read whole, {CUT}, so rerun with --page 1, though",
+        ),
         (2, "orders: 2 rows in pages of 1 and 1 read whole, unmeasured: the whole read was cut"),
     ],
 )

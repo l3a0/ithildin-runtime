@@ -29,12 +29,14 @@ stops it nor loses what it found:
    account's orders and activities with pages of `--page` rows, 1 unless
    given, and once with whole pages, and compares the rows. A list counts only
    where both its reads are whole and the account holds more rows than one
-   small page. An id that either read holds twice is a difference, whatever
-   else the read says, since that is how a broken paging rule shows. A read
-   cut short, by the call's deadline or its size limit, leaves its list
-   unmeasured and fails the step. The list's line then names how many rows
-   each read kept and a `--page` of at most 100 to rerun with, or none where
-   the whole read was cut short, since the list's length is then unknown.
+   small page. A broken paging rule is a difference, whatever else the read
+   says: an id that either read holds twice, or rows a read cut short kept
+   that are not the first rows of the other read. Otherwise a read cut short,
+   by the call's deadline or its size limit, leaves its list unmeasured and
+   fails the step. The list's line then names how many rows each read kept
+   and a `--page` of at most 100 to rerun with. It names none where the whole
+   read was cut short, since the list's length is then unknown, or where the
+   list holds one row or none, which no page measures.
 4. **`release`** ends a run that left no record of its end, once each of its
    orders is settled. It looks each order a crash left unsettled up, through
    `OrderPath.settle`, which sends nothing, and journals the end once however

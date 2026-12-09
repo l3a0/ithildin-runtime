@@ -744,16 +744,22 @@ def _compared(
     1. An id that either read holds twice is a difference, whatever `whole` says. The
        adapter keeps a page that repeats an id, and a repeat is how a broken paging rule
        shows, which a larger page can hide, so the line names no page to rerun with.
-    2. Otherwise a read that is not whole leaves the list unmeasured, with `None` for
+    2. Otherwise, where a read is not whole, the rows it kept are compared with the same
+       number of rows at the start of the other read, since both list oldest first. Where
+       they differ, a row is missing or out of place, which is a difference too.
+    3. Otherwise a read that is not whole leaves the list unmeasured, with `None` for
        whether the two are the same. A read cut short by the call's deadline or its size
-       says nothing about the paging rules. Where only the read in pages was cut short,
-       the line names the largest page, of at most `RERUN_PAGE`, that still reads the
-       list in more than one page. Where the whole read was cut short, the list's length
-       is unknown, so it names none.
-    3. Otherwise the two are compared, and a list that fits in one page measures nothing.
+       says nothing more about the paging rules. Where only the read in pages was cut
+       short, the line names the largest page, of at most `RERUN_PAGE`, that still reads
+       the list in more than one page, and says where no such page reads it in fewer
+       requests than `page` did. Where the whole read was cut short, the list's length
+       is unknown, so it names none, and a list of one row or none fits in one page of
+       any size, so it names none either.
+    4. Otherwise the two are compared, and a list that fits in one page measures nothing.
     """
     said = f"{len(rows)} rows in pages of {page} and {len(all_rows)} read whole"
     paged_twice, whole_twice = _twice(rows), _twice(all_rows)
+    broken = "so the broker broke a paging rule, which a rerun with a larger page can hide"
     if paged_twice is not None or whole_twice is not None:
         if paged_twice is not None and whole_twice is not None:
             which = f"each read holds an id twice, {paged_twice} in pages and {whole_twice} whole"
@@ -761,12 +767,23 @@ def _compared(
             which = f"the read in pages holds {paged_twice} twice"
         else:
             which = f"the whole read holds {whole_twice} twice"
-        return (
-            f"{said}, not the same: {which}, so the broker broke a paging rule, which a "
-            "rerun with a larger page can hide",
-            False,
-            True,
-        )
+        return f"{said}, not the same: {which}, {broken}", False, True
+    if not (paged_whole and all_whole):
+        # The rows the cut read kept, or where both were cut short the rows both kept. A cut
+        # read that kept more rows than the whole one holds a row the other lacks.
+        if all_whole:
+            kept = len(rows)
+        elif paged_whole:
+            kept = len(all_rows)
+        else:
+            kept = min(len(rows), len(all_rows))
+        if rows[:kept] != all_rows[:kept]:
+            return (
+                f"{said}, not the same: the reads disagree within their first {kept} rows, "
+                f"{broken}",
+                False,
+                True,
+            )
     if not all_whole:
         also = ", and so was the read in pages" if not paged_whole else ""
         return (
@@ -783,9 +800,17 @@ def _compared(
                 None,
                 False,
             )
+        rerun = min(RERUN_PAGE, len(all_rows) - 1)
+        if rerun > page:
+            again = " to measure this list"
+        else:
+            again = (
+                f", though no page of at most {RERUN_PAGE} that measures this list reads it in "
+                f"fewer requests than pages of {page}, so the rerun may be cut short again"
+            )
         return (
             f"{said}, unmeasured: the read in pages was cut short, so rerun with "
-            f"--page {min(RERUN_PAGE, len(all_rows) - 1)} to measure this list",
+            f"--page {rerun}{again}",
             None,
             False,
         )
