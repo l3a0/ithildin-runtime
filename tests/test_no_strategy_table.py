@@ -331,6 +331,7 @@ def test_every_worker_but_execution_alarms_naming_the_file_and_ends_with_6(
     assert "Execution serves cancels and the kill switch only where it started" in alarm.reason
     assert f"nothing serves them. Meanwhile, {step}" in alarm.reason
     assert "a pin moved now takes the next session" in alarm.reason
+    assert "the fault is outside the files, and a start of this unit reads" in alarm.reason
     assert "The unit does not restart in this session until a person starts it" in alarm.reason
 
 
@@ -381,6 +382,35 @@ def test_execution_with_no_table_serves_the_switch_alone_from_its_start(
     assert switch._closed is False
     assert switch._run.release == "sha256:pinned"
     assert dict(switch._run.config_hashes) == {DRILL: hashlib.sha256(BROKEN).hexdigest()}
+
+
+def test_execution_with_no_table_on_paper_gives_the_owners_step_at_the_broker(
+    tmp_path, boot, broken, monkeypatch
+) -> None:
+    """Orders from earlier in the session may rest at paper's broker, so the alarm sends there."""
+    from tests.test_commands import _settings_in
+
+    class Recorder:
+        def __init__(self, **kwargs) -> None:
+            self.storage = kwargs["storage"]
+
+        def run(self) -> None:
+            pass
+
+    monkeypatch.setattr(entry, "ReceiveLoop", Recorder)
+    settings = _settings_in(tmp_path, boot, "paper")
+    alarms = Alarms()
+    code = entry.serve(
+        settings, "execution", threading.Event(), StandInClients(), NOON, alerts=alarms
+    )
+    assert code == 0
+    (alarm,) = alarms.alarms
+    assert alarm.cause == f"{STRATEGY_UNLOADED.cause}:execution@paper"
+    assert (
+        "Meanwhile, check the account's orders and positions on the broker's own site"
+        in alarm.reason
+    )
+    assert "so the fault is outside the files, and a restart of execution's unit" in alarm.reason
 
 
 def test_execution_with_no_table_names_no_bytes_for_a_missing_file(
@@ -485,7 +515,7 @@ def test_the_supervisor_alarms_naming_the_file_and_ends_with_6(
     assert f"Meanwhile, {step}" in alarm.reason
     # Its unit reads the pin the session's start resolved, so a new pin takes the next session.
     assert "a pin moved now takes the next session" in alarm.reason
-    assert "The unit does not restart on its own" in alarm.reason
+    assert "The unit does not restart in this session until a person starts it" in alarm.reason
 
 
 def test_the_supervisor_lets_any_other_halt_at_its_build_pass(tmp_path, boot, monkeypatch) -> None:
