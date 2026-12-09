@@ -888,9 +888,10 @@ def test_a_lookup_that_halts_with_the_journal_unread_pages_the_order_as_unanswer
     assert "its sending stored at" in page
     assert "The run halts at 2026-11-04 20:45:00 UTC" in page
     if targets is PAIR:
-        # A cancel the journal holds cannot be read, so the pair's rule does not call it whole.
-        assert "The journal could not be read, so a cancel the platform sent" in page
-        assert "the pair is whole" not in page
+        # The legs' page that follows gives the pair the same rule, so a person is told one thing.
+        (legs,) = [a.reason for a in made.alarms.alarms if a.cause.startswith("execution.legs")]
+        rule = "Where every one is open or fully filled and none has a cancel pending"
+        assert rule in page and rule in legs
 
 
 @pytest.mark.parametrize("targets", [SINGLE, PAIR], ids=["one order", "a pair"])
@@ -912,6 +913,30 @@ def test_a_lookup_left_in_doubt_with_the_journal_then_unread_pages_the_order_onc
     assert causes.index("execution.in-doubt") < causes.index("execution.legs-stand")
     (page,) = in_doubt_pages(made)
     assert FIRST in page.split(". ")[0] and "its sending stored at" in page
+
+
+def test_a_pairs_in_doubt_page_names_a_cancel_the_journal_holds_with_no_answer() -> None:
+    """A leg the read holds `CancelSent` is named as the legs' page names it, so the rule agrees."""
+    made = world(Faults(orders={FIRST: OrderFault.LOSE_ANSWER}), PAIR)
+    made.send_stage()
+    orders = tuple(
+        sorted((o.intent for o in made.view().orders.values()), key=lambda i: i.client_order_id)
+    )
+    entry = SimpleNamespace(state=OrderState.CANCEL_SENT, sent_at=DECIDED)
+    read = SimpleNamespace(orders={FIRST: entry, SECOND: SimpleNamespace(state=None)})
+    SendStage._page_in_doubt(
+        SimpleNamespace(_account=made.account),  # type: ignore[arg-type]
+        orders,
+        0,
+        read,  # type: ignore[arg-type]
+        "the lookups ended",
+        lambda: None,
+        SimpleNamespace(at=DECIDED),  # type: ignore[arg-type]
+        SimpleNamespace(paged=set()),  # type: ignore[arg-type]
+    )
+    page = in_doubt_pages(made)[-1]
+    assert f"The platform sent or tried to send a cancel of {FIRST}" in page
+    assert "the pair is whole" not in page
 
 
 def test_a_lookup_that_settles_the_order_and_then_halts_pages_no_order_in_doubt(

@@ -1191,7 +1191,9 @@ class SendStage:
         It goes through the account's queue, so one that cannot be sent is tried
         at each later settle, and it goes once for each order. Where `view` is
         None, the journal could not be read, and the order's `sending` comes from
-        `last`, an earlier read, where there is one.
+        `last`, an earlier read, where there is one. A pair's step names each leg
+        the journal read holds `CancelSent`, as the legs' page from `_failed` does,
+        so the two pages give one pair one rule.
         """
         order = orders[place]
         name = order.client_order_id
@@ -1201,8 +1203,15 @@ class SendStage:
         seen = view if view is not None else last
         found = None if seen is None else seen.orders.get(name)
         sent_at = None if found is None else found.sent_at
-        unread = view is None
-        said = _in_doubt_words(order, orders, sent_at, pair.at, reason, stopping, looked, unread)
+        pending = [
+            o.client_order_id
+            for o in orders
+            if o.strategy == order.strategy
+            and view is not None
+            and (leg := view.orders.get(o.client_order_id)) is not None
+            and leg.state is OrderState.CANCEL_SENT
+        ]
+        said = _in_doubt_words(order, orders, sent_at, pair.at, reason, stopping, looked, pending)
         step, rest = said
         self._account.alarm(IN_DOUBT(f"{self._account.site(step)}. {rest}", scope=name), report)
 
@@ -1828,7 +1837,7 @@ def _in_doubt_words(
     reason: str,
     stopping: bool,
     looked: bool = True,
-    unread: bool = False,
+    unanswered: list[str] | None = None,
 ) -> tuple[str, str]:
     """The step and the rest of the page on an order the send stage's lookups left in doubt.
 
@@ -1839,9 +1848,8 @@ def _in_doubt_words(
     the plan and cancels the order where a lookup finds it working and its
     partner was not sent. Where no lookup was made, because the journal could not
     be read after the send, it says so. Where the order's `sending` was not read,
-    the halt is counted from the send rather than named as a clock time. `unread`
-    says the journal could not be read, so the pair's rule cannot rest on a
-    cancel the journal may hold.
+    the halt is counted from the send rather than named as a clock time.
+    `unanswered` names each leg whose cancel the journal holds with no answer.
     """
     name = order.client_order_id
     sessions = load_sessions()
@@ -1865,7 +1873,7 @@ def _in_doubt_words(
         names = [leg_name(o, o.client_order_id) for o in legs]
         step = (
             f"Look up {name} by its client order id on the broker's site, and follow this rule "
-            f"for its pair. {_by_hand(names, at, unread=unread)}"
+            f"for its pair. {_by_hand(names, at, unanswered)}"
         )
     if not looked:
         rest = (
