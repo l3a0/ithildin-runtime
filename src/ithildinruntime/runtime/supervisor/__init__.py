@@ -46,24 +46,24 @@ One start runs in this order.
    check pages when reports stop.
 8. It stores the run's stop once every stage has a result for every decision,
    monitoring has recorded every ping-only entry, and, outside a backtest,
-   every blob a stored halt of the run names is stored, as `marks` says, the
-   run's end has passed by `STOP_AFTER_CLOSE`, and the outcome match has run at or
-   after `IN_FLIGHT_AFTER_CLOSE` past the close. The run's end is the later of its
-   session's close and its last ping-only entry, so a holiday's run ends after
-   its ping and an early close's after the full day's ping. The first holds
-   only once execution's read after the close, `execution/close`, a stage of
-   the table, has a result at the session's last decision, a read that halted
-   included, as design.md's `## Decisions` entry 13 of 2026-12-01 rules, and
-   the daily report, `monitoring/report`, and the comparison with a replay of
-   the same day, `monitoring/replay`, have one too. Outside a backtest it
+   every blob a stored halt of the run names is stored, as `marks` says, a halt
+   an instance waiting on another's claim stored beside a send result included,
+   the run's end has passed by `STOP_AFTER_CLOSE`, and the outcome match has
+   run at or after `IN_FLIGHT_AFTER_CLOSE` past the close. The run's end is the
+   later of its session's close and its last ping-only entry, so a holiday's
+   run ends after its ping and an early close's after the full day's ping. The
+   first holds only once execution's read after the close, `execution/close`, a
+   stage of the table, has a result at the session's last decision, a read that
+   halted included, as design.md's `## Decisions` entry 13 of 2026-12-01 rules,
+   and the daily report, `monitoring/report`, and the comparison with a replay
+   of the same day, `monitoring/replay`, have one too. Outside a backtest it
    first reads the run's halt, and stores the stop only where the store answers
-   that there is none. Where the run's halt could not be stored, a
-   halt of each strategy stands in for it, and where none of those can be
-   stored either, the supervisor stays up and tries again on each tick. Outside
-   a backtest a start first looks for one naming its run, and stores the run's
-   halt from it and ends with 3, and halts the run where those halts cannot be
-   read. The stop reads them again, and stores no stop and ends with 1 where it
-   cannot.
+   that there is none. Where the run's halt could not be stored, a halt of each
+   strategy stands in for it, and where none of those can be stored either, the
+   supervisor stays up and tries again on each tick. Outside a backtest a start
+   first looks for one naming its run, and stores the run's halt from it and
+   ends with 3, and halts the run where those halts cannot be read. The stop
+   reads them again, and stores no stop and ends with 1 where it cannot.
 9. A result still missing `STALL_AFTER_CLOSE` past the close, a blob a stored
    halt names that is still not stored or a result that cannot be read that
    long past the close, an outcome match
@@ -636,19 +636,22 @@ class Supervisor:
                 self._report_ready()
                 self._check(record=last is not None and now >= last and not self._matched(last))
             missing = self._missing(plan.run, stages, decisions, first_open)
+            stored = [(s, at) for s in stages for at in decisions[: first_open[s]]]
             # A backtest runs no hold after an unclean stop, so its stop waits for no mark.
-            owed = (
-                marks.owed((s, at) for s in stages for at in decisions[: first_open[s]])
-                if self._trading
-                else []
-            )
+            owed = marks.owed(stored) if self._trading else []
             unrecorded = self._unrecorded(plan.run, unrecorded)
-            if (
+            ready = (
                 not missing
                 and not owed
                 and not unrecorded
                 and (not self._trading or (now >= end + STOP_AFTER_CLOSE and self._matched(last)))
-            ):
+            )
+            if ready and self._trading:
+                # A waiting instance's halt may land after its decision's send result, so it is
+                # read only once nothing else keeps the stop out, as `marks` says.
+                owed = marks.waits(stored)
+                ready = not owed
+            if ready:
                 return self._stop(plan, stages, decisions)
             # Each counts from its own time: a missing result from the close, and a ping-only
             # entry monitoring has not recorded from that entry.

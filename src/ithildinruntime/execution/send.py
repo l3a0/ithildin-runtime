@@ -190,6 +190,7 @@ from ithildinruntime.core import (
     require_quote,
     result_key,
     to_utc,
+    wait_halt_key,
 )
 from ithildinruntime.core.broker_step import leg_name, pair_step, pulled_step
 from ithildinruntime.journal import DOUBTFUL, NOT_SENT, DecisionEntry, View
@@ -521,7 +522,7 @@ class SendStage:
             return
         if runner is None:
             self._taken(key, at, report, ended=False)
-        self._wait_on(key, at, report)
+        self._wait_on(decision, key, at, report)
         self._take_over(decision, key, at, report)
 
     def _found(self, key: str) -> tuple[bool, Claim | None]:
@@ -532,12 +533,14 @@ class SendStage:
             return False, None
         return data is not None, None if data is None else read_claim(data)
 
-    def _wait_on(self, key: str, at: datetime, report: Progress) -> None:
+    def _wait_on(self, decision: StageDecision, key: str, at: datetime, report: Progress) -> None:
         """Wait while the claim's runner is alive, and return once it is gone.
 
         A runner gone at once returns after one read of the stored result. Otherwise it
-        stores nothing. It reads the day's loss once, firing the stop only on a
-        reading past it, since a live runner may be sending well. A result
+        reads the day's loss once, firing the stop only on a reading past it,
+        since a live runner may be sending well. It stores nothing, unless that
+        reading halted while the process holds a blob S3 has not stored, such as
+        the firing's `stop.json`, as `_wait_halt` says. A result
         stored ends the wait with `_Stored`, whether or not the runner lives, as
         the loop keeps what is stored. A stop asked ends it with `Stopped`.
 
@@ -557,10 +560,14 @@ class SendStage:
             self._account.loss(
                 where, self._strategies, report, after=f"{key} holds a live call's claim"
             )
-        except Halt:
+        except Halt as halt:
             # An unread loss, an outage and a firing each page or are journaled where they
-            # need to, and the runner reads the fired stop before its next order.
-            pass
+            # need to, and the runner reads the fired stop before its next order. The latch's
+            # create of `stop.json` waits out the store's deadline with no report, and so may
+            # the record's, so a report on each side keeps the loop's heartbeat going.
+            report()
+            self._wait_halt(decision, halt, at)
+            report()
         started = self._clock.monotonic()
         alarmed: float | None = None
         held: datetime | None = None
@@ -588,6 +595,30 @@ class SendStage:
             report()
             if report.wait_for_stop(POLL):
                 raise Stopped(f"asked to stop while waiting on the claim at {key}")
+
+    def _wait_halt(self, decision: StageDecision, halt: Halt, at: datetime) -> None:
+        """Store `halt` at the decision's `wait_halt_key` where the process holds an unstored blob.
+
+        The wait ends with the runner's result, so this instance's halt is never
+        the decision's. Where the process holds a blob S3 has not stored, such
+        as a firing whose journal entry and `stop.json` were both refused, the
+        record names each, and the supervisor's stop waits until every one lands,
+        as `runtime.supervisor.marks` says. Where it holds none, nothing is stored.
+
+        It is written through `Storage.hold_create`, so a record S3 refuses is held
+        too: every later halt names it, the receive loop retries it and keeps the
+        process alive until it lands. Its error is swallowed, because one raised
+        here would be stored as the decision's send result, in place of the
+        runner's whenever it landed first.
+        """
+        if not self._storage.unstored():
+            return
+        key = wait_halt_key(self._deployment, self._run.run, at)
+        try:
+            self._storage.hold_create(key, encode(decision.halted(halt)))
+        except Exception:
+            # Held, retried and paged by the store, as above.
+            pass
 
     def _held_until(self, at: datetime, report: Callable[[], None]) -> datetime | None:
         """Until when the wait holds its page, or `None` where it pages now.

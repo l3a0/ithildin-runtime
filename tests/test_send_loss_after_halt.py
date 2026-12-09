@@ -28,6 +28,7 @@ from ithildinruntime.core import (
     RECOVER_STAGE,
     RISK_SECTION,
     RISK_STAGE,
+    SEND_STAGE,
     VALUATION_OUTPUT,
     DecisionResult,
     Halt,
@@ -35,8 +36,11 @@ from ithildinruntime.core import (
     StopState,
     caps_key,
     claim_key,
+    decode,
     loss_stop_key,
     off_switch_key,
+    result_key,
+    wait_halt_key,
 )
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.brokers.faults import EditPosition, Faults
@@ -493,6 +497,68 @@ def test_a_call_waiting_on_a_live_claim_fires_nothing_on_a_loss_it_cannot_read(
     made.store.before = lambda number, op, key: None
     assert stop_kinds(made) == []
     assert not any("loss stop fired" in s or FIRED in s for s in made.alarms.sent[paged:])
+
+
+@pytest.mark.parametrize(
+    "refused",
+    [(), ("journal/", loss_stop_key(ACCOUNT)), ("journal/", loss_stop_key(ACCOUNT), "wait")],
+    ids=["stored", "unstored", "unstored-and-its-halt"],
+)
+def test_a_call_waiting_on_a_live_claim_stores_a_halt_naming_a_firing_s3_refused(
+    tmp_path: Path, refused: tuple[str, ...]
+) -> None:
+    """Its wait ends with execution@2's result, so its own halt goes beside it, for #641.
+
+    The supervisor's stop waits for each blob it names, so a process that dies
+    holding the firing leaves the run stalled, not stopped cleanly.
+    """
+    made = short_then()
+    made.claimed_by(EXECUTION_2)
+    # One `Storage` for the process, as the execution worker builds its account and stages.
+    storage = made.storage()
+    made.account = made.fresh_account(storage=storage)
+    stop = loss_stop_key(ACCOUNT)
+    key = wait_halt_key(DEPLOYMENT, made.run, made.at)
+    prefixes = [key if r == "wait" else r for r in refused]
+    made.store.refuse(*(("create", r) for r in prefixes))
+    refuse = made.store.before
+    polls = Polls(made.clock, step=lambda number: number == 2)
+    # Each call to the store, with how many reports the handler had made by then.
+    calls: list[tuple[str, str, int]] = []
+
+    def before(number: int, op: str, at: str) -> None:
+        calls.append((op, at, polls.reports))
+        refuse(number, op, at)
+
+    made.store.before = before
+    stage = made.sender(runner=ONE, stops=stops_of(tmp_path), storage=storage)
+    with pytest.raises(Stopped):
+        made.send_attempt(stage, polls)
+    made.store.before = lambda number, op, key: None
+    # The wait went on to its polls, and nothing stands as the decision's send result.
+    assert polls.polls == 2 and made.keeper.losses == [made.at]
+    assert result_key(DEPLOYMENT, made.run, made.at, SEND_STAGE) not in made.store.blobs
+    if not refused:
+        assert stop in made.store.blobs and key not in made.store.blobs
+        return
+    assert stop not in made.store.blobs and stop_kinds(made) == []
+    (firing,) = [ref for ref in storage.unstored() if ref.key == stop]
+    if "wait" in refused:
+        # Held as the firing is, so it is retried and the process kept alive until it lands.
+        assert key not in made.store.blobs
+        assert key in [ref.key for ref in storage.unstored()]
+        return
+    # The latch's create of the firing and the halt's each wait out the store's deadline
+    # unreported, so a report on each side keeps the loop's heartbeat going.
+    creates = [n for op, at, n in calls if op == "create" and at in (stop, key)]
+    last_stop = max(n for op, at, n in calls if op == "create" and at == stop)
+    first_key = min(n for op, at, n in calls if op == "create" and at == key)
+    after_key = calls[max(i for i, (op, at, _) in enumerate(calls) if at == key) + 1][2]
+    assert creates and last_stop < first_key < after_key
+    halted = decode(made.store.blobs[key], DecisionResult)
+    assert halted.header.decision_at == made.at and halted.header.stage == SEND_STAGE
+    assert halted.halt is not None and FIRED in halted.halt.reason
+    assert halted.halt.unstored == (firing,)
 
 
 # 15 and 16. A wrong send row builds no broker, and the loss is read all the same.
