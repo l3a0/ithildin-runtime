@@ -1278,7 +1278,7 @@ class SendStage:
         # The path raises an `Outage` only before the broker's call, so the order at `place`
         # was not sent where it is one, unless the stage's lookups met it with the order in doubt.
         doubted = answered in DOUBTFUL
-        before = (isinstance(halt, Outage) and not doubted and not halt.after_call) or unsent
+        before = (isinstance(halt, Outage) and not doubted) or unsent
         down = isinstance(halt, Outage)
         view = None if down else self._read(said, report)
         # Where it was the path's outage, the store that failed may be another than the journal.

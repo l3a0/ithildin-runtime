@@ -515,8 +515,9 @@ class Unstored:
         It is kept before the first try, so no error can lose it. An order in
         doubt alarms at once, ahead of its entry, unless `paged` is false, as
         for the send stage, which looks the order up and pages once its tries
-        end. `answers` names the `cancel` entry an answer to a cancel answers,
-        which its stand-in names too.
+        end, or at once where the journal cannot be read after the send.
+        `answers` names the `cancel` entry an answer to a cancel answers, which
+        its stand-in names too.
         """
         kept = _Kept(name, record, at, sent, answers=answers)
         with self._lock:
@@ -1110,7 +1111,8 @@ class OrderPath:
         where the path does not expect it. A `Halt` raised once the broker's
         call went out has `after_call` set, since the broker may hold the order.
         An order in doubt pages at once unless `paged` is false, as for the send
-        stage, which looks the order up and pages once its tries end.
+        stage, which looks the order up and pages once its tries end, or at
+        once where the journal cannot be read after the send.
         """
         self._one_account()
         self._shared.settle(self._report)

@@ -996,18 +996,50 @@ def test_a_stop_after_one_strategys_single_order_names_no_partner_and_sends_no_o
     assert theirs not in page
 
 
-def test_a_stop_with_the_journal_unread_names_the_later_leg_not_sent(monkeypatch) -> None:
+@pytest.mark.parametrize("ends", ["a stop", "an unread quote check", "an aged quote"])
+def test_a_plan_ended_after_a_lookup_with_the_journal_unread_names_the_later_leg_not_sent(
+    monkeypatch, ends: str
+) -> None:
     """The stage never handed the second leg to the path, so the page says so, not "not known"."""
     made = world(Faults(orders={FIRST: Late(2)}), PAIR)
-    real = SendStage._failed
 
-    def failed(self, path, orders, place, halt, sent, report, pair, *args, **kwargs):
+    def refuse() -> None:
         made.store.before = lambda number, op, key: _refuse(key)
-        return real(self, path, orders, place, halt, sent, report, pair, *args, **kwargs)
 
-    monkeypatch.setattr(SendStage, "_failed", failed)
+    if ends == "a stop":
+        real = SendStage._failed
+
+        def failed(self, *args, **kwargs):
+            refuse()
+            return real(self, *args, **kwargs)
+
+        monkeypatch.setattr(SendStage, "_failed", failed)
+    elif ends == "an unread quote check":
+        lasting = SendStage._still_lasting
+
+        def still_lasting(self, *args, **kwargs):
+            refuse()
+            return lasting(self, *args, **kwargs)
+
+        monkeypatch.setattr(SendStage, "_still_lasting", still_lasting)
+    else:
+        real_aged, after = SendStage._aged, SendStage._still_lasting
+        inside: list[bool] = []
+
+        def aged(self, snapshot, view, rest):
+            if not inside:
+                return real_aged(self, snapshot, view, rest)
+            refuse()
+            return "a quote would not last its plan", False
+
+        def checked(self, *args, **kwargs):
+            inside.append(True)
+            return after(self, *args, **kwargs)
+
+        monkeypatch.setattr(SendStage, "_aged", aged)
+        monkeypatch.setattr(SendStage, "_still_lasting", checked)
     report = Waits()
-    report.stopped = True
+    report.stopped = ends == "a stop"
     result = made.send_stage(report=report)
     assert result.halt is not None
     assert f"{FIRST} acknowledged" in result.halt.reason
