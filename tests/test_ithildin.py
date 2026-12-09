@@ -421,9 +421,13 @@ def test_a_halt_clear_waits_when_the_runs_cannot_be_listed() -> None:
     store = store_with_halt()
     put(store, *_cap("2026-12-01"))
     real = store.list
+    failed: list[str] = []
 
     def listing(prefix: str, after: str | None) -> list[str]:
-        if prefix == "runs/shadow/":
+        # Only the clear's first read of recent runs fails, so the release check's own read,
+        # which comes after it, cannot be what refuses.
+        if prefix == "runs/shadow/" and after is not None and not failed:
+            failed.append(prefix)
             raise StoreUnavailable(prefix, "503: no answer")
         return real(prefix, after)
 
