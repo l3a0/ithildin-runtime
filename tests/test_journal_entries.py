@@ -45,6 +45,7 @@ from ithildinruntime.journal import (
     REASON_LIMIT,
     AbandonedEntry,
     AckEntry,
+    BreakerReleaseEntry,
     CancelAnswerEntry,
     CancelEntry,
     CancelledEntry,
@@ -211,6 +212,8 @@ SAMPLES: tuple[Record, ...] = (
     StrategyOnEntry(CHAN, '"off-1"', AT, "its data is mended", BY),
     SwitchPullNamedEntry('"switch-3"', AT, "drill-a", "0f" * 16, True, "a drill", BY),
     SwitchClearNamedEntry('"switch-3"', AT, "drill-a", "0f" * 16, "the drill is done", BY),
+    BreakerReleaseEntry("broker", "paper", "2026-10-01", 1, AT, None, "three lists timed out"),
+    BreakerReleaseEntry("store", "paper", "2026-10-01", 3, AT, 9, "a person cleared the hold"),
     SuiteEntry("paper", "2026-10-01", AT, 3, (planned(1, 1, GLD, SUITE, at=AT),), CHAN),
     SuiteEndEntry(4, True, "every order of the run ended, read at the broker"),
 )
@@ -221,7 +224,7 @@ SUITE_RUN, SUITE_END = SAMPLES[-2], SAMPLES[-1]
 
 def test_every_kind_has_a_sample() -> None:
     assert {kind_of(record) for record in SAMPLES} == set(KINDS)
-    assert len(KINDS) == 40
+    assert len(KINDS) == 41
 
 
 # Acceptance 1: each kind there and back.
@@ -295,6 +298,7 @@ def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
         StrategyOnEntry(CHAN, '"off-1"', AT, "its data is mended", BY),
         SwitchPullNamedEntry('"switch-3"', AT, "drill-a", "0f" * 16, True, "a drill", BY),
         SwitchClearNamedEntry('"switch-3"', AT, "drill-a", "0f" * 16, "the drill is done", BY),
+        BreakerReleaseEntry("store", "paper", "2026-10-02", 1, AT, None, "a read answered"),
     ]
     # A cancel by the broker's id of the unmatched order "x1", and the answer that settles it.
     row = len(given) + 1
@@ -689,6 +693,27 @@ BIG = b"x" * RAW_LIMIT
         (HoldEntry("chan/a-b-20261001T194000Z-1", "r"), "it names no account halt's firing"),
         (HoldEntry("a-b-1-1", "r"), "it names no account halt's firing"),
         (HoldEntry("execution-book_differs-20261001T194000Z-1", ""), "it gives no reason"),
+        *(
+            (dataclasses.replace(release, **changes), past)
+            for release in (BreakerReleaseEntry("broker", "p", "2026-10-01", 1, AT, None, "r"),)
+            for changes, past in (
+                ({"breaker": "store"}, None),
+                ({"count": 2, "clear": 1}, None),
+                ({"reason": "r" * 1_000}, None),
+                ({"breaker": "feed"}, "it names no breaker of the order path's"),
+                ({"breaker": ""}, "it names no breaker of the order path's"),
+                ({"breaker": "Broker"}, "it names no breaker of the order path's"),
+                ({"deployment": ""}, "it names no session's deployment and run"),
+                ({"deployment": "a/b"}, "it names no session's deployment and run"),
+                ({"run": ""}, "it names no session's deployment and run"),
+                ({"run": ".."}, "it names no session's deployment and run"),
+                ({"count": 0}, "it names the count 0, which no release is"),
+                ({"count": -1}, "it names the count -1, which no release is"),
+                ({"clear": 0}, "it names entry 0, which no journal holds"),
+                ({"reason": ""}, "it gives no reason"),
+                ({"reason": "r" * 1_001}, "its reason has 1001 characters, more than 1000"),
+            )
+        ),
         *(
             (dataclasses.replace(answer, answers=number), past)
             for answer in (cancelled(NAME, 1), cancel_refused(NAME, 1), cancel_answer(NAME, 1))
@@ -1141,6 +1166,19 @@ def _committed() -> list[tuple[Record, datetime]]:
             CHAN,
         ),
         SuiteEndEntry(83, False, "the run sent nothing"),
+        # A breaker on the store released the halt it stored, the session's first release,
+        # appended after entry 84 so no earlier entry is written again. #511's breakers write
+        # it, and this release reads it first. It moves no order or the book.
+        BreakerReleaseEntry(
+            "store",
+            "fixture",
+            "2026-10-02",
+            1,
+            t(85) - timedelta(seconds=90),
+            None,
+            "3 calls in a row failed, the last a lease read past its deadline; a journal read "
+            "answered",
+        ),
     ]
     return [(record, t(n)) for n, record in enumerate(records, start=1)]
 
@@ -1229,8 +1267,9 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
     # and move nothing either, a hold comes next and moves nothing, and a cancel by the
     # broker's id of the unmatched order at entry 53 comes next, settled by its answer, and
     # ends no hold. A person's pull and clear of the kill switch, a strategy switched off and on,
-    # a person's pull and clear of the switch by name, and a suite run that sends nothing and
-    # its end come last, and leave no pull standing and move nothing.
+    # a person's pull and clear of the switch by name, a suite run that sends nothing and its
+    # end, and the store's breaker's first release of the session come last, and leave no pull
+    # standing and move nothing.
     # The clear of the unmatched record at entry 51 releases nothing, because the fixture holds
     # no hard caps, so the book still halts on it and says why.
     late, stood = afterwards["lost"]["order"], afterwards["cancelled"]["order"]
@@ -1244,6 +1283,9 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
         ],
         "holds": dict(whole.holds),
         "pulls": {name: list(seqs) for name, seqs in standing_pulls(whole.persons.items()).items()},
+        "breaker_releases": [
+            [seq, one.breaker, one.count] for seq, one in whole.breaker_releases.items()
+        ],
         "cash": format(whole._cash, "f"),
         "records": list(whole.records),
         "unmatched": [[one.seq, one.kind, one.name] for one in whole.unmatched],

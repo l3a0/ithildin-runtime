@@ -55,6 +55,7 @@ from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.order_path import Asked, OrderPath
 from ithildinruntime.execution.send import SendStage
 from ithildinruntime.journal import (
+    BreakerReleaseEntry,
     ClearEntry,
     DecisionEntry,
     Journal,
@@ -738,6 +739,26 @@ def test_a_persons_entries_between_recovers_book_and_the_sync_move_no_book() -> 
         StrategyOffEntry("idle", '"off-1"', now, "a fault in its data", BY),
         StrategyOnEntry("idle", '"off-1"', now, "its data is mended", BY),
     ):
+        _, view = writer.record(view, entry, now)
+    result = made.send_stage()
+    assert result.halt is None, result.halt.reason
+    assert made.submits() == gates_names(made)
+
+
+def test_another_instances_breaker_release_between_recovers_book_and_the_sync_moves_no_book() -> (
+    None
+):
+    """A release another instance's breaker journals mid-decision halts no strategy's send.
+
+    #511's breakers write the kind, and this release reads it first. A retry's second entry of
+    one release is let through as well, since neither moves a book.
+    """
+    made = world()
+    made.ready(close_of(FULL), PAIR)
+    writer = Journal(made.store, ACCOUNT, "c" * 32)
+    view, now = writer.view(), made.clock.now()
+    release = BreakerReleaseEntry("broker", DEPLOYMENT, made.run, 1, now, None, "a list answered")
+    for entry in (release, release):
         _, view = writer.record(view, entry, now)
     result = made.send_stage()
     assert result.halt is None, result.halt.reason

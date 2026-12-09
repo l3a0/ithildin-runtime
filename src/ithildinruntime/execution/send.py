@@ -2169,21 +2169,28 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
     """Halt where the journal after the sync differs from the broker, or another writer moved it.
 
     Between recover's book and this sync's `read` entry the journal may hold
-    reads, the loss stop's entries and a person's entries alone, since anything
-    else moved the book after recover stored it. Another thread's firing may land
-    there, and so may a person's `clear`, switch or switch-off through the
-    `ithildin` tool, and a contract-suite run's `suite_end`, which a person's
-    release may write and which moves no book. None of a person's kinds moves a
-    book recover stored: a `clear` releases only an unmatched entry or a dispute, and recover's book
+    reads, the loss stop's entries, a person's entries and a breaker's releases
+    alone, since anything else moved the book after recover stored it. Another
+    thread's firing may land there, and so may a person's `clear`, switch or
+    switch-off through the `ithildin` tool, a contract-suite run's `suite_end`,
+    which a person's release may write and which moves no book, and a
+    `breaker_release`, which another instance's breaker may write and which
+    moves no book either. None of a person's kinds moves a book recover
+    stored: a `clear` releases only an unmatched entry or a dispute, and recover's book
     halts while either stands, and the send reads the kill switch and each
     strategy's off switch before each order. So a strategy switched off in this
     window leaves the other strategies sending.
     """
     latch, persons, ended = view.stop.entries, view.persons, set(view.suite_ends.values())
+    released = view.breaker_releases
     if moved := [
         n
         for n in range(recovered + 1, seq)
-        if n not in view.reads and n not in latch and n not in persons and n not in ended
+        if n not in view.reads
+        and n not in latch
+        and n not in persons
+        and n not in ended
+        and n not in released
     ]:
         raise Halt(
             f"entries {', '.join(map(str, moved))} came after the book recover stored, and before "
