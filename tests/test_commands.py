@@ -803,6 +803,7 @@ def test_the_supervisors_command_wires_its_environment(tmp_path: Path, boot: Pat
     assert made._store._bucket == "ithildin-runtime-shadow" and made._timer is timer
     assert made._wait == stop.wait
     assert dict(made._schedules) == dict(ENVIRONMENTS["shadow"].deployment.schedules)
+    # Every 20 minutes from 10:00 to 15:40 New York time on a full day.
     assert len(made._schedules["drill_rest"]) == 18
     # It reports to its own deployment's session-ready check.
     assert made._ready._deployment == "shadow"

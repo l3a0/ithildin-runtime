@@ -476,8 +476,11 @@ def _racing(
     """Run A, inside whose wait for the decision a run B starts 3 s later and is journaled.
 
     Both start before the decision, so both wait for it, and both take the second after it as
-    their start. With `own_start`, B takes a start of its own 2 s later, so its entry differs
-    from A's and only the check that A makes again on the view it journals on refuses A.
+    their start. Two runs of one release always share that start, and so their whole entry, so
+    the check for a run another process journaled refuses A, and that is what an operator sees.
+    With `own_start`, a stub gives B a start 2 s later, standing in for an entry that differs in
+    some other field, such as the strategy its stress record names under another release. Only
+    the check that A makes again on the view it journals on then refuses A.
     """
     a, b = a or suite(made), suite(made)
     found = a._decision
@@ -607,9 +610,20 @@ def test_a_second_sell_of_the_one_share_held_is_refused_and_leaves_the_account_f
     out = io.StringIO()
     code, _ = _racing(made, "sell", to_end=True, a=suite(made, out=out))
     assert code == 2 and len(made.view().suites) == 2
-    assert "has not ended" in out.getvalue() or "has no record of its end" in out.getvalue()
+    assert "has not ended" in out.getvalue()
     decided(made, after(FULL, 2))
     assert made.view().account_book.positions_by_strategy.get(SUITE, {}) == {}
+
+
+def test_a_second_sell_started_before_the_same_decision_is_refused_as_the_same_run() -> None:
+    made = world(Faults(cancels={ID: CancelFault.REFUSE}))
+    assert bought(made) == 1
+    decided(made, after(FULL))
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=4)
+    out = io.StringIO()
+    code, _ = _racing(made, "sell", to_end=True, a=suite(made, out=out), own_start=False)
+    assert code == 2 and "another process journaled this run" in out.getvalue()
+    assert len(made.view().suites) == 2
 
 
 class _Failing:
