@@ -584,7 +584,8 @@ def test_4_a_send_stage_taken_over_before_any_broker_read_is_not_compared(
 
     vm, boot = "i-0123456789abcdef0", "6b1e3c2a-0d4f-4a5b-9c8d-7e6f5a4b3c2d"
     here = Runner(vm, boot, "ithildin-execution-1", "a" * 32, 0)
-    # Another boot of this VM, so the claim's runner reads as gone, as after step 8's restart.
+    # Another boot of this VM: a short way to a runner that reads as gone. The drill gets there
+    # through step 8's restart, which tests/test_runner.py's runbook tests follow.
     gone = Runner(vm, "0" + boot[1:], "ithildin-execution-2", "b" * 32, 3)
     (tmp_path / "stops").mkdir()
     made.worker = ExecutionWorker(
@@ -616,7 +617,11 @@ def test_4_a_send_stage_taken_over_before_any_broker_read_is_not_compared(
     assert made.decide(0, before=timedelta(minutes=20)) == at
     sent = made.made.storage.read_result(result_key(DEPLOYMENT, RUN, at, SEND_STAGE), at)
     assert sent.halt is not None
-    assert "whose runner is gone, so this one sends no new order" in sent.halt.reason
+    # The takeover stored this halt itself, rather than failing and quoting it.
+    assert sent.halt.reason.startswith(
+        f"{claim_key(DEPLOYMENT, RUN, at)} holds another call's claim, whose runner is gone, so "
+        "this one sends no new order, and its stage was taken over: "
+    )
     pulled = at + timedelta(minutes=2)
     pull = SwitchPullNamedEntry('"p"', pulled, "claim-wait", "0f" * 16, True, "drill", BY)
     journaled(made, pull, pulled)

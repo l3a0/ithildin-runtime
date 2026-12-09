@@ -316,7 +316,7 @@ def _read_on_the_vm(runner: Runner) -> list[str]:
         ]
     )
     # Each stand-in answers only what step 3 asks of it, so a read of another container or
-    # another file fails here.
+    # another file prints an empty value, which the caller's check of the values fails.
     asked = "docker inspect ithildin-execution-2 --format {{range .Config.Env}}{{println .}}{{end}}"
     stand_ins = (
         f"sudo() {{ [ \"$*\" = '{asked}' ] || exit 9; printf '{env}\\n'; }}; "
