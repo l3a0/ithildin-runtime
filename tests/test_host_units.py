@@ -170,6 +170,33 @@ def test_the_supervisors_stop_outlasts_a_halt_for_every_strategy_with_the_store_
     assert STOP_TIMEOUTS["supervisor"] == 600
 
 
+def test_executions_stop_outlasts_the_send_stages_lookups_and_moves_no_other_wait() -> None:
+    """#580 item 7: execution's unit waits out the send stage's lookups before docker kills it.
+
+    The chain: the stage's bound fits in the loop's stop timeout, which with the loop's last
+    wait on its pages fits in docker's wait, which `_STOP_MARGIN` keeps inside systemd's. The
+    entry stays at or under the supervisor's, so the stop timer's wait does not move.
+    """
+    from ithildinruntime.execution.retrying import BOUND, STOP_TIMEOUT
+    from ithildinruntime.runtime.loop.receive import PAGES_WAIT
+    from ithildinruntime.runtime.units import _STOP_MARGIN
+
+    assert BOUND.total_seconds() < STOP_TIMEOUT
+    execution = STOP_TIMEOUTS["execution"]
+    assert STOP_TIMEOUT + PAGES_WAIT + _STOP_MARGIN <= execution <= STOP_TIMEOUTS["supervisor"]
+    assert STOP_WAITS == 660
+    for files in (SHADOW, CI, host_files(ENVIRONMENTS["paper"])):
+        text = unit_file("execution", files)
+        (timeout,) = setting(text, "TimeoutStopSec")
+        (stop,) = setting(text, "ExecStop")
+        waits = int(re.search(r"--timeout (\d+)", stop).group(1))  # type: ignore[union-attr]
+        assert int(timeout.removesuffix("s")) == execution
+        assert STOP_TIMEOUT + PAGES_WAIT < waits == execution - _STOP_MARGIN
+    # Every other worker keeps its own stop.
+    (other,) = setting(unit_file("alpha"), "TimeoutStopSec")
+    assert other == f"{STOP_TIMEOUTS['worker']}s"
+
+
 def test_the_timers_read_the_release_tables_calendars() -> None:
     assert setting(SHADOW["systemd/ithildin-start.timer"], "OnCalendar") == [timer_calendar()]
     assert setting(SHADOW["systemd/ithildin-stop.timer"], "OnCalendar") == [stop_calendar()]

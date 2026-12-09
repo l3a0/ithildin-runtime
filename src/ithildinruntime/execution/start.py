@@ -388,6 +388,9 @@ class _Paused:
     def wait_for_stop(self, timeout: float) -> bool:
         return self._pause(timeout)
 
+    def stopping(self) -> bool:
+        return self._pause(0.0)
+
 
 def _sleeping(ending: Callable[[], bool]) -> Callable[[float], bool]:
     """A pause that sleeps its seconds and then says whether the process is ending."""

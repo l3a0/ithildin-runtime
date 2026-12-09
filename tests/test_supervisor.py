@@ -489,15 +489,16 @@ def _doubtful(world: World, sent_at: datetime, state: str = "InDoubt") -> str:
 
 
 def _deadline(sent_at: datetime) -> datetime:
-    # #147 item 6: the smaller of 30 minutes and the time left to the cancel cutoff, close−10.
-    return min(sent_at + timedelta(minutes=30), CLOSE - timedelta(minutes=10))
+    # #147 item 6 and #580: the smaller of 5 minutes and the time left to the cancel cutoff,
+    # close−10.
+    return min(sent_at + timedelta(minutes=5), CLOSE - timedelta(minutes=10))
 
 
 @pytest.mark.parametrize(
     ("sent_at", "name"),
     [
-        (DECIDED[TODAY], "thirty minutes come first"),
-        (CLOSE - timedelta(minutes=15), "the cancel cutoff comes first"),
+        (DECIDED[TODAY], "five minutes come first"),
+        (CLOSE - timedelta(minutes=12), "the cancel cutoff comes first"),
     ],
 )
 @pytest.mark.parametrize("step", [-1, 0, 1])
@@ -733,7 +734,7 @@ def test_an_unsettled_cancel_with_no_cancel_time_dates_its_page_from_the_send(
     """A `CancelSent` record with no `cancel_at`, which no fold gives, dates from its sending.
 
     That is where its deadline counts from, the in-doubt limit's start. The send
-    is early enough that 30 minutes from it comes before the cancel cutoff, so
+    is early enough that 5 minutes from it comes before the cancel cutoff, so
     the deadline tells the send apart from the decision and from the 2-minute limit.
     """
     world.opened()
@@ -1726,8 +1727,8 @@ def test_the_release_file_is_never_written_through_a_planted_link(world: World) 
 
 
 def test_the_deadlines_are_the_values_the_issues_wrote() -> None:
-    # #147 item 6, and the two margins past the close #200's plan wrote.
-    assert IN_DOUBT_LIMIT == timedelta(minutes=30)
+    # #147 item 6 as #580 shortened it, and the two margins past the close #200's plan wrote.
+    assert IN_DOUBT_LIMIT == timedelta(minutes=5)
     # #578's ruling of 2026-12-08: a day order's window is 5 minutes.
     assert DAY_ORDER_WINDOW == timedelta(minutes=5)
     # #149's ruling of 2026-11-29, which #513 measures against Alpaca.

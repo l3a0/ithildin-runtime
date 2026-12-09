@@ -73,6 +73,7 @@ from .sessions import BeforeClose, SessionTable, load_sessions, to_utc
 __all__ = [
     "CANCEL_CUTOFF",
     "CANCEL_LIMIT",
+    "IN_DOUBT_LIMIT",
     "KILL_SWITCH_CANCELS",
     "MATCH_EVERY",
     "MATCH_LOOK_BACK",
@@ -92,6 +93,12 @@ __all__ = [
 RUN_RECORD_FORMAT = 1
 CANCEL_CUTOFF = 10
 CANCEL_LIMIT = timedelta(minutes=2)
+# How long an order may stay in doubt, from its `sending`, before the supervisor halts the run:
+# `runtime.supervisor.deadline.in_doubt_deadline` reads it, and the send stage's page on an order
+# its lookups left in doubt names the halt's time from it. One lookup settles whether the broker
+# holds an order of any type, and the send stage looks its own up for 2 minutes, which
+# `execution/retrying.py` bounds.
+IN_DOUBT_LIMIT = timedelta(minutes=5)
 KILL_SWITCH_CANCELS = 3
 # How often the supervisor records a run of the outcome match while nothing moves its position,
 # and how old the newest record may be at a decision or a ping-only entry before monitoring pages.

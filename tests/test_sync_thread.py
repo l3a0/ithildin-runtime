@@ -44,6 +44,7 @@ from ithildinruntime.execution.brokers.faults import (
     Faults,
     ForeignOrder,
     OrderFault,
+    ReadFault,
 )
 from ithildinruntime.execution.sync import LOOKUP_LIMIT, WRITE_LIMIT, changes, read_broker
 from ithildinruntime.execution.sync_thread import (
@@ -630,8 +631,19 @@ def skipped_with_no_broker() -> tuple[SendWorld, SyncPass]:
     return made, sync(made, brokers=Halt("the stage table runs no send stage"))
 
 
+def lost_answer() -> SendWorld:
+    """A run whose first leg's answer is lost, and whose every list of the broker's orders fails.
+
+    So the send stage's lookups of that leg, every 30 seconds for 2 minutes (#580), each
+    fail, and the journal holds it `InDoubt`.
+    """
+    unlisted = dict.fromkeys((("orders", n) for n in range(1, 20)), ReadFault.FAILS)
+    first = order_id(CHAN, DECIDED, 1)
+    return world(faults=Faults(orders={first: OrderFault.LOSE_ANSWER}, reads=unlisted))
+
+
 def skipped_in_doubt() -> tuple[SendWorld, SyncPass]:
-    made = world(faults=Faults(orders={order_id(CHAN, DECIDED, 1): OrderFault.LOSE_ANSWER}))
+    made = lost_answer()
     made.clock.at = DECIDED + timedelta(seconds=60)
     return made, sync(made)
 
@@ -681,7 +693,7 @@ def test_a_pass_starts_where_one_at_its_limit_ends_before_the_next_decision() ->
 def test_a_pass_skips_while_an_order_may_be_with_the_broker_under_no_id() -> None:
     """The first leg's answer is lost, so the journal holds it `InDoubt`, and the pass skips."""
     first = order_id(CHAN, DECIDED, 1)
-    made = world(faults=Faults(orders={first: OrderFault.LOSE_ANSWER}))
+    made = lost_answer()
     assert made.states()[first] == "InDoubt"
     made.clock.at = DECIDED + timedelta(seconds=60)
     before = dict(made.store.blobs)

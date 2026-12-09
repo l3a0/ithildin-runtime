@@ -1956,13 +1956,15 @@ def test_a_halts_reason_is_named_with_its_times_taken_out() -> None:
 
 
 def test_the_dead_man_checks_grace_covers_the_longest_wait_before_a_ping() -> None:
+    from ithildinruntime.execution.retrying import BOUND
     from ithildinruntime.monitoring import WATCH_SILENT_AFTER
     from ithildinruntime.runtime.supervisor.deadline import HEARTBEAT_GRACE, IN_DOUBT_LIMIT
 
-    # A decision's send stage can wait out an order in doubt before monitoring runs, and a
-    # page refused then is pushed again past the claim's limit, so the grace covers both and
-    # the watch's silence. The stage deadlines #11 builds join this sum when they land.
-    longest = IN_DOUBT_LIMIT + CLAIM_LIMIT + timedelta(seconds=WATCH_SILENT_AFTER)
+    # A decision's send stage can wait out an order in doubt before monitoring runs, either to
+    # the run's halt or, as #580 lets it, through its own lookups to its bound, whichever is
+    # later. A page refused then is pushed again past the claim's limit, so the grace covers
+    # both and the watch's silence. The stage deadlines #11 builds join this sum when they land.
+    longest = max(IN_DOUBT_LIMIT, BOUND) + CLAIM_LIMIT + timedelta(seconds=WATCH_SILENT_AFTER)
     assert longest < HEARTBEAT_GRACE
 
 

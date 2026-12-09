@@ -77,7 +77,9 @@ STOP_ASKED = Kind(
 RUN_HALTED = Kind(
     "supervisor.run-halted",
     _ORDER,
-    "An order first journaled `InDoubt`, again once it is in doubt past its limit",
+    "An order in doubt, once the send stage's lookups of it end"
+    " or another caller first journals it `InDoubt`,"
+    " and again once it is in doubt past its limit",
     EXPLAIN,
     Clears.BY_MODE,
 )

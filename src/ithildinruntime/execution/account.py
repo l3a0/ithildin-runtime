@@ -173,6 +173,7 @@ class Account:
         self.alias = account
         self._mode = mode
         self._clock = clock
+        self._pause = pause
         self._measured = measured
         self._shared: Shared | Halt
         patience = Patience(clock, retry, pause)
@@ -201,6 +202,17 @@ class Account:
                 measured=measured,
                 lock=lock,
             )
+
+    def pause(self, seconds: float) -> None:
+        """Wait `seconds` with the pause between two tries of a store, which no stop ends.
+
+        It is `time.sleep` in production, and a test's clock's `wait`.
+        """
+        self._pause(seconds)
+
+    def clock(self) -> Clock:
+        """The clock this account stamps its entries by, `sending`'s `sent_at` included."""
+        return self._clock
 
     def site(self, step: str) -> str:
         """`step`, a person's step at the broker's site, or on shadow, one saying it has none."""

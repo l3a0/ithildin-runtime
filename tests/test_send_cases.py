@@ -271,10 +271,10 @@ def test_a_send_that_raises_is_named_by_the_order_and_the_errors_kind(monkeypatc
     first, second = planned(made)
     real = OrderPath.send
 
-    def send(self, name):
+    def send(self, name, **kwargs):
         if name == second:
             raise RuntimeError("the vendor's own words")
-        return real(self, name)
+        return real(self, name, **kwargs)
 
     monkeypatch.setattr(OrderPath, "send", send)
     result = made.send_attempt()

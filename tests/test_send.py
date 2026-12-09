@@ -967,10 +967,10 @@ def test_a_send_that_raises_after_a_sending_abandons_the_rest_and_names_each_leg
     first, second = gates_names(made)
     real = OrderPath.send
 
-    def send(self, name):
+    def send(self, name, **kwargs):
         if name == second:
             raise RuntimeError("the path broke")
-        return real(self, name)
+        return real(self, name, **kwargs)
 
     monkeypatch.setattr(OrderPath, "send", send)
     result = made.send_attempt()
@@ -986,12 +986,12 @@ def test_a_failing_order_left_approved_is_abandoned_with_the_rest(monkeypatch) -
     first, second = gates_names(made)
     real = OrderPath.send
 
-    def send(self, name):
+    def send(self, name, **kwargs):
         if name == first:
             # The order is approved and journaled so, and then the path breaks.
             self.hold([name])
             raise RuntimeError("the path broke")
-        return real(self, name)
+        return real(self, name, **kwargs)
 
     monkeypatch.setattr(OrderPath, "send", send)
     result = made.send_attempt()
@@ -1030,11 +1030,11 @@ def test_a_failure_whose_journal_cannot_be_read_still_names_its_cause_and_every_
     first, second = gates_names(made)
     real = OrderPath.send
 
-    def send(self, name):
+    def send(self, name, **kwargs):
         if name == second:
             made.store.refuse(("*", "journal/"))
             raise RuntimeError("the path broke")
-        return real(self, name)
+        return real(self, name, **kwargs)
 
     monkeypatch.setattr(OrderPath, "send", send)
     alarms = len(made.alarms.sent)
@@ -1060,10 +1060,10 @@ def test_a_journal_that_turns_unreadable_after_the_abandons_names_each_leg_as_la
     first, second = gates_names(made)
     real = OrderPath.send
 
-    def send(self, name):
+    def send(self, name, **kwargs):
         if name == second:
             raise RuntimeError("the path broke")
-        return real(self, name)
+        return real(self, name, **kwargs)
 
     def before(number: int, op: str, key: str) -> None:
         if op != "create" and key.startswith("journal/") and "abandoned" in made.kinds():
@@ -1194,11 +1194,11 @@ def test_an_outage_the_path_raises_stops_every_write_and_pages_the_legs_once(
     real = OrderPath.send
     tried: list[str] = []
 
-    def send(self, name):
+    def send(self, name, **kwargs):
         if name == second:
             made.store.refuse(("*", "journal/"))
             raise self._outage("the journal could not be read: StoreUnavailable")
-        return real(self, name)
+        return real(self, name, **kwargs)
 
     def abandon(self, name, reason):
         tried.append(name)
@@ -1388,10 +1388,10 @@ def test_an_outage_at_an_abandon_after_a_failed_send_names_a_store(monkeypatch) 
     first, second = gates_names(made)
     real = OrderPath.send
 
-    def send(self, name):
+    def send(self, name, **kwargs):
         if name == first:
             raise Halt("the first leg halted")
-        return real(self, name)
+        return real(self, name, **kwargs)
 
     def abandon(self, name, reason):
         made.store.refuse(("*", "journal/"))
@@ -1418,7 +1418,7 @@ def test_a_first_leg_whose_call_failed_with_the_journal_gone_leaves_the_second_u
     made.ready(close_of(FULL), PAIR)
     first, second = gates_names(made)
 
-    def send(self, name):
+    def send(self, name, **kwargs):
         made.store.refuse(("*", "journal/"))
         raise RuntimeError("the path broke")
 
@@ -1538,7 +1538,7 @@ def test_a_journal_whose_fold_refuses_an_entry_names_its_cause_and_every_leg_in_
     first, second = gates_names(made)
     real = Account.view
 
-    def send(self, name):
+    def send(self, name, **kwargs):
         monkeypatch.setattr(
             Account, "view", lambda *a: (_ for _ in ()).throw(Halt("entry 9 is refused"))
         )

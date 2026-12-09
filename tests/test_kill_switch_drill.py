@@ -21,10 +21,12 @@ import threading
 import time
 from datetime import timedelta
 
+import pytest
+
 from ithildinruntime.core import EventKind, Halt, Retry, kill_switch_key, order_id, result_key
 from ithildinruntime.execution.switch import KillSwitch
 from ithildinruntime.journal import SwitchDoneEntry, record_of
-from ithildinruntime.runtime.loop import Hears, Item, Kept, ReceiveLoop, Table
+from ithildinruntime.runtime.loop import Hears, Item, Kept, ReceiveLoop, Table, receive
 from tests.support.queues import (
     DEPLOYMENT as LOOP_DEPLOYMENT,
 )
@@ -103,11 +105,12 @@ def the_switch(made: SendWorld, account, brokers) -> Counted:
     )
 
 
-def instance(root, name: str, door: SharedDoor, kept: Counted, *, alpha=None, refusing=()):
+def instance(root, name: str, door: SharedDoor, kept, *, alpha=None, refusing=(), stop_timeout=2.0):
     """One instance's receive loop over its own folder, with the kept pass and the shared queue.
 
     `alpha`, where given, is the instance's one stage handler, whose decision
     is ready from the start. `refusing` names keys its store will not create.
+    `stop_timeout` is how long its drain waits for its stage handlers.
     """
     folder = Folder(root / name / "store", root / name / "queues")
     alarms = Alarms()
@@ -140,7 +143,7 @@ def instance(root, name: str, door: SharedDoor, kept: Counted, *, alpha=None, re
         kept=Kept(key=KEY, handler=kept, failed=_kind("failed"), held=_kind("held")),
         tick=0.01,
         extend_every=0.05,
-        stop_timeout=2.0,
+        stop_timeout=stop_timeout,
     )
     return made, alarms, store
 
@@ -291,16 +294,83 @@ def test_a_pull_drained_past_the_receive_count_is_served_only_by_a_start(tmp_pat
     assert not thread_b.is_alive() and failures_b == []
 
 
+@pytest.mark.parametrize("pass_", ["fails", "hangs"])
+def test_a_pull_leaves_a_drain_once_its_pass_is_done_or_capped_whatever_the_stop_timeout(
+    tmp_path, monkeypatch, pass_: str
+) -> None:
+    """#580 item 8: a pull held by a stopping instance waits on its pass, never on a stage.
+
+    Instance A holds the pull while its stage handler runs, as execution's send
+    stage does while it looks up its own order, under a stop timeout far past the
+    bound. Its pass either fails at once, or hangs past the kept handler's own
+    drain cap, which the case shortens. Either way A's drain returns the pull's
+    message while the stage still runs, so instance B serves it inside the bound.
+    """
+    monkeypatch.setattr(receive, "KEPT_DRAIN", 0.5)
+    made = resting()
+    queue = SharedQueue(visibility=30.0)
+    door_a, door_b = queue.consumer(), queue.consumer()
+    door_b.open.clear()
+    started, gate, hold = threading.Event(), threading.Event(), threading.Event()
+
+    def alpha(item, report):
+        started.set()
+        assert gate.wait(30)
+        return None
+
+    switch_a = the_switch(made, made.account, Halt("instance A has no broker in this drill"))
+
+    def kept_a(report) -> bool:
+        if switch_a.calls and pass_ == "hangs":
+            switch_a.calls += 1
+            hold.wait(30)
+            raise Halt("the drill's pass hung")
+        return switch_a(report)
+
+    a, _, _ = instance(tmp_path, "a", door_a, kept_a, alpha=alpha, stop_timeout=60.0)
+    switch_b = the_switch(made, made.fresh_account(), lambda at: made.broker())
+    b, _, _ = instance(tmp_path, "b", door_b, switch_b)
+    thread_a, failures_a = running(a)
+    thread_b, failures_b = running(b)
+    assert until(lambda: started.is_set() and switch_a.calls == 1 and switch_b.calls == 1)
+
+    made.store.put(KEY, b'{"pulled": "drill"}')
+    queue.put(KEY)
+    assert until(lambda: switch_a.calls >= 2)
+    door_b.open.set()
+    stopped_at = time.monotonic()
+    a.stop()
+    assert until(lambda: len(done_entries(made)) == 1, BOUND)
+    assert time.monotonic() - stopped_at < BOUND
+    # A's stage still runs, so only the pass's own end returned the message.
+    assert thread_a.is_alive() and not gate.is_set()
+    assert made.states() == {FIRST: "Cancelled", SECOND: "Cancelled"}
+
+    gate.set()
+    hold.set()
+    thread_a.join(10)
+    b.stop()
+    thread_b.join(10)
+    assert not thread_a.is_alive() and not thread_b.is_alive()
+    assert failures_a == [] and failures_b == []
+
+
 def test_the_bounds_figures_are_the_codes_defaults() -> None:
-    """Rule 10 quotes about 50 and about 80 seconds, which these defaults sum to."""
+    """Rule 10 quotes about 50 and about 80 seconds, which these defaults sum to.
+
+    The 50 starts from the kill switch's own drain cap, which holds whatever stop
+    timeout a loop takes, execution's included.
+    """
     import dataclasses
-    import inspect
     from pathlib import Path
 
     from ithildinruntime.adapters.sqs import LONGEST_WAIT
+    from ithildinruntime.execution.retrying import STOP_TIMEOUT
     from ithildinruntime.runtime.deployment import Environment
 
-    drain = inspect.signature(ReceiveLoop).parameters["stop_timeout"].default
+    drain = receive.KEPT_DRAIN
+    # Execution's loop waits far longer for its stages, and its pass's drain does not.
+    assert drain < STOP_TIMEOUT
     visibility = {f.name: f.default for f in dataclasses.fields(Environment)}["visibility"]
     rerun = {f.name: f.default for f in dataclasses.fields(Kept)}
     assert (drain, LONGEST_WAIT, visibility) == (30.0, 20, 60)

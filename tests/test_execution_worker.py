@@ -711,6 +711,9 @@ class _Quiet:
     def wait_for_stop(self, timeout: float) -> bool:
         raise AssertionError("a history clock waits for nothing")
 
+    def stopping(self) -> bool:
+        return False
+
 
 # The end of the loop
 

@@ -30,6 +30,7 @@ from ithildinruntime.core import (
     REPLAY_OUTPUT,
     REPLAY_STAGE,
     SEND_STAGE,
+    Bar,
     HardCaps,
     Mode,
     Plan,
@@ -40,6 +41,7 @@ from ithildinruntime.core import (
     output_key,
     result_key,
 )
+from ithildinruntime.execution.brokers.faults import Faults
 from ithildinruntime.monitoring import Pages, ReplayResult, ReplayStage
 from ithildinruntime.runtime.loop import Item, ReceiveLoop, Table, routes
 from ithildinruntime.runtime.replay import REPLAY_LIMIT, Replayer, read_by_send
@@ -79,7 +81,8 @@ class Replaying:
 
     `table` is the stage table the run, its replay and the comparison use, test
     1's own unless given. `pipes` is the queue folder `receive` needs, where the
-    store announces each write to the components that read it.
+    store announces each write to the components that read it. `faults`, where
+    given, are the run's broker faults, which its replay never sees.
     """
 
     def __init__(
@@ -90,6 +93,7 @@ class Replaying:
         limit: int = REPLAY_LIMIT,
         table: Table = TABLE,
         pipes: Path | None = None,
+        faults: Faults | None = None,
     ) -> None:
         self.every_session = every_session
         self.table = table
@@ -102,7 +106,7 @@ class Replaying:
         self.made: SetUp = set_up(every_session, root, store, table)
         # The execution worker's alarms, which `receive` expects none of.
         self.worker_alarms = Alarms()
-        self.worker = execution_worker(self.made, self.worker_alarms)
+        self.worker = execution_worker(self.made, self.worker_alarms, faults)
         self.handlers = {
             **self.made.handlers,
             RECOVER_STAGE: self.worker.recover,
@@ -133,16 +137,28 @@ class Replaying:
         )
 
     def decide(
-        self, n: int, caps: HardCaps | None = None, after: timedelta = timedelta(0)
+        self,
+        n: int,
+        caps: HardCaps | None = None,
+        after: timedelta = timedelta(0),
+        before: timedelta = timedelta(0),
     ) -> datetime:
         """Run the decision `n` sessions after the first, with `caps` if given, giving its time.
 
         `after` moves the decision past the session's close, on the same bars, so a second
-        decision of one session reads what the first read.
+        decision of one session reads what the first read. `before` moves it ahead of the
+        close, and the session's own bars with it, so the decision reads them, as a send
+        stage's lookups need a decision ahead of its cancel cutoff (#580).
         """
         days, first = self.made.days, self.made.first
         held = cut(self.every_session, first + n, LOOKBACK)
-        held = replace(held, decision_at=held.decision_at + after)
+        if before:
+            bars = {
+                i: {"1d": (*by["1d"][:-1], _earlier(by["1d"][-1], before))}
+                for i, by in held.bars.items()
+            }
+            held = replace(held, bars=bars)
+        held = replace(held, decision_at=held.decision_at + after - before)
         _caps(self.made.store, caps or caps_on(days[first + n]), self.written)
         _data(self.made.storage, held, table=self.table)
         for name in self.made.order:
@@ -268,3 +284,8 @@ class _At:
 
 # Far past any comparison here, so none pages for its time.
 REPLAY_SLOW = timedelta(hours=1)
+
+
+def _earlier(bar: Bar, by: timedelta) -> Bar:
+    """`bar` as if it ended `by` earlier, and could be known as much earlier."""
+    return replace(bar, end=bar.end - by, knowable_at=bar.knowable_at - by)

@@ -304,9 +304,11 @@ def test_the_takeovers_page_names_the_partner_rejected_and_the_step_after_a_lost
 def test_the_kill_switch_journals_an_order_in_doubt_rejected() -> None:
     decided = close_of(after(FULL)) - timedelta(minutes=20)
     first = order_id(CHAN, decided, 1)
-    made = SendWorld(CLOSES, faults=Faults(orders={first: OrderFault.LOSE_ANSWER}))
+    # Every read of the order list fails, so the send stage's own lookups leave it in doubt.
+    unlisted = dict.fromkeys((("orders", n) for n in range(1, 20)), ReadFault.FAILS)
+    made = SendWorld(CLOSES, faults=Faults(orders={first: OrderFault.LOSE_ANSWER}, reads=unlisted))
     made.ready(decided, {CHAN: {GLD: 3}})
-    made.send_stage()
+    assert made.send_stage().halt is not None
     assert made.states() == {first: "InDoubt"}
     made.faults = Faults(orders={first: OrderFault.REJECT_LATER})
     made.store.put(kill_switch_key(ACCOUNT), b'{"pulled": "drill"}')
