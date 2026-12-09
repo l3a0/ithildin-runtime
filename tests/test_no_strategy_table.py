@@ -331,7 +331,10 @@ def test_every_worker_but_execution_alarms_naming_the_file_and_ends_with_6(
     assert "Execution serves cancels and the kill switch only where it started" in alarm.reason
     assert f"nothing serves them. Meanwhile, {step}" in alarm.reason
     assert "a pin moved now takes the next session" in alarm.reason
-    assert "the fault is outside the files, and a start of this unit reads" in alarm.reason
+    assert (
+        "On a host, where the supervisor did not raise this alarm too, the fault is outside "
+        "the files, and a start of this unit reads them again." in alarm.reason
+    )
     assert "The unit does not restart in this session until a person starts it" in alarm.reason
 
 
@@ -410,7 +413,10 @@ def test_execution_with_no_table_on_paper_gives_the_owners_step_at_the_broker(
         "Meanwhile, check the account's orders and positions on the broker's own site"
         in alarm.reason
     )
-    assert "so the fault is outside the files, and a restart of execution's unit" in alarm.reason
+    assert (
+        "so the fault is outside the files, and a restart of execution's unit reads them again "
+        "in this session." in alarm.reason
+    )
 
 
 def test_execution_with_no_table_names_no_bytes_for_a_missing_file(
@@ -515,7 +521,10 @@ def test_the_supervisor_alarms_naming_the_file_and_ends_with_6(
     assert f"Meanwhile, {step}" in alarm.reason
     # Its unit reads the pin the session's start resolved, so a new pin takes the next session.
     assert "a pin moved now takes the next session" in alarm.reason
-    assert "The unit does not restart in this session until a person starts it" in alarm.reason
+    assert (
+        "A start of this unit alone in this session runs the same release and ends with 6 again"
+        in alarm.reason
+    )
 
 
 def test_the_supervisor_lets_any_other_halt_at_its_build_pass(tmp_path, boot, monkeypatch) -> None:

@@ -1199,9 +1199,10 @@ def _unloaded(settings: Settings, component: str, parts: Parts, unloaded: Halt) 
             "stage, and no new order goes out. Execution serves cancels and the kill switch "
             "only where it started on these files. Where it did not, nothing serves them. "
             f"Meanwhile, {owner_step(worker.mode)}. A release whose strategy files load ends "
-            "this, and a pin moved now takes the next session. Where the supervisor did not "
-            "also end with 6, the fault is outside the files, and a start of this unit reads "
-            "them again. The unit does not restart in this session until a person starts it",
+            "this, and a pin moved now takes the next session. On a host, where the supervisor "
+            "did not raise this alarm too, the fault is outside the files, and a start of this "
+            "unit reads them again. The unit does not restart in this session until a person "
+            "starts it",
             scope=scope,
         )
     )
@@ -1228,8 +1229,8 @@ def supervise(
                 "file, so nothing on this machine serves a cancel or the kill switch on this "
                 f"release. Meanwhile, {owner_step(place.mode)}. A release whose strategy files "
                 "load ends this, and a pin moved now takes the next session, because the "
-                "supervisor's unit reads the pin the session's start resolved. The unit does "
-                "not restart in this session until a person starts it",
+                "supervisor's unit reads the pin the session's start resolved. A start of this "
+                "unit alone in this session runs the same release and ends with 6 again",
                 scope=scope,
             )
         )
