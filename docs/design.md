@@ -2136,7 +2136,7 @@ that fails to load stops every worker's stages at the start. It halts new orders
 only, and execution's process still serves cancels and the kill switch, as
 [Every change can be undone or switched off](#every-change-can-be-undone-or-switched-off)
 says. On a host that process does not start on such a release, as item 2 says,
-so there the owner acts at the broker. What each process does follows.
+so there nothing serves them. What each process does follows.
 
 1. **Every worker but execution, and the supervisor, stop at their start.** Each
    alarms under `A strategy file that does not load`, naming the strategy and
@@ -2151,7 +2151,7 @@ so there the owner acts at the broker. What each process does follows.
    waits for that file, because the unit runs the image the file names, and
    the supervisor writes no such file on this release. So on a host no worker
    starts on it, nothing serves a cancel or the kill switch, and the
-   supervisor's alarm gives the step at the broker. The process serves the
+   supervisor's alarm gives the owner's step. The process serves the
    switch on a host only where its own read of the files fails and the
    supervisor's did not. [#661](https://github.com/l3a0/ithildin-runtime/issues/661)
    holds starting execution on such a release.

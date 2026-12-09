@@ -1194,9 +1194,9 @@ def _unloaded(settings: Settings, component: str, parts: Parts, unloaded: Halt) 
         STRATEGY_UNLOADED(
             f"{scope}: {unloaded.reason}, so no stage table builds and {component} runs no "
             "stage, and no new order goes out. Execution serves cancels and the kill switch "
-            "only where it started on these files. Where it did not, nothing serves them, "
-            f"so {owner_step(worker.mode)}. A release whose strategy files load ends this, "
-            "and the unit does not restart until then",
+            "only where it started on these files. Where it did not, nothing serves them. "
+            f"Meanwhile, {owner_step(worker.mode)}. A release whose strategy files load ends "
+            "this, and the unit does not restart until then",
             scope=scope,
         )
     )

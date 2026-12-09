@@ -320,7 +320,7 @@ def test_every_worker_but_execution_alarms_naming_the_file_and_ends_with_6(
     assert alarm.cause == f"{STRATEGY_UNLOADED.cause}:{component}@shadow"
     assert f"strategies/{DRILL}.toml is not TOML" in alarm.reason
     assert "Execution serves cancels and the kill switch only where it started" in alarm.reason
-    assert "nothing serves them, so no step waits at a broker on shadow" in alarm.reason
+    assert "nothing serves them. Meanwhile, no step waits at a broker on shadow" in alarm.reason
 
 
 def test_execution_with_no_table_serves_the_switch_alone_from_its_start(
@@ -525,7 +525,9 @@ def test_execution_with_no_table_checks_one_storage_starts_its_servers_and_runs_
     monkeypatch.setattr(entry, "parts_for", parts_for)
     monkeypatch.setattr(entry, "ReceiveLoop", Recorder)
     monkeypatch.setattr(entry, "_with_servers", with_servers)
-    monkeypatch.setattr(entry, "one_storage", lambda made, loop: calls.append("one storage"))
+    monkeypatch.setattr(
+        entry, "one_storage", lambda made, loop: calls.append(("one storage", made, loop))
+    )
     monkeypatch.setattr(SwitchWorker, "run", lambda self, loop: calls.append(("ran", loop)))
     settings = _settings_of(tmp_path, boot)
     code = entry.serve(
@@ -536,7 +538,9 @@ def test_execution_with_no_table_checks_one_storage_starts_its_servers_and_runs_
     (servers, (ran, loop)) = calls[0], calls[2]
     # Execution serves the switch from its start, so it waits for no server's first answer.
     assert servers == ("servers", parts.servers, False)
-    assert calls[1] == "one storage" and ran == "ran" and isinstance(loop, Recorder)
+    (checked, made, checked_loop) = calls[1]
+    assert checked == "one storage" and isinstance(made, SwitchWorker) and checked_loop is loop
+    assert ran == "ran" and isinstance(loop, Recorder)
     assert len(calls) == 3
     # The loop beats the unit's heartbeat, which the host's watchdog reads.
     assert seen["beat"] == parts.worker.beat
