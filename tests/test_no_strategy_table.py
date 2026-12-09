@@ -493,6 +493,23 @@ def test_execution_with_no_table_and_a_pin_it_cannot_read_exits_2(
     assert "the release pin file" in capsys.readouterr().err
 
 
+def test_a_supervisor_restart_that_fails_to_load_leaves_the_earlier_release_file(
+    tmp_path, boot, broken
+) -> None:
+    """Workers released earlier in the session run on, so the supervisor removes nothing."""
+    from tests.test_commands import _settings_in
+
+    settings = _settings_in(tmp_path, boot, "paper")
+    released = settings.release_file
+    released.parent.mkdir(parents=True, exist_ok=True)
+    # What the first, successful start of this session wrote.
+    released.write_text(f"sha256:{'a' * 64}\npaper-20261209\n{boot.read_text().strip()}\n")
+    before = released.read_bytes()
+    outcome = entry.supervise(settings, threading.Event(), StandInClients(), NOON)
+    assert outcome.code == 6
+    assert released.read_bytes() == before
+
+
 @pytest.mark.parametrize(
     ("mode", "step"),
     [
@@ -515,10 +532,14 @@ def test_the_supervisor_alarms_naming_the_file_and_ends_with_6(
     assert component == "supervisor"
     assert alarm.cause == f"{STRATEGY_UNLOADED.cause}:supervisor@{mode}"
     assert f"strategies/{DRILL}.toml is not TOML" in alarm.reason
-    # A host starts no worker without the release file, so nothing serves the switch there.
+    # A host starts no worker without the release file, while workers released earlier run on.
     assert "writes no plan and no local release file" in alarm.reason
-    assert "nothing on this machine serves a cancel or the kill switch" in alarm.reason
-    assert f"Meanwhile, {step}" in alarm.reason
+    assert (
+        "workers this machine released earlier in the session run on with no supervisor and "
+        "may send orders. So pull the kill switch, whose output says whether anything served it"
+        in alarm.reason
+    )
+    assert f"meanwhile, {step}" in alarm.reason
     # Its unit reads the pin the session's start resolved, so a new pin takes the next session.
     assert "a pin moved now takes the next session" in alarm.reason
     assert (

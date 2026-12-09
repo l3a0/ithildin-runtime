@@ -1226,8 +1226,10 @@ def supervise(
             STRATEGY_UNLOADED(
                 f"{scope}: {halt.reason}, so no stage table builds, and the supervisor writes "
                 "no plan and no local release file. The host starts no worker without that "
-                "file, so nothing on this machine serves a cancel or the kill switch on this "
-                f"release. Meanwhile, {owner_step(place.mode)}. A release whose strategy files "
+                "file, but workers this machine released earlier in the session run on with no "
+                "supervisor and may send orders. So pull the kill switch, whose output says "
+                f"whether anything served it, and meanwhile, {owner_step(place.mode)}. A "
+                "release whose strategy files "
                 "load ends this, and a pin moved now takes the next session, because the "
                 "supervisor's unit reads the pin the session's start resolved. So a start of this "
                 "unit alone in this session reads the same release again, which clears only a "
