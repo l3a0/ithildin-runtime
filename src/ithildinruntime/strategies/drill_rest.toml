@@ -25,9 +25,15 @@ spike_multiple = 10
 GLD = 2006-04-26
 USO = 2006-04-26
 
+# The oldest quote and the widest spread, chan_bollinger's values, which this
+# file must match. #583 counted them at the drill's 18 decision times, 10:00 to
+# 15:40, over 20 readable sessions, exploratory, at
+# https://github.com/l3a0/ithildin-runtime/issues/583#issuecomment-7534676398.
+# 180 seconds refused none. A spread of 0.001 refused USO quotes at 10:00,
+# 10:20, 11:00 and 12:40, and the owner raised it to 0.002, which refused none.
 [data.quotes]
 max_age_seconds = 180
-max_spread_share = 0.001
+max_spread_share = 0.002
 
 # A one-share drill charges no modelled cost, so every term is a written zero.
 # `cost/model.py` holds the form.

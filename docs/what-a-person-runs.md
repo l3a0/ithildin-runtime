@@ -707,7 +707,7 @@ A release that changes the file while a Paper sample is open keeps the sample op
 
 ### Count how often quotes would be refused
 
-A decision before the close halts unless its strategy writes, under `[data.quotes]`, the oldest quote it may read and the widest spread. This command counts what each choice would have refused on past sessions, which bounds each limit from below. The bounds from above, and the steps it counts at, are on [#133](https://github.com/l3a0/ithildin-runtime/issues/133), and [When the age is measured](architecture/03-context-and-scope.md#when-the-age-is-measured) says why the age is judged again at the gate.
+A decision before the close halts unless its strategy writes, under `[data.quotes]`, the oldest quote it may read and the widest spread. This command counts what each choice would have refused on past sessions, which bounds each limit from below. The bounds from above, and the steps it counts at, are on [#133](https://github.com/l3a0/ithildin-runtime/issues/133), [#583](https://github.com/l3a0/ithildin-runtime/issues/583) holds a run at the drill strategy's 18 decision times, and [When the age is measured](architecture/03-context-and-scope.md#when-the-age-is-measured) says why the age is judged again at the gate.
 
 #### Run the command
 

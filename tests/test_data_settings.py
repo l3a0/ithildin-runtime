@@ -86,11 +86,18 @@ def test_1_chans_file_holds_the_ruled_settings() -> None:
         first_sessions={GLD: date(2006, 4, 26), USO: date(2006, 4, 26)},
         stale_lag=0,
         spike_multiple=Decimal(10),
-        # The owner's values on #133.
-        quotes={i: QuoteLimits(180, Decimal("0.001")) for i in (GLD, USO)},
+        # The owner's age on #133, and the spread the owner raised on #583.
+        quotes={i: QuoteLimits(180, Decimal("0.002")) for i in (GLD, USO)},
     )
     assert type(made.spike_multiple) is Decimal and str(made.spike_multiple) == "10"
-    assert all(str(q.max_spread_share) == "0.001" for q in made.quotes.values())
+    assert all(str(q.max_spread_share) == "0.002" for q in made.quotes.values())
+
+
+def test_1_the_drill_and_chans_files_agree_so_a_deployment_of_both_builds() -> None:
+    """Shadow and paper run the drill, and `chan_bollinger` returns beside it under #561."""
+    strategies = load_strategies(STRATEGIES, ["chan_bollinger", "drill_rest"])
+    made = data_settings(strategies)
+    assert made.quotes == {i: QuoteLimits(180, Decimal("0.002")) for i in (GLD, USO)}
 
 
 # 2. Each refusal.
@@ -315,7 +322,7 @@ def test_3_strategies_that_share_no_instrument_keep_their_own_maxima() -> None:
 
 @pytest.mark.parametrize("name", tracked())
 def test_1_every_tracked_strategys_quote_maxima_are_whole_or_absent(name: str) -> None:
-    """The values are the owner's, on #133, and a file holds both or neither."""
+    """The values are the owner's, on #133 and #583, and a file holds both or neither."""
     (strategy,) = load_strategies(STRATEGIES, [name])
     quotes = data_settings([strategy]).quotes
     assert set(quotes) in (set(), set(strategy.instruments))

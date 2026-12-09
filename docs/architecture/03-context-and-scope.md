@@ -456,7 +456,11 @@ stands still for longer than the maximum. In
 [#133's exploratory count](https://github.com/l3a0/ithildin-runtime/issues/133#issuecomment-7193657427) at close−20,
 a maximum of 180 seconds refused none of the 12 sessions of GLD and USO it could
 read from 2026-11-02 to 2026-11-25, and none of 34 of SPY and QQQ from
-2026-09-15 to 2026-10-30, for age.
+2026-09-15 to 2026-10-30, for age. In
+[#583's exploratory count](https://github.com/l3a0/ithildin-runtime/issues/583#issuecomment-7534676398)
+at the drill strategy's 18 decision times, every 20 minutes from 10:00 to 15:40,
+it refused none of the 20 sessions of GLD and USO it could read from 2026-11-02
+to 2026-12-08.
 
 ##### What the clock bound covers
 
