@@ -137,7 +137,11 @@ def day_start(day: date, sessions: SessionTable | None = None) -> datetime:
 
 @dataclass(frozen=True)
 class RunStop(_Record):
-    """The run's clean-shutdown record: every decision had a result, and the run ended."""
+    """The run's clean-shutdown record.
+
+    Every decision had a result, every blob a stored halt names was stored, and
+    the run ended.
+    """
 
     format: int
     deployment: str

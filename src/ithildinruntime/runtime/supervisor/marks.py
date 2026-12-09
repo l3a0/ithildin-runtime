@@ -6,8 +6,8 @@ fired loss stop and the account's hold are such marks, written by
 `Storage.hold_create`. Once the process holding one is gone, nothing else has it,
 and a run that stopped cleanly gets no hold after an unclean stop. So the
 supervisor stores no run's stop while a halt among this run's results names a
-blob storage does not hold. The run then stalls, and the next start holds every
-strategy. Four rules hold.
+blob storage does not hold, outside a backtest, which runs no such hold. The run
+then stalls, and the next start holds every strategy. Four rules hold.
 
 1. **Each result is read once.** A result is written once and never changed, so
    the blobs its halt names are read on the first tick it exists. One that
@@ -26,6 +26,11 @@ strategy. Four rules hold.
    stored firing, a clear and a restart in one session.
 4. **It reads only storage**, so it needs no channel to the process that holds
    the blob.
+
+It waits only for what a stored halt names. A loss stop's firing the journal
+never took, which the latch holds without trying `stop.json`, and a firing by
+an execution instance waiting on another's claim, which stores no halt, get no
+wait. Issue 638 tracks both.
 """
 
 from __future__ import annotations

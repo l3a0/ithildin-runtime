@@ -471,6 +471,7 @@ def test_the_stop_waits_for_a_loss_stop_a_halt_names_until_storage_holds_it(worl
     world.on_tick = tick
     outcome = world.supervisor().run(TODAY)
     assert outcome.code == EXIT_STOPPED, outcome.line
+    assert landed, "the stop was stored before the firing landed"
     stop = _stop_of(world)
     assert stop is not None and stop.stopped_at >= landed[0]
     assert world.alarms() == []
@@ -534,6 +535,42 @@ def test_a_result_that_cannot_be_read_keeps_the_stop_out_and_its_stall_names_it(
     assert _stop_of(world) is None
     (alarm,) = world.alarms()
     assert "execution/send at 2026-10-02T19:40Z, whose result cannot be read" in alarm
+
+
+def test_a_result_that_cannot_be_read_on_one_tick_and_reads_on_the_next_lets_the_stop_be_stored(
+    world: World,
+) -> None:
+    """The check of missing results reads the result, and only the read for its halt fails."""
+    world.opened()
+    world.ran()
+    world.results()
+    world.timer.at = CLOSE + IN_FLIGHT_AFTER_CLOSE
+    send = result_key(DEPLOYMENT, TODAY.isoformat(), DECIDED[TODAY], "execution/send")
+    gets: list[int] = []
+
+    def refused(call: str, key: str) -> bool:
+        if call != "get" or key != send or world.ticks != 0:
+            return False
+        gets.append(world.ticks)
+        # The first read is the check of missing results, and every later one on that tick
+        # is the read for its halt, refused past Storage's own retries.
+        return len(gets) > 1
+
+    _refusing(world, refused)
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert len(gets) > 1 and world.ticks == 1 and _stop_of(world) is not None
+
+
+def test_a_backtest_waits_for_no_blob_and_no_unreadable_result(world: World) -> None:
+    """A backtest runs no hold after an unclean stop, so its stop waits for no mark."""
+    run = f"{TODAY}_{TODAY}"
+    world.timer.at = DECIDED[TODAY]
+    world.results(run=run, stages=BUT_SEND)
+    world.put(result_key(DEPLOYMENT, run, DECIDED[TODAY], "execution/send"), b"{}")
+    outcome = world.supervisor(mode=Mode.BACKTEST, span=(TODAY, TODAY)).run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert world.blob(run_stop_key(DEPLOYMENT, run)) is not None
 
 
 def test_a_halt_that_names_no_blob_lets_the_stop_be_stored(world: World) -> None:

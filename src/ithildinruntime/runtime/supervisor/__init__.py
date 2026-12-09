@@ -45,8 +45,8 @@ One start runs in this order.
    weekday morning, and a report that fails is dropped as a beat is, since the
    check pages when reports stop.
 8. It stores the run's stop once every stage has a result for every decision,
-   every blob a stored halt of the run names is stored, as `marks` says,
-   monitoring has recorded every ping-only entry, and, outside a backtest, the
+   monitoring has recorded every ping-only entry, and, outside a backtest,
+   every blob a stored halt of the run names is stored, as `marks` says, the
    run's end has passed by `STOP_AFTER_CLOSE`, and the outcome match has run at or
    after `IN_FLIGHT_AFTER_CLOSE` past the close. The run's end is the later of its
    session's close and its last ping-only entry, so a holiday's run ends after
@@ -636,7 +636,12 @@ class Supervisor:
                 self._report_ready()
                 self._check(record=last is not None and now >= last and not self._matched(last))
             missing = self._missing(plan.run, stages, decisions, first_open)
-            owed = marks.owed((s, at) for s in stages for at in decisions[: first_open[s]])
+            # A backtest runs no hold after an unclean stop, so its stop waits for no mark.
+            owed = (
+                marks.owed((s, at) for s in stages for at in decisions[: first_open[s]])
+                if self._trading
+                else []
+            )
             unrecorded = self._unrecorded(plan.run, unrecorded)
             if (
                 not missing
