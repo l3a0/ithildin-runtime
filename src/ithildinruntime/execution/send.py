@@ -1023,10 +1023,11 @@ class SendStage:
                 # order's abandon can still carry that settle past the window's end, as #620 says.
                 settled = frozenset()
                 if name in tries.tried:
-                    # A leg is tried only once the window's end is set.
-                    assert tries.end is not None
                     due = clock.now() + timedelta(seconds=INTERVAL)
-                    if tries.made >= TRIES or due > tries.end:
+                    # A leg is tried only once the window's end is set. Should it ever be
+                    # unset, the leg is settled again and the cancel still runs: a guard on
+                    # the order path never raises through `assert`, which `python -O` drops.
+                    if tries.made >= TRIES or (tries.end is not None and due > tries.end):
                         settled = frozenset({name})
                 self._failed(path, orders, place, halt, sent, report, pair, state, settled=settled)
             last = view

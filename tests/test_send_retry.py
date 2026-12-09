@@ -203,8 +203,8 @@ def logged_calls(monkeypatch) -> Log:
     """Each journal read, page, settle, abandon, cancel, send and hold the stage makes, in order.
 
     A call made inside another is not logged, so a read, page, settle, abandon, cancel or hold
-    added on any route moves its count. A send, which counts none, and a step added inside a
-    call do not.
+    added after a route's last lookup moves the route test's count. A send, which counts none,
+    a step added inside a call and a call added before the last lookup do not.
     """
     calls = Log()
     depth = {"in": 0}
@@ -353,7 +353,7 @@ ROUTES = {
 def test_each_route_of_a_pair_takes_the_steps_the_bound_counts_after_the_last_lookup(
     monkeypatch, route: Route
 ) -> None:
-    """Each call after the last `OrderPath.settle`, so a counted call added on a route fails here.
+    """Each call after the last `OrderPath.settle`, so a counted call added after it fails here.
 
     `_failed` reads again only after an abandon and `_kept_whole` only after a settle, so a
     pair's route takes `FAILED`'s five steps and `CANCEL`'s seven. The steps before the cancel
