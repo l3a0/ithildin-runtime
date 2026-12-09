@@ -390,8 +390,9 @@ def test_a_full_days_close_on_the_clock_decides_alone() -> None:
     assert [d.at for d in built.plan.decisions] == [datetime(2026, 11, 30, 21, 0, tzinfo=UTC)]
 
 
-@pytest.mark.parametrize("local", [time(16, 1), time(16, 30)])
+@pytest.mark.parametrize("local", [time(16, 1), time(16, 30)], ids=["16:01", "16:30"])
 def test_a_clock_time_after_the_regular_close_halts_even_on_an_early_close(local: time) -> None:
+    # 16:01 is a minute past the regular close, the last clock time the drop reaches.
     with pytest.raises(Halt) as raised:
         _plan([ExchangeTime(local)], day=date(2026, 11, 27))
     assert "outside that session's 14:30 to 18:00 UTC" in raised.value.reason
@@ -405,6 +406,7 @@ def test_a_clock_time_before_the_open_halts_on_an_early_close() -> None:
 
 
 def test_a_clock_time_a_minute_before_an_early_close_decides() -> None:
+    # The drop starts at the early close, 13:00, so 12:59 still decides.
     built = _plan([ExchangeTime(time(12, 59))], day=date(2026, 11, 27))
     assert [d.at for d in built.plan.decisions] == [datetime(2026, 11, 27, 17, 59, tzinfo=UTC)]
 
