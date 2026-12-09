@@ -8,7 +8,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import subprocess
+import sys
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -23,6 +27,7 @@ from ithildinruntime.execution.runner import (
     gone,
     read_claim,
 )
+from ithildinruntime.execution.send import _waiting
 from tests.support.stop_records import stopped, stops_of
 
 VM = "i-0123456789abcdef0"
@@ -249,3 +254,88 @@ def test_a_reader_handed_no_runner_or_no_folder_reads_another_container_as_alive
     stopped(stops, 2, TWO.invocation)  # type: ignore[arg-type]
     assert not gone(claimed(TWO), None, stops)
     assert not gone(claimed(TWO), ONE, None)
+
+
+# The long wait's drill on shadow, docs/what-a-person-runs.md's
+# `#### Drill the long wait on a claim on shadow`. The owner builds the claim with the
+# runbook's own command, so these run that command as written.
+
+RUNBOOK = Path(__file__).resolve().parents[1] / "docs" / "what-a-person-runs.md"
+SHADOW_UNIT = (
+    Path(__file__).resolve().parents[1]
+    / "host"
+    / "shadow"
+    / "systemd"
+    / "ithildin-execution@.service"
+)
+
+
+def _drill_section() -> str:
+    text = RUNBOOK.read_text()
+    section = text.split("#### Drill the long wait on a claim on shadow\n", 1)[1]
+    return section.split("\n#### ", 1)[0].split("\n### ", 1)[0]
+
+
+def _planted(tmp_path: Path, runner: Runner) -> tuple[str, Claim | None]:
+    """What the runbook's command prints and writes, given `runner`'s facts as step 3 reads them."""
+    [command] = re.findall(r"uv run --locked python -c '([^']+)' \"\$f\"", _drill_section())
+    path = tmp_path / "claim.json"
+    printed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            command,
+            str(path),
+            str(runner.vm),
+            str(runner.boot),
+            str(runner.invocation),
+            str(runner.restart_count),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return printed.strip(), read_claim(path.read_bytes())
+
+
+def test_the_runbooks_planted_claim_reads_as_alive_until_its_runner_restarts(
+    tmp_path: Path,
+) -> None:
+    printed, claim = _planted(tmp_path, TWO)
+    assert printed == "True ithildin-execution-2"
+    assert claim is not None and claim.runner == TWO
+    # A token and a handler of their own, so the claim is no call's that either instance made.
+    assert claim.handler != claim.token and len(claim.handler) == 32
+    stops = stops_of(tmp_path)
+    # Both instances wait: execution@2 on its own start, execution@1 for want of a record.
+    assert not gone(claim, TWO, stops)
+    assert not gone(claim, ONE, stops)
+    # Step 8 restarts execution@2: the host's record of the old start ends execution@1's wait,
+    # and the new start reads its old one as gone.
+    stopped(stops, 2, str(TWO.invocation))
+    assert gone(claim, ONE, stops)
+    assert gone(claim, replace(TWO, invocation="c" * 32), stops)
+    # The page names the container and the start, and says the runner reads as alive.
+    said = _waiting(
+        "k", datetime(2026, 12, 14, 20, 40, tzinfo=UTC), "shadow1", True, claim, ONE, 71
+    )
+    assert (
+        f"in ithildin-execution-2 on this VM, invocation {TWO.invocation}, "
+        "whose runner reads as alive" in said
+    )
+
+
+def test_the_runbooks_planted_claim_names_no_runner_where_a_value_is_mistyped(
+    tmp_path: Path,
+) -> None:
+    # Step 4 builds it again on False rather than plant a claim whose page says it names no runner.
+    printed, claim = _planted(tmp_path, replace(TWO, vm="i-not-hex"))
+    assert printed == "False ithildin-execution-2" or printed == "False None"
+    assert claim is not None and not claim.runner.whole
+
+
+def test_an_execution_container_reads_only_the_stop_records_of_execution_1_and_2() -> None:
+    # Why the drill's claim names execution@2 and not a container that never stops, such as
+    # ithildin-execution-9: no stop record of any other could ever end its wait.
+    mounts = re.findall(r"source=/run/ithildin/stops/([^,]+),", SHADOW_UNIT.read_text())
+    assert mounts == ["ithildin-execution@1", "ithildin-execution@2"]
