@@ -89,6 +89,10 @@ ROWS = [
         core.capture_claim_key("paper", RUN, AT, "data"),
         "runs/paper/2026-11-02/20261102T204000Z/data/claim.json",
     ),
+    (
+        core.capture_claim_key("paper", RUN, AT, "execution/close"),
+        "runs/paper/2026-11-02/20261102T204000Z/execution/close/claim.json",
+    ),
     (core.journal_entry_key("paper1", 42), "journal/paper1/000000000042.json"),
     (core.checkpoint_key("paper1", 42), "journal/paper1/checkpoints/000000000042.json"),
     (core.book_snapshot_key("paper1", 42), "accounts/paper1/books/000000000042.json"),

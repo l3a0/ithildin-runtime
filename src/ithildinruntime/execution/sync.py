@@ -260,6 +260,7 @@ def checked_read(
     attempts: str,
     when: str = "",
     holds: bool = True,
+    standby: bool = False,
 ) -> tuple[AccountRead, BlobRef, View, int]:
     """Read the broker, store the capture, journal it and reconcile, or halt.
 
@@ -271,10 +272,13 @@ def checked_read(
     Where `holds`, as for recover, the difference also holds the account on
     `BOOK_DIFFERS` until a person clears it. The read after the close passes
     false, since the next recover reads the same fills and holds where it still
-    stands.
+    stands. It also passes `standby`, since one instance there stands by while
+    another reads, so a later capture's alarm names a slow holder beside a crash.
     """
     made = read_broker(path, since)
-    capture = decision.capture(ACCOUNT_OUTPUT, AccountRead, made, differences)
+    capture = decision.capture(
+        ACCOUNT_OUTPUT, AccountRead, made, lambda a, b: differences(a, b, standby=standby)
+    )
     read = capture.entry
     if read != made and (moved := account_moved(read, made)):
         # The two reads differ, so the account may have moved and its files would be stale.
@@ -557,12 +561,19 @@ def _ahead(filled: Decimal, order: OrderRecord) -> bool:
     return filled * size > 0 and abs(order.filled) < abs(filled) <= abs(size)
 
 
-def differences(first: AccountRead, later: AccountRead) -> str:
-    """What differs between two captures of one decision's account, for the alarm."""
+def differences(first: AccountRead, later: AccountRead, *, standby: bool = False) -> str:
+    """What differs between two captures of one decision's account, for the alarm.
+
+    `standby` is true for a stage where one instance reads while another stands
+    by, so a second attempt also comes from a holder slower than the handoff.
+    """
     one, two = _undated(first), _undated(later)
     named = [name for name, part in one.items() if part != two[name]]
     if not named:
-        return "Only the times the pages came differ, as on a second attempt after a crash"
+        said = "Only the times the pages came differ, as on a second attempt after a crash"
+        if standby:
+            said += ", or a standby's read after the claim's holder took past the handoff"
+        return said
     return f"These differ: {', '.join(named)}"
 
 

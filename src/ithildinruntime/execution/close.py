@@ -16,7 +16,19 @@ for it, and keeps the plan's order. Its handler works in this order.
    that session's last decision reads after the close, and its result lists no
    file.
 2. The session's last decision waits for the session's close and `READ_AFTER`,
-   having written nothing, so a stop may end that wait.
+   having written nothing, so a stop may end that wait. No event starts the
+   wait, so every execution instance is in it when the close comes. So the
+   call then claims the decision through `core.stand_by`, at
+   `execution/close/claim.json`, and one call alone reads. A call that finds
+   another's claim waits until `HANDOFF` past the close and `READ_AFTER`, and
+   returns the stage's result where one is stored, a halt included, reading,
+   journaling and paging nothing. Where none is stored by then, the claim's
+   holder died or is slow, so the call claims again at `claim.attempt-2.json`
+   and reads, as data's stage does. Where S3 does not answer the claim or the
+   standby's read of the result, the call reads, as every instance did before
+   the claim, because a halt would leave the day unchecked until the next
+   recover. A later capture of `account.json` therefore means a crash, a
+   holder slower than the handoff, or such an outage, and pages.
 3. The answers this process still owes the journal, and a view of it. An order
    whose send no answer settled halts, since this read settles nothing and the
    next recover settles it.
@@ -70,6 +82,7 @@ from ithildinruntime.core import (
     StageRun,
     Storage,
     load_sessions,
+    stand_by,
 )
 from ithildinruntime.journal import ENDED, lone_legs, planned_orders
 
@@ -78,12 +91,22 @@ from .alarms import CLOSE_READ, LONE_LEG
 from .recover import fills_since
 from .sync import UNSETTLED, checked_read, same_cause
 
-__all__ = ["READ_AFTER", "CloseStage", "lone_legs"]
+__all__ = ["HANDOFF", "READ_AFTER", "CloseStage", "lone_legs"]
 
 # The format of the stage's files and of its result header.
 _FORMAT = 1
 # How long after a session's close the read waits, so a closing auction's fills have posted.
 READ_AFTER = timedelta(minutes=5)
+# How long past the close and `READ_AFTER` a call that finds another's claim stands by before it
+# reads. Shadow's reads took about a second: on 2026-12-04, 12-07 and 12-08 both captures,
+# `after_close.json` and the result carry S3's time 21:05:01 or 21:05:02 UTC. Paper's broker is
+# Alpaca, whose calls each end within `CALL_DEADLINE`, 20 seconds, so the five reads alone may
+# take 100 seconds, and this is three times that, which also covers a few lookups while S3
+# answers. A holder that dies makes the close's result, and the daily report that reads it, this
+# much later. Both still land before the run's stop, which waits for the outcome match 30 minutes
+# after the close, and a test holds `READ_AFTER`, this and five reads at `CALL_DEADLINE` inside
+# those 30 minutes.
+HANDOFF = timedelta(minutes=5)
 
 
 class _Item(Protocol):
@@ -148,8 +171,25 @@ class CloseStage:
             # The session's last decision reads, so this one stores a result and nothing else.
             return self._run.decision(at, report).done()
         # Nothing is written yet, so a stop may end this wait.
-        self._clock.wait_until(session.close + READ_AFTER, report)
-        decision = self._run.decision(at, report)
+        start = session.close + READ_AFTER
+        self._clock.wait_until(start, report)
+        run = self._run
+        if (
+            stored := stand_by(
+                run.storage,
+                self._clock,
+                deployment=run.deployment,
+                run=run.run,
+                stage=run.stage,
+                decision_at=at,
+                start=start,
+                handoff=HANDOFF,
+                report=report,
+            )
+        ) is not None:
+            # Another call read, and paged whatever it had to.
+            return stored
+        decision = run.decision(at, report)
         try:
             ref = self._read(decision, session.day, at, report)
         except Halt as halt:
@@ -197,6 +237,7 @@ class CloseStage:
             # The owner's ruling of 2026-12-01: a difference here holds nothing, and the next
             # recover, which reads the same fills before any order, holds it where it stands.
             holds=False,
+            standby=True,
         )
         planned = planned_orders(view, day)
         for scope, reason in lone_legs(view, planned, day):

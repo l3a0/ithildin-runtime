@@ -1818,7 +1818,7 @@ describes, and [#237](https://github.com/l3a0/ithildin-runtime/issues/237) build
 7. **Stopping drains the pool.** When the host stops the container, the loop
    stops receiving and lets each handler finish within the unit's stop
    timeout, beating while every busy handler reports, or whatever they do while the process holds a halt or a capture S3 has not stored. A loop that ends on a failure drains the same way.
-   1. A stop ends a handler's wait on the clock at once, so a handler waits that way only before it has written anything, as data's does for its decision time. There are two exceptions, both in the send stage, as [Who takes over a dead send stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says: its wait on a live runner's claim, and a takeover's wait on the account's lease another handler holds. Each wait sends nothing and cancels nothing, and before it has written only the answers the journal was owed and a loss stop's firing, which a rerun finds stored and does not repeat. It stores no result, not even a halt, because a stop is no fault in the decision, and any message the handler holds returns to the queue. A check, on another instance or when this one next starts, starts the decision again where it finds no result stored for it. The price is a decision due within the stop timeout, which this instance could have finished.
+   1. A stop ends a handler's wait on the clock at once, so a handler waits that way only before it has written anything, as data's does for its decision time, and as a standby does while another call holds the decision's claim, as [How a component learns of a change](#how-a-component-learns-of-a-change) says. There are two exceptions, both in the send stage, as [Who takes over a dead send stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says: its wait on a live runner's claim, and a takeover's wait on the account's lease another handler holds. Each wait sends nothing and cancels nothing, and before it has written only the answers the journal was owed and a loss stop's firing, which a rerun finds stored and does not repeat. It stores no result, not even a halt, because a stop is no fault in the decision, and any message the handler holds returns to the queue. A check, on another instance or when this one next starts, starts the decision again where it finds no result stored for it. The price is a decision due within the stop timeout, which this instance could have finished.
    2. A handler that has written anything, a send stage's claim included, gets the stop timeout, apart from the two waits that item 1 names. A progress report never ends a handler on a stop, because that could fall between a broker's answer and its journal entry. `tests/test_stop_rule.py` lists the modules that wait on the clock, so a stage that adds a wait meets this rule in review.
    3. A message whose handler did not finish, or whose item ended with no
       result stored or held, returns to the queue, and an execution send stage left unfinished is taken over as [Who takes over a dead send
@@ -2408,7 +2408,7 @@ together with the others. A capture holds its own read time and clock
 reading, so two instances that both read store two captures that differ,
 and the second pages as a later capture. So each call writes a claim on the
 decision at `data/claim.json`, with a token drawn for the call, through
-the create-only write. The call that holds it reads. A call that finds
+the create-only write, in `stand_by` in `core/stages.py`. The call that holds it reads. A call that finds
 another's claim waits on the clock until 60 seconds past the decision time,
 `HANDOFF` in `data/stage.py`, and returns data's result where one is stored,
 reading nothing. Where none is stored by then, the claim's holder died or
@@ -2428,8 +2428,27 @@ slowest. The wait is a limit on how long a capture may take,
 and the only sign of nearing it today is the page when it is passed, which [#599](https://github.com/l3a0/ithildin-runtime/issues/599) gives a warning at 75% of it. The price is a
 decision whose claim's holder dies: its result comes a minute late. A
 process restarted after a crash finds its own earlier claim and waits the
-same minute, because the token tells no process apart. Execution's read
-after the close waits on the clock too, and [#597](https://github.com/l3a0/ithildin-runtime/issues/597) gives it the same rule.
+same minute, because the token tells no process apart.
+
+Execution's read after the close keeps the same rule through the same
+function. Every execution instance starts it once the send stage's result
+for a session's last decision is stored, and each then waits on the clock
+for the close and five minutes more, so they wake together. Each call
+claims at `execution/close/claim.json`, and a standby waits until a handoff
+past the close and those five minutes, then returns the stored result,
+reading, journaling and paging nothing. Shadow's reads took about a second,
+by S3's time on the close's files of 2026-12-04, 12-07 and 12-08. Paper's
+broker is Alpaca, whose calls each end within 20 seconds, so the five reads
+alone may take 100 seconds. The handoff is 5 minutes, `HANDOFF` in
+`execution/close.py`, three times that.
+It also covers a few lookups of orders the broker no longer lists while S3
+answers. A holder slowed by S3's retries can pass it, and then a second read
+pages as a later capture. A holder that dies makes
+the close's result, and the daily report that reads it, five minutes later.
+Both still land before the run's stop, which waits for the outcome match 30
+minutes after the close. Where S3 does not answer the claim, the call reads, as
+every instance did before the claim, because a halt would leave the day
+unchecked until the next recover.
 
 Execution is the exception, because sends on one account happen one at a
 time. The risk gate checks each order against every order in the account's
@@ -4862,6 +4881,9 @@ This section lists every decision made on the project, oldest first, one heading
 3. The owner ruled that data's standby waits 60 seconds past the decision time, `HANDOFF`, before it claims again and reads in place of a claim's holder that died or is slow. The owner answered "k" to the recommendation in the report on [PR #598](https://github.com/l3a0/ithildin-runtime/pull/598). The metric was how long a capture takes from the decision time to its stored result, 12 to 13 seconds on each of shadow's decisions of 2026-12-03, 12-04, 12-07 and 12-08, so the wait is about 4.6 times the slowest. Turned down: a shorter wait, under which a capture slower than the wait reads a second time and pages. The price is a result a minute late whenever a holder dies. [#599](https://github.com/l3a0/ithildin-runtime/issues/599) adds a warning at 75% of the wait. [The ruling](https://github.com/l3a0/ithildin-runtime/issues/596#issuecomment-7539207993) Governs: `### How a component learns of a change` in design.md, and `HANDOFF` in `src/ithildinruntime/data/stage.py`.
 
 4. The owner ruled that a stop asked during the send stage's lookups ends the plan once the lookups finish, through `_failed`, which cancels an accepted leg whose partner did not go, and that the stage sends no later leg after a stop, as [the ruling on #580](https://github.com/l3a0/ithildin-runtime/issues/580#issuecomment-7552726676) records. It answers the question round 1 of the review of [PR #614](https://github.com/l3a0/ithildin-runtime/pull/614) put to the owner, and replaces the wording of [#580](https://github.com/l3a0/ithildin-runtime/issues/580)'s plan that a stop page may say the platform could still send the partner. The metric was whether the stage stays inside its bound. A partner sent after the lookups, with its cancel, can run to about 700 seconds, past the 570 seconds after which docker kills the container, while ending the plan stays inside the stage's bound of 520 seconds. Turned down: sending the partner once the lookups settle the leg before it accepted. The price is that a deploy during a decision's lookups cancels that decision's pair and halts the run. Governs: `### Rule 9: what an order in doubt blocks` in design.md, `#### What the first slice builds of these steps` in architecture/06-runtime.md, and the row in halts-and-drills.md for a send that ends a plan once another of its orders may be at the broker.
+
+5. Settled in the build of [#597](https://github.com/l3a0/ithildin-runtime/issues/597): data's standby and execution's read after the close share one function, `stand_by` in `core/stages.py`, and its claim holds a token and names no runner. Turned down: naming the runner, as the send stage's claim does, which would let a standby tell at once that a holder's process was restarted. That would move the reading of the host's stop records into `core`, and data's containers would need the runner's facts, which only execution's read today, to save one handoff after a restart. The price is that a restarted process finds its own earlier claim and waits one handoff, a minute for a data decision, and for the close the close's handoff on the close's result and the daily report, while the run's stop does not move. [The plan audit](https://github.com/l3a0/ithildin-runtime/issues/597#issuecomment-7553341184), and [the owner's question](https://github.com/l3a0/ithildin-runtime/issues/597#issuecomment-7531846671). Governs: `### How a component learns of a change` in design.md, and `stand_by` in `src/ithildinruntime/core/stages.py`.
+6. The owner ruled that execution's standby on the read after the close waits 5 minutes past the close and `READ_AFTER`, `HANDOFF`, before it claims again and reads the account in place of a claim's holder that died or is slow. The metric was the slowest account read the broker allows. Alpaca's calls each end within 20 seconds, so the close's five reads may take 100 seconds, and 5 minutes is three times that. Turned down: data's 60 seconds, under which a paper read slower than a minute reads a second time and pages. The price is that a holder that dies makes the close's result, and the daily report that reads it, 5 minutes later, while the run's stop does not move. [The ruling](https://github.com/l3a0/ithildin-runtime/issues/597#issuecomment-7556973365) Governs: `### Strategies, schedules and decisions` in design.md, and `HANDOFF` in `src/ithildinruntime/execution/close.py`.
 
 ## Considered and rejected
 

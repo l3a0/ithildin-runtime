@@ -35,12 +35,15 @@ from ithildinruntime.core import (
     Stopped,
     TimeInForce,
     account_halts_prefix,
+    attempt_key,
+    capture_claim_key,
     decode_output,
     encode,
     output_key,
     result_key,
 )
 from ithildinruntime.execution.alarms import CLOSE_READ, LONE_LEG
+from ithildinruntime.execution.brokers.alpaca import CALL_DEADLINE
 from ithildinruntime.execution.brokers.faults import (
     EditCash,
     Faults,
@@ -48,12 +51,13 @@ from ithildinruntime.execution.brokers.faults import (
     OrderFault,
     ReadFault,
 )
-from ithildinruntime.execution.close import READ_AFTER, CloseStage, lone_legs
+from ithildinruntime.execution.close import HANDOFF, READ_AFTER, CloseStage, lone_legs
 from ithildinruntime.execution.recover import fills_since
 from ithildinruntime.journal import TakeoverEntry
 from ithildinruntime.runtime.deployment import stage_table
 from ithildinruntime.runtime.execution_worker import CLOSE_ROW, RECOVER_ROW
 from ithildinruntime.runtime.loop import Item
+from ithildinruntime.runtime.supervisor.deadline import IN_FLIGHT_AFTER_CLOSE
 from tests.support import gates
 from tests.support.order_world import order
 from tests.support.recover_world import HASHES, RecoverWorld, Waits
@@ -205,6 +209,118 @@ def test_a_read_after_its_close_waits_for_nothing() -> None:
     world.clock.at = close_of(DAYS[1]) + timedelta(hours=2)
     assert closed(world).halt is None
     assert world.clock.at == close_of(DAYS[1]) + timedelta(hours=2)
+
+
+# One instance reads, and the other stands by
+
+
+def claim(world: RecoverWorld, attempt: int = 1) -> str:
+    return capture_claim_key(DEPLOYMENT, world.run, world.at, CLOSE_STAGE, attempt)
+
+
+def later_capture(world: RecoverWorld) -> str:
+    return attempt_key(DEPLOYMENT, world.run, world.at, CLOSE_STAGE, ACCOUNT_OUTPUT, 2)
+
+
+def test_two_close_stages_whose_clocks_wake_together_read_once_and_page_nothing() -> None:
+    world, _ = traded((5, GLD, MOC))
+    sent = list(world.alarms.sent)
+    first = closed(world, stage(world))
+    rows, calls = len(world.rows()), world.log.calls
+    # The second instance's clock woke at the same close and READ_AFTER as the first's.
+    world.clock.at = close_of(DAYS[1]) + READ_AFTER
+    second = stage(world)(Item(world.at, CLOSE_STAGE), Waits())
+    assert first.halt is None and second == first
+    assert claim(world) in world.store.blobs
+    assert later_capture(world) not in world.store.blobs
+    # The standby read no broker, journaled nothing and paged nothing.
+    assert (len(world.rows()), world.log.calls, world.alarms.sent) == (rows, calls, sent)
+    # It waited the handoff past the close and READ_AFTER before it read the stored result.
+    assert world.clock.at == close_of(DAYS[1]) + READ_AFTER + HANDOFF
+
+
+def test_a_standby_returns_the_holders_halt_and_pages_nothing() -> None:
+    world, _ = traded((5, GLD, MOC))
+    halted = closed(world, stage(world, brokers=Halt("the table's row is another")))
+    assert halted.halt is not None
+    pages = [a for a in world.alarms.alarms if a.cause.startswith("execution.close-read")]
+    assert len(pages) == 1
+    again = stage(world)(Item(world.at, CLOSE_STAGE), Waits())
+    assert again == halted
+    assert [a for a in world.alarms.alarms if a.cause.startswith("execution.close-read")] == pages
+
+
+def test_a_standby_whose_holder_died_before_its_capture_claims_again_and_reads_once() -> None:
+    world, _ = traded((5, GLD, MOC))
+    world.store.put(claim(world), b'{"format":1,"token":"a holder that died"}')
+    sent = list(world.alarms.sent)
+    result = closed(world)
+    assert result.halt is None
+    assert claim(world, 2) in world.store.blobs
+    assert later_capture(world) not in world.store.blobs
+    assert world.alarms.sent == sent
+    assert world.clock.at == close_of(DAYS[1]) + READ_AFTER + HANDOFF
+
+
+def test_a_standby_after_a_holder_that_stored_its_capture_pages_a_crash_or_a_slow_holder() -> None:
+    world, _ = traded((5, GLD, MOC))
+    # The holder stores its capture and journals its read, and dies before its result.
+    assert stage(world)(Item(world.at, CLOSE_STAGE), Waits()).halt is None
+    result = closed(world)
+    assert result.halt is None
+    assert claim(world, 2) in world.store.blobs
+    assert later_capture(world) in world.store.blobs
+    (page,) = [a for a in world.alarms.alarms if a.cause.startswith("storage.later-capture")]
+    assert page.reason.endswith(
+        "Only the times the pages came differ, as on a second attempt after a crash, "
+        "or a standby's read after the claim's holder took past the handoff"
+    )
+
+
+def test_a_stop_during_the_standbys_wait_ends_it_having_written_nothing() -> None:
+    world, _ = traded((5, GLD, MOC))
+    world.store.put(claim(world), b'{"format":1,"token":"another holder"}')
+    start = close_of(DAYS[1]) + READ_AFTER
+    rows, calls, blobs = len(world.rows()), world.log.calls, dict(world.store.blobs)
+
+    def wait(at: datetime, report: object) -> None:
+        if at > start:
+            raise Stopped()
+        world.clock.at = max(at, world.clock.at)
+
+    world.clock.wait_until = wait  # type: ignore[method-assign]
+    with pytest.raises(Stopped):
+        stage(world)(Item(world.at, CLOSE_STAGE), Waits())
+    assert (len(world.rows()), world.log.calls, dict(world.store.blobs)) == (rows, calls, blobs)
+
+
+def test_a_decision_that_is_not_its_sessions_last_writes_no_claim() -> None:
+    world, _ = traded((5, GLD, MOC))
+    later = close_of(DAYS[1]) - timedelta(minutes=5)
+    assert closed(world, stage(world, decisions=(world.at, later))).halt is None
+    assert claim(world) not in world.store.blobs
+
+
+def test_s3_not_answering_the_claim_still_reads() -> None:
+    world, _ = traded((5, GLD, MOC))
+    world.store.refuse(("create", claim(world)))
+    result = closed(world)
+    world.store.before = lambda number, op, key: None
+    assert result.halt is None
+    assert claim(world) not in world.store.blobs
+    keys = [ref.key.rpartition("/")[2] for ref in result.outputs]
+    assert keys == [f"{ACCOUNT_OUTPUT}.json", f"{AFTER_CLOSE_OUTPUT}.json"]
+
+
+def test_the_handoff_outlasts_three_times_the_five_reads_at_the_brokers_call_deadline() -> None:
+    # Shadow's reads took about a second. Paper's broker may take CALL_DEADLINE on each of five.
+    assert HANDOFF >= 3 * 5 * timedelta(seconds=CALL_DEADLINE)
+
+
+def test_a_dead_holders_standby_reads_before_the_outcome_match_lets_the_run_stop() -> None:
+    # So a holder that dies delays the close's result and not the run's stop or its stall page,
+    # even where the standby's five reads each take the broker's whole call deadline.
+    assert READ_AFTER + HANDOFF + 5 * timedelta(seconds=CALL_DEADLINE) < IN_FLIGHT_AFTER_CLOSE
 
 
 # What halts it

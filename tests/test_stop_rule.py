@@ -25,8 +25,11 @@ SOURCE = Path(__file__).resolve().parent.parent / "src" / "ithildinruntime"
 # Each name, and the modules under `src/ithildinruntime` that may use it.
 MAY_USE = {
     # Data, recover and send each wait for the decision time before they read or write anything,
-    # and the read after the close waits for the session's close the same way.
+    # and the read after the close waits for the session's close the same way. A standby in
+    # `core.stand_by`, which data and the read after the close call, waits while another call's
+    # claim stands, having written nothing, and a test below holds that no other code there waits.
     "wait_until": {
+        "core/stages.py",
         "data/stage.py",
         "execution/close.py",
         "execution/recover.py",
@@ -153,3 +156,19 @@ def test_the_send_stage_ends_on_a_stop_only_inside_its_two_waits(wait: str) -> N
     }
     assert _counted(waits[wait], names, tree) >= 2
     assert _counted(tree, names) == sum(_counted(node, names, tree) for node in waits.values())
+
+
+def test_core_stages_waits_on_the_clock_only_inside_stand_by() -> None:
+    """`core/stages.py` also holds `StageDecision`, which writes, so it waits in `stand_by` alone.
+
+    A standby waits while another call's claim stands, having written nothing.
+    """
+    tree = ast.parse((SOURCE / "core" / "stages.py").read_text())
+    names = {"wait_until"}
+    (standby,) = (
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "stand_by"
+    )
+    assert _counted(standby, names, tree) >= 1
+    assert _counted(tree, names) == _counted(standby, names, tree)
