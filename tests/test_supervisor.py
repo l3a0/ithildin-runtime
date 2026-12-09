@@ -683,8 +683,9 @@ def test_a_waiting_instances_halt_that_never_reads_stalls_naming_it(world: World
     key = wait_halt_key(DEPLOYMENT, TODAY.isoformat(), DECIDED[TODAY])
     assert (
         f"{key}, where the instance waiting on execution/send at 2026-10-02T19:40Z may have "
-        "stored a halt, which cannot be read" in alarm
-    )
+        f"stored a halt, which cannot be read: {key} holds no decision result the codec reads: "
+        "DecisionResult holds fields [], not ['halt', 'header', 'outputs']" in alarm
+    ), alarm
 
 
 def test_a_waiting_instances_halt_not_found_is_read_again_while_another_ones_blob_holds_the_stop(

@@ -73,7 +73,8 @@ class Marks:
         self._run = run
         # Each result read whole, which is never read again.
         self._read: set[str] = set()
-        # Each result that exists and could not be read, by key, as the stall names it.
+        # Each result, or waiting instance's halt, whose read failed or found nothing it needs,
+        # by key, as the stall names it.
         self._unread: dict[str, str] = {}
         # Each blob a halt names that this start has not found stored, with the halt naming it.
         self._waiting: dict[BlobRef, str] = {}
@@ -84,7 +85,8 @@ class Marks:
         """What the stop still waits for, given each stage and decision whose result exists.
 
         Each is said as the stall alarm names it: a result that cannot be read,
-        or a blob by its key and SHA-256 with the halt that names it.
+        a waiting instance's halt that cannot be read, by its key, or a blob by
+        its key and SHA-256 with the halt that names it.
         """
         for stage, at in stored:
             key = result_key(self._deployment, self._run, at, stage)
