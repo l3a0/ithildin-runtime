@@ -86,7 +86,8 @@ read. Its unit restarts it from its saved cursor, as `runtime/forwarder.py` says
 #202's units restart a process that ends with 1 or 7 or by a signal. The
 supervisor's unit carries `RestartPreventExitStatus=2 3 4 5 6` and each worker's
 but execution's `RestartPreventExitStatus=2 6`, because a restart into the same
-setting, halt, stall, failed hold or plan raises the same alarm again and spends
+setting, halt, stall, failed hold, plan or strategy file that does not load
+raises the same alarm again and spends
 the day's restarts. Execution's units have no start limit and restart on any
 exit while a session is open, so a cancel and the kill switch are served again as
 soon as the cause of an exit is fixed, as design.md's `#### Automatic restarts:
@@ -629,8 +630,10 @@ def run_switch(
     worker.alerts.alarm(
         STRATEGY_UNLOADED(
             f"{scope}: {unloaded.reason}, so no stage table builds. Execution sends no new "
-            "order, and serves cancels and the kill switch alone. A release whose strategy "
-            "files load ends this",
+            "order, and serves cancels and the kill switch alone. On a host the supervisor "
+            "read these files from the same release, so the fault is in execution's own read, "
+            "and a restart of execution's unit reads them again in this session. A pin moved "
+            "now takes the next session",
             scope=scope,
         )
     )
@@ -1196,7 +1199,8 @@ def _unloaded(settings: Settings, component: str, parts: Parts, unloaded: Halt) 
             "stage, and no new order goes out. Execution serves cancels and the kill switch "
             "only where it started on these files. Where it did not, nothing serves them. "
             f"Meanwhile, {owner_step(worker.mode)}. A release whose strategy files load ends "
-            "this, and the unit does not restart until then",
+            "this, and a pin moved now takes the next session. The unit does not restart "
+            "until a person starts it",
             scope=scope,
         )
     )
@@ -1221,9 +1225,10 @@ def supervise(
                 f"{scope}: {halt.reason}, so no stage table builds, and the supervisor writes "
                 "no plan and no local release file. The host starts no worker without that "
                 "file, so nothing on this machine serves a cancel or the kill switch on this "
-                f"release. Meanwhile, {owner_step(place.mode)}. Pin a release whose strategy "
-                "files load, then start the supervisor's unit again, which does not restart "
-                "until then",
+                f"release. Meanwhile, {owner_step(place.mode)}. A release whose strategy files "
+                "load ends this, and a pin moved now takes the next session, because the "
+                "supervisor's unit reads the pin the session's start resolved. The unit does "
+                "not restart on its own",
                 scope=scope,
             )
         )

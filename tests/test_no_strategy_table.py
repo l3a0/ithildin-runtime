@@ -301,15 +301,24 @@ def test_execution_with_no_table_settles_its_account_once_its_loop_ends(monkeypa
 NOON = FixedTimer(datetime(2026, 12, 9, 17, 0, tzinfo=UTC))
 
 
+@pytest.mark.parametrize(
+    ("mode", "step"),
+    [
+        ("shadow", "no step waits at a broker on shadow"),
+        ("paper", "check the account's orders and positions on the broker's own site"),
+    ],
+)
 @pytest.mark.parametrize("component", [w for w in WORKERS if w != "execution"])
 def test_every_worker_but_execution_alarms_naming_the_file_and_ends_with_6(
-    tmp_path, boot, broken, component, monkeypatch
+    tmp_path, boot, broken, component, monkeypatch, mode, step
 ) -> None:
+    from tests.test_commands import _settings_in
+
     def no_plan(worker):
         raise AssertionError("a worker with no table waits for no plan")
 
     monkeypatch.setattr(entry, "wait_for_plan", no_plan)
-    settings = _settings_of(tmp_path, boot)
+    settings = _settings_in(tmp_path, boot, mode)
     alarms = Alarms()
     code = entry.serve(
         settings, component, threading.Event(), StandInClients(), NOON, alerts=alarms
@@ -317,10 +326,11 @@ def test_every_worker_but_execution_alarms_naming_the_file_and_ends_with_6(
     assert code == entry.EXIT_PLAN == 6
     (alarm,) = alarms.alarms
     assert alarm.row == STRATEGY_UNLOADED.row
-    assert alarm.cause == f"{STRATEGY_UNLOADED.cause}:{component}@shadow"
+    assert alarm.cause == f"{STRATEGY_UNLOADED.cause}:{component}@{mode}"
     assert f"strategies/{DRILL}.toml is not TOML" in alarm.reason
     assert "Execution serves cancels and the kill switch only where it started" in alarm.reason
-    assert "nothing serves them. Meanwhile, no step waits at a broker on shadow" in alarm.reason
+    assert f"nothing serves them. Meanwhile, {step}" in alarm.reason
+    assert "a pin moved now takes the next session" in alarm.reason
 
 
 def test_execution_with_no_table_serves_the_switch_alone_from_its_start(
@@ -446,23 +456,34 @@ def test_execution_with_no_table_and_a_pin_it_cannot_read_exits_2(
     assert "the release pin file" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("mode", "step"),
+    [
+        ("shadow", "no step waits at a broker on shadow"),
+        ("paper", "check the account's orders and positions on the broker's own site"),
+    ],
+)
 def test_the_supervisor_alarms_naming_the_file_and_ends_with_6(
-    tmp_path, boot, broken, capsys
+    tmp_path, boot, broken, capsys, mode, step
 ) -> None:
     from ithildinruntime.core import Alarm
+    from tests.test_commands import _settings_in
 
-    settings = _settings_of(tmp_path, boot)
+    settings = _settings_in(tmp_path, boot, mode)
     outcome = entry.supervise(settings, threading.Event(), StandInClients(), NOON)
     assert outcome.code == 6
     assert f"strategies/{DRILL}.toml is not TOML" in outcome.line
     (line,) = [one for one in capsys.readouterr().err.splitlines() if one.startswith("ALARM")]
     component, alarm = Alarm.from_line(line)
     assert component == "supervisor"
-    assert alarm.cause == f"{STRATEGY_UNLOADED.cause}:supervisor@shadow"
+    assert alarm.cause == f"{STRATEGY_UNLOADED.cause}:supervisor@{mode}"
     assert f"strategies/{DRILL}.toml is not TOML" in alarm.reason
     # A host starts no worker without the release file, so nothing serves the switch there.
     assert "writes no plan and no local release file" in alarm.reason
     assert "nothing on this machine serves a cancel or the kill switch" in alarm.reason
+    assert f"Meanwhile, {step}" in alarm.reason
+    # Its unit reads the pin the session's start resolved, so a new pin takes the next session.
+    assert "a pin moved now takes the next session" in alarm.reason
 
 
 def test_the_supervisor_lets_any_other_halt_at_its_build_pass(tmp_path, boot, monkeypatch) -> None:
@@ -572,14 +593,17 @@ def test_execution_with_no_table_runs_its_real_loop_and_settles_once_it_stops(
 
     thread = threading.Thread(target=serve, daemon=True)
     thread.start()
-    assert _until(lambda: bool(alarms.alarms))
-    (alarm,) = alarms.alarms
-    assert alarm.cause == f"{STRATEGY_UNLOADED.cause}:execution@ci"
-    assert "strategy chan_bollinger has no configuration file" in alarm.reason
-    time.sleep(1.0)
-    assert thread.is_alive() and settled == []
-    stop.set()
-    thread.join(30)
+    try:
+        assert _until(lambda: bool(alarms.alarms))
+        (alarm,) = alarms.alarms
+        assert alarm.cause == f"{STRATEGY_UNLOADED.cause}:execution@ci"
+        assert "strategy chan_bollinger has no configuration file" in alarm.reason
+        assert "a restart of execution's unit reads them again" in alarm.reason
+        time.sleep(1.0)
+        assert thread.is_alive() and settled == []
+    finally:
+        stop.set()
+        thread.join(30)
     assert not thread.is_alive() and ended == {"code": 0}
     # What the journal still lacks is stored at the end, through the switch's own account.
     assert settled == ["ci1"]
