@@ -318,8 +318,9 @@ def test_the_handoff_outlasts_three_times_the_five_reads_at_the_brokers_call_dea
 
 
 def test_a_dead_holders_standby_reads_before_the_outcome_match_lets_the_run_stop() -> None:
-    # So a holder that dies delays the close's result and not the run's stop or its stall page.
-    assert READ_AFTER + HANDOFF < IN_FLIGHT_AFTER_CLOSE
+    # So a holder that dies delays the close's result and not the run's stop or its stall page,
+    # even where the standby's five reads each take the broker's whole call deadline.
+    assert READ_AFTER + HANDOFF + 5 * timedelta(seconds=CALL_DEADLINE) < IN_FLIGHT_AFTER_CLOSE
 
 
 # What halts it

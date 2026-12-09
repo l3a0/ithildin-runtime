@@ -162,7 +162,6 @@ def test_core_stages_waits_on_the_clock_only_inside_stand_by() -> None:
     """`core/stages.py` also holds `StageDecision`, which writes, so it waits in `stand_by` alone.
 
     A standby waits while another call's claim stands, having written nothing.
-    The holder of a later claim waits only until `start`, which has passed.
     """
     tree = ast.parse((SOURCE / "core" / "stages.py").read_text())
     names = {"wait_until"}
