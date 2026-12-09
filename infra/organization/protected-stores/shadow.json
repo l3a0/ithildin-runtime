@@ -16,6 +16,21 @@
       }
     },
     {
+      "Sid": "RefuseReplicatedWrites",
+      "Effect": "Deny",
+      "Action": [
+        "s3:ReplicateObject",
+        "s3:ReplicateDelete",
+        "s3:ReplicateTags"
+      ],
+      "Resource": "arn:aws:s3:::ithildin-runtime-shadow/*",
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+        }
+      }
+    },
+    {
       "Sid": "RefuseJournalWrites",
       "Effect": "Deny",
       "Action": "s3:PutObject",
@@ -44,14 +59,24 @@
       }
     },
     {
-      "Sid": "RefuseControlWrites",
+      "Sid": "RefuseCapsAndReleaseWrites",
       "Effect": "Deny",
       "Action": "s3:PutObject",
       "Resource": [
         "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/caps.json",
-        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/releases/*",
-        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/overrides/*"
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/releases/*"
       ],
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+        }
+      }
+    },
+    {
+      "Sid": "RefuseOverrideWrites",
+      "Effect": "Deny",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/overrides/*",
       "Condition": {
         "ArnNotLike": {
           "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
@@ -69,10 +94,54 @@
         "s3:PutReplicationConfiguration",
         "s3:PutBucketObjectLockConfiguration",
         "s3:PutBucketNotification",
+        "s3:PutEncryptionConfiguration",
+        "s3:PutBucketOwnershipControls",
+        "s3:PutBucketPublicAccessBlock",
         "s3:DeleteBucket",
         "s3:CreateBucket"
       ],
       "Resource": "arn:aws:s3:::ithildin-runtime-shadow",
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+        }
+      }
+    },
+    {
+      "Sid": "RefuseAccessPoints",
+      "Effect": "Deny",
+      "Action": [
+        "s3:CreateAccessPoint",
+        "s3:CreateAccessPointForObjectLambda",
+        "s3:CreateMultiRegionAccessPoint"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+        }
+      }
+    },
+    {
+      "Sid": "RefuseChangingTheJournalsWriters",
+      "Effect": "Deny",
+      "Action": [
+        "iam:Add*",
+        "iam:Attach*",
+        "iam:Create*",
+        "iam:Delete*",
+        "iam:Detach*",
+        "iam:Put*",
+        "iam:Remove*",
+        "iam:Set*",
+        "iam:Tag*",
+        "iam:Untag*",
+        "iam:Update*"
+      ],
+      "Resource": [
+        "arn:aws:iam::*:role/ithildin-shadow-monitoring",
+        "arn:aws:iam::*:role/ithildin-shadow-supervisor"
+      ],
       "Condition": {
         "ArnNotLike": {
           "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"

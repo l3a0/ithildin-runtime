@@ -13,18 +13,32 @@ under each prefix of the runtime's bucket" does not name for it, one class of ch
 
 1. `RefuseObjectDeletes`: deleting any object or any version in the bucket. The table gives
    no role on shadow or paper a delete, and the owner's role is the only principal spared.
-2. `RefuseJournalWrites`: writing under `journal/`, except by the journal's writers the
+2. `RefuseReplicatedWrites`: writing or deleting an object by replication, which a role in
+   the account could do from a bucket of its own.
+3. `RefuseJournalWrites`: writing under `journal/`, except by the journal's writers the
    table names: execution's, monitoring's and the supervisor's roles, the rollback's
    credential, which is the apply role on shadow and the VM change role on paper, and the
    owner's role.
-3. `RefuseFirstStartRecordWrites`: writing a journal's entry 1, its `opening`, which only
-   `ithildin account open` on the owner's laptop writes.
-4. `RefuseControlWrites`: writing the hard caps, a release blob or an override.
-5. `RefuseBucketSettingsChanges`: changing the bucket's lifecycle, policy, versioning,
-   replication, Object Lock or notifications, deleting it, or creating it again.
+4. `RefuseFirstStartRecordWrites`: writing a journal's entry 1, its `opening`, which only
+   `ithildin account open` on the owner's laptop writes. A wildcard in an S3 resource
+   matches across `/`, so this also refuses `journal/<account>/checkpoints/000000000001.json`,
+   a key nothing writes today and #154's checkpoints must not use.
+5. `RefuseCapsAndReleaseWrites`: writing the hard caps or a release blob.
+6. `RefuseOverrideWrites`: writing an override.
+7. `RefuseBucketSettingsChanges`: changing the bucket's lifecycle, policy, versioning,
+   replication, Object Lock, notifications, encryption, ownership or public access block,
+   as the bucket's own `RefuseSettingsChanges` lists them, deleting it, or creating it again.
+8. `RefuseAccessPoints`: creating an access point in the account. A request through one names
+   the access point rather than the bucket, so it would pass every statement above.
+9. `RefuseChangingTheJournalsWriters`: changing the monitoring or supervisor role, whose
+   trust policy, rewritten, would hand someone the journal's write. The broker key's policy
+   already refuses the same changes to execution's role and the rollback's credential.
 
-The operator's principal joins the spared list of the deletes of the switch, the loss stop
-and an off switch, and of an override's write, once #647 builds it.
+Once #647 builds the operator's principal, it joins the journal's writers and the override's
+statement. Before it is spared the deletes of the switch, the loss stop and an off switch,
+those three keys move out of `RefuseObjectDeletes` into a statement of their own, and the
+operator is never spared a version delete, the caps or a release blob. The owner's records,
+under the prefix #11 names, take their own refusal once that prefix exists.
 
 S3 cannot tell a create from an overwrite by its action alone, and the evaluator judges no
 condition key but `aws:PrincipalArn`. So an overwrite by a principal this policy spares rests
@@ -50,10 +64,13 @@ from typing import Any
 import pytest
 
 from tests.test_service_control_policies import (
+    ACCOUNT,
     MANAGED_POLICY_ROLE,
     OWNER,
     PINNED,
+    ROLE_WRITES,
     VM_CHANGE,
+    WILDCARDS,
     Unsupported,
     _listed,
     _listed_statements,
@@ -102,10 +119,24 @@ SETTINGS = [
     "s3:PutReplicationConfiguration",
     "s3:PutBucketObjectLockConfiguration",
     "s3:PutBucketNotification",
+    "s3:PutEncryptionConfiguration",
+    "s3:PutBucketOwnershipControls",
+    "s3:PutBucketPublicAccessBlock",
     "s3:DeleteBucket",
     "s3:CreateBucket",
 ]
 DELETES = ["s3:DeleteObject", "s3:DeleteObjectVersion"]
+REPLICATION = ["s3:ReplicateObject", "s3:ReplicateDelete", "s3:ReplicateTags"]
+ACCESS_POINTS = [
+    "s3:CreateAccessPoint",
+    "s3:CreateAccessPointForObjectLambda",
+    "s3:CreateMultiRegionAccessPoint",
+]
+# The IAM wildcards the broker key's policy names for execution's role, which this one names
+# for the journal's other two writers. Every other action a file names is one its cases name.
+IAM_WILDCARDS = WILDCARDS["RefuseChangingWhoActsAsExecution"]
+# Roles whose names and paths look like a spared one, which every statement still refuses.
+SPARED_NAMES = ("monitoring", "supervisor")
 
 
 def every_key(environment: str) -> list[str]:
@@ -145,23 +176,39 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
     journal = [
         key(environment, f"journal/{account}/000000000005.json"),
         key(environment, f"journal/{account}/checkpoints/000000000005.json"),
-        # Another account's journal in the same bucket.
+        # Another account's journal in the same bucket, and a key with no `.json`.
         key(environment, "journal/other/000000000007.json"),
+        key(environment, f"journal/{account}/000000000005"),
     ]
     first = [
         key(environment, f"journal/{account}/000000000001.json"),
         key(environment, "journal/other/000000000001.json"),
+        # A checkpoint at entry 1, which the wildcard reaches across `/`.
+        key(environment, f"journal/{account}/checkpoints/000000000001.json"),
     ]
     controls = [
         key(environment, f"accounts/{account}/caps.json"),
         key(environment, f"accounts/{account}/releases/{SHA}.json"),
-        key(environment, f"accounts/{account}/overrides/{SHA}.json"),
         key(environment, "accounts/other/caps.json"),
     ]
+    overrides = [
+        key(environment, f"accounts/{account}/overrides/{SHA}.json"),
+        key(environment, f"accounts/other/overrides/{SHA}.json"),
+    ]
+    access_points = [
+        f"arn:aws:s3:us-west-2:{ACCOUNT}:accesspoint/journal",
+        f"arn:aws:s3::{ACCOUNT}:accesspoint/journal.mrap",
+        f"arn:aws:s3-object-lambda:us-west-2:{ACCOUNT}:accesspoint/journal",
+    ]
+    writers = [ours(environment, name) for name in SPARED_NAMES]
     puts = ["s3:PutObject", "s3:putobject"]
     return {
         "RefuseObjectDeletes": (
             [(a, k) for a in [*DELETES, "s3:deleteobjectversion"] for k in every_key(environment)],
+            owner,
+        ),
+        "RefuseReplicatedWrites": (
+            [(a, k) for a in REPLICATION for k in every_key(environment)],
             owner,
         ),
         "RefuseJournalWrites": (
@@ -169,8 +216,14 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
             journal_writers(environment),
         ),
         "RefuseFirstStartRecordWrites": ([(a, k) for a in puts for k in first], owner),
-        "RefuseControlWrites": ([(a, k) for a in puts for k in controls], owner),
+        "RefuseCapsAndReleaseWrites": ([(a, k) for a in puts for k in controls], owner),
+        "RefuseOverrideWrites": ([(a, k) for a in puts for k in overrides], owner),
         "RefuseBucketSettingsChanges": ([(a, bucket(environment)) for a in SETTINGS], owner),
+        "RefuseAccessPoints": ([(a, r) for a in ACCESS_POINTS for r in access_points], owner),
+        "RefuseChangingTheJournalsWriters": (
+            [(a, r) for a in ROLE_WRITES for r in writers],
+            owner,
+        ),
     }
 
 
@@ -209,6 +262,17 @@ def needed(environment: str) -> list[tuple[str, str, str]]:
             key(environment, f"accounts/{account}/switch.json"),
         ),
         (ours(environment, "supervisor"), "s3:PutObject", key(environment, f"{run}/plan.json")),
+        # Each entry past 1 whose number ends or starts in a 1, so an entry 1 pattern widened
+        # to any of them refuses a write the journal's writers make every day.
+        *(
+            (
+                ours(environment, writer),
+                "s3:PutObject",
+                key(environment, f"journal/{account}/{n:012d}.json"),
+            )
+            for writer in ("execution", "supervisor")
+            for n in (2, 10, 11, 101, 10001, 100000000001)
+        ),
         (
             ours(environment, "monitoring"),
             "s3:PutObject",
@@ -229,6 +293,12 @@ def needed(environment: str) -> list[tuple[str, str, str]]:
             key(environment, f"journal/{account}/000000000005.json"),
         ),
         (anyone, "s3:AbortMultipartUpload", key(environment, f"{run}/x")),
+        (anyone, "s3:GetObjectVersionForReplication", key(environment, f"journal/{account}/x")),
+        (anyone, "s3:GetAccessPoint", f"arn:aws:s3:us-west-2:{ACCOUNT}:accesspoint/journal"),
+        # A worker role beside the two this policy guards, and a name that starts with one.
+        (anyone, "iam:UpdateAssumeRolePolicy", ours(environment, "alpha")),
+        (anyone, "iam:PutRolePolicy", ours(environment, "monitoring-x")),
+        (anyone, "iam:GetRole", ours(environment, "monitoring")),
         # A bucket whose name starts with the runtime bucket's, so a bucket widened by a
         # trailing wildcard fails, and the state bucket's lock, which the apply and VM change
         # roles delete after every apply.
@@ -247,8 +317,20 @@ def needed(environment: str) -> list[tuple[str, str, str]]:
 
 
 def everyone(environment: str) -> set[str]:
-    """Every principal the broker key's cases ask about, and every journal writer."""
-    return principals(environment) | journal_writers(environment)
+    """Every principal the broker key's cases ask about, every journal writer, and roles
+    planted to look like the two writers this policy spares that the broker key's does not.
+    """
+    other = [e for e in ("test", *ENVIRONMENTS) if e != environment]
+    planted = set()
+    for name in (f"ithildin-{environment}-{n}" for n in SPARED_NAMES):
+        planted |= {
+            role(name, "/planted/"),
+            role(f"{name}-x"),
+            role(name[:-1] + "x"),
+            f"arn:aws:iam::{ACCOUNT}:user/role/{name}",
+        }
+    planted |= {ours(e, n) for e in other for n in SPARED_NAMES}
+    return principals(environment) | journal_writers(environment) | planted
 
 
 def problems(environment: str, text: str) -> list[str]:
@@ -281,6 +363,8 @@ def problems(environment: str, text: str) -> list[str]:
         sid = statement.get("Sid")
         requests = expected.get(sid, ([], set()))[0]
         named = {a.lower() for a, _ in requests}
+        if sid == "RefuseChangingTheJournalsWriters":
+            named |= {a.lower() for a in IAM_WILDCARDS}
         for action in _listed(statement["Action"]):
             if action.lower() not in named:
                 found.append(f"{sid}: no case names {action}")
@@ -364,14 +448,14 @@ def test_the_journals_writers_hold_a_grant_or_a_row_of_the_table(environment: st
                 continue
             if any("/journal/" in r for r in _listed(statement.get("Resource", []))):
                 granted.add(ours(environment, pinned.stem))
-    assert granted == {ours(environment, "execution"), ours(environment, "supervisor")}
-    assert granted < journal_writers(environment)
+    assert {ours(environment, "execution"), ours(environment, "supervisor")} <= granted
+    assert granted <= journal_writers(environment)
 
 
 def test_every_runtime_bucket_a_policy_names_is_the_environments_own() -> None:
     for environment in ENVIRONMENTS:
         main = (REPO_ROOT / "infra" / environment / "main.tf").read_text()
-        assert f'bucket      = "ithildin-runtime-{environment}"' in main
+        assert re.search(rf'^\s*bucket\s*=\s*"ithildin-runtime-{environment}"\s*$', main, re.M)
         assert bucket(environment) in _text(environment)
         for other in ENVIRONMENTS:
             if other != environment:
@@ -481,6 +565,26 @@ def _drop_resource(sid: str, suffix: str) -> Mutant:
     return mutate
 
 
+def _add_resource(sid: str, resource: str) -> Mutant:
+    def mutate(policy: dict[str, Any], environment: str) -> None:
+        statement = _statement(policy, sid)
+        statement["Resource"] = [
+            *_listed(statement["Resource"]),
+            resource.replace("ENV", environment),
+        ]
+
+    return mutate
+
+
+def _move_resource(source: str, target: str, suffix: str) -> Mutant:
+    def mutate(policy: dict[str, Any], environment: str) -> None:
+        moved = [r for r in _listed(_statement(policy, source)["Resource"]) if r.endswith(suffix)]
+        _drop_resource(source, suffix)(policy, environment)
+        _add_resource(target, moved[0])(policy, environment)
+
+    return mutate
+
+
 def _other_bucket(policy: dict[str, Any], environment: str) -> None:
     other = next(e for e in ENVIRONMENTS if e != environment)
     for statement in policy["Statement"]:
@@ -548,11 +652,64 @@ MUTANTS: dict[str, Mutant] = {
         "RefuseFirstStartRecordWrites",
         "arn:aws:s3:::ithildin-runtime-ENV/journal/ENV1/000000000001.json",
     ),
-    "an override's write left out": _drop_resource("RefuseControlWrites", "/overrides/*"),
-    "a release blob's write left out": _drop_resource("RefuseControlWrites", "/releases/*"),
-    "the caps' write left out": _drop_resource("RefuseControlWrites", "/caps.json"),
-    "the controls' write spared execution": _spare(
-        "RefuseControlWrites", "arn:aws:iam::*:role/ithildin-ENV-execution"
+    "a release blob's write left out": _drop_resource("RefuseCapsAndReleaseWrites", "/releases/*"),
+    "the caps' write left out": _drop_resource("RefuseCapsAndReleaseWrites", "/caps.json"),
+    "the caps' write spared execution": _spare(
+        "RefuseCapsAndReleaseWrites", "arn:aws:iam::*:role/ithildin-ENV-execution"
+    ),
+    "an override's write spared execution": _spare(
+        "RefuseOverrideWrites", "arn:aws:iam::*:role/ithildin-ENV-execution"
+    ),
+    "the caps moved into the override's statement": _move_resource(
+        "RefuseCapsAndReleaseWrites", "RefuseOverrideWrites", "/caps.json"
+    ),
+    "a replicated write let through": _drop_action("RefuseReplicatedWrites", "s3:ReplicateObject"),
+    "a replicated delete let through": _drop_action("RefuseReplicatedWrites", "s3:ReplicateDelete"),
+    "a replicated write spared the rollback's credential": _spare(
+        "RefuseReplicatedWrites", "arn:aws:iam::*:role/ithildin-ENV-vm-change"
+    ),
+    "an access point's creation let through": _drop_action(
+        "RefuseAccessPoints", "s3:CreateAccessPoint"
+    ),
+    "the encryption's change let through": _drop_action(
+        "RefuseBucketSettingsChanges", "s3:PutEncryptionConfiguration"
+    ),
+    "the public access block's change let through": _drop_action(
+        "RefuseBucketSettingsChanges", "s3:PutBucketPublicAccessBlock"
+    ),
+    "the ownership's change let through": _drop_action(
+        "RefuseBucketSettingsChanges", "s3:PutBucketOwnershipControls"
+    ),
+    "the journal's writers' trust rewrite let through": _drop_action(
+        "RefuseChangingTheJournalsWriters", "iam:Update*"
+    ),
+    "the supervisor's role left out of the IAM guard": _drop_resource(
+        "RefuseChangingTheJournalsWriters", "-supervisor"
+    ),
+    "the IAM guard spared the apply role": _spare(
+        "RefuseChangingTheJournalsWriters", "arn:aws:iam::*:role/ithildin-ENV-apply"
+    ),
+    "the IAM guard widened to every role of the environment": _set_resource(
+        "RefuseChangingTheJournalsWriters", "arn:aws:iam::*:role/ithildin-ENV-*"
+    ),
+    "the IAM guard widened to every IAM action": _add_action(
+        "RefuseChangingTheJournalsWriters", "iam:*"
+    ),
+    "an action no case names added": _add_action("RefuseJournalWrites", "s3:PutObjectAcl"),
+    "a resource in another bucket added": _add_resource(
+        "RefuseObjectDeletes", "arn:aws:s3:::example-other/*"
+    ),
+    "the journal's write spared any name that starts with monitoring's": _spare(
+        "RefuseJournalWrites", "arn:aws:iam::*:role/ithildin-ENV-monitoring*"
+    ),
+    "the journal's write spared the supervisor at any path": _spare(
+        "RefuseJournalWrites", "arn:aws:iam::*:role/*ithildin-ENV-supervisor"
+    ),
+    "the journal's write spared monitoring's name as any kind of principal": _spare(
+        "RefuseJournalWrites", "arn:aws:iam::*:*/ithildin-ENV-monitoring"
+    ),
+    "the journal's write spared every environment's supervisor": _spare(
+        "RefuseJournalWrites", "arn:aws:iam::*:role/ithildin-*-supervisor"
     ),
     "the planted lifecycle rule let through": _drop_action(
         "RefuseBucketSettingsChanges", "s3:PutLifecycleConfiguration"
@@ -587,9 +744,9 @@ MUTANTS: dict[str, Mutant] = {
 
 
 def _owner_widened(policy: dict[str, Any], environment: str) -> None:
-    _statement(policy, "RefuseControlWrites")["Condition"]["ArnNotLike"]["aws:PrincipalArn"] = (
-        "arn:aws:iam::*:role/Organization*"
-    )
+    _statement(policy, "RefuseCapsAndReleaseWrites")["Condition"]["ArnNotLike"][
+        "aws:PrincipalArn"
+    ] = "arn:aws:iam::*:role/Organization*"
 
 
 MUTANTS["the owner's exemption widened by a trailing wildcard"] = _owner_widened
