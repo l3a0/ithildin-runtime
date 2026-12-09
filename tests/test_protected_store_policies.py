@@ -35,8 +35,10 @@ under each prefix of the runtime's bucket" does not name for it, one class of ch
 8. `RefuseAccessPoints`: creating an access point in the account. A request through one names
    the access point rather than the bucket, so it would pass every statement above.
 9. `RefuseChangingTheJournalsWriters`: changing the monitoring or supervisor role, whose
-   trust policy, rewritten, would hand someone the journal's write. The broker key's policy
-   already refuses the same changes to execution's role and the rollback's credential.
+   trust policy, rewritten, would hand someone the journal's write. The journal's refusals
+   hold only while the broker key's policy stays attached too, because it alone guards the
+   roles the journal's writers act through: execution's, the VM's that every component role
+   trusts, and the rollback's credential.
 
 Once #647 builds the operator's principal, it joins the journal's writers and the override's
 statement. Before it is spared the deletes of the switch, the loss stop and an off switch,
@@ -71,6 +73,7 @@ from tests.test_service_control_policies import (
     ACCOUNT,
     MANAGED_POLICY_ROLE,
     OWNER,
+    OWNER_PATTERN,
     PINNED,
     ROLE_WRITES,
     VM_CHANGE,
@@ -197,6 +200,7 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
     ]
     overrides = [
         key(environment, f"accounts/{account}/overrides/{SHA}.json"),
+        key(environment, f"accounts/{account}/overrides/x"),
         key(environment, f"accounts/other/overrides/{SHA}.json"),
     ]
     access_points = [
@@ -475,8 +479,9 @@ def test_the_first_start_record_is_entry_1_as_the_journal_names_it() -> None:
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
 def test_the_entry_1_refusal_reaches_checkpoint_1_as_the_journal_names_it(environment: str) -> None:
     # A wildcard in an S3 resource matches across `/`, so the entry 1 pattern also matches a
-    # checkpoint at entry 1. The key comes from the journal's own builder, so #154's
-    # checkpoints meet this as a failing test rather than as a halt.
+    # checkpoint at entry 1. This fails when the journal's builder moves that key or the
+    # pattern stops reaching it. It does not see a writer choose entry 1: a comment on #154
+    # holds that rule for whoever builds checkpoints.
     from ithildinruntime.core.keys import checkpoint_key
 
     account = ACCOUNTS[environment]
@@ -795,8 +800,8 @@ def test_each_mutant_fails_the_cases(mutant: str, environment: str) -> None:
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
 def test_every_spared_writer_is_guarded_against_iam_changes(environment: str) -> None:
     # Whoever rewrites a spared writer's trust gains its writes, so each principal a statement
-    # spares is named in this policy's IAM statement or in the broker key's, which guards
-    # execution's role, the rollback's credential and the owner's.
+    # spares is named in this policy's IAM statement or in the broker key's. The spared set is
+    # the journal's writers, so a principal added or dropped is named by the failure.
     policy = json.loads(_text(environment))
     broker = json.loads((POLICIES.parent / f"{environment}.json").read_text())
     guarded = set(_listed(_statement(policy, "RefuseChangingTheJournalsWriters")["Resource"]))
@@ -809,7 +814,14 @@ def test_every_spared_writer_is_guarded_against_iam_changes(environment: str) ->
         )
     }
     assert spared - guarded == set()
-    assert len(spared) == 5
+    writers = {
+        OWNER_PATTERN,
+        *(
+            f"arn:aws:iam::*:role/ithildin-{environment}-{n}"
+            for n in ("execution", "monitoring", "supervisor", ROLLBACK[environment])
+        ),
+    }
+    assert spared == writers
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
@@ -830,3 +842,20 @@ def test_a_strategy_named_like_a_control_folder_is_refused_its_halt(environment:
             assert refusals(policy, supervisor, "s3:PutObject", halt) == [sid]
     other = key(environment, f"accounts/{account}/strategies/tsmom/halts/x.json")
     assert refusals(policy, supervisor, "s3:PutObject", other) == []
+
+
+def test_the_design_says_whom_the_policy_cannot_bind_and_what_it_rests_on() -> None:
+    # A reader designing a write from another account, or a detach of the broker key's
+    # policy, relies on these two sentences.
+    deployment = (REPO_ROOT / "docs" / "architecture" / "07-deployment.md").read_text()
+    assert "they bind a role of the same account that a later change adds" in deployment
+    assert (
+        "A service control policy binds only its own account's principals, so a role of another "
+        "account that the bucket lists, such as paper's promotion role on shadow's bucket for its "
+        "reads, is bound by the bucket's own policy alone." in deployment
+    )
+    assert (
+        "The journal's refusals hold only while the broker key's policy stays attached too, "
+        "because it alone guards the roles the journal's writers act through: execution's, the "
+        "VM's that every component role trusts, and the rollback's credential." in deployment
+    )

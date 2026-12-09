@@ -1678,7 +1678,7 @@ Every attach, change and re-attach below runs these five steps, so one procedure
 Each account on shadow and paper is to hold two of these policies, and test the first alone.
 
 1. `broker-key`, from `infra/organization/<e>.json`, refuses the broker key to all but the environment's execution role.
-2. `protected-stores`, from `infra/organization/protected-stores/<e>.json`, refuses changes to the runtime bucket's journal, controls and settings to every principal but the journal's writers and the owner. One that refuses too much refuses execution or the supervisor a journal write, and the account halts.
+2. `protected-stores`, from `infra/organization/protected-stores/<e>.json`, refuses changes to the runtime bucket's journal, controls and settings to every principal of the account but the journal's writers and the owner. One that refuses too much refuses execution or the supervisor a journal write, and the account halts.
 
 The drills and holds in [Attach each account's service control policy](#attach-each-accounts-service-control-policy) and [Change an account's service control policy](#change-an-accounts-service-control-policy), and the steps in [Detach a policy that refuses too much](#detach-a-policy-that-refuses-too-much), cover `broker-key` alone. So no account takes `protected-stores` yet, and step 1 stops on it. [#656](https://github.com/l3a0/ithildin-runtime/issues/656) holds the rest: a drill that shows each writer still writes its keys, and the change and detach steps for this policy.
 
@@ -1687,7 +1687,7 @@ The drills and holds in [Attach each account's service control policy](#attach-e
 
    ```bash
    policy=$(aws organizations list-policies --filter SERVICE_CONTROL_POLICY --query "Policies[?Name=='ithildin-$e-${p:-broker-key}'].Id" --output text)
-   file=; what=; case "${p:-broker-key}" in broker-key) file="$e.json"; what="Refuses $e's broker key to all but its execution role";; protected-stores) file="protected-stores-$e.json"; what="Refuses changes to $e's protected stores to all but their writers"; curl -fsSL "https://raw.githubusercontent.com/l3a0/ithildin-runtime/$(cat "$HOME/commit")/infra/organization/protected-stores/$e.json" -o "$file" || { rm -f "$file"; echo "no $file: stop"; };; *) echo "no such policy: stop";; esac
+   file=; what=; case "${p:-broker-key}" in broker-key) file="$e.json"; what="Refuses $e's broker key to all but its execution role";; protected-stores) file="protected-stores-$e.json"; what="Refuses changes to $e's protected stores to all in the account but their writers"; curl -fsSL "https://raw.githubusercontent.com/l3a0/ithildin-runtime/$(cat "$HOME/commit")/infra/organization/protected-stores/$e.json" -o "$file" || { rm -f "$file"; echo "no $file: stop"; };; *) echo "no such policy: stop";; esac
    if [ ! -s "$file" ]; then echo "no file to send: stop"; elif [ -z "$policy" ]; then policy=$(aws organizations create-policy --type SERVICE_CONTROL_POLICY --name "ithildin-$e-${p:-broker-key}" --description "$what" --content "$(jq -c . "$file")" --query Policy.PolicySummary.Id --output text); else aws organizations update-policy --policy-id "$policy" --content "$(jq -c . "$file")" >/dev/null; fi
    ```
 
