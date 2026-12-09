@@ -732,7 +732,7 @@ Every table is exploratory, and none holds a price. A run of one time prints the
 | Column | What it holds |
 | --- | --- |
 | Sessions read | The sessions a decision at that time falls in. |
-| Skipped, closed early | The half days that closed before that time. |
+| Skipped, closed early | The half days that closed at or before that time. |
 | Refused at the widest steps, and at the send | The sessions refused at 900 seconds and 0.01 of the midpoint, at the decision and at a send 30 seconds after. No step the command counts at lifts these. |
 | Narrowest age, and at the send | The smallest age at which, and at every larger one, no session outside those is refused, with the spread at its widest. |
 | Narrowest spread, and at the send | The same for the spread, with the age at its widest. |

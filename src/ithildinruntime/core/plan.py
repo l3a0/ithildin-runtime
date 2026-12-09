@@ -4,7 +4,7 @@ docs/design.md's `### Strategies, schedules and decisions` gives the rules.
 The supervisor calls it for one trading day and a backtest for its whole
 span, so both build their plans the same way. A decision time stated as
 minutes before the close moves with an early close, and one stated as a time
-on the exchange's clock that falls after an early close is dropped. The
+on the exchange's clock that falls at or after an early close is dropped. The
 builder halts on a decision that falls outside its session in any other way,
 such as a clock time after the regular close or a time before the open,
 because a schedule that names one is wrong, and an order sent then would
@@ -122,19 +122,23 @@ def decision_on(
 ) -> datetime | None:
     """`when` on `session` as a UTC time, or None where an early close drops it.
 
-    A time inside the session, its open and its close included, is a decision.
-    A time on the exchange's clock past an early close and not past the regular
-    close is dropped, as a half day drops 13:00 to 15:40. Any other time outside
-    the session halts, naming `what`, because a schedule that names one is wrong.
-    The plan builder and the quote-refusal command both decide by this rule.
-    `regular_close` is `table.regular_close()`, which a caller reads once,
-    because it scans the whole table.
+    A time on the exchange's clock at or after an early close and not after the
+    regular close is dropped, as a half day drops 13:00 to 15:40, because a clock
+    time names a moment of the full day and an order sent at the close cannot
+    trade that session. Any other time inside the session, its open and its close
+    included, is a decision, so a full day's 16:00 and close−0 on a half day decide
+    at the close. Any other time outside the session halts, naming `what`, because
+    a schedule that names one is wrong. The plan builder and the quote-refusal
+    command both decide by this rule. `regular_close` is `table.regular_close()`,
+    which a caller reads once, because it scans the whole table.
     """
     at = to_utc(session.day, when, table)
+    early = (session.close + session.utc_offset).time() < regular_close
+    clock = isinstance(when, ExchangeTime)
+    if early and clock and at >= session.close and when.local <= regular_close:
+        return None
     if session.open <= at <= session.close:
         return at
-    if at > session.close and isinstance(when, ExchangeTime) and when.local <= regular_close:
-        return None
     raise Halt(
         f"{what} on {session.day.isoformat()}, "
         f"outside that session's {session.open:%H:%M} to {session.close:%H:%M} UTC"
