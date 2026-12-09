@@ -50,6 +50,16 @@ override_resource {
   values = { arn = "arn:aws:iam::000000000000:role/ithildin-shadow-vm" }
 }
 
+override_resource {
+  target = module.drift.aws_iam_role.route[0]
+  values = { arn = "arn:aws:iam::000000000000:role/ithildin-shadow-drift-route" }
+}
+
+override_resource {
+  target = module.drift.aws_sqs_queue.dead_letter[0]
+  values = { arn = "arn:aws:sqs:us-east-1:000000000000:ithildin-shadow-drift-dead" }
+}
+
 # infra/shadow/bootstrap's inputs, with example buckets.
 variables {
   environment      = "shadow"
@@ -62,6 +72,8 @@ variables {
   replay_reads     = true
   broker_key_read  = false
   lake_bucket      = "example-lake"
+
+  push_destination_arn = "arn:aws:events:us-east-1:000000000000:api-destination/ithildin-shadow-push/11111111-2222-3333-4444-555555555555"
 }
 
 run "each_github_trust_names_the_shadow_environment_and_one_workflow_file_on_main" {
@@ -171,6 +183,11 @@ run "each_role_holds_exactly_its_reviewed_policy" {
   command = plan
 
   assert {
+    condition     = jsondecode(module.drift.policy) == jsondecode(file("${path.module}/tests/policies/shadow/drift.json"))
+    error_message = "Shadow's drift role's policy differs from tests/policies/shadow/drift.json."
+  }
+
+  assert {
     condition     = jsondecode(aws_iam_role_policy.apply.policy) == jsondecode(file("${path.module}/tests/policies/shadow/apply.json"))
     error_message = "The apply role's policy differs from tests/policies/shadow/apply.json."
   }
@@ -226,7 +243,7 @@ run "every_role_refuses_the_broker_key_remote_sessions_and_parameter_writes" {
   # policy together still fails.
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.deploy[0].policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.deploy[0].policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy, module.drift.policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
       ) : length(setsubtract([
         "RefuseTheBrokerKey",
@@ -328,15 +345,15 @@ run "the_budget_alarm_is_seventy_five_dollars_a_month_to_its_topic" {
   }
 
   assert {
-    condition = jsondecode(aws_sns_topic_policy.alarms.policy).Statement == [{
+    condition = slice(jsondecode(aws_sns_topic_policy.alarms.policy).Statement, 0, 1) == [{
       Sid       = "AdmitOnlyThisAccountsBudgets"
       Effect    = "Allow"
       Principal = { Service = "budgets.amazonaws.com" }
       Action    = "SNS:Publish"
       Resource  = "arn:aws:sns:us-east-1:000000000000:ithildin-shadow-alarms"
       Condition = { StringEquals = { "aws:SourceAccount" = "000000000000" } }
-    }]
-    error_message = "The alarm topic admits more than this account's budgets publishing to it."
+    }] && length(jsondecode(aws_sns_topic_policy.alarms.policy).Statement) == 2
+    error_message = "The alarm topic admits more than this account's budgets and the drift check's alarms publishing to it."
   }
 
   assert {
@@ -476,6 +493,52 @@ run "auto_scaling_and_image_builder_get_their_service_linked_roles_here_since_th
         alltrue([for a in s.Action : a != "iam:CreateServiceLinkedRole"]) if s.Effect == "Allow"
     ])])
     error_message = "The apply role may create a service-linked role."
+  }
+}
+
+# The drift check reads every root the state bucket holds a key for, as the one role that may
+# read state without applying it. infra/modules/drift/tests holds its trust, its alarms and
+# its pages.
+run "the_drift_check_reads_every_shadow_root_and_alone_beside_the_owner_and_appliers_touches_state" {
+  command = plan
+
+  assert {
+    condition = jsondecode(module.drift.policy).Statement[0].Resource == flatten([for k in ["bootstrap", "bucket", "shadow"] : [
+      "arn:aws:s3:::example-state/${k}/terraform.tfstate",
+      "arn:aws:s3:::example-state/${k}/terraform.tfstate.tflock",
+    ]])
+    error_message = "The drift role does not read exactly each shadow root's state and lock file."
+  }
+
+  assert {
+    condition = jsondecode(aws_s3_bucket_policy.state.policy).Statement == [{
+      Sid       = "RefuseEveryoneButThoseWhoPlanApplyOrCheck"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:*"
+      Resource  = ["arn:aws:s3:::example-state", "arn:aws:s3:::example-state/*"]
+      Condition = { StringNotLike = { "aws:PrincipalArn" = [
+        "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-apply",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-drift",
+      ] } }
+    }]
+    error_message = "Shadow's state bucket admits someone other than the owner, the roles that apply its roots and the drift role."
+  }
+
+  assert {
+    condition = jsondecode(aws_sns_topic_policy.alarms.policy).Statement[1] == {
+      Sid       = "AdmitTheDriftChecksAlarms"
+      Effect    = "Allow"
+      Principal = { Service = "cloudwatch.amazonaws.com" }
+      Action    = "SNS:Publish"
+      Resource  = "arn:aws:sns:us-east-1:000000000000:ithildin-shadow-alarms"
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = "000000000000" }
+        ArnEquals    = { "aws:SourceArn" = [for page in ["found", "silent"] : "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-shadow-drift-${page}"] }
+      }
+    }
+    error_message = "Shadow's alarm topic does not admit the drift check's two alarms by name, second after the budgets."
   }
 }
 

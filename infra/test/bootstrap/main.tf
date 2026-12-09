@@ -99,7 +99,7 @@ resource "aws_sns_topic_policy" "alarms" {
       Action    = "SNS:Publish"
       Resource  = aws_sns_topic.alarms.arn
       Condition = { StringEquals = { "aws:SourceAccount" = local.account_id } }
-    }]
+    }, module.drift.topic_statement]
   })
 }
 

@@ -123,7 +123,7 @@ variable "promotion_workflow" {
 }
 
 variable "push_destination_arn" {
-  description = "The ARN of the API destination to the environment's push topic, ithildin-<environment>-push, which the owner creates by hand. The promotion check pages through it. Set exactly when promote_from is."
+  description = "The ARN of the API destination to the environment's push topic, ithildin-<environment>-push, which the owner creates by hand. The drift check pages through it, and so does the promotion check, which needs it where promote_from is set."
   type        = string
   default     = null
 

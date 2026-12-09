@@ -3,8 +3,9 @@
 # change role where its apply role does not change the VM, the role its VM image's build runs
 # under, Auto Scaling's and EC2 Image Builder's service-linked roles, the two permissions
 # boundaries the session-ready check's roles must take, a budget alarm with the account's
-# alarm topic, and, where another environment promotes into this one, the promotion job's
-# role and the promotion check.
+# alarm topic, the drift check's role, report and alarms with the state bucket's policy, and,
+# where another environment promotes into this one, the promotion job's role and the
+# promotion check.
 # infra/shadow/bootstrap and infra/paper/bootstrap each call this once, in that environment's
 # own account. The owner applies each from the laptop, through OrganizationAccountAccessRole,
 # because the roles it creates cannot apply it. So a change to any role's grant waits for that
@@ -86,8 +87,8 @@ resource "aws_sns_topic" "alarms" {
 resource "aws_sns_topic_policy" "alarms" {
   arn = aws_sns_topic.alarms.arn
 
-  # Where the environment has the promotion check, promotion.tf adds a statement admitting
-  # its alarms alone.
+  # The drift check's alarms are admitted in every environment, and where the environment
+  # has the promotion check, promotion.tf adds a statement admitting its alarms alone.
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = concat([{
@@ -97,7 +98,7 @@ resource "aws_sns_topic_policy" "alarms" {
       Action    = "SNS:Publish"
       Resource  = aws_sns_topic.alarms.arn
       Condition = { StringEquals = { "aws:SourceAccount" = local.account_id } }
-    }], local.promotion_topic_statements)
+    }], [module.drift.topic_statement], local.promotion_topic_statements)
   })
 }
 

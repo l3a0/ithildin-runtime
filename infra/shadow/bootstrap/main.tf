@@ -2,7 +2,8 @@
 # infra/modules/bootstrap: the OpenTofu state bucket, GitHub's OIDC provider, every role shadow
 # runs, the role its VM image's build runs under, Auto Scaling's and EC2 Image Builder's
 # service-linked roles, the two permissions boundaries the session-ready check's roles must
-# take, and a budget alarm with the account's alarm topic.
+# take, a budget alarm with the account's alarm topic, and the drift check's role, report and
+# alarms with the state bucket's policy.
 # The owner applies this from the laptop, through OrganizationAccountAccessRole, because the
 # roles it creates cannot apply it. docs/what-a-person-runs.md's "Set up the shadow
 # environment" carries the steps, and infra/modules/bootstrap/roles.tf says where each grant
@@ -52,6 +53,9 @@ module "bootstrap" {
   broker_key_read  = false
   lake_bucket      = var.lake_bucket
   lake_prefix      = var.lake_prefix
+
+  # The drift check pages through shadow's push topic.
+  push_destination_arn = var.push_destination_arn
 }
 
 # OpenTofu refuses an import block inside a module, so the three adoptions sit here.
@@ -109,4 +113,9 @@ output "schedule_boundary_arn" {
 output "route_boundary_arn" {
   description = "The boundary the session-ready check's route role must take, which #323 hands infra/modules/session_ready."
   value       = module.bootstrap.route_boundary_arn
+}
+
+output "drift_role_arn" {
+  description = "The drift check's role, for the shadow-drift environment's AWS_SHADOW_DRIFT_ROLE_ARN secret and infra/shadow/bucket's drift_principal_arns."
+  value       = module.bootstrap.drift_role_arn
 }

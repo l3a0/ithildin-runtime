@@ -1,0 +1,197 @@
+# The drift check: on a schedule, compare what each environment's account holds with what
+# infra/ says, as that environment's drift role, and report in the account.
+#
+# Each job runs infra/ci/drift.py, which plans every root of its environment without a lock,
+# writes its report to the log group /ithildin/<environment>/drift, and sends the metrics
+# the drift role's two alarms read. A difference found while no apply of the environment
+# runs pages the owner, and so does a run that compared every root reporting none within
+# the bound infra/drift.json sets. The job's log and summary say only pass, differences or
+# no result, because the repository is public. docs/architecture/07-deployment.md's "How
+# the drift check runs" says why each step is here.
+#
+# The schedule here is infra/drift.json's, which tests/test_drift.py holds equal. The check
+# after an apply is the next scheduled run, so no apply job starts this one. A job never
+# joins an apply's concurrency group, so an apply waiting for approval never holds it back.
+# A live environment's check, once one exists, runs only between sessions.
+
+name: Drift
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TOFU_VERSION: "1.13.1"
+  AWS_REGION: us-east-1
+
+jobs:
+  drift-test:
+    name: drift check (test)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    environment: test-drift
+    concurrency:
+      group: drift-test
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Refuse an empty secret
+        env:
+          AWS_TEST_DRIFT_ROLE_ARN: ${{ secrets.AWS_TEST_DRIFT_ROLE_ARN }}
+          TF_STATE_BUCKET_TEST: ${{ secrets.TF_STATE_BUCKET_TEST }}
+        run: |
+          missing=0
+          for name in AWS_TEST_DRIFT_ROLE_ARN TF_STATE_BUCKET_TEST; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty in the test-drift environment. docs/what-a-person-runs.md says where to set it."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_TEST_DRIFT_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+
+      - name: Compare test's account with infra/
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET_TEST }}
+        run: python3 infra/ci/drift.py test
+
+  drift-shadow:
+    name: drift check (shadow)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    environment: shadow-drift
+    concurrency:
+      group: drift-shadow
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      # The whole history, so the run finds the commit that last changed shadow's host
+      # files, as infra.yml's apply does.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Refuse an empty secret
+        env:
+          AWS_SHADOW_DRIFT_ROLE_ARN: ${{ secrets.AWS_SHADOW_DRIFT_ROLE_ARN }}
+          TF_STATE_BUCKET_SHADOW: ${{ secrets.TF_STATE_BUCKET_SHADOW }}
+          SHADOW_LAKE_BUCKET: ${{ secrets.SHADOW_LAKE_BUCKET }}
+          SHADOW_PUSH_DESTINATION_ARN: ${{ secrets.SHADOW_PUSH_DESTINATION_ARN }}
+          SHADOW_PROMOTION_PRINCIPAL_ARNS: ${{ secrets.SHADOW_PROMOTION_PRINCIPAL_ARNS }}
+        run: |
+          missing=0
+          for name in AWS_SHADOW_DRIFT_ROLE_ARN TF_STATE_BUCKET_SHADOW SHADOW_LAKE_BUCKET SHADOW_PUSH_DESTINATION_ARN SHADOW_PROMOTION_PRINCIPAL_ARNS; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty in the shadow-drift environment. docs/what-a-person-runs.md says where to set it."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_SHADOW_DRIFT_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+
+      - name: Compare shadow's account with infra/
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET_SHADOW }}
+          LAKE_BUCKET: ${{ secrets.SHADOW_LAKE_BUCKET }}
+          PUSH_DESTINATION_ARN: ${{ secrets.SHADOW_PUSH_DESTINATION_ARN }}
+          PROMOTION_PRINCIPAL_ARNS: ${{ secrets.SHADOW_PROMOTION_PRINCIPAL_ARNS }}
+        run: python3 infra/ci/drift.py shadow
+
+  drift-paper:
+    name: drift check (paper)
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    environment: paper-drift
+    concurrency:
+      group: drift-paper
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      # The whole history, so the run finds the commit that last changed paper's host
+      # files, as infra.yml's VM job does.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Refuse an empty secret
+        env:
+          AWS_PAPER_DRIFT_ROLE_ARN: ${{ secrets.AWS_PAPER_DRIFT_ROLE_ARN }}
+          TF_STATE_BUCKET_PAPER: ${{ secrets.TF_STATE_BUCKET_PAPER }}
+          PAPER_LAKE_BUCKET: ${{ secrets.PAPER_LAKE_BUCKET }}
+          PAPER_PUSH_DESTINATION_ARN: ${{ secrets.PAPER_PUSH_DESTINATION_ARN }}
+        run: |
+          missing=0
+          for name in AWS_PAPER_DRIFT_ROLE_ARN TF_STATE_BUCKET_PAPER PAPER_LAKE_BUCKET PAPER_PUSH_DESTINATION_ARN; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty in the paper-drift environment. docs/what-a-person-runs.md says where to set it."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_PAPER_DRIFT_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+
+      - name: Compare paper's account with infra/
+        env:
+          GH_TOKEN: ${{ github.token }}
+          STATE_BUCKET: ${{ secrets.TF_STATE_BUCKET_PAPER }}
+          LAKE_BUCKET: ${{ secrets.PAPER_LAKE_BUCKET }}
+          PUSH_DESTINATION_ARN: ${{ secrets.PAPER_PUSH_DESTINATION_ARN }}
+        run: python3 infra/ci/drift.py paper

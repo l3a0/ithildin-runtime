@@ -1,0 +1,495 @@
+"""The drift check reads every root, pages what it should, and keeps every value in the account.
+
+`infra/ci/drift.py` plans each root of an environment without a lock, as that environment's
+drift role, and reports in the account. These cases hold four things.
+
+1. Its list of roots agrees with the roots on disk, their backends, their inputs, the drift
+   role's grants and infra.yml's apply jobs, so a root added later is checked or fails here.
+2. A run sends `Ran` only once it compared every root, and counts a difference only outside
+   an apply, so a partial run pages through the silent alarm and an apply pages no one.
+3. Nothing it prints names an address or a value, which the public log would carry.
+4. No resource OpenTofu manages here keeps a secret in its state, which the drift role reads.
+
+The calls to OpenTofu, the AWS CLI, git and GitHub go through a fake that answers each by
+its arguments, so no case reaches a network.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+_SPEC = importlib.util.spec_from_file_location("drift", ROOT / "infra" / "ci" / "drift.py")
+assert _SPEC is not None and _SPEC.loader is not None
+drift = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = drift
+_SPEC.loader.exec_module(drift)
+
+TIMING = json.loads((ROOT / "infra" / "drift.json").read_text())
+WORKFLOW = yaml.safe_load((ROOT / ".github" / "workflows" / "drift.yml").read_text())
+INFRA_YML = yaml.safe_load((ROOT / ".github" / "workflows" / "infra.yml").read_text())
+PINNED = ROOT / "infra" / "modules" / "bootstrap" / "tests" / "policies"
+TEST_PINNED = ROOT / "infra" / "test" / "bootstrap" / "tests" / "policies" / "drift.json"
+GIVEN = {
+    "STATE_BUCKET": "example-state",
+    "LAKE_BUCKET": "example-lake",
+    "PUSH_DESTINATION_ARN": "arn:aws:events:us-east-1:123456789012:api-destination/x/1",
+    "PROMOTION_PRINCIPAL_ARNS": '["arn:aws:iam::123456789012:role/ithildin-paper-promotion"]',
+}
+SECRET_VALUE = "s3cr3t-value-never-printed"
+
+
+def _text(folder: Path) -> str:
+    return "\n".join(p.read_text() for p in sorted(folder.glob("*.tf")))
+
+
+# What the roots and the workflows say.
+
+
+def test_each_root_is_every_root_on_disk_with_its_backends_key() -> None:
+    found = {}
+    for main in sorted((ROOT / "infra").rglob("*.tf")):
+        if ".terraform" in main.parts or "modules" in main.parts:
+            continue
+        key = re.search(r'backend "s3" \{[^}]*?\bkey\s*=\s*"([^"]+)"', main.read_text(), re.S)
+        if key:
+            found[main.parent.relative_to(ROOT).as_posix()] = key.group(1)
+    listed = {r.folder: r.key for roots in drift.ROOTS.values() for r in roots}
+    assert listed == found
+
+
+# The inputs with a default that the owner's apply sets all the same, so the check plans with
+# the value the account holds. Shadow's bucket admits paper's promotion role once paper's
+# bootstrap made it.
+SET_DESPITE_A_DEFAULT = {"infra/shadow/bucket": {"promotion_principal_arns"}}
+
+
+@pytest.mark.parametrize("environment", sorted(drift.ROOTS))
+def test_each_roots_inputs_are_its_variables_with_no_default_and_those_listed(
+    environment: str,
+) -> None:
+    for root in drift.ROOTS[environment]:
+        text = _text(ROOT / root.folder)
+        blocks = re.findall(r'^variable\s+"([a-z_]+)"\s+\{\n(.*?)^\}', text, re.M | re.S)
+        needed = {n for n, body in blocks if not re.search(r"^\s*default\s*=", body, re.M)}
+        extra = SET_DESPITE_A_DEFAULT.get(root.folder, set())
+        assert extra <= {n for n, _ in blocks}, root.name
+        assert set(root.inputs) == needed | extra, root.name
+        assert set(root.inputs.values()) <= {*drift.INPUTS, "HOST_COMMIT"}, root.name
+
+
+def test_the_drift_role_reads_exactly_each_roots_state_and_lock() -> None:
+    files = {"test": TEST_PINNED, **{e: PINNED / e / "drift.json" for e in ("shadow", "paper")}}
+    for environment, path in files.items():
+        statement = json.loads(path.read_text())["Statement"][0]
+        assert statement["Sid"] == "ReadEveryRootsStateAndWhetherItIsLocked"
+        keys = [r.key for r in drift.ROOTS[environment]]
+        assert statement["Resource"] == [
+            f"arn:aws:s3:::example-state/{k}{lock}" for k in keys for lock in ("", ".tflock")
+        ]
+
+
+def test_each_vm_root_is_the_one_whose_output_names_the_vm() -> None:
+    for roots in drift.ROOTS.values():
+        for root in roots:
+            holds = bool(re.search(r'^output\s+"vm"', _text(ROOT / root.folder), re.M))
+            assert root.vm == holds, root.name
+
+
+def test_the_apply_jobs_are_infra_ymls_and_name_their_environment() -> None:
+    names = {job["name"]: job.get("environment") for job in INFRA_YML["jobs"].values()}
+    applies = {name for name in names if name.startswith("tofu apply")}
+    assert {n for jobs in drift.APPLY_JOBS.values() for n in jobs} == applies
+    for environment, jobs in drift.APPLY_JOBS.items():
+        for name in jobs:
+            assert names[name] in (environment, f"{environment}-vm"), name
+
+
+def test_the_host_files_are_the_ones_infra_yml_finds_the_commit_by() -> None:
+    text = (ROOT / ".github" / "workflows" / "infra.yml").read_text()
+    for environment, files in drift.HOST_FILES.items():
+        assert f'git log -1 --format=%H -- {" ".join(files)})"' in text, environment
+
+
+def test_the_schedule_and_the_bound_are_infra_drift_jsons() -> None:
+    assert WORKFLOW[True]["schedule"] == [{"cron": TIMING["schedule"]}]
+    # The silent alarm's period is the bound, and CloudWatch takes at most a day for one
+    # period of one evaluation. GitHub drops scheduled runs under load, so the bound spans
+    # many slots of the schedule, which runs every 15 minutes.
+    assert TIMING["schedule"] == "*/15 * * * *"
+    assert isinstance(TIMING["bound_hours"], int)
+    assert 1 <= TIMING["bound_hours"] <= 24
+    assert TIMING["bound_hours"] * 4 >= 16
+
+
+def test_each_job_runs_its_environment_with_that_environments_role_and_secrets() -> None:
+    for environment in drift.ROOTS:
+        job = WORKFLOW["jobs"][f"drift-{environment}"]
+        assert job["environment"] == f"{environment}-drift"
+        assert job["concurrency"]["group"] == f"drift-{environment}"
+        steps = job["steps"]
+        role = [s for s in steps if s.get("uses", "").startswith("aws-actions/")][0]
+        upper = environment.upper()
+        assert role["with"]["role-to-assume"] == f"${{{{ secrets.AWS_{upper}_DRIFT_ROLE_ARN }}}}"
+        (compare,) = [s for s in steps if "drift.py" in s.get("run", "")]
+        assert compare["run"] == f"python3 infra/ci/drift.py {environment}"
+        needed = {i for r in drift.ROOTS[environment] for i in r.inputs.values()} - {"HOST_COMMIT"}
+        assert set(compare["env"]) - {"GH_TOKEN"} == needed | {"STATE_BUCKET"}
+        refused = [s for s in steps if s.get("name") == "Refuse an empty secret"][0]
+        for value in compare["env"].values():
+            secret = re.fullmatch(r"\$\{\{ secrets\.([A-Z_]+) \}\}", value)
+            if secret:
+                assert secret.group(1) in refused["run"], secret.group(1)
+        # A root whose VM fetches the host's files needs the history to find their commit.
+        checkout = steps[0]["with"]
+        assert (checkout.get("fetch-depth") == 0) == (environment in drift.HOST_FILES)
+
+
+def test_no_drift_job_joins_an_applys_concurrency_group() -> None:
+    applies = {
+        (job.get("concurrency") or {}).get("group")
+        for job in INFRA_YML["jobs"].values()
+        if job["name"].startswith("tofu apply")
+    }
+    drifts = {job["concurrency"]["group"] for job in WORKFLOW["jobs"].values()}
+    assert not drifts & applies
+    assert all(not job["concurrency"]["cancel-in-progress"] for job in WORKFLOW["jobs"].values())
+
+
+def test_the_drift_roles_subject_prefix_is_the_bootstraps() -> None:
+    prefix = re.compile(r'github_subject_prefix\s*=\s*"([^"]+)"')
+    found = {
+        p.relative_to(ROOT).as_posix(): prefix.search(p.read_text()).group(1)  # type: ignore[union-attr]
+        for p in (
+            ROOT / "infra/modules/drift/main.tf",
+            ROOT / "infra/modules/bootstrap/roles.tf",
+            ROOT / "infra/test/bootstrap/roles.tf",
+        )
+    }
+    assert len(set(found.values())) == 1, found
+
+
+# No resource OpenTofu manages here keeps a secret in its state, which the drift role reads.
+SECRET_TYPES = {
+    "aws_ssm_parameter",
+    "aws_secretsmanager_secret_version",
+    "aws_iam_access_key",
+    "aws_iam_user_login_profile",
+    "aws_db_instance",
+    "aws_rds_cluster",
+    "random_password",
+    "tls_private_key",
+}
+
+
+def _declared_types() -> set[str]:
+    found = set()
+    for path in (ROOT / "infra").rglob("*.tf"):
+        if ".terraform" in path.parts:
+            continue
+        text = re.sub(r"^\s*#.*$", "", path.read_text(), flags=re.M)
+        found |= set(re.findall(r'^\s*(?:resource|data|ephemeral)\s+"([a-z0-9_]+)"', text, re.M))
+    return found
+
+
+def test_no_resource_or_data_source_here_keeps_a_secret_in_state() -> None:
+    assert _declared_types() & SECRET_TYPES == set()
+    # The scan reads what it should: a type every VM root declares is found.
+    assert {"aws_launch_template", "aws_caller_identity"} <= _declared_types()
+
+
+# A fake of every call the script makes, answering each by its arguments.
+
+
+class Fake:
+    def __init__(
+        self,
+        *,
+        plans: Mapping[str, dict] | None = None,
+        failing: Sequence[str] = (),
+        locked: Sequence[str] = (),
+        unfinished_apply: str | None = None,
+        github_fails: bool = False,
+        vm: Mapping[str, str] | None = None,
+    ) -> None:
+        self.plans = plans or {}
+        self.failing = set(failing)
+        self.locked = set(locked)
+        self.unfinished_apply = unfinished_apply
+        self.github_fails = github_fails
+        self.vm = {"named": "3", "newest": "3", "running": "3", **(vm or {})}
+        self.calls: list[tuple[list[str], dict[str, str] | None]] = []
+        self.metrics: dict[str, int] = {}
+        self.report: list[str] = []
+        self.planning: str | None = None
+
+    def __call__(self, args: Sequence[str], env: Mapping[str, str] | None) -> drift.Done:
+        args = list(args)
+        self.calls.append((args, dict(env) if env is not None else None))
+        tool = args[0]
+        if tool == "gh":
+            if self.github_fails:
+                return drift.Done(1, "", "HTTP 401: Bad credentials (AuthorizationDenied)")
+            if args[2].endswith("/jobs?per_page=100"):
+                # Past validate, a run lists every job, a skipped one as completed.
+                jobs = [
+                    {"name": n, "status": "waiting" if n == self.unfinished_apply else "completed"}
+                    for names in drift.APPLY_JOBS.values()
+                    for n in names
+                ]
+                return drift.Done(0, json.dumps({"jobs": jobs}), "")
+            runs = []
+            if self.unfinished_apply:
+                runs = [{"id": 7, "status": "in_progress", "event": "push"}]
+            runs.append({"id": 6, "status": "completed", "event": "push"})
+            return drift.Done(0, json.dumps({"workflow_runs": runs}), "")
+        if tool == "git":
+            return drift.Done(0, "a" * 40 + "\n", "")
+        if tool == "tofu":
+            folder = args[1].removeprefix("-chdir=")
+            name = next(r.name for rs in drift.ROOTS.values() for r in rs if r.folder == folder)
+            verb = args[2]
+            if verb == "plan" and name in self.failing:
+                return drift.Done(1, "", f"Error: reading bucket {SECRET_VALUE}: AccessDenied")
+            if verb == "plan":
+                self.planning = name
+                return drift.Done(2 if self.plans.get(name) else 0, "", "")
+            if verb == "show":
+                return drift.Done(0, json.dumps(self.plans.get(name, {})), "")
+            if verb == "output":
+                vm = {
+                    "group": "g",
+                    "launch_template": "lt",
+                    "latest_version": int(self.vm["newest"]),
+                }
+                return drift.Done(0, json.dumps(vm), "")
+            return drift.Done(0, "", "")
+        if tool == "aws":
+            service, operation = args[1], args[2]
+            if (service, operation) == ("s3api", "head-object"):
+                key = args[args.index("--key") + 1]
+                if any(key == f"{r}/terraform.tfstate.tflock" for r in self.locked):
+                    return drift.Done(0, "{}", "")
+                return drift.Done(
+                    254, "", "An error occurred (404) when calling HeadObject: Not Found"
+                )
+            if operation == "describe-auto-scaling-groups":
+                group = {
+                    "LaunchTemplate": {"Version": self.vm["named"]},
+                    "Instances": [{"LaunchTemplate": {"Version": self.vm["running"]}}],
+                }
+                return drift.Done(0, json.dumps({"AutoScalingGroups": [group]}), "")
+            if operation == "describe-launch-templates":
+                held = {"LatestVersionNumber": int(self.vm["newest"])}
+                return drift.Done(0, json.dumps({"LaunchTemplates": [held]}), "")
+            if operation == "put-log-events":
+                events = json.loads(args[args.index("--log-events") + 1])
+                self.report += [e["message"] for e in events]
+                return drift.Done(0, "{}", "")
+            if operation == "put-metric-data":
+                name = args[args.index("--metric-name") + 1]
+                self.metrics[name] = int(args[args.index("--value") + 1])
+                return drift.Done(0, "{}", "")
+            return drift.Done(0, "{}", "")
+        raise AssertionError(args)
+
+
+def _changed(address: str = 'aws_iam_role.each["secret-name"]') -> dict:
+    return {
+        "resource_changes": [
+            {
+                "address": address,
+                "change": {
+                    "actions": ["update"],
+                    "before": {"max_session_duration": 3600, "description": SECRET_VALUE},
+                    "after": {"max_session_duration": 7200, "description": SECRET_VALUE},
+                },
+            },
+            {"address": "data.aws_region.here", "change": {"actions": ["read"]}},
+            {"address": "aws_sns_topic.alarms", "change": {"actions": ["no-op"]}},
+        ]
+    }
+
+
+def _check(environment: str, fake: Fake, tmp_path: Path, given: Mapping[str, str] = GIVEN):
+    return drift.check(environment, given, tmp_path, fake)
+
+
+@pytest.mark.parametrize("environment", sorted(drift.ROOTS))
+def test_a_run_that_compared_every_root_and_found_nothing_sends_ran(environment, tmp_path) -> None:
+    fake = Fake()
+    outcome = _check(environment, fake, tmp_path)
+    assert outcome.status == drift.PASS
+    assert fake.metrics == {"Differences": 0, "Ran": 1}
+    plans = [a for a, _ in fake.calls if a[0] == "tofu" and a[2] == "plan"]
+    assert len(plans) == len(drift.ROOTS[environment])
+    # Every plan reads without a lock, and nothing applies, imports or writes state.
+    assert all("-lock=false" in a for a in plans)
+    verbs = {a[2] for a, _ in fake.calls if a[0] == "tofu"}
+    assert verbs == {"init", "plan", "show", *({"output"} if environment != "test" else set())}
+    assert not [a for a, _ in fake.calls if a[0] == "aws" and a[2] not in drift_reads_and_writes()]
+
+
+def drift_reads_and_writes() -> set[str]:
+    return {
+        "head-object",
+        "describe-auto-scaling-groups",
+        "describe-launch-templates",
+        "create-log-stream",
+        "put-log-events",
+        "put-metric-data",
+    }
+
+
+def test_a_difference_outside_an_apply_is_counted_and_pages(tmp_path) -> None:
+    fake = Fake(plans={"bucket": _changed()})
+    outcome = _check("shadow", fake, tmp_path)
+    assert outcome.status == drift.FOUND
+    assert fake.metrics == {"Differences": 1, "Ran": 1}
+    # The report names the address with its key hidden, the action and the attribute's
+    # name, and never a value.
+    assert "  aws_iam_role.each[…] | update | max_session_duration" in fake.report
+    assert not [line for line in fake.report if SECRET_VALUE in line or "7200" in line]
+
+
+def test_a_difference_while_an_apply_of_the_environment_is_unfinished_pages_no_one(
+    tmp_path,
+) -> None:
+    fake = Fake(plans={"paper": _changed()}, unfinished_apply="tofu apply (paper)")
+    outcome = _check("paper", fake, tmp_path)
+    assert outcome.status == drift.PASS
+    assert fake.metrics == {"Differences": 0, "Ran": 1}
+    assert any("while an apply is in flight" in line for line in fake.report)
+
+
+def test_another_environments_unfinished_apply_holds_nothing_back(tmp_path) -> None:
+    fake = Fake(plans={"paper": _changed()}, unfinished_apply="tofu apply (shadow)")
+    assert _check("paper", fake, tmp_path).status == drift.FOUND
+    assert fake.metrics["Differences"] == 1
+
+
+def test_an_apply_job_not_yet_started_counts_as_in_flight() -> None:
+    def call(args, env):
+        if args[2].endswith("/jobs?per_page=100"):
+            return drift.Done(
+                0, json.dumps({"jobs": [{"name": "tofu validate", "status": "completed"}]}), ""
+            )
+        runs = [{"id": 7, "status": "queued", "event": "push"}]
+        return drift.Done(0, json.dumps({"workflow_runs": runs}), "")
+
+    assert drift.applying("test", call)
+
+
+def test_an_unfinished_pull_requests_run_is_no_apply() -> None:
+    def call(args, env):
+        if args[2].endswith("/jobs?per_page=100"):
+            raise AssertionError("a pull request's run applies nothing")
+        runs = [{"id": 7, "status": "in_progress", "event": "pull_request"}]
+        return drift.Done(0, json.dumps({"workflow_runs": runs}), "")
+
+    assert not drift.applying("test", call)
+
+
+def test_a_roots_lock_file_counts_as_an_apply_of_that_root_alone(tmp_path) -> None:
+    fake = Fake(plans={"bucket": _changed(), "shadow": _changed()}, locked=["bucket"])
+    outcome = _check("shadow", fake, tmp_path)
+    assert outcome.status == drift.FOUND
+    assert fake.metrics == {"Differences": 1, "Ran": 1}
+
+
+@pytest.mark.parametrize("failing", ["bootstrap", "bucket", "paper", "paper-vm"])
+def test_a_root_that_could_not_be_compared_sends_no_ran(failing, tmp_path) -> None:
+    fake = Fake(failing=[failing])
+    outcome = _check("paper", fake, tmp_path)
+    assert outcome.status == drift.NO_RESULT
+    assert "Ran" not in fake.metrics
+    assert f"{failing}: tofu plan failed, AccessDenied" in outcome.summary
+    # What the tool printed reaches the report in the account, never the summary.
+    assert SECRET_VALUE not in outcome.summary
+    assert any(SECRET_VALUE in line for line in fake.report)
+
+
+def test_a_failed_read_of_githubs_runs_is_no_result(tmp_path) -> None:
+    fake = Fake(github_fails=True)
+    outcome = _check("test", fake, tmp_path)
+    assert outcome.status == drift.NO_RESULT
+    assert "Ran" not in fake.metrics
+    assert not [a for a, _ in fake.calls if a[0] == "tofu"]
+
+
+@pytest.mark.parametrize("missing", sorted(drift.INPUTS))
+def test_a_missing_input_is_no_result(missing, tmp_path) -> None:
+    given = {**GIVEN, missing: ""}
+    fake = Fake()
+    outcome = _check("shadow", fake, tmp_path, given)
+    assert outcome.status == drift.NO_RESULT
+    assert "Ran" not in fake.metrics
+    assert missing in outcome.summary
+
+
+def test_each_roots_inputs_reach_its_plan_alone(tmp_path) -> None:
+    fake = Fake()
+    _check("shadow", fake, tmp_path)
+    plans = {a[1]: env for a, env in fake.calls if a[0] == "tofu" and a[2] == "plan"}
+    assert plans["-chdir=infra/shadow/bucket"] == {
+        "TF_VAR_promotion_principal_arns": GIVEN["PROMOTION_PRINCIPAL_ARNS"]
+    }
+    assert plans["-chdir=infra/shadow"] == {
+        "TF_VAR_push_destination_arn": GIVEN["PUSH_DESTINATION_ARN"],
+        "TF_VAR_lake_bucket": GIVEN["LAKE_BUCKET"],
+        "TF_VAR_host_commit": "a" * 40,
+    }
+
+
+@pytest.mark.parametrize(
+    ("versions", "off"),
+    [
+        ({"named": "2"}, "the VM group names launch template version 2, not 3"),
+        ({"running": "2"}, "a VM runs launch template version 2, not 3"),
+    ],
+)
+def test_a_vm_group_or_vm_off_the_codes_version_is_a_difference(versions, off, tmp_path) -> None:
+    fake = Fake(vm=versions)
+    assert _check("shadow", fake, tmp_path).status == drift.FOUND
+    assert fake.metrics == {"Differences": 1, "Ran": 1}
+    assert f"  shadow: {off}" in fake.report
+
+
+def test_the_summary_names_no_address_and_no_value(tmp_path) -> None:
+    fake = Fake(plans={"shadow": _changed()})
+    outcome = _check("shadow", fake, tmp_path)
+    assert outcome.summary == "differences: 1 found in 3 roots, outside an apply"
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "An error occurred (AccessDenied) when calling the GetObject operation",
+        "Error: reading S3 Bucket (example-state): operation error S3: HeadBucket, AccessDenied",
+        "api error ExpiredToken: The security token included in the request is expired",
+    ],
+)
+def test_the_error_code_names_the_code_alone(message: str) -> None:
+    found = drift.code(message)
+    assert re.fullmatch(r"[A-Z][A-Za-z]+", found)
+    assert found in message
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "arn:aws:iam::123456789012:role/OrganizationAccountAccessRole",
+        "bucket example-state-123456789012 not found",
+        "Error: 123456789012",
+    ],
+)
+def test_the_error_code_never_takes_an_account_or_a_name(message: str) -> None:
+    assert drift.code(message) == "no error code"

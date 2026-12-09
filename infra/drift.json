@@ -1,0 +1,4 @@
+{
+  "schedule": "*/15 * * * *",
+  "bound_hours": 24
+}

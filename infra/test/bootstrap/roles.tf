@@ -8,8 +8,8 @@
 #    environment. It plans and applies infra/test, so it carries the plan credential's
 #    limit: no ReadOnlyAccess and no ssm:Get*. Its reads are listed. It holds no IAM
 #    action, so no apply can widen a role, and needs no iam:PassRole, because a rule
-#    reaches a queue through the queue's own policy. Test holds no separate plan
-#    credential until #32's drift check builds one.
+#    reaches a queue through the queue's own policy. Test's separate, read-only plan
+#    credential is the drift check's role, which drift.tf makes.
 # 2. The test role, for publish.yml's `aws` job, with the grants #78's table gives.
 #
 # Every policy is a jsonencode() literal rather than an aws_iam_policy_document, because

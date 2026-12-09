@@ -256,8 +256,18 @@ run "the_budget_alarm_is_five_dollars_a_month_to_its_topic" {
       Action    = "SNS:Publish"
       Resource  = aws_sns_topic.alarms.arn
       Condition = { StringEquals = { "aws:SourceAccount" = "000000000000" } }
+      }, {
+      Sid       = "AdmitTheDriftChecksAlarms"
+      Effect    = "Allow"
+      Principal = { Service = "cloudwatch.amazonaws.com" }
+      Action    = "SNS:Publish"
+      Resource  = aws_sns_topic.alarms.arn
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = "000000000000" }
+        ArnEquals    = { "aws:SourceArn" = [for page in ["found", "silent"] : "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-test-drift-${page}"] }
+      }
     }]
-    error_message = "The alarm topic admits more than this account's budgets publishing to it."
+    error_message = "The alarm topic admits more than this account's budgets and the drift check's two alarms publishing to it."
   }
 
   assert {
@@ -268,6 +278,43 @@ run "the_budget_alarm_is_five_dollars_a_month_to_its_topic" {
   assert {
     condition     = aws_sns_topic_policy.alarms.arn == "arn:aws:sns:us-east-1:000000000000:ithildin-test-alarms"
     error_message = "The alarm topic's policy is attached to another topic."
+  }
+}
+
+# The drift check is test's read-only plan credential, and reads both of test's roots.
+# infra/modules/drift/tests holds its trust, its alarms and its pages.
+run "the_drift_check_reads_both_test_roots_and_alone_beside_the_owner_and_apply_role_touches_state" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(module.drift.policy) == jsondecode(file("${path.module}/tests/policies/drift.json"))
+    error_message = "Test's drift role's policy differs from tests/policies/drift.json."
+  }
+
+  assert {
+    condition = jsondecode(module.drift.policy).Statement[0].Resource == [
+      "arn:aws:s3:::example-state/bootstrap/terraform.tfstate",
+      "arn:aws:s3:::example-state/bootstrap/terraform.tfstate.tflock",
+      "arn:aws:s3:::example-state/test/terraform.tfstate",
+      "arn:aws:s3:::example-state/test/terraform.tfstate.tflock",
+    ]
+    error_message = "The drift role does not read exactly each test root's state and lock file."
+  }
+
+  assert {
+    condition = jsondecode(aws_s3_bucket_policy.state.policy).Statement == [{
+      Sid       = "RefuseEveryoneButThoseWhoPlanApplyOrCheck"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:*"
+      Resource  = ["arn:aws:s3:::example-state", "arn:aws:s3:::example-state/*"]
+      Condition = { StringNotLike = { "aws:PrincipalArn" = [
+        "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole",
+        "arn:aws:iam::000000000000:role/ithildin-test-apply",
+        "arn:aws:iam::000000000000:role/ithildin-test-drift",
+      ] } }
+    }]
+    error_message = "Test's state bucket admits someone other than the owner, the apply role and the drift role."
   }
 }
 
@@ -285,7 +332,7 @@ run "every_policy_fits_iams_size_limit_with_the_longest_bucket_name" {
   }
 
   assert {
-    condition = alltrue([for p in [aws_iam_role_policy.apply.policy, aws_iam_role_policy.test.policy] :
+    condition = alltrue([for p in [aws_iam_role_policy.apply.policy, aws_iam_role_policy.test.policy, module.drift.policy] :
       length(replace(p, "/\\s/", "")) <= 10240
     ])
     error_message = "A role's inline policy passes IAM's 10,240 characters."

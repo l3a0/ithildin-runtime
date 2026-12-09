@@ -2,8 +2,8 @@
 # infra/modules/bootstrap: the OpenTofu state bucket, GitHub's OIDC provider, every role paper
 # runs, the VM change role, the image build's role, Auto Scaling's and EC2 Image Builder's
 # service-linked roles, the two permissions boundaries the session-ready check's roles must
-# take, a budget alarm with the account's alarm topic, and the promotion job's role and
-# check.
+# take, a budget alarm with the account's alarm topic, the promotion job's role and check,
+# and the drift check's role, report and alarms with the state bucket's policy.
 # The owner applies this from the laptop, through OrganizationAccountAccessRole, as shadow's.
 # Paper differs from shadow in what its inputs below turn off, and in the one read they turn on.
 #
@@ -132,4 +132,9 @@ output "route_boundary_arn" {
 output "promotion_role_arn" {
   description = "The promotion role's ARN, for the paper-promotion environment's AWS_PAPER_PROMOTION_ROLE_ARN secret and shadow's bucket's promotion_principal_arns."
   value       = module.bootstrap.promotion_role_arn
+}
+
+output "drift_role_arn" {
+  description = "The drift check's role, for the paper-drift environment's AWS_PAPER_DRIFT_ROLE_ARN secret and infra/paper/bucket's drift_principal_arns."
+  value       = module.bootstrap.drift_role_arn
 }
