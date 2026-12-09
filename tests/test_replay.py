@@ -566,6 +566,71 @@ def test_4_a_takeover_journaled_from_the_decision_on_explains_shadows_send_halt(
     assert f"which the takeover at entry {seq} explains" in one.why
 
 
+def test_4_a_send_stage_taken_over_before_any_broker_read_is_not_compared(
+    made: Replaying, tmp_path: Path
+) -> None:
+    """The long wait's drill: a planted claim whose runner is gone, then a pull under claim-wait.
+
+    The send stage claims before it reads the broker, so the call that takes the stage over
+    stores its halt having read nothing. The replay needs shadow's answer to each broker call
+    it makes, so the decision is not compared, whatever pull stands.
+    """
+    from ithildinruntime.core import SEND_STAGE, encode, result_key, sha256_of
+    from ithildinruntime.core.keys import claim_key
+    from ithildinruntime.execution.runner import Runner, claim_of
+    from ithildinruntime.runtime.execution_worker import ExecutionWorker
+    from tests.support.replication import LOOKBACK, cut
+    from tests.support.trading import DEPLOYMENT, RELEASE, RUN, HistoryClock, Mode, Retry
+
+    vm, boot = "i-0123456789abcdef0", "6b1e3c2a-0d4f-4a5b-9c8d-7e6f5a4b3c2d"
+    here = Runner(vm, boot, "ithildin-execution-1", "a" * 32, 0)
+    # Another boot of this VM: a short way to a runner that reads as gone. The drill gets there
+    # through step 8's restart, which tests/test_runner.py's runbook tests follow.
+    gone = Runner(vm, "0" + boot[1:], "ithildin-execution-2", "b" * 32, 3)
+    (tmp_path / "stops").mkdir()
+    made.worker = ExecutionWorker(
+        mode=Mode.BACKTEST,
+        store=made.made.store,
+        storage=made.made.storage,
+        account=ACCOUNT,
+        clock=HistoryClock(readings=None),
+        alerts=made.worker_alarms,
+        retry=Retry(deadline=timedelta(seconds=1), pause=0.1, longest_pause=0.1),
+        pause=lambda s: None,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        release=RELEASE,
+        table=made.made.table,
+        stress_moves=made.made.records,
+        measured=False,
+        wait=lambda: None,
+        faults=None,
+        runner=here,
+        stops=tmp_path / "stops",
+    )
+    made.handlers[RECOVER_STAGE] = made.worker.recover
+    made.handlers[SEND_STAGE] = made.worker.send
+    # The session's last decision, at close-20, as the drill plants it.
+    at = cut(made.every_session, made.made.first, LOOKBACK).decision_at - timedelta(minutes=20)
+    data = encode(claim_of("1f" * 16, "2e" * 16, gone))
+    made.made.store.create(claim_key(DEPLOYMENT, RUN, at), data, sha256_of(data))
+    assert made.decide(0, before=timedelta(minutes=20)) == at
+    sent = made.made.storage.read_result(result_key(DEPLOYMENT, RUN, at, SEND_STAGE), at)
+    assert sent.halt is not None
+    # The takeover stored this halt itself, rather than failing and quoting it.
+    assert sent.halt.reason.startswith(
+        f"{claim_key(DEPLOYMENT, RUN, at)} holds another call's claim, whose runner is gone, so "
+        "this one sends no new order, and its stage was taken over: "
+    )
+    pulled = at + timedelta(minutes=2)
+    pull = SwitchPullNamedEntry('"p"', pulled, "claim-wait", "0f" * 16, True, "drill", BY)
+    journaled(made, pull, pulled)
+    one = only(made.compare(at, made.replayer))
+    assert one.end is Compared.UNCOMPARED, one.why
+    assert "shadow stored no answer at this decision to the broker's calls" in one.why
+    assert pages(made) == [REPLAY_UNCOMPARED.row]
+
+
 def test_4_a_switch_off_journaled_before_the_decision_explains_no_send_halt(
     made: Replaying,
 ) -> None:

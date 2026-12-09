@@ -1931,7 +1931,7 @@ A change to either is a pull request of its own. The timer's unit reads `SESSION
 
 ### Drill shadow before paper's gate
 
-Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Six drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel, the move flag and the day order's window. Four mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run, the clock's halts and the sync thread's alarm. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from five that change it on purpose: the supervisor's restart, the stored halt's drill, which halts the session's last decision, the late cancel's drill, which pulls the kill switch and halts the run, the clock's drill, which halts the session's last decision and then steps the host's clock before the close, and the day order's window's drill, which halts the drill strategy for the rest of the session and halts the session's last decision in the send stage. The sync thread's drill fails the broker's fills from the blob's write until close−8, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
+Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Six drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel, the move flag and the day order's window. Six mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run, the clock's halts, the sync thread's alarm, the claim with no runner and the long wait on a claim. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from seven that change it on purpose: the supervisor's restart, the stored halt's drill, which halts the session's last decision, the late cancel's drill, which pulls the kill switch and halts the run, the clock's drill, which halts the session's last decision and then steps the host's clock before the close, the day order's window's drill, which halts the drill strategy for the rest of the session and halts the session's last decision in the send stage, the claim with no runner's drill, which restarts execution@1 twice and execution@2 where it started with no VM, and the long wait's drill, which pulls and clears the kill switch, halts the session's last decision, restarts execution@2, and, until [#640](https://github.com/l3a0/ithildin-runtime/issues/640) lands, leaves its session unhealthy. The sync thread's drill fails the broker's fills from the blob's write until close−8, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
 
 Before the first drill is recorded, the owner applies `infra/shadow/bucket` from a checkout of `main`, once [PR #433](https://github.com/l3a0/ithildin-runtime/pull/433), which made `drills/` create-only, has merged, with the `init` and `apply` of step 4 of [Set up the shadow environment](#set-up-the-shadow-environment). Until then nothing in the bucket refuses a rewrite or a delete of a record. Then read the policy back and expect `2`, one for each refusal that names the prefix:
 
@@ -1956,6 +1956,8 @@ Run them in this order, and record each run, a failed one included, apart from t
 11. [Drill the clock's halts on shadow](#drill-the-clocks-halts-on-shadow), in a session where no other drill acts on the decision, since it halts that session's last decision.
 12. [Drill the day order's window on shadow](#drill-the-day-orders-window-on-shadow), now that each decision before close−20 sends a market order for the day, as [#589](https://github.com/l3a0/ithildin-runtime/issues/589) first runs and records it, in a session where no other drill acts on the drill strategy, since it halts that strategy, and none acts on the session's last decision, such as the stored halt's or the clock's, since this drill expects a page from that decision's send stage.
 13. [Drill the sync thread's alarm on shadow](#drill-the-sync-threads-alarm-on-shadow), in a session of its own, since a run's faults blob is written once and the late cancel's and the day order's window's drills write one too.
+14. [Drill a claim with no runner on shadow](#drill-a-claim-with-no-runner-on-shadow), in the morning of a session.
+15. [Drill the long wait on a claim on shadow](#drill-the-long-wait-on-a-claim-on-shadow), in a session where no other drill acts on the decision at close−20, since it halts that decision. It leaves the session unhealthy, which holds the digest under test from paper for up to 14 days, as [its cost](#drill-the-long-wait-on-a-claim-on-shadow) says, until [#640](https://github.com/l3a0/ithildin-runtime/issues/640) lands. It may share the session of drill 14 once both instances carry their VM again.
 
 The records of drills 7, 8, 9 and 10 also carry the push of every row that runs in test alone and whose page takes the same path, so those rows need no shadow drill of their own, as [Which shadow record carries each page's path](halts-and-drills.md#which-shadow-record-carries-each-pages-path) says. A record carries them only while shadow's VM in service is the one the drill ran on, because part of each path ships with the host's files, which reach a VM only at its first boot. Before counting such a record, check that each condition below holds. Where one does not, the drill runs again, in a session that condition 3 passes. A refresh or a replacement under way is the one exception, and condition 2 says to wait for it to end and read again.
 
@@ -2010,6 +2012,8 @@ The command takes the digest from the session's plan, names the deployment whose
 | `clock` | The machine's clock is past its bound of a time server, a server's last answer is too old, a server has given no answer, or no time server was asked | Yes |
 | `clock-near` | The machine's clock nears its bound of a time server, which halts nothing | Yes |
 | `sync-late` | Execution's sync thread has finished no pass for 6 minutes | Yes |
+| `claim-no-runner` | The send stage's claim names no runner | Yes |
+| `claim-wait-long` | The send stage waits more than 70 seconds on a live call's claim | Yes |
 
 #### Drill the metadata fence
 
@@ -2578,6 +2582,152 @@ Before step 2, make a worktree at the commit shadow's release was built from, wi
    ```
 
 Record with `--drill outcome-window --session <YYYY-MM-DD> --outcome held --push arrived` where step 5's page came after the window's end and not before, and the window it names starts no earlier than step 4's `LastModified`, and with `--outcome failed` otherwise, with `--push missing` where that page never arrived. The note says when the result was stored, the window the page named, when that page came, and when close−20's page came or that it did not. A close−20 page that never came, or came after the close, is a fault of the stored halt's page and not of this record, so file it as an issue of its own, with a milestone and a label, naming the row `A stage stored a halt that names no earlier one`. The record covers the day order's window alone, and the paper steps in the outcome match's row still stand. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
+
+#### Drill a claim with no runner on shadow
+
+A send stage whose host handed in no well formed fact of its runner writes its claim with no runner, and pages, as [the row on a claim that names no runner](halts-and-drills.md#alarms-on-the-order-path) says. The paper gate needs that page seen on a phone from a running worker. The drill takes the VM's id away from execution@1 by moving the file the host reads it from, restarts execution@1 so it starts with no VM, and puts the file back at once. The container keeps the VM it started with, so only that start of execution@1 lacks it, and any later start of either instance carries it again. Execution@1 alarms at each send event it handles, before it writes its claim, whether or not the claim lands, and the decision sends as usual, so the comparison with the replay finds no difference. `test_a_runner_missing_a_fact_claims_with_no_runner_and_alarms_naming_the_fact` in `tests/test_send_claim_wait.py` runs the send stage this way.
+
+The drill runs in a session on shadow's VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, with reads from the laptop. It restarts execution@1 twice, each time between two decisions, once the earlier one's send result is stored and at least 5 minutes before the next, which `uv run --locked --extra ithildin ithildin status --account shadow1` shows. A restart lets a send in progress finish and store its result, so the timing only keeps each restart clear of a decision.
+
+Shadow decides every 20 minutes from 10:00 New York time, and either instance may handle a decision's send, so the page may take a few decisions. Start in the morning. Execution@1 with no VM can never read a claim's runner as gone, so where both run in one session, finish this drill by close−45, before [the long wait's drill](#drill-the-long-wait-on-a-claim-on-shadow) reads the instances.
+
+One failure costs more. Execution@1 with no VM reads every claim's runner as alive, its own earlier start's included. So until step 4, a claim whose runner dies before it stores a result holds its decision until the 17:30 stop, whichever instance handles the event again. The run stalls, and the next session's start holds every strategy until a person clears the hold. Record the run as failed then, and tell the owner.
+
+1. **Take the VM's id away and restart execution@1.** The `&&` restarts only once the move has landed. Keep the time the last command prints for step 3.
+
+   ```bash
+   sudo mv /run/ithildin/host/instance /run/ithildin/host/instance.drill && sudo systemctl restart ithildin-execution@1 && date -u +%T
+   ```
+
+   Then expect the container to carry an empty VM. The check prints `ITHILDIN_VM=` alone. The container takes a few seconds to start, so run it again until it prints. Where the restart prints no time, or the check has not printed within 2 minutes, do step 2 at once, go on to step 4, and record the drill as failed.
+
+   ```bash
+   sudo docker inspect ithildin-execution-1 --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -x 'ITHILDIN_VM='
+   ```
+
+2. **Put the file back at once**, once the check has printed, so no later start of either instance starts with no VM. Expect `back`.
+
+   ```bash
+   sudo mv /run/ithildin/host/instance.drill /run/ithildin/host/instance && sudo test -s /run/ithildin/host/instance && echo back
+   ```
+
+3. **Expect the page** at the first send event execution@1 handles, titled `ithildin shadow: execution.claim-no-runner:` and the claim's key. Its body opens `shadow execution:` and the claim's key, and says it `is claimed with no runner, since the host handed in no well formed vm. Another instance reads the claim's runner as alive and waits`. The page names the fact, never its value. Where a decision's send result is stored and no page came, execution@2 handled it, so wait for the next. Count the alarm lines in execution@1's journal from step 1's time, with the session's date. Expect at least 1 once the page has come. Where no page has come by the send result of the decision at close−60, go on to step 4 all the same, and record the drill as failed.
+
+   ```bash
+   sudo journalctl -u ithildin-execution@1 --since "<YYYY-MM-DD> <step 1's time> UTC" --output short-iso | grep -c 'execution.claim-no-runner'
+   ```
+
+4. **Restart execution@1 with its VM**, once the paged decision's send result is stored and at least 5 minutes before the next decision. Then expect `1` and `1` from the check, which counts each container's VM without printing it. Run it again until the container has started. Where execution@2 prints `0`, it started again before step 2, so restart it too, between two decisions as above.
+
+   ```bash
+   sudo systemctl restart ithildin-execution@1
+   for i in 1 2; do sudo docker inspect ithildin-execution-$i --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -c -E '^ITHILDIN_VM=i-[0-9a-f]+$'; done
+   ```
+
+Record with `--drill claim-no-runner --session <YYYY-MM-DD> --outcome held --push arrived` where step 1's check printed an empty VM, step 2 printed `back`, step 3's page came with those words and its count was at least 1, and step 4's check printed `1` twice. Record with `--outcome failed` otherwise, with `--push missing` where no page came. The note says which decision paged and when, and names no instance id. Record from the `main` checkout, as [Record a drill](#record-a-drill) says.
+
+#### Drill the long wait on a claim on shadow
+
+A send stage that finds a claim whose runner reads as alive waits for that runner's send result, and pages once it has waited 70 seconds, as [the row on the long wait](halts-and-drills.md#alarms-on-the-order-path) says. The paper gate needs that page seen on a phone from a running worker. Nothing on shadow makes a real send last that long, so the drill plants a claim on the session's last decision, at close−20, before its send stage runs. The claim names execution@2's own container and its current start, on this VM and this boot.
+
+1. **Execution@2 reads it as alive**, because it names its own container and start. A claim from another start of the same container would read as gone.
+2. **Execution@1 reads it as alive too**, because no stop record names that start.
+
+So whichever instance handles the send event waits on it, and nothing sends. The drill then follows the page's own steps.
+
+1. **Pull the switch under `claim-wait`**, so the account sends no new order while the wait stands.
+2. **Restart execution@2, the claim's runner.** Its stop record ends execution@1's wait. Where execution@2 was the one waiting, its stop hands the event back, and the instance that handles it again reads the claim's start as gone. Either way the send stage takes the decision over, sends nothing, and stores a halt as its result, which monitoring pages.
+
+The comparison with the replay cannot compare this decision. The send stage claims before it reads the broker, so the call that takes the stage over halts having read nothing, and the replay needs shadow's answer to each broker call it makes. So monitoring pages that the decision is not compared, whatever pull stands, and the session is unhealthy. Paper's promotion counts none of it, and it holds its digest until the owner's next merge builds a new one, or until it is more than 14 days old, as [the row on a decision not compared](halts-and-drills.md#alarms-on-strategy-samples) says. `test_4_a_send_stage_taken_over_before_any_broker_read_is_not_compared` in `tests/test_replay.py` holds that. [#640](https://github.com/l3a0/ithildin-runtime/issues/640) tracks reading such a halt as shadow's own stop, which a standing pull explains.
+
+A claim naming any other container never reads as gone, because each execution container reads only the stop records of execution@1 and execution@2. Its wait would last until the 17:30 stop with no result stored, so the run would stall and the next session's start would hold every strategy. `test_the_runbooks_planted_claim_reads_as_alive_until_its_runner_restarts` in `tests/test_runner.py` builds the claim with step 4's command and holds both readings.
+
+The drill costs shadow's health on its digest, as above, and the decision's one order, the market-on-close order of `drill_rest`, so the book keeps the share it held and the next session trades again from its first or second decision, as with [the stored halt's drill](#drill-a-stored-halt). The claim stays in the bucket with the run's other records, and the next session is a run of its own, so it leaves nothing for a later decision. Run it in a weekday session where no other drill acts on close−20's decision, the kill switch stands clear, and `ithildin status --account shadow1` shows no halt.
+
+One failure ends the drill early. Where execution@2 starts again between step 3's read and the send stage's claim, its new start reads the claim as gone at once, so the decision halts with no long-wait page. Step 5's check catches it. Make no pull then, since no wait stands, then record the run as failed and tell the owner.
+
+A wait on the planted claim leaves close−20's send result unstored, and only execution@2's restart ends it before the 17:30 stop. So where step 6's page has not come by close−15, read whether that result is stored, with step 2's command and close−20's time. A read that errors, such as on an expired login, is neither answer, so log in again and read again.
+
+1. **Not stored.** A claim of this drill may hold the decision, or the decision's own send may still be running. Do steps 7, 8 and 10 all the same, and record the run as failed. The pull may then cancel that send's market-on-close order, which is the order the drill gives up anyway. A wait left standing would stall the run, and the next session's start would hold every strategy until a person clears the hold.
+2. **Stored.** No wait stands, so make no pull, and record the run as failed.
+
+**Table:** The long wait's times in December
+
+| When | Full day | Half day, such as 24 December | What happens |
+| --- | --- | --- | --- |
+| close−45 | 20:15 UTC | 17:15 UTC | Both instances carry their VM again, where the claim with no runner was drilled that session |
+| close−40 | 20:20 UTC | 17:20 UTC | The decision before the last, whose send result must be stored before the claim is planted |
+| close−25 | 20:35 UTC | 17:35 UTC | Read execution@2's start and plant the claim, from here until close−21 |
+| close−20 | 20:40 UTC | 17:40 UTC | The session's last decision, whose send stage meets the claim |
+| close−18 | 20:42 UTC | 17:42 UTC | About when the long wait's page comes |
+| close−15 | 20:45 UTC | 17:45 UTC | Where no page has come, read whether close−20's send result is stored |
+
+From New York's change of clocks in March to the one in November, each time is an hour earlier in UTC.
+
+Before close−25, make a worktree of the commit shadow's release was built from, with the three commands given before step 1 of [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch), so step 4 builds the claim as shadow reads it. However the drill ends, remove the worktree from the `main` checkout once it is over.
+
+1. **Check both instances carry every fact of their runner**, in the session on the VM. For each instance the check prints a count of the four facts, without their values. Expect `4` and `4`. Where either prints less, a restart under way or a moved instance file is the likely cause, and the session is no drill.
+
+   ```bash
+   for i in 1 2; do sudo docker inspect ithildin-execution-$i --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -c -E '^(ITHILDIN_VM=i-[0-9a-f]+|ITHILDIN_CONTAINER=ithildin-execution-[12]|INVOCATION_ID=[0-9a-f]{32}|ITHILDIN_RESTARTS=[0-9]+)$'; done
+   ```
+
+2. **Wait for close−40's send result**, with the session's New York date and the decision's UTC time as `YYYYMMDDTHHMMSSZ`. Expect this to print the result's key.
+
+   ```bash
+   aws s3 ls --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<close−40 decision>/execution/send/result.json
+   ```
+
+3. **Read execution@2's start and this boot at close−25**, in the session on the VM. These are the values execution@2's own process holds. The command prints the VM, the boot id, the invocation and the restart count, one to a line, then an 8-character fingerprint of all four. They name the VM and its boot, so keep them out of every note, issue and message.
+
+   ```bash
+   e=$(sudo docker inspect ithildin-execution-2 --format '{{range .Config.Env}}{{println .}}{{end}}'); v() { printf '%s\n' "$e" | sed -n "s/^$1=//p"; }; set -- "$(v ITHILDIN_VM)" "$(cat /proc/sys/kernel/random/boot_id)" "$(v INVOCATION_ID)" "$(v ITHILDIN_RESTARTS)"; printf '%s\n' "$@"; printf '%s %s %s %s' "$@" | sha256sum | cut -c1-8
+   ```
+
+4. **Build the claim and check it**, on the laptop from the worktree of shadow's release, with step 3's values. The command draws a random token and handler, writes the claim to a file, and reads it back as the send stage does. Expect `True ithildin-execution-2` and the fingerprint step 3 printed. `False` means a value was mistyped, so the claim would name no runner. A different fingerprint means a value was copied wrong, so the claim would name a runner no restart ends, and the run would stall. Either way, build it again rather than plant it.
+
+   ```bash
+   f=$(mktemp); uv run --locked python -c 'import hashlib, secrets, sys; from ithildinruntime.core import encode; from ithildinruntime.execution.runner import Runner, claim_of, read_claim; path, vm, boot, invocation, restarts = sys.argv[1:]; claim = claim_of(secrets.token_hex(16), secrets.token_hex(16), Runner(vm, boot, "ithildin-execution-2", invocation, int(restarts))); open(path, "wb").write(encode(claim)); back = read_claim(open(path, "rb").read()); print(back is not None and back.runner.whole, None if back is None else back.container, hashlib.sha256(" ".join(sys.argv[2:]).encode()).hexdigest()[:8])' "$f" <ITHILDIN_VM> <boot id> <INVOCATION_ID> <ITHILDIN_RESTARTS>
+   ```
+
+5. **Plant the claim by close−21, then check execution@2 has not started again.** `<decision>` is close−20 as `YYYYMMDDTHHMMSSZ`. No send stage writes a claim before its decision's time, so the key is free until close−20 unless an earlier run of this step planted it. The last command prints the write's time in UTC.
+
+   ```bash
+   aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/claim.json --body "$f" --if-none-match '*' && date -u +%T
+   ```
+
+   Where the write prints no time, its answer was lost or the write failed, so go on all the same. Whether a wait stands shows at step 6, or at close−15 as the paragraph after the failure above says.
+
+   Then, on the VM, expect `1`. Run it again at close−19, whether or not the long wait's page has come. A `0` at either read means execution@2 started again, which is the failure named above.
+
+   ```bash
+   sudo docker inspect ithildin-execution-2 --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -c -x 'INVOCATION_ID=<INVOCATION_ID from step 3>'
+   ```
+
+6. **Expect the long wait's page** about 70 seconds after the send stage meets the claim, a minute or two after close−20. It is titled `ithildin shadow: execution.claim-wait-long:` and the claim's key. Its body says the key `holds the claim of handler <handler> in ithildin-execution-2 on this VM, invocation <INVOCATION_ID>, whose runner reads as alive`, how long the call has waited, storing nothing, and the step to pull `claim-wait`. Expect no `execution.claim-no-runner` page. Where both instances received the event, a page may come from each.
+7. **Pull the switch at once**, from the `main` checkout, as the page says. Nothing rests in the account, since the decision sent nothing and close−40's market order filled, so the pull cancels nothing, unless the read at close−15 led here.
+
+   ```bash
+   uv run --locked --extra ithildin ithildin switch pull --account shadow1 --name claim-wait --reason "long-wait drill, step 7; ends at step 10's clear"
+   ```
+
+   The tool prints `entry <n> journals the pull`, or `already journals the pull`, before it waits up to two minutes for the cancels. Go on to step 8 once that line prints, without waiting for the rest. Where the tool ends without such a line, go on to step 8 all the same, and record the run as failed.
+8. **Restart execution@2**, the claim's runner, in the session on the VM. Then expect `0` from step 5's check, since the new start carries another invocation.
+
+   ```bash
+   sudo systemctl restart ithildin-execution@2
+   ```
+
+9. **Expect the stored halt's page** within a minute of the restart, titled `ithildin shadow: monitoring.halt:` and a 16-character digest. Its body says `execution/send stored a halt at the decision of <time>Z` and that the claim's key `holds another call's claim, whose runner is gone, so this one sends no new order, and its stage was taken over`. `ithildin status --account shadow1` shows the send stage halted. The other pages a halted last decision brings, which step 3 of [Drill a stored halt](#drill-a-stored-halt) lists, may come too and need no action. Then expect the page titled `ithildin shadow: monitoring.replay-uncompared:`, whose body names the session and gives the reason that `shadow stored no answer at this decision to the broker's calls`. It needs no action beyond this drill's record.
+10. **Clear the switch once step 9's pages have come.** The clear's line says an entry "says execution's cancels for this pull were done".
+
+    ```bash
+    uv run --locked --extra ithildin ithildin switch clear --account shadow1 --name claim-wait --reason "long-wait drill, done"
+    ```
+
+    Where step 9's pages have not come by 17:30 New York time, clear the switch all the same before the next session's start at 09:00, then record the run as failed, and tell the owner what `ithildin status --account shadow1` shows. Where the run stalled, its hold stays until a person clears it.
+
+Record with `--drill claim-wait-long --session <YYYY-MM-DD> --outcome held --push arrived` where step 1 printed `4` twice, step 4's fingerprint matched step 3's, step 5's checks printed `1`, step 7 printed a line that journals the pull, step 8's check printed `0`, the pages of steps 6 and 9 came with those words, and step 10's clear found the cancels done. Record with `--outcome failed` otherwise, with `--push missing` where the long wait's page never came. The note says when the claim was planted and when each page came, and names no instance id, boot id or invocation. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
 
 ### Send paper's first order
 
