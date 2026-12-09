@@ -890,7 +890,7 @@ def test_a_lookup_that_halts_with_the_journal_unread_pages_the_order_as_unanswer
     if targets is PAIR:
         # Only the legs' page, sent after any cancel that keeps the pair whole, states the rule.
         (legs,) = [a.reason for a in made.alarms.alarms if a.cause.startswith("execution.legs")]
-        assert "The step for its pair opens the page that names the plan's orders" in page
+        assert "the platform next sends the page that names the plan's orders" in page
         assert "fully filled" not in page and "fully filled" in legs
 
 
@@ -925,7 +925,7 @@ def test_a_pairs_in_doubt_page_leaves_the_step_to_the_legs_page_sent_after_its_c
     assert made.states() == {FIRST: "CancelSent", SECOND: "InDoubt"}
     (page,) = in_doubt_pages(made)
     (legs,) = [a.reason for a in made.alarms.alarms if a.cause.startswith("execution.legs")]
-    assert "The step for its pair opens the page that names the plan's orders" in page
+    assert "the platform next sends the page that names the plan's orders" in page
     assert "the pair is whole" not in page
     assert "The platform sent or tried to send a cancel of sim-o-1" in legs
 
@@ -1011,6 +1011,21 @@ def test_a_stop_during_the_tries_pages_at_once_and_lets_them_finish(calls: int) 
         return
     assert result.halt is not None and made.states() == {FIRST: "InDoubt"}
     assert lookups(made) == TRIES
+
+
+def test_a_stop_page_for_a_pair_carries_the_rule_where_no_later_page_may_come() -> None:
+    """The last leg settles accepted, so no page naming the plan's orders follows this one."""
+    made = world(Faults(orders={SECOND: Late(2)}), PAIR)
+    report = Waits()
+    report.stopped = True
+    result = made.send_stage(report=report)
+    assert result.halt is None, result.halt.reason
+    assert made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}
+    (page,) = in_doubt_pages(made)
+    assert not [a for a in made.alarms.alarms if a.cause.startswith("execution.legs")]
+    assert "Unless the lookups settle it accepted as the plan's last order" in page
+    assert "If that page has not come within 9 minutes of this one" in page
+    assert "Otherwise cancel each one still open at once" in page
 
 
 def test_a_stop_asked_between_two_tries_pages_before_the_next_and_lets_them_finish() -> None:
