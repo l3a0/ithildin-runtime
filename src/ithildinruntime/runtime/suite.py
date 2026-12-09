@@ -32,8 +32,8 @@ stops it nor loses what it found:
    small page, or where its rows already show a difference. A difference holds
    whatever else the read says: an id that either read holds twice, or rows a
    read cut short kept that are not the first rows of the other read. The
-   second can also be a row booked between the two reads, which a rerun with
-   the same `--page` tells apart. Otherwise a read cut short,
+   second can also be a row booked between the two reads, and its line says
+   so. Otherwise a read cut short,
    by the call's deadline or its size limit, leaves its list unmeasured and
    fails the step. The list's line then names how many rows each read kept
    and a `--page` of at most 100 to rerun with. It names none where the whole

@@ -1181,7 +1181,15 @@ def _paging(
     monkeypatch, name: str, paged: Read | Exception, whole: Read | Exception, page: int = 1
 ) -> tuple[int, dict]:
     """The pages step in pages of `page` rows, where list `name` reads `paged` in pages and `whole`
-    whole, and its exit code and `name`'s record.
+    whole, and its exit code and `name`'s record."""
+    code, found = _paged_lists(monkeypatch, name, paged, whole, page)
+    return code, found[name]
+
+
+def _paged_lists(
+    monkeypatch, name: str, paged: Read | Exception, whole: Read | Exception, page: int = 1
+) -> tuple[int, dict[str, dict]]:
+    """`_paging`'s run, with the record of each list.
 
     The other list reads three rows the same both ways, so only `name` can fail the step. A
     read may hold an id twice, as Alpaca's adapter keeps a page that repeats one and ends the
@@ -1193,7 +1201,8 @@ def _paging(
     reads = {"orders": (SAME, SAME), "activities": (SAME, SAME), name: (paged, whole)}
     run = suite(made)
     small = made.broker()
-    run._paged = lambda page: small  # type: ignore[method-assign]
+    asked: list[int] = []
+    run._paged = lambda size: asked.append(size) or small  # type: ignore[method-assign]
     # The order paths built on the broker with small pages, so a read is told apart by the
     # broker its path holds rather than by the order the step reads in.
     paging: set[int] = set()
@@ -1221,18 +1230,21 @@ def _paging(
     monkeypatch.setattr(OrderPath, "orders", listed("orders"))
     monkeypatch.setattr(OrderPath, "activities", listed("activities"))
     code = run.pages(page)
-    (found,) = [
-        json.loads(data) for key, data in made.store.blobs.items() if key.endswith(f"-{name}.json")
-    ]
+    # The step builds its small-page broker with the page it was asked for.
+    assert asked == [page]
+    found = {}
+    for kind in ("orders", "activities"):
+        (found[kind],) = [
+            json.loads(data)
+            for key, data in made.store.blobs.items()
+            if key.endswith(f"-{kind}.json")
+        ]
     return code, found
 
 
 CUT = "unmeasured: the read in pages was cut short"
 TWICE = "so the broker broke a paging rule, which a rerun with a larger page can hide"
-MOVED = (
-    "so a paging rule broke or a row was booked between the reads, which a rerun with --page 1 "
-    "tells apart"
-)
+MOVED = "so a paging rule broke or a row was booked between the reads"
 
 
 @pytest.mark.parametrize("name", ["orders", "activities"])
@@ -1280,9 +1292,16 @@ MOVED = (
             "and so was the read in pages, so how many rows the list holds is unknown and no "
             "page is named to rerun with",
         ),
+        (
+            (["a", "b"], False),
+            (["a"], False),
+            None,
+            "2 rows in pages of 1 and 1 read whole, unmeasured: the whole read was cut short, "
+            "and so was the read in pages, so how many rows the list holds is unknown and no "
+            "page is named to rerun with",
+        ),
         # A read cut short whose rows are not the first rows of the other read, which is a
-        # difference that a rerun with the same page tells apart from a row booked between
-        # the reads.
+        # difference, though a row booked between the reads shows the same way.
         (
             (["a", "c"], False),
             SAME,
@@ -1349,7 +1368,7 @@ MOVED = (
         ),
     ],
 )
-def test_pages_compare_only_two_whole_reads_and_read_an_id_twice_as_a_difference(
+def test_pages_read_a_repeat_or_a_mismatched_prefix_as_a_difference_and_a_cut_read_as_unmeasured(
     monkeypatch, name, paged, whole, same, said
 ) -> None:
     code, found = _paging(monkeypatch, name, paged, whole)
@@ -1375,9 +1394,13 @@ def test_a_read_that_fails_fails_the_step_and_names_the_error(
         refused = BrokerUnavailable(name, RateLimited)
         said = f"a read failed: BrokerUnavailable: the broker's {name} failed with RateLimited"
     reads = {"paged": SAME, "whole": SAME, failed: refused}
-    code, found = _paging(monkeypatch, name, reads["paged"], reads["whole"])
+    code, found = _paged_lists(monkeypatch, name, reads["paged"], reads["whole"])
     assert code == 1
-    assert found["said"] == said
+    assert found[name]["said"] == said
+    # The other list still gets its line after the failed one.
+    (other,) = {"orders", "activities"} - {name}
+    assert found[other]["said"] == "3 rows in pages of 1 and 3 read whole, the same"
+    assert found[other]["same"] is True
 
 
 def test_a_list_cut_short_in_pages_names_a_page_alpacas_adapter_takes() -> None:

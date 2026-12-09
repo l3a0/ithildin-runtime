@@ -755,8 +755,7 @@ def _compared(
     2. Otherwise, where a read is not whole, the rows it kept are compared with the same
        number of rows at the start of the other read, since both list oldest first. Where
        they differ, a row is missing or out of place, which is a difference too. A row
-       booked between the two reads shows the same way, so the line says a rerun with the
-       same page tells the two apart.
+       booked between the two reads shows the same way, and the line names both.
     3. Otherwise a read that is not whole leaves the list unmeasured, with `None` for
        whether the two are the same. A read cut short by the call's deadline or its size
        says nothing more about the paging rules. Where only the read in pages was cut
@@ -790,8 +789,7 @@ def _compared(
         if rows[:kept] != all_rows[:kept]:
             return (
                 f"{said}, not the same: the reads disagree within their first {kept} rows, so a "
-                "paging rule broke or a row was booked between the reads, which a rerun with "
-                f"--page {page} tells apart",
+                "paging rule broke or a row was booked between the reads",
                 False,
                 True,
             )
