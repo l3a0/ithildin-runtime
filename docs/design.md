@@ -2387,8 +2387,37 @@ timeout runs out, as AWS's
 describes. An instance that dies mid-message lets the message return to the
 queue for another. Two instances that both compute one decision write the
 same bytes, which the create-only write and the comparison in [Two kinds of stage](#rule-2-two-kinds-of-stage-declared-in-one-place)
-turn into one result. So a second instance of data, alpha, risk, cost, portfolio
+turn into one result. So a second instance of alpha, risk, cost, portfolio
 construction or monitoring needs nothing new.
+
+Data is the exception among the stages that do not send. No event starts
+it, so every data instance waits for each decision and wakes at its time
+together with the others. A capture holds its own read time and clock
+reading, so two instances that both read store two captures that differ,
+and the second pages as a later capture. So each call writes a claim on the
+decision at `data/claim.json`, with a token drawn for the call, through
+the create-only write. The call that holds it reads. A call that finds
+another's claim waits on the clock until 60 seconds past the decision time,
+`HANDOFF` in `data/stage.py`, and returns data's result where one is stored,
+reading nothing. Where none is stored by then, the claim's holder died or
+is slow, so the call claims again at `data/claim.attempt-2.json`, and so on
+one minute apart. The one call that holds the later claim reads as a
+redelivery does, and the others stand by again, so two instances restarted
+together during a capture still read once. The first capture counts, and a
+later one that differs pages. Where S3 does not answer the claim, or a
+standby's read of the result, the call reads all the same. A snapshot not
+taken at the decision cannot be taken later, and storage holds a capture
+S3 does not store, so the outage costs at most one more capture for each
+data instance, each of which pages. The outage pages even where S3 answers
+again in time for the capture and the decision goes on. Shadow's captures took 12 to 13 seconds from
+the decision time to the stored result, by S3's time on data's result, on
+each of 2026-12-03, 12-04, 12-07 and 12-08, so the wait is about four and a
+half times the slowest. The wait is a limit on how long a capture may take,
+and the only sign of nearing it today is the page when it is passed, which [#599](https://github.com/l3a0/ithildin-runtime/issues/599) gives a warning at 75% of it. The price is a
+decision whose claim's holder dies: its result comes a minute late. A
+process restarted after a crash finds its own earlier claim and waits the
+same minute, because the token tells no process apart. Execution's read
+after the close waits on the clock too, and [#597](https://github.com/l3a0/ithildin-runtime/issues/597) gives it the same rule.
 
 Execution is the exception, because sends on one account happen one at a
 time. The risk gate checks each order against every order in the account's
