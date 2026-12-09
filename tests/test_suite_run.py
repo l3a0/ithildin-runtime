@@ -1187,12 +1187,15 @@ def _paging(monkeypatch, name: str, paged: Read, whole: Read, page: int = 1) -> 
     made = world()
     bought(made)
     made.clock.at = close_of(FULL) + timedelta(minutes=1)
-    small = made.broker()
     reads = {"orders": (SAME, SAME), "activities": (SAME, SAME), name: (paged, whole)}
+    # The step reads each list in pages first and then whole, so a list's first read is the
+    # one in pages.
+    calls = {"orders": 0, "activities": 0}
 
     def listed(kind: str):
         def read(path: OrderPath, since: datetime) -> SimpleNamespace:
-            ids, is_whole = reads[kind][0 if path._broker is small else 1]
+            calls[kind] += 1
+            ids, is_whole = reads[kind][calls[kind] - 1]
             rows = tuple(SimpleNamespace(broker_order_id=i, record_id=i) for i in ids)
             return SimpleNamespace(orders=rows, records=rows, whole=is_whole)
 
@@ -1200,9 +1203,7 @@ def _paging(monkeypatch, name: str, paged: Read, whole: Read, page: int = 1) -> 
 
     monkeypatch.setattr(OrderPath, "orders", listed("orders"))
     monkeypatch.setattr(OrderPath, "activities", listed("activities"))
-    run = suite(made)
-    run._paged = lambda page: small  # type: ignore[assignment]
-    code = run.pages(page)
+    code = suite(made).pages(page)
     (found,) = [
         json.loads(data) for key, data in made.store.blobs.items() if key.endswith(f"-{name}.json")
     ]

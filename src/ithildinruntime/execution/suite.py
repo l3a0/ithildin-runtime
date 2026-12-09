@@ -31,8 +31,10 @@ from ithildinruntime.core import (
     Mode,
     OrderIntent,
     OrderLookup,
+    OrdersRead,
     OrderState,
     OrderType,
+    RecordsRead,
     Session,
     Storage,
     StrategyConfig,
@@ -488,8 +490,8 @@ class Suite:
             return UNRUN
         held = True
         for what, read in (
-            ("orders", lambda p: _ids(p.orders(opened), "orders", "broker_order_id")),
-            ("activities", lambda p: _ids(p.activities(opened), "records", "record_id")),
+            ("orders", lambda p: _order_ids(p.orders(opened))),
+            ("activities", lambda p: _record_ids(p.activities(opened))),
         ):
             try:
                 (rows, paged_whole), (all_rows, all_whole) = read(small), read(whole)
@@ -720,9 +722,14 @@ def _minutes(at: BeforeClose) -> str:
     return f"close−{at.minutes}"
 
 
-def _ids(read: Any, rows: str, field: str) -> tuple[list[str], bool]:
-    """The ids of a read's `rows` in the order it listed them, and whether the read is whole."""
-    return [getattr(row, field) for row in getattr(read, rows)], read.whole
+def _order_ids(read: OrdersRead) -> tuple[list[str], bool]:
+    """A read's order ids in the order it listed them, and whether the read is whole."""
+    return [order.broker_order_id for order in read.orders], read.whole
+
+
+def _record_ids(read: RecordsRead) -> tuple[list[str], bool]:
+    """A read's record ids in the order it listed them, and whether the read is whole."""
+    return [record.record_id for record in read.records], read.whole
 
 
 def _twice(ids: Sequence[str]) -> str | None:
