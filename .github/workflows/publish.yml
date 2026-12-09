@@ -79,7 +79,7 @@ jobs:
             exit 1
           fi
 
-      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_TEST_ROLE_ARN }}
           aws-region: us-east-1
@@ -247,7 +247,7 @@ jobs:
           RUN: ${{ github.run_id }}-${{ github.run_attempt }}
         run: python3 scripts/deploy_shadow.py --wait-for-apply "$REPO" "$SHA" "$DIGEST"
 
-      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_SHADOW_DEPLOY_ROLE_ARN }}
           aws-region: us-east-1
