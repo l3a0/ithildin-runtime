@@ -1675,7 +1675,7 @@ An account has one kill switch, and each pull stands in it as an entry under its
 
 Every attach, change and re-attach below runs these five steps, so one procedure is the one drilled. Each starts by typing the environment, never by reusing one left in the shell. Each runs only between paper's sessions, after the stop timer, whichever environment it names, because step 5 sees a policy on the wrong account only after it is attached, and one that lands on paper refuses execution its key. A detach in [Detach a policy that refuses too much](#detach-a-policy-that-refuses-too-much) may run at any time, because its first step stops sessions on paper and pulls the switch. So may the put-back after a failed drill in [Change an account's service control policy](#change-an-accounts-service-control-policy), because it updates a policy whose account step 5 has already read back. Inside one of paper's sessions, where paper has a broker, it pulls paper's switch first, under [the rule for every pull in these steps](#every-kill-switch-pull-in-these-steps), and clears it as the detach's step 1 says once a drill passes.
 
-Each account on shadow and paper holds two of these policies, and test holds the first alone.
+Each account on shadow and paper is to hold two of these policies, and test the first alone.
 
 1. `broker-key`, from `infra/organization/<e>.json`, refuses the broker key to all but the environment's execution role.
 2. `protected-stores`, from `infra/organization/protected-stores/<e>.json`, refuses changes to the runtime bucket's journal, controls and settings to every principal but the journal's writers and the owner. One that refuses too much refuses execution or the supervisor a journal write, and the account halts.
@@ -1691,10 +1691,10 @@ The drills and holds in [Attach each account's service control policy](#attach-e
    if [ ! -s "$file" ]; then echo "no file to send: stop"; elif [ -z "$policy" ]; then policy=$(aws organizations create-policy --type SERVICE_CONTROL_POLICY --name "ithildin-$e-${p:-broker-key}" --description "$what" --content "$(jq -c . "$file")" --query Policy.PolicySummary.Id --output text); else aws organizations update-policy --policy-id "$policy" --content "$(jq -c . "$file")" >/dev/null; fi
    ```
 
-3. **Read the content back, and stop unless it prints `same`.** On paper, before stopping, record the line that step 5's last case asks for.
+3. **Read the content back, and stop unless it prints `same`.** On paper, before stopping, record the line that step 5's last case asks for. Where a reopened shell never ran step 2's second line, the comparison reads `<e>.json`, the broker key's file.
 
    ```bash
-   diff <(aws organizations describe-policy --policy-id "$policy" --query Policy.Content --output text | jq -cS .) <(jq -cS . "$file") && echo same
+   diff <(aws organizations describe-policy --policy-id "$policy" --query Policy.Content --output text | jq -cS .) <(jq -cS . "${file:-$e.json}") && echo same
    ```
 
 4. **Attach it.** Run `aws organizations attach-policy --policy-id "$policy" --target-id "$account"`. On an account that already holds it, the answer is `DuplicatePolicyAttachmentException`, which changes nothing. Go on to step 5 after any answer, because its listings show whether the policy is attached.

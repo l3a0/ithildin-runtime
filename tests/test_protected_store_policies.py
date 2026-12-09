@@ -6,13 +6,17 @@ the owner attaches to that environment's account, beside the broker key's in
 `#### Put an account's file in place` says. The runtime bucket's own policy already refuses
 most of what this one does. What it cannot do is hold once someone inside the account
 rewrites that bucket policy, or bind a role a later change adds to the bucket's list. A
-service control policy does both, because no principal inside the account can edit it.
+service control policy does both, because no principal inside the account can edit it. It binds
+only the principals of the account it is attached to, so a role of another account that the bucket
+lists, such as paper's promotion role on shadow's bucket for its reads, is bound by the bucket's
+own policy alone.
 
 Each statement refuses, to every principal 07-deployment.md's table "What each role may do
 under each prefix of the runtime's bucket" does not name for it, one class of change.
 
 1. `RefuseObjectDeletes`: deleting any object or any version in the bucket. The table gives
-   no role on shadow or paper a delete, and the owner's role is the only principal spared.
+   no role on shadow or paper a delete but the owner's, and the operator's that #647 builds, so
+   the owner's role is the only principal spared today.
 2. `RefuseReplicatedWrites`: writing or deleting an object by replication, which a role in
    the account could do from a bucket of its own.
 3. `RefuseJournalWrites`: writing under `journal/`, except by the journal's writers the
@@ -469,6 +473,21 @@ def test_the_first_start_record_is_entry_1_as_the_journal_names_it() -> None:
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
+def test_the_entry_1_refusal_reaches_checkpoint_1_as_the_journal_names_it(environment: str) -> None:
+    # A wildcard in an S3 resource matches across `/`, so the entry 1 pattern also matches a
+    # checkpoint at entry 1. The key comes from the journal's own builder, so #154's
+    # checkpoints meet this as a failing test rather than as a halt.
+    from ithildinruntime.core.keys import checkpoint_key
+
+    account = ACCOUNTS[environment]
+    assert checkpoint_key(account, 1) == f"journal/{account}/checkpoints/000000000001.json"
+    policy = json.loads(_text(environment))
+    asked = key(environment, checkpoint_key(account, 1))
+    said = refusals(policy, ours(environment, "execution"), "s3:PutObject", asked)
+    assert said == ["RefuseFirstStartRecordWrites"]
+
+
+@pytest.mark.parametrize("environment", ENVIRONMENTS)
 def test_an_account_id_in_a_file_fails_it(environment: str) -> None:
     text = _text(environment).replace(
         "arn:aws:iam::*:role/OrganizationAccountAccessRole",
@@ -768,3 +787,46 @@ def test_each_mutant_fails_the_cases(mutant: str, environment: str) -> None:
         }, "the mutant changed nothing"
         return
     assert problems(environment, json.dumps(policy, indent=2)) != []
+
+
+# -- what the policy relies on and what it refuses by accident ---------------------------
+
+
+@pytest.mark.parametrize("environment", ENVIRONMENTS)
+def test_every_spared_writer_is_guarded_against_iam_changes(environment: str) -> None:
+    # Whoever rewrites a spared writer's trust gains its writes, so each principal a statement
+    # spares is named in this policy's IAM statement or in the broker key's, which guards
+    # execution's role, the rollback's credential and the owner's.
+    policy = json.loads(_text(environment))
+    broker = json.loads((POLICIES.parent / f"{environment}.json").read_text())
+    guarded = set(_listed(_statement(policy, "RefuseChangingTheJournalsWriters")["Resource"]))
+    guarded |= set(_listed(_statement(broker, "RefuseChangingWhoActsAsExecution")["Resource"]))
+    spared = {
+        arn
+        for statement in _listed_statements(policy)
+        for arn in _listed(
+            statement.get("Condition", {}).get("ArnNotLike", {}).get("aws:PrincipalArn", [])
+        )
+    }
+    assert spared - guarded == set()
+    assert len(spared) == 5
+
+
+@pytest.mark.parametrize("environment", ENVIRONMENTS)
+def test_a_strategy_named_like_a_control_folder_is_refused_its_halt(environment: str) -> None:
+    # A wildcard in an S3 resource matches across `/`, so a strategy named `overrides` or
+    # `releases` has its halts and off switch under a control folder's pattern. #672 reserves
+    # those names. Until it lands, the refusal is pinned here, so a change to either pattern
+    # is seen.
+    policy = json.loads(_text(environment))
+    account = ACCOUNTS[environment]
+    supervisor = ours(environment, "supervisor")
+    for name, sid in (
+        ("overrides", "RefuseOverrideWrites"),
+        ("releases", "RefuseCapsAndReleaseWrites"),
+    ):
+        for path in (f"halts/{name}-x.json", "off.json"):
+            halt = key(environment, f"accounts/{account}/strategies/{name}/{path}")
+            assert refusals(policy, supervisor, "s3:PutObject", halt) == [sid]
+    other = key(environment, f"accounts/{account}/strategies/tsmom/halts/x.json")
+    assert refusals(policy, supervisor, "s3:PutObject", other) == []

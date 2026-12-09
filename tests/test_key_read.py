@@ -1762,6 +1762,16 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert lines[1].strip().startswith('file=; what=; case "${p:-broker-key}" in')
     assert lines[2].strip().startswith('if [ ! -s "$file" ]; then echo "no file to send: stop";')
     assert '--name "ithildin-$e-${p:-broker-key}"' in lines[2]
+    # The protected stores' branch fetches and sends its own file, and a failed fetch leaves
+    # no file behind for the send to read.
+    assert 'protected-stores) file="protected-stores-$e.json";' in lines[1]
+    assert (
+        'curl -fsSL "https://raw.githubusercontent.com/l3a0/ithildin-runtime/$(cat "$HOME/commit")'
+        '/infra/organization/protected-stores/$e.json" -o "$file"' in lines[1]
+    )
+    assert '|| { rm -f "$file"; echo "no $file: stop"; }' in lines[1]
+    # A reopened shell that never ran step 2's second line compares the broker key's file.
+    assert '<(jq -cS . "${file:-$e.json}") && echo same' in put
     start = page.index("### Guard each runtime account from the management account")
     guard = page[start : page.index("\n### ", start + 4)]
     assert "No account's id enters a file or an issue." in guard
