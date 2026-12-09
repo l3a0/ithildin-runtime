@@ -1,4 +1,4 @@
-"""The records the supervisor stores at keys of their own, and the cancel cutoff.
+"""The records the supervisor and the host store at keys of their own, and the cancel cutoff.
 
 docs/architecture/08-crosscutting-concepts.md's `#### What an output file
 holds` gives every blob stored at a key of its own a `format` of its own, so a
@@ -9,7 +9,9 @@ format 1.
    with no stop ended some other way, and the next start holds its strategies.
 2. **`RunHalt`** halts the whole run, at `run_halt_key`. Execution's controls
    refuse every order while one exists, and the supervisor stores no stop
-   after one.
+   after one. The supervisor writes one, and so does the host's failure
+   handler, `host/ithildin_host.py`, when a component the order path depends
+   on reaches its restart cap.
 3. **`SupervisorStart`** records one start of the supervisor on one boot of
    its machine, at `supervisor_start_key`. A start on another boot of the same
    run is a machine that was lost, and one on the same boot is a restart the
@@ -23,6 +25,13 @@ format 1.
    at `match_key`. It names the journal position the match reached, so the
    next run judges only the requests past it, and monitoring reads the newest
    one's age.
+6. **`CapReached`** is the host's failure handler's record of the cap, at `run_cap_key`,
+   naming the component, its count across its instances, its last exit and how
+   many of its instances still run. The handler writes it before the run's
+   halt, so `ithildin halt explain` names the cap even where an earlier halt
+   already stood, and `ithildin halt clear` refuses while the newest run holds
+   one. The handler runs without this package, so it writes the record's
+   canonical bytes itself, and tests/test_host_script.py decodes them here.
 
 `CANCEL_CUTOFF` is how many minutes before the close the exchange's closing
 auction stops taking cancels, as 06-runtime.md's `#### The cancel cutoff`
@@ -73,6 +82,7 @@ from .sessions import BeforeClose, SessionTable, load_sessions, to_utc
 __all__ = [
     "CANCEL_CUTOFF",
     "CANCEL_LIMIT",
+    "CapReached",
     "IN_DOUBT_LIMIT",
     "KILL_SWITCH_CANCELS",
     "MATCH_EVERY",
@@ -159,6 +169,31 @@ class RunHalt(_Record):
     run: str
     reason: str
     halted_at: datetime
+
+
+@dataclass(frozen=True)
+class CapReached(_Record):
+    """A component the order path depends on reached its restart cap in one run.
+
+    - `count` is how many restarts its instances ran in the session, together.
+    - `cap` is the component's written cap, which `count` passed, or did not
+      where every instance was down.
+    - `running` is how many of its `instances` were running when the cap was
+      reached, 0 where every instance was down.
+    - `last_exit` is the instance whose failure reached the cap, with its
+      result and the status its main process ended with.
+    """
+
+    format: int
+    deployment: str
+    run: str
+    component: str
+    count: int
+    cap: int
+    running: int
+    instances: int
+    last_exit: str
+    reached_at: datetime
 
 
 @dataclass(frozen=True)

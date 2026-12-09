@@ -33,6 +33,11 @@ pages none of it.
    state gets the same answer, and pages on each switch where systemd answers only
    some reads. A unit that stays down or reached its limit pages each time. It
    reads the topic's address from the file the host's settings name.
+   Before its page and whatever the page does, it checks the unit's component
+   against its restart cap, from `CAPS`, which runtime/units.py writes, as `restart_cap` says.
+   A component the order path depends on that reached its cap stores a record of
+   the cap and the run's halt, under the VM's own role on AWS, and pages once a
+   session that trading halts.
 3. `watchdog` watches each heartbeat file with the kernel's file change events,
    and kills the container of an active unit whose file is `--stale` seconds old.
    It tells systemd it is alive on each tick, so a frozen watchdog is killed too.
@@ -40,7 +45,8 @@ pages none of it.
    start and the stop timers, and does nothing outside that window.
 5. `start` is the start timer's service. It clears every `ithildin-*` unit's
    failures and start counts, so a cap reached late never refuses the next
-   morning, removes the last run's local release file, and starts
+   morning, clears the records that hold back a repeat page and a second halt,
+   removes the last run's local release file, and starts
    `ithildin.target`. A target or any unit of the run already running, or a list
    of the run's units systemd cannot give, fails it, which pages, because it may
    run on the last run's release.
@@ -57,9 +63,13 @@ pages none of it.
 from __future__ import annotations
 
 import argparse
+import base64
 import ctypes
+import hashlib
+import importlib.util
 import json
 import os
+import re
 import select
 import socket
 import stat
@@ -69,7 +79,9 @@ import sys
 import time
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from datetime import time as clock_time
@@ -99,6 +111,15 @@ TAIL = 40
 # How many times the alarm handler tries its push, and how long it waits between.
 TRIES = 3
 PAUSE = 5.0
+# Each capped component's cap, class, units and the exit codes its unit does not restart,
+# and where the run's halt is stored, which runtime/units.py writes and the install copies.
+CAPS = Path("/usr/lib/ithildin/caps.toml")
+BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+# The format core/runs.py's `RunHalt` and `CapReached` are at.
+RECORD_FORMAT = 1
+# A run of shadow, paper or live, as core/keys.py's `run_part` writes it, and a deployment.
+_RUN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_DEPLOYMENT = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 
 Run = Callable[[list[str]], subprocess.CompletedProcess[str]]
 
@@ -519,6 +540,399 @@ def alarm(
     return 0
 
 
+# 2. The OnFailure handler: the restart cap
+
+
+class CapUnread(Exception):
+    """`CAPS` could not be read, or holds no table the handler can count from."""
+
+
+def read_caps(path: Path = CAPS) -> dict[str, object]:
+    try:
+        table = tomllib.loads(path.read_text())
+    except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
+        raise CapUnread(f"{path} cannot be read: {type(error).__name__}") from None
+    if not isinstance(table.get("deployment"), str) or not _DEPLOYMENT.fullmatch(
+        table["deployment"]
+    ):
+        raise CapUnread(f"{path} names no deployment")
+    if not isinstance(table.get("folder"), str) and not isinstance(table.get("bucket"), str):
+        raise CapUnread(f"{path} names no folder and no bucket")
+    return table
+
+
+def component_of(unit: str, table: Mapping[str, object]) -> tuple[str, Mapping[str, object]] | None:
+    """The capped component whose units include `unit`, with its entry, or `None`."""
+    for name, entry in table.items():
+        if isinstance(entry, dict) and unit in entry.get("units", ()):
+            return name, entry
+    return None
+
+
+def restarts_ran(state: Mapping[str, str]) -> int:
+    """The restarts systemd ran of one unit, or is about to, this session.
+
+    A restart waits `RestartSec` after a crash, so a unit the handler reads in
+    `auto-restart` counts the restart it waits on. systemd 259 counts the restart
+    its start limit refused, so the count never passes the unit's own limit, its
+    burst less the first start.
+    """
+    count = state.get("NRestarts", "")
+    ran = int(count) if count.isdigit() else 0
+    if state.get("SubState", "").startswith("auto-restart"):
+        ran += 1
+    burst = state.get("StartLimitBurst", "")
+    if burst.isdigit() and int(burst) > 0:
+        ran = min(ran, int(burst) - 1)
+    return ran
+
+
+def down(state: Mapping[str, str], keeps: Iterable[int]) -> bool:
+    """Whether a unit is down for the cap: failed on an exit its unit would restart.
+
+    An exit on a code the unit does not restart keeps the outcome
+    docs/what-a-person-runs.md's table gives it, and a clean end, or a stop by
+    the stop timer or a person, leaves the unit inactive rather than failed, so
+    neither is down. A unit whose state systemd would not give is down, because
+    nothing shows it runs.
+    """
+    if not state:
+        return True
+    if state.get("ActiveState") != "failed":
+        return False
+    status = state.get("ExecMainStatus", "")
+    exited = state.get("ExecMainCode") == "1"
+    return not (exited and status.isdigit() and int(status) in set(keeps))
+
+
+def running(state: Mapping[str, str]) -> bool:
+    return state.get("ActiveState") in ("active", "activating", "reloading")
+
+
+def reached(
+    states: Mapping[str, Mapping[str, str]], cap: int, keeps: Iterable[int]
+) -> tuple[bool, int, int]:
+    """Whether the cap is reached, the restarts across the instances, and how many run.
+
+    The cap of N is reached when the instances' restarts together pass N, or
+    when every instance is down. One instance at its own limit, N restarts,
+    reaches nothing while another runs.
+    """
+    count = sum(restarts_ran(state) for state in states.values())
+    every = all(down(state, keeps) for state in states.values())
+    return count > cap or every, count, sum(running(state) for state in states.values())
+
+
+def canonical(record: Mapping[str, object]) -> bytes:
+    """A record's bytes as core/codec.py writes them: keys sorted, no spaces, text as UTF-8.
+
+    Every value here is text or a whole number, where RFC 8785 and Python's own
+    JSON agree, and tests/test_host_script.py decodes the bytes with the codec.
+    """
+    return json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def _stamp(at: datetime) -> str:
+    return at.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+class StoreFailed(Exception):
+    """The store did not take a create, or did not answer."""
+
+
+class Folder:
+    """Creates a blob in the folder an environment on one machine keeps in place of S3.
+
+    As adapters/folder.py's create does: the bytes go to a temporary file under
+    `.incoming/`, which is linked to the key, so a key that exists is never
+    written over and a reader sees no blob or the whole blob.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def create(self, key: str, data: bytes) -> bool:
+        """Create `key` and return true, or return false where it already holds a blob."""
+        path = self.root.joinpath(*key.split("/"))
+        incoming = self.root / ".incoming" / uuid.uuid4().hex
+        try:
+            # The store's default access list reaches a folder made here, as one the
+            # adapter makes, so the containers still read and write under it.
+            incoming.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(incoming, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            try:
+                os.write(fd, data)
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            os.link(incoming, path)
+        except FileExistsError:
+            return False
+        except OSError as error:
+            raise StoreFailed(f"{key}: {type(error).__name__}: {error}") from None
+        finally:
+            incoming.unlink(missing_ok=True)
+        return True
+
+
+def _provision() -> object:
+    """The provisioning script beside this one, for its signer and the VM's own credential."""
+    spec = importlib.util.spec_from_file_location(
+        "ithildin_provision", Path(__file__).with_name("ithildin_provision.py")
+    )
+    if spec is None or spec.loader is None:
+        raise StoreFailed("the provisioning script beside this one cannot be loaded")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class Bucket:
+    """Creates a blob in the environment's bucket, under the VM's own role.
+
+    Only root reaches the instance metadata service. The VM's role is to create
+    a run's halt and its cap records and nothing a clear writes, a grant #648
+    still holds, so until the owner applies it the bucket refuses the create and
+    the handler pages to pull the kill switch. Each create carries
+    `If-None-Match`, which the bucket requires, so a key that exists is kept.
+    """
+
+    def __init__(self, bucket: str, region: str) -> None:
+        self.bucket, self.region = bucket, region
+
+    def create(self, key: str, data: bytes) -> bool:
+        provision: object = _provision()
+        try:
+            identity, credential = provision.metadata()  # type: ignore[attr-defined]
+            aws = provision.Aws(identity.region, credential)  # type: ignore[attr-defined]
+            path = urllib.parse.quote(key, safe="/-_.~")
+            url = f"https://{self.bucket}.s3.{self.region}.amazonaws.com/{path}"
+            checksum = base64.b64encode(hashlib.sha256(data).digest()).decode()
+            status, body = aws.call(
+                "s3",
+                url,
+                method="PUT",
+                body=data,
+                **{"If-None-Match": "*", "x-amz-checksum-sha256": checksum},
+            )
+        except Exception as error:  # noqa: BLE001 - any fault is a store that did not take it
+            raise StoreFailed(f"{key}: {type(error).__name__}: {error}") from None
+        if status == 200:
+            return True
+        if status == 412:
+            return False
+        said = body[:300].decode("utf-8", errors="replace")
+        raise StoreFailed(f"{key}: S3 answered {status}: {said}")
+
+
+def store_of(table: Mapping[str, object]) -> Folder | Bucket:
+    folder = table.get("folder")
+    if isinstance(folder, str):
+        return Folder(Path(folder))
+    return Bucket(str(table["bucket"]), str(table.get("region") or "us-east-1"))
+
+
+def run_of(release_file: Path, boot_id: Path) -> str | None:
+    """The run the local release file names, where the supervisor wrote it on this boot.
+
+    The supervisor writes the release, the run and the boot, one a line, and the
+    morning start removes the file, so a file left from another run or before a
+    reboot names no run.
+    """
+    try:
+        lines = release_file.read_text().split("\n")
+        boot = boot_id.read_text().strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if len(lines) != 4 or lines[3] or lines[2] != boot or not _RUN.fullmatch(lines[1]):
+        return None
+    return lines[1]
+
+
+def _key(deployment: str, run: str, name: str) -> str:
+    return f"runs/{deployment}/{run}/{name}"
+
+
+def restarts(n: int) -> str:
+    return f"{n} restart" if n == 1 else f"{n} restarts"
+
+
+def cap_words(
+    component: str, count: int, cap: int, live: int, instances: int, last: str
+) -> tuple[str, str]:
+    """Why the cap is reached, and what then happens to its instances, as two sentences."""
+    them = "its instance" if instances == 1 else f"its {instances} instances"
+    if count > cap:
+        why = f"{them} ran {restarts(count)} in this session, past its cap of {cap}"
+    else:
+        why = (
+            f"no instance of it runs, after {restarts(count)} this session, under its cap of {cap}"
+        )
+    if live:
+        then = (
+            f"{live} of {them} still run and restart under their own limits, and the halt "
+            "stands for the session all the same."
+        )
+    else:
+        then = (
+            "No instance of it runs, and none does until the next morning's start clears its "
+            "count, or until the owner restarts it by hand on the VM, which the operator cannot "
+            "reach."
+        )
+    return f"{component} reached its restart cap: {why}. Its last exit: {last}", then
+
+
+def _marked(mark: Path) -> object:
+    """The run a record of a stored cap names, or `None`."""
+    try:
+        found = json.loads(mark.read_text())
+    except (OSError, ValueError):
+        return None
+    return found.get("run") if isinstance(found, dict) else None
+
+
+def restart_cap(
+    unit: str,
+    *,
+    runner: Run = run,
+    caps: Path = CAPS,
+    settings: Path = HOST_SETTINGS,
+    alarms: Path = ALARMS,
+    release_file: Path = RELEASE_FILE,
+    boot_id: Path = BOOT_ID,
+    store: Callable[[Mapping[str, object]], Folder | Bucket] = store_of,
+    send: Callable[[str, str, str], int] = post,
+    pause: Callable[[float], None] = time.sleep,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> int:
+    """Halt trading where `unit`'s component, one the order path depends on, reached its cap.
+
+    It counts only while `ithildin.target` is active, so the stop timer's stop and
+    a unit a person runs outside the session reach nothing. A component of any
+    other class pages through the handler and stays down, as before. Where the
+    cap is reached it stores the cap's record, then the run's halt, each created
+    only where absent, so an earlier halt is kept and the record still names the
+    cap. It pages once, and a record under `alarms`, which the morning start
+    clears, holds back a second halt and page in the session. A fault in any step
+    pages and returns 1, writing no such record, so the next failure tries again.
+    """
+    try:
+        environment, address = host_settings(settings)
+    except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
+        say(f"no cap check for {unit}: the host's settings cannot be read: {type(error).__name__}")
+        return 1
+
+    def page(title: str, body: str) -> bool:
+        return _push(unit, address, f"ithildin {environment}: {title}", body, send, pause)
+
+    try:
+        table = read_caps(caps)
+    except CapUnread as error:
+        page(
+            f"{unit}'s restart cap could not be checked",
+            f"{unit} failed, and its restart cap could not be checked, because {error}, so no "
+            "halt was stored for it. A component with no written class counts as one the order "
+            "path depends on: if it does not run again, pull the kill switch with `ithildin "
+            "switch pull`, then read `journalctl -u ithildin-alarm@*`.",
+        )
+        return 1
+    found = component_of(unit, table)
+    if found is None:
+        return 0
+    component, entry = found
+    if runner(["systemctl", "is-active", "--quiet", "ithildin.target"]).returncode != 0:
+        say(f"{unit} failed while ithildin.target is not active, so its cap counts nothing")
+        return 0
+    units = [str(u) for u in entry.get("units", ())]  # type: ignore[union-attr]
+    cap = int(entry.get("cap", 0))  # type: ignore[union-attr, call-overload]
+    keeps = [int(k) for k in entry.get("keeps", ())]  # type: ignore[union-attr]
+    states = {u: unit_state(u, runner) for u in units}
+    hit, count, live = reached(states, cap, keeps)
+    if not hit:
+        say(f"{component}'s instances ran {restarts(count)}, within its cap of {cap}")
+        return 0
+    if entry.get("order_path", True) is False:  # type: ignore[union-attr]
+        say(f"{component} reached its cap, and is no component the order path depends on")
+        return 0
+    run_ = run_of(release_file, boot_id)
+    mark = alarms / f"cap-{component}.json"
+    if run_ is not None and _marked(mark) == run_:
+        say(f"{component} reached its cap, and its halt is already stored this session")
+        return 0
+    state = states.get(unit) or {}
+    last = (
+        f"{unit} ended with result {state.get('Result') or 'unknown'} and status "
+        f"{state.get('ExecMainStatus') or 'unknown'}"
+    )
+    why, then = cap_words(component, count, cap, live, len(units), last)
+    remedy = (
+        f"Read `ithildin halt explain` and `journalctl -u {unit}`. The run's halt stops every "
+        "new order for the rest of the session, and its cancels still go out. The supervisor "
+        "stores no stop after it, so the next session's start holds every strategy until the "
+        f"owner runs `ithildin halt clear`, which refuses while the newest run holds the cap's "
+        f"record of {component}."
+    )
+    if run_ is None:
+        page(
+            f"{component} reached its restart cap, and no run is named to halt",
+            f"{why}. {then} No release file of this boot names today's run, so no halt was "
+            "stored, and no worker starts without one. If any still runs, pull the kill switch "
+            f"with `ithildin switch pull`. {remedy}",
+        )
+        return 1
+    deployment = str(table["deployment"])
+    at = _stamp(now())
+    record = {
+        "format": RECORD_FORMAT,
+        "deployment": deployment,
+        "run": run_,
+        "component": component,
+        "count": count,
+        "cap": cap,
+        "running": live,
+        "instances": len(units),
+        "last_exit": last,
+        "reached_at": at,
+    }
+    halt = {
+        "format": RECORD_FORMAT,
+        "deployment": deployment,
+        "run": run_,
+        "reason": f"{why}. Trading halts for the rest of the session",
+        "halted_at": at,
+    }
+    try:
+        where = store(table)
+        where.create(_key(deployment, run_, f"caps/{component}.json"), canonical(record))
+        ours = where.create(_key(deployment, run_, "halt.json"), canonical(halt))
+    except StoreFailed as error:
+        page(
+            f"{component} reached its restart cap, and the run's halt could not be stored",
+            f"{why}. {then} The run's halt could not be stored, so trading may go on: pull the "
+            f"kill switch with `ithildin switch pull`. The store said: {error}. {remedy}",
+        )
+        return 1
+    earlier = (
+        ""
+        if ours
+        else " The run already held a halt, which stands, and `ithildin halt explain` names "
+        "this cap beside it."
+    )
+    if not page(
+        f"{component} reached its restart cap, and trading halts",
+        f"{why}. {then} The run's halt of {run_} is stored.{earlier} {remedy}",
+    ):
+        return 1
+    try:
+        alarms.mkdir(mode=0o700, parents=True, exist_ok=True)
+        mark.write_text(json.dumps({"run": run_, "count": count}))
+    except OSError as error:
+        # The record only holds back a second page, and the halt is stored either way.
+        say(f"no record of {component}'s cap: {type(error).__name__}")
+    return 0
+
+
 # 3. The watchdog
 
 
@@ -843,7 +1257,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "stopped":
         stopped(args.unit)
     elif args.command == "alarm":
-        return alarm(args.unit)
+        # The cap is checked before the page, so a slow push delays no halt, and whatever
+        # became of the page, so a held page holds back none. It is checked again after the
+        # page, because systemd merges a failure that comes while this runs, such as the
+        # crash that passes the cap, into this run. A halt already stored makes the second
+        # check end at its marker, and a store that failed is tried again.
+        capped = restart_cap(args.unit)
+        paged = alarm(args.unit)
+        return max(capped, paged, restart_cap(args.unit))
     elif args.command == "watchdog":
         watchdog(args.beats, args.stale)
     elif args.command == "boot":

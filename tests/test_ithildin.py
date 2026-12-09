@@ -25,6 +25,7 @@ from ithildinruntime.core import (
     ACCOUNTS,
     READERS,
     BlobRef,
+    CapReached,
     HaltRecord,
     LossReading,
     MatchRecord,
@@ -43,6 +44,8 @@ from ithildinruntime.core import (
     match_key,
     release_key,
     release_pin_key,
+    run_cap_key,
+    run_halt_key,
     run_part,
     run_stop_key,
     sha256_of,
@@ -370,6 +373,34 @@ def test_a_halt_clear_journals_who_cleared_it_and_why_and_releases_it() -> None:
         f"entry 2 journals the clear of {HALT}, by {WHO}",
         "the release test releases it",
     ]
+    assert entries(store) == [ClearEntry(HALT, None, "looked", BY)]
+
+
+def _cap(run: str, component: str = "alpha") -> tuple[str, bytes]:
+    record = CapReached(
+        1, "shadow", run, component, 4, 3, 1, 2, f"ithildin-{component}@1.service ended", NOW
+    )
+    return run_cap_key("shadow", run, component), encode(record)
+
+
+def test_a_halt_clear_refuses_while_the_newest_run_holds_a_restart_caps_record() -> None:
+    store = store_with_halt()
+    put(store, *_cap("2026-11-30", "risk"))
+    put(store, *_cap("2026-12-01"))
+    code, out, err = run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "looked")
+    assert (code, out) == (ithildin.REFUSED, "")
+    assert "run 2026-12-01 holds the restart cap's record of alpha, after 4 restarts" in err
+    assert "ithildin-alpha@1.service ended" in err and "risk" not in err
+    assert "next morning's start" in err
+    assert entries(store) == []
+
+
+def test_a_halt_clear_goes_ahead_once_a_newer_run_holds_no_restart_caps_record() -> None:
+    store = store_with_halt()
+    put(store, *_cap("2026-11-30"))
+    put(store, run_halt_key("shadow", "2026-12-01"), b"{}")
+    code, _, err = run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "looked")
+    assert (code, err) == (ithildin.DONE, "")
     assert entries(store) == [ClearEntry(HALT, None, "looked", BY)]
 
 

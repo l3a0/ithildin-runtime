@@ -86,6 +86,8 @@ __all__ = [
     "suite_record_key",
     "restart_key",
     "result_key",
+    "run_cap_key",
+    "run_caps_prefix",
     "run_halt_key",
     "run_part",
     "run_stop_key",
@@ -297,6 +299,16 @@ def comparison_key(deployment: str, run: str) -> str:
 
 def run_halt_key(deployment: str, run: str) -> str:
     return f"{_run_prefix(deployment, run)}/halt.json"
+
+
+def run_caps_prefix(deployment: str, run: str) -> str:
+    """The folder of a run's restart cap records, which the host writes and a reader lists."""
+    return f"{_run_prefix(deployment, run)}/caps/"
+
+
+def run_cap_key(deployment: str, run: str, component: str) -> str:
+    """One component's restart cap record in a run, which host/ithildin_host.py writes once."""
+    return f"{run_caps_prefix(deployment, run)}{_word(component, 'component')}.json"
 
 
 def drill_faults_key(deployment: str, run: str) -> str:

@@ -49,6 +49,10 @@ writes, so the timers, the restart caps and the mounts have one source.
    `ithildin-alarm@<unit>.service` on each failure, a restarted one included,
    and each container's unit records why it stopped through its
    `ExecStopPost`. Both run `HOST_SCRIPT`, which `host/ithildin_host.py` is.
+   The failure handler also counts a capped component's restarts across its
+   instances, from `caps.toml`, which this module writes beside the units:
+   each capped component's N, its class in `CLASSES`, its units, the exit
+   codes its unit does not restart, and where the run's halt is stored.
 8. **The timers and the boot.** The start timer runs at `timer_calendar()`,
    the stop timer at `stop_calendar()`, and a boot inside that window on a
    weekday starts the run's units.
@@ -82,7 +86,9 @@ from .deployment import (
 )
 
 __all__ = [
+    "ALARM_TIMEOUT",
     "BEATS",
+    "CLASSES",
     "CONTAINER_PATHS",
     "CREDENTIAL_INTERVAL",
     "HOST_SCRIPT",
@@ -100,6 +106,7 @@ __all__ = [
     "execution_files",
     "host_files",
     "main",
+    "order_path",
 ]
 
 # Two instances of each worker on slice 1's one VM, by the 2026-11-09 decisions.
@@ -136,6 +143,33 @@ RESTARTS: Mapping[str, int] = {
     "watchdog": 3,
 }
 
+# Each capped component's class under design.md's `#### Automatic restarts: what reaching
+# the cap does`. A component counts as one the order path depends on when trading reads its
+# output or relies on a check it runs. The supervisor plans the run and judges each request's
+# outcome, each stage's worker writes what the next reads, and monitoring runs the check that
+# compares execution's book with the broker's and the pages that say trading went wrong. The
+# forwarder only carries the journal's alarm lines to the push topic, which the host's own
+# handler and monitoring page besides, and the watchdog only kills a frozen container, whose
+# stage then stops answering, which halts its decision on the missing input. A component with
+# no class here counts as one the order path depends on, as `order_path` reads it.
+CLASSES: Mapping[str, str] = {
+    "supervisor": "order path",
+    "data": "order path",
+    "alpha": "order path",
+    "cost": "order path",
+    "risk": "order path",
+    "portfolio": "order path",
+    "monitoring": "order path",
+    "forwarder": "other",
+    "watchdog": "other",
+}
+
+
+def order_path(component: str) -> bool:
+    """Whether reaching `component`'s cap halts trading: every component but one written other."""
+    return CLASSES.get(component) != "other"
+
+
 # The exit codes `runtime/entry.py`'s docstring says a restart would only repeat.
 _PREVENT = {"supervisor": "2 3 4 5 6", "worker": "2 6", "execution": "2 6", "forwarder": "2"}
 
@@ -161,6 +195,9 @@ STOP_WAITS = max(STOP_TIMEOUTS.values()) + 60
 # a few seconds, with room to spare, so the stop removes the release file before systemd
 # would kill it.
 _STOP_ALLOWANCE = 120
+
+# How long systemd lets the failure handler run before it kills it.
+ALARM_TIMEOUT = 600
 
 # A worker's or the forwarder's heartbeat file older than this is killed by the watchdog.
 STALE_AFTER = 30
@@ -526,7 +563,10 @@ def _alarm_unit() -> str:
         "",
         "[Service]",
         "Type=oneshot",
-        "TimeoutStartSec=90s",
+        # Room for the restart cap's check twice, each up to three minutes on AWS with the
+        # metadata service, two creates and a page each tried three times, and the page's
+        # own two pushes between.
+        f"TimeoutStartSec={ALARM_TIMEOUT}s",
         f"ExecStart={_COMMAND} alarm %i",
     ]
     return "\n".join(lines) + "\n"
@@ -838,6 +878,42 @@ def _tmpfiles(place: Environment) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _caps(place: Environment) -> str:
+    """What the failure handler reads to count each capped component's restarts.
+
+    It names the deployment and where the run's halt is stored: the bucket on AWS,
+    or the folder an environment on one machine keeps in place of S3. Then, for
+    each component with a cap, its N, its class, its units and the exit codes its
+    unit does not restart, which keep the outcome docs/what-a-person-runs.md's
+    table gives them and never count toward the cap.
+    """
+    lines = [
+        "# Each capped component's restart cap, which host/ithildin_host.py's failure handler",
+        "# reads, from runtime/units.py.",
+        f'deployment = "{place.deployment.name}"',
+    ]
+    if place.machine is None:
+        lines += [f'bucket = "{place.bucket}"', f'region = "{place.region}"']
+    else:
+        lines.append(f'folder = "{CONTAINER_PATHS["store"]}"')
+    templated = {box.component for box in _containers(place) if box.templated}
+    for component, cap in RESTARTS.items():
+        if component in templated:
+            units = [f"ithildin-{component}@{n}.service" for n in INSTANCES]
+        else:
+            units = [f"ithildin-{component}.service"]
+        keeps = _PREVENT.get(_kind(component), "") if component != "watchdog" else ""
+        lines += [
+            "",
+            f"[{component}]",
+            f"cap = {cap}",
+            f"order_path = {'true' if order_path(component) else 'false'}",
+            f"units = [{', '.join(f'"{unit}"' for unit in units)}]",
+            f"keeps = [{', '.join(keeps.split())}]",
+        ]
+    return "\n".join(lines) + "\n"
+
+
 def host_files(place: Environment) -> dict[str, str]:
     """Every file the host installs for `place`, by its path under `host/<environment>/`."""
     files: dict[str, str] = {}
@@ -850,6 +926,7 @@ def host_files(place: Environment) -> dict[str, str]:
     if place.machine is None:
         files.update({f"systemd/{name}": text for name, text in _provisioning().items()})
         files["machine.toml"] = _machine(place)
+    files["caps.toml"] = _caps(place)
     files["systemd/docker.service.d/ithildin.conf"] = f"[Unit]\n{_ALARM}\n"
     files["sysusers.d/ithildin.conf"] = _sysusers()
     files["tmpfiles.d/ithildin.conf"] = _tmpfiles(place)

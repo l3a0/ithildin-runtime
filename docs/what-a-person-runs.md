@@ -1870,6 +1870,16 @@ sudo ls -l /run/ithildin/stops/<unit without .service>/
 
 Only a unit that runs a container has a folder under `/run/ithildin/stops/`, named like `ithildin-data@1`, so a unit such as `ithildin-start.service` has none there.
 
+#### Read a component that reached its restart cap
+
+A page titled "<component> reached its restart cap, and trading halts" says a component the order path depends on restarted past its cap across its instances, or that none of its instances runs. The host's handler stored the run's halt, so no new order goes out for the rest of the session, and cancels still do, as [What reaching a component's restart cap does](architecture/07-deployment.md#what-reaching-a-components-restart-cap-does) says. Take three steps.
+
+1. **Read what the handler stored,** from the laptop, with `ithildin halt explain --account <account>`. It names the run's halt and, beside it, each component's count, its cap, how many of its instances still ran and its last exit.
+2. **Read why it crashed,** on the VM, as [Read a unit that failed or reached its start limit](#read-a-unit-that-failed-or-reached-its-start-limit) says, for each unit the page names.
+3. **Clear once the next session's start has run.** The component stays down until the next morning's start clears its count, or until the owner restarts it by hand on the VM. `ithildin halt clear` refuses while the newest run holds the cap's record, naming the component, and the run's halt stands for its session either way.
+
+A page that says the halt could not be stored, or that no run is named to halt, means trading may go on. Pull the kill switch at once with `ithildin switch pull`, then read the unit as above.
+
 #### Restart an execution instance whose sync thread stopped
 
 A page of the row "Execution's sync thread has finished no pass for 6 minutes" in [Alarms on a fill and a quote](halts-and-drills.md#alarms-on-a-fill-and-a-quote) asks for a restart of that instance's execution unit in three cases: a pass still running past the next decision, "the thread died of", and "No pass is running". On shadow and paper a pass runs between one decision's send result and the next decision, and after the last decision until the close. So before the close all three cases call for these steps, and after the close nothing is restarted. The page's container, `ithildin-execution-<n>`, names the instance `<n>`. Where the page names a writer rather than a container, it does not say which instance sent it, so search both units' journals for the page's line and restart the instance whose journal holds it.

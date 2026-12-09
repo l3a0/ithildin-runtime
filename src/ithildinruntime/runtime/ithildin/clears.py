@@ -18,12 +18,13 @@ import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from ithildinruntime.core import (
     Account,
     BlobMissing,
     BlobStore,
+    CapReached,
     CodecError,
     Halt,
     KeyExists,
@@ -42,6 +43,7 @@ from ithildinruntime.core import (
     open_firings,
     parse_release_needs_blob,
     release_key,
+    run_caps_prefix,
     sha256_of,
 )
 from ithildinruntime.journal import (
@@ -60,7 +62,7 @@ from ithildinruntime.journal import (
     verdict_firing,
 )
 
-from .release_check import GitHub, Refused, Unreachable, check
+from .release_check import GitHub, Refused, Unreachable, check, is_run
 
 __all__ = ["Tools", "halt_clear", "stop_clear"]
 
@@ -101,7 +103,8 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
 
     It refuses a decision's result key, a firing no list of the account's open
     firings shows, a halt over a capture not yet stored or whose blob it cannot
-    read, an account whose hard caps are missing or unreadable, and the hold
+    read, a clear while the newest run holds a restart cap's record, as
+    `_capped` says, an account whose hard caps are missing or unreadable, and the hold
     after an unclean stop until the outcome match has run since the hold was
     written and judged past it, as `_matched_past_hold` says. On an
     account whose caps set `release_needs_blob` it writes the owner's release
@@ -142,6 +145,7 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
             "release a halt that takes the name later. Run `ithildin halt clear` only for a firing "
             f"that stands. The firings that stand are: {ids}{held}"
         )
+    _capped(tools, account)
     key = standing[firing].key
     if key is not None:
         _stored_captures(tools.store, key)
@@ -545,6 +549,52 @@ def _tag(store: BlobStore, key: str) -> str | None:
         return None
     except StoreError as error:
         raise _store_said(error, f"{key} could not be read") from None
+
+
+def _capped(tools: Tools, account: Account) -> None:
+    """Refuse a clear while the newest run holds a restart cap's record, naming each component.
+
+    The host's failure handler stores the record, beside the run's halt, when a
+    component the order path depends on reaches its restart cap. That component
+    stays down until the next morning's start clears its count, or until the
+    owner restarts it by hand on the VM, and the command cannot see which. So a
+    clear waits for the next session's run, whose start brings it up again, and
+    the run's own halt stands for the rest of its session either way.
+    """
+    prefix = f"runs/{account.deployment}/"
+    since = (tools.now() - timedelta(days=1)).date().isoformat()
+    try:
+        keys = tools.store.list(prefix, f"{prefix}{since}")
+    except StoreError as error:
+        raise Unreachable(f"{prefix} could not be listed: {error.answer}") from None
+    runs = {key.removeprefix(prefix).partition("/")[0] for key in keys}
+    newest = max((run for run in runs if is_run(run) and run >= since), default=None)
+    if newest is None:
+        return
+    caps = run_caps_prefix(account.deployment, newest)
+    held = sorted(key for key in keys if key.startswith(caps))
+    if not held:
+        return
+    named: list[str] = []
+    for key in held:
+        try:
+            record = decode(tools.store.get(key), CapReached)
+        except (BlobMissing, CodecError) as error:
+            named.append(f"{key}, which cannot be read ({type(error).__name__})")
+            continue
+        except StoreError as error:
+            raise Unreachable(f"{key} could not be read: {error.answer}") from None
+        named.append(
+            f"{record.component}, after {record.count} restarts under its cap of {record.cap}, "
+            f"whose last exit was: {record.last_exit}"
+        )
+    raise Refused(
+        f"run {newest} holds the restart cap's record of {'; and of '.join(named)}. The "
+        "component stays down until the next morning's start clears its count, or until the "
+        "owner restarts it by hand on the VM, so a clear now would release trading with it "
+        "down. The run's halt stands for the rest of its session anyway. Run the clear once "
+        "the next session's start has run, and read `ithildin halt explain` first"
+    )
 
 
 def _find(find: Callable[[str], bytes | None], key: str) -> bytes | None:
