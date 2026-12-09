@@ -197,6 +197,18 @@ def test_the_written_section_builds() -> None:
     model(WRITTEN)
 
 
+@pytest.mark.parametrize("keys", [{"after_open": "0"}, {"every": "1"}], ids=str)
+def test_the_least_minutes_each_key_takes_build(keys: dict[str, str]) -> None:
+    model(written(**keys))
+
+
+@pytest.mark.parametrize(("minutes", "place"), [(0, 0), (45, 3), (50, None), (-15, None)], ids=str)
+def test_a_decisions_index_reads_the_grid_it_is_given(minutes: int, place: int | None) -> None:
+    # A grid from the open, 15 minutes apart, worked by hand: 45 minutes is the 4th time.
+    opened = TABLE.session(DAY).open
+    assert index(opened, 0, 15, opened + timedelta(minutes=minutes)) == place
+
+
 @pytest.mark.parametrize(("alpha", "why"), REFUSED.values(), ids=REFUSED.keys())
 def test_a_section_the_model_refuses_halts_naming_the_key(alpha, why) -> None:
     with pytest.raises(Halt) as raised:

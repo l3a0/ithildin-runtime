@@ -443,14 +443,24 @@ def test_a_buy_started_before_the_decision_waits_for_it_and_sends_after_it() -> 
 
 
 def _racing(
-    made: SendWorld, side: str, *, to_end: bool, a: Suite | None = None
+    made: SendWorld, side: str, *, to_end: bool, a: Suite | None = None, own_start: bool = True
 ) -> tuple[int, Suite]:
     """Run A, inside whose wait for the decision a run B starts 3 s later and is journaled.
 
-    Both start before the decision, so both wait for it.
+    Both start before the decision, so both wait for it, and both take the second after it as
+    their start. With `own_start`, B takes a start of its own 2 s later, so its entry differs
+    from A's and only the check that A makes again on the view it journals on refuses A.
     """
     a, b = a or suite(made), suite(made)
     found = a._decision
+    if own_start:
+        b_found = b._decision
+
+        def b_decision(session, since):
+            seq, entry = b_found(session, since)
+            return seq, replace(entry, decision_at=entry.decision_at + timedelta(seconds=2))
+
+        b._decision = b_decision  # type: ignore[method-assign]
 
     def decision(session, since):
         answer = found(session, since)
@@ -470,8 +480,9 @@ def test_a_second_buy_journaled_while_the_first_waits_is_refused_and_sends_nothi
     made = world()
     decided(made)
     made.clock.at = START
-    code, _ = _racing(made, "buy", to_end=False)
-    assert code == 2
+    out = io.StringIO()
+    code, _ = _racing(made, "buy", to_end=False, a=suite(made, out=out))
+    assert code == 2 and "has no record of its end" in out.getvalue()
     assert len(made.view().suites) == 1 and made.submits() == []
 
 
@@ -482,7 +493,7 @@ def test_a_second_buy_started_before_the_same_decision_is_refused_rather_than_ta
     made.clock.at = DECIDED - timedelta(minutes=2)
     out = io.StringIO()
     a = suite(made, out=out)
-    code, _ = _racing(made, "buy", to_end=True, a=a)
+    code, _ = _racing(made, "buy", to_end=True, a=a, own_start=False)
     assert code == 2 and "another process journaled this run" in out.getvalue()
     assert len(made.view().suites) == 1
 
@@ -565,8 +576,10 @@ def test_a_second_sell_of_the_one_share_held_is_refused_and_leaves_the_account_f
     assert bought(made) == 1
     decided(made, after(FULL))
     made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=4)
-    code, _ = _racing(made, "sell", to_end=True)
+    out = io.StringIO()
+    code, _ = _racing(made, "sell", to_end=True, a=suite(made, out=out))
     assert code == 2 and len(made.view().suites) == 2
+    assert "has not ended" in out.getvalue() or "has no record of its end" in out.getvalue()
     decided(made, after(FULL, 2))
     assert made.view().account_book.positions_by_strategy.get(SUITE, {}) == {}
 
@@ -1136,7 +1149,7 @@ def test_the_runs_stress_record_is_the_first_strategy_by_name_that_trades_gld() 
 
 def _suite_entry(made: SendWorld, **changes: object) -> SuiteEntry:
     ((seq, decision),) = made.view().decisions.items()
-    at = changes.pop("at", decision.decision_at + timedelta(seconds=4))
+    at = changes.pop("at", decision.decision_at + timedelta(seconds=1))
     order = OrderIntent(order_id(SUITE, at, 1), SUITE, GLD, Decimal(1), *MOC)
     fields = {
         "deployment": DEPLOYMENT,
