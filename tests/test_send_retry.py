@@ -341,29 +341,6 @@ def test_a_second_leg_in_doubt_after_the_window_goes_to_failed_with_no_try(monke
     assert SECOND in page
 
 
-def test_a_late_second_legs_one_lookup_the_store_does_not_take_still_cancels_the_first(
-    monkeypatch,
-) -> None:
-    """`_kept_whole`'s own settle meets the refused lookup, and the journal still answers."""
-    cancels = watch_cancels(monkeypatch)
-    made = world(Faults(orders={FIRST: Late(1), SECOND: Late(99)}), PAIR, moves=True)
-    late = WINDOW + us(1)
-
-    def slow(intent) -> None:
-        if intent.client_order_id == SECOND:
-            made.clock.at += late
-            _refusing_lookups(made)
-
-    watch_submits(monkeypatch, before=slow)
-    result = made.send_stage()
-    assert result.halt is not None
-    assert cancels == ["sim-o-1"]
-    assert made.states() == {FIRST: "Cancelled", SECOND: "InDoubt"}
-    # The window's end pages first, then the store's outage at `_kept_whole`'s one settle.
-    causes = [a.cause.split(":")[0] for a in made.alarms.alarms]
-    assert causes == ["execution.in-doubt", "storage.outage", "execution.legs-stand"]
-
-
 def test_the_cap_ends_the_tries_across_every_leg_and_the_in_doubt_page_goes_before_the_legs_page(
     monkeypatch,
 ) -> None:

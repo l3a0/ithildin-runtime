@@ -1380,8 +1380,7 @@ class SendStage:
         accepted, as `unhedged_legs` reads it, and the in-doubt one is left to
         its own deadline. A leg that filled has nothing to cancel. Each cancel is
         journaled first, its cause the failing leg's newest entry, and no clock
-        or cutoff reading stops it. A settle whose lookup the store did not take
-        leaves the journal to answer, so the cancels go ahead.
+        or cutoff reading stops it.
         What each says joins `said`, and the view after them is returned, with
         whether it was read after them. A store that stops answering ends the
         cancels, and the view read before it is returned, so the page still names
@@ -1411,10 +1410,6 @@ class SendStage:
             if state(name) is OrderState.IN_DOUBT and name not in settled:
                 try:
                     path.settle(name, pair.keep, pair.stage, pair.at)
-                except LookupUnstored as unstored:
-                    # Only the lookup's blob failed, so the journal is read again and the
-                    # accepted leg is cancelled, as `_retried` does.
-                    said.append(unstored.reason)
                 except Outage as outage:
                     said.append(outage.reason)
                     return view, False, []
