@@ -18,7 +18,9 @@ send stage that sent it looks it up through `OrderPath.settle` every
    as `runtime.supervisor.deadline.START_SETTLE_LIMIT` counts it.
 4. **The send stage's own failure takes up to `FAILED`** before the cancel that
    keeps a pair whole: a read, an abandon, a read, a read of the legs and a
-   page, one `STEP` each.
+   page, one `STEP` each. A plan with several orders after the failing one
+   takes an abandon for each, and only a store slow but answering stacks
+   them, since an abandon that meets an outage stops every later write.
 5. **A cancel takes `CANCEL`**, seven steps, `CANCEL_BEFORE_CALL` of them before
    its broker call: a read and the take of the lease, a read, the `cancel`
    entry, the lease's renewal, then the broker's call, its answer's entry and
@@ -57,7 +59,8 @@ __all__ = [
     "window_end",
 ]
 
-# The window the owner's ruling on #578 sets: no try starts after an order's `sent_at` plus this.
+# The window the owner's ruling on #578 sets: no try starts after the first retried order's
+# `sent_at` plus this.
 WINDOW = timedelta(minutes=2)
 # The seconds between two tries.
 INTERVAL = 30.0

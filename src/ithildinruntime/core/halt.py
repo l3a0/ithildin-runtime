@@ -36,7 +36,13 @@ __all__ = ["Halt", "Outage", "Overdue", "Stopped", "Waiting"]
 
 
 class Halt(Exception):
-    """Stop the decision. `reason` is what the journal records and the alarm sends."""
+    """Stop the decision. `reason` is what the journal records and the alarm sends.
+
+    `after_call` is true on one raised after a broker's call went out, so a
+    caller can say the broker may hold the order or act on the call.
+    """
+
+    after_call = False
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -67,12 +73,10 @@ class Outage(Halt):
     or on a standby's read of the result, and stores it or holds it unstored,
     because a snapshot not taken at the decision cannot be taken later.
 
-    `after_call` is true on one raised after a broker's call went out, as a
+    `after_call` is set on one raised after a broker's call went out, as a
     cancel's lookup raises when the store refuses its capture, so a page can say
     the broker may still act on that call.
     """
-
-    after_call = False
 
 
 class Stopped(BaseException):

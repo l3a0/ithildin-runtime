@@ -69,14 +69,15 @@ from ithildinruntime.execution.retrying import (
     WINDOW,
     window_end,
 )
-from ithildinruntime.execution.send import POLL, WAITED_LONG
+from ithildinruntime.execution.send import POLL, WAITED_LONG, SendStage
 from ithildinruntime.execution.switch import KillSwitch
 from ithildinruntime.execution.sync import Keep
 from ithildinruntime.journal import View
+from tests.support import gates
 from tests.support.fake_broker import accepted, copy, raising
 from tests.support.order_world import NOW, World
 from tests.support.recover_world import Polls, Waits
-from tests.support.send_world import CHAN, ONE, TWO, SendWorld
+from tests.support.send_world import CHAN, ONE, TWO, SendWorld, strategy
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
 from tests.support.stop_records import stops_of
 from tests.support.watched_broker import watch_cancels, watch_submits
@@ -90,9 +91,23 @@ PAIR = {CHAN: {GLD: 3, USO: -5}}
 
 
 def world(
-    faults: Faults, targets=SINGLE, *, at: datetime = DECIDED, moves: bool = False
+    faults: Faults,
+    targets=SINGLE,
+    *,
+    at: datetime = DECIDED,
+    moves: bool = False,
+    other: str | None = None,
 ) -> SendWorld:
-    made = SendWorld(CLOSES, faults=faults)
+    """The send stage's world, with a second strategy named `other` beside Chan's where given."""
+    more = (
+        {}
+        if other is None
+        else {
+            "strategies": (strategy(), strategy(other)),
+            "others": (gates.constraints(strategy=other),),
+        }
+    )
+    made = SendWorld(CLOSES, faults=faults, **more)
     made.ready(at, targets)
     made.clock.moves = moves
     return made
@@ -765,6 +780,91 @@ def test_an_order_left_unanswered_where_the_journal_cannot_be_read_after_its_sen
     assert "the broker's site" in step and FIRST in step
 
 
+def refuse_journal_after(monkeypatch, made: SendWorld, cls, call: str) -> list[str]:
+    """Refuse every journal call once `cls.call` has run for the first time, and name it then."""
+    real = getattr(cls, call)
+    refused: list[str] = []
+
+    def wrapped(self, *args, **kwargs):
+        try:
+            return real(self, *args, **kwargs)
+        finally:
+            refused.append(call)
+
+    def before(number: int, op: str, key: str) -> None:
+        if refused and key.startswith("journal/"):
+            raise StoreUnavailable(key, "AccessDenied: the store's own text")
+
+    monkeypatch.setattr(cls, call, wrapped)
+    made.store.before = before
+    return refused
+
+
+def test_a_halt_after_the_brokers_call_with_the_journal_unread_pages_that_no_lookup_ran(
+    monkeypatch,
+) -> None:
+    """The send raises once the broker has the order, so only the stage's page names the step."""
+    made = world(Faults(), PAIR)
+
+    def answered(self, name, answer, paged):
+        raise Halt(f"the answer to {name} could not be read")
+
+    monkeypatch.setattr(OrderPath, "_journal_answer", answered)
+    refuse_journal_after(monkeypatch, made, OrderPath, "_journal_answer")
+    result = made.send_stage()
+    assert result.halt is not None
+    causes = [a.cause.split(":")[0] for a in made.alarms.alarms]
+    assert causes.count("execution.in-doubt") == 1
+    assert causes.index("execution.in-doubt") < causes.index("execution.legs-stand")
+    (page,) = in_doubt_pages(made)
+    assert FIRST in page.split(". ")[0]
+    assert f"The order {FIRST} may be at the broker, and the send stage made no lookup" in page
+    assert "the journal could not be read after its send" in page
+    assert "The run halts at most 5 minutes after the send" in page
+    assert "lookups did not settle it" not in page
+
+
+def test_a_halt_before_the_brokers_call_with_the_journal_unread_pages_no_order_in_doubt(
+    monkeypatch,
+) -> None:
+    """No broker call went out, so nothing is at the broker for a person to look up."""
+    asked = submitted(monkeypatch)
+    made = world(Faults(), PAIR)
+
+    def approve(self, name):
+        raise Halt(f"the order {name} is Approved, so it is not sent")
+
+    monkeypatch.setattr(OrderPath, "_approve", approve)
+    refuse_journal_after(monkeypatch, made, OrderPath, "_approve")
+    result = made.send_stage()
+    assert result.halt is not None
+    assert asked == []
+    assert in_doubt_pages(made) == []
+
+
+def test_an_order_the_send_left_abandoned_with_the_journal_unread_pages_no_order_in_doubt(
+    monkeypatch,
+) -> None:
+    """The second leg was not sent, so the stage halts on it with no page on an order in doubt."""
+    made = world(Faults(), PAIR)
+    real = OrderPath.send
+    refused: list[str] = []
+
+    def send(self, name, *args, **kwargs):
+        if name == SECOND:
+            refused.append(name)
+            return OrderState.ABANDONED
+        return real(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(OrderPath, "send", send)
+    made.store.before = lambda number, op, key: _refuse(key) if refused else None
+    result = made.send_stage()
+    assert result.halt is not None
+    assert in_doubt_pages(made) == []
+    causes = [a.cause.split(":")[0] for a in made.alarms.alarms]
+    assert "execution.legs-stand" in causes
+
+
 # What happens around the tries: the quotes, a stop and the kill switch
 
 
@@ -874,6 +974,50 @@ def test_a_stop_sends_no_later_leg_once_the_lookups_settle_and_cancels_the_first
         f"finds it working, since {SECOND} is not sent"
     ) in page
     assert "where the supervisor is stopping too the run halts at its next start" in page
+
+
+def test_a_stop_after_one_strategys_single_order_names_no_partner_and_sends_no_other(
+    monkeypatch,
+) -> None:
+    """The second strategy's order is abandoned, and the page names no partner of Chan's order."""
+    cancels = watch_cancels(monkeypatch)
+    asked = submitted(monkeypatch)
+    made = world(Faults(orders={FIRST: Late(2)}), {**SINGLE, "two": {GLD: 2}}, other="two")
+    theirs = order_id("two", DECIDED, 2)
+    report = Waits()
+    report.stopped = True
+    result = made.send_stage(report=report)
+    assert asked == [FIRST]
+    assert cancels == []
+    assert made.states() == {FIRST: "Acknowledged", theirs: "Abandoned"}
+    assert result.halt is not None
+    (page,) = in_doubt_pages(made)
+    assert page.endswith("The platform sends no other order of the plan")
+    assert theirs not in page
+
+
+def test_a_stop_with_the_journal_unread_names_the_later_leg_not_sent(monkeypatch) -> None:
+    """The stage never handed the second leg to the path, so the page says so, not "not known"."""
+    made = world(Faults(orders={FIRST: Late(2)}), PAIR)
+    real = SendStage._failed
+
+    def failed(self, path, orders, place, halt, sent, report, pair, *args, **kwargs):
+        made.store.before = lambda number, op, key: _refuse(key)
+        return real(self, path, orders, place, halt, sent, report, pair, *args, **kwargs)
+
+    monkeypatch.setattr(SendStage, "_failed", failed)
+    report = Waits()
+    report.stopped = True
+    result = made.send_stage(report=report)
+    assert result.halt is not None
+    assert f"{FIRST} acknowledged" in result.halt.reason
+    assert f"{SECOND} not sent" in result.halt.reason
+    assert f"{SECOND} not known" not in result.halt.reason
+
+
+def _refuse(key: str) -> None:
+    if key.startswith("journal/"):
+        raise StoreUnavailable(key, "AccessDenied: the store's own text")
 
 
 def test_the_kill_switch_takes_the_lease_between_tries_and_the_tries_read_its_cancel(

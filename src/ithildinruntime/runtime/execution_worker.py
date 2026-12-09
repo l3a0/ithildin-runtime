@@ -170,7 +170,8 @@ CLOSE_ROW = Stage(CLOSE_STAGE, StageKind.CAPTURING, inputs=(SEND_STAGE,), keeps_
 # the wait alarms: twice the lease's period and its margin. That is one broker call for a live
 # send, and at most 35 seconds before a dead holder's lease can be taken over, twice over. The
 # send stage's wait on a live call's claim, and a takeover's wait on the account's lease, alarm
-# past the same bound, as `send.WAITED_LONG`.
+# past the same bound, as `send.WAITED_LONG`, and the wait on a claim holds that alarm while the
+# journal shows an order of the decision in doubt.
 HELD_AFTER = 2 * (PERIOD + MARGIN).total_seconds()
 
 # Alpaca's paper API. A live key pasted into paper's parameter reaches no live account here.

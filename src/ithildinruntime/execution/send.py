@@ -85,9 +85,11 @@ this order. docs/architecture/06-runtime.md's
    with nothing sent.
 8. `OrderPath.send` for each order in the plan's order. An order the
    journal shows `Sending` or `InDoubt` after its send is looked up every
-   `retrying.INTERVAL` for at most `retrying.WINDOW`, and never sent again,
-   and one that settles `Acknowledged` lets the plan go on once the quotes of
-   the orders still to go would last them. Any other answer ends that
+   `retrying.INTERVAL` for at most `retrying.WINDOW` from the first `sending`
+   the stage looks up, and never sent again. One that settles `Acknowledged`
+   lets the plan go on once the quotes of the orders still to go would last
+   them, unless a stop was asked during the lookups, which ends the plan
+   once they finish. Any other answer ends that
    strategy's plan. An off switch with no leg of that strategy at the broker
    ends it as partly sent, and every other answer halts the stage, with each
    order not yet sent, from the one that failed on, abandoned, the pair kept
@@ -241,7 +243,8 @@ POLL = 2.0
 # alarms: twice the lease's period
 # and its margin, 70 seconds, as `runtime.execution_worker.HELD_AFTER` is. That is one broker
 # call for a live send, and at most 35 seconds before a dead holder's lease can be taken
-# over, twice over. It alarms again each `REPEAT` it goes on waiting.
+# over, twice over. It alarms again each `REPEAT` it goes on waiting. The wait on a claim holds
+# that alarm while the journal shows an order of the decision in doubt, as `_held_until` says.
 WAITED_LONG = 2 * (PERIOD + LEASE_MARGIN).total_seconds()
 REPEAT = 3600.0
 # The kill switch entry the long wait's page tells a person to pull, so its clear ends this
@@ -953,23 +956,23 @@ class SendStage:
             if failed is None:
                 failed = Halt(f"the order {name} is {state}")
             if journaled not in DOUBTFUL:
-                if view is None and (state is None or state in DOUBTFUL):
+                if view is None and (failed.after_call or state in DOUBTFUL):
                     # The journal cannot say, and the send left the order where it may be at the
                     # broker, so it pages as unanswered, since its submit sent no page of its own.
                     why = ". ".join(dict.fromkeys([failed.reason, *said]))
-                    self._page_in_doubt(orders, place, None, why, report, pair, tries)
+                    self._page_in_doubt(orders, place, None, why, report, pair, tries, looked=False)
                 self._failed(path, orders, place, failed, sent, report, pair, journaled or state)
             self._retried(path, orders, place, sent, failed, journaled, tries, report, pair)
             went.setdefault(strategy, []).append(name)
             if report.stopping() and orders[place + 1 :]:
                 # The lookups finished under a stop, so the stage honours it now and sends no later
                 # order, since a later leg's send and its cancel would run past the stop timeout.
-                # `_failed` cancels the accepted leg whose partner did not go, inside the bound.
+                # `_failed` cancels the accepted leg whose partner did not go.
                 why = Halt(
                     f"the stage was asked to stop while it looked up {name}, so it sends no later "
                     "order of its plan"
                 )
-                self._failed(path, orders, place + 1, why, [*sent, name], report, pair)
+                self._failed(path, orders, place + 1, why, [*sent, name], report, pair, unsent=True)
             self._still_lasting(path, snapshot, orders, place, [*sent, name], report, pair)
         return ended
 
@@ -1152,11 +1155,11 @@ class SendStage:
         pair: _Pair,
         tries: _Tries,
     ) -> None:
-        """Page the order in doubt at once where a stop was asked, since the tries may be cut.
+        """Page the order in doubt before the next try where a stop was asked, as tries may be cut.
 
         The tries go on, since both instances and the supervisor stop together and
         the next start may come the next morning, and the order's exit sends no
-        second page.
+        second page. Once they finish, `_sends` ends the plan.
         """
         if tries.stopped or not report.stopping():
             return
@@ -1173,6 +1176,8 @@ class SendStage:
         pair: _Pair,
         tries: _Tries,
         stopping: bool = False,
+        *,
+        looked: bool = True,
     ) -> None:
         """Send the order's one `in_doubt` page, opening with the step at the broker's site.
 
@@ -1186,7 +1191,7 @@ class SendStage:
         tries.paged.add(name)
         found = None if view is None else view.orders.get(name)
         sent_at = None if found is None else found.sent_at
-        said = _in_doubt_words(order, orders, sent_at, pair.at, reason, stopping)
+        said = _in_doubt_words(order, orders, sent_at, pair.at, reason, stopping, looked)
         step, rest = said
         self._account.alarm(IN_DOUBT(f"{self._account.site(step)}. {rest}", scope=name), report)
 
@@ -1212,13 +1217,15 @@ class SendStage:
         said: list[str] = []
         view = self._read(said, report)
         if view is None:
-            self._failed(path, orders, place + 1, Halt(". ".join(said)), sent, report, pair)
+            why = Halt(". ".join(said))
+            self._failed(path, orders, place + 1, why, sent, report, pair, unsent=True)
         aged = self._aged(snapshot, view, rest)
         if aged is None:
             return
         why, holds = aged
         holding = self._account.hold(QUOTE_AGED, snapshot.decision_at, why, report) if holds else ""
-        self._failed(path, orders, place + 1, Halt(f"{why}{holding}"), sent, report, pair)
+        halt = Halt(f"{why}{holding}")
+        self._failed(path, orders, place + 1, halt, sent, report, pair, unsent=True)
 
     def _failed(
         self,
@@ -1234,6 +1241,7 @@ class SendStage:
         settled: frozenset[str] = frozenset(),
         unaccepted: frozenset[str] = frozenset(),
         unmapped: str | None = None,
+        unsent: bool = False,
     ) -> NoReturn:
         """Abandon every order not yet sent from `place` on, keep the pair whole, alarm, and halt.
 
@@ -1261,14 +1269,16 @@ class SendStage:
         accepted. `unmapped` names a leg whose copy shows a state the platform does
         not map, which is cancelled by name once the pair is kept whole. An
         `Outage` with `answered` `Sending` or `InDoubt` came from a write after
-        the broker's call, so the order may be at the broker.
+        the broker's call, so the order may be at the broker. `unsent` says the
+        order at `place` was never handed to the path, as where the stage ends
+        its plan after a lookup, so it is named not sent.
         """
         reason = halt.reason
         said = [reason]
         # The path raises an `Outage` only before the broker's call, so the order at `place`
         # was not sent where it is one, unless the stage's lookups met it with the order in doubt.
         doubted = answered in DOUBTFUL
-        before = isinstance(halt, Outage) and not doubted
+        before = (isinstance(halt, Outage) and not doubted and not halt.after_call) or unsent
         down = isinstance(halt, Outage)
         view = None if down else self._read(said, report)
         # Where it was the path's outage, the store that failed may be another than the journal.
@@ -1806,6 +1816,7 @@ def _in_doubt_words(
     at: datetime,
     reason: str,
     stopping: bool,
+    looked: bool = True,
 ) -> tuple[str, str]:
     """The step and the rest of the page on an order the send stage's lookups left in doubt.
 
@@ -1814,7 +1825,8 @@ def _in_doubt_words(
     plan has one order, or follow the rule for a pair. The rest says when the
     run halts, why, and under a stop that the platform sends no later order of
     the plan and cancels the order where a lookup finds it working and its
-    partner was not sent.
+    partner was not sent. Where no lookup was made, because the journal could not
+    be read after the send, it says so, and counts the halt from the send.
     """
     name = order.client_order_id
     sessions = load_sessions()
@@ -1833,6 +1845,15 @@ def _in_doubt_words(
             f"Look up {name} by its client order id on the broker's site, and follow this rule "
             f"for its pair. {_by_hand(names, at)}"
         )
+    if not looked:
+        limit = int(IN_DOUBT_LIMIT.total_seconds() // 60)
+        rest = (
+            f"The order {name} may be at the broker, and the send stage made no lookup of it, "
+            f"since the journal could not be read after its send: {reason}. The run halts at "
+            f"most {limit} minutes after the send, and by the cancel cutoff at "
+            f"{cutoff:%Y-%m-%d %H:%M} UTC at the latest, unless a lookup settles it first"
+        )
+        return step, rest
     when = "" if sent_at is None else f", its sending stored at {sent_at.isoformat()}"
     rest = (
         f"The order {name} is in doubt{when}, and the send stage's lookups did not settle it: "

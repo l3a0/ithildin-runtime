@@ -130,7 +130,8 @@ How the loop runs, in order.
     gets the stop timeout, and its result is stored as usual. Execution's loop
     takes a stop timeout of its own, `retrying.STOP_TIMEOUT`, so a send stage
     looking up an order it sent finishes its tries, and reads the stop through
-    `Progress.stopping` to page at once. The kept handler's pass keeps its own
+    `Progress.stopping` to page before its next try and end its plan once they
+    finish. The kept handler's pass keeps its own
     cap, `KEPT_DRAIN`, apart from that timeout, so a pull during a stop is not
     held for the send stage's tries. A handler that
     raises `Stopped` when no stop was asked has a bug, so its decision halts

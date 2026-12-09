@@ -1107,9 +1107,10 @@ class OrderPath:
         strategy is off. One the gate refused, the broker rejected or that is in
         doubt is returned too, for the send stage to look up or end its plan on.
         Anything else that stops an order raises `Halt`, or the error itself
-        where the path does not expect it. An order in doubt pages at once
-        unless `paged` is false, as for the send stage, which looks the order up
-        and pages once its tries end.
+        where the path does not expect it. A `Halt` raised once the broker's
+        call went out has `after_call` set, since the broker may hold the order.
+        An order in doubt pages at once unless `paged` is false, as for the send
+        stage, which looks the order up and pages once its tries end.
         """
         self._one_account()
         self._shared.settle(self._report)
@@ -1143,6 +1144,15 @@ class OrderPath:
                 raise
             # The broker may have the order, whatever went wrong after its call.
             answer = _Answer(found.order, went, went, None, error_name(error), None)
+        try:
+            return self._journal_answer(client_order_id, answer, paged)
+        except Halt as halt:
+            # The broker may hold the order, so a caller that cannot read the journal says so.
+            halt.after_call = True
+            raise
+
+    def _journal_answer(self, client_order_id: str, answer: _Answer, paged: bool) -> OrderState:
+        """Journal the broker's answer to one order's submit, and return the state it leaves."""
         record, sent = self._read(answer)
         try:
             state, added = self._shared.unstored.put(
