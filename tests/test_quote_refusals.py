@@ -781,7 +781,8 @@ def test_a_time_outside_a_session_halts_as_a_plan_does() -> None:
         # The send, 30 seconds after the decision, falls past the cutoff.
         (BeforeClose(12), []),
         (BeforeClose(11), []),
-        # 13:00 skips the half day, whose close it is, and falls before the full day's close−20.
+        # 13:00 judges neither: it falls before the full day's close−20, and the half day,
+        # whose close it is, is skipped, as test_the_command_places_a_time_as_a_plan_does holds.
         (ExchangeTime(time(13, 0)), []),
         # The half day's close stated from the close, eight minutes past its cutoff.
         (BeforeClose(0), []),

@@ -18,7 +18,7 @@ it, by one cron expression on the exchange's clock, on every weekday. So
 outside a backtest the plan also carries a ping-only entry at each of the
 check's times on its day that no decision falls at: every one of them on a
 weekday market holiday, whose plan holds no decision, and the full day's times
-on an early close, whose decisions moved earlier. Monitoring pings from each
+on an early close, whose decisions moved earlier or were dropped. Monitoring pings from each
 entry, and the run's stop waits for its record of it. A backtest carries none,
 because no dead-man check watches it. `check_cron` writes the check's
 expression, and `runtime/deployment.py` pins it beside each deployment, so a
@@ -124,13 +124,14 @@ def decision_on(
 
     A time on the exchange's clock at or after an early close and not after the
     regular close is dropped, as a half day drops 13:00 to 15:40, because a clock
-    time names a moment of the full day and an order sent at the close cannot
-    trade that session. Any other time inside the session, its open and its close
-    included, is a decision, so a full day's 16:00 and close−0 on a half day decide
-    at the close. Any other time outside the session halts, naming `what`, because
-    a schedule that names one is wrong. The plan builder and the quote-refusal
-    command both decide by this rule. `regular_close` is `table.regular_close()`,
-    which a caller reads once, because it scans the whole table.
+    time names a moment of the full day, and on a half day that moment falls
+    where the session no longer trades. Any other time inside the session, its
+    open and its close included, is a decision, so a full day's 16:00 and close−0
+    on a half day decide at the close. Any other time outside the session halts,
+    naming `what`, because a schedule that names one is wrong. The plan builder
+    and the quote-refusal command both decide by this rule. `regular_close` is
+    `table.regular_close()`, which a caller reads once, because it scans the
+    whole table.
     """
     at = to_utc(session.day, when, table)
     early = (session.close + session.utc_offset).time() < regular_close
