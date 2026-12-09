@@ -194,7 +194,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
    [The store outage row](halts-and-drills.md#alarms-on-storage-and-backups) says how these lines show that an outage is over.
 
-2. **`ithildin halt explain [--account <a> [<haltid>]]`** with no id lists every open halt, of every account or of the one `--account` names, as `ithildin status` does, and each run's halt from yesterday on in UTC, which stops every new order of its run while its cancels still go out. Its last line names the `ithildin status --account <a>` that shows each stage's latest result in each run and each halt stored after the newest clear within the runs it reads, from yesterday on in UTC. This is the bare command an alarm's second line names, since a page names no halt's id. Given an id, it shows that halt, open or released:
+2. **`ithildin halt explain [--account <a> [<haltid>]]`** with no id lists every open halt, of every account or of the one `--account` names, as `ithildin status` does, and each run's halt from yesterday on in UTC, which stops every new order of its run while its cancels still go out, with each restart cap record beside its run's halt, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says. Its last line names the `ithildin status --account <a>` that shows each stage's latest result in each run and each halt stored after the newest clear within the runs it reads, from yesterday on in UTC. This is the bare command an alarm's second line names, since a page names no halt's id. Given an id, it shows that halt, open or released:
 
    - for a result's halt, its stage and release, its reason, the halt it passed on, the decision's inputs, and the hold its fault wrote, if any
    - for a halt held in a folder, each field its blob holds, its reason, the halt it passed on, each capture not yet stored, and whether a clear released it and whose
@@ -318,13 +318,14 @@ These run from the narrowest reach to the widest in the usual case: one halt, on
 
 ###### `ithildin halt clear --account <a> <haltid> --reason <why>`
 
-This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual. It refuses five things, each with a line naming what it found.
+This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual. It refuses six things, each with a line naming what it found.
 
 1. A firing that no list of the account's open firings shows, such as a mistyped name or one nothing has raised yet, because a `clear` of a name written early would release the halt that takes the name later.
 2. A halt whose record names a capture that no key holds yet.
 3. An account whose hard caps are missing or cannot be read, because the release test then releases nothing. Step 7 of [Set up the shadow environment](#set-up-the-shadow-environment) writes them.
 4. A `clear` that a release still running cannot read, as [How to run the tool](#how-to-run-the-tool) says.
 5. The hold after a stop with no clean-shutdown record, until the outcome match's newest record ran at or after the time the hold's blob says it was written, and has judged past every decision made by then and the hold's own `pause` entry, where one names it. The start that wrote the hold runs the match first, so this waits while a request of the stopped run is still in flight, such as an order in doubt, a cancel not settled, a day order whose decision has an acknowledged order and no stored send result, or an order on the close before thirty minutes after the close, or after the next session's close for one the broker still holds working, as shadow's simulated broker holds each until the next decision's recover fills it, or while the match cannot run, whose own alarm names why. A hold that a hold check that could not finish wrote waits the same way. The line names what the clear waits for and how far the match has judged. [The outcome match and the retiring check](architecture/06-runtime.md#the-outcome-match-and-the-retiring-check) says why.
+6. Any clear while the newest run from yesterday on, in UTC, holds a restart cap record, which names each component, until the next session's start has run, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says.
 
 A firing already released journals nothing, and the line names the `clear` that released it and who wrote it.
 
@@ -464,7 +465,7 @@ When there is nothing to do, a command says what it found and who acted on it, r
 Each line of an alarm has one job.
 
 1. Its first line names the environment, the account, the decision and the reason, so a push on a phone says what happened without opening anything.
-2. Its second line is the command to run first, almost always `ithildin halt explain`, which lists each open halt with the command that shows it, and each recent run's halt, or `ithildin status` for an alarm with no halt, such as one the heartbeat service raises, whose check's description carries that line.
+2. Its second line is the command to run first, almost always `ithildin halt explain`, which lists each open halt with the command that shows it, and each recent run's halt with each restart cap record beside it, or `ithildin status` for an alarm with no halt, such as one the heartbeat service raises, whose check's description carries that line.
 3. Its third line names the alarm's row in [Every alarm and its drill](halts-and-drills.md#every-alarm-and-its-drill) by its first words, with a link to its section, where each row says what to check and which writing command, if any, follows. The rows of the supervisor's, the commands' and the channel's own alarms came with [#257](https://github.com/l3a0/ithildin-runtime/issues/257), monitoring's with [#258](https://github.com/l3a0/ithildin-runtime/issues/258), and [#259](https://github.com/l3a0/ithildin-runtime/issues/259) adds the rows of the alarms it raises.
 
 A cause that lasts pages once, then again every 15 minutes for its first hour and every hour after that, and a repeat says how many alarms of the cause arrived since it began. A second cause pages at once. A cause with no alarm for an hour has ended, and where it ended with alarms held, its own next alarm names how many were held and never paged, if it comes within two hours of the cause's last alarm. The host's journal holds every alarm line until it rotates the line out. A page longer than ntfy's 4,096 bytes is cut in its first line, so the second and third stay whole.
@@ -1876,9 +1877,9 @@ A page titled `<component> reached its restart cap, and trading halts` says a co
 
 1. **Read what the handler stored,** from the laptop, with `ithildin halt explain --account <account>`. It names the run's halt and, beside it, each component's count, its cap, how many of its instances still ran and its last exit.
 2. **Read why it crashed,** on the VM, as [Read a unit that failed or reached its start limit](#read-a-unit-that-failed-or-reached-its-start-limit) says, for each unit the page names.
-3. **Clear once the next session's start has run.** The component stays down until the next morning's start clears its count, or until the owner restarts it by hand on the VM. `ithildin halt clear` refuses while the newest run holds the cap's record, naming the component, and the run's halt stands for its session either way.
+3. **Clear once the next session's start has run.** The component stays down until the next morning's start clears its count, or until the owner restarts it by hand on the VM. Every `ithildin halt clear` on the account refuses while the newest run from yesterday on, in UTC, holds the cap's record, naming the component, and the run's halt stands for its session either way.
 
-A page that says the halt could not be stored, or that no run is named to halt, means trading may go on. Pull the kill switch at once with `ithildin switch pull`, then read the unit as above.
+A page that says the halt could not be stored, that no run is named to halt, or that the cap could not be checked, means trading may go on. Pull the kill switch at once with the `ithildin switch pull --account <a>` the page names for each account of its environment, then read the unit as above.
 
 #### Restart an execution instance whose sync thread stopped
 

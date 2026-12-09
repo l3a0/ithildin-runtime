@@ -9,6 +9,7 @@ of S3. scripts/units_check.py drives the same handler under real systemd.
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import io
 import json
 import re
@@ -144,6 +145,8 @@ def alpha(first: str, second: str) -> Systemd:
         # systemd 259 counts the start its limit refused, so the count stops at burst less one.
         (CRASHED.format(n=4), 3),
         (WAITS.format(n=3), 3),
+        # systemd 259 adds a restart to NRestarts as it queues it, so a queued one adds nothing.
+        (WAITS.replace("auto-restart", "auto-restart-queued").format(n=2), 2),
         ("ActiveState=active\nNRestarts=\n", 0),
     ],
 )
@@ -159,6 +162,8 @@ def test_a_units_restarts_count_the_one_it_waits_on_and_stop_at_its_own_limit(
         (CRASHED.format(n=4), True),
         # A signal is an exit the host would restart, whatever its number.
         (KILLED.format(n=4), True),
+        # A signal whose number is a code the unit keeps is still a signal, so it is down.
+        (KILLED.replace("ExecMainStatus=9", "ExecMainStatus=6").format(n=0), True),
         # An exit on a code the unit does not restart keeps its own outcome.
         (KEPT.format(n=6), False),
         (KEPT.format(n=2), False),
@@ -189,6 +194,11 @@ def test_an_instance_is_down_only_when_it_failed_on_an_exit_its_unit_would_resta
         # Every instance down halts, whatever the count.
         (CRASHED.format(n=0), KILLED.format(n=0), True, 0),
         (CRASHED.format(n=0), ENDED.format(n=0), False, 0),
+        # An instance on a code its unit does not restart is neither down nor running, so the
+        # other one down leaves none running and halts.
+        (CRASHED.format(n=3), KEPT.format(n=2), True, 3),
+        # Both on such codes keep their own outcome, and halt nothing.
+        (KEPT.format(n=2), KEPT.format(n=6), False, 0),
     ],
 )
 def test_the_cap_is_reached_past_its_count_across_the_instances_or_with_none_running(
@@ -311,7 +321,8 @@ def test_a_unit_with_no_cap_is_left_to_its_own_handler(tmp_path: Path) -> None:
     files = Host(tmp_path)
     systemd = Systemd({})
     assert files.check("ithildin-execution@1.service", systemd) == 0
-    assert files.pages == [] and systemd.calls == []
+    assert files.pages == []
+    assert [c for c in systemd.calls if c[:2] == ["systemctl", "show"]] == []
 
 
 def test_a_component_with_no_written_class_counts_as_one_the_order_path_depends_on(
@@ -347,10 +358,102 @@ def test_a_halt_the_store_refuses_pages_the_kill_switch_and_is_tried_at_the_next
     assert files.check("ithildin-alpha@1.service", systemd, store=lambda table: Refusing()) == 1
     ((title, body),) = files.pages
     assert title.endswith("the run's halt could not be stored")
-    assert "`ithildin switch pull`" in body and "AccessDenied" in body
+    assert "`ithildin switch pull --account <account>`" in body and "AccessDenied" in body
     assert not (files.alarms / "cap-alpha.json").exists()
     assert files.check("ithildin-alpha@1.service", systemd) == 0
     assert files.halt().exists()
+
+
+class TakesOne:
+    """A store that takes its first create and refuses every later one."""
+
+    def __init__(self, files: Host) -> None:
+        self.inner, self.taken = host.Folder(files.store), 0
+
+    def create(self, key: str, data: bytes) -> bool:
+        if self.taken:
+            raise host.StoreFailed(f"{key}: S3 answered 503 SlowDown")
+        self.taken += 1
+        return self.inner.create(key, data)
+
+
+def test_the_caps_record_is_stored_before_the_runs_halt(tmp_path: Path) -> None:
+    files = Host(tmp_path)
+    systemd = alpha(CRASHED.format(n=3), CRASHED.format(n=3))
+    assert (
+        files.check("ithildin-alpha@1.service", systemd, store=lambda table: TakesOne(files)) == 1
+    )
+    assert files.record("alpha").exists() and not files.halt().exists()
+    ((title, body),) = files.pages
+    assert title.endswith("the run's halt could not be stored") and "kill switch" in body
+
+
+def test_the_second_check_tries_the_store_again_and_repeats_no_page(tmp_path: Path) -> None:
+    files = Host(tmp_path)
+    systemd = alpha(CRASHED.format(n=3), CRASHED.format(n=3))
+    sent: set[str] = set()
+    for _ in range(2):
+        assert (
+            files.check(
+                "ithildin-alpha@1.service", systemd, store=lambda table: Refusing(), sent=sent
+            )
+            == 1
+        )
+    assert len(files.pages) == 1
+
+
+def test_the_page_names_each_account_of_its_environment_to_pull(tmp_path: Path) -> None:
+    files = Host(tmp_path, "shadow")
+    systemd = alpha(CRASHED.format(n=3), CRASHED.format(n=3))
+    assert files.check("ithildin-alpha@1.service", systemd, store=lambda table: Refusing()) == 1
+    ((title, body),) = files.pages
+    assert "`ithildin switch pull --account shadow1`" in body
+
+
+def test_a_cap_reached_after_the_supervisor_ended_the_session_halts_nothing(
+    tmp_path: Path,
+) -> None:
+    files = Host(tmp_path)
+    systemd = alpha(CRASHED.format(n=3), CRASHED.format(n=3))
+    systemd.states["ithildin-supervisor.service"] = (
+        "ActiveState=inactive\nSubState=dead\nResult=success\nExecMainCode=1\n"
+        "ExecMainStatus=0\nNRestarts=0\nStartLimitBurst=4\n"
+    )
+    assert files.check("ithildin-alpha@1.service", systemd) == 0
+    assert files.pages == [] and not files.store.exists()
+    # While the supervisor still runs, the same failure halts.
+    systemd.states["ithildin-supervisor.service"] = RUNS.format(n=0)
+    assert files.check("ithildin-alpha@1.service", systemd) == 0
+    assert files.halt().exists()
+
+
+@pytest.mark.parametrize(
+    "supervisor",
+    [
+        # Stopped while it waited to restart, so its unit keeps the failing result.
+        "ActiveState=inactive\nSubState=dead\nResult=exit-code\nExecMainCode=1\n"
+        "ExecMainStatus=5\nNRestarts=1\nStartLimitBurst=4\n",
+        # Ended on 5, then `systemctl reset-failed`, which sets the result to success.
+        "ActiveState=inactive\nSubState=dead\nResult=success\nExecMainCode=1\n"
+        "ExecMainStatus=5\nNRestarts=0\nStartLimitBurst=4\n",
+        # Never started this session.
+        "ActiveState=inactive\nSubState=dead\nResult=success\nExecMainCode=0\n"
+        "ExecMainStatus=0\nNRestarts=0\nStartLimitBurst=4\n",
+    ],
+)
+def test_a_supervisor_that_did_not_end_the_session_cleanly_still_lets_a_cap_halt(
+    tmp_path: Path, supervisor: str
+) -> None:
+    files = Host(tmp_path)
+    systemd = alpha(CRASHED.format(n=3), CRASHED.format(n=3))
+    systemd.states["ithildin-supervisor.service"] = supervisor
+    assert files.check("ithildin-alpha@1.service", systemd) == 0
+    assert files.halt().exists()
+
+
+def test_the_handler_loads_the_provisioning_script_beside_it() -> None:
+    provision = host._provision()
+    assert callable(provision.metadata) and callable(provision._code)
 
 
 def test_caps_that_cannot_be_read_page_and_fail(tmp_path: Path) -> None:
@@ -359,7 +462,7 @@ def test_caps_that_cannot_be_read_page_and_fail(tmp_path: Path) -> None:
     assert files.check("ithildin-alpha@1.service", alpha(RUNS.format(n=0), RUNS.format(n=0))) == 1
     ((title, body),) = files.pages
     assert title == "ithildin ci: ithildin-alpha@1.service's restart cap could not be checked"
-    assert "`ithildin switch pull`" in body
+    assert "`ithildin switch pull --account <account>`" in body
 
 
 @pytest.mark.parametrize(
@@ -385,7 +488,7 @@ def test_no_release_file_of_this_boot_names_no_run_and_pages_the_kill_switch(
     )
     ((title, body),) = files.pages
     assert title.endswith("and no run is named to halt")
-    assert "`ithildin switch pull`" in body
+    assert "`ithildin switch pull --account <account>`" in body
     assert not files.store.exists()
 
 
@@ -414,8 +517,10 @@ def test_the_folder_store_creates_a_key_once_and_never_writes_over_it(tmp_path: 
 def test_the_bucket_store_creates_only_where_absent_and_reads_a_refusal_as_a_fault(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    real = host._provision()
     sent: list[tuple[str, dict[str, object]]] = []
-    answers = iter([(200, b""), (412, b""), (403, b"<Code>AccessDenied</Code>")])
+    message = b"<Code>AccessDenied</Code><Message>User: arn:aws:sts::918273645501:x</Message>"
+    answers = iter([(200, b""), (412, b""), (403, message)])
 
     class Aws:
         def __init__(self, region: str, credential: object) -> None:
@@ -426,6 +531,8 @@ def test_the_bucket_store_creates_only_where_absent_and_reads_a_refusal_as_a_fau
             return next(answers)
 
     class Provision:
+        _code = staticmethod(real._code)
+
         @staticmethod
         def metadata() -> tuple[object, object]:
             return type("Identity", (), {"region": "us-east-1"})(), object()
@@ -435,8 +542,9 @@ def test_the_bucket_store_creates_only_where_absent_and_reads_a_refusal_as_a_fau
     bucket = host.Bucket("ithildin-runtime-shadow", "us-east-1")
     assert bucket.create("runs/shadow/r/halt.json", b"{}") is True
     assert bucket.create("runs/shadow/r/halt.json", b"{}") is False
-    with pytest.raises(host.StoreFailed, match="S3 answered 403"):
+    with pytest.raises(host.StoreFailed, match="S3 answered 403 AccessDenied") as refused:
         bucket.create("runs/shadow/r/halt.json", b"{}")
+    assert "918273645501" not in str(refused.value)
     url, given = sent[0]
     assert (
         url == "https://ithildin-runtime-shadow.s3.us-east-1.amazonaws.com/runs/shadow/r/halt.json"
@@ -451,22 +559,69 @@ def test_the_alarm_command_checks_the_cap_before_its_page_and_again_after(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     order: list[str] = []
-    monkeypatch.setattr(host, "restart_cap", lambda unit: order.append("cap") or 0)
+    sents: list[object] = []
+
+    def check(unit: str, *, sent: set[str]) -> int:
+        order.append("cap")
+        sents.append(sent)
+        return 0
+
+    monkeypatch.setattr(host, "restart_cap", check)
     monkeypatch.setattr(host, "alarm", lambda unit: order.append("page") or 0)
     assert host.main(["alarm", "ithildin-alpha@1.service"]) == 0
     assert order == ["cap", "page", "cap"]
-    monkeypatch.setattr(host, "restart_cap", lambda unit: 1)
+    # Both checks share the titles paged, so the second repeats none.
+    assert sents[0] is sents[1]
+    monkeypatch.setattr(host, "restart_cap", lambda unit, sent: 1)
     assert host.main(["alarm", "ithildin-alpha@1.service"]) == 1
+    # A page the handler could not send fails its unit too.
+    monkeypatch.setattr(host, "restart_cap", lambda unit, sent: 0)
+    monkeypatch.setattr(host, "alarm", lambda unit: 1)
+    assert host.main(["alarm", "ithildin-alpha@1.service"]) == 1
+
+
+def test_a_cap_check_that_breaks_still_lets_the_handlers_page_go_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paged: list[str] = []
+
+    def broken(unit: str, *, sent: set[str]) -> int:
+        raise ValueError("a cap that is no number")
+
+    monkeypatch.setattr(host, "restart_cap", broken)
+    monkeypatch.setattr(host, "alarm", lambda unit: paged.append(unit) or 0)
+    assert host.main(["alarm", "ithildin-alpha@1.service"]) == 1
+    assert paged == ["ithildin-alpha@1.service"]
+
+
+def test_a_fault_the_check_did_not_foresee_pages_the_kill_switch(tmp_path: Path) -> None:
+    files = Host(tmp_path, "shadow")
+    text = files.caps.read_text()
+    files.caps.write_text(text.replace("[supervisor]\ncap = 3", '[supervisor]\ncap = "three"'))
+    systemd = Systemd({"ithildin-supervisor.service": CRASHED.format(n=3)})
+    assert files.check("ithildin-supervisor.service", systemd) == 1
+    ((title, body),) = files.pages
+    assert title == (
+        "ithildin shadow: ithildin-supervisor.service's restart cap could not be checked"
+    )
+    assert "broke on ValueError" in body
+    assert "`ithildin switch pull --account shadow1`" in body
 
 
 def test_the_alarm_unit_leaves_room_for_two_checks_of_the_cap_and_the_page() -> None:
     unit = units.host_files(ENVIRONMENTS["shadow"])["systemd/ithildin-alarm@.service"]
     assert f"TimeoutStartSec={units.ALARM_TIMEOUT}s" in unit.splitlines()
     # Each check on AWS makes two creates, each reading the metadata service four times and
-    # trying the bucket three times with pauses between, and a page tried three times. The
-    # page between the checks pushes twice at most.
-    create = 4 * 10 + 3 * 10 + 2 * 10
-    page = 3 * 10 + 2 * host.PAUSE
+    # trying the bucket with pauses between, and a page tried with pauses between. The page
+    # between the checks pushes twice at most.
+    provision = host._provision()
+    push = inspect.signature(host.post).parameters["timeout"].default
+    create = (
+        4 * provision.TIMEOUT
+        + provision.TRIES * provision.TIMEOUT
+        + (provision.TRIES - 1) * provision.PAUSE
+    )
+    page = host.TRIES * push + (host.TRIES - 1) * host.PAUSE
     assert 2 * (2 * create + page) + 2 * page < units.ALARM_TIMEOUT
 
 
@@ -479,7 +634,9 @@ def test_every_capped_component_has_a_written_class_and_its_units() -> None:
     for name in sorted(ENVIRONMENTS):
         files = units.host_files(ENVIRONMENTS[name])
         read = tomllib.loads(files["caps.toml"])
-        assert set(read) - {"deployment", "bucket", "region", "folder"} == set(units.RESTARTS)
+        assert set(read) - {"deployment", "accounts", "bucket", "region", "folder"} == set(
+            units.RESTARTS
+        )
         for component, cap in units.RESTARTS.items():
             entry = read[component]
             assert entry["cap"] == cap

@@ -573,18 +573,30 @@ def restarts_ran(state: Mapping[str, str]) -> int:
     """The restarts systemd ran of one unit, or is about to, this session.
 
     A restart waits `RestartSec` after a crash, so a unit the handler reads in
-    `auto-restart` counts the restart it waits on. systemd 259 counts the restart
-    its start limit refused, so the count never passes the unit's own limit, its
-    burst less the first start.
+    `auto-restart` counts the restart it waits on. systemd 259 adds that restart
+    to `NRestarts` as it queues it, so `auto-restart-queued` adds nothing more.
+    systemd 259 also counts the restart its start limit refused, so the count
+    never passes the unit's own limit, its burst less the first start.
     """
     count = state.get("NRestarts", "")
     ran = int(count) if count.isdigit() else 0
-    if state.get("SubState", "").startswith("auto-restart"):
+    if state.get("SubState", "") == "auto-restart":
         ran += 1
     burst = state.get("StartLimitBurst", "")
     if burst.isdigit() and int(burst) > 0:
         ran = min(ran, int(burst) - 1)
     return ran
+
+
+def kept(state: Mapping[str, str], keeps: Iterable[int]) -> bool:
+    """Whether a unit failed on an exit its unit does not restart, which keeps its own outcome."""
+    status = state.get("ExecMainStatus", "")
+    return (
+        state.get("ActiveState") == "failed"
+        and state.get("ExecMainCode") == "1"
+        and status.isdigit()
+        and int(status) in set(keeps)
+    )
 
 
 def down(state: Mapping[str, str], keeps: Iterable[int]) -> bool:
@@ -598,11 +610,7 @@ def down(state: Mapping[str, str], keeps: Iterable[int]) -> bool:
     """
     if not state:
         return True
-    if state.get("ActiveState") != "failed":
-        return False
-    status = state.get("ExecMainStatus", "")
-    exited = state.get("ExecMainCode") == "1"
-    return not (exited and status.isdigit() and int(status) in set(keeps))
+    return state.get("ActiveState") == "failed" and not kept(state, keeps)
 
 
 def running(state: Mapping[str, str]) -> bool:
@@ -615,11 +623,14 @@ def reached(
     """Whether the cap is reached, the restarts across the instances, and how many run.
 
     The cap of N is reached when the instances' restarts together pass N, or
-    when every instance is down. One instance at its own limit, N restarts,
-    reaches nothing while another runs.
+    when no instance runs and one is down. An instance that ended on an exit its
+    unit does not restart keeps the outcome that exit has, so it is neither down
+    nor running, and the cap is reached once every other instance is down. One
+    instance at its own limit, N restarts, reaches nothing while another runs.
     """
     count = sum(restarts_ran(state) for state in states.values())
-    every = all(down(state, keeps) for state in states.values())
+    others = [state for state in states.values() if not kept(state, keeps)]
+    every = bool(others) and all(down(state, keeps) for state in others)
     return count > cap or every, count, sum(running(state) for state in states.values())
 
 
@@ -627,7 +638,7 @@ def canonical(record: Mapping[str, object]) -> bytes:
     """A record's bytes as core/codec.py writes them: keys sorted, no spaces, text as UTF-8.
 
     Every value here is text or a whole number, where RFC 8785 and Python's own
-    JSON agree, and tests/test_host_script.py decodes the bytes with the codec.
+    JSON agree, and tests/test_restart_cap.py decodes the bytes with the codec.
     """
     return json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
@@ -684,17 +695,27 @@ def _provision() -> object:
     if spec is None or spec.loader is None:
         raise StoreFailed("the provisioning script beside this one cannot be loaded")
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # dataclasses looks a class's module up by name, so the module is registered first.
+    sys.modules[spec.name] = module
+    try:
+        spec.loader.exec_module(module)
+    except Exception as error:  # noqa: BLE001 - a script that cannot load stores nothing
+        sys.modules.pop(spec.name, None)
+        raise StoreFailed(
+            f"the provisioning script beside this one cannot be loaded: {type(error).__name__}"
+        ) from None
     return module
 
 
 class Bucket:
     """Creates a blob in the environment's bucket, under the VM's own role.
 
-    Only root reaches the instance metadata service. The VM's role creates a
+    Only root reaches the instance metadata service. The VM's own grant creates a
     run's halt and its cap records and nothing a clear writes, by the bootstrap's
     `CreateARunsHaltAndItsCapRecords`, so until the owner applies that the bucket
-    refuses the create and the handler pages to pull the kill switch. Each create
+    refuses the create and the handler pages to pull the kill switch. The roles it
+    assumes for the containers write more, as 07-deployment.md's "What reaching a
+    component's restart cap does" says, and this class assumes none. Each create
     carries `If-None-Match`, which the bucket requires, so a key that exists is kept.
     """
 
@@ -704,6 +725,7 @@ class Bucket:
     def create(self, key: str, data: bytes) -> bool:
         provision: object = _provision()
         try:
+            code = provision._code  # type: ignore[attr-defined]
             identity, credential = provision.metadata()  # type: ignore[attr-defined]
             aws = provision.Aws(identity.region, credential)  # type: ignore[attr-defined]
             path = urllib.parse.quote(key, safe="/-_.~")
@@ -722,8 +744,8 @@ class Bucket:
             return True
         if status == 412:
             return False
-        said = body[:300].decode("utf-8", errors="replace")
-        raise StoreFailed(f"{key}: S3 answered {status}: {said}")
+        # The code alone, never the message, which names the account and the role.
+        raise StoreFailed(f"{key}: S3 answered {status} {code(body)}")
 
 
 def store_of(table: Mapping[str, object]) -> Folder | Bucket:
@@ -792,6 +814,38 @@ def _marked(mark: Path) -> object:
     return found.get("run") if isinstance(found, dict) else None
 
 
+def pull_words(table: Mapping[str, object] | None) -> str:
+    """The command that stops trading on each account of this environment, as a page gives it."""
+    accounts = table.get("accounts") if table is not None else None
+    names = [a for a in accounts if isinstance(a, str)] if isinstance(accounts, list) else []
+    if not names:
+        return "`ithildin switch pull --account <account>` for each account `ithildin status` lists"
+    return " and ".join(f"`ithildin switch pull --account {name}`" for name in names)
+
+
+def ended(table: Mapping[str, object], runner: Run) -> bool:
+    """Whether the supervisor ended the session, which it does once the run's stop is stored.
+
+    The supervisor exits 0 only once its run's stop is stored, as
+    docs/what-a-person-runs.md's table of exit codes says, and its unit then stays
+    inactive until the stop timer stops `ithildin.target`. So a worker that
+    fails in that gap fails after the session's end, and halts nothing. It reads the
+    main process's exit rather than the unit's `Result`, because `systemctl
+    reset-failed` sets that to success on a supervisor that ended on another code.
+    """
+    entry = table.get("supervisor")
+    if not isinstance(entry, dict):
+        return False
+    units = [str(u) for u in entry.get("units", ())]
+    states = [unit_state(u, runner) for u in units]
+    return bool(states) and all(
+        state.get("ActiveState") == "inactive"
+        and state.get("ExecMainCode") == "1"
+        and state.get("ExecMainStatus") == "0"
+        for state in states
+    )
+
+
 def restart_cap(
     unit: str,
     *,
@@ -805,45 +859,82 @@ def restart_cap(
     send: Callable[[str, str, str], int] = post,
     pause: Callable[[float], None] = time.sleep,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    sent: set[str] | None = None,
 ) -> int:
     """Halt trading where `unit`'s component, one the order path depends on, reached its cap.
 
-    It counts only while `ithildin.target` is active, so the stop timer's stop and
-    a unit a person runs outside the session reach nothing. A component of any
-    other class pages through the handler and stays down, as before. Where the
-    cap is reached it stores the cap's record, then the run's halt, each created
-    only where absent, so an earlier halt is kept and the record still names the
-    cap. It pages once, and a record under `alarms`, which the morning start
-    clears, holds back a second halt and page in the session. A fault in any step
-    pages and returns 1, writing no such record, so the next failure tries again.
+    It counts only while `ithildin.target` is active and the supervisor has not
+    ended the session, so the stop timer's stop, a unit a person runs outside the
+    session and a worker that fails after the run's stop is stored reach nothing.
+    A component of any other class pages through the handler and stays down, as
+    before. Where the cap is reached it stores the cap's record, then the run's
+    halt, each created only where absent, so an earlier halt is kept and the
+    record still names the cap. It pages once, and a record under `alarms`, which
+    the morning start clears, holds back a second halt and page in the session.
+    A fault in any step, one this code did not foresee included, pages and
+    returns 1, writing no such record, so the next failure tries again. `sent`
+    holds the titles this handler's run has paged, so its second check tries the
+    store again and repeats no page.
     """
     try:
         environment, address = host_settings(settings)
     except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
         say(f"no cap check for {unit}: the host's settings cannot be read: {type(error).__name__}")
         return 1
+    paged: set[str] = set() if sent is None else sent
 
     def page(title: str, body: str) -> bool:
-        return _push(unit, address, f"ithildin {environment}: {title}", body, send, pause)
+        if title in paged:
+            say(f"{title}: paged already by this run of the handler")
+            return True
+        if _push(unit, address, f"ithildin {environment}: {title}", body, send, pause):
+            paged.add(title)
+            return True
+        return False
 
+    table: Mapping[str, object] | None = None
     try:
-        table = read_caps(caps)
-    except CapUnread as error:
+        if runner(["systemctl", "is-active", "--quiet", "ithildin.target"]).returncode != 0:
+            say(f"{unit} failed while ithildin.target is not active, so its cap counts nothing")
+            return 0
+        try:
+            table = read_caps(caps)
+        except CapUnread as error:
+            page(
+                f"{unit}'s restart cap could not be checked",
+                f"{unit} failed, and its restart cap could not be checked, because {error}, so "
+                "no halt was stored for it. A component with no written class counts as one the "
+                f"order path depends on: if it does not run again, pull the kill switch with "
+                f"{pull_words(None)}, then read `journalctl -u ithildin-alarm@*`.",
+            )
+            return 1
+        return _capped(unit, table, runner, alarms, release_file, boot_id, store, page, now)
+    except Exception as error:  # noqa: BLE001 - a check that breaks must still say so
         page(
             f"{unit}'s restart cap could not be checked",
-            f"{unit} failed, and its restart cap could not be checked, because {error}, so no "
-            "halt was stored for it. A component with no written class counts as one the order "
-            "path depends on: if it does not run again, pull the kill switch with `ithildin "
-            "switch pull`, then read `journalctl -u ithildin-alarm@*`.",
+            f"{unit} failed, and its restart cap could not be checked, because the check "
+            f"broke on {type(error).__name__}, so no halt was stored for it. If its component "
+            f"does not run again, pull the kill switch with {pull_words(table)}, then read "
+            "`journalctl -u ithildin-alarm@*`.",
         )
         return 1
+
+
+def _capped(
+    unit: str,
+    table: Mapping[str, object],
+    runner: Run,
+    alarms: Path,
+    release_file: Path,
+    boot_id: Path,
+    store: Callable[[Mapping[str, object]], Folder | Bucket],
+    page: Callable[[str, str], bool],
+    now: Callable[[], datetime],
+) -> int:
     found = component_of(unit, table)
     if found is None:
         return 0
     component, entry = found
-    if runner(["systemctl", "is-active", "--quiet", "ithildin.target"]).returncode != 0:
-        say(f"{unit} failed while ithildin.target is not active, so its cap counts nothing")
-        return 0
     units = [str(u) for u in entry.get("units", ())]  # type: ignore[union-attr]
     cap = int(entry.get("cap", 0))  # type: ignore[union-attr, call-overload]
     keeps = [int(k) for k in entry.get("keeps", ())]  # type: ignore[union-attr]
@@ -854,6 +945,9 @@ def restart_cap(
         return 0
     if entry.get("order_path", True) is False:  # type: ignore[union-attr]
         say(f"{component} reached its cap, and is no component the order path depends on")
+        return 0
+    if ended(table, runner):
+        say(f"{component} reached its cap after the supervisor ended the session, so no halt")
         return 0
     run_ = run_of(release_file, boot_id)
     mark = alarms / f"cap-{component}.json"
@@ -866,6 +960,7 @@ def restart_cap(
         f"{state.get('ExecMainStatus') or 'unknown'}"
     )
     why, then = cap_words(component, count, cap, live, len(units), last)
+    pull = pull_words(table)
     remedy = (
         f"Read `ithildin halt explain` and `journalctl -u {unit}`. The run's halt stops every "
         "new order for the rest of the session, and its cancels still go out. The supervisor "
@@ -878,7 +973,7 @@ def restart_cap(
             f"{component} reached its restart cap, and no run is named to halt",
             f"{why}. {then} No release file of this boot names today's run, so no halt was "
             "stored, and no worker starts without one. If any still runs, pull the kill switch "
-            f"with `ithildin switch pull`. {remedy}",
+            f"with {pull}. {remedy}",
         )
         return 1
     deployment = str(table["deployment"])
@@ -910,7 +1005,7 @@ def restart_cap(
         page(
             f"{component} reached its restart cap, and the run's halt could not be stored",
             f"{why}. {then} The run's halt could not be stored, so trading may go on: pull the "
-            f"kill switch with `ithildin switch pull`. The store said: {error}. {remedy}",
+            f"kill switch with {pull}. The store said: {error}. {remedy}",
         )
         return 1
     earlier = (
@@ -1238,6 +1333,15 @@ def digest(path: Path) -> str:
     return found
 
 
+def _guarded(unit: str, sent: set[str]) -> int:
+    """The cap check, where whatever it raises still lets the handler's own page go out."""
+    try:
+        return restart_cap(unit, sent=sent)
+    except Exception as error:  # noqa: BLE001 - the page after it must still run
+        say(f"the cap check of {unit} broke on {type(error).__name__}")
+        return 1
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1262,9 +1366,11 @@ def main(argv: list[str] | None = None) -> int:
         # page, because systemd merges a failure that comes while this runs, such as the
         # crash that passes the cap, into this run. A halt already stored makes the second
         # check end at its marker, and a store that failed is tried again.
-        capped = restart_cap(args.unit)
+        # A page this run sent once is not sent again by the second check.
+        sent: set[str] = set()
+        capped = _guarded(args.unit, sent)
         paged = alarm(args.unit)
-        return max(capped, paged, restart_cap(args.unit))
+        return max(capped, paged, _guarded(args.unit, sent))
     elif args.command == "watchdog":
         watchdog(args.beats, args.stale)
     elif args.command == "boot":

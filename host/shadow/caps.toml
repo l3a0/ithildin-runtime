@@ -1,6 +1,7 @@
 # Each capped component's restart cap, which host/ithildin_host.py's failure handler
 # reads, from runtime/units.py.
 deployment = "shadow"
+accounts = ["shadow1"]
 bucket = "ithildin-runtime-shadow"
 region = "us-east-1"
 

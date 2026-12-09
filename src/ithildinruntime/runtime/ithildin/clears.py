@@ -559,16 +559,21 @@ def _capped(tools: Tools, account: Account) -> None:
     stays down until the next morning's start clears its count, or until the
     owner restarts it by hand on the VM, and the command cannot see which. So a
     clear waits for the next session's run, whose start brings it up again, and
-    the run's own halt stands for the rest of its session either way.
+    the run's own halt stands for the rest of its session either way. It reads
+    the newest run from yesterday on, in UTC, up to today, as `halt explain`
+    does, so a key written ahead for a later run never hides today's record. A
+    record older than that names a run whose cap no session since has met, and
+    the next session's start holds what that run left until it runs.
     """
     prefix = f"runs/{account.deployment}/"
+    today = tools.now().date().isoformat()
     since = (tools.now() - timedelta(days=1)).date().isoformat()
     try:
         keys = tools.store.list(prefix, f"{prefix}{since}")
     except StoreError as error:
         raise Unreachable(f"{prefix} could not be listed: {error.answer}") from None
     runs = {key.removeprefix(prefix).partition("/")[0] for key in keys}
-    newest = max((run for run in runs if is_run(run) and run >= since), default=None)
+    newest = max((run for run in runs if is_run(run) and since <= run <= today), default=None)
     if newest is None:
         return
     caps = run_caps_prefix(account.deployment, newest)

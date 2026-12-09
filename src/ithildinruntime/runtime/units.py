@@ -75,6 +75,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ithildinruntime.core import ACCOUNTS
+
 from .deployment import (
     ENVIRONMENTS,
     SESSION_STOP,
@@ -881,16 +883,22 @@ def _tmpfiles(place: Environment) -> str:
 def _caps(place: Environment) -> str:
     """What the failure handler reads to count each capped component's restarts.
 
-    It names the deployment and where the run's halt is stored: the bucket on AWS,
-    or the folder an environment on one machine keeps in place of S3. Then, for
-    each component with a cap, its N, its class, its units and the exit codes its
-    unit does not restart, which keep the outcome docs/what-a-person-runs.md's
-    table gives them and never count toward the cap.
+    It names the deployment, the accounts a page tells a person to pull the kill
+    switch on, and where the run's halt is stored: the bucket on AWS, or the
+    folder an environment on one machine keeps in place of S3. Then, for each
+    component with a cap, its N, its class, its units and the exit codes its unit
+    does not restart, which keep the outcome docs/what-a-person-runs.md's table
+    gives them and never count toward the cap. The cap and those codes are also
+    in each unit, as its start limit and the codes it does not restart, from the
+    same tables here, and the file states them again so the handler reads the
+    class, the cap and the units together from one file.
     """
+    accounts = sorted(name for name, row in ACCOUNTS.items() if row.environment == place.name)
     lines = [
         "# Each capped component's restart cap, which host/ithildin_host.py's failure handler",
         "# reads, from runtime/units.py.",
         f'deployment = "{place.deployment.name}"',
+        f"accounts = [{', '.join(f'"{name}"' for name in accounts)}]",
     ]
     if place.machine is None:
         lines += [f'bucket = "{place.bucket}"', f'region = "{place.region}"']

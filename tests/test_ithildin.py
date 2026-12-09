@@ -39,6 +39,7 @@ from ithildinruntime.core import (
     caps_key,
     decode,
     deploy_record_key,
+    drill_faults_key,
     encode,
     loss_stop_key,
     match_key,
@@ -149,13 +150,15 @@ def store_with_halt(release_needs_blob: object = False) -> Memory:
     return store
 
 
-def tools(store: Memory, hub: Hub | None = None, caller=lambda: BY) -> Tools:
-    return Tools(store, caller, hub or Hub(), lambda: NOW, writer=WRITER)
+def tools(store: Memory, hub: Hub | None = None, caller=lambda: BY, now: datetime = NOW) -> Tools:
+    return Tools(store, caller, hub or Hub(), lambda: now, writer=WRITER)
 
 
-def run(store: Memory, *argv: str, hub: Hub | None = None, caller=lambda: BY):
+def run(store: Memory, *argv: str, hub: Hub | None = None, caller=lambda: BY, now: datetime = NOW):
     out, err = io.StringIO(), io.StringIO()
-    code = ithildin.main(list(argv), tools=lambda _: tools(store, hub, caller), out=out, err=err)
+    code = ithildin.main(
+        list(argv), tools=lambda _: tools(store, hub, caller, now), out=out, err=err
+    )
     return code, out.getvalue(), err.getvalue()
 
 
@@ -402,6 +405,59 @@ def test_a_halt_clear_goes_ahead_once_a_newer_run_holds_no_restart_caps_record()
     code, _, err = run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "looked")
     assert (code, err) == (ithildin.DONE, "")
     assert entries(store) == [ClearEntry(HALT, None, "looked", BY)]
+
+
+def test_a_halt_clear_refuses_and_names_a_restart_caps_record_it_cannot_read() -> None:
+    store = store_with_halt()
+    key = run_cap_key("shadow", "2026-12-01", "alpha")
+    put(store, key, b"not a record")
+    code, _, err = run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "looked")
+    assert code == ithildin.REFUSED
+    assert f"{key}, which cannot be read" in err
+    assert entries(store) == []
+
+
+def test_a_halt_clear_waits_when_the_runs_cannot_be_listed() -> None:
+    store = store_with_halt()
+    put(store, *_cap("2026-12-01"))
+    real = store.list
+
+    def listing(prefix: str, after: str | None) -> list[str]:
+        if prefix == "runs/shadow/":
+            raise StoreUnavailable(prefix, "503: no answer")
+        return real(prefix, after)
+
+    store.list = listing  # type: ignore[method-assign]
+    code, _, err = run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "looked")
+    assert code == ithildin.UNREACHABLE and "could not be listed" in err
+    assert entries(store) == []
+
+
+def test_yesterdays_restart_caps_record_still_refuses_the_morning_after() -> None:
+    store = store_with_halt()
+    put(store, *_cap("2026-11-30"))
+    code, _, err = run(
+        store,
+        "halt",
+        "clear",
+        "--account",
+        NAME,
+        HALT,
+        "--reason",
+        "looked",
+        now=datetime(2026, 12, 1, 1, 0, tzinfo=UTC),
+    )
+    assert code == ithildin.REFUSED and "run 2026-11-30 holds" in err
+    assert entries(store) == []
+
+
+def test_a_key_written_ahead_for_a_later_run_hides_no_record_of_today() -> None:
+    store = store_with_halt()
+    put(store, *_cap("2026-12-01"))
+    put(store, drill_faults_key("shadow", "2026-12-02"), b"{}")
+    code, _, err = run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "looked")
+    assert code == ithildin.REFUSED and "run 2026-12-01 holds" in err
+    assert entries(store) == []
 
 
 def test_a_second_halt_clear_names_the_entry_that_did_it() -> None:
