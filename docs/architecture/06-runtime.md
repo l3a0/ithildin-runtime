@@ -872,7 +872,7 @@ The window [#585](https://github.com/l3a0/ithildin-runtime/issues/585) gives the
 
 Once the send stage has a result for a session's last decision, the day ends in five steps. Execution's stage `execution/close` takes the first two, monitoring's stage `monitoring/report` the third, and the supervisor the last two.
 
-1. Execution waits for the session's close and five minutes more, `READ_AFTER` in `execution/close.py`, so the closing auction's fills have posted. Then it checks the day against the broker in three parts.
+1. Execution waits for the session's close and five minutes more, `READ_AFTER` in `execution/close.py`, so the closing auction's fills have posted. Every execution instance waits, so each then claims the decision at `execution/close/claim.json`, and one alone reads. Another waits a handoff more and returns the stored result, reading and paging nothing, as [How a component learns of a change](../design.md#how-a-component-learns-of-a-change) says. The instance that holds the claim checks the day against the broker in three parts.
 
    1. It reads the day's fills and the broker's positions, open orders, cash and records, as recover reads them.
    2. It journals what it finds as recover does: each fill, each record on the closed list as an outside entry, and anything the platform did not send as unmatched, which holds the account.

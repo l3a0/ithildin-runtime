@@ -17,18 +17,26 @@ reads what a stage stored for an earlier decision of the run, as recover reads
 the session's valuation. A stage that needs another form extends this class
 rather than writing beside it.
 Data's stage still stores its capture beside it, until #185 moves it here.
+
+`stand_by` serves a capturing stage that waits on the clock long after its
+inputs land, so every instance of its worker is waiting when the time comes.
+Data's stage and execution's read after the close call it, so one call reads
+and the others return what it stored, as docs/design.md's
+`### How a component learns of a change` says.
 """
 
 from __future__ import annotations
 
+import secrets
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .codec import CodecError, encode
-from .halt import Halt
-from .keys import attempt_key, output_key, result_key
+from .halt import Halt, Outage
+from .keys import attempt_key, capture_claim_key, output_key, result_key
 from .names import SNAPSHOT_OUTPUT
+from .ports import Clock, Progress
 from .records import BlobHeader, BlobRef, DecisionResult, Snapshot
 from .storage import (
     OutputFile,
@@ -39,10 +47,85 @@ from .storage import (
     sha256_of,
 )
 
-__all__ = ["Own", "StageDecision", "StageRun"]
+__all__ = ["Own", "StageDecision", "StageRun", "stand_by"]
 
 # How many attempts at one decision a capture made afresh each time may number.
 _FRESH = 999
+# The format of a capturing stage's claim on a decision, `_Claim`.
+_CLAIM_FORMAT = 1
+
+
+@dataclass(frozen=True)
+class _Claim:
+    """A call's claim on a decision's capture. `token` is drawn for each call.
+
+    It names no runner, unlike the send stage's claim, so a process restarted
+    after a crash finds its own earlier claim and stands by like any other.
+    """
+
+    format: int
+    token: str
+
+
+def stand_by(
+    storage: Storage,
+    clock: Clock,
+    *,
+    deployment: str,
+    run: str,
+    stage: str,
+    decision_at: datetime,
+    start: datetime,
+    handoff: timedelta,
+    report: Progress,
+) -> DecisionResult | None:
+    """Claim the decision for this call, or stand by while another call reads.
+
+    The caller has waited until `start`, the time its read begins, and has
+    written nothing. This writes a claim at `core.capture_claim_key` with a
+    token drawn for the call, through `Storage.claim`. It returns `None` where
+    this call holds the claim and is to read. A call that finds another's
+    claim waits until `handoff` past `start` and returns the stage's result
+    for the decision where one is stored, a halt included, so the caller reads,
+    writes and pages nothing. Where none is stored by then, the claim's holder
+    died or is slow, so the call claims again at `claim.attempt-2.json`, and
+    so on, so that of several standbys one alone reads. The one that holds the
+    later claim waits until `start` again, which sets a history clock's read
+    time back, and reads as a redelivery does. The others stand by until
+    `handoff` times the attempt past `start`.
+
+    A stop ends a standby's wait with `Stopped`, although its claim is
+    written, because a rerun finds that claim and stands by on it as on any
+    other. S3 not answering the claim or the standby's read of the result means
+    this call reads all the same. A capture not taken when it is due may not
+    be taken later, and `Storage.put` holds a capture S3 does not store, so
+    the outage costs at most one more capture for each instance, each of which
+    pages.
+    """
+    result = result_key(deployment, run, decision_at, stage)
+    attempt = 1
+    while True:
+        key = capture_claim_key(deployment, run, decision_at, stage, attempt)
+        claim = _Claim(_CLAIM_FORMAT, secrets.token_hex(16))
+        try:
+            claimed = storage.claim(key, encode(claim))
+        except Outage:
+            claimed = True
+        report()
+        if claimed:
+            if attempt > 1:
+                clock.wait_until(start, report)
+            return None
+        clock.wait_until(start + handoff * attempt, report)
+        try:
+            found = storage.read_result(result, decision_at)
+        except Outage:
+            clock.wait_until(start, report)
+            return None
+        report()
+        if found is not None:
+            return found
+        attempt += 1
 
 
 @dataclass(frozen=True)

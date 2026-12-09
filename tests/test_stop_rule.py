@@ -4,11 +4,13 @@
 for the decision, as docs/design.md's `### How a component learns of a change`
 says in item 7. A handler that had already written, such as a send stage
 between two orders, would be cut off there. So a stage may wait on the clock
-only before it writes, with two exceptions in the send stage: its wait on a
-live runner's claim, and a takeover's wait on the account's lease another
-handler holds. Each sends nothing and has written only what a rerun repeats
-safely. Each module that waits is listed here, where a change that adds one
-meets the rule in review. The list names modules and not
+only before it writes, with three exceptions. Two are in the send stage: its
+wait on a live runner's claim, and a takeover's wait on the account's lease
+another handler holds. Each sends nothing and has written only what a rerun
+repeats safely. The third is a standby's wait in `core.stand_by`, which data's
+stage and the read after the close call, and which has written only its claim,
+which a rerun finds and stands by on. Each module that waits is listed here,
+where a change that adds one meets the rule in review. The list names modules and not
 the order of their calls, so each listed stage's own tests hold that it waits
 first.
 """
@@ -25,8 +27,10 @@ SOURCE = Path(__file__).resolve().parent.parent / "src" / "ithildinruntime"
 # Each name, and the modules under `src/ithildinruntime` that may use it.
 MAY_USE = {
     # Data, recover and send each wait for the decision time before they read or write anything,
-    # and the read after the close waits for the session's close the same way.
+    # and the read after the close waits for the session's close the same way. A standby in
+    # `core.stand_by`, which data and the read after the close call, waits after its claim alone.
     "wait_until": {
+        "core/stages.py",
         "data/stage.py",
         "execution/close.py",
         "execution/recover.py",

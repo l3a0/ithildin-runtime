@@ -124,9 +124,11 @@ How the loop runs, in order.
     check, on another instance or when this one next starts, starts the
     decision again where it finds no result stored for it. A handler may wait
     this way only before it has written anything, and tests/test_stop_rule.py
-    lists the modules that do. The two exceptions are the send stage's wait on a
-    live runner's claim and a takeover's wait on the account's lease, which send
-    nothing and have written only what a rerun repeats safely. Any other handler
+    lists the modules that do. The three exceptions are the send stage's wait on a
+    live runner's claim, a takeover's wait on the account's lease, and the wait of
+    a standby in `core.stand_by`, which send nothing and have written only what a
+    rerun repeats safely or, for the standby, its claim, which a rerun finds and
+    stands by on. Any other handler
     gets the stop timeout, and its result is stored as usual. A handler that
     raises `Stopped` when no stop was asked has a bug, so its decision halts
     and alarms as item 6 says of any error a handler did not handle. Releasing

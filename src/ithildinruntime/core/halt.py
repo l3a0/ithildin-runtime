@@ -9,9 +9,9 @@ dataclass exception raised inside a `@contextmanager` block comes out as
 `Outage` is a `Halt` on a store that did not answer, whose alarm has already
 been tried. A caller that meets one stops its later reads and writes of the
 store, since each would alarm on the same outage again. The order path still
-tries four writes after one, as the class says. Data's stage reads its
-capture after one on its claim or on a standby's read of the result, and
-stores it or holds it unstored.
+tries four writes after one, as the class says. Data's stage and the read
+after the close read their capture after one on their claim or on a
+standby's read of the result, in `stand_by`, and store it or hold it unstored.
 
 `Stopped` derives from `BaseException`, as `KeyboardInterrupt` does, so an
 `except Exception` inside a handler cannot turn a stop into a halt. A stop says
@@ -60,9 +60,11 @@ class Outage(Halt):
     lease is gone, and one the store does not answer adds its words to the halt.
     A halt on an entry the journal did not take after a broker's answer, while
     that answer is held only in memory, is not one, because only the process
-    that got it holds it. Data's stage reads its capture after one on its claim
-    or on a standby's read of the result, and stores it or holds it unstored,
-    because a snapshot not taken at the decision cannot be taken later.
+    that got it holds it. Data's stage and the read after the close read their
+    capture after one on their claim or on a standby's read of the result, in
+    `stand_by`, and store it or hold it unstored, because a snapshot not taken
+    at the decision cannot be taken later, and the close's day would otherwise
+    go unchecked until the next recover.
 
     `after_call` is true on one raised after a broker's call went out, as a
     cancel's lookup raises when the store refuses its capture, so a page can say
@@ -77,9 +79,10 @@ class Stopped(BaseException):
 
     When a stop was asked, the loop stores nothing for the decision and returns
     any message the handler holds to the queue. A clock's wait raises it, and a
-    handler waits that way only before it has written anything. The two exceptions
-    are the send stage's wait on a live runner's claim and a takeover's wait on the
-    account's lease, which raise it too.
+    handler waits that way only before it has written anything. The three exceptions
+    are the send stage's wait on a live runner's claim, a takeover's wait on the
+    account's lease, which raise it too, and a standby's wait in `stand_by`, which
+    has written only its claim.
     """
 
 

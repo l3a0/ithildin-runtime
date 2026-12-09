@@ -15,7 +15,7 @@ says. Its handler does six things, in order.
    handler lets through. The loop then stores nothing for the decision, and
    nothing is written before the wait, so a later check that finds no result
    stored starts the decision again safely.
-2. **It claims the decision**, through `Storage.claim` at `data/claim.json`
+2. **It claims the decision** through `core.stand_by`, at `data/claim.json`
    with a token drawn for the call, so one call alone holds it. The call
    that holds it goes on to step 3. A call that finds another's claim stands
    by: it waits on the clock until `HANDOFF` past the decision time, and then
@@ -26,8 +26,8 @@ says. Its handler does six things, in order.
    one alone reads. The one that holds the later claim waits until the
    decision time again, which sets a history clock's read time back, and
    goes on to step 3 as a redelivery does. The others stand by for another
-   `HANDOFF`. A stop ends the wait with `Stopped`, as in step 1, since the
-   call has stored nothing of its own. Where S3 does not answer the claim,
+   `HANDOFF`. A stop ends the wait with `Stopped`, as in step 1, since a
+   rerun finds the claim and stands by on it. Where S3 does not answer the claim,
    the call goes on to step 3 all the same, because a snapshot not taken at
    the decision cannot be taken later. Where S3 does not answer a standby's
    read of the result, the standby waits until the decision time again, as a
@@ -90,7 +90,6 @@ says. Its handler does six things, in order.
 from __future__ import annotations
 
 import dataclasses
-import secrets
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
@@ -104,21 +103,18 @@ from ithildinruntime.core import (
     DecisionResult,
     Halt,
     InstrumentId,
-    Outage,
     OutputFile,
     Progress,
     Snapshot,
     StageKind,
     Storage,
     attempt_key,
-    capture_claim_key,
     clock_faults,
     decode_output,
-    encode,
     encode_output,
     output_key,
-    result_key,
     sha256_of,
+    stand_by,
 )
 
 from .source import Reading, judge
@@ -136,7 +132,6 @@ _READ_TIME = datetime(2000, 1, 1, tzinfo=UTC)
 # is about 4.6 times the slowest. 2026-12-02's result was stored 67 minutes after its
 # decision, so its time measures something other than a capture's.
 HANDOFF = timedelta(seconds=60)
-_CLAIM_FORMAT = 1
 # The fields of a snapshot `differences` compares by value, besides its bars, which it
 # compares without their read time. The rest are the decision time, which a key names, the
 # quotes' read time and the clock, which `differences` reads as a redelivery's.
@@ -152,14 +147,6 @@ COMPARED = (
     "provisional",
     "splits",
 )
-
-
-@dataclasses.dataclass(frozen=True)
-class _Claim:
-    """A call's claim on a decision's capture. `token` is drawn for each call."""
-
-    format: int
-    token: str
 
 
 class _Item(Protocol):
@@ -217,7 +204,19 @@ class DataStage:
         if isinstance(source, Halt):
             # Decisions run side by side, and a raised exception gains its own traceback.
             raise Halt(source.reason)
-        if (stored_result := self._stand_by(at, report)) is not None:
+        if (
+            stored_result := stand_by(
+                self._storage,
+                self._clock,
+                deployment=self._deployment,
+                run=self._run,
+                stage=STAGE,
+                decision_at=at,
+                start=at,
+                handoff=HANDOFF,
+                report=report,
+            )
+        ) is not None:
             return stored_result
         reading = source.read(at, report)
         report()
@@ -267,46 +266,6 @@ class DataStage:
             inputs = _counted_inputs(stored.counts, first, reading)
             header = dataclasses.replace(header, inputs=inputs)
         return DecisionResult(header=header, outputs=outputs, halt=halt)
-
-    def _stand_by(self, at: datetime, report: Progress) -> DecisionResult | None:
-        """Claim the decision, or stand by while another call reads, as step 2 says.
-
-        It returns the stored result a standby finds, and `None` where this
-        call is to read, having waited until the decision time again. Each
-        handoff that finds no result opens the next claim, so of two standbys
-        whose holder died, one reads and the other stands by again.
-
-        S3 not answering the claim or the standby's read of the result means
-        this call reads all the same. A snapshot not taken at the decision
-        cannot be taken later, and `Storage.put` holds a capture S3 does not
-        store, so the outage costs at most one more capture for each data
-        instance, each of which pages.
-        """
-        attempt = 1
-        while True:
-            key = capture_claim_key(self._deployment, self._run, at, STAGE, attempt)
-            claim = _Claim(_CLAIM_FORMAT, secrets.token_hex(16))
-            try:
-                claimed = self._storage.claim(key, encode(claim))
-            except Outage:
-                claimed = True
-            report()
-            if claimed:
-                if attempt > 1:
-                    self._clock.wait_until(at, report)
-                return None
-            self._clock.wait_until(at + HANDOFF * attempt, report)
-            try:
-                found = self._storage.read_result(
-                    result_key(self._deployment, self._run, at, STAGE), at
-                )
-            except Outage:
-                self._clock.wait_until(at, report)
-                return None
-            report()
-            if found is not None:
-                return found
-            attempt += 1
 
 
 def _counted_inputs(counts: BlobRef, first: Sequence[bytes], reading: Reading) -> dict[str, str]:
