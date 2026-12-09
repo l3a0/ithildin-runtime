@@ -20,8 +20,9 @@ this order. docs/architecture/06-runtime.md's
       day's loss once and fires the stop only on a reading past it. It then
       polls every `POLL` seconds for the decision's send result and for whether
       the runner is gone, alarming once its wait passes `WAITED_LONG` and again
-      each hour. A result stored is returned unchanged, so the loop keeps the
-      result the runner stored.
+      each hour. It holds that alarm while the journal shows an order of the
+      decision in doubt, as `_held_until` says. A result stored is returned
+      unchanged, so the loop keeps the result the runner stored.
    2. **A gone runner's stage is taken over**, sending no new order, by `take_over`.
       Under one hold of the account's lease, `OrderPath.take_over` abandons
       each planned order never sent, settles each order in doubt and each
@@ -911,7 +912,9 @@ class SendStage:
         broker ends there, and the other strategies' orders go on. An order
         whose send leaves the journal showing it `Sending` or `InDoubt` is
         looked up, and never sent again, as `_retried` says, and the plan goes
-        on only where the order settles accepted. Anything else that stops an
+        on only where the order settles accepted and no stop was asked during
+        the lookups. A stop ends the plan once they finish, so no later order
+        goes out past the stop timeout. Anything else that stops an
         order halts the stage once each order not yet sent is journaled
         `abandoned`, with an alarm naming every leg's state.
         """
@@ -944,21 +947,31 @@ class SendStage:
             # The tries key on the journal, not on what the send returned, since a send can
             # leave an order in doubt by a return, by a halt, or by an answer it holds in memory.
             said = [] if failed is None else [failed.reason]
-            journaled = self._state(name, said, report)
+            view = self._read(said, report)
+            found = None if view is None else view.orders.get(name)
+            journaled = None if found is None else found.state
             if failed is None:
                 failed = Halt(f"the order {name} is {state}")
             if journaled not in DOUBTFUL:
+                if view is None and (state is None or state in DOUBTFUL):
+                    # The journal cannot say, and the send left the order where it may be at the
+                    # broker, so it pages as unanswered, since its submit sent no page of its own.
+                    why = ". ".join(dict.fromkeys([failed.reason, *said]))
+                    self._page_in_doubt(orders, place, None, why, report, pair, tries)
                 self._failed(path, orders, place, failed, sent, report, pair, journaled or state)
             self._retried(path, orders, place, sent, failed, journaled, tries, report, pair)
             went.setdefault(strategy, []).append(name)
+            if report.stopping() and orders[place + 1 :]:
+                # The lookups finished under a stop, so the stage honours it now and sends no later
+                # order, since a later leg's send and its cancel would run past the stop timeout.
+                # `_failed` cancels the accepted leg whose partner did not go, inside the bound.
+                why = Halt(
+                    f"the stage was asked to stop while it looked up {name}, so it sends no later "
+                    "order of its plan"
+                )
+                self._failed(path, orders, place + 1, why, [*sent, name], report, pair)
             self._still_lasting(path, snapshot, orders, place, [*sent, name], report, pair)
         return ended
-
-    def _state(self, name: str, said: list[str], report: Callable[[], None]) -> OrderState | None:
-        """The state the journal shows the order `name` in, or `None` where it cannot be read."""
-        view = self._read(said, report)
-        found = None if view is None else view.orders.get(name)
-        return None if found is None else found.state
 
     def _retried(
         self,
@@ -1220,7 +1233,7 @@ class SendStage:
         *,
         settled: frozenset[str] = frozenset(),
         unaccepted: frozenset[str] = frozenset(),
-        cancel: str | None = None,
+        unmapped: str | None = None,
     ) -> NoReturn:
         """Abandon every order not yet sent from `place` on, keep the pair whole, alarm, and halt.
 
@@ -1245,7 +1258,7 @@ class SendStage:
         leg whose last lookup was fresh, which `_kept_whole` does not settle
         again. `unaccepted` names a leg the journal shows accepted whose
         broker's copy shows otherwise, which `_kept_whole` counts as not
-        accepted. `cancel` names a leg whose copy shows a state the platform does
+        accepted. `unmapped` names a leg whose copy shows a state the platform does
         not map, which is cancelled by name once the pair is kept whole. An
         `Outage` with `answered` `Sending` or `InDoubt` came from a write after
         the broker's call, so the order may be at the broker.
@@ -1291,7 +1304,7 @@ class SendStage:
         tried: list[str] = []
         if view is not None:
             view, fresh, tried = self._kept_whole(
-                path, orders, place, view, said, report, pair, settled, unaccepted, cancel
+                path, orders, place, view, said, report, pair, settled, unaccepted, unmapped
             )
         shown = view if view is not None else first
         if left:
@@ -1354,7 +1367,7 @@ class SendStage:
         pair: _Pair,
         settled: frozenset[str] = frozenset(),
         unaccepted: frozenset[str] = frozenset(),
-        cancel: str | None = None,
+        unmapped: str | None = None,
     ) -> tuple[View, bool, list[str]]:
         """Cancel each accepted leg of the failing strategy whose partner did not go.
 
@@ -1367,7 +1380,8 @@ class SendStage:
         accepted, as `unhedged_legs` reads it, and the in-doubt one is left to
         its own deadline. A leg that filled has nothing to cancel. Each cancel is
         journaled first, its cause the failing leg's newest entry, and no clock
-        or cutoff reading stops it.
+        or cutoff reading stops it. A settle whose lookup the store did not take
+        leaves the journal to answer, so the cancels go ahead.
         What each says joins `said`, and the view after them is returned, with
         whether it was read after them. A store that stops answering ends the
         cancels, and the view read before it is returned, so the page still names
@@ -1378,7 +1392,7 @@ class SendStage:
 
         A leg in `settled` is not settled again. A leg in `unaccepted` counts as
         not accepted, whatever the journal shows, so each accepted partner is
-        cancelled, and `cancel` is cancelled itself after them.
+        cancelled, and `unmapped` is cancelled itself after them.
         """
         strategy = orders[place].strategy
         legs = [order.client_order_id for order in orders if order.strategy == strategy]
@@ -1390,13 +1404,17 @@ class SendStage:
         def accepted(name: str) -> bool:
             return state(name) in _ACCEPTED and name not in unaccepted
 
-        alone = cancel is not None and state(cancel) in _ACCEPTED
+        alone = unmapped is not None and state(unmapped) in _ACCEPTED
         if not any(accepted(name) for name in legs) and not alone:
             return view, True, []
         for name in legs:
             if state(name) is OrderState.IN_DOUBT and name not in settled:
                 try:
                     path.settle(name, pair.keep, pair.stage, pair.at)
+                except LookupUnstored as unstored:
+                    # Only the lookup's blob failed, so the journal is read again and the
+                    # accepted leg is cancelled, as `_retried` does.
+                    said.append(unstored.reason)
                 except Outage as outage:
                     said.append(outage.reason)
                     return view, False, []
@@ -1412,8 +1430,8 @@ class SendStage:
         lone = [name for name, _ in unhedged_legs(view, mine) if name not in unaccepted]
         if unaccepted:
             lone += [name for name in legs if accepted(name) and name not in lone]
-        if cancel is not None and state(cancel) in _ACCEPTED and cancel not in lone:
-            lone.append(cancel)
+        if unmapped is not None and state(unmapped) in _ACCEPTED and unmapped not in lone:
+            lone.append(unmapped)
         if not lone:
             return view, True, []
         failing = view.orders.get(orders[place].client_order_id)
@@ -1783,7 +1801,7 @@ def _routed(name: str, copy: object) -> dict[str, object]:
         return {"unaccepted": frozenset({name})}
     if copy is None or copy is BrokerState.REJECTED:
         return {}
-    return {"unaccepted": frozenset({name}), "cancel": name}
+    return {"unaccepted": frozenset({name}), "unmapped": name}
 
 
 def _in_doubt_words(
@@ -1799,8 +1817,9 @@ def _in_doubt_words(
     The step comes first: look the order up on the broker's site by its client
     order id, and before the cancel cutoff cancel it if it is open where the
     plan has one order, or follow the rule for a pair. The rest says when the
-    run halts, why, and under a stop whether the platform may still send a
-    partner.
+    run halts, why, and under a stop that the platform sends no later order of
+    the plan and cancels the order where a lookup finds it working and its
+    partner was not sent.
     """
     name = order.client_order_id
     sessions = load_sessions()
@@ -1826,14 +1845,16 @@ def _in_doubt_words(
         "first"
     )
     if stopping:
-        later = [o.client_order_id for o in orders[orders.index(order) + 1 :]]
+        later = [o.client_order_id for o in orders[orders.index(order) + 1 :] if o in legs]
         partner = (
-            f"The platform may still send {', '.join(later)} where a lookup finds {name} working"
+            f"The platform sends no other order of the plan, and cancels {name} where a lookup "
+            f"finds it working, since {', '.join(later)} is not sent"
             if later
             else "The platform sends no other order of the plan"
         )
         rest = (
-            f"{rest}. The stage was asked to stop, so its lookups may be cut before they end. "
+            f"{rest}. The stage was asked to stop, so its lookups may be cut before they end, and "
+            f"where the supervisor is stopping too the run halts at its next start instead. "
             f"{partner}"
         )
     return step, rest

@@ -3216,3 +3216,42 @@ def test_a_handlers_report_reads_the_stop_and_cannot_ask_it(tmp_path) -> None:
     thread.join(5)
     assert not thread.is_alive() and not failures and report.wait_for_stop(0) is True
     assert report.stopping() is True
+
+
+class StuckAlarms(Alarms):
+    """An alert channel whose give-up alarm hangs until the case lets it go."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.go = threading.Event()
+
+    def alarm(self, alarm: Alarm) -> None:
+        if "stopped receiving" in alarm.reason:
+            self.go.wait(30)
+        super().alarm(alarm)
+
+
+def test_the_exits_last_wait_on_its_pages_is_its_own_not_the_stop_timeout(
+    tmp_path, monkeypatch
+) -> None:
+    """#580 item 7: execution's stop timeout grows to 530 s, and the pages' wait stays its own."""
+    import time
+
+    from ithildinruntime.runtime.loop import receive
+
+    monkeypatch.setattr(receive, "PAGES_WAIT", 0.3)
+    queue = StubQueue()
+    queue.error = KeyError("ReceiptHandle")
+    alarms = StuckAlarms()
+    _, the_plan, store, made, _, _ = _stub_loop(
+        tmp_path, decisions=1, queue=queue, alarms=alarms, stop_timeout=20.0
+    )
+    try:
+        began = time.monotonic()
+        thread, failures = _run_in_thread(made)
+        thread.join(10)
+        assert not thread.is_alive() and len(failures) == 1
+        assert "stopped receiving" in str(failures[0])
+        assert time.monotonic() - began < 10
+    finally:
+        alarms.go.set()

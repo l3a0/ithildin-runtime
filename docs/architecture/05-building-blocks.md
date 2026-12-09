@@ -1587,7 +1587,7 @@ A call about one order answers an `Ack`, whose `outcome` is one of six.
 | `not_found` | A lookup found no order | `in_doubt` |
 | `several` | A search for an order found more than one | `in_doubt` |
 
-Six more things end `in_doubt`, and each alarms at once, naming the account by its alias, the order and when it went out. A broker's order id the journal takes is named too, where the answer is exactly an `Ack`.
+Six more things end `in_doubt`, and each alarms at once, except on the send stage's own submit, which alarms once its lookups end with the order still unanswered, as [Send, once per order](06-runtime.md#send-once-per-order) says. Each alarm names the account by its alias, the order and when it went out. A broker's order id the journal takes is named too, where the answer is exactly an `Ack`.
 
 1. An error the submit raises, whatever its type. An adapter's own halt does too, and then halts the decision with its reason.
 2. An accepted order with no broker's id, with one another order holds, or with one the journal refuses.

@@ -1275,7 +1275,7 @@ runner's message. The instance that finds that claim stores nothing. It
 reads the day's loss once and fires the stop only on a reading past it,
 then polls every 2 seconds for the stage's result and for whether the
 runner is gone. It returns a stored result unchanged, and it alarms once
-it has waited past 70 seconds and again each hour. A process built with
+it has waited past 70 seconds and again each hour. It holds that alarm while the journal shows an order of the decision `Sending` or `InDoubt`, since the runner may be looking it up, for at most the stage's bound of about 520 seconds from the newest `sending` and never past the cancel cutoff less the stage's margin. Where the journal cannot be read, or holds no such order, it alarms at 70 seconds. A process built with
 no runner, such as a backtest, a replay or a test, never waits, since it
 runs one instance, and sends no alarm for a claim with no runner. An instance that starts, and one that receives a
 send stage's event, acts in this order:
@@ -1360,16 +1360,20 @@ has one writer](#every-fact-has-one-writer) asks. The gate refuses any order on 
 account and instrument that hold an `InDoubt` order, so a decision never
 sends a second order beside one the platform cannot see. The send
 stage that sent an order it has no answer for looks it up every 30
-seconds for 2 minutes from its `sending`, without the account's lease and
-without sending it again, before any later order of its plan goes out.
+seconds, without the account's lease and without sending it again, before
+any later order of its plan goes out. Its lookups stop 2 minutes after the
+`sending` of the first order the stage looks up, so a later leg gets only
+what is left of that window. A stop asked during them ends the plan once
+they finish, and no later order goes out.
 The order alarms once those lookups end with it still unanswered, and an
 order another caller leaves in doubt alarms the moment it is first
 journaled `InDoubt`. One still unsettled a written time after it was sent
 halts the run and alerts the owner, rather than waiting out a time in
 force that a good-till-cancelled order may not reach for weeks. That time
 is the smaller of 5 minutes and the time left before the cancel cutoff,
-so it ends inside the 20-minute gap between the drill strategy's
-decisions. A supervisor deadline enforces it, reading storage before it
+so it ends inside the 20-minute gap that
+[#578](https://github.com/l3a0/ithildin-runtime/issues/578) proposes between
+the drill strategy's decisions. A supervisor deadline enforces it, reading storage before it
 acts, as any expired deadline does.
 
 ### Rule 9: what can loosen the gate

@@ -33,6 +33,8 @@ from ithildinruntime.core import (
     Outcome,
     Stopped,
     StoreUnavailable,
+    account_halt_key,
+    account_halts_prefix,
     cancel_cutoff,
     encode,
     kill_switch_key,
@@ -241,6 +243,25 @@ def test_no_try_starts_after_the_cancel_cutoff_less_the_margin(
     assert lookups(made) == tries
 
 
+def test_a_send_after_close_less_15_pages_the_halt_at_the_cancel_cutoff() -> None:
+    """Sent at close−14, five minutes would reach close−9, so the cutoff at close−10 comes first."""
+    at = close_of(after(FULL)) - timedelta(minutes=14)
+    first, _ = ids_at(at)
+    made = world(Faults(orders={first: Late(99)}), at=at)
+    made.send_stage()
+    (page,) = in_doubt_pages(made)
+    cutoff = cancel_cutoff(at, load_sessions())
+    assert cutoff < at + timedelta(minutes=5)
+    assert f"The run halts at {cutoff:%Y-%m-%d %H:%M:%S} UTC" in page
+
+
+def test_the_in_doubt_pages_first_command_shows_the_stages_result() -> None:
+    """No halt stands while the lookups run, so `ithildin halt explain` would list nothing."""
+    from ithildinruntime.execution.alarms import IN_DOUBT
+
+    assert IN_DOUBT.first == "ithildin status"
+
+
 def test_an_order_in_doubt_past_the_windows_end_gets_no_try_and_pages_once() -> None:
     at = close_of(after(FULL)) - timedelta(minutes=15)
     first, _ = ids_at(at)
@@ -320,7 +341,30 @@ def test_a_second_leg_in_doubt_after_the_window_goes_to_failed_with_no_try(monke
     assert SECOND in page
 
 
-def test_one_window_holds_every_leg_and_the_in_doubt_page_goes_before_the_legs_page(
+def test_a_late_second_legs_one_lookup_the_store_does_not_take_still_cancels_the_first(
+    monkeypatch,
+) -> None:
+    """`_kept_whole`'s own settle meets the refused lookup, and the journal still answers."""
+    cancels = watch_cancels(monkeypatch)
+    made = world(Faults(orders={FIRST: Late(1), SECOND: Late(99)}), PAIR, moves=True)
+    late = WINDOW + us(1)
+
+    def slow(intent) -> None:
+        if intent.client_order_id == SECOND:
+            made.clock.at += late
+            _refusing_lookups(made)
+
+    watch_submits(monkeypatch, before=slow)
+    result = made.send_stage()
+    assert result.halt is not None
+    assert cancels == ["sim-o-1"]
+    assert made.states() == {FIRST: "Cancelled", SECOND: "InDoubt"}
+    # The window's end pages first, then the store's outage at `_kept_whole`'s one settle.
+    causes = [a.cause.split(":")[0] for a in made.alarms.alarms]
+    assert causes == ["execution.in-doubt", "storage.outage", "execution.legs-stand"]
+
+
+def test_the_cap_ends_the_tries_across_every_leg_and_the_in_doubt_page_goes_before_the_legs_page(
     monkeypatch,
 ) -> None:
     asked = submitted(monkeypatch)
@@ -575,15 +619,18 @@ def test_a_lookup_the_store_does_not_take_is_its_own_outage() -> None:
 # The send stage's own ends of its tries
 
 
-def once(monkeypatch, call: str, answer) -> None:
-    """The simulated broker's `call` answers `answer()` the first time, and as itself after."""
+def once(monkeypatch, call: str, answer, *, wraps: bool = False) -> None:
+    """The simulated broker's `call` answers `answer()` the first time, and as itself after.
+
+    With `wraps`, `answer` is handed the real call after the broker, to change its answer.
+    """
     real = getattr(SimulatedBroker, call)
     used: list[bool] = []
 
     def first(self: SimulatedBroker, *args):
         if not used:
             used.append(True)
-            return answer(self, *args)
+            return answer(self, real, *args) if wraps else answer(self, *args)
         return real(self, *args)
 
     monkeypatch.setattr(SimulatedBroker, call, first)
@@ -603,13 +650,12 @@ def test_a_list_that_fails_at_one_try_is_read_again_at_the_next(monkeypatch) -> 
 
 def test_a_row_that_differs_ends_the_tries_at_once(monkeypatch) -> None:
     asked = submitted(monkeypatch)
-    real = SimulatedBroker.find_order
 
-    def differs(self, intent, since, mapped):
+    def differs(self, real, intent, since, mapped):
         found = real(self, intent, since, mapped)
         return replace(found, rows=tuple(replace(r, qty=r.qty * 2) for r in found.rows))
 
-    once(monkeypatch, "find_order", differs)
+    once(monkeypatch, "find_order", differs, wraps=True)
     made = world(Faults(orders={FIRST: OrderFault.LOSE_ANSWER}), PAIR)
     result = made.send_stage()
     assert result.halt is not None and "differs in qty" in result.halt.reason
@@ -661,12 +707,85 @@ def test_a_journal_write_that_fails_mid_try_ends_it_with_no_further_write(monkey
     made.store.before, made.store.after = before, after
     result = made.send_stage()
     assert result.halt is not None
-    # The one write the store refused, tried until its deadline, and no other after it.
+    # The one write the store refused, tried until its deadline, and no other after it: every
+    # new journal write tries the same next free key, so the attempts are counted too.
     assert len(set(down[1:])) == 1
+    assert len(down[1:]) == one_writes_attempts(made)
     assert cancels == []
     assert made.states() == {FIRST: "Acknowledged", SECOND: "InDoubt"}
     (page,) = in_doubt_pages(made)
     assert f"Look up {SECOND} by its client order id on the broker's site" in page
+
+
+def one_writes_attempts(made: SendWorld) -> int:
+    """The attempts one write makes against a store that refuses it, from the world's retry.
+
+    The deadline is checked after each try, and the pause doubles up to its longest.
+    """
+    retry = made.retry
+    elapsed, pause, tries = 0.0, retry.pause, 0
+    while True:
+        tries += 1
+        if elapsed >= retry.deadline.total_seconds():
+            return tries
+        elapsed += pause
+        pause = min(2 * pause, retry.longest_pause)
+
+
+def test_a_journal_write_that_fails_mid_try_of_the_first_leg_never_names_it_unsent() -> None:
+    """The first leg's answer is lost and its first lookup stored, then the journal refuses."""
+    made = world(Faults(orders={FIRST: OrderFault.LOSE_ANSWER}), PAIR)
+    down: list[str] = []
+
+    def before(number: int, op: str, key: str) -> None:
+        if down and key.startswith("journal/") and op in ("create", "replace"):
+            raise StoreUnavailable(key, "AccessDenied: the store's own text")
+
+    def after(number: int, op: str, key: str) -> None:
+        if op == "create" and key.endswith("/lookup-1.json"):
+            down.append(key)
+
+    made.store.before, made.store.after = before, after
+    result = made.send_stage()
+    assert result.halt is not None
+    assert made.states() == {FIRST: "InDoubt"}
+    (legs,) = [a.reason for a in made.alarms.alarms if a.cause.startswith("execution.legs-stand")]
+    # The first leg may be working at the broker, so the page opens with the pair's step there,
+    # names it in doubt, and counts only the second leg among the orders never sent.
+    assert legs.startswith(f"account {ACCOUNT}: On the broker's site, {FIRST} to buy 3 GLD")
+    assert f"{FIRST} InDoubt, {SECOND} not sent" in legs
+    assert f"{SECOND} was not journaled abandoned by this stage" in legs
+    assert "were not journaled abandoned" not in legs
+
+
+@pytest.mark.parametrize("targets", [SINGLE, PAIR], ids=["one order", "a pair"])
+def test_an_order_left_unanswered_where_the_journal_cannot_be_read_after_its_send_pages(
+    monkeypatch, targets
+) -> None:
+    """The submit sends no page of its own, so the stage pages before the legs' page."""
+    made = world(Faults(orders={FIRST: OrderFault.LOSE_ANSWER}), targets)
+    refused: list[str] = []
+    sent = order_path.OrderPath.send
+
+    def send(self, name, *args, **kwargs):
+        answer = sent(self, name, *args, **kwargs)
+        refused.append(name)
+        return answer
+
+    def before(number: int, op: str, key: str) -> None:
+        if refused and key.startswith("journal/"):
+            raise StoreUnavailable(key, "AccessDenied: the store's own text")
+
+    monkeypatch.setattr(order_path.OrderPath, "send", send)
+    made.store.before = before
+    result = made.send_stage()
+    assert result.halt is not None
+    causes = [a.cause.split(":")[0] for a in made.alarms.alarms]
+    assert causes.count("execution.in-doubt") == 1
+    assert causes.index("execution.in-doubt") < causes.index("execution.legs-stand")
+    (page,) = in_doubt_pages(made)
+    step = page.split(". ")[0]
+    assert "the broker's site" in step and FIRST in step
 
 
 # What happens around the tries: the quotes, a stop and the kill switch
@@ -688,6 +807,29 @@ def test_a_quote_the_tries_aged_ends_the_plan_with_the_pair_kept_whole(
     assert "a quote would not last its plan" in result.halt.reason
     assert asked == [FIRST]
     assert made.states() == {FIRST: "Cancelled", SECOND: "Abandoned"}
+    # The world's caps hold the account on every cause, as live's do, so the plan's end holds it.
+    key = account_halt_key(ACCOUNT, "execution", "quote_aged", DECIDED, 1)
+    assert made.store.list(account_halts_prefix(ACCOUNT), None) == [key]
+    assert f"The account is held at {key} until the owner alone clears it" in result.halt.reason
+
+
+def test_each_step_of_a_pause_reports_so_the_heartbeat_never_lapses() -> None:
+    """The receive loop's heartbeat limit is 30 seconds, and one pause lasts 30 in 10 second steps."""
+    made = world(Faults(orders={FIRST: Late(3)}))
+    report = Waits()
+    waited = made.clock.wait
+    seen: list[int] = []
+
+    def pause(seconds: float) -> None:
+        seen.append(report.reports)
+        waited(seconds)
+
+    made.clock.wait = pause  # type: ignore[method-assign]
+    made.account = made.fresh_account()
+    result = made.send_stage(report=report)
+    assert result.halt is None, result.halt.reason
+    assert len(seen) == 2 * round(INTERVAL / PAUSE)
+    assert all(later > earlier for earlier, later in zip(seen, seen[1:], strict=False))
 
 
 @pytest.mark.parametrize("calls", [3, 99])
@@ -711,13 +853,50 @@ def test_a_stop_during_the_tries_pages_at_once_and_lets_them_finish(calls: int) 
     assert lookups(made) == TRIES
 
 
-def test_a_stop_names_the_leg_the_platform_may_still_send() -> None:
+def test_a_stop_asked_between_two_tries_pages_before_the_next_and_lets_them_finish() -> None:
+    """The stop comes inside the pause after the first try, as a deploy in the window would."""
+    made = world(Faults(orders={FIRST: Late(3)}))
+    report = Waits()
+    waited = made.clock.wait
+    before: list[int] = []
+
+    def pause(seconds: float) -> None:
+        waited(seconds)
+        if not report.stopped:
+            before.append(lookups(made))
+            report.stopped = True
+
+    made.clock.wait = pause  # type: ignore[method-assign]
+    made.account = made.fresh_account()
+    result = made.send_stage(report=report)
+    assert before == [1]
+    (page,) = in_doubt_pages(made)
+    assert "The stage was asked to stop, so its lookups may be cut before they end" in page
+    assert result.halt is None, result.halt.reason
+    assert made.states() == {FIRST: "Acknowledged"}
+
+
+def test_a_stop_sends_no_later_leg_once_the_lookups_settle_and_cancels_the_first(
+    monkeypatch,
+) -> None:
+    """A later leg's send and its cancel would run past the stop timeout, so none goes."""
+    cancels = watch_cancels(monkeypatch)
+    asked = submitted(monkeypatch)
     made = world(Faults(orders={FIRST: Late(2)}), PAIR)
     report = Waits()
     report.stopped = True
-    made.send_stage(report=report)
+    result = made.send_stage(report=report)
+    assert asked == [FIRST]
+    assert cancels == ["sim-o-1"]
+    assert made.states() == {FIRST: "Cancelled", SECOND: "Abandoned"}
+    assert result.halt is not None
+    assert f"the stage was asked to stop while it looked up {FIRST}" in result.halt.reason
     (page,) = in_doubt_pages(made)
-    assert f"The platform may still send {SECOND} where a lookup finds {FIRST} working" in page
+    assert (
+        f"The platform sends no other order of the plan, and cancels {FIRST} where a lookup "
+        f"finds it working, since {SECOND} is not sent"
+    ) in page
+    assert "where the supervisor is stopping too the run halts at its next start" in page
 
 
 def test_the_kill_switch_takes_the_lease_between_tries_and_the_tries_read_its_cancel(
@@ -764,6 +943,50 @@ def test_the_kill_switch_takes_the_lease_between_tries_and_the_tries_read_its_ca
     assert result.halt is not None
     assert made.states() == {FIRST: "Cancelled", SECOND: "Abandoned"}
     assert "fold" not in result.halt.reason
+
+
+def test_the_kill_switch_that_wins_inside_a_lookup_is_read_from_its_own_entries(
+    monkeypatch,
+) -> None:
+    """The switch's pass runs inside the lookup by the broker's id, before its answer returns."""
+    cancels = watch_cancels(monkeypatch)
+    asked = submitted(monkeypatch)
+
+    def fails(self, *args):
+        raise BrokerUnavailable("orders", TimeoutError)
+
+    once(monkeypatch, "find_order", fails)
+    made = world(Faults(orders={FIRST: OrderFault.LOSE_ANSWER}), PAIR)
+    passes: list[bool] = []
+
+    def switched(self, real, *args):
+        passes.append(False)
+        made.store.put(kill_switch_key(ACCOUNT), b'{"pulled": "drill"}')
+        switch = KillSwitch(
+            made.fresh_account(),
+            lambda at: made.broker(),
+            made.store,  # type: ignore[arg-type]
+            made.storage(),
+            made.clock,  # type: ignore[arg-type]
+            decisions=(DECIDED,),
+            deployment=DEPLOYMENT,
+            run=made.run,
+            release=made.release,
+            config_hashes=dict(made.hashes),
+        )
+        passes[-1] = switch(lambda: None)
+        return real(self, *args)
+
+    once(monkeypatch, "lookup", switched, wraps=True)
+    made.account = made.fresh_account()
+    result = made.send_stage()
+    # The pass settled the order and cancelled it while the stage's lookup was out.
+    assert passes == [True]
+    assert cancels == ["sim-o-1"]
+    assert asked == [FIRST]
+    assert result.halt is not None
+    assert "fold" not in result.halt.reason
+    assert made.states() == {FIRST: "Cancelled", SECOND: "Abandoned"}
 
 
 # An answer of the broker's the journal has not taken comes before any lookup
