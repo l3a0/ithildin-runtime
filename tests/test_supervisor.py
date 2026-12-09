@@ -431,16 +431,16 @@ def _fired_unstored(world: World) -> tuple[str, bytes]:
     return key, firing
 
 
-def _waited(world: World, halt: HaltRecord) -> str:
-    """Store the halt an instance waiting on today's send stored beside its result."""
-    key = wait_halt_key(DEPLOYMENT, TODAY.isoformat(), DECIDED[TODAY])
+def _waited(world: World, halt: HaltRecord, at: datetime = DECIDED[TODAY]) -> str:
+    """Store the halt an instance waiting on today's send at `at` stored beside its result."""
+    key = wait_halt_key(DEPLOYMENT, TODAY.isoformat(), at)
     header = BlobHeader(
         format=1,
         deployment=DEPLOYMENT,
         run=TODAY.isoformat(),
         stage="execution/send",
         kind="capturing",
-        decision_at=DECIDED[TODAY],
+        decision_at=at,
         inputs={},
         release=RELEASE,
         config_hashes={CHAN: "0" * 64},
@@ -683,6 +683,62 @@ def test_a_waiting_instances_halt_that_never_reads_stalls_naming_it(world: World
         "the halt the instance waiting on execution/send at 2026-10-02T19:40Z stored, "
         "which cannot be read" in alarm
     )
+
+
+def test_a_waiting_instances_halt_not_found_is_read_again_while_another_ones_blob_holds_the_stop(
+    world: World,
+) -> None:
+    """A day of two send decisions: close−40's waiting halt is found at the first tick the stop
+    could be stored, and close−20's lands only after it, so only a read again finds it."""
+    early = to_utc(TODAY, BeforeClose(40), SESSIONS)
+    schedules = {CHAN: (BeforeClose(40), BeforeClose(20))}
+    table = deployment_table(Deployment(DEPLOYMENT, ACCOUNT, schedules))
+    world.opened()
+    world.ran()
+    key, firing, halt = _unstored_firing(world)
+    for at in (early, DECIDED[TODAY]):
+        for stage in STAGES:
+            world.result(TODAY.isoformat(), at, stage)
+    _waited(world, halt, early)
+    other = BlobRef("accounts/paper-1/hold.json", sha256_of(b'{"hold": "a test"}'))
+    world.timer.at = CLOSE
+    late = []
+
+    def tick(w: World) -> None:
+        # Close−20's halt lands thirty-five minutes past the close, after the stop's first chance,
+        # and close−40's firing lands five minutes later.
+        if w.timer.at >= CLOSE + timedelta(minutes=35) and not late:
+            assert _stop_of(w) is None
+            late.append(_waited(w, HaltRecord("a test", None, (), (), (other,)), DECIDED[TODAY]))
+        if w.timer.at >= CLOSE + timedelta(minutes=40) and w.blob(key) is None:
+            w.put(key, firing)
+
+    world.on_tick = tick
+    outcome = world.supervisor(table=table, schedules=schedules).run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    assert late and _stop_of(world) is None
+    (alarm,) = world.alarms()
+    assert f"{other.key} with SHA-256 {other.sha256}" in alarm
+    assert key not in alarm
+
+
+def test_a_stall_for_a_missing_result_names_a_blob_a_waiting_instances_halt_names(
+    world: World,
+) -> None:
+    """The waiting instance's halt is read only once nothing else keeps the stop out, so the
+    stall reads it, and a person learns of its blob before the first restart."""
+    world.opened()
+    world.ran()
+    key, firing, halt = _unstored_firing(world)
+    world.results(stages=[stage for stage in STAGES if stage != STAGES[0]])
+    _waited(world, halt)
+    world.timer.at = CLOSE
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    (alarm,) = world.alarms()
+    assert f"has no result for {STAGES[0]}" in alarm
+    assert f"{key} with SHA-256 {sha256_of(firing)}" in alarm
+    assert "which the halt the instance waiting on execution/send" in alarm
 
 
 def test_a_backtest_waits_for_no_blob_and_no_unreadable_result(world: World) -> None:

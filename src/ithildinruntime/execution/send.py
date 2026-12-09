@@ -16,8 +16,11 @@ this order. docs/architecture/06-runtime.md's
    fields, and alarms. A claim already there that this call did not write is
    another call's, and `execution.runner.gone` reads whether its runner is
    gone.
-   1. **A live runner keeps its stage.** This call stores nothing. It reads the
-      day's loss once and fires the stop only on a reading past it. It then
+   1. **A live runner keeps its stage.** This call stores no result. It reads
+      the day's loss once and fires the stop only on a reading past it, and
+      where that read halts while the process holds a blob S3 has not stored,
+      it stores the halt at `core.wait_halt_key`, as `SendStage._wait_halt`
+      says. It then
       polls every `POLL` seconds for the decision's send result and for whether
       the runner is gone, alarming once its wait passes `WAITED_LONG` and again
       each hour. It holds that alarm while the journal shows an order of the
@@ -120,6 +123,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import sys
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -189,6 +193,7 @@ from ithildinruntime.core import (
     reconcile,
     require_quote,
     result_key,
+    sha256_of,
     to_utc,
     wait_halt_key,
 )
@@ -609,16 +614,31 @@ class SendStage:
         too: every later halt names it, the receive loop retries it and keeps the
         process alive until it lands. Its error is swallowed, because one raised
         here would be stored as the decision's send result, in place of the
-        runner's whenever it landed first.
+        runner's whenever it landed first. Two cases leave the record's blobs with
+        no wait, and each writes a line to standard error: an error before the
+        store held the record, and an earlier halt with other bytes already at the
+        key, which stands for this one.
         """
         if not self._storage.unstored():
             return
         key = wait_halt_key(self._deployment, self._run.run, at)
         try:
-            self._storage.hold_create(key, encode(decision.halted(halt)))
-        except Exception:
-            # Held, retried and paged by the store, as above.
-            pass
+            data = encode(decision.halted(halt))
+            stands = self._storage.hold_create(key, data)
+        except Exception as error:
+            # One the store took is held and retried, and paged by the store once its deadline
+            # passes. One that never reached it is held by nothing.
+            if not any(ref.key == key for ref in self._storage.unstored()):
+                _line(
+                    f"{key} was neither stored nor held: {type(error).__name__}, so the run's "
+                    "stop waits for none of its blobs"
+                )
+            return
+        if stands.sha256 != sha256_of(data):
+            _line(
+                f"{key} holds an earlier halt with other bytes, which stands for this one, so "
+                "the run's stop waits for none of this one's blobs"
+            )
 
     def _held_until(self, at: datetime, report: Callable[[], None]) -> datetime | None:
         """Until when the wait holds its page, or `None` where it pages now.
@@ -1555,6 +1575,18 @@ class _Stored(Exception):  # noqa: N818 - not an error: a result to return
 _HANDLER = re.compile(r"[0-9a-f]{32}")
 
 
+def _line(said: str) -> None:
+    """Write one line to standard error, where a failure to write it is swallowed too.
+
+    `SendStage._wait_halt` calls it inside a wait whose errors must not reach the
+    decision's send result.
+    """
+    try:
+        print(f"ithildin-execution: {said}", file=sys.stderr)
+    except Exception:
+        pass
+
+
 def _waiting(
     key: str,
     at: datetime,
@@ -1595,7 +1627,7 @@ def _waiting(
             )
     return (
         f"{key} holds {whose}. This call has waited {waited:.0f} seconds for its send result, "
-        "storing nothing. If a planned leg may rest unhedged, pull the account's kill switch at "
+        "storing no result. If a planned leg may rest unhedged, pull the account's kill switch at "
         f"once, whatever the time, with {pull_step(account, CLAIM_ENTRY)}. It cancels every "
         "order resting in the account, other strategies' included, and stops the runner before "
         "its next order. Look each planned order up in the broker's console. Once the "

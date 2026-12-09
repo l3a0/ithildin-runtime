@@ -30,11 +30,15 @@ then stalls, and the next start holds every strategy. Five rules hold.
    own.** Its wait ends with the runner's result, so where its read of the day's
    loss halts while it holds a blob S3 has not stored, such as a fired loss
    stop's `stop.json`, it stores that halt at `core.wait_halt_key` beside the
-   send result, as `execution.send` says. That halt is read on each tick where
-   nothing else keeps the stop out, until one is found, because it may land
-   after the runner's result, at a retry. So it costs one read of each send
-   decision's key at the stop and none before. One that cannot be read keeps
-   the stop out and is read again on every tick, as a result is.
+   send result, as `execution.send` says. It may land after the runner's
+   result, at a retry, so it is read only on a tick where nothing else keeps
+   the stop out, and one not found is read again on the next such tick. The
+   stop is stored on the first such tick where none is found or every blob
+   each found one names is stored, so one that lands after that tick is never
+   read. So it costs one read of each send decision's key at the stop, more
+   only after a found one's blob kept the stop out, and none before. A stall
+   reads them too, so its alarm names their blobs. One that cannot be read
+   keeps the stop out and is read again on every tick, as a result is.
 
 It waits only for what a stored halt names. A loss stop's firing the journal
 never took, for which the latch has not tried `stop.json`, gets no wait, and
@@ -142,7 +146,8 @@ class Marks:
         self._unread.pop(key, None)
         self._unread_waits.pop(key, None)
         if result is None:
-            # None stored yet, so the next tick where nothing else keeps the stop out reads again.
+            # None stored yet. The next tick where nothing else keeps the stop out reads again,
+            # and where none comes, because none was owed, the stop is stored on this one.
             return
         self._read.add(key)
         if result.halt is not None:
