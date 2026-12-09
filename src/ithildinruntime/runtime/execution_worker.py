@@ -314,9 +314,7 @@ class ExecutionWorker:
             )
         # The kill switch's pass, which the loop's kept handler runs. On shadow it builds its
         # broker with no fault on any error reading the faults blob, so a drill stops no cancel.
-        switch_brokers = self._brokers
-        if isinstance(switch_brokers, _Shadow):
-            switch_brokers = switch_brokers.lenient()
+        switch_brokers = _lenient(self._brokers)
         hashes = (
             table.hashes_for(SEND_STAGE) if SEND_STAGE in {r.name for r in table.stages} else {}
         )
@@ -626,11 +624,9 @@ class SwitchWorker:
             key=key,
             alarm=lambda alarm: self.account.alarm(alarm, lambda: None),
         )
-        if isinstance(brokers, _Shadow):
-            brokers = brokers.lenient()
         self.switch = KillSwitch(
             self.account,
-            brokers,
+            _lenient(brokers),
             store,
             storage,
             clock,
@@ -653,6 +649,19 @@ class SwitchWorker:
             loop.run()
         finally:
             _settle(self.account, self._name, self._owner_step)
+
+
+def _lenient(
+    brokers: Callable[[datetime], Broker] | Halt,
+) -> Callable[[datetime], Broker] | Halt:
+    """The kill switch's broker: shadow's reads its faults leniently, so a drill stops no cancel.
+
+    Both `ExecutionWorker` and `SwitchWorker` build the switch's pass over it, so the
+    rule lives once.
+    """
+    if isinstance(brokers, _Shadow):
+        return brokers.lenient()
+    return brokers
 
 
 def _account(

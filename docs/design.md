@@ -2133,20 +2133,28 @@ cannot be named `send` beside the shared stage `execution/send`.
 
 Every worker loads every strategy its deployment names, so a strategy file
 that fails to load stops every worker's stages at the start. It halts new orders
-only, and execution still serves cancels and the kill switch as
+only, and execution's process still serves cancels and the kill switch, as
 [Every change can be undone or switched off](#every-change-can-be-undone-or-switched-off)
-says. What each process does follows.
+says. On a host that process does not start on such a release, as item 2 says,
+so there the owner acts at the broker. What each process does follows.
 
 1. **Every worker but execution, and the supervisor, stop at their start.** Each
    alarms under `A strategy file that does not load`, naming the strategy and
    the file, and ends with 6, which its unit does not restart into. So the
    supervisor writes no plan and no worker runs a stage.
-2. **Execution serves the kill switch alone.** It alarms the same way, then runs
-   a receive loop with no stage that keeps the switch's pass. The pass builds
-   its broker for the plan the deployment's schedules and the session table
-   give the day, the one the supervisor would store, which execution stores
-   nowhere. It waits for neither a stored plan nor the local release file,
-   since the supervisor writes neither, and it sends nothing.
+2. **Execution's process serves the kill switch alone.** It alarms the same
+   way, then runs a receive loop with no stage that keeps the switch's pass.
+   The pass builds its broker for the plan the deployment's schedules and the
+   session table give the day, the one the supervisor would store, which
+   execution stores nowhere. The process waits for neither a stored plan nor
+   the local release file, and it sends nothing. On a host its unit still
+   waits for that file, because the unit runs the image the file names, and
+   the supervisor writes no such file on this release. So on a host no worker
+   starts on it, nothing serves a cancel or the kill switch, and the
+   supervisor's alarm gives the step at the broker. The process serves the
+   switch on a host only where its own read of the files fails and the
+   supervisor's did not. [#661](https://github.com/l3a0/ithildin-runtime/issues/661)
+   holds starting execution on such a release.
 3. **The switch's blobs name each file's own hash.** Each header names, for each
    strategy the deployment names, the SHA-256 of its file's bytes, which is the
    strategy's configuration hash where the file loads, and the SHA-256 of no

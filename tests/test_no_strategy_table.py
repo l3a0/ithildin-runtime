@@ -86,9 +86,15 @@ def test_a_files_hash_is_its_config_hash_and_no_bytes_where_it_cannot_be_read(tm
     names = [DRILL, "chan_bollinger"]
     found = file_hashes(STRATEGIES, names)
     assert found == {s.name: s.config_hash for s in load_strategies(STRATEGIES, names)}
-    found = file_hashes(tmp_path, ["bad", "missing", "Not A Name"])
-    # A file that does not parse still has its bytes' hash, and a missing one the hash of none.
-    assert found == {"bad": hashlib.sha256(BROKEN).hexdigest(), "missing": NO_BYTES}
+    (tmp_path / "folder.toml").mkdir()
+    found = file_hashes(tmp_path, ["bad", "missing", "folder", "Not A Name"])
+    # A file that does not parse still has its bytes' hash, and one that is missing or
+    # cannot be read, such as a folder, the hash of none.
+    assert found == {
+        "bad": hashlib.sha256(BROKEN).hexdigest(),
+        "missing": NO_BYTES,
+        "folder": NO_BYTES,
+    }
     assert NO_BYTES == hashlib.sha256(b"").hexdigest()
 
 
@@ -313,7 +319,8 @@ def test_every_worker_but_execution_alarms_naming_the_file_and_ends_with_6(
     assert alarm.row == STRATEGY_UNLOADED.row
     assert alarm.cause == f"{STRATEGY_UNLOADED.cause}:{component}@shadow"
     assert f"strategies/{DRILL}.toml is not TOML" in alarm.reason
-    assert "Execution still serves cancels and the kill switch" in alarm.reason
+    assert "Execution serves cancels and the kill switch only where it started" in alarm.reason
+    assert "nothing serves them, so no step waits at a broker on shadow" in alarm.reason
 
 
 def test_execution_with_no_table_serves_the_switch_alone_from_its_start(
@@ -453,3 +460,152 @@ def test_the_supervisor_alarms_naming_the_file_and_ends_with_6(
     assert component == "supervisor"
     assert alarm.cause == f"{STRATEGY_UNLOADED.cause}:supervisor@shadow"
     assert f"strategies/{DRILL}.toml is not TOML" in alarm.reason
+    # A host starts no worker without the release file, so nothing serves the switch there.
+    assert "writes no plan and no local release file" in alarm.reason
+    assert "nothing on this machine serves a cancel or the kill switch" in alarm.reason
+
+
+def test_the_supervisor_lets_any_other_halt_at_its_build_pass(tmp_path, boot, monkeypatch) -> None:
+    """Only the strategy files' refusal reads as one, so a bad session table still fails."""
+    from ithildinruntime.runtime import supervisor
+
+    def refused():
+        raise Halt("the session table's SHA-256 is x, not y")
+
+    monkeypatch.setattr(supervisor, "load_sessions", refused)
+    settings = _settings_of(tmp_path, boot)
+    with pytest.raises(Halt, match="session table"):
+        entry.supervise(settings, threading.Event(), StandInClients(), NOON)
+
+
+def test_the_contract_suite_refuses_a_run_naming_the_file_that_does_not_load(
+    tmp_path, boot, broken, monkeypatch
+) -> None:
+    """A suite run with no stage table would read no strategy and refuse for another reason."""
+    import io
+
+    from ithildinruntime.runtime import settings as read
+    from ithildinruntime.runtime import suite
+    from tests.test_commands import _settings_in
+
+    paper = _settings_in(tmp_path, boot, "paper")
+    monkeypatch.setattr(read, "read_settings", lambda: paper)
+    monkeypatch.setattr(entry, "_clients", lambda settings, component="ithildin": StandInClients())
+    out = io.StringIO()
+    assert suite.main(["buy"], out=out) == suite.UNRUN
+    assert f"unrun: Halt: strategy {DRILL}'s configuration" in out.getvalue()
+    assert f"strategies/{DRILL}.toml is not TOML" in out.getvalue()
+
+
+def test_execution_with_no_table_checks_one_storage_starts_its_servers_and_runs_its_worker(
+    tmp_path, boot, broken, monkeypatch
+) -> None:
+    """The wiring `run_switch` owns: the servers, one storage, the worker's run and its beat."""
+    calls: list = []
+    built: dict = {}
+    seen: dict = {}
+    real = entry.parts_for
+
+    def parts_for(*args, **kwargs):
+        built["parts"] = real(*args, **kwargs)
+        return built["parts"]
+
+    class Recorder:
+        def __init__(self, **kwargs) -> None:
+            seen.update(kwargs)
+            self.storage = kwargs["storage"]
+
+        def run(self) -> None:
+            calls.append("the loop ran alone")
+
+    def with_servers(servers, call, wait=True):
+        calls.append(("servers", servers, wait))
+        return call()
+
+    monkeypatch.setattr(entry, "parts_for", parts_for)
+    monkeypatch.setattr(entry, "ReceiveLoop", Recorder)
+    monkeypatch.setattr(entry, "_with_servers", with_servers)
+    monkeypatch.setattr(entry, "one_storage", lambda made, loop: calls.append("one storage"))
+    monkeypatch.setattr(SwitchWorker, "run", lambda self, loop: calls.append(("ran", loop)))
+    settings = _settings_of(tmp_path, boot)
+    code = entry.serve(
+        settings, "execution", threading.Event(), StandInClients(), NOON, alerts=Alarms()
+    )
+    parts = built["parts"]
+    assert code == 0 and parts.servers is not None
+    (servers, (ran, loop)) = calls[0], calls[2]
+    # Execution serves the switch from its start, so it waits for no server's first answer.
+    assert servers == ("servers", parts.servers, False)
+    assert calls[1] == "one storage" and ran == "ran" and isinstance(loop, Recorder)
+    assert len(calls) == 3
+    # The loop beats the unit's heartbeat, which the host's watchdog reads.
+    assert seen["beat"] == parts.worker.beat
+
+
+def test_execution_with_no_table_runs_its_real_loop_and_settles_once_it_stops(
+    tmp_path, boot, monkeypatch
+) -> None:
+    """On one machine, as CI's units check runs it, with the real loop and the real settle."""
+    from ithildinruntime.runtime import execution_worker
+    from tests.test_commands import _settings_in
+
+    folder = tmp_path / "no strategies"
+    folder.mkdir()
+    monkeypatch.setattr(deployment, "STRATEGIES", folder)
+    settled: list[str] = []
+    real = execution_worker._settle
+
+    def settle(account, name, owner_step) -> None:
+        settled.append(name)
+        real(account, name, owner_step)
+
+    monkeypatch.setattr(execution_worker, "_settle", settle)
+    settings = _settings_in(tmp_path, boot, "ci")
+    stop, alarms, ended = threading.Event(), Alarms(), {}
+
+    def serve() -> None:
+        ended["code"] = entry.serve(settings, "execution", stop, None, NOON, alerts=alarms)
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    assert _until(lambda: bool(alarms.alarms))
+    (alarm,) = alarms.alarms
+    assert alarm.cause == f"{STRATEGY_UNLOADED.cause}:execution@ci"
+    assert "strategy chan_bollinger has no configuration file" in alarm.reason
+    time.sleep(1.0)
+    assert thread.is_alive() and settled == []
+    stop.set()
+    thread.join(30)
+    assert not thread.is_alive() and ended == {"code": 0}
+    # What the journal still lacks is stored at the end, through the switch's own account.
+    assert settled == ["ci1"]
+
+
+def test_execution_with_no_table_on_paper_builds_its_switchs_broker_from_the_key_reader() -> None:
+    """Paper builds no broker without its key's reader, so a pull would cancel nothing."""
+    made = SendWorld(CLOSES)
+    made.ready(DECIDED, {CHAN: {GLD: 3, USO: -5}})
+
+    def worker(key) -> SwitchWorker:
+        return SwitchWorker(
+            mode=Mode.PAPER,
+            store=made.store,  # type: ignore[arg-type]
+            storage=made.storage(),
+            account=ACCOUNT,
+            clock=made.clock,  # type: ignore[arg-type]
+            alerts=made.alarms,
+            retry=made.retry,
+            pause=made.clock.wait,
+            deployment=DEPLOYMENT,
+            run=made.run,
+            release=made.release,
+            hashes={DRILL: NO_BYTES},
+            stress_moves=STRESS_MOVES,
+            measured=False,
+            decisions=(DECIDED,),
+            closed=False,
+            key=key,
+        )
+
+    assert not isinstance(worker(lambda: "the key").switch._brokers, Halt)
+    assert isinstance(worker(None).switch._brokers, Halt)

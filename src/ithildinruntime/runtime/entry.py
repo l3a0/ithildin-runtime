@@ -37,9 +37,11 @@ alarm under `STRATEGY_UNLOADED`, naming the strategy and the file, and end
 with 6, so the unit does not restart into the same file. Execution alarms the
 same way and serves the account's kill switch alone, through `run_switch`: a
 loop with no stage that keeps the switch's pass, built from the plan the
-deployment's schedules give the run, which it stores nowhere. It waits for
-neither a stored plan nor the local release file, since the supervisor writes
-neither, and it sends nothing.
+deployment's schedules give the run, which it stores nowhere. The process waits
+for neither a stored plan nor the local release file, and it sends nothing. On a
+host the unit waits for that file all the same, since it runs the image the file
+names, and the supervisor writes none on such a release. So there no worker
+starts on it, and the supervisor's alarm gives the broker's step.
 
 Each command ends with one of these codes, which #202's units read.
 
@@ -616,17 +618,19 @@ def run_switch(
     `deployment.strategy_hashes` gives them. A day the session table cannot
     place pages and ends with `EXIT_PLAN`, as `run_execution` does.
 
-    It waits for neither the stored plan nor the local release file, because
-    the supervisor builds the same table, stops, and writes neither, and the
-    hold check that file waits on guards sends, while this sends nothing.
+    The process waits for neither the stored plan nor the local release file,
+    because the supervisor builds the same table, stops, and writes neither, and
+    the hold check that file waits on guards sends, while this sends nothing. A
+    host's unit still waits for that file, since it runs the image the file
+    names, so this runs on a host only where execution's own read of the files
+    fails and the supervisor's did not.
     """
     scope = f"execution@{worker.deployment}"
     worker.alerts.alarm(
         STRATEGY_UNLOADED(
             f"{scope}: {unloaded.reason}, so no stage table builds. Execution sends no new "
-            "order, and serves cancels and the kill switch alone. Every other worker and the "
-            "supervisor stop at their start on the same file, so no new decision runs. A "
-            "release whose strategy files load ends this",
+            "order, and serves cancels and the kill switch alone. A release whose strategy "
+            "files load ends this",
             scope=scope,
         )
     )
@@ -1037,12 +1041,17 @@ def supervisor_for(
     stop: threading.Event,
     clients: AwsClients | None = None,
     timer: Timer | None = None,
+    table: Table | None = None,
 ) -> Supervisor:
-    """The supervisor of the environment `settings` names, reading its release from the pin."""
+    """The supervisor of the environment `settings` names, reading its release from the pin.
+
+    `table` is the deployment's stage table where the caller has built it already, as
+    `supervise` does so that only the strategy files' refusal reads as one.
+    """
     place = settings.environment
     timer = timer or SystemTimer()
     alerts = LogAlerts("supervisor")
-    table = deployment_table(place.deployment)
+    table = table if table is not None else deployment_table(place.deployment)
     ready: Callable[[], None]
     if place.machine is not None:
         # The session-ready check is a CloudWatch alarm, which one machine with no AWS has none of.
@@ -1184,9 +1193,10 @@ def _unloaded(settings: Settings, component: str, parts: Parts, unloaded: Halt) 
     worker.alerts.alarm(
         STRATEGY_UNLOADED(
             f"{scope}: {unloaded.reason}, so no stage table builds and {component} runs no "
-            "stage, and no new order goes out. Execution still serves cancels and the kill "
-            "switch. A release whose strategy files load ends this, and the unit does not "
-            "restart until then",
+            "stage, and no new order goes out. Execution serves cancels and the kill switch "
+            "only where it started on these files. Where it did not, nothing serves them, "
+            f"so {owner_step(worker.mode)}. A release whose strategy files load ends this, "
+            "and the unit does not restart until then",
             scope=scope,
         )
     )
@@ -1201,21 +1211,24 @@ def supervise(
 ) -> Outcome:
     """Run the supervisor of the environment `settings` names, for today's run."""
     timer = timer or SystemTimer()
+    place = settings.environment
     try:
-        supervisor = supervisor_for(settings, stop, clients, timer)
+        table = deployment_table(place.deployment)
     except Halt as halt:
-        # The one halt building the supervisor raises is the deployment's strategy files'.
-        scope = f"supervisor@{settings.environment.deployment.name}"
+        scope = f"supervisor@{place.deployment.name}"
         LogAlerts("supervisor").alarm(
             STRATEGY_UNLOADED(
                 f"{scope}: {halt.reason}, so no stage table builds, and the supervisor writes "
-                "no plan and watches no run. Execution still serves cancels and the kill "
-                "switch. A release whose strategy files load ends this, and the unit does not "
-                "restart until then",
+                "no plan and no local release file. The host starts no worker without that "
+                "file, so nothing on this machine serves a cancel or the kill switch on this "
+                f"release. Meanwhile, {owner_step(place.mode)}. Pin a release whose strategy "
+                "files load, then start the supervisor's unit again, which does not restart "
+                "until then",
                 scope=scope,
             )
         )
         return Outcome(EXIT_PLAN, halt.reason)
+    supervisor = supervisor_for(settings, stop, clients, timer, table=table)
     return supervisor.run(trading_day(timer.now()))
 
 

@@ -152,8 +152,9 @@ How the loop runs, in order.
     builds for execution's kill switch with #150. A loop that keeps one may
     run no stage at all, which is how execution serves its kill switch when
     its deployment's strategy files do not load, as #307 asks. Such a loop
-    checks nothing, writes no result and deletes every event but the kept
-    key's and the run's stop. It runs in a thread of its
+    checks nothing, writes no result, reads the stop on the stop key's event,
+    and deletes every event, the kept key's once its run is done. It runs in a
+    thread of its
     own, so the stages have one handler fewer and it never waits for one, and
     a receive always asks for one more event than the stages' free handlers,
     so the blob's event is heard while every other handler is busy. Any other

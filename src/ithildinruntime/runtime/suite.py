@@ -121,6 +121,9 @@ def _built(out: Any) -> tuple[Suite, Any]:
 
     settings = read_settings()
     parts = parts_for(settings, "execution", threading.Event())
+    if parts.unloaded is not None:
+        # No stage table built, so a run would read no strategy and refuse for another reason.
+        raise parts.unloaded
     worker = parts.worker
     clock = parts.clock
     if clock is None or parts.key is None or worker.mode is not Mode.PAPER:
