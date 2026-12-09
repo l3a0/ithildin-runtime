@@ -122,6 +122,14 @@ def lookups(made: SendWorld) -> int:
     return made.log.reads.get("orders", 0)
 
 
+# A pair's in-doubt page: the rule that holds whatever cancel it cannot see, and what replaces it.
+SAFE_RULE = (
+    "where the site shows any leg fully filled, leave the rest to fill. Otherwise cancel each one "
+    "still open"
+)
+REPLACED = "A later page that names the plan's orders replaces this step"
+
+
 def in_doubt_pages(made: SendWorld) -> list[str]:
     return [a.reason for a in made.alarms.alarms if a.cause.startswith("execution.in-doubt:")]
 
@@ -888,10 +896,9 @@ def test_a_lookup_that_halts_with_the_journal_unread_pages_the_order_as_unanswer
     assert "its sending stored at" in page
     assert "The run halts at 2026-11-04 20:45:00 UTC" in page
     if targets is PAIR:
-        # Only the legs' page, sent after any cancel that keeps the pair whole, states the rule.
-        (legs,) = [a.reason for a in made.alarms.alarms if a.cause.startswith("execution.legs")]
-        assert "the platform next sends the page that names the plan's orders" in page
-        assert "fully filled" not in page and "fully filled" in legs
+        # The page's rule holds whatever cancel it cannot see, and the legs' page replaces it.
+        assert SAFE_RULE in page and REPLACED in page
+        assert "the pair is whole" not in page
 
 
 @pytest.mark.parametrize("targets", [SINGLE, PAIR], ids=["one order", "a pair"])
@@ -915,8 +922,8 @@ def test_a_lookup_left_in_doubt_with_the_journal_then_unread_pages_the_order_onc
     assert FIRST in page.split(". ")[0] and "its sending stored at" in page
 
 
-def test_a_pairs_in_doubt_page_leaves_the_step_to_the_legs_page_sent_after_its_cancel() -> None:
-    """The first leg's cancel goes after the in-doubt page, so only the legs' page can name it."""
+def test_a_pairs_in_doubt_page_claims_nothing_the_cancel_after_it_makes_stale() -> None:
+    """The first leg's cancel goes after the in-doubt page, and the legs' page that names it."""
     made = world(
         Faults(orders={SECOND: Late(TRIES + 1)}, cancels={FIRST: CancelFault.LOSE_CONFIRMATION}),
         PAIR,
@@ -925,7 +932,7 @@ def test_a_pairs_in_doubt_page_leaves_the_step_to_the_legs_page_sent_after_its_c
     assert made.states() == {FIRST: "CancelSent", SECOND: "InDoubt"}
     (page,) = in_doubt_pages(made)
     (legs,) = [a.reason for a in made.alarms.alarms if a.cause.startswith("execution.legs")]
-    assert "the platform next sends the page that names the plan's orders" in page
+    assert SAFE_RULE in page and REPLACED in page
     assert "the pair is whole" not in page
     assert "The platform sent or tried to send a cancel of sim-o-1" in legs
 
@@ -1013,7 +1020,7 @@ def test_a_stop_during_the_tries_pages_at_once_and_lets_them_finish(calls: int) 
     assert lookups(made) == TRIES
 
 
-def test_a_stop_page_for_a_pair_carries_the_rule_where_no_later_page_may_come() -> None:
+def test_a_stop_page_for_a_pair_carries_its_rule_where_no_later_page_comes() -> None:
     """The last leg settles accepted, so no page naming the plan's orders follows this one."""
     made = world(Faults(orders={SECOND: Late(2)}), PAIR)
     report = Waits()
@@ -1023,9 +1030,8 @@ def test_a_stop_page_for_a_pair_carries_the_rule_where_no_later_page_may_come() 
     assert made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}
     (page,) = in_doubt_pages(made)
     assert not [a for a in made.alarms.alarms if a.cause.startswith("execution.legs")]
-    assert "Unless the lookups settle it accepted as the plan's last order" in page
-    assert "If that page has not come within 9 minutes of this one" in page
-    assert "Otherwise cancel each one still open at once" in page
+    # No later page comes, and the page's own rule keeps the pair from standing on one leg.
+    assert SAFE_RULE in page and REPLACED in page
 
 
 def test_a_stop_asked_between_two_tries_pages_before_the_next_and_lets_them_finish() -> None:

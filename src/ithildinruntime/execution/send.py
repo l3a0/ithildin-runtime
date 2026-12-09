@@ -1833,12 +1833,10 @@ def _in_doubt_words(
 
     The step comes first: look the order up on the broker's site by its client
     order id, and before the cancel cutoff cancel it if it is open where the
-    plan has one order. A pair's step is left to the page `_failed` sends next,
-    which names every leg once its cancels have gone, since a step here would
-    be read before `_kept_whole` may cancel a leg. Under a stop, which may end
-    the process before that page, a pair's page also gives the rule that holds
-    whatever cancel it cannot see, for use where that page does not come within
-    the stage's bound. The rest says when the
+    plan has one order. A pair gets the rule that holds whatever cancel this
+    page cannot see, since it goes out before `_kept_whole` may cancel a leg
+    and a stop may end the process before any later page. The page that names
+    the plan's orders, where one follows, replaces it. The rest says when the
     run halts, why, and under a stop that the platform sends no later order of
     the plan and cancels the order where a lookup finds it working and its
     partner was not sent. Where no lookup was made, because the journal could not
@@ -1864,21 +1862,14 @@ def _in_doubt_words(
             f"{cutoff:%Y-%m-%d %H:%M} UTC"
         )
     else:
+        names = " and ".join(leg_name(o, o.client_order_id) for o in legs)
         step = (
-            f"On the broker's site, look up {leg_name(order, name)} by its client order id. "
-            "Unless the lookups settle it accepted as the plan's last order, the platform next "
-            "sends the page that names the plan's orders, once any cancel that keeps the pair "
-            "whole has gone, and the step for its pair, where one is owed, opens that page"
+            f"On the broker's site, look up {leg_name(order, name)} by its client order id. For "
+            f"its pair, {names}, where the site shows any leg fully filled, leave the rest to "
+            "fill. Otherwise cancel each one still open, before the platform's cancel cutoff at "
+            f"{cutoff:%Y-%m-%d %H:%M} UTC. A later page that names the plan's orders replaces "
+            "this step"
         )
-        if stopping:
-            # A stop asked during the lookups may end the process before that page, so the
-            # page carries a rule for the pair that holds whatever cancel it cannot see.
-            within = -(-int(BOUND.total_seconds()) // 60)
-            names = [leg_name(o, o.client_order_id) for o in legs]
-            step = (
-                f"{step}. If that page has not come within {within} minutes of this one, follow "
-                f"this rule for the pair. {_by_hand(names, at, unread=True)}"
-            )
     if not looked:
         rest = (
             f"The order {name} may be at the broker, and the send stage made no lookup of it, "
