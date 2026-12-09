@@ -1000,7 +1000,7 @@ def test_a_page_after_the_paths_outage_on_the_first_leg_gives_no_step(monkeypatc
     made = SendWorld(CLOSES)
     made.ready(close_of(FULL), PAIR)
 
-    def send(self, name):
+    def send(self, name, **kwargs):
         raise Outage("the store's own text")
 
     monkeypatch.setattr(OrderPath, "send", send)
@@ -1019,7 +1019,7 @@ def test_a_page_with_no_read_gives_the_step_for_a_first_leg_the_path_calls_lost(
 
     made = SendWorld(CLOSES)
     made.ready(close_of(FULL), PAIR)
-    monkeypatch.setattr(OrderPath, "send", lambda self, name: OrderState.LOST)
+    monkeypatch.setattr(OrderPath, "send", lambda self, name, **kw: OrderState.LOST)
     monkeypatch.setattr(SendStage, "_read", lambda self, said, report: None)
     made.send_attempt()
     page = made.alarms.sent[-1]

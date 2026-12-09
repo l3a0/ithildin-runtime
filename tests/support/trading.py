@@ -387,6 +387,9 @@ class _Report:
     def wait_for_stop(self, timeout: float) -> bool:
         raise AssertionError("the history clock waits for nothing")
 
+    def stopping(self) -> bool:
+        return False
+
 
 __all__ = [
     "CASH",

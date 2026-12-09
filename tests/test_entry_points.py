@@ -396,6 +396,45 @@ def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypat
     assert kept.overdue is SWITCH_CANCEL_LATE
     assert HELD_AFTER == 70.0 and kept.held_after == 70.0
     assert kept.wake_after == 2.0
+    # #580 item 7: execution's loop waits out the send stage's lookups on a stop.
+    from ithildinruntime.execution.retrying import STOP_TIMEOUT
+
+    assert seen["stop_timeout"] == STOP_TIMEOUT == 530.0
+
+
+@pytest.mark.parametrize("component", ["alpha", "cost"])
+def test_every_other_loop_keeps_the_default_stop_timeout(tmp_path, monkeypatch, component) -> None:
+    """#580 item 7 raises execution's alone, since every other unit's docker stop comes first."""
+    from datetime import UTC, datetime
+
+    from ithildinruntime.core import Plan, PlanDecision
+
+    run = Run(tmp_path, tmp_path / "lake")
+    at = datetime(2027, 1, 29, 20, 40, tzinfo=UTC)
+    plan = Plan(
+        format=1,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        mode=Mode.BACKTEST,
+        release=RELEASE,
+        decisions=(PlanDecision(at, (NAME,)),),
+        pings=(),
+    )
+    monkeypatch.setattr(entry, "wait_for_plan", lambda worker: plan)
+    seen: dict = {}
+
+    class Recorder:
+        def __init__(self, **kwargs) -> None:
+            seen.update(kwargs)
+
+        def run(self) -> None:
+            pass
+
+    monkeypatch.setattr(entry, "ReceiveLoop", Recorder)
+    starts = {"alpha": entry.run_alpha, "cost": entry.run_cost}
+    starts[component](run.worker(component))
+    assert seen["component"] == component
+    assert seen["stop_timeout"] == 30.0
 
 
 def test_execution_tells_its_kill_switch_a_holidays_run_holds_no_session(

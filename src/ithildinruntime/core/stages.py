@@ -379,7 +379,13 @@ class StageDecision:
         return self._read_back(stored.counts, kind)
 
     def fresh[T](
-        self, key_of: Callable[[int], str], kind: type[T], entry: T, *, named: bool = True
+        self,
+        key_of: Callable[[int], str],
+        kind: type[T],
+        entry: T,
+        *,
+        named: bool = True,
+        start: int = 1,
     ) -> Own[T]:
         """Store a capture made afresh on every attempt, at the first number its key leaves free.
 
@@ -396,10 +402,13 @@ class StageDecision:
         made once each attempt, such as the broker's read, only a takeover
         that resumes the plan (#211) reaches a number above 1. The takeover of a
         dead runner's stage (#571) reads no broker's account, only its lookups.
+        A capture made many times in one attempt, such as each lookup the send
+        stage makes of an order it just sent, reaches higher numbers, so `start`
+        names the first number to read, and the numbers below it are not read.
         """
         run = self._run
         data = encode_output(kind, OutputFile(self._header(), (entry,), False))
-        for n in range(1, _FRESH + 1):
+        for n in range(start, _FRESH + 1):
             key = key_of(n)
             held = run.storage.find_blob(key)
             self._report()

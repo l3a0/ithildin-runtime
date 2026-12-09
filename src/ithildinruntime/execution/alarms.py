@@ -51,7 +51,12 @@ _LEASE = "Alarms on leases and takeover"
 _FILL = "Alarms on a fill and a quote"
 
 IN_DOUBT = Kind(
-    "execution.in-doubt", _ORDER, "An order first journaled `InDoubt`", EXPLAIN, Clears.BY_MODE
+    "execution.in-doubt",
+    _ORDER,
+    "An order in doubt, once the send stage's lookups of it end"
+    " or another caller first journals it `InDoubt`",
+    STATUS,
+    Clears.BY_MODE,
 )
 UNJOURNALED = Kind(
     "execution.unjournaled",

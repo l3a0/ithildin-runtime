@@ -153,24 +153,39 @@ class Keep:
     stored answer's bytes, and the result and headers that follow, are the
     same whichever attempt or instance asked the broker. `key_of` gives the
     key of the answer numbered `n`, such as `keeper`'s `lookup-<n>.json` under
-    a stage's prefix, or the sync thread's key under its pass's time.
+    a stage's prefix, or the sync thread's key under its pass's time. It
+    remembers the last number it stored at and starts there, so the send
+    stage's late lookups of an order read no key below it.
     """
 
     def __init__(self, decision: StageDecision, key_of: Callable[[int], str]) -> None:
         self._decision = decision
         self._key = key_of
         self._folder = self._key(1).rpartition("/")[0]
+        # The number of the last answer stored, where the next store starts reading.
+        self._last = 1
         # What `quietly` stored, in order, which no read of the store is needed to list.
         self.made: list[BlobRef] = []
 
     def __call__(self, found: OrderLookup) -> BlobRef:
-        return _stored(self._decision, self._key, found, named=True)
+        return self._stored(found, named=True)
 
     def quietly(self, found: OrderLookup) -> BlobRef:
         """Store the answer, listed in the result and named in no header until `listed` names it."""
-        ref = _stored(self._decision, self._key, found, named=False)
+        ref = self._stored(found, named=False)
         if ref not in self.made:
             self.made.append(ref)
+        return ref
+
+    def _stored(self, found: OrderLookup, *, named: bool) -> BlobRef:
+        asked: list[int] = []
+
+        def key_of(n: int) -> str:
+            asked.append(n)
+            return self._key(n)
+
+        ref = _stored(self._decision, key_of, found, named=named, start=self._last)
+        self._last = asked[-1]
         return ref
 
     def listed(self, refs: Sequence[BlobRef]) -> None:
@@ -199,10 +214,15 @@ def keep_at(
 
 
 def _stored(
-    decision: StageDecision, key_of: Callable[[int], str], found: OrderLookup, *, named: bool
+    decision: StageDecision,
+    key_of: Callable[[int], str],
+    found: OrderLookup,
+    *,
+    named: bool,
+    start: int = 1,
 ) -> BlobRef:
     try:
-        return decision.fresh(key_of, OrderLookup, found, named=named).ref
+        return decision.fresh(key_of, OrderLookup, found, named=named, start=start).ref
     except CodecError:
         # Its text quotes a field, and the field came from the broker.
         raise Halt(
