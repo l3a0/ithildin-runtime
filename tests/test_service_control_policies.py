@@ -190,10 +190,11 @@ PROVIDER_WRITES = [
 ]
 # Each role whose trust or policy, rewritten, hands someone a way to act as execution:
 # execution itself, the VM's role that assumes it, and every role that can change what
-# the VM runs or which code it deploys. The plan and drift roles join once they exist. The
+# the VM runs or which code it deploys. The drift role joins them because it reads every
+# root's state, and a rewritten drift role could read what an apply writes there. The
 # image build's role is left out, because the image the VM boots is chosen by tags the
 # account's policy refuses to all but the VM change credential, not by that role.
-ACTS_AS_EXECUTION = ["execution", "vm", "apply", "deploy", "vm-change", "promotion"]
+ACTS_AS_EXECUTION = ["execution", "vm", "apply", "deploy", "vm-change", "promotion", "drift"]
 # A managed policy of the environment's, such as shadow's apply role's VM grants, rewritten
 # by a new default version.
 POLICY_WRITES = ["iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:DeletePolicy"]

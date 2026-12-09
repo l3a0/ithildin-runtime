@@ -72,6 +72,10 @@ module "bucket" {
   off_switch_clearer_arns = [local.owner_role]
   caps_writer_arns        = [local.owner_role]
 
+  # The drift check reads the bucket's settings and no object. infra/paper/bootstrap creates
+  # its role.
+  configuration_reader_arns = ["${local.role}/ithildin-paper-drift"]
+
   # A runtime bucket's lifecycle may do only these three, as design.md's "Rule 1: Object
   # Lock and the lifecycle rules" says: expire heartbeats, expire the noncurrent versions
   # of leases, and abort an unfinished upload.

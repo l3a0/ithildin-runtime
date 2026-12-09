@@ -22,6 +22,10 @@
 # needs an Allow here as well as in the reader's own policy, so cross_account_reads adds one
 # for the keys it names and nothing else.
 #
+# A configuration reader, the drift check's role, is admitted to the bucket and refused every
+# call but the reads of the bucket's own settings and the list of its keys, which S3 asks of a
+# read of whether the bucket exists. So it reads no stored object and changes nothing.
+#
 # The policy is a jsonencode() literal rather than an aws_iam_policy_document, because
 # under tofu test's mock provider that data source returns a random string and no test
 # could read the statements.
@@ -52,6 +56,30 @@ locals {
 
   people = concat(var.owner_principal_arns, var.operator_principal_arns)
 
+  # The only calls a configuration reader may make: the bucket's settings, each of which a
+  # plan of this module reads, and the list of its keys. No action here reads or writes an
+  # object, and each names the bucket alone as its resource.
+  configuration_reads = [
+    "s3:ListBucket",
+    "s3:GetBucketLocation",
+    "s3:GetBucketAcl",
+    "s3:GetBucketCORS",
+    "s3:GetBucketWebsite",
+    "s3:GetBucketVersioning",
+    "s3:GetAccelerateConfiguration",
+    "s3:GetBucketRequestPayment",
+    "s3:GetBucketLogging",
+    "s3:GetLifecycleConfiguration",
+    "s3:GetReplicationConfiguration",
+    "s3:GetEncryptionConfiguration",
+    "s3:GetBucketObjectLockConfiguration",
+    "s3:GetBucketTagging",
+    "s3:GetBucketPolicy",
+    "s3:GetBucketOwnershipControls",
+    "s3:GetBucketPublicAccessBlock",
+    "s3:GetBucketNotification",
+  ]
+
   # A statement refused to every principal but those named. An empty list refuses
   # everyone, since IAM refuses a condition with no values.
   all_but = {
@@ -74,7 +102,9 @@ locals {
         Principal = "*"
         Action    = "s3:*"
         Resource  = [local.bucket_arn, local.objects]
-        Condition = { StringNotLike = { "aws:PrincipalArn" = var.allowed_principal_arns } }
+        Condition = {
+          StringNotLike = { "aws:PrincipalArn" = concat(var.allowed_principal_arns, var.configuration_reader_arns) }
+        }
       },
       {
         Sid       = "RefuseCreateOnlyWritesWithoutIfNoneMatch"
@@ -247,6 +277,16 @@ locals {
         Resource  = [for k in g.keys : "${local.bucket_arn}/${k}"]
       },
     ] if length(g.principal_arns) > 0]),
+    [for s in [
+      {
+        Sid       = "RefuseConfigurationReadersAllButTheSettingsReads"
+        Effect    = "Deny"
+        Principal = "*"
+        NotAction = local.configuration_reads
+        Resource  = [local.bucket_arn, local.objects]
+        Condition = { ArnLike = { "aws:PrincipalArn" = var.configuration_reader_arns } }
+      },
+    ] : s if length(var.configuration_reader_arns) > 0],
   )
 }
 

@@ -67,6 +67,7 @@
         "arn:aws:iam::*:role/ithildin-test-deploy",
         "arn:aws:iam::*:role/ithildin-test-vm-change",
         "arn:aws:iam::*:role/ithildin-test-promotion",
+        "arn:aws:iam::*:role/ithildin-test-drift",
         "arn:aws:iam::*:oidc-provider/token.actions.githubusercontent.com",
         "arn:aws:iam::*:role/OrganizationAccountAccessRole",
         "arn:aws:iam::*:policy/ithildin-test-*"

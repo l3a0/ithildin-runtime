@@ -67,6 +67,7 @@
         "arn:aws:iam::*:role/ithildin-shadow-deploy",
         "arn:aws:iam::*:role/ithildin-shadow-vm-change",
         "arn:aws:iam::*:role/ithildin-shadow-promotion",
+        "arn:aws:iam::*:role/ithildin-shadow-drift",
         "arn:aws:iam::*:oidc-provider/token.actions.githubusercontent.com",
         "arn:aws:iam::*:role/OrganizationAccountAccessRole",
         "arn:aws:iam::*:policy/ithildin-shadow-*"

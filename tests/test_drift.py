@@ -493,3 +493,71 @@ def test_the_error_code_names_the_code_alone(message: str) -> None:
 )
 def test_the_error_code_never_takes_an_account_or_a_name(message: str) -> None:
     assert drift.code(message) == "no error code"
+
+
+# The data bucket admits the drift role to its settings and to no object, and the drift
+# role's own policy asks for the same reads and refuses every object of the bucket.
+BUCKET_POLICIES = {
+    "test": ROOT / "infra/test/tests/test-bucket-policy.json",
+    "shadow": ROOT / "infra/shadow/bucket/tests/shadow-bucket-policy.json",
+    "paper": ROOT / "infra/paper/bucket/tests/paper-bucket-policy.json",
+}
+DRIFT_POLICIES = {
+    "test": TEST_PINNED,
+    **{e: PINNED / e / "drift.json" for e in ("shadow", "paper")},
+}
+
+
+def _reads() -> list[str]:
+    text = (ROOT / "infra/modules/bucket/main.tf").read_text()
+    block = re.search(r"configuration_reads = \[(.*?)\]", text, re.S)
+    assert block is not None
+    return re.findall(r'"([^"]+)"', block.group(1))
+
+
+@pytest.mark.parametrize("environment", sorted(BUCKET_POLICIES))
+def test_each_data_bucket_admits_its_drift_role_to_the_settings_reads_alone(environment) -> None:
+    statements = json.loads(BUCKET_POLICIES[environment].read_text())["Statement"]
+    role = f"arn:aws:iam::000000000000:role/ithildin-{environment}-drift"
+    bucket = f"arn:aws:s3:::ithildin-runtime-{environment}"
+    unlisted = [s for s in statements if s["Sid"] == "RefuseUnlistedPrincipals"][0]
+    assert role in unlisted["Condition"]["StringNotLike"]["aws:PrincipalArn"]
+    (refusal,) = [
+        s for s in statements if s["Sid"] == "RefuseConfigurationReadersAllButTheSettingsReads"
+    ]
+    assert refusal["Effect"] == "Deny"
+    assert refusal["NotAction"] == _reads()
+    assert refusal["Resource"] == [bucket, f"{bucket}/*"]
+    assert refusal["Condition"] == {"ArnLike": {"aws:PrincipalArn": [role]}}
+    # No action the reader keeps reads, writes or lists the versions of an object.
+    assert not [
+        a
+        for a in refusal["NotAction"]
+        if "Object" in a and a != "s3:GetBucketObjectLockConfiguration"
+    ]
+    # No other statement allows the drift role anything.
+    assert not [s for s in statements if s["Effect"] == "Allow" and role in json.dumps(s)]
+
+
+@pytest.mark.parametrize("environment", sorted(DRIFT_POLICIES))
+def test_the_drift_role_reads_the_data_buckets_settings_and_refuses_its_objects(
+    environment,
+) -> None:
+    statements = {
+        s["Sid"]: s for s in json.loads(DRIFT_POLICIES[environment].read_text())["Statement"]
+    }
+    bucket = f"arn:aws:s3:::ithildin-runtime-{environment}"
+    settings = statements["ReadTheStateAndDataBucketsSettings"]
+    assert settings["Action"] == _reads()
+    assert bucket in settings["Resource"]
+    assert statements["RefuseTheDataBucketsObjects"] == {
+        "Sid": "RefuseTheDataBucketsObjects",
+        "Effect": "Deny",
+        "Action": ["s3:*"],
+        "Resource": [f"{bucket}/*"],
+    }
+    # No allow names an object of the data bucket.
+    allowed = [
+        r for s in statements.values() if s["Effect"] == "Allow" for r in s.get("Resource", [])
+    ]
+    assert not [r for r in allowed if r.startswith(f"{bucket}/")]

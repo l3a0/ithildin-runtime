@@ -67,6 +67,7 @@
         "arn:aws:iam::*:role/ithildin-paper-deploy",
         "arn:aws:iam::*:role/ithildin-paper-vm-change",
         "arn:aws:iam::*:role/ithildin-paper-promotion",
+        "arn:aws:iam::*:role/ithildin-paper-drift",
         "arn:aws:iam::*:oidc-provider/token.actions.githubusercontent.com",
         "arn:aws:iam::*:role/OrganizationAccountAccessRole",
         "arn:aws:iam::*:policy/ithildin-paper-*"
