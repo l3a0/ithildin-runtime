@@ -33,10 +33,11 @@ from .reference import SecurityMaster, load_master, load_price_kinds, load_quote
 from .settings import data_settings
 from .source import DAILY, DataSettings, LakeSource, Reading
 from .spikes import largest_multiple, spike_flags
-from .stage import SNAPSHOT, STAGE, DataStage, differences
+from .stage import HANDOFF, SNAPSHOT, STAGE, DataStage, differences
 
 __all__ = [
     "DAILY",
+    "HANDOFF",
     "SNAPSHOT",
     "STAGE",
     "DataSettings",

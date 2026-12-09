@@ -9,7 +9,9 @@ dataclass exception raised inside a `@contextmanager` block comes out as
 `Outage` is a `Halt` on a store that did not answer, whose alarm has already
 been tried. A caller that meets one stops its later reads and writes of the
 store, since each would alarm on the same outage again. The order path still
-tries four writes after one, as the class says.
+tries four writes after one, as the class says. Data's stage reads its
+capture after one on its claim or on a standby's read of the result, and
+stores it or holds it unstored.
 
 `Stopped` derives from `BaseException`, as `KeyboardInterrupt` does, so an
 `except Exception` inside a handler cannot turn a stop into a halt. A stop says
@@ -61,7 +63,9 @@ class Outage(Halt):
     its words to the halt.
     A halt on an entry the journal did not take after a broker's answer, while
     that answer is held only in memory, is not one, because only the process
-    that got it holds it.
+    that got it holds it. Data's stage reads its capture after one on its claim
+    or on a standby's read of the result, and stores it or holds it unstored,
+    because a snapshot not taken at the decision cannot be taken later.
 
     `after_call` is true on one raised after a broker's call went out, as a
     cancel's lookup raises when the store refuses its capture, so a page can say

@@ -574,8 +574,9 @@ def test_12_the_loops_report_runs_after_each_call_the_stages_read_makes(
     made, _ = stage(lake, tmp_path, live=bucket)
     reports = Reports()
     made(Item(AT, "data"), reports)
-    # Two listings, four downloads and two calls of marketlake's reader, beside the stage's own two.
-    assert len(bucket.lists) + len(bucket.reads) + 2 + 2 == reports.count == 10
+    # Two listings, four downloads and two calls of marketlake's reader, beside the stage's own
+    # three: after its claim, after its read and after its store.
+    assert len(bucket.lists) + len(bucket.reads) + 2 + 3 == reports.count == 11
 
 
 def test_33_a_reading_and_the_log_carry_the_load_and_the_lag(
@@ -809,7 +810,8 @@ def test_31_what_a_later_listing_does_and_does_not_explain(
     assert two(snap, replace(snap, segments=snap.segments[1:])) == "These differ: segments"
     later = replace(snap, quotes_read_at=snap.quotes_read_at + MINUTE)
     assert two(snap, later) == (
-        "Only the read time or the clock's reading differs, as on a redelivery after a crash"
+        "Only the read time or the clock's reading differs, as on a redelivery after a crash, "
+        "or a standby's read after the claim's holder took past the handoff"
     )
     # The clock's fault is named beside the segments, so the listing explains nothing.
     past = replace(more, clock=slow(AT))

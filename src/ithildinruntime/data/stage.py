@@ -1,8 +1,12 @@
 """Data's stage: wait for the decision time, read the snapshot, store it, then judge it.
 
 `data` is a capturing stage that reads no other stage's result, so the receive
-loop hands it every decision the moment the plan exists, side by side. Its
-handler does five things, in order.
+loop hands it every decision the moment the plan exists, side by side. No event
+starts it, so every instance of the data worker waits for each decision, and
+all of them wake at its time together. A capture holds its own read time, so
+two instances that both read would store two captures that differ, and the
+second would page. So one instance reads and the others stand by, as step 2
+says. Its handler does six things, in order.
 
 1. **It waits for the decision time** through `Clock.wait_until`, handing the
    loop's `report` along, so a wall clock keeps the heartbeat beating while
@@ -11,7 +15,28 @@ handler does five things, in order.
    handler lets through. The loop then stores nothing for the decision, and
    nothing is written before the wait, so a later check that finds no result
    stored starts the decision again safely.
-2. **It reads the snapshot** through `LakeSource`. A read that cannot give a
+2. **It claims the decision**, through `Storage.claim` at `data/claim.json`
+   with a token drawn for the call, so one call alone holds it. The call
+   that holds it goes on to step 3. A call that finds another's claim stands
+   by: it waits on the clock until `HANDOFF` past the decision time, and then
+   returns data's result for the decision where one is stored, reading and
+   storing nothing, because the loop keeps what is stored. Where none is
+   stored by then, the claim's holder died or is slow, so the call claims
+   again at `claim.attempt-2.json`, and so on, so that of several standbys
+   one alone reads. The one that holds the later claim waits until the
+   decision time again, which sets a history clock's read time back, and
+   goes on to step 3 as a redelivery does. The others stand by for another
+   `HANDOFF`. A stop ends the wait with `Stopped`, as in step 1, since the
+   call has stored nothing of its own. Where S3 does not answer the claim,
+   the call goes on to step 3 all the same, because a snapshot not taken at
+   the decision cannot be taken later. Where S3 does not answer a standby's
+   read of the result, the standby waits until the decision time again, as a
+   later claim's holder does, and goes on to step 3. The price is twofold. A
+   decision whose holder dies after its claim gets its result `HANDOFF` late,
+   and a restarted process that finds its own earlier claim waits the same,
+   since the token tells no process apart. An outage costs at most one more
+   capture for each data instance, each of which pages.
+3. **It reads the snapshot** through `LakeSource`. A read that cannot give a
    snapshot raises `Halt`, which the loop stores as data's result. The read
    comes before the store, so it halts this way even when a redelivery finds
    a first capture already stored. Settings that could not be built from the
@@ -21,8 +46,8 @@ handler does five things, in order.
    reading then names each blob besides the lake that shaped it, which the
    snapshot's header names in its inputs, and why any of them halts the
    decision, which holds whichever capture counts, because a redelivery reads
-   the same blobs. Step 5 says which of them the result names.
-3. **It stores the snapshot** through `core.Storage`'s rule for a capturing
+   the same blobs. Step 6 says which of them the result names.
+4. **It stores the snapshot** through `core.Storage`'s rule for a capturing
    stage. The first capture wins, and a later read that differs, even only in
    its read time, is stored under its own attempt number, which alarms. The
    alarm's reason names what differs: the header's format, release,
@@ -31,13 +56,14 @@ handler does five things, in order.
    provisional mark or read of the record of splits, and whether the clock
    was past a bound, or says that a capture holds other than one
    snapshot, that the first capture is no snapshot the codec reads, or that only
-   the read time or the clock's reading differs, as on a redelivery after a crash.
+   the read time or the clock's reading differs, as on a redelivery after a crash,
+   or a standby's read after the claim's holder took past the handoff.
    Where only the segments and their rows differ, the later capture names one
    the first lacks, and every segment both name kept its version and SHA-256,
    it says so, and that a later listing adds them where it names all the first does.
    It names no cause beyond that, because the same difference can come from a
    restatement by marketlake, a nightly upload or a redeploy.
-4. **It judges the snapshot that counts.** That is the read just made, unless
+5. **It judges the snapshot that counts.** That is the read just made, unless
    an earlier capture of the decision is stored, in which case it is that
    first capture, because every later stage reads it. A first capture that
    cannot be read to judge it halts, and so does one that holds other than
@@ -55,7 +81,7 @@ handler does five things, in order.
    close below its bar's low, halts nothing. Its flag stays in the stored snapshot beside the
    price, monitoring pages the owner once per flag, and the decision
    trades on the price as it arrived.
-5. **It returns the result**, which the loop stores last. The result lists
+6. **It returns the result**, which the loop stores last. The result lists
    the snapshot that counts first, and the attempt that differed after it.
    Its header names the blobs that shaped the snapshot that counts, and the
    later read's blobs wherever any of them halts the decision.
@@ -64,8 +90,9 @@ handler does five things, in order.
 from __future__ import annotations
 
 import dataclasses
+import secrets
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 from ithildinruntime.core import (
@@ -77,28 +104,39 @@ from ithildinruntime.core import (
     DecisionResult,
     Halt,
     InstrumentId,
+    Outage,
     OutputFile,
     Progress,
     Snapshot,
     StageKind,
     Storage,
     attempt_key,
+    capture_claim_key,
     clock_faults,
     decode_output,
+    encode,
     encode_output,
     output_key,
+    result_key,
     sha256_of,
 )
 
 from .source import Reading, judge
 
-__all__ = ["COMPARED", "SNAPSHOT", "STAGE", "DataStage", "Source", "differences"]
+__all__ = ["COMPARED", "HANDOFF", "SNAPSHOT", "STAGE", "DataStage", "Source", "differences"]
 
 STAGE = DATA_STAGE
 SNAPSHOT = SNAPSHOT_OUTPUT
 # The format of data's snapshot file and result header.
 _FORMAT = 5
 _READ_TIME = datetime(2000, 1, 1, tzinfo=UTC)
+# How long past the decision time a call that finds another's claim stands by before it reads.
+# Shadow's captures took 12 to 13 seconds from the decision time to the stored result on
+# each of 2026-12-03, 12-04, 12-07 and 12-08, read from S3's time on data/result.json, so this
+# is about 4.6 times the slowest. 2026-12-02's result was stored 67 minutes after its
+# decision, so its time measures something other than a capture's.
+HANDOFF = timedelta(seconds=60)
+_CLAIM_FORMAT = 1
 # The fields of a snapshot `differences` compares by value, besides its bars, which it
 # compares without their read time. The rest are the decision time, which a key names, the
 # quotes' read time and the clock, which `differences` reads as a redelivery's.
@@ -114,6 +152,14 @@ COMPARED = (
     "provisional",
     "splits",
 )
+
+
+@dataclasses.dataclass(frozen=True)
+class _Claim:
+    """A call's claim on a decision's capture. `token` is drawn for each call."""
+
+    format: int
+    token: str
 
 
 class _Item(Protocol):
@@ -140,7 +186,7 @@ class DataStage:
     `source` is the read, or the `Halt` that refused its settings, which every
     decision then raises. Its reading's `inputs` are the blobs besides the lake
     that shaped it, which the snapshot's header names, and the result's where
-    that snapshot counts, as step 5 of the module's docstring says.
+    that snapshot counts, as step 6 of the module's docstring says.
     """
 
     def __init__(
@@ -171,6 +217,8 @@ class DataStage:
         if isinstance(source, Halt):
             # Decisions run side by side, and a raised exception gains its own traceback.
             raise Halt(source.reason)
+        if (stored_result := self._stand_by(at, report)) is not None:
+            return stored_result
         reading = source.read(at, report)
         report()
         header = BlobHeader(
@@ -219,6 +267,46 @@ class DataStage:
             inputs = _counted_inputs(stored.counts, first, reading)
             header = dataclasses.replace(header, inputs=inputs)
         return DecisionResult(header=header, outputs=outputs, halt=halt)
+
+    def _stand_by(self, at: datetime, report: Progress) -> DecisionResult | None:
+        """Claim the decision, or stand by while another call reads, as step 2 says.
+
+        It returns the stored result a standby finds, and `None` where this
+        call is to read, having waited until the decision time again. Each
+        handoff that finds no result opens the next claim, so of two standbys
+        whose holder died, one reads and the other stands by again.
+
+        S3 not answering the claim or the standby's read of the result means
+        this call reads all the same. A snapshot not taken at the decision
+        cannot be taken later, and `Storage.put` holds a capture S3 does not
+        store, so the outage costs at most one more capture for each data
+        instance, each of which pages.
+        """
+        attempt = 1
+        while True:
+            key = capture_claim_key(self._deployment, self._run, at, STAGE, attempt)
+            claim = _Claim(_CLAIM_FORMAT, secrets.token_hex(16))
+            try:
+                claimed = self._storage.claim(key, encode(claim))
+            except Outage:
+                claimed = True
+            report()
+            if claimed:
+                if attempt > 1:
+                    self._clock.wait_until(at, report)
+                return None
+            self._clock.wait_until(at + HANDOFF * attempt, report)
+            try:
+                found = self._storage.read_result(
+                    result_key(self._deployment, self._run, at, STAGE), at
+                )
+            except Outage:
+                self._clock.wait_until(at, report)
+                return None
+            report()
+            if found is not None:
+                return found
+            attempt += 1
 
 
 def _counted_inputs(counts: BlobRef, first: Sequence[bytes], reading: Reading) -> dict[str, str]:
@@ -323,7 +411,10 @@ def differences(first: bytes, later: bytes, *, measured: bool) -> str:
         snapshot.append("whether the clock was past a bound")
     named = ", ".join(header + snapshot)
     if not named:
-        return "Only the read time or the clock's reading differs, as on a redelivery after a crash"
+        return (
+            "Only the read time or the clock's reading differs, as on a redelivery after a crash, "
+            "or a standby's read after the claim's holder took past the handoff"
+        )
     if not header and set(snapshot) <= {"segments", "rows"}:
         return f"These differ: {named}{_listings(a, b)}"
     return f"These differ: {named}"
