@@ -123,8 +123,7 @@ class Clock(Protocol):
         on its timer's interval, so the receive loop reads a handler that is
         waiting for its decision time as one that is not hung. A stop asked
         while it waits raises `Stopped` at once, so a handler calls this only
-        before it has written anything, or, in `stand_by`, after its claim alone.
-        A wait that finds the clock already at
+        before it has written anything. A wait that finds the clock already at
         `at` returns whether or not a stop was asked.
         """
         ...

@@ -1820,13 +1820,8 @@ describes, and [#237](https://github.com/l3a0/ithildin-runtime/issues/237) build
 7. **Stopping drains the pool.** When the host stops the container, the loop
    stops receiving and lets each handler finish within the unit's stop
    timeout, beating while every busy handler reports, or whatever they do while the process holds a halt or a capture S3 has not stored. A loop that ends on a failure drains the same way.
-   1. A stop ends a handler's wait on the clock at once, so a handler waits that way only before it has written anything, as data's does for its decision time. There are three exceptions.
-      1. The send stage's wait on a live runner's claim, as [Who takes over a dead send stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says.
-      2. A takeover's wait on the account's lease another handler holds, as the same section says.
-      3. A standby's wait in data's stage and in execution's read after the close, while another call holds the decision's claim, as [How a component learns of a change](#how-a-component-learns-of-a-change) says.
-
-      Each wait sends nothing and cancels nothing. Before the send stage's two waits a handler has written only the answers the journal was owed and a loss stop's firing, which a rerun finds stored and does not repeat. Before a standby's wait it has written only its claim, which a rerun finds and stands by on as on any other call's. It stores no result, not even a halt, because a stop is no fault in the decision, and any message the handler holds returns to the queue. A check, on another instance or when this one next starts, starts the decision again where it finds no result stored for it. The price is a decision due within the stop timeout, which this instance could have finished.
-   2. A handler that has written anything, a send stage's claim included, gets the stop timeout, apart from the three waits that item 1 names. A progress report never ends a handler on a stop, because that could fall between a broker's answer and its journal entry. `tests/test_stop_rule.py` lists the modules that wait on the clock, so a stage that adds a wait meets this rule in review.
+   1. A stop ends a handler's wait on the clock at once, so a handler waits that way only before it has written anything, as data's does for its decision time, and as a standby does while another call holds the decision's claim, as [How a component learns of a change](#how-a-component-learns-of-a-change) says. There are two exceptions, both in the send stage, as [Who takes over a dead send stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says: its wait on a live runner's claim, and a takeover's wait on the account's lease another handler holds. Each wait sends nothing and cancels nothing, and before it has written only the answers the journal was owed and a loss stop's firing, which a rerun finds stored and does not repeat. It stores no result, not even a halt, because a stop is no fault in the decision, and any message the handler holds returns to the queue. A check, on another instance or when this one next starts, starts the decision again where it finds no result stored for it. The price is a decision due within the stop timeout, which this instance could have finished.
+   2. A handler that has written anything, a send stage's claim included, gets the stop timeout, apart from the two waits that item 1 names. A progress report never ends a handler on a stop, because that could fall between a broker's answer and its journal entry. `tests/test_stop_rule.py` lists the modules that wait on the clock, so a stage that adds a wait meets this rule in review.
    3. A message whose handler did not finish, or whose item ended with no
       result stored or held, returns to the queue, and an execution send stage left unfinished is taken over as [Who takes over a dead send
       stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says.
@@ -2446,8 +2441,12 @@ by S3's time on the close's files of 2026-12-04, 12-07 and 12-08. Paper's
 broker is Alpaca, whose calls each end within 20 seconds, so the five reads
 alone may take 100 seconds. This doc proposes a handoff of 5 minutes,
 `HANDOFF` in `execution/close.py`, three times that, until the owner rules.
-A holder that dies makes only the run's stop later, and its stall pages an
-hour after the close. Where S3 does not answer the claim, the call reads, as
+It also covers a few lookups of orders the broker no longer lists while S3
+answers. A holder slowed by S3's retries can pass it, and then a second read
+pages as a later capture beside `storage.outage`. A holder that dies makes
+the close's result, and the daily report that reads it, five minutes later.
+Both still land before the run's stop, which waits for the outcome match 30
+minutes after the close. Where S3 does not answer the claim, the call reads, as
 every instance did before the claim, because a halt would leave the day
 unchecked until the next recover.
 

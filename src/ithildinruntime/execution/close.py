@@ -101,8 +101,10 @@ READ_AFTER = timedelta(minutes=5)
 # reads. Shadow's reads took about a second: on 2026-12-04, 12-07 and 12-08 both captures,
 # `after_close.json` and the result carry S3's time 21:05:01 or 21:05:02 UTC. Paper's broker is
 # Alpaca, whose calls each end within `CALL_DEADLINE`, 20 seconds, so the five reads alone may
-# take 100 seconds, and this is three times that. A holder that dies makes only the run's stop
-# this much later, and its stall pages an hour after the close.
+# take 100 seconds, and this is three times that, which also covers a few lookups while S3
+# answers. A holder that dies makes the close's result, and the daily report that reads it, this
+# much later. Both still land before the run's stop, which waits for the outcome match 30 minutes
+# after the close, and a test holds `READ_AFTER` and this inside those 30 minutes.
 HANDOFF = timedelta(minutes=5)
 
 

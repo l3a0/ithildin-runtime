@@ -4,13 +4,11 @@
 for the decision, as docs/design.md's `### How a component learns of a change`
 says in item 7. A handler that had already written, such as a send stage
 between two orders, would be cut off there. So a stage may wait on the clock
-only before it writes, with three exceptions. Two are in the send stage: its
-wait on a live runner's claim, and a takeover's wait on the account's lease
-another handler holds. Each sends nothing and has written only what a rerun
-repeats safely. The third is a standby's wait in `core.stand_by`, which data's
-stage and the read after the close call, and which has written only its claim,
-which a rerun finds and stands by on. Each module that waits is listed here,
-where a change that adds one meets the rule in review. The list names modules and not
+only before it writes, with two exceptions in the send stage: its wait on a
+live runner's claim, and a takeover's wait on the account's lease another
+handler holds. Each sends nothing and has written only what a rerun repeats
+safely. Each module that waits is listed here, where a change that adds one
+meets the rule in review. The list names modules and not
 the order of their calls, so each listed stage's own tests hold that it waits
 first.
 """
@@ -28,7 +26,8 @@ SOURCE = Path(__file__).resolve().parent.parent / "src" / "ithildinruntime"
 MAY_USE = {
     # Data, recover and send each wait for the decision time before they read or write anything,
     # and the read after the close waits for the session's close the same way. A standby in
-    # `core.stand_by`, which data and the read after the close call, waits after its claim alone.
+    # `core.stand_by`, which data and the read after the close call, waits while another call's
+    # claim stands, having written nothing, and a test below holds that no other code there waits.
     "wait_until": {
         "core/stages.py",
         "data/stage.py",
@@ -157,3 +156,20 @@ def test_the_send_stage_ends_on_a_stop_only_inside_its_two_waits(wait: str) -> N
     }
     assert _counted(waits[wait], names, tree) >= 2
     assert _counted(tree, names) == sum(_counted(node, names, tree) for node in waits.values())
+
+
+def test_core_stages_waits_on_the_clock_only_inside_stand_by() -> None:
+    """`core/stages.py` also holds `StageDecision`, which writes, so it waits in `stand_by` alone.
+
+    A standby waits while another call's claim stands, having written nothing.
+    The holder of a later claim waits only until `start`, which has passed.
+    """
+    tree = ast.parse((SOURCE / "core" / "stages.py").read_text())
+    names = {"wait_until"}
+    (standby,) = (
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name == "stand_by"
+    )
+    assert _counted(standby, names, tree) >= 1
+    assert _counted(tree, names) == _counted(standby, names, tree)

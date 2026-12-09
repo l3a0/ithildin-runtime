@@ -86,10 +86,9 @@ class Stopped(BaseException):
 
     When a stop was asked, the loop stores nothing for the decision and returns
     any message the handler holds to the queue. A clock's wait raises it, and a
-    handler waits that way only before it has written anything. The three exceptions
-    are the send stage's wait on a live runner's claim, a takeover's wait on the
-    account's lease, which raise it too, and a standby's wait in `stand_by`, which
-    has written only its claim.
+    handler waits that way only before it has written anything. The two exceptions
+    are the send stage's wait on a live runner's claim and a takeover's wait on the
+    account's lease, which raise it too.
     """
 
 

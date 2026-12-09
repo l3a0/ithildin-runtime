@@ -57,6 +57,7 @@ from ithildinruntime.journal import TakeoverEntry
 from ithildinruntime.runtime.deployment import stage_table
 from ithildinruntime.runtime.execution_worker import CLOSE_ROW, RECOVER_ROW
 from ithildinruntime.runtime.loop import Item
+from ithildinruntime.runtime.supervisor.deadline import IN_FLIGHT_AFTER_CLOSE
 from tests.support import gates
 from tests.support.order_world import order
 from tests.support.recover_world import HASHES, RecoverWorld, Waits
@@ -276,7 +277,7 @@ def test_a_standby_after_a_holder_that_stored_its_capture_pages_a_crash_or_a_slo
     )
 
 
-def test_a_stop_during_the_standbys_wait_ends_it_having_written_only_its_claim() -> None:
+def test_a_stop_during_the_standbys_wait_ends_it_having_written_nothing() -> None:
     world, _ = traded((5, GLD, MOC))
     world.store.put(claim(world), b'{"format":1,"token":"another holder"}')
     start = close_of(DAYS[1]) + READ_AFTER
@@ -314,6 +315,11 @@ def test_s3_not_answering_the_claim_still_reads() -> None:
 def test_the_handoff_outlasts_three_times_the_five_reads_at_the_brokers_call_deadline() -> None:
     # Shadow's reads took about a second. Paper's broker may take CALL_DEADLINE on each of five.
     assert HANDOFF >= 3 * 5 * timedelta(seconds=CALL_DEADLINE)
+
+
+def test_a_dead_holders_standby_reads_before_the_outcome_match_lets_the_run_stop() -> None:
+    # So a holder that dies delays the close's result and not the run's stop or its stall page.
+    assert READ_AFTER + HANDOFF < IN_FLIGHT_AFTER_CLOSE
 
 
 # What halts it

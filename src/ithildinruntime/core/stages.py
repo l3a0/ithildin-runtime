@@ -94,9 +94,9 @@ def stand_by(
     time back, and reads as a redelivery does. The others stand by until
     `handoff` times the attempt past `start`.
 
-    A stop ends a standby's wait with `Stopped`, although its claim is
-    written, because a rerun finds that claim and stands by on it as on any
-    other. S3 not answering the claim or the standby's read of the result means
+    A stop ends a standby's wait with `Stopped`, as any wait before a write,
+    because the claim it waits on is another call's and it has written
+    nothing. S3 not answering the claim or the standby's read of the result means
     this call reads all the same. A capture not taken when it is due may not
     be taken later, and `Storage.put` holds a capture S3 does not store, so
     the outage costs at most one more capture for each instance, each of which
