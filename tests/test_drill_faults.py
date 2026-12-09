@@ -10,12 +10,15 @@ pages that follow, and the lookup that settles the cancel once the fault ends.
 from __future__ import annotations
 
 import json
+import tomllib
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
+import ithildinruntime
 from ithildinruntime.core import (
     CANCEL_LIMIT,
     PORTFOLIO_STAGE,
@@ -44,6 +47,7 @@ from ithildinruntime.core import (
     order_id,
     result_key,
     sha256_of,
+    strategy_halts_prefix,
 )
 from ithildinruntime.execution.account import broker_at
 from ithildinruntime.execution.brokers.faults import (
@@ -68,7 +72,7 @@ from ithildinruntime.runtime.supervisor.deadline import DAY_ORDER_WINDOW
 from ithildinruntime.runtime.supervisor.match import RETIRING, Match
 from tests.support import gates
 from tests.support.order_world import order
-from tests.support.send_world import CHAN, SendWorld
+from tests.support.send_world import CHAN, SendWorld, strategy
 from tests.support.sim_world import (
     ACCOUNT,
     DEPLOYMENT,
@@ -102,9 +106,17 @@ def stamp(at: datetime) -> str:
     return at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-# A market order of a decision before close−20, which the window's drill rests unfilled.
+# The market order of the decision at close−40, the session's last for the day, which the
+# window's drill rests unfilled.
 WINDOW_DECIDED = CLOSE - timedelta(minutes=40)
 NEXT, NEXT_SECOND = order_id(CHAN, WINDOW_DECIDED, 1), order_id(CHAN, WINDOW_DECIDED, 2)
+
+
+# The drill strategy's `[execution]`: a market order for the day before close−20, and a
+# market-on-close order from it.
+DRILL_EXECUTION = (
+    '[execution]\norder = "market"\nclose_order = "market_on_close"\nclose_minutes = 20\n'
+)
 
 
 def rests(orders: object) -> bytes:
@@ -860,3 +872,54 @@ def test_the_window_drill_pages_once_the_rested_orders_window_runs_out(
     made.clock.at = close_of(after(FULL)) + timedelta(minutes=1)
     made.recover()
     assert made.view().orders[NEXT].state is OrderState.EXPIRED
+
+
+# Each case: whether the blob rests close−40's order, the share held before it, the target at
+# close−20, and how many more shares close−20's halt says it needs, or `None` where it halts not.
+@pytest.mark.parametrize(
+    ("rested", "held", "wanted", "needs"),
+    [(False, 0, 0, None), (True, 0, 0, "-1"), (True, 0, 1, None), (True, 1, 1, "1")],
+    ids=["filled", "rested-buy", "rested-buy-target-holds", "rested-sale"],
+)
+def test_the_window_drills_rested_order_halts_the_next_send_only_where_its_target_moves(
+    rested: bool, held: int, wanted: int, needs: str | None
+) -> None:
+    """The runbook's steps: the decision after close−40's rested order halts in the send stage.
+
+    The order is still open at close−20, and the strategy needs another quantity of GLD
+    where its alternating target moves, so `plan_orders` halts the decision, though the
+    outcome match's halt of the strategy stands. That halt pages as a stored halt, which
+    is why the drill rests close−40's order, the session's last market order for the day.
+    A full day rests a buy and a half day a sale, so the halt needs -1 or 1 more.
+    """
+    faults = read_drill(rests({NEXT: "fill_none"})) if rested else Faults()
+    made = SendWorld(CLOSES, faults=faults, strategies=(strategy(execution=DRILL_EXECUTION),))
+    if held:
+        made.ready(WINDOW_DECIDED - timedelta(minutes=20), {CHAN: {GLD: held, USO: 0}})
+        assert made.send_stage().halt is None
+    made.ready(WINDOW_DECIDED, {CHAN: {GLD: 1 - held, USO: 0}})
+    assert made.send_stage().halt is None
+    assert made.view().orders[NEXT].intent.type is OrderType.MARKET
+    # The outcome match halts the strategy once the rested order's window runs out.
+    made.store.put(strategy_halts_prefix(ACCOUNT, CHAN) + "a-b-1-1.json", b"{}")
+    made.ready(DECIDED, {CHAN: {GLD: wanted, USO: 0}})
+    # Recover's read journals the fill unless the blob rested the order.
+    assert made.view().orders[NEXT].state is (
+        OrderState.ACKNOWLEDGED if rested else OrderState.FILLED
+    )
+    halt = made.send_stage().halt
+    # No case plans an order at close−20. The strategy's halt stops the filled case, the send
+    # stage's halt stops the rested ones, and a target that holds needs none.
+    assert order_id(CHAN, DECIDED, 1) not in made.view().orders
+    if needs is None:
+        assert halt is None
+        return
+    assert halt is not None
+    assert f"{CHAN} has an open order in {GLD} and needs {needs} more" in halt.reason
+
+
+def test_the_drill_strategys_execution_is_the_one_these_tests_send_with() -> None:
+    """The rested order's send test sends as `drill_rest` does, so its `[execution]` is theirs."""
+    path = Path(ithildinruntime.__file__).parent / "strategies" / "drill_rest.toml"
+    section = tomllib.loads(path.read_text())["execution"]
+    assert section == tomllib.loads(DRILL_EXECUTION)["execution"]
