@@ -1872,7 +1872,7 @@ Only a unit that runs a container has a folder under `/run/ithildin/stops/`, nam
 
 #### Read a component that reached its restart cap
 
-A page titled "<component> reached its restart cap, and trading halts" says a component the order path depends on restarted past its cap across its instances, or that none of its instances runs. The host's handler stored the run's halt, so no new order goes out for the rest of the session, and cancels still do, as [What reaching a component's restart cap does](architecture/07-deployment.md#what-reaching-a-components-restart-cap-does) says. Take three steps.
+A page titled `<component> reached its restart cap, and trading halts` says a component the order path depends on restarted past its cap across its instances, or that none of its instances runs. The host's handler stored the run's halt, so no new order goes out for the rest of the session, and cancels still do, as [What reaching a component's restart cap does](architecture/07-deployment.md#what-reaching-a-components-restart-cap-does) says. Take three steps.
 
 1. **Read what the handler stored,** from the laptop, with `ithildin halt explain --account <account>`. It names the run's halt and, beside it, each component's count, its cap, how many of its instances still ran and its last exit.
 2. **Read why it crashed,** on the VM, as [Read a unit that failed or reached its start limit](#read-a-unit-that-failed-or-reached-its-start-limit) says, for each unit the page names.
