@@ -26,11 +26,14 @@ GLD = 2006-04-26
 USO = 2006-04-26
 
 # The oldest quote and the widest spread, chan_bollinger's values, which this
-# file must match. #583 counted them at the drill's 18 decision times, 10:00 to
-# 15:40, over 20 readable sessions, exploratory, at
+# file must match. #583 counted them at the 18 decision times #578 plans for
+# this strategy, 10:00 to 15:40, over 20 readable sessions, exploratory, at
 # https://github.com/l3a0/ithildin-runtime/issues/583#issuecomment-7534676398.
 # 180 seconds refused none. A spread of 0.001 refused USO quotes at 10:00,
-# 10:20, 11:00 and 12:40, and the owner raised it to 0.002, which refused none.
+# 10:20, 11:00 and 12:40, and the owner raised it to 0.002, which refused none,
+# at https://github.com/l3a0/ithildin-runtime/issues/583#issuecomment-7537738765.
+# The file writes one spread for both instruments, so GLD, the one this strategy
+# orders, moves to 0.002 too, though every refusal was USO's.
 [data.quotes]
 max_age_seconds = 180
 max_spread_share = 0.002

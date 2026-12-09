@@ -94,9 +94,10 @@ def test_1_chans_file_holds_the_ruled_settings() -> None:
 
 
 def test_1_the_drill_and_chans_files_agree_so_a_deployment_of_both_builds() -> None:
-    """Shadow and paper run the drill, and `chan_bollinger` returns beside it under #561."""
+    """Data halts a deployment whose strategies write different quote maxima for one instrument."""
     strategies = load_strategies(STRATEGIES, ["chan_bollinger", "drill_rest"])
     made = data_settings(strategies)
+    # The owner's age on #133, and the spread the owner raised on #583.
     assert made.quotes == {i: QuoteLimits(180, Decimal("0.002")) for i in (GLD, USO)}
 
 
