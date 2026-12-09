@@ -3195,7 +3195,7 @@ def test_a_handlers_report_reads_the_stop_and_cannot_ask_it(tmp_path) -> None:
     entered = threading.Event()
 
     def alpha(item: Item, report: Progress):
-        seen.append((report, report.wait_for_stop(0)))
+        seen.append((report, report.wait_for_stop(0) or report.stopping()))
         entered.set()
         assert report.wait_for_stop(10)
         raise Stopped("asked to stop")
@@ -3207,7 +3207,12 @@ def test_a_handlers_report_reads_the_stop_and_cannot_ask_it(tmp_path) -> None:
     report, asked_first = seen[0]
     assert asked_first is False
     for offered in (report, Progress):
-        assert [name for name in dir(offered) if not name.startswith("_")] == ["wait_for_stop"]
+        # Two reads of the stop, and nothing that asks for one.
+        assert [name for name in dir(offered) if not name.startswith("_")] == [
+            "stopping",
+            "wait_for_stop",
+        ]
     made.stop()
     thread.join(5)
     assert not thread.is_alive() and not failures and report.wait_for_stop(0) is True
+    assert report.stopping() is True

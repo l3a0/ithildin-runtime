@@ -151,6 +151,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import NO_SITE, site_step
 from ithildinruntime.data.reference import QuoteKinds
 from ithildinruntime.data.splits import SplitRecord
+from ithildinruntime.execution.retrying import STOP_TIMEOUT
 from ithildinruntime.execution.runner import Runner
 from ithildinruntime.monitoring import LoadFinding
 
@@ -374,6 +375,9 @@ def _serve(
         beat=worker.beat,
         pool_size=worker.pool_size,
         stop_key=run_stop_key(worker.deployment, plan.run),
+        # Execution's send stage may be looking up its own unanswered order when a stop comes,
+        # so its loop waits that out, and every other loop takes the default.
+        stop_timeout=STOP_TIMEOUT if component == "execution" else 30.0,
         kept=None if kept_for is None else kept_for(),
         beside=None if beside_for is None else beside_for(),
     )

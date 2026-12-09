@@ -64,16 +64,24 @@ FILES = {
 
 
 class Waits:
-    """The report a handler is handed, which no stop ends."""
+    """The report a handler is handed, which no stop ends.
+
+    `stopped` is what `stopping` answers, which a test sets to ask a stop that
+    no wait reads.
+    """
 
     def __init__(self) -> None:
         self.reports = 0
+        self.stopped = False
 
     def __call__(self) -> None:
         self.reports += 1
 
     def wait_for_stop(self, timeout: float) -> bool:
         raise AssertionError("a clock in a test waits for nothing")
+
+    def stopping(self) -> bool:
+        return self.stopped
 
 
 class Polls(Waits):

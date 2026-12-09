@@ -137,12 +137,21 @@ RESTARTS: Mapping[str, int] = {
 }
 
 # The exit codes `runtime/entry.py`'s docstring says a restart would only repeat.
-_PREVENT = {"supervisor": "2 3 4 5 6", "worker": "2 6", "forwarder": "2"}
+_PREVENT = {"supervisor": "2 3 4 5 6", "worker": "2 6", "execution": "2 6", "forwarder": "2"}
 
 # How long systemd waits for a unit to stop. The supervisor's halts at its stop can each take
 # about 24 seconds with the store down, one per strategy and one for the run, so 10 minutes
 # covers 24 strategies, past the ten the design promises a deployment.
-STOP_TIMEOUTS: Mapping[str, int] = {"supervisor": 600, "worker": 300, "forwarder": 60}
+# Execution's covers its receive loop's own stop timeout, `execution.retrying.STOP_TIMEOUT`,
+# which waits out the send stage's lookups of its own unanswered order, then the loop's last
+# wait on its pages and `_STOP_MARGIN`. It stays at or under the supervisor's, so `STOP_WAITS`
+# does not move.
+STOP_TIMEOUTS: Mapping[str, int] = {
+    "supervisor": 600,
+    "execution": 600,
+    "worker": 300,
+    "forwarder": 60,
+}
 # The seconds `docker stop` waits before it kills, short of systemd's own timeout.
 _STOP_MARGIN = 30
 # The seconds the stop timer's service waits for every unit of the run to stop: the longest
@@ -335,7 +344,7 @@ def container_names(place: Environment) -> Mapping[str, str]:
 
 
 def _kind(component: str) -> str:
-    return component if component in ("supervisor", "forwarder") else "worker"
+    return component if component in ("supervisor", "forwarder", "execution") else "worker"
 
 
 def _digest_check(path: str, command: str = "", bound: str = "/usr/bin/timeout 10") -> list[str]:

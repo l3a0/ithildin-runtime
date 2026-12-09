@@ -396,6 +396,10 @@ def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypat
     assert kept.overdue is SWITCH_CANCEL_LATE
     assert HELD_AFTER == 70.0 and kept.held_after == 70.0
     assert kept.wake_after == 2.0
+    # #580 item 7: execution's loop waits out the send stage's lookups on a stop.
+    from ithildinruntime.execution.retrying import STOP_TIMEOUT
+
+    assert seen["stop_timeout"] == STOP_TIMEOUT == 530.0
 
 
 def test_execution_tells_its_kill_switch_a_holidays_run_holds_no_session(

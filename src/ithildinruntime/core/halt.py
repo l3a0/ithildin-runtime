@@ -49,13 +49,16 @@ class Outage(Halt):
     alarm on the same outage again. The order path still tries four writes after
     one. It tries the `abandoned` of an order whose `sending` stands once, with no
     page. A cancel that keeps a pair whole still tries its own `cancel` entry after
-    a takeover's outage, because a leg left alone is worth a second page, and that
-    page names the cancel as not sent. It fires the loss stop with no reading on
-    the claim's halt of a decision with no plan, since the call that claimed may
-    have read the loss past its stop and died, and the latch holds a firing whose
-    writes fail. It tries to release the account's lease, which is its own key. A
-    release that fails then pages only where another handler refused it or the
-    lease is gone, and one the store does not answer adds its words to the halt.
+    a takeover's outage, or after the send stage's lookup of an order in doubt
+    could not store its answer, because a leg left alone is worth a second page,
+    and that page names the cancel as not sent. The send stage's abandons of the
+    orders still to go are tried after that lookup's outage too. It fires the loss
+    stop with no reading on the claim's halt of a decision with no plan, since the
+    call that claimed may have read the loss past its stop and died, and the latch
+    holds a firing whose writes fail. It tries to release the account's lease,
+    which is its own key. A release that fails then pages only where another
+    handler refused it or the lease is gone, and one the store does not answer adds
+    its words to the halt.
     A halt on an entry the journal did not take after a broker's answer, while
     that answer is held only in memory, is not one, because only the process
     that got it holds it.

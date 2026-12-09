@@ -82,12 +82,16 @@ this order. docs/architecture/06-runtime.md's
    the next recover. A store that stops answering at the ask pages once, and nothing more
    is asked or journaled. A plan none of whose orders has an entry stays so,
    with nothing sent.
-8. `OrderPath.send` for each order in the plan's order. An answer other than
-   `Acknowledged` ends that strategy's plan. An off switch with no leg of that
-   strategy at the broker ends it as partly sent, and every other answer halts
-   the stage, with each order not yet sent, from the one that failed on,
-   abandoned, the pair kept whole, and an alarm naming every leg, with the step
-   at the broker first where one is owed.
+8. `OrderPath.send` for each order in the plan's order. An order the
+   journal shows `Sending` or `InDoubt` after its send is looked up every
+   `retrying.INTERVAL` for at most `retrying.WINDOW`, and never sent again,
+   and one that settles `Acknowledged` lets the plan go on once the quotes of
+   the orders still to go would last them. Any other answer ends that
+   strategy's plan. An off switch with no leg of that strategy at the broker
+   ends it as partly sent, and every other answer halts the stage, with each
+   order not yet sent, from the one that failed on, abandoned, the pair kept
+   whole, and an alarm naming every leg, with the step at the broker first
+   where one is owed.
 9. `outcome.json`, and then the result.
 
 A halt of steps 2 to 4, and the halt of a run with no broker, reads the day's
@@ -116,7 +120,7 @@ import secrets
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import NamedTuple, Protocol
+from typing import NamedTuple, NoReturn, Protocol
 
 from ithildinruntime.core import (
     ALPHA_COMPONENT,
@@ -128,6 +132,7 @@ from ithildinruntime.core import (
     COST_COMPONENT,
     DATA_STAGE,
     FORECAST_OUTPUT,
+    IN_DOUBT_LIMIT,
     PORTFOLIO_STAGE,
     QUOTE_AGED,
     RECOVER_STAGE,
@@ -141,6 +146,7 @@ from ithildinruntime.core import (
     BlobRef,
     Book,
     Broker,
+    BrokerState,
     Clock,
     Constraints,
     DecisionResult,
@@ -168,6 +174,7 @@ from ithildinruntime.core import (
     TimeInForce,
     Valuation,
     broker_read_key,
+    cancel_cutoff,
     claim_key,
     clear_step,
     encode,
@@ -189,6 +196,7 @@ from .alarms import (
     CLAIM_NO_RUNNER,
     CLAIM_TAKEN,
     CLAIM_WAIT_LONG,
+    IN_DOUBT,
     LEGS_STAND,
     NOTHING_SENT,
     OTHER_PLAN,
@@ -198,9 +206,20 @@ from .alarms import (
 from .inputs import read_inputs
 from .lease import MARGIN as LEASE_MARGIN
 from .lease import PERIOD, LeaseHeld
-from .order_path import ClockFault, OrderPath, Outage, TakenOver, Unread, unhedged_legs
+from .order_path import (
+    ClockFault,
+    LookupUnstored,
+    OrderPath,
+    Outage,
+    StillInDoubt,
+    TakenOver,
+    Unread,
+    unhedged_legs,
+)
 from .orders import order_type, plan_orders
 from .recover import fills_since
+from .retrying import BOUND, INTERVAL, PAUSE, TRIES, window_end
+from .retrying import MARGIN as RETRY_MARGIN
 from .runner import Claim, Runner, claim_of, gone, read_claim
 from .sync import Keep, journal_read, keeper, read_broker, recorded
 
@@ -377,7 +396,9 @@ class SendStage:
 
         # Step 8
         keep = keeper(decision, self._deployment, self._run.run, self._run.stage, at)
-        ended = self._sends(path, plan.orders, report, _Pair(keep, self._run.stage, at))
+        ended = self._sends(
+            path, plan.orders, report, _Pair(keep, self._run.stage, at), ready.snapshot
+        )
         view = account.view(report)
         return _outcome(view, at, plan.orders, off, ended, plan.remainders, self._strategies)
 
@@ -515,6 +536,10 @@ class SendStage:
         reading past it, since a live runner may be sending well. A result
         stored ends the wait with `_Stored`, whether or not the runner lives, as
         the loop keeps what is stored. A stop asked ends it with `Stopped`.
+
+        Its page once the wait passes `WAITED_LONG` is held while the runner may
+        be looking up an order it sent, as `_held_until` says, so a person is not
+        told to pull the kill switch while the runner's lookups run.
         """
         result = result_key(self._deployment, self._run.run, at, self._run.stage)
         read, claim = self._found(key)
@@ -534,6 +559,7 @@ class SendStage:
             pass
         started = self._clock.monotonic()
         alarmed: float | None = None
+        held: datetime | None = None
         while True:
             self._if_stored(result, at)
             if not read:
@@ -544,12 +570,47 @@ class SendStage:
                 return
             waited = self._clock.monotonic() - started
             if waited > WAITED_LONG and (alarmed is None or waited - alarmed >= REPEAT):
+                now = self._clock.now()
+                if held is None or now > held:
+                    held = self._held_until(at, report)
+                if held is not None and now <= held:
+                    report()
+                    if report.wait_for_stop(POLL):
+                        raise Stopped(f"asked to stop while waiting on the claim at {key}")
+                    continue
                 alarmed = waited
                 said = _waiting(key, at, self._account.alias, read, claim, self._runner, waited)
                 self._account.alarm(CLAIM_WAIT_LONG(said, scope=key), report)
             report()
             if report.wait_for_stop(POLL):
                 raise Stopped(f"asked to stop while waiting on the claim at {key}")
+
+    def _held_until(self, at: datetime, report: Callable[[], None]) -> datetime | None:
+        """Until when the wait holds its page, or `None` where it pages now.
+
+        It holds only while the journal shows an order of the decision `Sending`
+        or `InDoubt`, read when `WAITED_LONG` passes and again when each hold
+        ends, since both instances start together before any `sending` exists
+        and a later order can be sent after it. A hold runs until
+        `retrying.BOUND` past the newest `sending` of the decision, and never
+        past its cancel cutoff less `retrying.MARGIN`. A journal that cannot be
+        read holds nothing, so the wait pages as it would with no order in
+        doubt, and so does a runner that keeps reporting but has stalled.
+        """
+        try:
+            view = self._account.view(report)
+        except Halt:
+            return None
+        seq = view.decided.get(at)
+        if seq is None:
+            return None
+        found = [view.orders.get(o.client_order_id) for o in view.decisions[seq].orders]
+        if not any(o is not None and o.state in DOUBTFUL for o in found):
+            return None
+        sent = [o.sent_at for o in found if o is not None and o.sent_at is not None]
+        if not sent:
+            return None
+        return min(max(sent) + BOUND, cancel_cutoff(at, load_sessions()) - RETRY_MARGIN)
 
     def _if_stored(self, key: str, at: datetime) -> None:
         """End the wait with `_Stored` where the send result at `key` is stored."""
@@ -710,10 +771,30 @@ class SendStage:
         `quote_aged` hold, since a fast clock would read every quote as aged.
         """
         names = [order.client_order_id for order in orders]
+        aged = self._aged(snapshot, view, orders)
+        if aged is None:
+            return
+        why, holds = aged
+        if not holds:
+            self._none_sent(path, names, why, [why], report)
+        # The caps decide whether this holds the account: on live every cause holds, and the
+        # drafts for shadow and paper leave quote_aged out, so the decision halts alone there.
+        holding = self._account.hold(QUOTE_AGED, snapshot.decision_at, why, report)
+        self._none_sent(path, names, why, [f"{why}{holding}"], report)
+
+    def _aged(
+        self, snapshot: Snapshot, view: View, orders: tuple[OrderIntent, ...]
+    ) -> tuple[str, bool] | None:
+        """Why a quote the gate checks for `orders` would not last them, and whether that holds.
+
+        It gives `None` where every quote lasts, or where any fails at `now`
+        itself and the gate is left to judge it. A clock past its bound gives
+        its fault and no hold, as `_lasting` says.
+        """
         try:
             now = self._account.judged()
         except ClockFault as fault:
-            self._none_sent(path, names, fault.reason, [fault.reason], report)
+            return fault.reason, False
         margin = MARGIN * len(orders)
         later = now + margin
         marked: set[InstrumentId] = {
@@ -727,13 +808,13 @@ class SendStage:
             try:
                 require_quote(snapshot, instrument, now)
             except Halt:
-                return
+                return None
             try:
                 require_quote(snapshot, instrument, later)
             except Halt as halt:
                 faults.append(halt.reason)
         if not faults:
-            return
+            return None
         seconds = margin // timedelta(seconds=1)
         count = f"{len(orders)} order{'' if len(orders) == 1 else 's'}"
         reason = (
@@ -741,11 +822,7 @@ class SendStage:
             f"the margin of {seconds} seconds for the plan's {count}: {'; '.join(faults)}. So an "
             "order's gate check could meet a quote past its maximum"
         )
-        why = f"a quote would not last its plan: {reason}"
-        # The caps decide whether this holds the account: on live every cause holds, and the
-        # drafts for shadow and paper leave quote_aged out, so the decision halts alone there.
-        holding = self._account.hold(QUOTE_AGED, snapshot.decision_at, why, report)
-        self._none_sent(path, names, why, [f"{why}{holding}"], report)
+        return f"a quote would not last its plan: {reason}", True
 
     def _asked(self, path: OrderPath, names: list[str], report: Callable[[], None]) -> None:
         """Ask the gate about the whole plan, and end every order of it where any is refused.
@@ -824,28 +901,37 @@ class SendStage:
         self,
         path: OrderPath,
         orders: tuple[OrderIntent, ...],
-        report: Callable[[], None],
+        report: Progress,
         pair: _Pair,
+        snapshot: Snapshot,
     ) -> dict[str, str]:
         """Send each order in the plan's order, and return each strategy whose plan ended short.
 
         Each is mapped to why. A strategy switched off with no leg at the
-        broker ends there, and the other strategies' orders go on. Anything
-        else that stops an order halts the stage once each order not yet sent is
-        journaled `abandoned`, with an alarm naming every leg's state.
+        broker ends there, and the other strategies' orders go on. An order
+        whose send leaves the journal showing it `Sending` or `InDoubt` is
+        looked up, and never sent again, as `_retried` says, and the plan goes
+        on only where the order settles accepted. Anything else that stops an
+        order halts the stage once each order not yet sent is journaled
+        `abandoned`, with an alarm naming every leg's state.
         """
         ended: dict[str, str] = {}
         went: dict[str, list[str]] = {}
+        tries = _Tries()
         for place, order in enumerate(orders):
             name, strategy = order.client_order_id, order.strategy
             sent = [n for names in went.values() for n in names]
+            failed: Halt | None = None
             try:
                 if strategy in ended:
                     path.abandon(name, f"{strategy}'s plan ended: {ended[strategy]}")
                     continue
-                state = path.send(name)
+                state = path.send(name, paged=False)
+            except Outage as outage:
+                # The path raises an `Outage` only before the broker's call.
+                self._failed(path, orders, place, outage, sent, report, pair)
             except Halt as halt:
-                self._failed(path, orders, place, halt, sent, report, pair)
+                failed, state = halt, None
             except Exception as error:
                 why = Halt(f"the call for {name} raised {error_name(error)}")
                 self._failed(path, orders, place, why, sent, report, pair)
@@ -855,9 +941,271 @@ class SendStage:
             if state is OrderState.ABANDONED and not went.get(strategy):
                 ended[strategy] = f"{name} was not sent, since {strategy} is off"
                 continue
-            failed = Halt(f"the order {name} is {state}")
-            self._failed(path, orders, place, failed, sent, report, pair, state)
+            # The tries key on the journal, not on what the send returned, since a send can
+            # leave an order in doubt by a return, by a halt, or by an answer it holds in memory.
+            said = [] if failed is None else [failed.reason]
+            journaled = self._state(name, said, report)
+            if failed is None:
+                failed = Halt(f"the order {name} is {state}")
+            if journaled not in DOUBTFUL:
+                self._failed(path, orders, place, failed, sent, report, pair, journaled or state)
+            self._retried(path, orders, place, sent, failed, journaled, tries, report, pair)
+            went.setdefault(strategy, []).append(name)
+            self._still_lasting(path, snapshot, orders, place, [*sent, name], report, pair)
         return ended
+
+    def _state(self, name: str, said: list[str], report: Callable[[], None]) -> OrderState | None:
+        """The state the journal shows the order `name` in, or `None` where it cannot be read."""
+        view = self._read(said, report)
+        found = None if view is None else view.orders.get(name)
+        return None if found is None else found.state
+
+    def _retried(
+        self,
+        path: OrderPath,
+        orders: tuple[OrderIntent, ...],
+        place: int,
+        sent: list[str],
+        failed: Halt,
+        state: OrderState,
+        tries: _Tries,
+        report: Progress,
+        pair: _Pair,
+    ) -> None:
+        """Look the order at `place` up until it settles, and return only where it settled accepted.
+
+        It calls `OrderPath.settle` about every `retrying.INTERVAL` seconds, with
+        the account's lease free between tries, and never sends the order again.
+        The stage has one window, which the first order it tries opens, as
+        `retrying.window_end` says, and its tries are capped at `retrying.TRIES`.
+        The window reads the account's clock, which stamped `sent_at`, and the
+        pause between tries is the account's, which no stop ends, in steps of
+        `retrying.PAUSE` with a report between them.
+
+        The plan goes on only where the order settles `Acknowledged`, from a copy
+        that shows it working or filled or from an answer the journal had not
+        taken. Every other end goes to `_failed`: a rejected order, one whose copy
+        shows it cancelled, expired, pending a cancel or in a state the platform
+        does not map, which `_failed` names as not accepted, a halt that is not
+        `StillInDoubt`, an outage and the window's end. An order still `Sending`
+        or `InDoubt` at the end pages once, before the legs' page.
+        """
+        name = orders[place].client_order_id
+        clock = self._account.clock()
+        reason = failed.reason
+        while True:
+            said = [reason]
+            view = self._read(said, report)
+            if view is None:
+                halt = Halt(". ".join(said))
+                self._page_in_doubt(orders, place, view, reason, report, pair, tries)
+                self._failed(path, orders, place, halt, sent, report, pair, state)
+            found = view.orders.get(name)
+            if found is not None:
+                state = found.state
+                if tries.end is None:
+                    sent_at = found.sent_at if found.sent_at is not None else pair.at
+                    tries.end = window_end(sent_at, pair.at, load_sessions())
+            if state not in DOUBTFUL:
+                break
+            self._paged_on_stop(orders, place, view, reason, report, pair, tries)
+            end = tries.end
+            assert end is not None
+            # No try starts after the window's end, so a pause that would carry the next one past
+            # it ends the tries now, and so does a pause that ran long.
+            due = clock.now() + timedelta(seconds=INTERVAL if tries.made else 0.0)
+            if tries.made >= TRIES or due > end:
+                self._ran_out(path, orders, place, sent, reason, state, view, report, pair, tries)
+            if tries.made:
+                self._paused(report)
+                if clock.now() > end:
+                    self._ran_out(
+                        path, orders, place, sent, reason, state, view, report, pair, tries
+                    )
+            tries.made += 1
+            tries.tried.add(name)
+            try:
+                settled = path.settle(name, pair.keep, pair.stage, pair.at)
+            except StillInDoubt as still:
+                reason = still.reason
+                continue
+            except LookupUnstored as unstored:
+                # Only the lookup's blob failed, so the journal is read again and the plan ends.
+                halt = Halt(f"{reason}. {unstored.reason}")
+                self._ended(path, orders, place, sent, halt, report, pair, tries)
+            except Outage as outage:
+                # A journal write failed, so no further write is tried, and the order is named
+                # as the journal last showed it, which may be at the broker.
+                halt = Outage(f"{reason}. {outage.reason}")
+                self._page_in_doubt(orders, place, view, halt.reason, report, pair, tries)
+                self._failed(path, orders, place, halt, sent, report, pair, state)
+            except Halt as halt:
+                halt = Halt(f"{reason}. {halt.reason}")
+                self._ended(path, orders, place, sent, halt, report, pair, tries)
+            except Exception as error:
+                halt = Halt(f"{reason}. The settle of {name} raised {error_name(error)}")
+                self._ended(path, orders, place, sent, halt, report, pair, tries)
+            state = settled.state
+            if state in DOUBTFUL:
+                reason = settled.said or reason
+                continue
+            copy = settled.copy
+            if state in _WHOLE and copy in _WORKING_COPY:
+                return
+            halt = Halt(f"the order {name} is {state}" + _copied(copy))
+            self._failed(
+                path, orders, place, halt, sent, report, pair, state, **_routed(name, copy)
+            )
+        # The journal shows the order settled by another writer, such as the kill switch's pass.
+        if state in _WHOLE:
+            return
+        self._failed(
+            path, orders, place, Halt(f"the order {name} is {state}"), sent, report, pair, state
+        )
+
+    def _paused(self, report: Callable[[], None]) -> None:
+        """Wait one interval between two tries, with the pause no stop ends, reporting in steps."""
+        left = INTERVAL
+        while left > 0:
+            step = min(PAUSE, left)
+            self._account.pause(step)
+            left -= step
+            report()
+
+    def _ended(
+        self,
+        path: OrderPath,
+        orders: tuple[OrderIntent, ...],
+        place: int,
+        sent: list[str],
+        halt: Halt,
+        report: Progress,
+        pair: _Pair,
+        tries: _Tries,
+    ) -> NoReturn:
+        """End the tries on a halt that is not `StillInDoubt`, reading the journal again first.
+
+        An order another writer settled reads as settled, so a leg the kill
+        switch cancelled ends the plan by its state, and the switch check before
+        each send stops any later leg. `_kept_whole` does not settle the order
+        again, since its last try ended in this halt, so a lookup the store did
+        not take leaves the cancel of an accepted leg to go ahead.
+        """
+        name = orders[place].client_order_id
+        said = [halt.reason]
+        view = self._read(said, report)
+        found = None if view is None else view.orders.get(name)
+        state = None if found is None else found.state
+        if state in DOUBTFUL:
+            self._page_in_doubt(orders, place, view, halt.reason, report, pair, tries)
+        settled = frozenset({name}) if name in tries.tried else frozenset()
+        self._failed(
+            path, orders, place, Halt(". ".join(said)), sent, report, pair, state, settled=settled
+        )
+
+    def _ran_out(
+        self,
+        path: OrderPath,
+        orders: tuple[OrderIntent, ...],
+        place: int,
+        sent: list[str],
+        reason: str,
+        state: OrderState | None,
+        view: View | None,
+        report: Progress,
+        pair: _Pair,
+        tries: _Tries,
+    ) -> NoReturn:
+        """End the plan on an order still unanswered once the window has ended, and page it once.
+
+        `_kept_whole` does not settle that leg again where its last try was a
+        fresh lookup. One the window had closed on before any try of it gets
+        `_kept_whole`'s one settle, as an order the stage does not look up does.
+        """
+        name = orders[place].client_order_id
+        assert tries.end is not None
+        reason = f"{reason}. No lookup settled it by {tries.end.isoformat()}"
+        self._page_in_doubt(orders, place, view, reason, report, pair, tries)
+        settled = frozenset({name}) if name in tries.tried else frozenset()
+        self._failed(path, orders, place, Halt(reason), sent, report, pair, state, settled=settled)
+
+    def _paged_on_stop(
+        self,
+        orders: tuple[OrderIntent, ...],
+        place: int,
+        view: View | None,
+        reason: str,
+        report: Progress,
+        pair: _Pair,
+        tries: _Tries,
+    ) -> None:
+        """Page the order in doubt at once where a stop was asked, since the tries may be cut.
+
+        The tries go on, since both instances and the supervisor stop together and
+        the next start may come the next morning, and the order's exit sends no
+        second page.
+        """
+        if tries.stopped or not report.stopping():
+            return
+        tries.stopped = True
+        self._page_in_doubt(orders, place, view, reason, report, pair, tries, stopping=True)
+
+    def _page_in_doubt(
+        self,
+        orders: tuple[OrderIntent, ...],
+        place: int,
+        view: View | None,
+        reason: str,
+        report: Callable[[], None],
+        pair: _Pair,
+        tries: _Tries,
+        stopping: bool = False,
+    ) -> None:
+        """Send the order's one `in_doubt` page, opening with the step at the broker's site.
+
+        It goes through the account's queue, so one that cannot be sent is tried
+        at each later settle, and it goes once for each order.
+        """
+        order = orders[place]
+        name = order.client_order_id
+        if name in tries.paged:
+            return
+        tries.paged.add(name)
+        found = None if view is None else view.orders.get(name)
+        sent_at = None if found is None else found.sent_at
+        said = _in_doubt_words(order, orders, sent_at, pair.at, reason, stopping)
+        step, rest = said
+        self._account.alarm(IN_DOUBT(f"{self._account.site(step)}. {rest}", scope=name), report)
+
+    def _still_lasting(
+        self,
+        path: OrderPath,
+        snapshot: Snapshot,
+        orders: tuple[OrderIntent, ...],
+        place: int,
+        sent: list[str],
+        report: Callable[[], None],
+        pair: _Pair,
+    ) -> None:
+        """Check the quotes of the orders still to go again, after an order that was looked up.
+
+        The lookups can age a quote past its maximum, so a quote that would not
+        last ends the plan through `_failed`, which keeps each pair whole, and
+        holds the account where `_lasting`'s rule holds it.
+        """
+        rest = orders[place + 1 :]
+        if not rest:
+            return
+        said: list[str] = []
+        view = self._read(said, report)
+        if view is None:
+            self._failed(path, orders, place + 1, Halt(". ".join(said)), sent, report, pair)
+        aged = self._aged(snapshot, view, rest)
+        if aged is None:
+            return
+        why, holds = aged
+        holding = self._account.hold(QUOTE_AGED, snapshot.decision_at, why, report) if holds else ""
+        self._failed(path, orders, place + 1, Halt(f"{why}{holding}"), sent, report, pair)
 
     def _failed(
         self,
@@ -869,7 +1217,11 @@ class SendStage:
         report: Callable[[], None],
         pair: _Pair,
         answered: OrderState | None = None,
-    ) -> None:
+        *,
+        settled: frozenset[str] = frozenset(),
+        unaccepted: frozenset[str] = frozenset(),
+        cancel: str | None = None,
+    ) -> NoReturn:
         """Abandon every order not yet sent from `place` on, keep the pair whole, alarm, and halt.
 
         The order at `place` is abandoned only where it has no entry or was
@@ -888,11 +1240,22 @@ class SendStage:
         Where a later read or write fails after one read succeeded, the page names
         each leg as that read left it, and says so. Only where no read succeeded
         are the legs named from `sent`.
+
+        The send stage's lookups hand it three more things. `settled` names a
+        leg whose last lookup was fresh, which `_kept_whole` does not settle
+        again. `unaccepted` names a leg the journal shows accepted whose
+        broker's copy shows otherwise, which `_kept_whole` counts as not
+        accepted. `cancel` names a leg whose copy shows a state the platform does
+        not map, which is cancelled by name once the pair is kept whole. An
+        `Outage` with `answered` `Sending` or `InDoubt` came from a write after
+        the broker's call, so the order may be at the broker.
         """
         reason = halt.reason
         said = [reason]
         # The path raises an `Outage` only before the broker's call, so the order at `place`
-        # was not sent where it is one.
+        # was not sent where it is one, unless the stage's lookups met it with the order in doubt.
+        doubted = answered in DOUBTFUL
+        before = isinstance(halt, Outage) and not doubted
         down = isinstance(halt, Outage)
         view = None if down else self._read(said, report)
         # Where it was the path's outage, the store that failed may be another than the journal.
@@ -908,7 +1271,7 @@ class SendStage:
             found = None if view is None else view.orders.get(name)
             if found is not None and found.state not in NOT_SENT:
                 continue
-            if view is None and at == place and not isinstance(halt, Outage):
+            if view is None and at == place and not before:
                 # It may be at the broker, and only the journal could say.
                 continue
             if down:
@@ -927,7 +1290,9 @@ class SendStage:
         fresh = view is not None
         tried: list[str] = []
         if view is not None:
-            view, fresh, tried = self._kept_whole(path, orders, place, view, said, report, pair)
+            view, fresh, tried = self._kept_whole(
+                path, orders, place, view, said, report, pair, settled, unaccepted, cancel
+            )
         shown = view if view is not None else first
         if left:
             said.append(
@@ -954,9 +1319,7 @@ class SendStage:
             ours = [o for o in orders if o.strategy == orders[place].strategy]
             pair_legs = [o.client_order_id for o in ours]
             there = answered is None or answered not in _NOT_THERE
-            maybe = any(name in sent for name in pair_legs) or (
-                there and not isinstance(halt, Outage)
-            )
+            maybe = any(name in sent for name in pair_legs) or (there and not before)
             if len(pair_legs) > 1 and maybe:
                 step = _by_hand([_what(o, o.client_order_id) for o in ours], pair.at)
         else:
@@ -989,13 +1352,17 @@ class SendStage:
         said: list[str],
         report: Callable[[], None],
         pair: _Pair,
+        settled: frozenset[str] = frozenset(),
+        unaccepted: frozenset[str] = frozenset(),
+        cancel: str | None = None,
     ) -> tuple[View, bool, list[str]]:
         """Cancel each accepted leg of the failing strategy whose partner did not go.
 
         Orders are sorted by strategy, so only the failing strategy can hold a
         leg that went and one that did not. Nothing runs where it holds no leg
         `Acknowledged` or `PartlyFilled`. A partner in doubt is settled once
-        first, and one that settles as accepted leaves the pair whole. A
+        first, unless it is in `settled` because the stage's own lookups just
+        tried it, and one that settles as accepted leaves the pair whole. A
         partner still in doubt, rejected, lost, abandoned or unsent reads as not
         accepted, as `unhedged_legs` reads it, and the in-doubt one is left to
         its own deadline. A leg that filled has nothing to cancel. Each cancel is
@@ -1008,6 +1375,10 @@ class SendStage:
         was never sent is the one nothing watches. Where the view returned was read
         before a cancel, the third value names each leg whose cancel may have reached
         the broker with no answer this call holds, as the loop's comment says.
+
+        A leg in `settled` is not settled again. A leg in `unaccepted` counts as
+        not accepted, whatever the journal shows, so each accepted partner is
+        cancelled, and `cancel` is cancelled itself after them.
         """
         strategy = orders[place].strategy
         legs = [order.client_order_id for order in orders if order.strategy == strategy]
@@ -1016,10 +1387,14 @@ class SendStage:
             found = view.orders.get(name)
             return None if found is None else found.state
 
-        if not any(state(name) in _ACCEPTED for name in legs):
+        def accepted(name: str) -> bool:
+            return state(name) in _ACCEPTED and name not in unaccepted
+
+        alone = cancel is not None and state(cancel) in _ACCEPTED
+        if not any(accepted(name) for name in legs) and not alone:
             return view, True, []
         for name in legs:
-            if state(name) is OrderState.IN_DOUBT:
+            if state(name) is OrderState.IN_DOUBT and name not in settled:
                 try:
                     path.settle(name, pair.keep, pair.stage, pair.at)
                 except Outage as outage:
@@ -1034,7 +1409,11 @@ class SendStage:
                 return view, False, []
             view = read
         mine = [o for o in orders if o.strategy == strategy]
-        lone = [name for name, _ in unhedged_legs(view, mine)]
+        lone = [name for name, _ in unhedged_legs(view, mine) if name not in unaccepted]
+        if unaccepted:
+            lone += [name for name in legs if accepted(name) and name not in lone]
+        if cancel is not None and state(cancel) in _ACCEPTED and cancel not in lone:
+            lone.append(cancel)
         if not lone:
             return view, True, []
         failing = view.orders.get(orders[place].client_order_id)
@@ -1360,6 +1739,104 @@ class _Pair(NamedTuple):
     keep: Keep
     stage: str
     at: datetime
+
+
+class _Tries:
+    """The send stage's one window of lookups: when it ends, the tries made, and the pages sent.
+
+    The first order the stage looks up opens it, so a later leg in doubt gets
+    only what is left.
+    """
+
+    def __init__(self) -> None:
+        self.end: datetime | None = None
+        self.made = 0
+        # Each order a try was made of.
+        self.tried: set[str] = set()
+        # Each order whose `in_doubt` page went, and whether a stop has been seen.
+        self.paged: set[str] = set()
+        self.stopped = False
+
+
+# What a broker's copy shows of an order the plan goes on after: working, or filled. `None` is an
+# answer the journal had not taken, stored before any lookup, or an order another writer settled.
+_WORKING_COPY = frozenset({BrokerState.WORKING, BrokerState.FILLED, None})
+
+
+def _copied(copy: object) -> str:
+    """What a halt adds of the broker's copy, where a lookup read one."""
+    if copy is None:
+        return ""
+    shown = copy.value if isinstance(copy, BrokerState) else "in no state the platform maps"
+    return f", and the broker's copy shows it {shown}"
+
+
+def _routed(name: str, copy: object) -> dict[str, object]:
+    """What `_failed` is told of a leg whose copy the plan does not go on after.
+
+    A copy that shows the order cancelled, expired or pending a cancel names
+    the leg as not accepted, so `_kept_whole` cancels its accepted partner. Any
+    other, `unknown` among them, also has the leg itself cancelled, since the
+    platform sends no order that should reach such a state.
+    """
+    if copy in (BrokerState.CANCELLED, BrokerState.EXPIRED, BrokerState.PENDING_CANCEL):
+        return {"unaccepted": frozenset({name})}
+    if copy is None or copy is BrokerState.REJECTED:
+        return {}
+    return {"unaccepted": frozenset({name}), "cancel": name}
+
+
+def _in_doubt_words(
+    order: OrderIntent,
+    orders: tuple[OrderIntent, ...],
+    sent_at: datetime | None,
+    at: datetime,
+    reason: str,
+    stopping: bool,
+) -> tuple[str, str]:
+    """The step and the rest of the page on an order the send stage's lookups left in doubt.
+
+    The step comes first: look the order up on the broker's site by its client
+    order id, and before the cancel cutoff cancel it if it is open where the
+    plan has one order, or follow the rule for a pair. The rest says when the
+    run halts, why, and under a stop whether the platform may still send a
+    partner.
+    """
+    name = order.client_order_id
+    sessions = load_sessions()
+    cutoff = cancel_cutoff(at, sessions)
+    halts = min((sent_at if sent_at is not None else at) + IN_DOUBT_LIMIT, cutoff)
+    legs = [o for o in orders if o.strategy == order.strategy]
+    if len(legs) < 2:
+        step = (
+            f"On the broker's site, look up {leg_name(order, name)} by its client order id, and "
+            f"cancel it if it is open, before the platform's cancel cutoff at "
+            f"{cutoff:%Y-%m-%d %H:%M} UTC"
+        )
+    else:
+        names = [leg_name(o, o.client_order_id) for o in legs]
+        step = (
+            f"Look up {name} by its client order id on the broker's site, and follow this rule "
+            f"for its pair. {_by_hand(names, at)}"
+        )
+    when = "" if sent_at is None else f", its sending stored at {sent_at.isoformat()}"
+    rest = (
+        f"The order {name} is in doubt{when}, and the send stage's lookups did not settle it: "
+        f"{reason}. The run halts at {halts:%Y-%m-%d %H:%M:%S} UTC unless a lookup settles it "
+        "first"
+    )
+    if stopping:
+        later = [o.client_order_id for o in orders[orders.index(order) + 1 :]]
+        partner = (
+            f"The platform may still send {', '.join(later)} where a lookup finds {name} working"
+            if later
+            else "The platform sends no other order of the plan"
+        )
+        rest = (
+            f"{rest}. The stage was asked to stop, so its lookups may be cut before they end. "
+            f"{partner}"
+        )
+    return step, rest
 
 
 # A leg the broker took and has not finished, which a cancel can reach.

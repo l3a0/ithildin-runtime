@@ -49,8 +49,10 @@ journal took goes past step 2, and the account gives each `sending` entry's
 acknowledgement to one submit. An order whose answer is unknown is `in_doubt`,
 which `settle` settles by asking the broker. Nothing here sends it again.
 
-`settle` takes an order of a plan whose send stage has ended, and moves it to
-where only the broker moves it on, in this order.
+`settle` takes an order of a plan whose send stage has ended, or the order the
+send stage just sent, before any later order of its plan goes out, and moves it
+to where only the broker moves it on, in this order. An entry about the order
+that this process holds and the journal has not taken is stored first.
 
 1. An order with no entry, `Intended` or `Approved` is journaled `abandoned`,
    with an `intent` first where it has none.
@@ -72,7 +74,9 @@ where only the broker moves it on, in this order.
    shows a fill, or a state other than working, pending a cancel or rejected,
    since a fill never shrinks, an end never changes and a state the adapter
    does not map may hold a fill. Any other row, more than one, or a
-   lookup that disagrees is journaled as an `unmatched_order` and halts.
+   lookup that disagrees is journaled as an `unmatched_order` and halts. Each
+   outcome that leaves the order in doubt and that a later lookup may settle
+   raises `StillInDoubt`, which the send stage tries again on.
 
 **What a person reads holds none of a broker's text.** A reason, an alarm and a
 halt name the order, the step and an error's type or a store's code. Two things
@@ -252,6 +256,8 @@ __all__ = [
     "Unread",
     "Unstored",
     "cancel_entry",
+    "LookupUnstored",
+    "StillInDoubt",
     "copy_differs",
     "ended_entry",
     "judged",
@@ -502,17 +508,20 @@ class Unstored:
         sent: str,
         report: Callable[[], None],
         answers: int | None = None,
+        paged: bool = True,
     ) -> tuple[OrderState, str]:
         """Store what became of an order, and return its state and what a halt adds.
 
         It is kept before the first try, so no error can lose it. An order in
-        doubt alarms at once, ahead of its entry. `answers` names the `cancel`
-        entry an answer to a cancel answers, which its stand-in names too.
+        doubt alarms at once, ahead of its entry, unless `paged` is false, as
+        for the send stage, which looks the order up and pages once its tries
+        end. `answers` names the `cancel` entry an answer to a cancel answers,
+        which its stand-in names too.
         """
         kept = _Kept(name, record, at, sent, answers=answers)
         with self._lock:
             self._kept.append(kept)
-        if isinstance(record, InDoubtEntry):
+        if paged and isinstance(record, InDoubtEntry):
             self._say(
                 kept,
                 IN_DOUBT(f"the order {name} is in doubt, {sent}: {record.reason}", scope=name),
@@ -562,6 +571,30 @@ class Unstored:
             return self._store(kept, report, once=True)
         except StoreError:
             return None
+
+    def holds(self, name: str) -> bool:
+        """Whether an entry about the order `name` waits here for the journal."""
+        with self._lock:
+            return any(kept.name == name for kept in self._kept)
+
+    def settle_order(self, name: str, report: Callable[[], None]) -> None:
+        """Store each kept entry about the order `name`, in the order kept, or halt.
+
+        It is `settle` for one order, so a lookup of that order never writes a
+        stand-in over the broker's own answer. An entry the journal still does
+        not take raises a plain `Halt`, never an `Outage`, because the answer is
+        then held only in memory.
+        """
+        with self._lock:
+            waiting = [kept for kept in self._kept if kept.name == name]
+        for kept in waiting:
+            try:
+                self._store(kept, report)
+            except Exception as error:
+                raise Halt(
+                    f"the journal still does not take {kept.what}: {_said(error)}, so the "
+                    f"broker's answer about {name} is held only in memory and nothing looks it up"
+                ) from None
 
     def settle(self, report: Callable[[], None]) -> None:
         """Try each unsent alarm and each kept entry again, and halt naming each entry left."""
@@ -950,10 +983,15 @@ class Asked(NamedTuple):
 
 
 class Settled(NamedTuple):
-    """The state `settle` left an order in, and what a person is to be told of it, or nothing."""
+    """The state `settle` left an order in, and what a person is to be told of it, or nothing.
+
+    `copy` is the state the broker's copy of the order showed, where a lookup
+    by the broker's id found it, and `None` otherwise.
+    """
 
     state: OrderState
     said: str
+    copy: BrokerState | None = None
 
 
 class CancelOutcome(NamedTuple):
@@ -1060,22 +1098,24 @@ class OrderPath:
 
     # Orders
 
-    def send(self, client_order_id: str) -> OrderState:
+    def send(self, client_order_id: str, *, paged: bool = True) -> OrderState:
         """Send one planned order, and return the state the journal then shows it in.
 
         An order that already has an entry is not sent again. One left
         `Intended` or `Approved` halts, and the state of any other is returned.
         A send that journals an order `ABANDONED` and returns it says the
         strategy is off. One the gate refused, the broker rejected or that is in
-        doubt is returned too, for the send stage to end its plan on. Anything
-        else that stops an order raises `Halt`, or the error itself where the
-        path does not expect it.
+        doubt is returned too, for the send stage to look up or end its plan on.
+        Anything else that stops an order raises `Halt`, or the error itself
+        where the path does not expect it. An order in doubt pages at once
+        unless `paged` is false, as for the send stage, which looks the order up
+        and pages once its tries end.
         """
         self._one_account()
         self._shared.settle(self._report)
         try:
             self._take(client_order_id)
-            return self._sent(client_order_id)
+            return self._sent(client_order_id, paged)
         except Outage as outage:
             kept = self._let_go(paged=True)
             if kept:
@@ -1084,7 +1124,7 @@ class OrderPath:
         finally:
             self._let_go()
 
-    def _sent(self, client_order_id: str) -> OrderState:
+    def _sent(self, client_order_id: str, paged: bool = True) -> OrderState:
         found = self._approve(client_order_id)
         if not isinstance(found, _Approved):
             return found
@@ -1106,7 +1146,7 @@ class OrderPath:
         record, sent = self._read(answer)
         try:
             state, added = self._shared.unstored.put(
-                client_order_id, record, answer.at, sent, self._report
+                client_order_id, record, answer.at, sent, self._report, paged=paged
             )
         except Halt as halt:
             if answer.halt is None:
@@ -1265,15 +1305,26 @@ class OrderPath:
     def settle(
         self, name: str, keep: Callable[[OrderLookup], BlobRef], stage: str, at: datetime
     ) -> Settled:
-        """Settle one order of a plan whose send stage has ended, and never send it.
+        """Settle one order of a plan, and never send it.
 
-        `keep` stores a broker's answer as it came and gives the stored file,
-        which a `read` entry of `stage` at the decision `at` names before
-        anything judges it. An order that already stands where only the broker
-        moves it on is returned as it stands. Anything that leaves the order
-        unsettled raises `Halt`.
+        It takes an order of a plan whose send stage has ended, and the send
+        stage's own tries take the order it just sent, before any later order
+        of the plan goes out. `keep` stores a broker's answer as it came and
+        gives the stored file, which a `read` entry of `stage` at the decision
+        `at` names before anything judges it. An order that already stands
+        where only the broker moves it on is returned as it stands. Anything
+        that leaves the order unsettled raises `Halt`, and `StillInDoubt` where
+        a later lookup may settle it.
+
+        An entry about the order that this process holds and the journal has
+        not taken is stored first, in the order kept, so no stand-in `in_doubt`
+        ever lands over the broker's own answer. One the journal still does not
+        take raises a plain `Halt`.
         """
         self._one_account()
+        unstored = self._shared.unstored
+        if unstored.holds(name):
+            unstored.settle_order(name, self._report)
         view = self._view()
         order = view.orders.get(name)
         state = None if order is None else order.state
@@ -1291,12 +1342,12 @@ class OrderPath:
             )
         if state is not OrderState.IN_DOUBT:
             return Settled(state, said)
-        state, lost = self._looked_up(name, keep, stage, at)
-        return Settled(state, lost or said)
+        state, lost, copy = self._looked_up(name, keep, stage, at)
+        return Settled(state, lost or said, copy)
 
     def _looked_up(
         self, name: str, keep: Callable[[OrderLookup], BlobRef], stage: str, at: datetime
-    ) -> tuple[OrderState, str]:
+    ) -> tuple[OrderState, str, BrokerState | None]:
         """Find an order in doubt in the broker's list, then look it up by the broker's id.
 
         A copy that matches journals the `ack`. Where `ended_entry` reads the
@@ -1307,7 +1358,9 @@ class OrderPath:
         may have appended it, and an entry the fold refuses halts naming the
         stored lookup. A rejected copy with a fill keeps the order in doubt, and
         so does a rejected copy whose list row shows a fill, or a state other
-        than working, pending a cancel or rejected.
+        than working, pending a cancel or rejected. Each outcome a later lookup
+        may settle raises `StillInDoubt`, as that class lists. The copy's state
+        is returned beside the order's, or `None` where no copy was read.
         """
         view = self._view()
         order = view.orders[name]
@@ -1324,13 +1377,13 @@ class OrderPath:
                 "find_order", FoundOrder, lambda b: b.find_order(order.intent, since, mapped)
             )
         except (Halt, BrokerUnavailable) as failed:
-            raise Halt(
+            raise StillInDoubt(
                 f"the order list that maps {name} could not be read: {_said(failed)}, so nothing "
                 "settles it"
             ) from None
         ref, seq = self._kept(keep, OrderLookup(name, since, asked, found, None), stage, at)
         if found.whole_list is not True:
-            raise Halt(
+            raise StillInDoubt(
                 f"the order list that maps {name} did not come whole, as {ref.key}, so nothing "
                 "settles it"
             )
@@ -1338,14 +1391,14 @@ class OrderPath:
         if found.answer is Outcome.NOT_FOUND and not rows:
             if not may_be_lost(order.intent):
                 # A day order a broker takes after its close may wait for the next open.
-                raise Halt(
+                raise StillInDoubt(
                     f"the order {name} is in no row of the broker's whole order list, as "
                     f"{ref.key}, and only a closing-auction order is given up as lost until a "
                     "broker's contract test shows what a late order of another kind does"
                 )
             after = lost_from(name)
             if asked < after:
-                raise Halt(
+                raise StillInDoubt(
                     f"the order {name} is in no row of the broker's whole order list, as "
                     f"{ref.key}, and may still arrive until {after.isoformat()}"
                 )
@@ -1357,6 +1410,7 @@ class OrderPath:
             return (
                 OrderState.LOST,
                 f"the order {name} is lost: {reason}. Whether it was sent is unproved",
+                None,
             )
         if found.answer is not Outcome.ACCEPTED or len(rows) != 1:
             many = f"{len(rows)} rows" if rows else "no row"
@@ -1374,7 +1428,7 @@ class OrderPath:
         try:
             ack = self.lookup(broker)
         except (Halt, BrokerUnavailable) as failed:
-            raise Halt(
+            raise StillInDoubt(
                 f"the lookup of {name} by the broker's {broker} failed: {_said(failed)}, so it "
                 "stays in doubt"
             ) from None
@@ -1382,7 +1436,7 @@ class OrderPath:
         copy = ack.order
         raw, came = _plain(lambda: ack.raw, bytes), _utc(ack.received_at)
         if ack.outcome is not Outcome.ACCEPTED or copy is None or ack.broker_order_id != broker:
-            raise Halt(
+            raise StillInDoubt(
                 f"the lookup of {name} by the broker's {broker} answers {_outcome(ack.outcome)}"
                 f"{'' if copy is not None else ' with no copy of the order'}, as {ref.key}, so it "
                 "stays in doubt"
@@ -1395,7 +1449,7 @@ class OrderPath:
         raw, cut = raw[:RAW_LIMIT], len(raw) > RAW_LIMIT
         ended = ended_entry(name, copy, raw, cut, came)
         if copy.state is BrokerState.REJECTED and not isinstance(ended, RejectedEntry):
-            raise Halt(
+            raise StillInDoubt(
                 f"the lookup of {name} by the broker's {broker} shows it rejected with "
                 f"{copy.filled} filled, as {ref.key}, so it stays in doubt. The account stays "
                 "halted and the owner rules on it"
@@ -1416,8 +1470,8 @@ class OrderPath:
             state = self._journaled(name, lambda v: _unheld(v, name, entry))
             if not isinstance(ended, RejectedEntry):
                 # A lookup reads no fills, so an `expired` it cannot check against them is sync's.
-                return state, ""
-            return self._journaled(name, lambda v: _unheld(v, name, ended)), ""
+                return state, "", copy.state
+            return self._journaled(name, lambda v: _unheld(v, name, ended)), "", copy.state
         except Outage:
             raise
         except Halt as halt:
@@ -1427,8 +1481,17 @@ class OrderPath:
     def _kept(
         self, keep: Callable[[OrderLookup], BlobRef], found: OrderLookup, stage: str, at: datetime
     ) -> tuple[BlobRef, int]:
-        """Store a broker's answer, and journal the `read` entry naming it before any judging."""
-        ref = keep(found)
+        """Store a broker's answer, and journal the `read` entry naming it before any judging.
+
+        A store that does not take the answer raises `LookupUnstored`, an `Outage`
+        that has paged, since the journal may still answer.
+        """
+        try:
+            ref = keep(found)
+        except LookupUnstored:
+            raise
+        except Outage as outage:
+            raise LookupUnstored(outage.reason) from None
         self._report()
         read = ReadEntry(stage, at, ref, found.asked_at)
         for _ in range(_NUMBERS):
@@ -3273,6 +3336,25 @@ class OrderPath:
     def _fired(self, reading: LossReading, where: tuple[str, str, datetime], reason: str) -> Halt:
         """Alarm on a reading past its stop, fire the stop, and give the halt with both."""
         return _fired(self._shared, reading, where, reason, self._report)
+
+
+class StillInDoubt(Halt):
+    """A lookup that leaves its order in doubt, which a later lookup may still settle.
+
+    `OrderPath.settle` raises it for the seven outcomes the send stage tries
+    again on: a list that failed, did not come whole or holds no row while the
+    order may still arrive, a lookup by the broker's id that failed or answered
+    without accepting the order, and a copy that shows the order rejected with a
+    fill. Every other halt of a lookup is a plain `Halt`.
+    """
+
+
+class LookupUnstored(Outage):
+    """A store that did not take a lookup's answer, whose outage has paged.
+
+    The journal may still answer, since only the blob failed, so the send stage
+    ends its tries on it as on a plain `Halt` and reads the journal after.
+    """
 
 
 class Unread(Halt):

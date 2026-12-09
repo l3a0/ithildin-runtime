@@ -127,7 +127,12 @@ How the loop runs, in order.
     lists the modules that do. The two exceptions are the send stage's wait on a
     live runner's claim and a takeover's wait on the account's lease, which send
     nothing and have written only what a rerun repeats safely. Any other handler
-    gets the stop timeout, and its result is stored as usual. A handler that
+    gets the stop timeout, and its result is stored as usual. Execution's loop
+    takes a stop timeout of its own, `retrying.STOP_TIMEOUT`, so a send stage
+    looking up an order it sent finishes its tries, and reads the stop through
+    `Progress.stopping` to page at once. The kept handler's pass keeps its own
+    cap, `KEPT_DRAIN`, apart from that timeout, so a pull during a stop is not
+    held for the send stage's tries. A handler that
     raises `Stopped` when no stop was asked has a bug, so its decision halts
     and alarms as item 6 says of any error a handler did not handle. Releasing
     it instead would start the decision again at once, for ever, while the
@@ -227,10 +232,27 @@ from .alarms import (
 )
 from .table import Stage, Table, routes
 
-__all__ = ["Beside", "Handler", "Item", "Kept", "KeptHandler", "LoopFailed", "ReceiveLoop"]
+__all__ = [
+    "KEPT_DRAIN",
+    "PAGES_WAIT",
+    "Beside",
+    "Handler",
+    "Item",
+    "Kept",
+    "KeptHandler",
+    "LoopFailed",
+    "ReceiveLoop",
+]
 
 # SQS hands at most ten messages to one receive.
 _MOST_PER_RECEIVE = 10
+# The seconds a drain gives the kept handler, such as the kill switch's pass, before its messages
+# leave it, whatever the stop timeout the stage handlers get. docs/design.md's bound on a pull held
+# by a stopping instance starts from it.
+KEPT_DRAIN = 30.0
+# The seconds the loop's last wait gives the alarms it sent on its way out, whatever the stop
+# timeout, so a long stop timeout cannot push the exit past the host's kill.
+PAGES_WAIT = 30.0
 # The format of the header on a halt the loop writes. A stage that moves its
 # own results to a later format sets this with it, on the stage's own issue.
 _RESULT_FORMAT = 1
@@ -383,6 +405,9 @@ class _Progress:
 
     def wait_for_stop(self, timeout: float) -> bool:
         return self._wait(timeout)
+
+    def stopping(self) -> bool:
+        return self._wait(0.0)
 
 
 class _Fatal(Exception):
@@ -662,7 +687,7 @@ class ReceiveLoop:
             await self._hold()
             if self._sending:
                 # Each alarm the loop sent on its way out goes before the exit.
-                await asyncio.wait(self._sending, timeout=self._stop_timeout)
+                await asyncio.wait(self._sending, timeout=PAGES_WAIT)
             beater.cancel()
             self._handlers_pool.shutdown(wait=False, cancel_futures=True)
             self._receiving.shutdown(wait=False, cancel_futures=True)
@@ -794,28 +819,47 @@ class ReceiveLoop:
     async def _drain(self) -> None:
         pending = [r for r in self._running.values() if not r.done]
         kept = self._kept_run
-        end = self._timer.monotonic() + self._stop_timeout
+        started = self._timer.monotonic()
+        end = started + self._stop_timeout
+        # The kept handler's own end, so a pass of the kill switch never waits on a stage's long
+        # stop timeout, such as execution's while its send stage looks an order up.
+        kept_end = started + min(KEPT_DRAIN, self._stop_timeout)
+        answered = kept is None
 
         def kept_busy() -> bool:
             return kept is not None and kept.running and not kept.finished
 
-        while (pending or kept_busy()) and self._timer.monotonic() < end:
+        while self._timer.monotonic() < end:
+            if not answered and (not kept_busy() or self._timer.monotonic() >= kept_end):
+                await self._answer_kept()
+                answered = True
+            if not pending and (answered or not kept_busy()):
+                break
             await asyncio.sleep(min(0.05, self._tick))
             pending = [r for r in pending if not r.done]
-        if kept is not None:
-            # A kept run's messages are deleted only once it is done with nothing owed, so
-            # a wait, a run owed again or one cut by the stop leaves them for the next start.
-            done = kept.finished and kept.outcome == "done" and not kept.again
-            answer = self._queue.done if done else self._queue.release
-            for message in kept.messages:
-                await self._quietly(answer, message)
-            kept.messages.clear()
+        if not answered:
+            await self._answer_kept()
         for running in self._running.values():
             if running.done:
                 await self._finish_messages(running)
             else:
                 for message in running.messages:
                     await self._quietly(self._queue.release, message)
+
+    async def _answer_kept(self) -> None:
+        """Answer the kept handler's messages as its run left them, once the drain is done with it.
+
+        A kept run's messages are deleted only once it is done with nothing owed, so a wait, a run
+        owed again or one cut by the stop leaves them for the next start.
+        """
+        kept = self._kept_run
+        if kept is None:
+            return
+        done = kept.finished and kept.outcome == "done" and not kept.again
+        answer = self._queue.done if done else self._queue.release
+        for message in kept.messages:
+            await self._quietly(answer, message)
+        kept.messages.clear()
 
     def _in_io[R](self, call: Callable[..., R], *args: object) -> asyncio.Future[R]:
         assert self._loop is not None

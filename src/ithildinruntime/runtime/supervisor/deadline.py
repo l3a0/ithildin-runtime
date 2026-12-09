@@ -1,14 +1,16 @@
 """The supervisor's deadlines: an order in doubt or an unsettled cancel, the stop, and a stall.
 
-#147 item 6 says an order in doubt halts the run past the smaller of 30 minutes
-and the time left to the cancel cutoff, and that a supervisor deadline enforces
-it. halts-and-drills.md's `### How a drill counts toward a gate` sets each such
-deadline beside the heartbeat's grace period, which has to exceed them, so the
-dead-man check #201 builds fires only once a deadline has had its chance.
+An order in doubt halts the run past the smaller of `core.IN_DOUBT_LIMIT`, 5
+minutes, and the time left to the cancel cutoff, and a supervisor deadline
+enforces it, as #147 item 6 set and #580 shortened, once the send stage came to
+look its own unanswered order up for 2 minutes. halts-and-drills.md's
+`### How a drill counts toward a gate` sets each such deadline beside the
+heartbeat's grace period, which has to exceed them, so the dead-man check #201
+builds fires only once a deadline has had its chance.
 
 1. **An order is in doubt** while the journal shows it `Sending` or `InDoubt`,
    the states `journal.DOUBTFUL` names. Its deadline counts from its `sending`
-   entry, `sent_at`, and is the earlier of 30 minutes later and the cancel
+   entry, `sent_at`, and is the earlier of 5 minutes later and the cancel
    cutoff of its own decision's session, `core.CANCEL_CUTOFF` minutes before
    that session's close. The cutoff comes from `core` and not from an account's
    caps, so a caps blob that is missing or unreadable cannot move it. An order
@@ -74,6 +76,7 @@ from typing import TYPE_CHECKING
 
 from ithildinruntime.core import (
     CANCEL_LIMIT,
+    IN_DOUBT_LIMIT,
     OrderRecord,
     OrderState,
     SessionTable,
@@ -106,7 +109,6 @@ __all__ = [
     "rows_past_deadline",
 ]
 
-IN_DOUBT_LIMIT = timedelta(minutes=30)
 # How long after its run's first supervisor start an earlier session's unsettled order may wait for
 # execution's start to look it up. The worker starts once the release file is written, and finds
 # the plan within `runtime.entry.PLAN_EVERY`, 5 seconds. The slowest order is one left `Sending`:

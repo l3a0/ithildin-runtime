@@ -94,6 +94,14 @@ class Progress(Protocol):
         """
         ...
 
+    def stopping(self) -> bool:
+        """Whether the loop was asked to stop, read at once and waiting for nothing.
+
+        The send stage's lookups of an order it just sent read it, since they
+        go on through a stop and page at once that they may be cut.
+        """
+        ...
+
 
 class Clock(Protocol):
     def now(self) -> datetime: ...
