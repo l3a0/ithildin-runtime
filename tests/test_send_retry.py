@@ -814,7 +814,7 @@ def test_a_quote_the_tries_aged_ends_the_plan_with_the_pair_kept_whole(
 
 
 def test_each_step_of_a_pause_reports_so_the_heartbeat_never_lapses() -> None:
-    """The receive loop's heartbeat limit is 30 seconds, and one pause lasts 30 in 10 second steps."""
+    """The receive loop's heartbeat limit is 30 seconds, and a pause lasts 30 in 10 second steps."""
     made = world(Faults(orders={FIRST: Late(3)}))
     report = Waits()
     waited = made.clock.wait
