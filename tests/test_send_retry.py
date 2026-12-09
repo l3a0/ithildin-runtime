@@ -42,7 +42,7 @@ from ithildinruntime.core import (
     order_id,
     sha256_of,
 )
-from ithildinruntime.execution import order_path, patience, retrying
+from ithildinruntime.execution import order_path, retrying
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.alarms import CLAIM_WAIT_LONG
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults, Late, OrderFault
@@ -175,17 +175,23 @@ def test_the_stages_bound_is_built_from_the_window_and_each_calls_deadline() -> 
     assert BOUND < HEARTBEAT_GRACE
 
 
-# The steps a call takes beside the deadlines it builds: a page goes through the pager's own,
-# and a hold also stores its blob under storage's own deadline and pages.
-_BESIDE = {"page": 1, "hold": 2}
-# A settle is counted as `SETTLE` says.
-_FIXED = {"settle": SETTLE // STEP}
-# A read a test's fault refuses before its deadline is built still waits out that deadline.
-_LEAST = {"read": 1}
+# The steps each call is counted as, `retrying`'s own estimates where it gives one. A settle is
+# `SETTLE` and a cancel `CANCEL`. An abandon is two journal reads and two entries, and a hold one
+# deadline over its reads and entry, then its blob and its page. A send's own steps are not
+# counted. These are estimates, and #620 says what they leave out, such as storage's own retries.
+_STEPS = {
+    "read": 1,
+    "page": 1,
+    "settle": SETTLE // STEP,
+    "abandon": 4,
+    "cancel": CANCEL // STEP,
+    "hold": 3,
+    "send": 0,
+}
 
 
 class Log(list):
-    """The calls' names in order, with `steps` the steps each took, as `logged_calls` counts."""
+    """The calls' names in order, with `steps` each one's count from `_STEPS`."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -195,33 +201,23 @@ class Log(list):
 def logged_calls(monkeypatch) -> Log:
     """Each journal read, page, settle, abandon, cancel, send and hold the stage makes, in order.
 
-    A call's steps are the `patience.Tries` deadlines it builds and `_BESIDE`'s, so a deadline
-    added inside any of them moves the count. A call made inside another is not logged.
+    A call made inside another is not logged, so a call the log names, added on any route,
+    moves its count. A step added inside a call does not.
     """
     calls = Log()
-    built = {"deadlines": 0, "depth": 0}
-    real_init = patience.Tries.__init__
-
-    def init(self, *args, **kwargs):
-        built["deadlines"] += 1
-        real_init(self, *args, **kwargs)
-
-    monkeypatch.setattr(patience.Tries, "__init__", init)
+    depth = {"in": 0}
 
     def log(real, name: str):
         def logged(self, *args, **kwargs):
-            if built["depth"]:
+            if depth["in"]:
                 return real(self, *args, **kwargs)
             calls.append(name)
-            calls.steps.append(0)
-            at, start = len(calls) - 1, built["deadlines"]
-            built["depth"] += 1
+            calls.steps.append(_STEPS[name])
+            depth["in"] += 1
             try:
                 return real(self, *args, **kwargs)
             finally:
-                built["depth"] -= 1
-                made = built["deadlines"] - start + _BESIDE.get(name, 0)
-                calls.steps[at] = _FIXED.get(name, max(made, _LEAST.get(name, 0)))
+                depth["in"] -= 1
 
         return logged
 
@@ -299,8 +295,8 @@ class Route:
     unread: int = TRIES
 
 
-# The counts are as `logged_calls` measures them. Those at 12 are `FAILED`'s five steps and
-# `CANCEL`'s seven, and each over 12 is #620's.
+# The counts are as `logged_calls` gives them. Those at 12 are `FAILED`'s five steps and
+# `CANCEL`'s seven, and each over 12 is #620's. So is the gate's refusal, whose send is not counted.
 NO_LOOKUP = "No lookup settled it by"
 ROUTES = {
     "the second leg never answers": Route({SECOND: Late(99)}, 12, 3, (CAN, IND), NO_LOOKUP),
@@ -343,7 +339,7 @@ ROUTES = {
         shown=BrokerState.UNKNOWN,
     ),
     "the gate refuses the second leg": Route(
-        {FIRST: Late(TRIES)}, 24, 15, (CAN, ABA), "quote cannot be read", how="moves"
+        {FIRST: Late(TRIES)}, 12, 3, (CAN, ABA), "quote cannot be read", how="moves"
     ),
     "a quote the lookups aged": Route(
         {FIRST: Late(2)}, 19, 10, (CAN, ABA), "a quote would not last its plan", how="moves"
@@ -355,12 +351,12 @@ ROUTES = {
 def test_each_route_of_a_pair_takes_the_steps_the_bound_counts_after_the_last_lookup(
     monkeypatch, route: Route
 ) -> None:
-    """Each call after the last `OrderPath.settle`, so a deadline added on any route fails here.
+    """Each call after the last `OrderPath.settle`, so a call added on any route fails here.
 
     `_failed` reads again only after an abandon and `_kept_whole` only after a settle, so a
     pair's route takes `FAILED`'s five steps and `CANCEL`'s seven. The steps before the cancel
     are pinned too, so a step moved ahead of it fails. The gate's refusal sends no second
-    `sending`, so its route counts the refused send's own deadlines too.
+    `sending`, so its route leaves the refused send's own steps out, and #620 holds it.
     """
     if route.shown is not None:
         copied(monkeypatch, {SECOND: (route.shown, Decimal(0))})
@@ -387,7 +383,7 @@ def test_each_route_of_a_pair_takes_the_steps_the_bound_counts_after_the_last_lo
     assert before == route.before, list(zip(after, steps, strict=True))
     # Where the route fits the bound, the cancel that keeps the pair whole reaches the broker
     # inside `MARGIN` of a window that ended at the cutoff less `MARGIN`.
-    if route.steps * STEP <= FAILED + CANCEL:
+    if route.steps * STEP <= FAILED + CANCEL and "send" not in after:
         assert SETTLE + before * STEP + CANCEL_BEFORE_CALL <= MARGIN
 
 
@@ -401,6 +397,47 @@ def test_a_read_that_fails_after_an_early_try_still_settles_and_keeps_the_pair_w
     """
     unread_after_last_try(monkeypatch, made_by=1)
     made = world(Faults(orders={SECOND: Late(2)}), PAIR)
+    made.send_stage()
+    assert made.states() == {FIRST: ACK, SECOND: ACK}
+
+
+@pytest.mark.parametrize("seconds", [45, 60])
+def test_a_read_that_fails_once_slow_lookups_left_no_room_for_a_try_settles_no_more(
+    monkeypatch, seconds: int
+) -> None:
+    """Lookups of `seconds` each leave the window no room for a third try, and a read then fails.
+
+    No further try could start, so `_kept_whole` does not settle the leg again and cancels the
+    first leg. At 45 seconds the next try would start 15 seconds inside the window's end, which
+    the pause between tries carries past it.
+    """
+    made: dict = {}
+    real = OrderPath.settle
+
+    def slow(self, *args, **kwargs):
+        try:
+            return real(self, *args, **kwargs)
+        finally:
+            made["world"].clock.at += timedelta(seconds=seconds)
+
+    monkeypatch.setattr(OrderPath, "settle", slow)
+    unread_after_last_try(monkeypatch, made_by=2)
+    calls = logged_calls(monkeypatch)
+    made["world"] = world(Faults(orders={SECOND: Late(99)}), PAIR, moves=True)
+    made["world"].send_stage()
+    assert calls.count("settle") == 2
+    assert made["world"].states() == {FIRST: CAN, SECOND: IND}
+
+
+def test_a_read_that_fails_where_the_next_try_would_start_at_the_windows_end_settles_once_more(
+    monkeypatch,
+) -> None:
+    """A try that starts exactly at the window's end is still allowed, so the leg is settled again.
+
+    The broker lists the second leg on that settle, so the pair stays whole.
+    """
+    unread_after_last_try(monkeypatch, made_by=4)
+    made = world(Faults(orders={SECOND: Late(5)}), PAIR, moves=True)
     made.send_stage()
     assert made.states() == {FIRST: ACK, SECOND: ACK}
 

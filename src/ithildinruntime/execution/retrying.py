@@ -42,9 +42,9 @@ steps each route of a pair takes after the last lookup.
 
 Some routes of a pair take more than `FAILED` and `CANCEL`'s 12 steps, or
 reach the cancel's broker call past `MARGIN`, and none has run, since shadow
-and paper send one order a plan. `tests/test_send_retry.py` pins the steps of
-each, and #620 holds them and the owner's choice between pinning them and
-changing the bound or the stage.
+and paper send one order a plan. #620 holds them, what this count leaves out,
+and the owner's choice between pinning them and changing the bound or the
+stage.
 """
 
 from __future__ import annotations
