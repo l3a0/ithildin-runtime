@@ -1300,6 +1300,9 @@ class SendStage:
         # it still names each leg's broker id and the step at the broker.
         first = view
         left: list[str] = []
+        # Whether an abandon was tried. Only then is the journal read again before the cancels,
+        # so a route with nothing to abandon adds no step to `retrying.FAILED`'s count.
+        wrote = False
         for at, order in enumerate(orders[place:], start=place):
             name = order.client_order_id
             found = None if view is None else view.orders.get(name)
@@ -1311,6 +1314,7 @@ class SendStage:
             if down:
                 left.append(name)
                 continue
+            wrote = True
             try:
                 path.abandon(name, f"an earlier order of its plan stopped: {reason}")
             except Outage as outage:
@@ -1320,7 +1324,10 @@ class SendStage:
                 left.append(name)
             except Halt as failed:
                 said.append(failed.reason)
-        view = None if down else self._read(said, report)
+        if down:
+            view = None
+        elif wrote:
+            view = self._read(said, report)
         fresh = view is not None
         tried: list[str] = []
         if view is not None:
@@ -1427,6 +1434,8 @@ class SendStage:
         alone = unmapped is not None and state(unmapped) in _ACCEPTED
         if not any(accepted(name) for name in legs) and not alone:
             return view, True, []
+        # The journal is read again only after a settle, the one write here before the cancels,
+        # so a route that settles nothing adds no step to `retrying.FAILED`'s count.
         for name in legs:
             if state(name) is OrderState.IN_DOUBT and name not in settled:
                 try:
@@ -1438,10 +1447,10 @@ class SendStage:
                     said.append(halt.reason)
                 except Exception as error:
                     said.append(f"the settle of {name} raised {error_name(error)}")
-            read = self._read(said, report)
-            if read is None:
-                return view, False, []
-            view = read
+                read = self._read(said, report)
+                if read is None:
+                    return view, False, []
+                view = read
         mine = [o for o in orders if o.strategy == strategy]
         lone = [name for name, _ in unhedged_legs(view, mine) if name not in unaccepted]
         if unaccepted:

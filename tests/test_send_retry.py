@@ -156,6 +156,8 @@ def test_the_stages_bound_is_built_from_the_window_and_each_calls_deadline() -> 
     it. The send stage's own failure is five steps and the cancel seven, five of them before
     its broker call. The bound sits past the run's halt on an order in doubt, inside the stop
     timeout of execution's loop and inside the supervisor's heartbeat grace.
+    `test_each_route_of_a_pair_takes_the_steps_the_bound_counts_after_the_last_lookup`
+    counts the steps each route takes after the last lookup, which `FAILED` and `CANCEL` add up.
     """
     from ithildinruntime.core import IN_DOUBT_LIMIT
     from ithildinruntime.execution.brokers.alpaca import CALL_DEADLINE
@@ -171,6 +173,117 @@ def test_the_stages_bound_is_built_from_the_window_and_each_calls_deadline() -> 
     assert IN_DOUBT_LIMIT == timedelta(minutes=5) < BOUND
     assert BOUND.total_seconds() < retrying.STOP_TIMEOUT
     assert BOUND < HEARTBEAT_GRACE
+
+
+# Each call after the last lookup, logged by the method that makes it. A cancel takes `CANCEL`'s
+# steps, and a read, a page or an abandon one. A send's own steps are not counted.
+_STEPS = {"read": 1, "page": 1, "abandon": 1, "cancel": CANCEL // STEP, "send": 0}
+
+
+def logged_calls(monkeypatch) -> list[str]:
+    """Each journal read, page, settle, abandon, cancel and send the stage makes, in order."""
+    calls: list[str] = []
+
+    def log(real, name: str):
+        def logged(self, *args, **kwargs):
+            calls.append(name)
+            return real(self, *args, **kwargs)
+
+        return logged
+
+    for owner, method, name in (
+        (Account, "view", "read"),
+        (Account, "alarm", "page"),
+        (OrderPath, "settle", "settle"),
+        (OrderPath, "abandon", "abandon"),
+        (OrderPath, "cancel", "cancel"),
+        (OrderPath, "send", "send"),
+    ):
+        monkeypatch.setattr(owner, method, log(getattr(owner, method), name))
+    return calls
+
+
+def halted_on_last_try(monkeypatch) -> None:
+    """The stage's last try of its lookups halts, after any earlier ones leave it in doubt."""
+    real = OrderPath.settle
+    made = {"tries": 0}
+
+    def settle(self, name, *args, **kwargs):
+        made["tries"] += 1
+        if made["tries"] == TRIES:
+            raise Halt("the lookup halted")
+        return real(self, name, *args, **kwargs)
+
+    monkeypatch.setattr(OrderPath, "settle", settle)
+
+
+LATER = {**PAIR, gates.OTHER: {GLD: 2}}
+# Each route of a pair: the second leg's lookups end, or the first leg's settle it accepted.
+# Each in the bound's 12 steps also has its cancel's call inside `MARGIN`. Each over it is #620's.
+ROUTES = {
+    "the second leg never answers": ({SECOND: Late(99)}, PAIR, {}, False, 12),
+    "the same, with a stop asked": ({SECOND: Late(99)}, PAIR, {}, True, 11),
+    "the last try halts": ({SECOND: Late(99)}, PAIR, {}, "halts", 12),
+    "a copy shows it cancelled": ({SECOND: Late(TRIES)}, PAIR, BrokerState.CANCELLED, False, 10),
+    "the first leg settles, a stop asked": ({FIRST: Late(TRIES)}, PAIR, {}, True, 12),
+    "an unmapped copy": ({SECOND: Late(TRIES)}, PAIR, BrokerState.UNKNOWN, False, 17),
+    "a later strategy's order": ({SECOND: Late(99)}, LATER, {}, False, 14),
+    "both": ({SECOND: Late(TRIES)}, LATER, BrokerState.UNKNOWN, False, 19),
+    "the gate refuses the second leg": ({FIRST: Late(TRIES)}, PAIR, {}, "moves", 12),
+}
+
+
+@pytest.mark.parametrize(
+    ("faults", "targets", "shown", "how", "steps"), ROUTES.values(), ids=list(ROUTES)
+)
+def test_each_route_of_a_pair_takes_the_steps_the_bound_counts_after_the_last_lookup(
+    monkeypatch, faults, targets, shown, how, steps: int
+) -> None:
+    """Each call after the last `OrderPath.settle`, so a read added on any route fails here.
+
+    `_failed` reads again only after an abandon and `_kept_whole` only after a settle, so a
+    pair's route takes `FAILED`'s five steps and `CANCEL`'s seven. The gate's refusal sends no
+    second `sending`, so its route counts the refused send's own steps on top, which #620 holds.
+    """
+    if shown:
+        copied(monkeypatch, {SECOND: (shown, Decimal(0))})
+    if how == "halts":
+        halted_on_last_try(monkeypatch)
+    calls = logged_calls(monkeypatch)
+    other = None if targets is PAIR else gates.OTHER
+    made = world(Faults(orders=faults), targets, moves=how == "moves", other=other)
+    report = Waits()
+    report.stopped = how is True
+    result = made.send_stage(report=report)
+    assert result.halt is not None
+    last = len(calls) - 1 - calls[::-1].index("settle")
+    after = calls[last + 1 :]
+    assert sum(_STEPS[call] for call in after) == steps, after
+    if steps * STEP > FAILED + CANCEL:
+        return
+    # The cancel that keeps the pair whole reaches the broker inside `MARGIN` of the window's end.
+    cancel = after.index("cancel")
+    before = sum(_STEPS[call] for call in after[:cancel])
+    assert SETTLE + before * STEP + CANCEL_BEFORE_CALL <= MARGIN
+
+
+def test_a_second_leg_sent_once_the_window_closed_takes_one_settle_and_fits_the_bound(
+    monkeypatch,
+) -> None:
+    """The first leg's lookups end the window, so the second leg in doubt is settled once.
+
+    Its own `sending` is the newest, and the log does not count its send's three steps after the
+    `sending`: the broker's call, the answer's entry and the lease's release.
+    """
+    calls = logged_calls(monkeypatch)
+    made = world(Faults(orders={FIRST: Late(TRIES), SECOND: Late(99)}), PAIR)
+    made.send_stage()
+    assert made.states() == {FIRST: "Cancelled", SECOND: "InDoubt"}
+    after = calls[len(calls) - calls[::-1].index("send") :]
+    assert after.count("settle") == 1
+    counted = sum(SETTLE // STEP if call == "settle" else _STEPS[call] for call in after)
+    assert counted == 22, after
+    assert (counted + 3) * STEP <= BOUND
 
 
 @pytest.mark.parametrize("calls", [1, 2, TRIES])

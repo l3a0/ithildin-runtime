@@ -16,11 +16,12 @@ send stage that sent it looks it up through `OrderPath.settle` every
    `CALL_DEADLINE`. A test holds the three equal.
 3. **One settle takes up to `SETTLE`**: two broker calls and six stored writes,
    as `runtime.supervisor.deadline.START_SETTLE_LIMIT` counts it.
-4. **The send stage's own failure takes up to `FAILED`** before the cancel that
-   keeps a pair whole: a read, an abandon, a read, a read of the legs and a
-   page, one `STEP` each. A plan with several orders after the failing one
-   takes an abandon for each, and only a store slow but answering stacks
-   them, since an abandon that meets an outage stops every later write.
+4. **The send stage's own failure takes up to `FAILED`**, five steps around the
+   cancel that keeps a pair whole. Before it come the read after the last try,
+   the order's in-doubt page and `_failed`'s read, and after it come a read
+   and the page that names the plan's legs. `_failed` reads again only after an
+   abandon, and `_kept_whole` only after a settle, so a pair whose second leg
+   the lookups leave in doubt takes exactly these five.
 5. **A cancel takes `CANCEL`**, seven steps, `CANCEL_BEFORE_CALL` of them before
    its broker call: a read and the take of the lease, a read, the `cancel`
    entry, the lease's renewal, then the broker's call, its answer's entry and
@@ -28,13 +29,22 @@ send stage that sent it looks it up through `OrderPath.settle` every
 
 `MARGIN` is one settle, the failure's steps and the cancel's steps up to its
 broker call, so a cancel the window's end leads to reaches the broker before the
-cutoff. `BOUND` is the most the whole send stage can add to its own sends: the
+cutoff. It counts the two steps after the cancel too, so it errs early by 40
+seconds. `BOUND` is the most the whole send stage can add to its own sends: the
 window, one settle, the failure's steps and the cancel. It sits above
 `IN_DOUBT_LIMIT`, 5 minutes, so in the worst case the run's halt lands before the
 cancel, which no halt stops. `STOP_TIMEOUT`, the seconds execution's receive loop
 waits on a stop, covers `BOUND`, so a deploy waits for a retry to finish rather
 than cutting it. Every figure here is an estimate built from the call
-sequence, and `tests/test_send_retry.py` pins each to exact seconds.
+sequence, and `tests/test_send_retry.py` pins each to exact seconds, and the
+steps each route of a pair takes after the last lookup.
+
+Four routes of a pair take more than `FAILED` and `CANCEL`'s 12 steps, and
+none has run, since shadow and paper send one order a plan. A copy in a state
+the platform does not map takes a second cancel, a later strategy's order an
+abandon and a read each, and a second leg the gate refuses after the first
+leg's lookups leaves the refused send's steps after them. #620 holds them, and
+the owner's choice between pinning them over the bound and raising the stop.
 """
 
 from __future__ import annotations
