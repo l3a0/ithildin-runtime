@@ -1,0 +1,83 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RefuseObjectDeletes",
+      "Effect": "Deny",
+      "Action": [
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion"
+      ],
+      "Resource": "arn:aws:s3:::ithildin-runtime-shadow/*",
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+        }
+      }
+    },
+    {
+      "Sid": "RefuseJournalWrites",
+      "Effect": "Deny",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::ithildin-runtime-shadow/journal/*",
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::*:role/OrganizationAccountAccessRole",
+            "arn:aws:iam::*:role/ithildin-shadow-execution",
+            "arn:aws:iam::*:role/ithildin-shadow-monitoring",
+            "arn:aws:iam::*:role/ithildin-shadow-supervisor",
+            "arn:aws:iam::*:role/ithildin-shadow-apply"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "RefuseFirstStartRecordWrites",
+      "Effect": "Deny",
+      "Action": "s3:PutObject",
+      "Resource": "arn:aws:s3:::ithildin-runtime-shadow/journal/*/000000000001.json",
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+        }
+      }
+    },
+    {
+      "Sid": "RefuseControlWrites",
+      "Effect": "Deny",
+      "Action": "s3:PutObject",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/caps.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/releases/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/overrides/*"
+      ],
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+        }
+      }
+    },
+    {
+      "Sid": "RefuseBucketSettingsChanges",
+      "Effect": "Deny",
+      "Action": [
+        "s3:PutLifecycleConfiguration",
+        "s3:PutBucketPolicy",
+        "s3:DeleteBucketPolicy",
+        "s3:PutBucketVersioning",
+        "s3:PutReplicationConfiguration",
+        "s3:PutBucketObjectLockConfiguration",
+        "s3:PutBucketNotification",
+        "s3:DeleteBucket",
+        "s3:CreateBucket"
+      ],
+      "Resource": "arn:aws:s3:::ithildin-runtime-shadow",
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+        }
+      }
+    }
+  ]
+}
