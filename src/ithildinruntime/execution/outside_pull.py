@@ -11,7 +11,9 @@ platform did not send` and #659 give the rules, in five parts.
    `n` is the entry's number, which is already its firing's id. The pull is
    owed while the journal holds neither a `switch_pull_named` nor a
    `switch_clear_named` of that name. So a crash between the entry and the pull
-   leaves it owed, and a pull a person cleared is not pulled again.
+   leaves it owed, and a pull a person cleared is not pulled again. The journal
+   is read once more just before each create, since a person's clear journals
+   before it deletes the blob.
 2. **Whatever journals the entry pulls at once**: recover, the send stage's
    read, the sync thread, the read after the close and a lookup, each through
    `pull_owed`. Recover and the read after the close also pull whatever is owed
@@ -121,7 +123,7 @@ class OutsidePulls:
         self._alarm = alarm
         self._arn: str | None = None
         # Each alarm this process sent, so a pull that keeps failing pages once.
-        self._said: set[str] = set()
+        self._said: set[tuple[str, str]] = set()
         self._lock = threading.Lock()
 
     def pull_owed(
@@ -167,13 +169,20 @@ class OutsidePulls:
                 seq, name, f"the switch could not be read ({code_of(error)})"
             )
         if stored is None:
+            # A person's clear journals before it deletes the blob, so a pull this read of the
+            # journal still owes was not cleared by the time the head found no switch.
+            if name not in {n for _, n in owed(view_of())}:
+                return False, ""
             try:
                 tag = self._store.create(key, body, sha256_of(body))
             except KeyExists:
                 tag = None
             except StoreError as error:
                 return False, self._failed(
-                    seq, name, f"the switch could not be created ({code_of(error)})"
+                    seq,
+                    name,
+                    f"the switch could not be created ({code_of(error)}), so whether it landed is "
+                    "unknown until the next read",
                 )
             if tag is not None:
                 try:
@@ -221,7 +230,10 @@ class OutsidePulls:
         """Journal the `switch_pull_named` of a pull that stands, unless the journal names it."""
         by = self._by()
         if by is None:
-            words = "the pull stands, but STS named no login to journal it by"
+            words = (
+                f"the kill switch stands under {name}, but STS named no login to journal its pull "
+                "by, so the next read journals it. It needs no pull by hand"
+            )
             return False, self._said_once(name, words)
         record = SwitchPullNamedEntry(
             stored.etag, stored.stored_at, name, nonce, created, reason, by
@@ -253,13 +265,14 @@ class OutsidePulls:
         step = pull_step(self._account, name)
         words = (
             f"entry {seq} keeps an order or fill the platform did not send, and {why}, so the "
-            f"kill switch is not pulled for it and the pull stays owed. Pull it by hand: {step}"
+            f"pull under {name} stays owed. Pull it by hand, which does no harm where it stands: "
+            f"{step}"
         )
         return self._said_once(name, words)
 
     def _said_once(self, name: str, words: str) -> str:
         with self._lock:
-            if words in self._said:
+            if (name, words) in self._said:
                 return f". {words}"
-            self._said.add(words)
+            self._said.add((name, words))
         return f". {words}{self._alarm(OUTSIDE_PULL(words, scope=name))}"

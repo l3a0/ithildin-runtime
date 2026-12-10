@@ -65,8 +65,10 @@ One pass goes in these steps, and a pass that finds nothing new writes nothing.
 A pass that skips, finds nothing new, stops near the next decision, or is
 refused by a breaker has finished. So has one whose only halt is a hold the
 journal already holds, such as an unmatched entry. The thread sends no page for
-it, and the next recover or the read after the close meets the hold, halts and
-pages. Any other halt has not finished. A fill in dispute is journaled as a
+the hold, and the next recover or the read after the close meets it, halts and
+pages. A pull of the kill switch an unmatched order or fill owes is made in
+the pass, and one that does not land pages once, as `outside_pull` says. Any
+other halt has not finished. A fill in dispute is journaled as a
 `disputed_fill`, which halts every reader of the book until a person settles
 it. A broker or a store that did not answer leaves nothing stored or journaled
 past what the pass had written, and the next pass reads again. A lookup whose

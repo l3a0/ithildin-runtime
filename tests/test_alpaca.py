@@ -362,7 +362,7 @@ def test_every_body_holds_only_the_fields_listed_for_its_kind() -> None:
 @pytest.mark.parametrize(
     ("path", "status", "row"),
     [
-        ("/v2/account", 200, {"cash": "1", "account_number": "PA3XXXXXXX"}),
+        ("/v2/account", 200, {"cash": "1", "made_up": "x"}),
         ("/v2/orders/abc", 200, {"id": "abc", "commission": "0"}),
         ("/v2/positions", 200, [{"symbol": "GLD", "market_value": "1"}]),
         ("/v2/orders", 403, {"code": 1, "message": "no", "account_id": "a"}),
@@ -2134,6 +2134,29 @@ def test_a_settings_page_that_is_not_json_fails_the_read() -> None:
     with pytest.raises(BrokerUnavailable, match="Unreadable") as raised:
         made.settings(cash)
     assert raised.value.call == "settings"
+
+
+@pytest.mark.parametrize("which", ["configuration", "whitelist"])
+def test_a_settings_page_cut_short_chains_no_part_of_its_body(which: str) -> None:
+    """A page that does not decode raises with nothing of its bytes, an address or a number."""
+    planted = b'[{"id": "x", "address": "0x9f3a00000000000000000000000000000000f0a"'
+    pages = {"configuration": Reply(200, planted), "whitelist": Reply(200, body([]))}
+    if which == "whitelist":
+        pages = {"configuration": Reply(200, body(CONFIGURATION)), "whitelist": Reply(200, planted)}
+    made, _ = broker(
+        Reply(200, body(_made("account", SETTINGS_PAGE))),
+        pages["configuration"],
+        pages["whitelist"],
+    )
+    cash = made.account()
+    with pytest.raises(BrokerUnavailable, match="Unreadable") as raised:
+        made.settings(cash)
+    chained: list[BaseException] = []
+    one: BaseException | None = raised.value
+    while one is not None and len(chained) < 8:
+        chained.append(one)
+        one = one.__cause__ or one.__context__
+    assert all("0x9f3a" not in repr(vars(e)) + str(e) for e in chained)
 
 
 @pytest.mark.parametrize("status", [403, 404])

@@ -21,7 +21,9 @@ position catches up.
    sync thread stores and journals nothing for a read that would not.
 3. It records an entry for each new record, fill and open order the broker
    lists, as `execution/outside.py` sorts them, and halts on a fill in dispute
-   or anything kept as unmatched, ahead of any lookup.
+   or anything kept as unmatched, ahead of any lookup. Before it halts, it makes
+   each pull of the kill switch an unmatched order or fill owes, as
+   `execution/outside_pull.py` says.
 4. It looks up each order the journal holds at the broker that the broker no
    longer lists, and records the entry of its end, or halts. Every answer is
    stored as it came, and a `read` entry names it, before anything judges it.

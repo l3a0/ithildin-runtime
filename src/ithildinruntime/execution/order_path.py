@@ -75,7 +75,8 @@ that this process holds and the journal has not taken is stored first.
    shows a fill, or a state other than working, pending a cancel or rejected,
    since a fill never shrinks, an end never changes and a state the adapter
    does not map may hold a fill. Any other row, more than one, or a
-   lookup that disagrees is journaled as an `unmatched_order` and halts. Each
+   lookup that disagrees is journaled as an `unmatched_order`, which pulls the
+   account's kill switch as `outside_pull` says, and halts. Each
    outcome that leaves the order in doubt and that a later lookup may settle
    raises `StillInDoubt`, which the send stage tries again on.
 
@@ -1611,6 +1612,9 @@ class OrderPath:
         # Each row kept owes a pull of the kill switch, made at once, as `outside_pull` says.
         try:
             pulled = self._shared.pull_owed(self._report)
+        except Outage as outage:
+            # It paged already, and stays an outage, as each read's outage above does.
+            raise Outage(f"{'. '.join(said)}. {outage.reason}") from None
         except Halt as halt:
             pulled = f". {halt.reason}"
         return Halt(". ".join(said) + pulled)

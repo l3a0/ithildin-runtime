@@ -44,6 +44,8 @@ pages.
 
 from __future__ import annotations
 
+import re
+
 from ithildinruntime.core import (
     SETTINGS_OUTPUT,
     AccountPins,
@@ -130,7 +132,7 @@ def settings_differences(
             if pins.configuration[name] != configuration[name]
         ]
         found += [
-            f"the setting {name} is not pinned"
+            f"the setting {_shown(name)} is not pinned"
             for name in sorted(set(configuration) - set(pins.configuration))
         ]
         found += [
@@ -152,15 +154,27 @@ def _same(first: AccountSettings, second: AccountSettings) -> bool:
     )
 
 
+# A setting name a halt may show: Alpaca's names are lower case words, and an account number is
+# upper case, so a name the broker made up of one never reaches a person.
+_SETTING = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# A whitelist id a halt may show: Alpaca gives each entry a UUID, and an address is never one.
+_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def _shown(name: str) -> str:
+    """A setting the broker named, as a halt may show it: its name, or a stand-in for one."""
+    return name if _SETTING.fullmatch(name) else "whose name is not shown"
+
+
 def _whitelist(whitelist: tuple[str, ...] | None) -> list[str]:
-    """A whitelist that is not a list, and each entry it holds, by its id where it has one."""
+    """A whitelist that is not a list, and each entry it holds, by its id where that is a UUID."""
     if whitelist is None:
         return ["the whitelist of withdrawal addresses is not a list"]
     return [
         f"the whitelist holds the entry {entry}"
-        if entry
-        else "the whitelist holds an entry whose id cannot be read"
-        for entry in whitelist
+        if _UUID.fullmatch(entry)
+        else f"the whitelist holds entry {n} of {len(whitelist)}, whose id is not shown"
+        for n, entry in enumerate(whitelist, start=1)
     ]
 
 

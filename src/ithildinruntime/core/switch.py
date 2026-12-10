@@ -12,10 +12,11 @@ missing bucket as unreadable. So with the bucket gone the order path stops every
 order and pages an outage, while this read finds no pull, and none can stand in
 a bucket that does not exist.
 
-The blob's body holds the switch's named entries, one per cause, which only the
-`ithildin` tool reads. No deployed reader parses it, since the blob stops
-trading by standing. `read_body` gives the one rule that reads a body, in three
-cases:
+The blob's body holds the switch's named entries, one per cause, which the
+`ithildin` tool reads, and which execution's pull on an outside order reads to
+learn whether its own pull already stands. No reader parses it to decide
+whether trading stops, since the blob stops trading by standing. `read_body`
+gives the one rule that reads a body, in three cases:
 
 1. A body that decodes as `SwitchBody`, with at least one entry, every name in
    the form `is_switch_name` takes, every pull's random value 1 to 64 lower

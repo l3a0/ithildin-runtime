@@ -926,10 +926,14 @@ def _builders(names: set[str]) -> dict[tuple[str, str], set[str]]:
 
 
 def test_only_the_tools_pull_and_clear_build_the_kill_switchs_entries() -> None:
-    """The tool's pull and clear are the only builders of a named switch entry, each of its own
-    kind, and no module builds the old kinds any more, which the fold still reads."""
+    """The tool's pull and clear, and execution's pull on an outside order, are the only builders
+    of a named switch entry, each of its own kind, and no module builds the old kinds any more,
+    which the fold still reads."""
     pulls = _builders({"SwitchPullNamedEntry"})
-    assert set(pulls) == {("runtime/ithildin/switches.py", "switch_pull")}
+    assert set(pulls) == {
+        ("runtime/ithildin/switches.py", "switch_pull"),
+        ("execution/outside_pull.py", "OutsidePulls._journal"),
+    }
     clears = _builders({"SwitchClearNamedEntry"})
     assert set(clears) == {("runtime/ithildin/switches.py", "_cleared")}
     assert _builders({"SwitchPullEntry", "SwitchClearEntry"}) == {}
