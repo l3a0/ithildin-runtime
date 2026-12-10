@@ -176,9 +176,13 @@ def account_health(
     shown["silent"] = _silent(shown, now)
     shown["verdict"] = _verdict(shown)
     shown["needs"] = _needs(shown)
-    pin = shown["pin"]["digest"] if shown["pin"]["state"] == "stored" else None
+    pin = _pin_digest(shown)
     for drill in shown["drills"]["items"]:
         drill["on_pin"] = None if pin is None else drill["digest"] == pin
+    run = shown["run"]
+    if run is not None:
+        # Whether the newest run ran the pinned release, unknown where either is not known.
+        run["on_pin"] = None if pin is None or not run["releases"] else pin in run["releases"]
     shown["tiles"] = _tiles(shown)
     return shown
 
@@ -608,8 +612,8 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
     """What needs a person, worst first, each with a command to copy where one helps.
 
     A pulled kill switch and a fired loss stop copy `status` and never a clear.
-    Each clear checks what the page cannot see, such as every release still
-    running reading the clear, a switch's `rollback` entry stays until the
+    Each clear has rules the page cannot see: it checks that every release
+    still running reads the clear, a switch's `rollback` entry stays until the
     rolled back digest runs, and on live only the owner may clear either.
     `status` names a fired stop's entry and its clear, and each entry of a
     pulled switch.
@@ -639,14 +643,15 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
         halt.append(_need(what, h["command"], h["at"]))
     run = shown["run"]
     if run is not None and run["ended"].startswith("halted"):
-        # `halt explain` and `halt clear` read runs from yesterday on, so an older run gets
-        # no command that would print nothing about it.
+        # `halt explain` and `halt clear` read runs from yesterday on, so an older run copies
+        # `status`, which names what the next session's start holds.
         explain = f"ithildin halt explain --account {account}" if run["explained"] else status
         older = (
             ""
             if run["explained"]
-            else ", older than yesterday, which no command reads. A run's halt stands for its "
-            "own session, and `ithildin status` shows what holds now"
+            else ", older than yesterday, which no command reads. A halted run stores no clean "
+            "stop, so the next session's start holds every strategy, and `ithildin status` "
+            "after that start names each hold"
         )
         halt.append(_need(f"Run {run['name']} {run['ended']}{older}", explain))
         for cap in run["caps"]:
@@ -683,6 +688,12 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
     return [{"sev": "halt", **n} for n in halt] + [{"sev": "warn", **n} for n in warn]
 
 
+def _pin_digest(shown: Mapping[str, Any]) -> str | None:
+    """The pin's digest, or `None` where no pin was read, none is stored or it names none."""
+    pin = shown["pin"]
+    return pin["digest"] if pin["state"] == "stored" else None
+
+
 def _tiles(shown: Mapping[str, Any]) -> Json:
     """The key figures' counts and states, so the page draws them and works none out."""
     run, stop = shown["run"], shown["stop"]
@@ -699,9 +710,9 @@ def _tiles(shown: Mapping[str, Any]) -> Json:
         "stop": stop_state,
         "working": sum(1 for o in shown["orders"]["items"] if o["working"]),
         "by_state": [[state, n] for state, n in by_state.items()],
-        # Unknown where the pin was not read, since a drill on the pin cannot be told apart.
+        # Unknown where no pin's digest is known, since a drill on the pin cannot be told apart.
         "drills_held": None
-        if shown["pin"]["state"] != "stored"
+        if _pin_digest(shown) is None
         else sum(1 for d in shown["drills"]["items"] if d["held"] and d["on_pin"]),
     }
 

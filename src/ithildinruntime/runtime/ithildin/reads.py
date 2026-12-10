@@ -688,7 +688,7 @@ def _runs(read: _Reader, account: Account, now: datetime) -> _Stages | None:
     if isinstance(runs, _Unread):
         return None
     if not runs:
-        since = (now - _WINDOW).date().isoformat()
+        since = _since(now)
         read.say(f"runs: none of deployment {account.deployment} since {since}")
     stages: _Stages = {}
     for run, keys in sorted(runs.items()):
@@ -944,7 +944,7 @@ def _after_clear(
         read.say(f"newest clear: {named}, stored at a time unread, so no result after it is named")
         return
     at = blob.stored_at
-    since = datetime.combine((now - _WINDOW).date(), datetime.min.time(), UTC)
+    since = datetime.fromisoformat(_since(now)).replace(tzinfo=UTC)
     if at < since:
         read.say(
             f"newest clear: {named}, stored {_when(at, now)}, before the runs read here, which "

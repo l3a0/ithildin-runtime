@@ -34,6 +34,7 @@ from ithildinruntime.core import (
     OutputFile,
     RunHalt,
     StopBlob,
+    SupervisorStart,
     account,
     account_halts_prefix,
     account_lease_key,
@@ -54,6 +55,7 @@ from ithildinruntime.core import (
     run_cap_key,
     run_halt_key,
     sha256_of,
+    supervisor_start_key,
 )
 from ithildinruntime.journal import Journal, StopFiredEntry, StopStoredEntry
 from ithildinruntime.monitoring import watch
@@ -758,6 +760,9 @@ def test_a_halted_run_copies_halt_explain_only_from_yesterday_on() -> None:
             (explain, explain) if explained else (status, status)
         )
         assert ("older than yesterday" in run_need["what"]) is not explained
+        assert (
+            "the next session's start holds every strategy" in run_need["what"]
+        ) is not explained
         assert ("refuses" in cap_need["what"]) is explained
         assert got["tiles"]["halts"] == 1
 
@@ -789,16 +794,28 @@ def test_the_order_figures_count_working_orders_and_each_state() -> None:
 
 def test_the_drill_figure_counts_on_the_pin_only_where_the_pin_was_read() -> None:
     store, _ = base()
-    for days, digest in ((1, DIGEST), (3, "sha256:" + "b" * 64)):
+    other = "sha256:" + "b" * 64
+    for days, digest, held in ((1, DIGEST, True), (2, DIGEST, False), (3, other, True)):
         at = NOW - timedelta(days=days)
-        record = dataclasses.replace(drill(at), drill=f"d{days}", digest=digest)
+        record = dataclasses.replace(drill(at, held=held), drill=f"d{days}", digest=digest)
         put(store, drill_record_key(f"d{days}", at), encode(record))
     got = shown(store)
     assert sorted((d["drill"], d["on_pin"]) for d in got["drills"]["items"]) == [
         ("d1", True),
+        ("d2", True),
         ("d3", False),
     ]
+    # Only a drill that held, on the pin, counts.
     assert got["tiles"]["drills_held"] == 1
+    # No pin stored, and a pin that names no digest, leave the count unknown too.
+    for pin in (None, b'{"format": 1}'):
+        if pin is None:
+            del store.blobs[release_pin_key()]
+        else:
+            put(store, release_pin_key(), pin)
+        got = shown(store)
+        assert got["tiles"]["drills_held"] is None, pin
+        assert {d["on_pin"] for d in got["drills"]["items"]} == {None}
     unread = account_health(
         Failing(store.blobs, "503 SlowDown", gets={release_pin_key()}), SHADOW, NOW
     )
@@ -829,13 +846,32 @@ def test_halt_explain_quotes_a_halts_name_from_a_key_in_the_line_it_prints() -> 
     store, _ = base()
     halted = result("execution", record("bad"))
     put(store, result_key("shadow", RUN, DECISION, "execution"), halted)
-    name = "execution-$(id>x)-20261201T194000Z-1"
-    put(store, f"{account_halts_prefix(NAME)}{name}.json", b"{}")
+    # The second name holds a quote too, which a quote of the wrong kind lets the shell read.
+    names = ["execution-$(id>x)-20261201T194000Z-1", "execution-a'$(id)-20261201T194000Z-2"]
+    for name in names:
+        put(store, f"{account_halts_prefix(NAME)}{name}.json", b"{}")
     _, out, _ = run_on(
         store, "halt", "explain", "--account", NAME, f"shadow/{RUN}/20261201T194000Z/execution"
     )
-    (line,) = [line for line in out if "$(id" in line]
-    assert line.endswith(f"`ithildin halt explain --account {NAME} '{name}'`")
+    said = [line for line in out if "$(id" in line]
+    plain, quoted = sorted(said, key=lambda line: "a'" in line)
+    assert plain.endswith(f"`ithildin halt explain --account {NAME} '{names[0]}'`")
+    # The shell reads the second as one word: the name, its quote and `$(id)` all as text.
+    assert quoted.endswith(f"--account {NAME} 'execution-a'\"'\"'$(id)-20261201T194000Z-2'`")
+    assert shlex.split(quoted.rsplit("--account", 1)[1].strip("`")) == [NAME, names[1]]
+
+
+def test_the_release_line_says_whether_the_newest_run_ran_the_pin() -> None:
+    store, _ = base()
+    put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
+    assert shown(store)["run"]["on_pin"] is None
+    start = SupervisorStart(1, "shadow", RUN, "boot1", 1, DIGEST, NOW)
+    put(store, supervisor_start_key("shadow", RUN, "boot1", 1), encode(start))
+    assert shown(store)["run"]["on_pin"] is True
+    put(store, release_pin_key(), json.dumps({"digest": "sha256:" + "c" * 64}).encode())
+    assert shown(store)["run"]["on_pin"] is False
+    put(store, release_pin_key(), b'{"format": 1}')
+    assert shown(store)["run"]["on_pin"] is None
 
 
 # One board of every environment
