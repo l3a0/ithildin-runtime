@@ -683,6 +683,32 @@ def test_8_3_a_submit_is_sent_where_its_token_comes_by_its_last_moment(
     assert budget_module._local.not_after is None
 
 
+def test_a_clock_read_times_from_its_own_threads_request_on_a_shared_adapter() -> None:
+    """Another thread's request while the read waits for its answer moves none of its times."""
+    clock = Clock(AT)
+    clock.moves = True
+    times: dict[str, object] = {}
+
+    def answered(_: object) -> Reply:
+        # The clock's request has left. Another thread's read leaves 5 seconds later.
+        times["left"] = clock.now()
+        clock.wait(5.0)
+        other = threading.Thread(target=positions)
+        other.start()
+        other.join()
+        return Reply(200, body({"timestamp": clock.now().isoformat(), "is_open": True}))
+
+    def positions() -> None:
+        with suppress(BrokerUnavailable):
+            made.positions()
+
+    made, script = adapter(budget(clock, Share(60, 0)), clock, answered, Reply(200, b"[]"))
+    read = made.clock()
+    assert len(script.asked) == 2
+    assert read.asked_at == times["left"]
+    assert read.round_trip_us == 5_000_000
+
+
 def test_a_read_inside_a_past_last_moment_waits_for_its_token_as_ever() -> None:
     """The cap reaches only a request that moves the account."""
     clock = Clock(AT)
