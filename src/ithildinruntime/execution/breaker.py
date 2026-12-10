@@ -46,8 +46,9 @@ releases` give the rules, and this module builds them in six parts.
    hold, or that is past the count, names an earlier `clear` of the breaker's
    own hold that no other release named, so one clear allows one release. A
    release that breaks this holds as an unreadable count does, and each
-   refusal until the breaker closes says so, with a plain `Refused` unless its
-   own read of the store fails.
+   refusal until the breaker closes says so, with a plain `Refused` apart from
+   the store's breaker in `check`, which gives a `StoreRefused` where its own
+   read of the store fails.
 """
 
 from __future__ import annotations
@@ -542,7 +543,8 @@ class Breakers:
         """The refusal, after asking whether the account holds where `hold` says to.
 
         A `broken` count, which the journal's releases break, holds as an
-        unreadable count does. Its refusal is a plain `Refused` even on the
+        unreadable count does. Its refusal is a plain `Refused` on the broker's
+        breaker, and on the
         store's breaker where this call's own read of the store answers, so the
         send stage still reads the day's loss, and a `StoreRefused` where the
         store fails that read, so no stage reads a loss from a store that is down.

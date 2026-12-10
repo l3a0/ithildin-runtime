@@ -1612,7 +1612,8 @@ def test_a_breaker_that_closes_forgets_its_broken_count() -> None:
 @pytest.mark.parametrize("name", ["broker", "store"])
 def test_a_failed_probe_after_a_broken_count_still_gives_its_words(name: str) -> None:
     """A probe that fails once a count is broken refuses with the broken-count words, and on the
-    store's breaker as an outage until a probe answers, so no stage reads a loss from it."""
+    store's breaker as an outage while its own read of the store fails, so no stage reads a loss
+    from it."""
     made, built = prepared(SHADOW_TOP)
     for count in range(1, RELEASES + 2):
         made._record(release(made, count, breaker=name))
@@ -1733,8 +1734,31 @@ def test_a_broken_count_whose_journal_read_halts_is_no_store_outage(
         raise Halt("an entry halts the fold")
 
     monkeypatch.setattr(Journal, "view", halts)
-    made.clock.wait(1)
+    # A probe meets the halting read as well as the refusal's own read.
+    made.clock.wait(HOLD)
+    assert built.store.due()
     with pytest.raises(Refused) as refused:
         check(made, at=LATER)
     assert type(refused.value) is Refused
     assert f"names no clear. {BROKEN}" in refused.value.reason
+
+
+@pytest.mark.parametrize("name", ["broker", "store"])
+def test_a_journal_read_that_halts_counts_as_past_the_count(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refusal whose read of the journal halts cannot count its releases, so it holds the
+    account as an unreadable count does, with the breaker's own type."""
+    made, built = prepared(SHADOW_TOP)
+    breaker = getattr(built, name)
+    opened(breaker)
+
+    def halts(self, through=None):
+        raise Halt("an entry halts the fold")
+
+    monkeypatch.setattr(Journal, "view", halts)
+    with pytest.raises(Refused) as refused:
+        check(made)
+    assert isinstance(refused.value, StoreRefused) is (name == "store")
+    assert "cannot be read, which counts as past its count of 2" in refused.value.reason
+    assert breaker.held
