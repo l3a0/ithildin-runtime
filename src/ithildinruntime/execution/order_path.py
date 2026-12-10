@@ -3868,7 +3868,8 @@ def cancel_entry(
         return answer("is answered with no such order", raw, False, came, halts=True)
     if outcome not in (Outcome.ACCEPTED, Outcome.REJECTED):
         if outcome is Outcome.NOT_SENT and not lookup and held_back() is not None:
-            # Nothing left, so the order is looked up, and stays `CancelSent` past the limit.
+            # Nothing left, so the order is looked up, and stays `CancelSent` unless that
+            # settles it.
             return answer(f"was not sent: {HELD_BACK}", raw, False, came, lost=True)
         return answer(f"is answered {_outcome(outcome)}", raw, False, came, lost=True)
     if copy is None:
