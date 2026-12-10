@@ -864,7 +864,10 @@ class Shared:
         return said
 
     def lost_entry(self, record: Record, view: View) -> str:
-        """Page the pull an unmatched entry whose answer was lost may owe: `outside_pull`."""
+        """Page the pull an unmatched entry whose answer was lost may owe: `outside_pull`.
+
+        An account with no pulls, as the contract suite and replay run, gives none.
+        """
         return "" if self.pulls is None else self.pulls.lost(record, view)
 
     def alarm(self, alarm: Alarm) -> str:

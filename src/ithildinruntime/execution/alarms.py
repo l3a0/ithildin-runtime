@@ -36,6 +36,7 @@ __all__ = [
     "NOTHING_SENT",
     "OPEN_PAST_CLOSE",
     "OTHER_PLAN",
+    "OUTSIDE_LOST",
     "OUTSIDE_PULL",
     "PROCESS_ENDING",
     "PROCESS_ENDS",
@@ -79,6 +80,13 @@ OUTSIDE_PULL = Kind(
     "execution.outside-pull",
     _ORDER,
     "An order or fill the platform did not send, whose pull of the kill switch did not land",
+    EXPLAIN,
+    Clears.BY_MODE,
+)
+OUTSIDE_LOST = Kind(
+    "execution.outside-lost",
+    _ORDER,
+    "An unmatched order or fill whose own journal write did not answer",
     EXPLAIN,
     Clears.BY_MODE,
 )

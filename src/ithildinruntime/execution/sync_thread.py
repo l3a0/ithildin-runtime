@@ -28,7 +28,7 @@ but a pull of the kill switch still owed, as `outside_pull` says.
    journaled and takes up to `LOOKUP_LIMIT`, so it starts only where that much
    remains before the next decision, and `PASS_LIMIT` does not bound it. A
    pass that looks up orders on a slow broker can run long enough to page. So
-   every write but two starts and ends before the next decision, a write
+   every write but three starts and ends before the next decision, a write
    retried to its limit included.
    1. A lookup's own two entries, its `read` and its end, try again with no
       check when another writer takes their number, so one may land just
@@ -38,6 +38,10 @@ but a pull of the kill switch still owed, as `outside_pull` says.
       again the same way, so a release can land late too. It moves no book,
       and the send stage's check for another writer's entries lets it
       through.
+   3. A lookup that keeps an order as unmatched pulls the kill switch right
+      after its entry, as `outside_pull` says, outside the lookup's limit, so
+      that pull may land late too. It is a stop, and the send stage lets its
+      `switch_pull_named` through.
 
    A pass that meets the next decision stops, and the next reader reads the
    rest.

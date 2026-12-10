@@ -1310,7 +1310,7 @@ def test_a_quiet_pass_near_the_next_decision_leaves_the_pull_to_recover() -> Non
 
 
 def test_a_failed_write_near_the_next_decision_leaves_the_pull_to_recover() -> None:
-    """After a write fails, the pull starts only where a write's limit remains, as before it."""
+    """After a write fails, the read and the pull start only where three writes' limits remain."""
     made = world()
     base = strangers(made, 2)
     later = DECIDED + timedelta(minutes=6)
@@ -1318,7 +1318,7 @@ def test_a_failed_write_near_the_next_decision_leaves_the_pull_to_recover() -> N
     landed = [False]
 
     def slow(at: datetime) -> object:
-        made.clock.at = later - timedelta(seconds=100)
+        made.clock.at = later - timedelta(seconds=140)
         return base(at)
 
     def write(number: int, op: str, key: str) -> None:
@@ -1334,5 +1334,56 @@ def test_a_failed_write_near_the_next_decision_leaves_the_pull_to_recover() -> N
     made.store.before, made.store.after = write, seen
     with pytest.raises(Halt, match="unmatched_fill was not stored"):
         sync(made, (DECIDED, later), brokers=slow)()
-    assert made.clock.at + max(WRITE_LIMIT, NEAR) > later
+    # One write's limit remains, which would let a single write start, but not three.
+    assert made.clock.at + max(WRITE_LIMIT, NEAR) <= later < made.clock.at + 3 * WRITE_LIMIT
+    assert kill_switch_key(ACCOUNT) not in made.store.blobs
+
+
+def test_a_quiet_pass_whose_pull_meets_the_outage_has_not_finished_and_pages_late() -> None:
+    """A quiet pass that cannot journal its pull halts on the outage, so the late page names it."""
+    made = world()
+    brokers = strangers(made, 1)
+    key = kill_switch_key(ACCOUNT)
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key:
+            raise StoreError(key, "503 SlowDown")
+
+    made.store.before = refuse
+    made.clock.at += timedelta(seconds=60)
+    with pytest.raises(Halt, match="the pull under outside-"):
+        sync(made, brokers=brokers)()
+
+    def journal_down(number: int, op: str, at: str) -> None:
+        if op == "create" and at.startswith("journal/") and key in made.store.blobs:
+            raise StoreError(at, "503 SlowDown")
+
+    made.store.before = journal_down
+    made.clock.at += timedelta(seconds=60)
+    pages = Pages()
+    watch = SyncWatch(pages, "one", "step")
+    watch.tick(0.0)
+    SyncThread(sync(made, brokers=brokers), watch, wait=lambda s: True, ending=lambda: False).run()
+    assert key in made.store.blobs and made.kinds()[-1] != "switch_pull_named"
+    assert watch._finished == 0
+    watch.tick(ALARM_AFTER)
+    (alarm,) = pages.sent
+    assert "The last pass halted: a kill switch pull may not be journaled" in alarm.reason  # type: ignore[attr-defined]
+
+
+def test_a_pass_whose_entries_land_near_the_next_decision_leaves_the_pull_to_recover() -> None:
+    """The pull after the entries starts only where its two writes' limits remain."""
+    made = world()
+    brokers = strangers(made, 1)
+    later = DECIDED + timedelta(minutes=6)
+    made.clock.at = later - PASS_LIMIT
+
+    def landed(number: int, op: str, key: str) -> None:
+        if op == "create" and b'"unmatched_fill"' in made.store.blobs.get(key, b""):
+            made.clock.at = later - 2 * WRITE_LIMIT + TICK
+
+    made.store.after = landed
+    told = sync(made, (DECIDED, later), brokers=brokers)()
+    assert told.startswith("stopped: the sync thread stopped within 60 seconds of "), told
+    assert "unmatched_fill" in made.kinds()
     assert kill_switch_key(ACCOUNT) not in made.store.blobs

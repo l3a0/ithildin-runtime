@@ -58,6 +58,7 @@ from ithildinruntime.core import (
     Clock,
     Halt,
     KeyExists,
+    Kind,
     StoredBlob,
     StoreError,
     SwitchEntry,
@@ -78,7 +79,7 @@ from ithildinruntime.journal import (
     kind_of,
 )
 
-from .alarms import OUTSIDE_PULL
+from .alarms import OUTSIDE_LOST, OUTSIDE_PULL
 
 __all__ = ["OUTSIDE", "OutsidePulls", "owed", "pull_name"]
 
@@ -172,8 +173,11 @@ class OutsidePulls:
 
         The write may have landed with its answer lost, at the one number after
         `view`, and then it owes a pull no view of this pass holds. So the words
-        give the pull by hand, and page under the pull's own name, which the
-        store's outage page shares with no other cause.
+        give the pull by hand, and page as a kind of their own, under the pull's
+        name, so neither the store's outage page nor a later page that the pull
+        did not land holds them back. The name turns on the number alone, so the
+        words ask only that entry be an unmatched order or fill, whichever writer
+        took the number.
         """
         kind = kind_of(record)
         if kind not in {f"unmatched_{one}" for one in _KINDS}:
@@ -182,10 +186,11 @@ class OutsidePulls:
         name = pull_name(seq)
         words = (
             f"The {kind} may have landed as entry {seq} with its answer lost, and then it owes a "
-            f"pull of the kill switch under {name}. Where entry {seq} is that {kind} and "
-            f"`ithildin status` shows no switch, pull it by hand: {pull_step(self._account, name)}"
+            f"pull of the kill switch under {name}. Where entry {seq} is an unmatched order or "
+            f"fill and `ithildin status` shows no switch, pull it by hand: "
+            f"{pull_step(self._account, name)}"
         )
-        return self._said_once(name, words)
+        return self._said_once(name, words, OUTSIDE_LOST)
 
     def _pulled(
         self,
@@ -322,9 +327,9 @@ class OutsidePulls:
         )
         return self._said_once(name, words)
 
-    def _said_once(self, name: str, words: str) -> str:
+    def _said_once(self, name: str, words: str, kind: Kind = OUTSIDE_PULL) -> str:
         with self._lock:
             if (name, words) in self._said:
                 return f". {words}"
             self._said.add((name, words))
-        return f". {words}{self._alarm(OUTSIDE_PULL(words, scope=name))}"
+        return f". {words}{self._alarm(kind(words, scope=name))}"

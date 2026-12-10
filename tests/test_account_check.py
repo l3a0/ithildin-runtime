@@ -34,11 +34,12 @@ from ithildinruntime.core import (
     kill_switch_key,
     parse_account_pins,
     read_body,
+    result_key,
     setting_text,
 )
 from ithildinruntime.core.holding import ACCOUNT_SETTINGS
 from ithildinruntime.execution.account_check import settings_differences
-from ithildinruntime.execution.alarms import OUTSIDE_PULL
+from ithildinruntime.execution.alarms import OUTSIDE_LOST, OUTSIDE_PULL
 from ithildinruntime.execution.brokers.faults import Faults, ForeignOrder, OrderFault
 from ithildinruntime.execution.outside_pull import OutsidePulls, pull_name
 from ithildinruntime.journal import Journal, SwitchClearNamedEntry
@@ -782,9 +783,13 @@ def test_a_lost_answer_on_a_journal_that_stays_down_gives_the_pull_by_hand() -> 
     (row,) = [r for r in made.rows() if r["body"]["kind"] == "unmatched_fill"]
     name = f"outside-{row['seq']}"
     assert f"The unmatched_fill may have landed as entry {row['seq']}" in result.halt.reason
+    assert f"Where entry {row['seq']} is an unmatched order or fill" in result.halt.reason
     assert f"ithildin switch pull --account {ACCOUNT} --name {name}" in result.halt.reason
-    # The words page under the pull's own name, so the store's outage page does not hold them.
-    assert len([a for a in made.alarms.sent if f"may have landed as entry {row['seq']}" in a]) == 2
+    # The words page as a kind of their own under the pull's name, so neither the store's outage
+    # page nor a later page that the pull did not land holds them back.
+    lost = [a for a in made.alarms.alarms if f"may have landed as entry {row['seq']}" in a.reason]
+    own = [a for a in lost if a.cause == f"{OUTSIDE_LOST.cause}:{name}:{ACCOUNT}"]
+    assert len(lost) == 2 and len(own) == 1 and own[0].row == OUTSIDE_LOST.row
 
 
 def lookup_of(rows: int) -> tuple[RecoverWorld, object]:
@@ -1059,6 +1064,40 @@ def test_recover_makes_a_pull_still_owed_before_it_reads_the_broker() -> None:
     made, name = owing()
     result = made.attempt(made.stage(brokers=refusing(made)))
     assert result.halt is not None
+    assert [p["name"] for p in pulls(made)] == [name]
+
+
+def test_recover_that_halts_on_datas_result_still_makes_a_pull_still_owed() -> None:
+    """A missing input halts recover, and the pull a crash left is made before that halt."""
+    from tests.test_recover import DATA_STAGE, DEPLOYMENT
+
+    made, name = owing()
+    made.store.drop(result_key(DEPLOYMENT, made.run, made.at, DATA_STAGE))
+    result = made.attempt(made.stage())
+    assert result.halt is not None and "data/result.json is not stored" in result.halt.reason
+    assert [p["name"] for p in pulls(made)] == [name]
+
+
+def test_recover_with_no_broker_still_makes_a_pull_still_owed() -> None:
+    made, name = owing()
+    result = made.attempt(made.stage(brokers=Halt("no broker is built on shadow")))
+    assert result.halt is not None and result.halt.reason == "no broker is built on shadow"
+    assert [p["name"] for p in pulls(made)] == [name]
+
+
+def test_the_pull_before_a_halt_pages_nothing_where_the_journal_cannot_be_read() -> None:
+    """The pull before a halt reads the journal once, so a store that is down pages once."""
+    made, stage = unmatched()
+    made.store.refuse(("list", f"journal/{ACCOUNT}/"))
+    result = made.attempt(made.stage(brokers=Halt("no broker is built on shadow")))
+    assert result.halt is not None and result.halt.reason == "no broker is built on shadow"
+    assert not [a for a in made.alarms.sent if "journal could not be read" in a]
+
+
+def test_the_close_with_no_broker_still_makes_a_pull_still_owed() -> None:
+    made, name = owing()
+    made_stage = close_stage(made, brokers=Halt("no broker is built on shadow"))
+    made_stage(Item(made.at, CLOSE_STAGE), Waits())
     assert [p["name"] for p in pulls(made)] == [name]
 
 

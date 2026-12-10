@@ -85,6 +85,7 @@ from ithildinruntime.journal import (
 from .account import Account, StageRecord
 from .order_path import OrderPath, copy_differs, ended_entry
 from .outside import fill_entry, load_ranges, order_entry, record_entry
+from .outside_pull import owed
 
 __all__ = [
     "AT_THE_BROKER",
@@ -396,12 +397,14 @@ def journal_read(
         # first, as `outside_pull` says. A new view holds a write that landed with its answer
         # lost, and the last one stands where none can be read. A pull that fails pages on its
         # own, and this stop goes on. A stop `guard` made writes nothing more, and the next
-        # reader pulls. Nor does a pull start where the read and the pull before it could
-        # end past the bound, so the guard is asked again first.
+        # reader pulls. Nor does the read and the pull start unless their three writes' limits
+        # remain, so the guard is asked again first. Where it stops them, near the next
+        # decision, past the pass's own limit or as the process ends, the next pass or recover
+        # pulls, and recover makes the pull before anything that can halt it.
         if stopped[0]:
             raise
         try:
-            guard(WRITE_LIMIT)
+            guard(3 * WRITE_LIMIT)
         except BaseException:
             raise error from None
         with suppress(Exception):
@@ -413,6 +416,10 @@ def journal_read(
     # Each order or fill kept as unmatched owes a pull of the kill switch, made here at once,
     # as `outside_pull` says, and its words join the halt the book raises below.
     pulled = ""
+    if owed(view):
+        # The pull starts only where its two writes' limits remain, as a quiet pass's does.
+        # Where the guard stops it, the pass stops, and the next pass or recover pulls.
+        guard(2 * WRITE_LIMIT)
     if view.unmatched:
         try:
             pulled = account.pull_owed(view, report)

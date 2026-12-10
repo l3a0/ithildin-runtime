@@ -76,6 +76,7 @@ from .lease import AccountLease, Holder
 from .order_path import (
     Named,
     OrderPath,
+    Outage,
     Shared,
     Unread,
     Unstored,
@@ -334,6 +335,25 @@ class Account:
         except StoreError as error:
             what = f"the account's halts could not be listed to journal them: {code_of(error)}"
             raise shared.outage(what) from None
+
+    def pull_first(self, report: Callable[[], None]) -> None:
+        """Make each pull still owed before anything that can halt a decision: `outside_pull`.
+
+        Recover and the read after the close call it where they halt before
+        their own pull, so a missing input, a breaker or a missing broker cannot
+        leave an outside order resting. It
+        reads the journal once, with no retry and no page, so a store that is
+        down costs the caller's own read no time and no second page. A pull
+        that fails pages as it would anywhere, and the caller's own pull makes
+        it again and halts on it.
+        """
+        shared = self._held()
+        try:
+            view = shared.journal.view()
+            if view.unmatched:
+                self.pull_owed(view, report)
+        except (StoreError, Outage, Halt):
+            return
 
     def pull_owed(self, view: View, report: Callable[[], None]) -> str:
         """Pull the kill switch for each unmatched order or fill `view` owes: `outside_pull`.

@@ -219,9 +219,14 @@ class CloseStage:
         self, decision: StageDecision, day: date, at: datetime, report: Callable[[], None]
     ) -> BlobRef:
         account, brokers = self._account, self._brokers
-        if isinstance(brokers, Halt):
-            raise Halt(brokers.reason)
-        account.settle(report)
+        try:
+            if isinstance(brokers, Halt):
+                raise Halt(brokers.reason)
+            account.settle(report)
+        except Halt:
+            # A pull still owed is made before a halt here stops the read, as `outside_pull` says.
+            account.pull_first(report)
+            raise
         view = account.view(report)
         if view.unmatched:
             # A pull an unmatched entry still owes is made first, as `outside_pull` says, and the

@@ -199,9 +199,8 @@ class RecoverStage:
             return decision.halted(halt)
         return decision.done(*files)
 
-    def _recovered(
-        self, decision: StageDecision, at: datetime, report: Callable[[], None]
-    ) -> tuple[BlobRef, ...]:
+    def _ready(self, decision: StageDecision, at: datetime, report: Callable[[], None]) -> Snapshot:
+        """Read data's result, store what memory holds, and ask the breakers, or halt."""
         account, brokers = self._account, self._brokers
         if isinstance(brokers, Halt):
             # Decisions follow each other, and a raised exception gains its own traceback.
@@ -220,6 +219,19 @@ class RecoverStage:
         account.breakers(
             at, lambda: broker_at(brokers, at, decision.names).account(), report, hold=True
         )
+        return snapshot
+
+    def _recovered(
+        self, decision: StageDecision, at: datetime, report: Callable[[], None]
+    ) -> tuple[BlobRef, ...]:
+        account, brokers = self._account, self._brokers
+        try:
+            snapshot = self._ready(decision, at, report)
+        except Halt:
+            # A pull still owed, such as one a crash or the sync thread's guard left, is made
+            # before a halt here stops the decision, as `outside_pull` says.
+            account.pull_first(report)
+            raise
         view = account.view(report)
         if view.opened_at is None:
             # A journal with no entry has no book, whose own halt says so.
