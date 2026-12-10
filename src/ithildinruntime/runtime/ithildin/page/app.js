@@ -124,7 +124,6 @@ function checks(a) {
     ['Monitoring\'s newest ping record', ping],
     ['The newest run\'s plan', a.run ? (a.run.plan ? 'stored' : 'not stored') : 'no run'],
     ['Load levels monitoring claimed', load],
-    ['A worker\'s heartbeat and restart count', gap],
   ];
   const out = a.outside.map(o => `<li>${esc(o)} ${outside}</li>`).join('');
   return `<div class="panel"><h2>Health checks</h2><div class="list">${rows.map(([k, v]) => `<span>${esc(k)}</span><span class="v">${v}</span>`).join('')}</div><details><summary>What this page cannot read</summary><ul>${out}</ul></details><p class="src">From the heartbeats folder and the run's plan. The owner's confirmations of the push and the email are in the drills panel.</p></div>`;

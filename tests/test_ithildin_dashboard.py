@@ -198,6 +198,20 @@ def test_the_newest_run_shows_each_stage_and_monitorings_status_of_each_decision
     assert one["status"] == {"state": "halt", "halted": ["risk"]}
 
 
+def test_the_page_names_a_workers_heartbeat_as_kept_on_the_host() -> None:
+    # A worker touches its heartbeat file on the host and systemd counts its unit's restarts, so
+    # the page lists both among what it cannot read rather than among what nothing writes.
+    store, _ = base()
+    got = shown(store)
+    assert "heartbeat" not in got["not_stored"]
+    assert (
+        got["not_stored"]
+        == "the last sort's outcome, any pair leg left open, and the next gate's rows"
+    )
+    assert any(o.startswith("a worker's heartbeat file") for o in got["outside"])
+    assert not any("request budget" in o for o in got["outside"])
+
+
 def test_a_read_of_the_brokers_clock_is_no_stage_result() -> None:
     # The send stage stores a read of the broker's clock before each order, under the stage's
     # folder, so a decision part way through its orders holds one before its send result.
