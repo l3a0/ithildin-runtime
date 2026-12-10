@@ -42,15 +42,15 @@ A refusal fails the job, and the owner learns of it as of any failed apply job, 
 GitHub's notice of a failed run. The page for an apply that runs past the bound is #11's.
 
 The owner's override is ``--override "<reason>"``, one printable line with no ``::`` or
-``%``. It lifts the unwritten bound and nothing else: a next start within three hours, a
+``%``. It lifts the unwritten bound and nothing else: a next start within four hours, a
 session that is open, or one whose state cannot be worked out still refuses unless
 ``--during-session`` is given too, for an incident's apply that must run during a session.
 The workflow passes both from the inputs the owner gives a manual run, with ``--actor``
 and ``--owner``, and refuses them from any actor but the repository's owner. Agent sessions
 run on the owner's login too, so that check stops other logins and not an agent, and no
-agent passes it. An accepted override
-prints the reason, each reason the window gave for refusing, and what the plan touches, as
-warnings in the run's public log, and exits 0. The reason is checked before the plan is read.
+agent passes it. An accepted override prints the reason, the lifted bound, the next start,
+any other reason the window gave, and what the plan touches, as warnings in the run's public
+log, and exits 0. The reason is checked before the plan is read.
 It does not pull the kill switch, which an emergency rollback of a VM image does first,
 under #11.
 
@@ -120,11 +120,15 @@ ROUTES = frozenset(
         "aws_sqs_queue_redrive_allow_policy",
     }
 )
-# Under the owner's override, the next start must be at least this far away, in place of the
-# bound. It is longer than an apply job's limit of 155 minutes, so an apply that the second
-# check lets start ends before the session does. The check runs again right before `Apply`,
-# so it holds at the moment the owner approves paper's VM job, and after any wait in a queue.
-OVERRIDE_MARGIN = timedelta(hours=3)
+# Under the owner's override, while no bound is written, the next start must be at least this
+# far away. It covers the longest change a refresh makes after the second check, which is about
+# 170 minutes, with an hour to spare:
+# - up to 50 minutes of apply, an image build of 45 and a lock wait of 5;
+# - AWS's hour of automatic rollback, which keeps running after GitHub ends the job;
+# - up to an hour for a late replacement VM to pass its launch hook.
+# The check runs again right before `Apply`, so the margin holds when the owner approves paper's
+# VM job, and after any wait in a queue. Once #11 writes the bound, the bound applies instead.
+OVERRIDE_MARGIN = timedelta(hours=4)
 # The changes that change nothing.
 UNCHANGED = frozenset({"no-op", "read"})
 # The addresses each environment's VM refresh may change during a session, until #11 builds
@@ -321,6 +325,7 @@ def outside(
     deployments: Sequence[str],
     now: datetime,
     bound: timedelta | None,
+    notes: list[str] | None = None,
 ) -> list[str]:
     """Each reason `now` is outside the window between sessions, none when it is inside."""
     reasons = []
@@ -345,6 +350,8 @@ def outside(
     except Unreadable as error:
         reasons.append(f"the next start cannot be worked out: {error}")
         start = None
+    if notes is not None and start is not None:
+        notes.append(f"the next start is {start.isoformat()}")
     if bound is None:
         reasons.append(
             "no bound is written, so no time counts as inside the window until #11 writes it; "
@@ -396,6 +403,7 @@ def main(
         print("the plan touches nothing that waits for the window between sessions", file=stdout)
         return 0
     bucket, deployments = ENVIRONMENTS[args.environment]
+    notes: list[str] = []
     try:
         reasons = outside(
             store or AwsStore(bucket),
@@ -406,22 +414,23 @@ def main(
             ),
             deployments,
             now or datetime.now(UTC),
-            OVERRIDE_MARGIN if reason is not None else bound,
+            OVERRIDE_MARGIN if reason is not None and bound is None else bound,
+            notes,
         )
     except Exception as error:  # noqa: BLE001 - any failure counts as outside the window
         reasons = [f"the window could not be worked out: {type(error).__name__}"]
     if reason is not None:
-        # An override measures the next start against a margin of three hours in place of the
-        # bound. A next start within it, a session that is open, or one whose state cannot be
-        # worked out still refuses unless the owner also says the apply runs during a session,
-        # as an incident's may.
+        # While no bound is written, an override measures the next start against a margin of
+        # four hours in its place. A next start within it, a session that is open, or one whose
+        # state cannot be worked out still refuses unless the owner also says the apply runs
+        # during a session, as an incident's may.
         held = reasons
         if held and not args.during_session:
             print(
                 f"::error::the owner's override on {args.environment} lifts the unwritten bound "
-                f"only, and the next start is within {OVERRIDE_MARGIN}, a session is open, or "
-                "neither can be ruled out, which only an override for an apply during a session "
-                "lifts",
+                f"only, and the next start is within {bound or OVERRIDE_MARGIN}, a session is "
+                "open, or neither can be ruled out, which only an override for an apply during a "
+                "session lifts",
                 file=stdout,
             )
             for found in held:
@@ -431,13 +440,16 @@ def main(
             return 1
         print(
             f"::warning::the owner overrode the window between sessions on {args.environment} "
-            f"for this apply{', during a session' if held else ''}, for this reason: {reason}",
+            f"for this apply{', past what the window allows' if held else ''}, for this reason: "
+            f"{reason}",
             file=stdout,
         )
         for found in reasons:
             print(f"::warning::{found}", file=stdout)
-        if not held:
-            print(f"::warning::the next start is more than {OVERRIDE_MARGIN} away", file=stdout)
+        if bound is None:
+            print("::warning::no bound is written, which the override lifts", file=stdout)
+        for note in notes:
+            print(f"::warning::{note}", file=stdout)
         for line in lines:
             print(line, file=stdout)
         return 0

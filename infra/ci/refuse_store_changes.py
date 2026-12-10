@@ -17,10 +17,11 @@ these to a protected bucket:
    `aws_s3control_*`, the Cloud Control provider's `awscc_s3*`, and the generic
    `aws_cloudcontrolapi_resource`.
 
-It finds a protected bucket by its name or its ARN anywhere in what the change holds,
-before or after, never by its address, so it refuses the change whether or not the
-bucket's block is still in the code. A change whose bucket the plan does not know yet, at
-any depth, counts as protected, so a fresh create of a bucket and its settings together is
+It finds a protected bucket by its name, its ARN or its domain name anywhere in what the
+change holds, before or after, never by its address, so it refuses the change whether or not
+the bucket's block is still in the code. A value the plan does not know yet counts as a
+protected bucket wherever it sits below a key naming a bucket or a destination, at any depth,
+except a bucket's own computed outputs, so a fresh create of a bucket and its settings is
 refused until the owner overrides it. An access point's ARN holds no bucket name, so an
 object written through one is found only by the access point's own resource, which names
 the bucket. A plan cannot show two other writers, so the bucket's policy and the
@@ -66,16 +67,18 @@ from plan_summary import address_without_keys  # noqa: E402
 # expires every object within days, so it is not one.
 PROTECTED = frozenset({"ithildin-runtime-shadow", "ithildin-runtime-paper"})
 
-# What a create of a bucket or an object leaves unknown that names no other bucket: the
-# bucket's own outputs, and an object's use of a bucket key for encryption.
+# What a create leaves unknown that names no other bucket: a bucket's own outputs, an
+# object's use of a bucket key for encryption, and the account that owns a bucket.
 COMPUTED = frozenset(
     {
+        "bucket_account_id",
         "bucket_domain_name",
         "bucket_key_enabled",
         "bucket_namespace",
         "bucket_prefix",
         "bucket_region",
         "bucket_regional_domain_name",
+        "expected_bucket_owner",
     }
 )
 

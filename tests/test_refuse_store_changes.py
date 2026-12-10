@@ -342,6 +342,20 @@ REAL_UNKNOWN = {
 }
 
 
+@pytest.mark.parametrize(
+    ("kind", "unknown"),
+    [
+        ("aws_s3_bucket_lifecycle_configuration", {"expected_bucket_owner": True, "id": True}),
+        ("aws_s3_access_point", {"bucket_account_id": True, "arn": True, "id": True}),
+    ],
+)
+def test_an_unknown_account_that_owns_another_bucket_passes(kind, unknown) -> None:
+    change = _change(
+        f"{kind}.x", kind, ["create"], after={"bucket": "other"}, after_unknown=unknown
+    )
+    assert _run(change)[0] == 0
+
+
 @pytest.mark.parametrize("kind", sorted(REAL_UNKNOWN))
 def test_a_create_of_another_bucket_or_its_object_passes(kind) -> None:
     after = {"bucket": "some-other-bucket"}

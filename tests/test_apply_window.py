@@ -409,7 +409,7 @@ def test_the_owners_override_is_accepted_and_records_its_reason() -> None:
     code, said = _main(store, "2026-12-08T16:00:00", argv=[*argv, "--during-session"], bound=None)
     assert code == 0
     assert "::warning::the owner overrode the window between sessions on shadow" in said
-    assert "for this apply, during a session, for this reason" in said
+    assert "for this apply, past what the window allows, for this reason" in said
     assert "a fix that must land before the close" in said
     assert "module.routes.aws_sqs_queue.this[…]: update" in said
     # The record says what the override overrode: the open session.
@@ -426,14 +426,20 @@ def test_the_override_with_no_actor_is_the_laptops_and_is_accepted() -> None:
 def test_an_override_lifts_only_the_unwritten_bound() -> None:
     argv = [*ON_SHADOW, "--override", "a grant the next session needs"]
     closed = Store({PLAN: _plan_blob(), STOP: b"{}"})
-    # Between sessions, with the next start more than three hours away: passes.
-    code, said = _main(closed, "2026-12-09T10:59:00", argv=argv, bound=None)
-    assert code == 0 and "::warning::the next start is more than 3:00:00 away" in said
-    assert "during a session" not in said
-    # Within three hours of the next start, whatever the bound: refuses.
-    for bound in (None, BOUND, timedelta(minutes=1)):
-        code, said = _main(closed, "2026-12-09T11:01:00", argv=argv, bound=bound)
-        assert code == 1 and "::error::the next start, 2026-12-09T14:00:00+00:00, is within" in said
+    # Between sessions, with no bound written and the next start more than four hours away:
+    # passes, and the record names the lifted bound and the next start.
+    code, said = _main(closed, "2026-12-09T09:59:00", argv=argv, bound=None)
+    assert code == 0 and "past what the window allows" not in said
+    assert "::warning::no bound is written, which the override lifts" in said
+    assert "::warning::the next start is 2026-12-09T14:00:00+00:00" in said
+    # Within four hours of the next start: refuses.
+    code, said = _main(closed, "2026-12-09T10:01:00", argv=argv, bound=None)
+    assert code == 1
+    assert "::error::the next start, 2026-12-09T14:00:00+00:00, is within 4:00:00" in said
+    # A written bound applies under the override as it does without one.
+    for at, want in (("2026-12-09T10:01:00", 0), ("2026-12-09T13:58:00", 1)):
+        code, said = _main(closed, at, argv=argv, bound=timedelta(minutes=5))
+        assert code == want and (_main(closed, at, bound=timedelta(minutes=5))[0] == want)
     # An open session refuses.
     code, said = _main(Store({PLAN: _plan_blob()}), "2026-12-08T16:00:00", argv=argv, bound=None)
     assert code == 1 and f"::error::the session shadow {DAY} counts as open until" in said
