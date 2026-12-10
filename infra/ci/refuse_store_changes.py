@@ -20,12 +20,13 @@ these to a protected bucket:
 It finds a protected bucket by its name, its ARN or its domain name anywhere in what the
 change holds, before or after, never by its address, so it refuses the change whether or not
 the bucket's block is still in the code. A value the plan does not know yet counts as a
-protected bucket wherever it sits below a key naming a bucket or a destination, at any depth,
-except a bucket's own computed outputs, so a fresh create of a bucket and its settings is
-refused until the owner overrides it. An access point's ARN holds no bucket name, so an
-object written through one is found only by the access point's own resource, which names
-the bucket. A plan cannot show two other writers, so the bucket's policy and the
-organization's policy hold them: a schedule whose target calls S3's API, and a
+protected bucket below a key naming a bucket or a destination, at any depth, in a Cloud Control
+resource's desired state, or where the plan knows nothing of the change, except a bucket's own
+outputs, an object's `bucket_key_enabled`, and the account that owns a bucket. So a fresh
+create of a bucket and its settings is refused until the owner overrides it. An access point's
+ARN holds no bucket name, so an object written through one is found only by the access point's
+own resource, which names the bucket. A plan cannot show two other writers, so the bucket's
+policy and the organization's policy hold them: a schedule whose target calls S3's API, and a
 provisioner's command.
 
 Three kinds of change pass. A `no-op` and a `read` change nothing. A `forget`, which a
@@ -125,10 +126,11 @@ def _protected(change: Mapping[str, Any]) -> bool:
 
 
 def _unknown_bucket(unknown: Any, within: bool = False, key: str = "") -> bool:
-    """Whether a value the plan does not know yet could name a bucket: one under a key that
-    mentions a bucket or a destination, at any depth below it, or a Cloud Control resource's
-    whole desired state. A bucket's own outputs that a bucket's create leaves unknown, such as
-    its domain name, and an object's `bucket_key_enabled`, do not count."""
+    """Whether a value the plan does not know yet could name a bucket. A value the plan does not
+    know yet counts below a key naming a bucket or a destination, at any depth, in a Cloud
+    Control resource's desired state, or where the plan knows nothing of the change, except
+    a bucket's own outputs, an object's `bucket_key_enabled`, and the account that owns a
+    bucket."""
     if key in COMPUTED:
         return False
     within = (

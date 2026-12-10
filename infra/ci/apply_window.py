@@ -42,15 +42,15 @@ A refusal fails the job, and the owner learns of it as of any failed apply job, 
 GitHub's notice of a failed run. The page for an apply that runs past the bound is #11's.
 
 The owner's override is ``--override "<reason>"``, one printable line with no ``::`` or
-``%``. It lifts the unwritten bound and nothing else: a next start within four hours, a
-session that is open, or one whose state cannot be worked out still refuses unless
-``--during-session`` is given too, for an incident's apply that must run during a session.
-The workflow passes both from the inputs the owner gives a manual run, with ``--actor``
-and ``--owner``, and refuses them from any actor but the repository's owner. Agent sessions
-run on the owner's login too, so that check stops other logins and not an agent, and no
-agent passes it. An accepted override prints the reason, the lifted bound, the next start,
-any other reason the window gave, and what the plan touches, as warnings in the run's public
-log, and exits 0. The reason is checked before the plan is read.
+``%``. It lifts the unwritten bound and nothing else: a next start within four hours while no
+bound is written, or within the bound once one is, a session that is open, or one whose state
+cannot be worked out still refuses unless ``--during-session`` is given too, for an incident's
+apply that must run during a session. The workflow passes both from the inputs the owner gives
+a manual run, with ``--actor`` and ``--owner``, and refuses them from any actor but the
+repository's owner. Agent sessions run on the owner's login too, so that check stops other
+logins and not an agent, and no agent passes it. An accepted override prints the reason, the
+lifted bound, the next start, any other reason the window gave, and what the plan touches, as
+warnings in the run's public log, and exits 0. The reason is checked before the plan is read.
 It does not pull the kill switch, which an emergency rollback of a VM image does first,
 under #11.
 
@@ -120,7 +120,7 @@ ROUTES = frozenset(
         "aws_sqs_queue_redrive_allow_policy",
     }
 )
-# Under the owner's override, while no bound is written, the next start must be at least this
+# Under the owner's override, while no bound is written, the next start must be more than this
 # far away. It covers the longest change a refresh makes after the second check, which is about
 # 170 minutes, with an hour to spare:
 # - up to 50 minutes of apply, an image build of 45 and a lock wait of 5;
@@ -427,10 +427,10 @@ def main(
         held = reasons
         if held and not args.during_session:
             print(
-                f"::error::the owner's override on {args.environment} lifts the unwritten bound "
-                f"only, and the next start is within {bound or OVERRIDE_MARGIN}, a session is "
-                "open, or neither can be ruled out, which only an override for an apply during a "
-                "session lifts",
+                f"::error::the owner's override on {args.environment} does not reach this: the "
+                "next start is within "
+                f"{OVERRIDE_MARGIN if bound is None else bound}, a session is open, or neither "
+                "can be ruled out, which only an override for an apply during a session lifts",
                 file=stdout,
             )
             for found in held:

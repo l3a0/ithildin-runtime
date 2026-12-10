@@ -440,6 +440,7 @@ def test_an_override_lifts_only_the_unwritten_bound() -> None:
     for at, want in (("2026-12-09T10:01:00", 0), ("2026-12-09T13:58:00", 1)):
         code, said = _main(closed, at, argv=argv, bound=timedelta(minutes=5))
         assert code == want and (_main(closed, at, bound=timedelta(minutes=5))[0] == want)
+    assert "is within 0:05:00, a session is open" in said and "unwritten" not in said
     # An open session refuses.
     code, said = _main(Store({PLAN: _plan_blob()}), "2026-12-08T16:00:00", argv=argv, bound=None)
     assert code == 1 and f"::error::the session shadow {DAY} counts as open until" in said
