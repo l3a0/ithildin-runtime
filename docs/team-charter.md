@@ -853,7 +853,7 @@ running, each placed where it is cheapest (AoS L6250, L6377).
   journal and every protected store as the design doc's
   [A release is checked where it runs](design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault)
   says, which also says what each finding serves, read every component's
-  restart and scaling switch and execution's restart count, and check the
+  restart and scaling switch and each execution instance's restart count, and check the
   clock's offset from each time server and the age of each one's last answer. A failure of the release's own digest or the
   journal check halts everything and pages the owner, naming the broker's own
   interface, and that instance receives nothing and runs the two again at a written

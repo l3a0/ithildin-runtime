@@ -41,7 +41,7 @@ Then it checks, in order, and stops at the first that fails.
    restarts and once at its limit. A stop record is written for each stop, root's
    and readable by the worker's group alone. Its other instance runs, so the
    component's restart cap halts nothing.
-6. Execution, which has no start limit, is crashed until its restart delay
+6. Execution@1, which has no start limit, is crashed until its restart delay
    stops at 30 seconds, and still runs. Each start hands its container the VM,
    its name, its systemd invocation and its restart count, and each crash
    leaves a stop record naming that invocation, which says the container is
@@ -649,7 +649,8 @@ def runner_facts(container: str) -> dict[str, str]:
     return {name: pairs.get(name, "") for name in names}
 
 
-# Execution's written number, past which a start comes up halted, from runtime/units.py.
+# The restarts of one execution instance past which its start comes up halted, from
+# runtime/units.py.
 HALTED_PAST = 3
 # Its maximum restart delay, in seconds, from runtime/units.py.
 MAX_DELAY = 30.0
