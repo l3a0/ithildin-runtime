@@ -52,11 +52,11 @@ on:
         required: false
         type: string
         default: ""
-      # The override lifts the bound and the next start. A session that is open, or whose
-      # state cannot be read, refuses as well unless the owner also ticks this, for an
-      # incident's apply that must run during a session.
+      # The override lifts the unwritten bound only. A next start within three hours, or a
+      # session that is open or whose state cannot be read, refuses as well unless the owner
+      # also ticks this, for an incident's apply that must run during a session.
       window_during_session:
-        description: "With an override, also apply while a session is open or cannot be ruled out, for an incident"
+        description: "With an override, also apply during a session, within three hours of the next start, or while either cannot be ruled out, for an incident. It reaches every apply job of the run, paper's included"
         required: false
         type: boolean
         default: false

@@ -263,6 +263,24 @@ def test_a_change_that_names_the_bucket_by_its_domain_name_is_refused() -> None:
         ("aws_s3_bucket_logging", {"target_bucket": True}),
         ("awscc_s3_bucket", {"bucket_name": True}),
         ("aws_cloudcontrolapi_resource", {"desired_state": True}),
+        ("awscc_s3_bucket", {"logging_configuration": {"destination_bucket_name": True}}),
+        (
+            "aws_s3_bucket_analytics_configuration",
+            {
+                "storage_class_analysis": [
+                    {"data_export": [{"destination": [{"s3_bucket_destination": True}]}]}
+                ]
+            },
+        ),
+        (
+            "aws_s3control_storage_lens_configuration",
+            {
+                "storage_lens_configuration": [
+                    {"data_export": [{"s3_bucket_destination": [{"arn": True}]}]}
+                ]
+            },
+        ),
+        ("aws_s3_bucket_inventory", {"destination": True}),
         ("aws_s3_object", True),
     ],
 )

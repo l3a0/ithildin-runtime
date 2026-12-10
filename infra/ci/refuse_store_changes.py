@@ -66,9 +66,20 @@ from plan_summary import address_without_keys  # noqa: E402
 # expires every object within days, so it is not one.
 PROTECTED = frozenset({"ithildin-runtime-shadow", "ithildin-runtime-paper"})
 
+# What a create of a bucket or an object leaves unknown that names no other bucket: the
+# bucket's own outputs, and an object's use of a bucket key for encryption.
+COMPUTED = frozenset(
+    {
+        "bucket_domain_name",
+        "bucket_key_enabled",
+        "bucket_namespace",
+        "bucket_prefix",
+        "bucket_region",
+        "bucket_regional_domain_name",
+    }
+)
+
 # What a plan may do to a protected store or a resource attached to one.
-# The keys whose value names a bucket, besides any key ending in `_bucket`.
-BUCKET_KEYS = frozenset({"bucket", "bucket_name", "bucket_arn", "desired_state"})
 PASSES = frozenset({"no-op", "read", "forget"})
 
 # The resource types that can change a bucket or what it holds: the AWS provider's S3 and S3
@@ -110,17 +121,22 @@ def _protected(change: Mapping[str, Any]) -> bool:
     return unknown is True or _unknown_bucket(unknown)
 
 
-def _unknown_bucket(unknown: Any, key: str = "") -> bool:
-    """Whether a value the plan does not know yet sits, at any depth, under a key that holds a
-    bucket's name or ARN, or is a Cloud Control resource's whole desired state. Keys such as
-    `bucket_domain_name` or `bucket_key_enabled`, which every create leaves unknown, do not
-    count."""
+def _unknown_bucket(unknown: Any, within: bool = False, key: str = "") -> bool:
+    """Whether a value the plan does not know yet could name a bucket: one under a key that
+    mentions a bucket or a destination, at any depth below it, or a Cloud Control resource's
+    whole desired state. A bucket's own outputs that a bucket's create leaves unknown, such as
+    its domain name, and an object's `bucket_key_enabled`, do not count."""
+    if key in COMPUTED:
+        return False
+    within = (
+        within or key == "desired_state" or any(word in key for word in ("bucket", "destination"))
+    )
     if unknown is True:
-        return key in BUCKET_KEYS or key.endswith("_bucket")
+        return within
     if isinstance(unknown, Mapping):
-        return any(_unknown_bucket(value, str(name)) for name, value in unknown.items())
+        return any(_unknown_bucket(value, within, str(name)) for name, value in unknown.items())
     if isinstance(unknown, list):
-        return any(_unknown_bucket(value, key) for value in unknown)
+        return any(_unknown_bucket(value, within, key) for value in unknown)
     return False
 
 

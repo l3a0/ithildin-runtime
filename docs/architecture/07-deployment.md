@@ -1025,7 +1025,7 @@ No outside status plays the part AWS's refresh status plays for a refresh. So a 
 - the queues and rules of every worker but execution;
 - shadow's VM, its network and its image build, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window for the refresh.
 
-The price is that every hand apply of a bootstrap, and every change to paper's VM network or a role no worker uses, waits for the window too. An override lifts the bound and the next start, and an open session still refuses unless the owner says the apply runs during one. Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) writes the bound, each one needs the owner's override, as [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) says.
+The price is that every hand apply of a bootstrap, and every change to paper's VM network or a role no worker uses, waits for the window too. An override lifts the unwritten bound only. The check still refuses within three hours of the next start, and while a session is open, unless the owner says the apply runs during one. Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) writes the bound, each one needs the owner's override, as [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) says.
 
 ###### What a job reads to find the window
 

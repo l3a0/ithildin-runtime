@@ -42,12 +42,13 @@ A refusal fails the job, and the owner learns of it as of any failed apply job, 
 GitHub's notice of a failed run. The page for an apply that runs past the bound is #11's.
 
 The owner's override is ``--override "<reason>"``, one printable line with no ``::`` or
-``%``. It lifts the missing bound and the next start, and nothing else: a session that is
-open, or whose state cannot be worked out, still refuses unless ``--during-session`` is given
-too, for an incident's apply that must run during a session. The workflow passes both from
-the inputs the owner gives a manual run, with ``--actor`` and ``--owner``, and refuses them
-from any actor but the repository's owner. Agent sessions run on the owner's login too, so
-that check stops other logins and not an agent, and no agent passes it. An accepted override
+``%``. It lifts the unwritten bound and nothing else: a next start within three hours, a
+session that is open, or one whose state cannot be worked out still refuses unless
+``--during-session`` is given too, for an incident's apply that must run during a session.
+The workflow passes both from the inputs the owner gives a manual run, with ``--actor``
+and ``--owner``, and refuses them from any actor but the repository's owner. Agent sessions
+run on the owner's login too, so that check stops other logins and not an agent, and no
+agent passes it. An accepted override
 prints the reason, each reason the window gave for refusing, and what the plan touches, as
 warnings in the run's public log, and exits 0. The reason is checked before the plan is read.
 It does not pull the kill switch, which an emergency rollback of a VM image does first,
@@ -119,8 +120,11 @@ ROUTES = frozenset(
         "aws_sqs_queue_redrive_allow_policy",
     }
 )
-# The reasons an override lifts on its own: the bound and the next start.
-WAIVED = ("no bound is written", "the next start")
+# Under the owner's override, the next start must be at least this far away, in place of the
+# bound. It is longer than an apply job's limit of 155 minutes, so an apply that the second
+# check lets start ends before the session does. The check runs again right before `Apply`,
+# so it holds at the moment the owner approves paper's VM job, and after any wait in a queue.
+OVERRIDE_MARGIN = timedelta(hours=3)
 # The changes that change nothing.
 UNCHANGED = frozenset({"no-op", "read"})
 # The addresses each environment's VM refresh may change during a session, until #11 builds
@@ -347,7 +351,7 @@ def outside(
             f"the next start is {start.isoformat() if start else 'unknown'}"
         )
     elif start is not None and start - now <= bound:
-        reasons.append(f"the next start, {start.isoformat()}, is within the bound of {bound}")
+        reasons.append(f"the next start, {start.isoformat()}, is within {bound}")
     return reasons
 
 
@@ -402,20 +406,22 @@ def main(
             ),
             deployments,
             now or datetime.now(UTC),
-            bound,
+            OVERRIDE_MARGIN if reason is not None else bound,
         )
     except Exception as error:  # noqa: BLE001 - any failure counts as outside the window
         reasons = [f"the window could not be worked out: {type(error).__name__}"]
     if reason is not None:
-        # An override lifts the bound and the next start. A session that is open, or whose
-        # state cannot be worked out, still refuses unless the owner also says the apply runs
-        # during a session, as an incident's may.
-        held = [r for r in reasons if not r.startswith(WAIVED)]
+        # An override measures the next start against a margin of three hours in place of the
+        # bound. A next start within it, a session that is open, or one whose state cannot be
+        # worked out still refuses unless the owner also says the apply runs during a session,
+        # as an incident's may.
+        held = reasons
         if held and not args.during_session:
             print(
-                f"::error::the owner's override on {args.environment} lifts the bound and the "
-                "next start, and a session is open or cannot be ruled out, which only an "
-                "override for an apply during a session lifts",
+                f"::error::the owner's override on {args.environment} lifts the unwritten bound "
+                f"only, and the next start is within {OVERRIDE_MARGIN}, a session is open, or "
+                "neither can be ruled out, which only an override for an apply during a session "
+                "lifts",
                 file=stdout,
             )
             for found in held:
@@ -430,6 +436,8 @@ def main(
         )
         for found in reasons:
             print(f"::warning::{found}", file=stdout)
+        if not held:
+            print(f"::warning::the next start is more than {OVERRIDE_MARGIN} away", file=stdout)
         for line in lines:
             print(line, file=stdout)
         return 0
