@@ -501,6 +501,16 @@ def test_9_the_workers_storage_counts_into_its_store_breaker(case: Case) -> None
     assert worker.breakers.store.open
 
 
+def test_9_a_replays_worker_builds_no_breakers(case: Case) -> None:
+    """A replay hands in stored answers, so its worker builds no breaker and counts nothing."""
+    from ithildinruntime.runtime.execution_worker import StoredAnswers, StoredBrokers
+
+    stored = StoredBrokers(StoredAnswers(ACCOUNT, (), ()), HistoryClock(readings=None))
+    worker = case.worker(Mode.SHADOW, brokers=stored)
+    assert worker.breakers is None
+    assert worker.storage._count is None  # type: ignore[attr-defined]
+
+
 @pytest.mark.parametrize("which", ["broker", "store"])
 def test_9_the_workers_account_refuses_a_decision_while_its_breaker_is_open(
     case: Case, which: str

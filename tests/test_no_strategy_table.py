@@ -262,17 +262,24 @@ def test_a_malformed_strategy_file_halts_new_orders_and_its_switch_still_cancels
 
 
 def test_execution_with_no_table_builds_no_breaker_so_a_store_that_gives_up_pages_none() -> None:
-    """Only the kill switch's pass runs, which never meets a refusal, so no breaker is built.
+    """Only the kill switch's pass runs, which no breaker refuses, so no breaker is built.
 
-    A breaker there would page that execution reads the store once each 60 seconds
-    until it answers, and nothing in this process would ever make that read.
+    A store breaker there would page that execution reads the store once each 60 seconds
+    until it answers, and nothing in this process would ever make that read. A breaker
+    counts by three routes, the account's store calls, the storage's and each broker call,
+    and none is wired here.
     """
+    from ithildinruntime.core.halt import Outage
+    from ithildinruntime.execution.alarms import BREAKER_OPEN
+    from ithildinruntime.execution.breaker import FAILURES, _Counted
+
     made = SendWorld(CLOSES)
     made.ready(DECIDED, {CHAN: {GLD: 3, USO: -5}})
+    storage = made.storage()
     worker = SwitchWorker(
         mode=Mode.SHADOW,
         store=made.store,  # type: ignore[arg-type]
-        storage=made.storage(),
+        storage=storage,
         account=ACCOUNT,
         clock=made.clock,  # type: ignore[arg-type]
         alerts=made.alarms,
@@ -287,9 +294,15 @@ def test_execution_with_no_table_builds_no_breaker_so_a_store_that_gives_up_page
         decisions=(DECIDED,),
         closed=False,
     )
-    # The store's breaker counts through the account's patience, and here nothing counts.
-    assert worker.account._held().patience._count is None
-    assert not [alarm for alarm in made.alarms.alarms if "breaker" in alarm.reason]
+    made.store.refuse(("*", ""))
+    for _ in range(FAILURES + 1):
+        with pytest.raises(Outage):
+            storage.find_blob("runs/made-up/blob.json")
+        with pytest.raises(Outage):
+            worker.account.view(lambda: None)
+    assert [a.reason for a in made.alarms.alarms if a.row == BREAKER_OPEN.row] == []
+    # The switch's broker is the mode's own, which no breaker counts.
+    assert not isinstance(worker.switch._brokers, _Counted)
 
 
 def test_execution_with_no_table_settles_its_account_once_its_loop_ends(monkeypatch) -> None:

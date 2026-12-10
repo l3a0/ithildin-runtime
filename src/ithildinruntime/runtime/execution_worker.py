@@ -583,7 +583,7 @@ class SwitchWorker:
     loop that keeps this pass runs no stage either, as #307 asks. It builds the
     account and the pass as `ExecutionWorker` does, over the same broker the
     mode builds, with shadow's faults read leniently so a drill stops no
-    cancel, and with no breakers, since the kill switch never meets a refusal.
+    cancel, and with no breakers, for the reason `_account` gives.
     Its parts come from what does not need the files.
 
     1. `decisions` and `closed` come from the plan the deployment's schedules
@@ -713,8 +713,8 @@ def _account(
 ) -> Account:
     """One execution process's `Account`, which both workers build the same way.
 
-    `SwitchWorker` passes no `breakers`, since its pass alone runs and the kill
-    switch never meets a refusal.
+    `SwitchWorker` passes no `breakers`, since its pass alone runs and no
+    breaker refuses the kill switch.
     """
     return Account(
         store=store,
