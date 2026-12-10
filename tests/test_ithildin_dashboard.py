@@ -39,6 +39,7 @@ from ithildinruntime.core import (
     account,
     account_halts_prefix,
     account_lease_key,
+    clock_key,
     drill_record_key,
     encode,
     encode_output,
@@ -48,6 +49,7 @@ from ithildinruntime.core import (
     load_prefix,
     loss_stop_key,
     off_switch_key,
+    order_id,
     output_key,
     pages_prefix,
     plan_key,
@@ -194,6 +196,19 @@ def test_the_newest_run_shows_each_stage_and_monitorings_status_of_each_decision
         "command": f"ithildin halt explain --account {NAME} shadow/{RUN}/20261201T194000Z/risk",
     }
     assert one["status"] == {"state": "halt", "halted": ["risk"]}
+
+
+def test_a_read_of_the_brokers_clock_is_no_stage_result() -> None:
+    # The send stage stores a read of the broker's clock before each order, under the stage's
+    # folder, so a decision part way through its orders holds one before its send result.
+    store, _ = base()
+    a_run(store)
+    order = order_id("chan", DECISION, 1)
+    put(store, clock_key("shadow", RUN, DECISION, "execution/send", order, 1), b"{}")
+    run = shown(store)["run"]
+    assert run["stages"] == ["data", "monitoring", "risk"]
+    (one,) = run["decisions"]
+    assert "execution/send" not in one["cells"]
 
 
 def test_the_pages_show_each_claim_and_whether_its_sent_record_is_stored() -> None:
