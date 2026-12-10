@@ -66,7 +66,7 @@ from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.ithildin import dashboard, health, reads
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.dashboard import Board
-from ithildinruntime.runtime.ithildin.health import account_health
+from ithildinruntime.runtime.ithildin.health import account_health, iso
 from ithildinruntime.runtime.ithildin.release_check import Unreachable
 from tests.support.journals import Memory, add, decision, planned, read, route
 from tests.test_ithildin_reads import (
@@ -492,6 +492,46 @@ def test_an_open_run_with_no_live_supervisor_needs_a_look() -> None:
     assert shown(store)["verdict"] == {"state": "warn", "words": words}
 
 
+def test_the_heartbeat_and_ping_lines_read_exactly_the_last_24_hours() -> None:
+    store, _ = base()
+    put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
+    old = NOW - timedelta(days=1, seconds=1)
+    put(store, heartbeat_key("shadow", "supervisor", old), encode(Heartbeat(1, "sup-1", old)))
+    put(store, heartbeat_key("shadow", "monitoring", old), encode(PingRecord(1, "m", old, False)))
+    got = shown(store)
+    assert got["beats"] == {"supervisor": None, "ping": None}
+    words = "No supervisor heartbeat is stored in the last 24 hours, in an open run"
+    assert got["verdict"] == {"state": "warn", "words": words}
+    new = NOW - timedelta(days=1) + timedelta(seconds=1)
+    put(store, heartbeat_key("shadow", "supervisor", new), encode(Heartbeat(1, "sup-1", new)))
+    put(store, heartbeat_key("shadow", "monitoring", new), encode(PingRecord(1, "m", new, False)))
+    got = shown(store)
+    assert got["beats"]["supervisor"]["at"] == iso(new)
+    assert got["beats"]["ping"]["at"] == iso(new)
+
+
+def test_a_pin_that_names_no_digest_needs_a_look_since_every_clear_refuses() -> None:
+    store, _ = base()
+    put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
+    beat = NOW - timedelta(seconds=30)
+    put(store, heartbeat_key("shadow", "supervisor", beat), encode(Heartbeat(1, "sup-1", beat)))
+    assert shown(store)["verdict"] == {"state": "ok", "words": "Trading"}
+    cases = (
+        (b'{"digest": "latest"}', "The pin names no release digest"),
+        (None, "No release is pinned"),
+    )
+    for pin, words in cases:
+        if pin is None:
+            del store.blobs[release_pin_key()]
+        else:
+            put(store, release_pin_key(), pin)
+        got = shown(store)
+        assert got["verdict"]["state"] == "warn"
+        assert got["verdict"]["words"].startswith(words)
+        (need,) = [n for n in got["needs"] if n["what"].startswith(words)]
+        assert need["command"] == f"ithildin status --account {NAME}"
+
+
 def test_a_run_that_stopped_cleanly_reads_as_ended() -> None:
     store, _ = base()
     put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
@@ -809,7 +849,13 @@ def test_the_drill_figure_counts_on_the_pin_only_where_the_pin_was_read() -> Non
     assert got["tiles"]["drills_held"] == 1
     # No pin stored, and a pin that names no digest or a value that is no digest, leave the
     # count unknown too.
-    for pin in (None, b'{"format": 1}', b'{"digest": ""}', b'{"digest": "latest"}'):
+    for pin in (
+        None,
+        b'{"format": 1}',
+        b'{"digest": ""}',
+        b'{"digest": "latest"}',
+        b'{"digest": "sha256:abc"}',
+    ):
         if pin is None:
             del store.blobs[release_pin_key()]
         else:
@@ -862,6 +908,15 @@ def test_halt_explain_quotes_a_halts_name_from_a_key_in_the_line_it_prints() -> 
     assert shlex.split(quoted.rsplit("--account", 1)[1].strip("`")) == [NAME, names[1]]
 
 
+def test_a_drill_whose_record_names_no_digest_is_not_known_to_be_on_the_pin() -> None:
+    store, _ = base()
+    at = NOW - timedelta(days=1)
+    put(store, drill_record_key("d1", at), encode(dataclasses.replace(drill(at), digest="latest")))
+    got = shown(store)
+    assert [d["on_pin"] for d in got["drills"]["items"]] == [None]
+    assert got["tiles"]["drills_held"] == 0
+
+
 def test_the_release_line_says_whether_the_newest_run_ran_the_pin() -> None:
     store, _ = base()
     put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
@@ -872,13 +927,21 @@ def test_the_release_line_says_whether_the_newest_run_ran_the_pin() -> None:
     # A run restarted on another release ran the pin if either of its releases is the pin.
     later = SupervisorStart(1, "shadow", RUN, "boot2", 1, "sha256:" + "d" * 64, NOW)
     put(store, supervisor_start_key("shadow", RUN, "boot2", 1), encode(later))
+    # A restart on the same release lists it once.
+    again = SupervisorStart(1, "shadow", RUN, "boot1", 2, DIGEST, NOW)
+    put(store, supervisor_start_key("shadow", RUN, "boot1", 2), encode(again))
     assert shown(store)["run"]["releases"] == [DIGEST, later.release]
     assert shown(store)["run"]["on_pin"] is True
     put(store, release_pin_key(), json.dumps({"digest": "sha256:" + "c" * 64}).encode())
     assert shown(store)["run"]["on_pin"] is False
-    for pin in (b'{"format": 1}', b'{"digest": "latest"}'):
+    for pin in (b'{"format": 1}', b'{"digest": "latest"}', b'{"digest": "sha256:abc"}'):
         put(store, release_pin_key(), pin)
         assert shown(store)["run"]["on_pin"] is None
+    # A start that names no digest leaves the run's release unknown too.
+    put(store, release_pin_key(), json.dumps({"digest": DIGEST}).encode())
+    odd = SupervisorStart(1, "shadow", RUN, "boot3", 1, "latest", NOW)
+    put(store, supervisor_start_key("shadow", RUN, "boot3", 1), encode(odd))
+    assert shown(store)["run"]["on_pin"] is None
 
 
 # One board of every environment

@@ -178,12 +178,16 @@ def account_health(
     shown["verdict"] = _verdict(shown)
     shown["needs"] = _needs(shown)
     pin = _pin_digest(shown)
+    # A drill or a run whose record names no digest, by the same test, is unknown too.
     for drill in shown["drills"]["items"]:
-        drill["on_pin"] = None if pin is None else drill["digest"] == pin
+        known = pin is not None and is_digest(drill["digest"])
+        drill["on_pin"] = drill["digest"] == pin if known else None
     run = shown["run"]
     if run is not None:
         # Whether the newest run ran the pinned release, unknown where either is not known.
-        run["on_pin"] = None if pin is None or not run["releases"] else pin in run["releases"]
+        releases = run["releases"]
+        known = pin is not None and releases and all(is_digest(r) for r in releases)
+        run["on_pin"] = pin in releases if known else None
     shown["tiles"] = _tiles(shown)
     return shown
 
@@ -598,6 +602,9 @@ def _verdict(shown: Mapping[str, Any]) -> Json:
         }
     if shown["silent"] is not None:
         return {"state": "warn", "words": shown["silent"]}
+    unpinned = _unpinned(shown)
+    if unpinned is not None:
+        return {"state": "warn", "words": unpinned}
     states = {s["state"] for s in shown["strategies"]}
     if "off" in states:
         return {"state": "warn", "words": "A strategy is switched off"}
@@ -673,6 +680,9 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
         warn.append(_need(what, halted["command"], halted["at"]))
     if shown["silent"] is not None:
         warn.append(_need(shown["silent"], status))
+    unpinned = _unpinned(shown)
+    if unpinned is not None:
+        warn.append(_need(unpinned, status))
     for s in shown["strategies"]:
         if s["state"] == "off":
             warn.append(_need(f"Strategy {s['strategy']} is switched off", status))
@@ -688,6 +698,20 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
             warn.append(_need(what, status, o["sent_at"]))
     warn.extend(_need(line) for line in shown["unread"])
     return [{"sev": "halt", **n} for n in halt] + [{"sev": "warn", **n} for n in warn]
+
+
+def _unpinned(shown: Mapping[str, Any]) -> str | None:
+    """Why no release is pinned, or `None` where one is or the pin was not read.
+
+    A pin that was not read is among the failed reads already. Every clear
+    checks the pin first and refuses without a digest, so the page says so.
+    """
+    pin = shown["pin"]
+    if pin["state"] == "none":
+        return "No release is pinned, so every clear refuses until one is"
+    if pin["state"] == "stored" and pin["digest"] is None:
+        return "The pin names no release digest, so every clear refuses until it does"
+    return None
 
 
 def _pin_digest(shown: Mapping[str, Any]) -> str | None:
