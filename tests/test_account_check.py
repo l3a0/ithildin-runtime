@@ -621,7 +621,7 @@ def test_a_journal_that_fails_just_before_the_create_still_pulls_the_switch() ->
     failing_after_the_head(made)
     result = made.attempt(stage)
     assert result.halt is not None
-    assert "a kill switch pull was not journaled: StoreError" in result.halt.reason
+    assert "a kill switch pull may not be journaled: StoreError" in result.halt.reason
     assert "It needs no pull by hand" in result.halt.reason
     assert kill_switch_key(ACCOUNT) in made.store.blobs
     # A rerun of the decision journals the pull from the switch's body.
@@ -762,6 +762,16 @@ def test_a_read_whose_entry_lands_with_its_answer_lost_still_pulls_the_switch() 
     assert kill_switch_key(ACCOUNT) in made.store.blobs
 
 
+def test_an_outage_on_any_other_entry_gives_no_pull_by_hand() -> None:
+    """Only an unmatched order or fill owes a pull, so another entry's outage names none."""
+    made = ready(caller=lambda: ARN)
+    stage = made.stage()
+    losing_the_answer(made, b"read", lasting=True)
+    result = made.attempt(stage)
+    assert result.halt is not None and "a read was not stored in the journal" in result.halt.reason
+    assert "may have landed" not in result.halt.reason + str(made.alarms.sent)
+
+
 def test_a_lost_answer_on_a_journal_that_stays_down_gives_the_pull_by_hand() -> None:
     """No view can hold the entry, so the halt names the pull it may owe and its command."""
     made, stage = outside_fill()
@@ -771,8 +781,10 @@ def test_a_lost_answer_on_a_journal_that_stays_down_gives_the_pull_by_hand() -> 
     assert kill_switch_key(ACCOUNT) not in made.store.blobs
     (row,) = [r for r in made.rows() if r["body"]["kind"] == "unmatched_fill"]
     name = f"outside-{row['seq']}"
-    assert "It may have landed with its answer lost" in result.halt.reason
+    assert f"The unmatched_fill may have landed as entry {row['seq']}" in result.halt.reason
     assert f"ithildin switch pull --account {ACCOUNT} --name {name}" in result.halt.reason
+    # The words page under the pull's own name, so the store's outage page does not hold them.
+    assert len([a for a in made.alarms.sent if f"may have landed as entry {row['seq']}" in a]) == 2
 
 
 def lookup_of(rows: int) -> tuple[RecoverWorld, object]:
@@ -804,7 +816,7 @@ def test_a_lookup_whose_second_row_fails_still_pulls_for_the_first() -> None:
     assert kill_switch_key(ACCOUNT) in world.store.blobs
     # The pull's own journal failed too, and its outage does not take the write's place.
     assert "the unmatched_order of " in result.halt.reason
-    assert "a kill switch pull was not journaled" not in result.halt.reason
+    assert "a kill switch pull may not be journaled" not in result.halt.reason
 
 
 def test_a_lookup_whose_journal_fails_once_its_row_lands_still_pulls_the_switch() -> None:
@@ -824,6 +836,18 @@ def test_a_lookup_whose_row_lands_with_its_answer_lost_still_pulls_the_switch() 
     assert result.halt is not None
     assert [r["body"]["kind"] for r in world.rows()].count("unmatched_order") == 1
     assert kill_switch_key(ACCOUNT) in world.store.blobs
+
+
+def test_a_lookup_whose_row_is_lost_on_a_journal_that_stays_down_gives_the_pull_by_hand() -> None:
+    world, stage = lookup_of(1)
+    losing_the_answer(world, b"unmatched_order", lasting=True)
+    result = world.attempt(stage)
+    assert result.halt is not None
+    assert kill_switch_key(ACCOUNT) not in world.store.blobs
+    (row,) = [r for r in world.rows() if r["body"]["kind"] == "unmatched_order"]
+    name = f"outside-{row['seq']}"
+    assert f"The unmatched_order may have landed as entry {row['seq']}" in result.halt.reason
+    assert f"ithildin switch pull --account {ACCOUNT} --name {name}" in result.halt.reason
 
 
 def test_two_processes_that_race_the_create_journal_one_pull() -> None:
@@ -893,7 +917,7 @@ def test_a_lookup_whose_pull_meets_an_outage_raises_it_as_one() -> None:
     world.store.before = refuse
     result = world.attempt(stage)
     assert result.halt is not None
-    assert "a kill switch pull was not journaled: StoreError" in result.halt.reason
+    assert "a kill switch pull may not be journaled: StoreError" in result.halt.reason
     assert "It needs no pull by hand" in result.halt.reason
     assert "Nothing more is settled of the decisions at" in result.halt.reason
     assert kill_switch_key(ACCOUNT) in world.store.blobs

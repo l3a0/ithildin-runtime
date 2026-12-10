@@ -18,7 +18,8 @@ position catches up.
 2. `journal_read` records the `read` entry that names the stored capture, before
    any value in it changes the journal, and halts on a read that did not come
    whole. `changes` says whether a read would change the journal at all, so the
-   sync thread stores and journals nothing for a read that would not.
+   sync thread stores and journals nothing for a read that would not, beyond a
+   pull of the kill switch still owed.
 3. It records an entry for each new record, fill and open order the broker
    lists, as `execution/outside.py` sorts them, and halts on a fill in dispute
    or anything kept as unmatched, ahead of any lookup. Before it halts, it makes
@@ -390,14 +391,19 @@ def journal_read(
         for listed_order in read.open_orders.orders:
             made = guarded(lambda v, o=listed_order: order_entry(v, o, seq))
             view = recorded(account, view, made, report)
-    except Exception:
+    except Exception as error:
         # A write that fails after an unmatched entry landed still owes that entry its pull, made
         # first, as `outside_pull` says. A new view holds a write that landed with its answer
         # lost, and the last one stands where none can be read. A pull that fails pages on its
         # own, and this stop goes on. A stop `guard` made writes nothing more, and the next
-        # decision's recover pulls.
+        # reader pulls. Nor does a pull start where the read and the pull before it could
+        # end past the bound, so the guard is asked again first.
         if stopped[0]:
             raise
+        try:
+            guard(WRITE_LIMIT)
+        except BaseException:
+            raise error from None
         with suppress(Exception):
             view = account.view(report)
         if view.unmatched:

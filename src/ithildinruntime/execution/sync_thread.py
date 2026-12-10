@@ -69,8 +69,10 @@ refused by a breaker has finished. So has one whose only halt is a hold the
 journal already holds, such as an unmatched entry. The thread sends no page for
 the hold, and the next recover or the read after the close meets it, halts and
 pages. A pull of the kill switch an unmatched order or fill owes is made in
-the pass, and one that does not land pages once, as `outside_pull` says. Any
-other halt has not finished. A fill in dispute is journaled as a
+the pass, and one that does not land pages once, as `outside_pull` says. A
+pass that finds nothing new but meets the store's outage on a pull still owed
+has not finished, since its halt is that outage. Any other halt has not
+finished. A fill in dispute is journaled as a
 `disputed_fill`, which halts every reader of the book until a person settles
 it. A broker or a store that did not answer leaves nothing stored or journaled
 past what the pass had written, and the next pass reads again. A lookup whose

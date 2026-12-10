@@ -19,7 +19,10 @@ platform did not send` and #659 give the rules, in five parts.
 2. **Whatever journals the entry pulls at once**: recover, the send stage's
    read, the sync thread, the read after the close and a lookup, each through
    `pull_owed`. Recover and the read after the close also pull whatever is owed
-   when they start.
+   when they start, and so does each pass of the sync thread, even one that
+   finds nothing new. Where an entry's own write met an outage, its answer may
+   be lost with the entry landed, so `lost` pages the pull by hand under the
+   pull's own name.
 3. **Execution creates the switch, and never rewrites it.** Its role may create
    `switch.json` and nothing more, and the bucket forces every runtime write to
    carry `If-None-Match`. Where a switch already stands, the account is already
@@ -92,22 +95,6 @@ def pull_name(seq: int) -> str:
     return f"{OUTSIDE}-{seq}"
 
 
-def lost_entry_step(record: Record, view: View, account: str) -> str:
-    """What an outage on an unmatched order or fill's own write adds, and `""` for any other.
-
-    The write may have landed with its answer lost, and then it owes a pull no
-    view of this pass holds, so the words give the pull by hand.
-    """
-    if kind_of(record) not in {f"unmatched_{kind}" for kind in _KINDS}:
-        return ""
-    name = pull_name(view.through.seq + 1)
-    return (
-        f". It may have landed with its answer lost, and then it owes a pull of the kill switch "
-        f"under {name}, so where `ithildin status` shows no switch, pull it by hand with "
-        f"{pull_step(account, name)}"
-    )
-
-
 def owed(view: View) -> list[tuple[int, str]]:
     """Each unmatched order or fill whose pull the journal names neither pulled nor cleared."""
     named = {
@@ -159,9 +146,10 @@ class OutsidePulls:
         `view_of` reads the journal again, and `append` adds one entry on a
         view or raises `NumberTaken`. It says whether it journaled anything,
         so the caller views the journal again, and the words a halt adds for
-        each pull that did not land or was not journaled. A journal that fails
-        once a switch stands leaves that pull for the next read to journal, and
-        the next owed pull is still made, so it also gives the first such
+        each pull that did not land or may not be journaled. A journal that
+        fails once a switch stands leaves that pull for the next read to
+        journal, and every other owed pull is still tried, though each finds
+        that switch standing and stays owed. So it also gives the first such
         failure, for the caller to raise once every pull was tried.
         """
         journaled, said, failed = False, "", None
@@ -172,12 +160,32 @@ class OutsidePulls:
                 failed = failed or error
                 done = False
                 words = (
-                    f". The kill switch stands under {name}, but its pull was not journaled "
+                    f". The kill switch stands under {name}, but its pull may not be journaled "
                     f"({code_of(error)}), so the next read journals it. It needs no pull by hand"
                 )
             journaled = journaled or done
             said += words
         return journaled, said, failed
+
+    def lost(self, record: Record, view: View) -> str:
+        """Page what an outage on an unmatched order or fill's own write leaves, else `""`.
+
+        The write may have landed with its answer lost, at the one number after
+        `view`, and then it owes a pull no view of this pass holds. So the words
+        give the pull by hand, and page under the pull's own name, which the
+        store's outage page shares with no other cause.
+        """
+        kind = kind_of(record)
+        if kind not in {f"unmatched_{one}" for one in _KINDS}:
+            return ""
+        seq = view.through.seq + 1
+        name = pull_name(seq)
+        words = (
+            f"The {kind} may have landed as entry {seq} with its answer lost, and then it owes a "
+            f"pull of the kill switch under {name}. Where entry {seq} is that {kind} and "
+            f"`ithildin status` shows no switch, pull it by hand: {pull_step(self._account, name)}"
+        )
+        return self._said_once(name, words)
 
     def _pulled(
         self,

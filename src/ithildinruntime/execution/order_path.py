@@ -243,7 +243,7 @@ from .lease import (
     Taken,
     TakeoverRead,
 )
-from .outside_pull import OutsidePulls, lost_entry_step
+from .outside_pull import OutsidePulls
 from .patience import Patience, Tries, code_of
 
 __all__ = [
@@ -853,13 +853,19 @@ class Shared:
         now = self.clock.now
 
         def append(view: View, record: Record) -> View:
-            _, after = tries(lambda: self.journal.record(view, record, now()))
+            # Read once, so a resend builds the same bytes, as `Journal.record` asks.
+            at = now()
+            _, after = tries(lambda: self.journal.record(view, record, at))
             return after
 
         _, said, failed = self.pulls.pull_owed(view, view_of, append)
         if failed is not None:
-            raise self.outage(f"a kill switch pull was not journaled: {code_of(failed)}{said}")
+            raise self.outage(f"a kill switch pull may not be journaled: {code_of(failed)}{said}")
         return said
+
+    def lost_entry(self, record: Record, view: View) -> str:
+        """Page the pull an unmatched entry whose answer was lost may owe: `outside_pull`."""
+        return "" if self.pulls is None else self.pulls.lost(record, view)
 
     def alarm(self, alarm: Alarm) -> str:
         """Send one alarm, and say what a halt adds where it could not be sent."""
@@ -1580,7 +1586,7 @@ class OrderPath:
                 continue
             except StoreError as error:
                 what = f"the {kind_of(record)} of {name} was not stored in the journal"
-                step = lost_entry_step(record, view, self._shared.account)
+                step = self._shared.lost_entry(record, view)
                 raise self._outage(f"{what}: {code_of(error)}{step}") from None
             return view
         raise Halt(f"other writers took {_NUMBERS} numbers in a row")

@@ -84,7 +84,7 @@ from .order_path import (
     quietly,
     read_loss,
 )
-from .outside_pull import OutsidePulls, lost_entry_step
+from .outside_pull import OutsidePulls
 from .patience import Patience, Tries, code_of
 from .runner import Runner
 
@@ -305,7 +305,7 @@ class Account:
             _, after = tries(lambda: shared.journal.record(view, record, at))
         except StoreError as error:
             what = f"a {kind_of(record)} was not stored in the journal"
-            step = lost_entry_step(record, view, shared.account)
+            step = shared.lost_entry(record, view)
             raise shared.outage(f"{what}: {code_of(error)}{step}") from None
         return after
 
