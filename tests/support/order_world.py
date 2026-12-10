@@ -82,6 +82,7 @@ from ithildinruntime.journal import (
 )
 from ithildinruntime.risk import Gate
 from tests.support import gates
+from tests.support.broker_clocks import Clocks
 from tests.support.fake_broker import FakeBroker
 from tests.support.gate_oracle import answer
 from tests.support.journals import Memory, ack, fill
@@ -339,7 +340,8 @@ class World:
                 self.hold(self.position)
             self.decide(self.orders)
         self.store.quiet = False
-        self.broker = FakeBroker(lambda: self.store.blobs, ACCOUNT, NOW)
+        self.broker = FakeBroker(lambda: self.store.blobs, ACCOUNT, NOW, platform=self.clock.now)
+        self.clocks = Clocks()
 
     # What is stored
 
@@ -502,7 +504,7 @@ class World:
 
     def path(self, account: Account | None = None, broker: object | None = None) -> OrderPath:
         made = account or self.account()
-        return made.path(broker or self.broker, self.report)  # type: ignore[arg-type]
+        return made.path(broker or self.broker, self.report, clocks=self.clocks)  # type: ignore[arg-type]
 
     def send(self, place: int = 1, account: Account | None = None) -> OrderState:
         try:

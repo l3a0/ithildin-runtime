@@ -26,6 +26,7 @@ from ithildinruntime.core import (
     Broker,
     BrokerUnavailable,
     Clock,
+    ClockRead,
     Halt,
     InstrumentId,
     Mode,
@@ -42,6 +43,7 @@ from ithildinruntime.core import (
     encode,
     load_sessions,
     order_id,
+    suite_clock_key,
     suite_lookup_key,
     suite_record_key,
     to_utc,
@@ -119,6 +121,7 @@ class _Records:
     out: Any
     count: int = 0
     lookups: int = 0
+    clocks: int = 0
     # Whether a record could not be stored, which fails the run, since it measured nothing.
     lost: bool = False
 
@@ -143,6 +146,12 @@ class _Records:
         self.lookups += 1
         key = suite_lookup_key(self.deployment, self.run, self.started_at, self.lookups)
         return self.storage.keep(key, encode(found))
+
+    def keep_clock(self, order: str, read: ClockRead) -> BlobRef:
+        """Store the read of the broker's clock made before `order` went, before it is judged."""
+        self.clocks += 1
+        key = suite_clock_key(self.deployment, self.run, self.started_at, order, self.clocks)
+        return self.storage.keep(key, encode(read))
 
 
 class Suite:
@@ -205,7 +214,8 @@ class Suite:
         # The records of a run that starts go under the session's run and the run's own start.
         records = self._records(decision.deployment, decision.run, started)
         try:
-            path = self._account.path(self._brokers(decision.decision_at), _quiet)
+            broker = self._brokers(decision.decision_at)
+            path = self._account.path(broker, _quiet, clocks=records.keep_clock)
             self._all_off(path)
         except Exception as refused:
             records("refused", _reason(refused))

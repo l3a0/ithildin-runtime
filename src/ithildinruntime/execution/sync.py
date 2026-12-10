@@ -43,6 +43,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from functools import partial
 
 from ithildinruntime.core import (
     ACCOUNT_OUTPUT,
@@ -54,6 +55,7 @@ from ithildinruntime.core import (
     BrokerState,
     BrokerUnavailable,
     Clock,
+    ClockRead,
     CodecError,
     Halt,
     OrderLookup,
@@ -62,6 +64,7 @@ from ithildinruntime.core import (
     Outage,
     Outcome,
     StageDecision,
+    clock_key,
     lookup_key,
     reconcile,
 )
@@ -89,6 +92,7 @@ __all__ = [
     "WRITE_LIMIT",
     "UNSETTLED",
     "Keep",
+    "clock_keeper",
     "account_moved",
     "changes",
     "checked_read",
@@ -201,6 +205,28 @@ class Keep:
 def keeper(decision: StageDecision, deployment: str, run: str, stage: str, at: datetime) -> Keep:
     """Store each lookup of a decision afresh, at `lookup-<n>.json` under the stage's prefix."""
     return Keep(decision, lambda n: lookup_key(deployment, run, at, stage, n))
+
+
+def clock_keeper(
+    decision: StageDecision, deployment: str, run: str, stage: str, at: datetime
+) -> Callable[[str, ClockRead], BlobRef]:
+    """Store each read of the broker's clock afresh, at `clock-<order>-<n>.json` under the stage.
+
+    Each is stored before it is judged, listed in the result and named in every
+    later header, so a replay finds each order's read.
+    """
+
+    def stored(order: str, read: ClockRead) -> BlobRef:
+        try:
+            key_of = partial(clock_key, deployment, run, at, stage, order)
+            return decision.fresh(key_of, ClockRead, read).ref
+        except CodecError:
+            # Its text quotes a field, and the field came from the broker.
+            raise Halt(
+                f"what the broker answered of its clock before {order} is no stored read"
+            ) from None
+
+    return stored
 
 
 def keep_at(

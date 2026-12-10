@@ -29,6 +29,7 @@ from ithildinruntime.core import (
     BrokerOrder,
     BrokerState,
     CashRead,
+    ClockRead,
     FillsRead,
     FoundOrder,
     OrderIntent,
@@ -69,6 +70,10 @@ class FakeBroker:
     # What each read answers, by its name.
     reads: dict[str, Callable[[], object]] = field(default_factory=dict)
     calls: list[str] = field(default_factory=list)
+    # The platform's clock, which a read of the broker's clock is asked at, or `at` where none.
+    platform: Callable[[], datetime] | None = None
+    # How far the broker's clock reads from the platform's, positive where it is ahead.
+    skew: timedelta = timedelta(0)
     had: list[OrderIntent] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
 
@@ -166,9 +171,11 @@ class FakeBroker:
             return [f"the cancel of {name} has no cancel stored as its newest entry"]
         return []
 
-    def clock(self) -> datetime:
-        self.calls.append("clock")
-        return self.at
+    def clock(self) -> object:
+        """The broker's time, `skew` from the platform's, asked at the platform's own time."""
+        asked = self.at if self.platform is None else self.platform()
+        page = ReceivedPage(b"{}", asked)
+        return self._answer("clock", ClockRead.measured(asked + self.skew, asked, 0, (page,)))
 
 
 def accepted(intent: OrderIntent, number: int, at: datetime) -> Ack:

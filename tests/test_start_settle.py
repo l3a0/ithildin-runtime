@@ -34,6 +34,7 @@ from ithildinruntime.core import (
     Broker,
     BrokerOrder,
     BrokerState,
+    ClockRead,
     EventKind,
     FoundOrder,
     Halt,
@@ -232,8 +233,8 @@ class Scripted:
         self.calls.append(f"cancel {broker_order_id}")
         raise RuntimeError("the start sends no cancel")
 
-    def clock(self) -> datetime:
-        return NOW
+    def clock(self) -> ClockRead:
+        return ClockRead.measured(NOW, NOW, 0, (ReceivedPage(b"{}", NOW),))
 
     def sent(self) -> list[str]:
         return [c for c in self.calls if c.startswith(("submit", "cancel"))]
