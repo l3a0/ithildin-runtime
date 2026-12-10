@@ -43,8 +43,8 @@ instance on this VM, is cancelled. A stage another VM left reads as alive, so a
 replaced VM's lone leg waits for the kill switch's pull, which the page names.
 It reads no queue, through `WatchQueue`, because the instances share
 execution's queue and a loop with no stage deletes every event it has no stage
-for, which the instance still trading needs. It pages under `EXECUTION_HALTED`, naming the instance, its count and the owner's
-step.
+for, which the instance still trading needs. It pages under
+`EXECUTION_HALTED`, naming the instance, its count and the owner's step.
 
 Every start this checks stores a `core.ExecutionStart` once its loop serves the
 kill switch, naming how long that took from the unit's start. design.md's
