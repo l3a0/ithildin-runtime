@@ -55,7 +55,8 @@ from ithildinruntime.core import (
     result_key,
     sha256_of,
 )
-from ithildinruntime.core.broker_step import NO_SITE
+from ithildinruntime.core.broker_step import NO_SITE, site_step
+from ithildinruntime.execution.breaker import CANCEL_STEP
 from ithildinruntime.execution.brokers.faults import EditCash, Faults
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.journal import Journal, OpeningEntry, StopFiredEntry, record_of
@@ -514,6 +515,22 @@ def test_9_the_workers_account_refuses_a_decision_while_its_breaker_is_open(
         breaker.record(f"made-up failure {n}")
     result = worker.recover(Item(AT[0], RECOVER_STAGE), _Quiet())
     assert result.halt is not None and f"the {which} breaker is open" in result.halt.reason
+
+
+@pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.PAPER])
+def test_9_the_workers_breakers_page_the_modes_own_steps(case: Case, mode: Mode) -> None:
+    """The broker's page gives the storage's owner step, and the store's the cancel the mode has."""
+    worker = case.worker(mode, key=lambda: KEY)
+    assert worker.breakers is not None
+    for breaker in (worker.breakers.broker, worker.breakers.store):
+        for n in range(3):
+            breaker.record(f"made-up failure {n}")
+    pages = {a.cause: a.reason for a in case.alarms.alarms if "breaker is open" in a.reason}
+    assert len(pages) == 2, pages
+    (broker,) = [r for r in pages.values() if "the broker breaker is open" in r]
+    (store,) = [r for r in pages.values() if "the store breaker is open" in r]
+    assert broker.endswith(f"The owner's step: {worker.storage.owner_step}")
+    assert store.endswith(f"The owner's step: {site_step(mode, CANCEL_STEP)}")
 
 
 def test_9_a_key_that_is_not_json_chains_no_error_that_holds_it() -> None:

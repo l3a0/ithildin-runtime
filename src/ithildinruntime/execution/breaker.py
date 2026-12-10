@@ -107,8 +107,11 @@ FAILURES = 3
 # Seconds a breaker refuses before its probe, and between two probes.
 HOLD = 60.0
 # Releases a breaker has in one session before its next opening holds the account. Live's caps
-# set `release_needs_blob`, so every opening holds there from the first.
+# set `release_needs_blob`, so there an opening holds the account at the first decision whose
+# recover or send stage it refuses.
 RELEASES = 2
+# The step that cancels a working order while the store is down, which no command can journal.
+CANCEL_STEP = "cancel in the broker's own interface"
 # The cause word each breaker's hold names, which `core.holds` reads.
 CAUSES = {BROKER: "broker_breaker", STORE: "store_breaker"}
 _DEPENDENCY = {BROKER: "the broker", STORE: "the store that holds the lease and the journal"}
@@ -305,6 +308,7 @@ class Breakers:
         decisions: Iterable[datetime],
         alarm: Callable[[Alarm], object],
         owner_step: str,
+        cancel_step: str,
     ) -> None:
         self._clock = clock
         self._account = account
@@ -313,6 +317,7 @@ class Breakers:
         self._decisions = tuple(decisions)
         self._alarm = alarm
         self._owner_step = owner_step
+        self._cancel_step = cancel_step
         self._twice: set[tuple[str, str, str, int]] = set()
         self.broker = Breaker(BROKER, clock, self._paged)
         self.store = Breaker(STORE, clock, self._paged)
@@ -364,7 +369,12 @@ class Breakers:
                     except Exception:
                         breaker.reopen()
                     else:
-                        why = self._release(breaker, ledger)
+                        try:
+                            why = self._release(breaker, ledger)
+                        except _BrokenCount as broken:
+                            raise self._refused(
+                                breaker, at, ledger, hold=hold, why=broken.reason, broken=True
+                            ) from None
                         if why is None:
                             continue
                 raise self._refused(breaker, at, ledger, hold=hold, why=why)
@@ -386,8 +396,7 @@ class Breakers:
             try:
                 _checked(view, own)
             except Halt as halt:
-                # A refusal like any other, so a sync pass counts it as finished and pages nothing.
-                raise _refusal(breaker, halt.reason) from None
+                raise _BrokenCount(halt.reason) from None
             if breaker.pending is not None and any(
                 e == breaker.pending and view.breaker_writers.get(n) == ledger.writer
                 for n, e in own
@@ -400,8 +409,9 @@ class Breakers:
                 # An opening no decision met before its hold passed has written no hold yet, so
                 # it stays open until a decision's check writes one and a person clears it.
                 return (
-                    "Its probe answered, and the caps hold the account at its opening, so it "
-                    "stays open until a decision holds the account and a person clears the hold"
+                    "Its probe answered, and the caps hold the account at the first decision it "
+                    "refuses, so it stays open until a decision holds the account and a person "
+                    "clears the hold"
                 )
             clear = None
             if breaker.held or used >= RELEASES:
@@ -491,9 +501,22 @@ class Breakers:
     # The refusal
 
     def _refused(
-        self, breaker: Breaker, at: datetime, ledger: Ledger, *, hold: bool, why: str | None
+        self,
+        breaker: Breaker,
+        at: datetime,
+        ledger: Ledger,
+        *,
+        hold: bool,
+        why: str | None,
+        broken: bool = False,
     ) -> Refused:
-        """The refusal, after asking whether the account holds where `hold` says to."""
+        """The refusal, after asking whether the account holds where `hold` says to.
+
+        A `broken` count, which the journal's releases break, holds as an
+        unreadable count does. Its refusal is a plain `Refused` even on the
+        store's breaker, since the store has just answered, so the send stage
+        still reads the day's loss.
+        """
         store = breaker is self.store
         try:
             # The store's breaker reads once, since its store just failed. The broker's retries
@@ -503,16 +526,21 @@ class Breakers:
             used = None
         if hold and not breaker.held:
             force = None
-            if used is None:
+            if broken:
+                force = f"the {breaker.name} breaker's releases this session break its count"
+            elif used is None:
                 force = f"the {breaker.name} breaker's releases this session cannot be read"
             elif used >= RELEASES:
                 force = f"the {breaker.name} breaker has used its {RELEASES} releases this session"
             # The hold stores the reason as it reads once held.
             reason = self._reason(breaker, used, why, holding=True)
-            # The page of a hold S3 did not store gives this step in place of a pull at once.
+            # Only the page of a hold S3 did not store gives a step, this in place of a pull at
+            # once, which the store that is down would refuse.
             lost = self._store_step() if store else None
             breaker.held, _ = ledger.hold(CAUSES[breaker.name], at, reason, force, store, lost)
-        return _refusal(breaker, self._reason(breaker, used, why))
+        said = self._reason(breaker, used, why)
+        # A refusal like any other, so a sync pass counts it as finished and pages nothing.
+        return Refused(breaker.name, said) if broken else _refusal(breaker, said)
 
     def _reason(
         self, breaker: Breaker, used: int | None, why: str | None, *, holding: bool = False
@@ -535,18 +563,18 @@ class Breakers:
             said = f"{said}, and its next opening holds the account"
         else:
             said = f"{said}, and its next opening holds the account only where the caps hold it"
-        if held and breaker is self.store:
-            said = f"{said}{self._store_step()}"
         return said
 
     def _store_step(self) -> str:
         """What a person does while the store is down, which no `ithildin` command can do yet.
 
-        A pull is a write to the store, so it waits until the store reads again.
+        The held page that carries it quotes the store's own error, which gives
+        the owner's step. A pull is a write to the store, so it waits until the
+        store reads again.
         """
         return (
-            ". While the store is down no cancel can be journaled, so none is sent. The owner's "
-            f"step: {self._owner_step}. Once `ithildin status` can read the store again, before "
+            ". While the store is down no cancel can be journaled, so none is sent: "
+            f"{self._cancel_step}. Once `ithildin status` can read the store again, before "
             f"execution's next decision, pull the account's kill switch with "
             f"{pull_step(self._account, LOST_ENTRY)}, and clear that entry once `ithildin status` "
             "shows the hold stored"
@@ -564,13 +592,21 @@ class Breakers:
             f"once each {HOLD:.0f} seconds until it answers, while every cancel and the kill "
             "switch still call it"
         )
+        step = self._owner_step
         if breaker is self.store:
             reason = (
                 f"{reason}. While the store is down no cancel can be journaled, so none is sent"
             )
-        self._alarm(
-            BREAKER_OPEN(f"{reason}. The owner's step: {self._owner_step}", scope=breaker.name)
-        )
+            step = self._cancel_step
+        self._alarm(BREAKER_OPEN(f"{reason}. The owner's step: {step}", scope=breaker.name))
+
+
+class _BrokenCount(Exception):
+    """The journal's releases break the count, which the refusal names and holds on."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 def _refusal(breaker: Breaker, reason: str) -> Refused:

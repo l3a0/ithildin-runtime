@@ -106,6 +106,7 @@ from ithildinruntime.core import (
     read_records,
     sha256_of,
 )
+from ithildinruntime.core.broker_step import site_step
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.alarms import (
     KEY_UNREADABLE,
@@ -116,7 +117,7 @@ from ithildinruntime.execution.alarms import (
     SWITCH_CANCEL_LATE,
     SWITCH_NOT_DONE,
 )
-from ithildinruntime.execution.breaker import Breakers, KeyFailed
+from ithildinruntime.execution.breaker import CANCEL_STEP, Breakers, KeyFailed
 from ithildinruntime.execution.brokers.alpaca import AlpacaBroker
 from ithildinruntime.execution.brokers.faults import Faults, read_drill
 from ithildinruntime.execution.brokers.log import SimulatedAccount
@@ -241,6 +242,7 @@ class ExecutionWorker:
                 decisions=decisions,
                 alarm=lambda alarm: self.account.alarm(alarm, lambda: None),
                 owner_step=storage.owner_step,
+                cancel_step=site_step(mode, CANCEL_STEP),
             )
             storage.count_by(self.breakers.store.record)
         self.account = Account(

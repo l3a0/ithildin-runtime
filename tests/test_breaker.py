@@ -34,10 +34,12 @@ from ithildinruntime.core import (
     firing_of,
     journal_entry_key,
 )
+from ithildinruntime.core.broker_step import site_step
 from ithildinruntime.execution import breaker as module
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.alarms import BREAKER_OPEN, BREAKER_TWICE, HELD
 from ithildinruntime.execution.breaker import (
+    CANCEL_STEP,
     CAUSES,
     FAILURES,
     HOLD,
@@ -71,6 +73,7 @@ def breakered(
     made: SendWorld,
     decisions: tuple[datetime, ...] = (DECIDED, LATER),
     owner_step: str = "the broker's site",
+    cancel_step: str = "cancel at the broker's site",
 ) -> Breakers:
     """Give `made` an account as an execution process builds it, with its breakers."""
     built = Breakers(
@@ -81,6 +84,7 @@ def breakered(
         decisions=decisions,
         alarm=made.alarms.alarm,
         owner_step=owner_step,
+        cancel_step=cancel_step,
     )
     made.account = Account(
         store=made.store,  # type: ignore[arg-type]
@@ -249,6 +253,7 @@ def _alpaca(call: str, *answers):
         decisions=(),
         alarm=lambda alarm: None,
         owner_step="the broker's site",
+        cancel_step="cancel at the broker's site",
     )
     counted = built.counted(lambda at: made)(DECIDED)  # type: ignore[arg-type]
     calls = {
@@ -407,7 +412,7 @@ def test_a_store_outage_opens_both_breakers_and_the_page_gives_the_modes_own_ste
     """A store outage on shadow opens both, and the store's page offers no cancel at a broker."""
     made = SendWorld(CLOSES, caps_top=SHADOW_TOP)
     made.prepare(DECIDED)
-    built = breakered(made, owner_step=owner_step(mode))
+    built = breakered(made, owner_step=owner_step(mode), cancel_step=site_step(mode, CANCEL_STEP))
     brokers = built.counted(lambda at: made.broker())
     made.store.refuse(("*", ""))
     for _ in range(FAILURES):
@@ -418,11 +423,13 @@ def test_a_store_outage_opens_both_breakers_and_the_page_gives_the_modes_own_ste
     assert built.store.open and built.broker.open
     alarms = [a for a in made.alarms.alarms if a.row == BREAKER_OPEN.row]
     # Each breaker pages under its own cause, so a pager holds neither as the other's repeat.
-    assert len({a.cause for a in alarms}) == 2
+    assert len(alarms) == 2 and len({a.cause for a in alarms}) == 2
     (said,) = [a.reason for a in alarms if "the store breaker is open" in a.reason]
+    (other,) = [a.reason for a in alarms if "the broker breaker is open" in a.reason]
     assert "no cancel can be journaled, so none is sent" in said
-    assert "cancel in the broker's own interface" not in said
-    assert said.endswith(f"The owner's step: {owner_step(mode)}")
+    # The store's page gives the cancel the mode has, and the broker's the owner's own step.
+    assert said.endswith(f"The owner's step: {site_step(mode, CANCEL_STEP)}")
+    assert other.endswith(f"The owner's step: {owner_step(mode)}")
 
 
 @pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.PAPER])
@@ -431,7 +438,8 @@ def test_fault_17_a_refusal_with_the_store_down_holds_in_process_and_gives_the_m
 ) -> None:
     made = SendWorld(CLOSES, caps_top=SHADOW_TOP)
     made.prepare(DECIDED)
-    built = breakered(made, owner_step=owner_step(mode))
+    cancel = site_step(mode, CANCEL_STEP)
+    built = breakered(made, owner_step=owner_step(mode), cancel_step=cancel)
     opened(built.store)
     made.store.refuse(("*", ""))
     with pytest.raises(StoreRefused) as refused:
@@ -443,16 +451,17 @@ def test_fault_17_a_refusal_with_the_store_down_holds_in_process_and_gives_the_m
     assert "the account is held until a person clears it" in reason
     assert built.store.held
     step = (
-        f"The owner's step: {owner_step(mode)}. Once `ithildin status` can read the store "
-        "again, before execution's next decision, pull the account's kill switch with "
-        f"`ithildin switch pull --account {ACCOUNT} --name hold-unstored`"
+        f"While the store is down no cancel can be journaled, so none is sent: {cancel}. Once "
+        "`ithildin status` can read the store again, before execution's next decision, pull the "
+        f"account's kill switch with `ithildin switch pull --account {ACCOUNT} --name "
+        "hold-unstored`, and clear that entry once `ithildin status` shows the hold stored"
     )
-    assert step in reason
-    # The page that leaves says the same once, and never to pull at once, which the store that
-    # is down would refuse.
+    # Only the page of the hold S3 did not store gives the step, once, beside the store's own
+    # owner step, and never to pull at once, which the store that is down would refuse.
+    assert "hold-unstored" not in reason
     (page,) = pages(made, HELD)
-    assert page.count(step) == 1
-    assert "at once" not in page and "cancel in the broker's own interface" not in page
+    assert page.count(step) == 1 and page.count("The owner's step:") == 1
+    assert "at once" not in page
 
 
 def test_one_store_error_at_a_broker_refusal_below_the_count_holds_nothing() -> None:
@@ -575,12 +584,12 @@ def test_fault_18_on_live_an_opening_whose_hold_passed_before_any_check_releases
     name: str,
 ) -> None:
     """An opening no decision met before its hold passed, say on a sync pass's or a cancel's
-    calls, holds on live all the same: no check releases it until a person clears the hold."""
+    calls, stays open on live until a decision holds the account and a person clears the hold."""
     made, built = prepared(LIVE_TOP)
     breaker = getattr(built, name)
     opened(breaker)
     made.clock.wait(HOLD)
-    with pytest.raises(Refused, match="the caps hold the account at its opening"):
+    with pytest.raises(Refused, match="the caps hold the account at the first decision it refuses"):
         made.account.breakers(DECIDED, lambda: None, lambda: None, hold=False)
     assert releases(made) == [] and made.view().holds == {} and breaker.open
     with pytest.raises(Refused, match="the account is held until a person clears it"):
@@ -1288,17 +1297,33 @@ def test_another_deployments_releases_do_not_count() -> None:
         check(made)
 
 
-@pytest.mark.parametrize("length", [599, 600, 601, 2000])
-def test_long_failures_still_release(length: int) -> None:
-    """A release's reason is cut to 400 characters, so the entry's own limit never refuses it."""
+@pytest.mark.parametrize("past", [-1, 0, 1, 600])
+def test_long_failures_still_release(past: int) -> None:
+    """A release's reason is cut to 400 characters, so the entry's own limit never refuses it.
+
+    The reason is the breaker's three failures in its own words, so the first
+    failure's length puts the uncut reason `past` characters beyond 400.
+    """
     made, built = prepared()
-    for _ in range(FAILURES):
-        built.broker.record("x" * length)
+    words = lambda first: _words_of(first + ["b", "c"])  # noqa: E731
+    first = "a" * (400 + past - len(words([""])))
+    raw = words([first])
+    assert len(raw) == 400 + past
+    for failure in (first, "b", "c"):
+        built.broker.record(failure)
     made.clock.wait(HOLD)
     check(made)
     assert not built.broker.open
     (only,) = releases(made)
-    assert len(only.reason) <= 400
+    assert only.reason == (raw if len(raw) <= 400 else f"{raw[:397]}...")
+
+
+def _words_of(failures: list[str]) -> str:
+    """The uncut reason of a broker breaker's release after `failures`."""
+    return (
+        f"{module._DEPENDENCY['broker']} failed {FAILURES} times in a row, last with "
+        f"{'; '.join(failures)}, and a read answered"
+    )
 
 
 class _Unanswering:
@@ -1337,8 +1362,83 @@ def test_each_call_of_the_counted_broker_reaches_the_broker_and_counts_a_failure
     made, built = prepared()
     if already:
         opened(built.broker)
+    before = built.broker.failures()
     counted = built.counted(lambda at: _Unanswering())(DECIDED)
     with pytest.raises(BrokerUnavailable) as raised:
         getattr(counted, method)(*COUNTED_CALLS[method])
     assert raised.value.call == method
-    assert built.broker.failures()
+    # An open breaker keeps the failures that opened it, and a closed one counts this one.
+    assert built.broker.failures() == before if already else built.broker.failures()
+
+
+@pytest.mark.parametrize("name", ["broker", "store"])
+@pytest.mark.parametrize("top", [SHADOW_TOP, LIVE_TOP], ids=["shadow", "live"])
+def test_a_broken_count_holds_the_account_and_refuses_plainly(top: dict, name: str) -> None:
+    """Releases that break the count hold as an unreadable count does, with the store answering.
+
+    The refusal is a plain `Refused` on either breaker, since the store has just answered.
+    """
+    made, built = prepared(top)
+    for count in range(1, RELEASES + 2):
+        made._record(release(made, count, breaker=name))
+    breaker = getattr(built, name)
+    opened(breaker)
+    made.clock.wait(HOLD)
+    with pytest.raises(Refused) as refused:
+        check(made)
+    assert type(refused.value) is Refused
+    assert "is past the session's 2 releases and names no clear" in refused.value.reason
+    assert breaker.held
+    assert any(CAUSES[name] in key for key in made.store.blobs), list(made.store.blobs)
+    (page,) = pages(made, HELD)
+    assert "hold-unstored" not in page
+
+
+def test_a_broken_count_on_the_stores_breaker_still_reads_the_days_loss() -> None:
+    made = SendWorld(CLOSES, caps_top=SHADOW_TOP)
+    made.ready(DECIDED, PAIR)
+    built = breakered(made)
+    for count in range(1, RELEASES + 2):
+        made._record(release(made, count, breaker="store"))
+    opened(built.store)
+    made.clock.wait(HOLD)
+    read: list[str] = []
+    real = Account.loss
+
+    def counted(account, *args, **kwargs):
+        read.append("loss")
+        return real(account, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(Account, "loss", counted)
+        result = made.send_attempt()
+    assert result.halt is not None and "names no clear" in result.halt.reason
+    assert read
+
+
+def test_a_store_hold_s3_stored_gives_no_step_for_a_hold_it_did_not_store() -> None:
+    """On live the store's breaker holds at the first decision it refuses, and S3 stores it."""
+    made, built = prepared(LIVE_TOP)
+    opened(built.store)
+    with pytest.raises(StoreRefused) as refused:
+        check(made)
+    assert built.store.held
+    assert any(CAUSES["store"] in key for key in made.store.blobs), list(made.store.blobs)
+    (page,) = pages(made, HELD)
+    for said in (refused.value.reason, page):
+        assert "hold-unstored" not in said and "While the store is down" not in said
+
+
+def test_a_broken_count_below_the_count_holds_where_the_caps_leave_the_cause_out() -> None:
+    """One release that names another cause's clear breaks the count, so it holds regardless."""
+    causes = [c for c in SHADOW_TOP["holding_causes"] if c != CAUSES["broker"]]  # type: ignore[attr-defined]
+    made, built = prepared({"release_needs_blob": False, "holding_causes": causes})
+    other = person_clears(made, held_at(DECIDED, "quote_aged"))
+    made._record(release(made, 1, clear=other))
+    opened(built.broker)
+    made.clock.wait(HOLD)
+    with pytest.raises(Refused, match="no hold of its breaker's"):
+        check(made)
+    assert built.broker.held
+    (page,) = pages(made, HELD)
+    assert "break its count, which holds whatever holding_causes says" in page
