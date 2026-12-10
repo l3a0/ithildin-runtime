@@ -349,13 +349,10 @@ class Breakers:
         for breaker in (self.store, self.broker):
             if breaker.open:
                 said = f"{self._opening(breaker)}. No new order goes out"
-                if (broken := breaker.broken) is not None and not (
-                    breaker.failed and breaker is self.store
-                ):
-                    # As in `check`, an outage only where the store's last probe failed.
-                    raise Refused(breaker.name, f"{said}. {broken[:1].upper()}{broken[1:]}")
-                if broken is not None:
-                    said = f"{said}. {broken[:1].upper()}{broken[1:]}"
+                if breaker.broken is not None:
+                    # The same words as `check` gives, so monitoring pages them once.
+                    said = self._reason(breaker, None, breaker.broken, broken=True)
+                # `sending` keeps only the reason, so the type is the breaker's own.
                 raise _refusal(breaker, said)
 
     def check(
@@ -402,6 +399,10 @@ class Breakers:
                             if why is None:
                                 continue
                             breaker.reopen()
+                            if breaker.broken is not None:
+                                # With the count broken, only a read of the journal that failed
+                                # gives a reason, so the store is down as a failed probe says.
+                                breaker.failed = True
                 # A broken count stays broken until the breaker closes, so every refusal of the
                 # opening says so, and only one whose store's last probe failed is an outage.
                 if breaker.broken is not None:
@@ -596,30 +597,26 @@ class Breakers:
         """The refusal's reason, the same at each decision apart from its times and numbers.
 
         A held account's reason gives no count of releases left, since on live,
-        whose caps hold every opening, none is.
+        whose caps hold every opening, none is. A broken count's gives neither a
+        count nor a hold, since the release's own words say the count is past
+        and a clear can lift the hold while the count stays broken.
         """
         said = self._opening(breaker)
         if why is not None:
             said = f"{said}. {why[:1].upper()}{why[1:]}"
+        if broken:
+            return f"{said}. {_BROKEN_STEP}"
         held = breaker.held or holding
         if used is None:
             said = (
                 f"{said}. Its releases this session cannot be read, which counts as past its "
                 f"count of {RELEASES}"
             )
-        elif held or broken:
+        elif held:
             said = f"{said}. It has used {used} releases this session"
         else:
             said = f"{said}. It has used {used} of the session's {RELEASES} releases"
-        if broken:
-            # It says nothing of whether the account is held, since a clear can lift the hold
-            # while the count stays broken.
-            said = (
-                f"{said}. No clear releases this process's breaker while that release stays in "
-                "the journal. The person's step: file the fault of the writer that journaled the "
-                "release"
-            )
-        elif held:
+        if held:
             said = f"{said}, and the account is held until a person clears it"
         elif used is None or used + 1 >= RELEASES:
             said = f"{said}, and its next opening holds the account"
@@ -666,6 +663,13 @@ class Breakers:
         self._alarm(
             BREAKER_OPEN(f"{reason}. The owner's step: {self._owner_step}", scope=breaker.name)
         )
+
+
+# What every refusal on a broken count ends with, the person's step included.
+_BROKEN_STEP = (
+    "No clear releases this process's breaker while that release stays in the journal. The "
+    "person's step: file the fault of the writer that journaled the release"
+)
 
 
 class _BrokenCount(Exception):
