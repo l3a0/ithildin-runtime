@@ -51,6 +51,7 @@ import re
 import subprocess
 import sys
 import time
+import traceback
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -83,7 +84,7 @@ LOCK_AGE = timedelta(hours=3)
 
 # What a tool's answer raises when it is not the shape the check reads, such as output
 # that is not JSON or a time with no zone. Each one ends the run as no result.
-UNREADABLE = (ValueError, KeyError, TypeError, IndexError, AttributeError)
+UNREADABLE = (ValueError, KeyError, TypeError, AttributeError)
 
 
 class Root(NamedTuple):
@@ -470,6 +471,7 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
     except UNREADABLE:
         failed = "GitHub's answer on the runs of infra.yml could not be read"
         lines.append(f"No result: {failed}")
+        lines.extend(f"  {line}" for line in traceback.format_exc().splitlines()[-40:])
         commit = ""
     except NoResult as error:
         failed = str(error.args[0])
@@ -484,6 +486,7 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
             except UNREADABLE as error:
                 failed = f"{root.name}: a tool's answer could not be read, {type(error).__name__}"
                 lines.append(f"No result: {failed}")
+                lines.extend(f"  {line}" for line in traceback.format_exc().splitlines()[-40:])
                 break
             except NoResult as error:
                 failed = str(error.args[0])
@@ -512,6 +515,12 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
     except NoResult as error:
         return Outcome(
             NO_RESULT, f"no result: the report or a metric could not be written, {error.args[0]}"
+        )
+    except UNREADABLE as error:
+        return Outcome(
+            NO_RESULT,
+            "no result: the report or a metric could not be written, "
+            f"its answer could not be read, {type(error).__name__}",
         )
     if not complete:
         return Outcome(

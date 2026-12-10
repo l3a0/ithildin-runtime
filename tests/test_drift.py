@@ -515,20 +515,49 @@ def test_a_lock_whose_time_cannot_be_read_is_no_result(when, tmp_path) -> None:
     )
 
 
-def test_an_answer_that_is_not_json_is_no_result(tmp_path) -> None:
+def _garbled(fake: Fake, verb: str, answer: str):
+    """The fake, but answering `answer` to every call whose arguments hold `verb`."""
+
+    def call(args, env):
+        done = fake(args, env)
+        return drift.Done(0, answer, "") if verb in args else done
+
+    return call
+
+
+# Each answer is one a tool could give that is not the shape the check reads, by the
+# error it raises: output that is not JSON, a list for an object, an object missing a key.
+@pytest.mark.parametrize(
+    ("verb", "answer", "root", "error"),
+    [
+        ("show", "not json", "bootstrap", "JSONDecodeError"),
+        ("show", "[]", "bootstrap", "AttributeError"),
+        ("output", "{}", "shadow", "KeyError"),
+        ("output", "[]", "shadow", "TypeError"),
+    ],
+)
+def test_an_answer_that_cannot_be_read_is_no_result(verb, answer, root, error, tmp_path) -> None:
     fake = Fake()
-    real = fake.__call__
+    outcome = drift.check("shadow", GIVEN, tmp_path, _garbled(fake, verb, answer))
+    assert outcome.status == drift.NO_RESULT
+    assert "Ran" not in fake.metrics
+    compared = drift.ROOTS["shadow"].index(next(r for r in drift.ROOTS["shadow"] if r.name == root))
+    assert outcome.summary == (
+        f"no result: compared {compared} of 3 roots. "
+        f"{root}: a tool's answer could not be read, {error}"
+    )
+    assert f"No result: {root}: a tool's answer could not be read, {error}" in fake.report
 
-    def garbled(args, env):
-        done = real(args, env)
-        return drift.Done(0, "not json", "") if list(args[2:3]) == ["show"] else done
 
-    outcome = _check("shadow", garbled, tmp_path)
+@pytest.mark.parametrize("verb", ["create-log-stream", "put-log-events", "put-metric-data"])
+def test_a_report_or_metric_answer_that_cannot_be_read_is_no_result(verb, tmp_path) -> None:
+    fake = Fake()
+    outcome = drift.check("test", GIVEN, tmp_path, _garbled(fake, verb, "<html>"))
     assert outcome.status == drift.NO_RESULT
     assert "Ran" not in fake.metrics
     assert outcome.summary == (
-        "no result: compared 0 of 3 roots. "
-        "bootstrap: a tool's answer could not be read, JSONDecodeError"
+        "no result: the report or a metric could not be written, "
+        "its answer could not be read, JSONDecodeError"
     )
 
 
@@ -641,14 +670,10 @@ def test_a_failed_read_of_githubs_runs_is_no_result(tmp_path) -> None:
     assert not [a for a, _ in fake.calls if a[0] == "tofu"]
 
 
-def test_an_answer_from_github_that_is_not_json_is_no_result(tmp_path) -> None:
+@pytest.mark.parametrize("answer", ["<html>", "[]", '{"workflow_runs": [{}]}'])
+def test_an_answer_from_github_that_cannot_be_read_is_no_result(answer, tmp_path) -> None:
     fake = Fake()
-
-    def garbled(args, env):
-        done = fake(args, env)
-        return drift.Done(0, "<html>", "") if args[0] == "gh" else done
-
-    outcome = _check("test", garbled, tmp_path)
+    outcome = drift.check("test", GIVEN, tmp_path, _garbled(fake, "api", answer))
     assert outcome.status == drift.NO_RESULT
     assert "Ran" not in fake.metrics
     assert outcome.summary == (
