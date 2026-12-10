@@ -14,7 +14,7 @@ module builds it in six parts.
    sum. The reserve is a quarter of `LIMIT`, split evenly across the
    instances, and so is `ORDERS`. The contract-suite run takes `SUITE` in one
    bucket.
-2. **Two buckets a process, starting empty.** `Budget` holds one bucket for
+2. **Two buckets a process, empty at its first request.** `Budget` holds one bucket for
    orders and other lookups and one for the reserve, each refilling all the
    time and holding at most `TOKENS`. A process with no reserve, the
    contract-suite run, draws both kinds on its one bucket. A wait on one
@@ -206,12 +206,14 @@ class _Bucket:
     the wait, never while waiting.
     """
 
-    def __init__(self, name: str, per_minute: int, now: float) -> None:
+    def __init__(self, name: str, per_minute: int) -> None:
         self.name = name
         self.per_minute = per_minute
         self._rate = per_minute / _MINUTE
         self._tokens = 0.0
-        self._at = now
+        # `Budget.take` starts every bucket of a process at its first request, so building
+        # one reads no clock.
+        self._at: float | None = None
         self._lock = threading.Lock()
 
     def reserve(self, now: float, left: float, room: float) -> float | None:
@@ -220,6 +222,7 @@ class _Bucket:
         It comes too late when the call would have less than `room` left after it.
         """
         with self._lock:
+            assert self._at is not None, "a bucket is started before its first token"
             self._tokens = min(float(TOKENS), self._tokens + (now - self._at) * self._rate)
             self._at = now
             wait = max(0.0, (1.0 - self._tokens) / self._rate)
@@ -252,7 +255,6 @@ class Budget:
         near: Kind,
         refused: Kind,
     ) -> None:
-        now = clock.monotonic()
         self.share = share
         self.process = process
         self._clock = clock
@@ -260,8 +262,8 @@ class Budget:
         self._alarm = alarm
         self._near = near
         self._refused = refused
-        self.orders = _Bucket(ORDERS_LANE, share.orders, now)
-        self.reserve = _Bucket(RESERVE_LANE, share.reserve, now) if share.reserve else None
+        self.orders = _Bucket(ORDERS_LANE, share.orders)
+        self.reserve = _Bucket(RESERVE_LANE, share.reserve) if share.reserve else None
         # When each request of the last minute left, oldest first.
         self._sent: list[float] = []
         self._lock = threading.Lock()
@@ -283,6 +285,10 @@ class Budget:
         if lane() == RESERVE_LANE and self.reserve is not None:
             bucket = self.reserve
         now = self._now()
+        with self._lock:
+            for each in (self.orders, self.reserve):
+                if each is not None and each._at is None:
+                    each._at = now
         wait = bucket.reserve(now, left, REQUEST_TIME if moves else 0.0)
         if wait is None:
             _local.held = (
