@@ -41,7 +41,8 @@ What a person reads names a setting or a whitelist entry's id, and never a
 value, a withdrawal address or the account's number, which stay in the stored
 pages. A setting the caps do not pin is named only where Alpaca documents the
 name, and a whitelist entry only where its id is a UUID. Any other is named by
-its place in the answer.
+its place among the answer's names in sorted order, which is the order the
+stored read keeps them in.
 """
 
 from __future__ import annotations
@@ -98,7 +99,9 @@ def checked_settings(
     pins = parse_account_pins(decision.blob(caps_key(account)), account)
     found = settings_differences(pins, capture.entry, holds_settings=holds_settings)
     if capture.entry != made:
-        found += settings_differences(pins, made, holds_settings=holds_settings)
+        # The later read is stored apart, and its page names it, so its lines say they are its.
+        later = settings_differences(pins, made, holds_settings=holds_settings)
+        found += [f"in a later read, {one}" for one in later if one not in found]
     if not found:
         return None
     said = "; ".join(dict.fromkeys(found))
@@ -133,7 +136,9 @@ def settings_differences(
             for name in sorted(set(pins.configuration) & set(configuration))
             if pins.configuration[name] != configuration[name]
         ]
-        held = list(configuration)
+        # By name order, which is the order `settings.json` stores them in, so a place reads the
+        # same in a fresh read and in one read back.
+        held = sorted(configuration)
         found += [
             f"the setting {_shown(name, held)} is not pinned"
             for name in held
@@ -182,7 +187,7 @@ def _shown(name: str, held: list[str]) -> str:
     """A setting the broker named, as a halt may show it: its name, or its place in `held`."""
     if name in _DOCUMENTED:
         return name
-    return f"{held.index(name) + 1} of {len(held)} in the answer, whose name is not shown,"
+    return f"{held.index(name) + 1} of {len(held)} by name order, whose name is not shown,"
 
 
 def _whitelist(whitelist: tuple[str, ...] | None) -> list[str]:

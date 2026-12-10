@@ -836,10 +836,12 @@ class Shared:
     # The kill switch pulls the account's unmatched orders and fills owe, or `None` for none.
     pulls: OutsidePulls | None = None
 
-    def pull_owed(self, report: Callable[[], None]) -> str:
-        """Pull the kill switch for each unmatched order or fill that owes it: `outside_pull`.
+    def pull_owed(self, view: View, report: Callable[[], None]) -> str:
+        """Pull the kill switch for each unmatched order or fill `view` owes: `outside_pull`.
 
-        It gives the words a halt adds for each pull that did not land. A
+        `view` is the caller's own, which holds the entry it just journaled, so
+        no read of the journal comes before the first pull. It gives the words
+        a halt adds for each pull that did not land. A
         journal that cannot be read or written leaves each pull unjournaled,
         though a switch created before the failure stands, and raises as any
         read or write of it does.
@@ -855,7 +857,7 @@ class Shared:
             return after
 
         try:
-            _, said = self.pulls.pull_owed(view_of(), view_of, append)
+            _, said = self.pulls.pull_owed(view, view_of, append)
         except StoreError as error:
             raise self.outage(
                 f"a kill switch pull was not made or not journaled: {code_of(error)}"
@@ -1594,6 +1596,8 @@ class OrderPath:
         would meet it too.
         """
         said = [reason]
+        # The view after the last row journaled, which the pull reads instead of a new one.
+        after: View | None = None
         for row in rows:
             if not is_broker_id(row.broker_order_id):
                 said.append(
@@ -1606,7 +1610,7 @@ class OrderPath:
                 return None if held is Repeat.HELD else UnmatchedOrderEntry(row, seq, _text(reason))
 
             try:
-                self._appended(row.broker_order_id, made)
+                after = self._appended(row.broker_order_id, made)
             except Outage as outage:
                 # It paged already, and the halt still says why the row was kept.
                 raise Outage(f"{reason}. {outage.reason}") from None
@@ -1614,7 +1618,7 @@ class OrderPath:
                 said.append(halt.reason)
         # Each row kept owes a pull of the kill switch, made at once, as `outside_pull` says.
         try:
-            pulled = self._shared.pull_owed(self._report)
+            pulled = "" if after is None else self._shared.pull_owed(after, self._report)
         except Outage as outage:
             # It paged already, and stays an outage, as each read's outage above does.
             raise Outage(f"{'. '.join(said)}. {outage.reason}") from None

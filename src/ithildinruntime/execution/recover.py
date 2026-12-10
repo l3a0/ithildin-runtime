@@ -230,7 +230,7 @@ class RecoverStage:
             # A pull an unmatched entry still owes, such as one a crash left, is made first, as
             # `outside_pull` says. The read below makes it again where it did not land, and its
             # halt says so.
-            account.pull_owed(report)
+            account.pull_owed(view, report)
             view = account.view(report)
         path = account.path(broker_at(brokers, at, decision.names), report)
         view = self._settled(decision, path, view, at, report)

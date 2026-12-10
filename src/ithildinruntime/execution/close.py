@@ -226,7 +226,7 @@ class CloseStage:
         if view.unmatched:
             # A pull an unmatched entry still owes is made first, as `outside_pull` says, and the
             # read below makes it again where it did not land.
-            account.pull_owed(report)
+            account.pull_owed(view, report)
             view = account.view(report)
         if view.opened_at is None:
             # A journal with no entry has no book, whose own halt says so.

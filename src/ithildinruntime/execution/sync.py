@@ -385,7 +385,7 @@ def journal_read(
     pulled = ""
     if view.unmatched:
         try:
-            pulled = account.pull_owed(report)
+            pulled = account.pull_owed(view, report)
         except Outage:
             raise
         except Halt as halt:

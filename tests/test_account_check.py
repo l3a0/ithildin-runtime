@@ -40,8 +40,8 @@ from ithildinruntime.core.holding import ACCOUNT_SETTINGS
 from ithildinruntime.execution.account_check import settings_differences
 from ithildinruntime.execution.alarms import OUTSIDE_PULL
 from ithildinruntime.execution.brokers.faults import Faults, ForeignOrder, OrderFault
-from ithildinruntime.execution.outside_pull import pull_name
-from ithildinruntime.journal import SwitchClearNamedEntry
+from ithildinruntime.execution.outside_pull import OutsidePulls, pull_name
+from ithildinruntime.journal import Journal, SwitchClearNamedEntry
 from ithildinruntime.runtime.loop import Item
 from tests.support import gates
 from tests.support.order_world import Kill, caps_blob
@@ -270,8 +270,8 @@ LOWER = "bc1qprobe7x0000000000000000000000000000zz"
         (
             read(configuration={VALUE: True, **PINNED, LOWER: True, "fractional_trading": True}),
             [
-                "the setting 1 of 6 in the answer, whose name is not shown, is not pinned",
-                "the setting 5 of 6 in the answer, whose name is not shown, is not pinned",
+                "the setting 1 of 6 by name order, whose name is not shown, is not pinned",
+                "the setting 2 of 6 by name order, whose name is not shown, is not pinned",
                 "the setting fractional_trading is not pinned",
             ],
         ),
@@ -341,6 +341,7 @@ def test_a_resumed_recover_whose_settings_moved_halts_and_holds() -> None:
     result = made.attempt(stage)
     assert result.halt is not None
     assert "settings changed between two attempts at one decision" in result.halt.reason
+    assert f"as {made.key(SETTINGS_OUTPUT)} holds it" in result.halt.reason
     assert "hold" in made.kinds(made.before)
     assert ACCOUNT_SETTINGS in json.dumps([r["body"] for r in made.rows()])
 
@@ -350,7 +351,7 @@ def test_a_rerun_before_the_caps_file_judges_a_second_read_that_differs() -> Non
     made, stage = resumed(read(whitelist=(ENTRY,)), at="/settings.json")
     result = made.attempt(stage)
     assert result.halt is not None
-    assert f"the whitelist holds the entry {ENTRY}" in result.halt.reason
+    assert f"in a later read, the whitelist holds the entry {ENTRY}" in result.halt.reason
     assert "hold" in made.kinds(made.before)
 
 
@@ -513,6 +514,7 @@ def test_a_caller_sts_cannot_answer_leaves_the_pull_unjournaled_and_pages_once()
     made, stage = unmatched(caller=unknown)
     result = made.attempt(stage)
     assert result.halt is not None and "STS named no login" in result.halt.reason
+    assert "It needs no pull by hand" in result.halt.reason
     assert kill_switch_key(ACCOUNT) in made.store.blobs and pulls(made) == []
     made.attempt(stage)
     assert len([a for a in made.alarms.sent if "STS named no login" in a]) == 1
@@ -604,6 +606,80 @@ def test_a_journal_that_fails_just_before_the_create_still_pulls_the_switch() ->
     assert len(pulls(made)) == 1 and pulls(made)[0]["created"] is False
 
 
+def test_a_journal_that_halts_just_before_the_create_still_pulls_the_switch() -> None:
+    """A journal whose check halts shows no clear either, so the stop goes up."""
+    made, stage = unmatched()
+    key = kill_switch_key(ACCOUNT)
+    armed = [False, True]
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if op == "head" and at == key:
+            armed[0] = True
+        elif armed[0] and armed[1] and op == "list":
+            armed[1] = False
+            raise Halt("entry 9 is folded after entry 8")
+
+    made.store.before = refuse
+    made.attempt(stage)
+    assert key in made.store.blobs
+    assert [p["created"] for p in pulls(made)] == [True]
+
+
+def test_a_journal_that_fails_once_the_entry_lands_still_pulls_the_switch() -> None:
+    """The pull reads the caller's view, so a journal that fails after the entry stops nothing."""
+    made, stage = unmatched()
+    armed = [False]
+
+    def landed(number: int, op: str, at: str) -> None:
+        if op == "create" and b'"unmatched_fill"' in made.store.blobs.get(at, b""):
+            armed[0] = True
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if armed[0] and op == "list":
+            raise StoreError(at, "503 SlowDown")
+
+    made.store.after = landed
+    made.store.before = refuse
+    result = made.attempt(stage)
+    assert result.halt is not None
+    assert kill_switch_key(ACCOUNT) in made.store.blobs
+
+
+def test_two_processes_that_race_the_create_journal_one_pull() -> None:
+    """A second process's whole pass, run inside the first's create, leaves one pull journaled."""
+    made, stage = unmatched()
+    key = kill_switch_key(ACCOUNT)
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key:
+            raise StoreError(key, "503 SlowDown")
+
+    made.store.before = refuse
+    made.attempt(stage)
+    assert key not in made.store.blobs
+    other = Journal(made.store, ACCOUNT, "9" * 32)
+    second = OutsidePulls(made.store, ACCOUNT, made.clock, lambda: ARN, lambda words: "")
+    fired = [False]
+
+    def race(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key and not fired[0]:
+            fired[0] = True
+            made.store.quiet = True
+            try:
+                second.pull_owed(
+                    other.view(),
+                    other.view,
+                    lambda view, record: other.record(view, record, made.clock.at)[1],
+                )
+            finally:
+                made.store.quiet = False
+
+    made.store.before = race
+    made.attempt(stage)
+    assert fired[0] and key in made.store.blobs
+    assert len(pulls(made)) == 1
+
+
 def test_a_lookup_whose_pull_meets_an_outage_raises_it_as_one() -> None:
     """The pull's outage stays an outage, so recover stops settling, as any read's outage does."""
     world = RecoverWorld(flat_prices(), caller=lambda: ARN)
@@ -620,7 +696,8 @@ def test_a_lookup_whose_pull_meets_an_outage_raises_it_as_one() -> None:
     stage = world.stage(brokers=doctored(world, find_order=lambda *a: answer))
     key = kill_switch_key(ACCOUNT)
     # The journal fails once the switch is created, until the pull's outage pages, so only the
-    # pull meets it and every later read of the decision answers.
+    # pull meets it. A pull whose outage were read as a halt would let the decision read on, and
+    # this fault would then answer, so the decision would settle and the test would fail.
     state: dict[str, object] = {"armed": False, "sent": 0}
 
     def refuse(number: int, op: str, at: str) -> None:

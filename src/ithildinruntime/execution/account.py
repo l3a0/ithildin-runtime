@@ -334,12 +334,12 @@ class Account:
             what = f"the account's halts could not be listed to journal them: {code_of(error)}"
             raise shared.outage(what) from None
 
-    def pull_owed(self, report: Callable[[], None]) -> str:
-        """Pull the kill switch for each unmatched order or fill that owes it: `outside_pull`.
+    def pull_owed(self, view: View, report: Callable[[], None]) -> str:
+        """Pull the kill switch for each unmatched order or fill `view` owes: `outside_pull`.
 
         It gives the words a halt adds for each pull that did not land.
         """
-        return self._held().pull_owed(quietly(report))
+        return self._held().pull_owed(view, quietly(report))
 
     def switched(self, report: Callable[[], None]) -> str | None:
         """`"pulled"`, the reason the account's kill switch could not be read, or `None`.
