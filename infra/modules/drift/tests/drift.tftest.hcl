@@ -135,7 +135,7 @@ run "each_page_names_the_report_and_its_runbook_row" {
   }
 }
 
-# Each page's lines after its first are pinned whole, so a change to what a page tells the
+# Each page's second line is pinned whole, so a change to what a page tells the
 # owner to read or run fails here.
 run "each_page_says_what_to_read_and_run_in_full" {
   command = plan
@@ -143,7 +143,7 @@ run "each_page_says_what_to_read_and_run_in_full" {
   assert {
     condition = (
       split("\n", aws_cloudwatch_metric_alarm.found.alarm_description)[1] == "Read first: the CloudWatch log group /ithildin/shadow/drift, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with the tool's output or a traceback. Read it from an hour before this page."
-      && split("\n", aws_cloudwatch_metric_alarm.silent.alarm_description)[1] == "Run first: gh run list --repo l3a0/ithildin-runtime --workflow drift.yml --limit 5. If the newest run is older than the bound, the schedule stopped, and gh workflow enable drift.yml --repo l3a0/ithildin-runtime starts it. Otherwise read the newest failed run's summary, or its log where the summary says nothing. Read first: the CloudWatch log group /ithildin/shadow/drift, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with the tool's output or a traceback."
+      && split("\n", aws_cloudwatch_metric_alarm.silent.alarm_description)[1] == "Run first: gh run list --repo l3a0/ithildin-runtime --workflow drift.yml --limit 5. If the newest run is older than the bound, the schedule stopped: gh workflow enable drift.yml starts it where it is off, and gh workflow run drift.yml runs it once where it is on, each with --repo l3a0/ithildin-runtime. Otherwise read the newest failed run's summary, or its log where it has none. Read first: the CloudWatch log group /ithildin/shadow/drift, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with the tool's output or a traceback."
     )
     error_message = "A drift page tells the owner to read or run something other than its pinned text."
   }
