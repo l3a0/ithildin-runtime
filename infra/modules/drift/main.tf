@@ -63,13 +63,13 @@ locals {
   prefix = "ithildin-${local.environment}"
   region = "arn:aws:%s:us-east-1:${local.account_id}"
 
-  first   = "Read first: the CloudWatch log group ${local.log_group}, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with the tool's output"
+  first   = "Read first: the CloudWatch log group ${local.log_group}, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with the tool's output or a traceback"
   runbook = "Runbook: docs/halts-and-drills.md, A drift check found a difference"
   pages = {
     silent = {
       lines = [
         "${local.environment}: the drift check reported no complete run for ${local.timing.bound_hours} hours. A run that could not read a root, was refused a read, or failed a plan reports none, and GitHub may have dropped or turned off the schedule.",
-        "Run first: gh run list --workflow drift.yml --limit 5, then read the newest failed run's summary, which says what stopped it. ${local.first}.",
+        "Run first: gh run list --repo l3a0/ithildin-runtime --workflow drift.yml --limit 5. If the newest run is older than the bound, the schedule stopped, and gh workflow enable drift.yml --repo l3a0/ithildin-runtime starts it. Otherwise read the newest failed run's summary, or its log where the summary says nothing. ${local.first}.",
         "Runbook: docs/halts-and-drills.md, A scheduled check's result is missing past its bound",
       ]
     }
