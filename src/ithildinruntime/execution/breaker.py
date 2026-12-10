@@ -20,7 +20,8 @@ releases` give the rules, and this module builds them in six parts.
    no retry loop retries and which the stage stores as its result, so both
    instances and a restart read it. The store's is a `StoreRefused`, an
    `Outage`, so the send stage reads no loss on it, apart from a refusal on a
-   broken count, which is a plain `Refused`. `refusing` is the last
+   broken count where the store's last probe answered, which is a plain
+   `Refused`. `refusing` is the last
    check before each `sending` entry. A cancel, the kill switch, a takeover,
    execution's start and the read after the close never meet a refusal.
 4. **One probe each `HOLD` seconds.** Once the hold has passed, the first check
@@ -44,8 +45,9 @@ releases` give the rules, and this module builds them in six parts.
    applies whatever the caps' `holding_causes` says. A release that follows a
    hold, or that is past the count, names an earlier `clear` of the breaker's
    own hold that no other release named, so one clear allows one release. A
-   release that breaks this holds as an unreadable count does, and refuses
-   with a plain `Refused`, since the store has just answered.
+   release that breaks this holds as an unreadable count does, and each
+   refusal until the breaker closes says so, with a plain `Refused` unless the
+   store's last probe failed.
 """
 
 from __future__ import annotations
@@ -190,6 +192,8 @@ class Breaker:
         self.pending: BreakerReleaseEntry | None = None
         # Why its probe found its releases break the count, which stays so until it closes.
         self.broken: str | None = None
+        # Whether its last probe failed, so a refusal on a broken count knows the store is down.
+        self.failed = False
 
     @property
     def open(self) -> bool:
@@ -344,7 +348,15 @@ class Breakers:
         """Raise `Refused` while either breaker is open, with no probe, as `sending` checks."""
         for breaker in (self.store, self.broker):
             if breaker.open:
-                raise _refusal(breaker, f"{self._opening(breaker)}. No new order goes out")
+                said = f"{self._opening(breaker)}. No new order goes out"
+                if (broken := breaker.broken) is not None and not (
+                    breaker.failed and breaker is self.store
+                ):
+                    # As in `check`, an outage only where the store's last probe failed.
+                    raise Refused(breaker.name, f"{said}. {broken[:1].upper()}{broken[1:]}")
+                if broken is not None:
+                    said = f"{said}. {broken[:1].upper()}{broken[1:]}"
+                raise _refusal(breaker, said)
 
     def check(
         self,
@@ -368,12 +380,6 @@ class Breakers:
                 if not breaker.open:
                     continue
                 why = None
-                if not breaker.due() and breaker.broken is not None:
-                    # A broken count stays broken until the breaker closes, so each refusal
-                    # inside the hold says so, as the probe that found it did.
-                    raise self._refused(
-                        breaker, at, ledger, hold=hold, why=breaker.broken, broken=True
-                    )
                 if breaker.due():
                     try:
                         if breaker is self.store:
@@ -382,7 +388,9 @@ class Breakers:
                             probe()
                     except Exception:
                         breaker.reopen()
+                        breaker.failed = True
                     else:
+                        breaker.failed = False
                         try:
                             why = self._release(breaker, ledger)
                         except _BrokenCount as broken:
@@ -390,12 +398,22 @@ class Breakers:
                             # again before its next probe.
                             breaker.reopen()
                             breaker.broken = broken.reason
-                            raise self._refused(
-                                breaker, at, ledger, hold=hold, why=broken.reason, broken=True
-                            ) from None
-                        if why is None:
-                            continue
-                        breaker.reopen()
+                        else:
+                            if why is None:
+                                continue
+                            breaker.reopen()
+                # A broken count stays broken until the breaker closes, so every refusal of the
+                # opening says so, and only one whose store's last probe failed is an outage.
+                if breaker.broken is not None:
+                    raise self._refused(
+                        breaker,
+                        at,
+                        ledger,
+                        hold=hold,
+                        why=breaker.broken,
+                        broken=True,
+                        outage=breaker.failed and breaker is self.store,
+                    )
                 raise self._refused(breaker, at, ledger, hold=hold, why=why)
 
     # The release
@@ -528,13 +546,15 @@ class Breakers:
         hold: bool,
         why: str | None,
         broken: bool = False,
+        outage: bool = False,
     ) -> Refused:
         """The refusal, after asking whether the account holds where `hold` says to.
 
         A `broken` count, which the journal's releases break, holds as an
         unreadable count does. Its refusal is a plain `Refused` even on the
-        store's breaker, since the store has just answered, so the send stage
-        still reads the day's loss.
+        store's breaker, since the store answered when the count was found, so
+        the send stage still reads the day's loss. Only an `outage`, where the
+        store's last probe failed, makes it a `StoreRefused`.
         """
         store = breaker is self.store
         try:
@@ -562,7 +582,7 @@ class Breakers:
             breaker.held, _ = ledger.hold(CAUSES[breaker.name], at, reason, force, store, lost)
         said = self._reason(breaker, used, why, broken=broken)
         # A refusal like any other, so a sync pass counts it as finished and pages nothing.
-        return Refused(breaker.name, said) if broken else _refusal(breaker, said)
+        return Refused(breaker.name, said) if broken and not outage else _refusal(breaker, said)
 
     def _reason(
         self,

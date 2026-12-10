@@ -1583,23 +1583,88 @@ def test_a_broken_count_a_sync_pass_found_still_refuses_plainly_inside_the_hold(
     breaker = getattr(built, name)
     opened(breaker)
     made.clock.wait(HOLD)
-    with pytest.raises(Refused):
+    with pytest.raises(Refused) as found:
         made.account.breakers(DECIDED, lambda: None, lambda: None, hold=False)
     made.clock.wait(1)
     with pytest.raises(Refused) as refused:
         check(made, at=LATER)
+    # The entry that broke the count is the person's one lead, so each refusal names it.
+    entry = f". The {name} breaker's release at entry 4 is past the session's 2 releases"
+    assert entry in found.value.reason and entry in refused.value.reason
     # A plain Refused, so the send stage still reads the day's loss on the store's breaker.
     assert type(refused.value) is Refused
     assert f"It has used 3 releases this session. {BROKEN}" in refused.value.reason
     assert "until a person clears it" not in refused.value.reason
     assert breaker.held
     (stored,) = [v.decode() for k, v in made.store.blobs.items() if CAUSES[name] in k]
-    assert BROKEN in stored
+    assert BROKEN in stored and entry in stored
 
 
 def test_a_breaker_that_closes_forgets_its_broken_count() -> None:
-    """The broken reason lasts until the breaker closes, and its next opening starts afresh."""
+    """Closing clears the remembered reason. A broken count keeps its breaker open in this
+    process, so only a closing for another reason would reach this."""
     made, built = prepared(SHADOW_TOP)
     built.broker.broken = "made-up broken count"
     built.broker.close()
     assert built.broker.broken is None
+
+
+@pytest.mark.parametrize("name", ["broker", "store"])
+def test_a_failed_probe_after_a_broken_count_still_gives_its_words(name: str) -> None:
+    """A probe that fails once a count is broken refuses with the broken-count words, and on the
+    store's breaker as an outage until a probe answers, so no stage reads a loss from it."""
+    made, built = prepared(SHADOW_TOP)
+    for count in range(1, RELEASES + 2):
+        made._record(release(made, count, breaker=name))
+    breaker = getattr(built, name)
+    opened(breaker)
+    made.clock.wait(HOLD)
+    with pytest.raises(Refused):
+        check(made)
+    person_clears(made, held_at(DECIDED, CAUSES[name]))
+    made.clock.wait(HOLD)
+
+    def down() -> None:
+        raise BrokerUnavailable("account", PastDeadline())
+
+    if name == "store":
+        made.store.refuse(("*", ""))
+    for at in (LATER, LATER + timedelta(seconds=1)):
+        with pytest.raises(Refused) as refused:
+            made.account.breakers(at, down, lambda: None, hold=True)
+        reason = refused.value.reason
+        # The store that is down cannot give the releases used, so only the broker's says it.
+        used = "It has used 3 releases this session. " if name == "broker" else ""
+        assert f"{used}{BROKEN}" in reason, reason
+        assert f". The {name} breaker's release at entry 4 is past" in reason
+        assert "until a person clears it" not in reason
+        assert isinstance(refused.value, StoreRefused) is (name == "store")
+    with pytest.raises(Refused) as last:
+        built.refusing()
+    assert BROKEN not in last.value.reason
+    assert "is past the session's 2 releases" in last.value.reason
+    assert isinstance(last.value, StoreRefused) is (name == "store")
+    if name == "store":
+        made.store.refuse()
+    made.clock.wait(HOLD)
+    with pytest.raises(Refused) as answered:
+        check(made, at=LATER + timedelta(seconds=2))
+    assert type(answered.value) is Refused
+    assert BROKEN in answered.value.reason
+
+
+@pytest.mark.parametrize("name", ["broker", "store"])
+def test_refusing_gives_a_broken_counts_words_as_a_plain_refusal(name: str) -> None:
+    """The last check before `sending` names the broken count, as `check` does."""
+    made, built = prepared(SHADOW_TOP)
+    for count in range(1, RELEASES + 2):
+        made._record(release(made, count, breaker=name))
+    breaker = getattr(built, name)
+    opened(breaker)
+    made.clock.wait(HOLD)
+    with pytest.raises(Refused):
+        check(made)
+    with pytest.raises(Refused) as refused:
+        built.refusing()
+    assert type(refused.value) is Refused
+    assert f". The {name} breaker's release at entry 4 is past" in refused.value.reason
