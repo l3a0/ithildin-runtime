@@ -1110,6 +1110,65 @@ def test_a_halt_that_already_gives_a_pulls_words_gains_no_second_copy() -> None:
     joined(halt, ". Pull outside-3 by hand")
     assert halt.reason == "the read halted. Pull it by hand. Pull outside-3 by hand"
     assert str(halt) == halt.reason
+    seven = ". Pull outside-7 by hand"
+    twice = f"{seven}. The alarm could not be sent: RuntimeError. Pull outside-9 by hand"
+    two = Halt(f"the read halted{seven}")
+    joined(two, f"{twice}. The alarm could not be sent: RuntimeError")
+    assert "outside-9" in two.reason, two.reason
+
+
+def refused_once(made: RecoverWorld) -> list[bool]:
+    """Refuse the first create of the kill switch only, so a later pull lands."""
+    key = kill_switch_key(ACCOUNT)
+    refused = [False]
+
+    def once(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key and not refused[0]:
+            refused[0] = True
+            raise StoreError(key, "503 SlowDown")
+
+    made.store.before = once
+    return refused
+
+
+def down_after_the_create(made: RecoverWorld) -> None:
+    """Refuse the create of the kill switch, and every journal call after it."""
+    key = kill_switch_key(ACCOUNT)
+    tried = [False]
+
+    def down(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key:
+            tried[0] = True
+            raise StoreError(key, "503 SlowDown")
+        if tried[0] and at.startswith("journal/"):
+            raise StoreUnavailable(at, "503 SlowDown")
+
+    made.store.before = down
+
+
+def the_close(made: RecoverWorld, brokers: object = None) -> object:
+    from ithildinruntime.runtime.loop import Item
+
+    built = close_stage(made) if brokers is None else close_stage(made, brokers=brokers)
+    return built(Item(made.at, CLOSE_STAGE), Waits())
+
+
+def test_the_closes_halt_drops_the_words_of_a_pull_that_landed_since() -> None:
+    made, name = owing()
+    refused = refused_once(made)
+    result = the_close(made, refusing(made))
+    assert refused[0] and kill_switch_key(ACCOUNT) in made.store.blobs
+    assert result.halt is not None
+    assert "the pull under" not in result.halt.reason, result.halt.reason
+
+
+def test_the_closes_halt_keeps_the_pulls_words_where_the_journal_cannot_be_read_again() -> None:
+    made, name = owing()
+    down_after_the_create(made)
+    result = the_close(made)
+    assert kill_switch_key(ACCOUNT) not in made.store.blobs
+    assert result.halt is not None
+    assert result.halt.reason.count(f"the pull under {name}") == 1, result.halt.reason
 
 
 def test_recovers_halt_drops_the_words_of_a_pull_that_landed_since() -> None:

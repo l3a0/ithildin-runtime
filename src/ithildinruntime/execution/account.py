@@ -21,6 +21,7 @@ call with the reason instead.
 
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import Callable
 from datetime import datetime
@@ -157,13 +158,18 @@ def _holder(writer: str, release: str | None, run: str | None, runner: Runner | 
     )
 
 
+# Each "could not be sent" a pull's words may carry, one per page.
+_UNSENT = re.compile(re.escape(UNSENT) + r"[^.]*")
+
+
 def joined(halt: Halt, words: str) -> None:
     """Add the words of a pull that did not land to `halt`, unless it holds them already.
 
-    Words that differ only in saying their page could not be sent are the same
-    words. The halt keeps its type, so its caller raises it as it was: `outside_pull`.
+    Words that differ only in saying a page could not be sent are the same
+    words, for each pull they name, and words naming one more pull are new.
+    The halt keeps its type, so its caller raises it as it was: `outside_pull`.
     """
-    if words and words.split(UNSENT)[0] not in halt.reason:
+    if words and _UNSENT.sub("", words) not in _UNSENT.sub("", halt.reason):
         halt.reason += words
         halt.args = (halt.reason,)
 
