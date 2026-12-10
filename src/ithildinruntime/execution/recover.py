@@ -116,7 +116,7 @@ from ithildinruntime.journal import (
     earlier_in_session,
 )
 
-from .account import Account, broker_at, joined
+from .account import Account, broker_at
 from .account_check import checked_settings
 from .alarms import NOT_SETTLED, OPEN_PAST_CLOSE
 from .order_path import OrderPath, Outage
@@ -240,13 +240,14 @@ class RecoverStage:
         if account.journal_holds(view, report):
             view = account.view(report)
         pulled = ""
-        if view.unmatched:
-            # A pull an unmatched entry still owes, such as one a crash left, is made first, as
-            # `outside_pull` says. The read below makes it again where it did not land, and the
-            # words of one that did not land join any halt before that read's own.
-            pulled = account.pull_owed(view, report)
-            view = account.view(report)
         try:
+            if view.unmatched:
+                # A pull an unmatched entry still owes, such as one a crash left, is made
+                # first, as `outside_pull` says. The read below makes it again where it did not
+                # land. A halt before that read's own reads the journal again and gives a pull
+                # still owed by hand, or this pull's words where the journal cannot be read.
+                pulled = account.pull_owed(view, report)
+                view = account.view(report)
             path = account.path(broker_at(brokers, at, decision.names), report)
             view = self._settled(decision, path, view, at, report)
             read, _, view, _ = checked_read(
@@ -264,7 +265,10 @@ class RecoverStage:
                 attempts="one decision",
             )
         except Halt as halt:
-            joined(halt, pulled)
+            # Only a pull that did not land is read for again, so a halt with none owed costs no
+            # more calls.
+            if pulled:
+                account.pull_first(halt, report, pulled)
             raise
         # The caps file follows a pass, so where an earlier attempt stored it the check passed.
         stored = decision.own(CAPS_OUTPUT, HardCaps)

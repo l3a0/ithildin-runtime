@@ -94,7 +94,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import ENDED, lone_legs, planned_orders
 
-from .account import Account, broker_at, joined
+from .account import Account, broker_at
 from .account_check import checked_settings
 from .alarms import CLOSE_READ, LONE_LEG
 from .recover import fills_since
@@ -230,13 +230,14 @@ class CloseStage:
             raise
         view = account.view(report)
         pulled = ""
-        if view.unmatched:
-            # A pull an unmatched entry still owes is made first, as `outside_pull` says. The read
-            # below makes it again where it did not land, and the words of one that did not land
-            # join any halt before that read's own.
-            pulled = account.pull_owed(view, report)
-            view = account.view(report)
         try:
+            if view.unmatched:
+                # A pull an unmatched entry still owes, such as one a crash left, is made
+                # first, as `outside_pull` says. The read below makes it again where it did not
+                # land. A halt before that read's own reads the journal again and gives a pull
+                # still owed by hand, or this pull's words where the journal cannot be read.
+                pulled = account.pull_owed(view, report)
+                view = account.view(report)
             if view.opened_at is None:
                 # A journal with no entry has no book, whose own halt says so.
                 _ = view.book
@@ -268,7 +269,10 @@ class CloseStage:
                 standby=True,
             )
         except Halt as halt:
-            joined(halt, pulled)
+            # Only a pull that did not land is read for again, so a halt with none owed costs no
+            # more calls.
+            if pulled:
+                account.pull_first(halt, report, pulled)
             raise
         if why := checked_settings(
             path, decision, read.cash, account=account.alias, holds_settings=self._holds_settings

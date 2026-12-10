@@ -1390,6 +1390,48 @@ def test_a_quiet_pass_at_its_limit_names_the_pull_it_still_owes() -> None:
     assert key not in made.store.blobs
 
 
+def test_a_short_read_whose_pull_meets_the_next_decision_keeps_its_own_halt() -> None:
+    """A pull that would end past the next decision is left to recover, and the pass halts."""
+    made = world()
+    key, fills = owed_pull(made)
+    made.store.before = lambda n, op, at: None
+    later = DECIDED + timedelta(minutes=6)
+    made.clock.at = later - PASS_LIMIT
+
+    def short(since: datetime) -> object:
+        made.clock.at = later - PULL_LIMIT + TICK
+        return FillsRead((), page(), False)
+
+    with pytest.raises(Halt) as raised:
+        sync(made, (DECIDED, later), brokers=doctored(made, fills=short))()
+    reason = raised.value.reason
+    assert (
+        reason
+        == "the broker's fills did not come whole, so the sync thread journaled nothing it read"
+    )
+    assert key not in made.store.blobs
+
+
+def test_a_pass_with_new_entries_stopped_at_its_limit_names_the_pull_it_still_owes() -> None:
+    made = world()
+    key, fills = owed_pull(made)
+    made.store.before = lambda n, op, at: None
+    more = (*fills, replace(fills[-1], broker_order_id="b-unknown-1", fill_id="sim-f-10"))
+    read = FillsRead(tuple(more), page(), True)
+
+    def slow(since: datetime) -> object:
+        made.clock.elapsed += (PASS_LIMIT - 2 * WRITE_LIMIT).total_seconds() + 1
+        return read
+
+    made.clock.at += timedelta(seconds=60)
+    with pytest.raises(Halt) as raised:
+        sync(made, brokers=doctored(made, fills=slow))()
+    reason = raised.value.reason
+    assert reason.startswith("the sync thread's pass reached its limit of 240 seconds"), reason
+    assert "The kill switch pull still owed under outside-" in reason, reason
+    assert key not in made.store.blobs
+
+
 def test_a_short_read_whose_pull_meets_the_outage_keeps_its_own_halt_and_the_pulls_words() -> None:
     made = world()
     key, fills = owed_pull(made)

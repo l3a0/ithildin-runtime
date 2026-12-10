@@ -39,8 +39,9 @@ platform did not send` and #659 give the rules, in five parts.
    entry names the role's ARN, which STS gives.
 5. **A create the store refuses, or that gets no answer, pages** once in a
    process once the page is sent, so a page that could not be sent is tried
-   again at the next read. It names the owner's pull by hand, the halt of the
-   reader that made it carries the same words, and it leaves the pull owed, while
+   again at the next read. It names the owner's pull by hand, the halt of a
+   reader that halts after it for anything but the store's outage carries the
+   same words, and it leaves the pull owed, while
    the entry's own hold still stops new orders. No breaker refuses the create,
    since it is no new work.
 

@@ -74,6 +74,7 @@ from .holds import held, holding_keys, journal_holds
 from .latch import Latch
 from .lease import AccountLease, Holder
 from .order_path import (
+    UNSENT,
     Named,
     OrderPath,
     Shared,
@@ -159,9 +160,10 @@ def _holder(writer: str, release: str | None, run: str | None, runner: Runner | 
 def joined(halt: Halt, words: str) -> None:
     """Add the words of a pull that did not land to `halt`, unless it holds them already.
 
-    The halt keeps its type, so its caller raises it as it was: `outside_pull`.
+    Words that differ only in saying their page could not be sent are the same
+    words. The halt keeps its type, so its caller raises it as it was: `outside_pull`.
     """
-    if words and words not in halt.reason:
+    if words and words.split(UNSENT)[0] not in halt.reason:
         halt.reason += words
         halt.args = (halt.reason,)
 
@@ -345,7 +347,7 @@ class Account:
             what = f"the account's halts could not be listed to journal them: {code_of(error)}"
             raise shared.outage(what) from None
 
-    def pull_first(self, halt: Halt, report: Callable[[], None]) -> None:
+    def pull_first(self, halt: Halt, report: Callable[[], None], said: str = "") -> None:
         """Make each pull still owed before `halt` stops a decision: `outside_pull`.
 
         Recover and the read after the close call it where they halt before
@@ -356,11 +358,16 @@ class Account:
         words of a pull that did not land join `halt`'s reason, since its page
         may not be sent and the halt is then the only place that gives the pull
         by hand. `halt` keeps its type, so the caller raises it as it was.
+
+        `said` holds the words of an earlier pull in the same attempt. They join
+        `halt` only where the journal cannot be read again, since a read that
+        answers shows whether that pull has landed since.
         """
         try:
             shared = self._held()
             view = shared.patience.tries(quietly(report))(shared.journal.view)
         except (StoreError, Halt):
+            joined(halt, said)
             return
         if not view.unmatched:
             return

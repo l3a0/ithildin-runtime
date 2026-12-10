@@ -1091,7 +1091,7 @@ def test_recovers_own_pull_joins_its_words_to_a_broker_read_that_halts() -> None
 
 
 def test_recovers_halt_that_already_gives_the_pull_by_hand_gives_it_once() -> None:
-    """The read's own halt names the same pull, so recover adds no second copy."""
+    """Recover's halt gives the pull by hand exactly once."""
     made, name = owing()
     refused_create(made)
     result = made.attempt(made.stage())
@@ -1105,9 +1105,48 @@ def test_a_halt_that_already_gives_a_pulls_words_gains_no_second_copy() -> None:
     halt = Halt("the read halted. Pull it by hand")
     joined(halt, ". Pull it by hand")
     assert halt.reason == "the read halted. Pull it by hand"
+    joined(halt, ". Pull it by hand. The alarm could not be sent: RuntimeError")
+    assert halt.reason == "the read halted. Pull it by hand"
     joined(halt, ". Pull outside-3 by hand")
     assert halt.reason == "the read halted. Pull it by hand. Pull outside-3 by hand"
     assert str(halt) == halt.reason
+
+
+def test_recovers_halt_drops_the_words_of_a_pull_that_landed_since() -> None:
+    """The opening pull did not land, a later one did, and the halt asks no pull by hand."""
+    made, name = owing()
+    key = kill_switch_key(ACCOUNT)
+    refused = [False]
+
+    def once(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key and not refused[0]:
+            refused[0] = True
+            raise StoreError(key, "503 SlowDown")
+
+    made.store.before = once
+    result = made.attempt(made.stage(brokers=refusing(made)))
+    assert refused[0] and key in made.store.blobs
+    assert result.halt is not None
+    assert "the pull under" not in result.halt.reason, result.halt.reason
+
+
+def test_recovers_halt_keeps_the_pulls_words_where_the_journal_cannot_be_read_again() -> None:
+    made, name = owing()
+    key = kill_switch_key(ACCOUNT)
+    tried = [False]
+
+    def down(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key:
+            tried[0] = True
+            raise StoreError(key, "503 SlowDown")
+        if tried[0] and at.startswith("journal/"):
+            raise StoreUnavailable(at, "503 SlowDown")
+
+    made.store.before = down
+    result = made.attempt(made.stage())
+    assert key not in made.store.blobs
+    assert result.halt is not None
+    assert result.halt.reason.count(f"the pull under {name}") == 1, result.halt.reason
 
 
 @pytest.mark.parametrize("brokers", ["none", "refusing"])

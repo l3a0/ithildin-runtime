@@ -331,6 +331,10 @@ def alarm_of(alerts: Alerts, alarm: Alarm) -> str:
     return _alarm(alerts, alarm)
 
 
+# What `_alarm` adds where an alarm could not be sent.
+UNSENT = ". The alarm could not be sent: "
+
+
 def _alarm(alerts: Alerts, alarm: Alarm) -> str:
     """Send one alarm, and say what a halt adds where it could not be sent.
 
@@ -340,7 +344,7 @@ def _alarm(alerts: Alerts, alarm: Alarm) -> str:
     try:
         alerts.alarm(alarm)
     except BaseException as error:
-        return f". The alarm could not be sent: {error_name(error)}"
+        return f"{UNSENT}{error_name(error)}"
     return ""
 
 
