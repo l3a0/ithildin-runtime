@@ -147,7 +147,10 @@ def test_a_halted_page_with_no_count_says_its_takeover_reaches_nothing_and_names
         # The pull's reason, which `ithildin status` shows the next reader, names when to clear.
         (reason,) = re.findall(r"--reason '([^']+)'", page)
         assert "any replaced VM is terminated" in reason and "no leg resting unhedged" in reason
-    assert ", for each account pulled." in unnamed and "for each account pulled" not in words
+        # The page's own clear sentence names the same condition, ahead of the command.
+        assert "Once any replaced VM is terminated and no leg rests unhedged there, clear" in page
+    assert "clear the entry, for each account pulled, with `" in unnamed
+    assert "for each account pulled" not in words
 
 
 @pytest.mark.parametrize("container", [None, "ithildin-execution-0", "ithildin-risk-1", ""])
