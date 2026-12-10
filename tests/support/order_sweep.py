@@ -154,9 +154,12 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     # The replay's copy of shadow's journal as it stood at a decision, written into a folder store
     # of the replay's own, which never reaches the bucket the entries were read from (#390).
     ("src/ithildinruntime/runtime/replay.py", "entry"): frozenset({"journal_entry_key"}),
-    # Monitoring's read of which orders shadow journaled as `sending`, so a replay never passes
-    # an order whose read of the broker's clock is not listed. It records nothing (#658).
-    ("src/ithildinruntime/monitoring/replay.py", "entry"): frozenset({"SendingEntry"}),
+    # Monitoring's read of which orders shadow journaled as `sending`, and which it abandoned on
+    # a read of the broker's clock that failed or was not stored, so a replay never passes an
+    # order whose read is not the one that stopped it. It records nothing (#658).
+    ("src/ithildinruntime/monitoring/replay.py", "entry"): frozenset(
+        {"SendingEntry", "AbandonedEntry"}
+    ),
     # `ithildin status`'s `head` of the newest clear's entry, for the time the store stored it.
     # The command only reads, and its tests run it on a store whose every write raises (#368).
     ("src/ithildinruntime/runtime/ithildin/reads.py", "entry"): frozenset({"journal_entry_key"}),

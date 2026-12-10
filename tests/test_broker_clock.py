@@ -36,6 +36,8 @@ import pytest
 from ithildinruntime.core import (
     BROKER_TOLERANCE,
     CLOCK_FORMAT,
+    CLOCK_READ_FAILED,
+    CLOCK_READ_UNSTORED,
     SEND_STAGE,
     BlobHeader,
     BlobRef,
@@ -49,6 +51,7 @@ from ithildinruntime.core import (
     ReceivedPage,
     Snapshot,
     StageKind,
+    account_lease_key,
     broker_clock_fault,
     clock_key,
     decode,
@@ -57,6 +60,7 @@ from ithildinruntime.core import (
     encode_output,
     kill_switch_key,
     order_id,
+    output_key,
     result_key,
     sha256_of,
 )
@@ -219,8 +223,35 @@ def test_a_broker_clock_at_the_edge_sends_with_the_read_kept() -> None:
     assert world.send() is OrderState.ACKNOWLEDGED
     ((_, kept),) = world.clocks.reads
     assert kept.offset_us == EDGE
-    # The read comes after the gate and before the `sending` entry and the submit.
+    # The read comes after the `sending` entry and before the submit.
     assert world.broker.calls.index("clock") < world.broker.calls.index("submit")
+
+
+def test_the_read_follows_the_leases_renewal_so_only_its_own_storing_comes_before_the_call() -> (
+    None
+):
+    world = World()
+    lease = account_lease_key(WORLD_ACCOUNT)
+    seen: list[str] = []
+    world.store.before = lambda n, op, key: seen.append("store" if key != lease else "lease")
+    real_clock, real_keep = world.broker.clock, world.clocks
+
+    def clock() -> ClockRead:
+        seen.append("clock")
+        return real_clock()
+
+    def keep(name: str, read: ClockRead) -> BlobRef:
+        seen.append("keep")
+        return real_keep(name, read)
+
+    world.broker.clock = clock  # type: ignore[method-assign]
+    world.clocks = keep  # type: ignore[assignment]
+    assert world.send() is OrderState.ACKNOWLEDGED
+    after = seen[seen.index("clock") :]
+    # The renewal is a write to the lease just before the read, and nothing but the read's own
+    # storing comes between the read and the broker's call, which writes the journal's answer.
+    assert seen[: seen.index("clock")][-1] == "lease"
+    assert after[:2] == ["clock", "keep"]
 
 
 def test_each_new_order_reads_the_clock_once_after_its_sending_entry() -> None:
@@ -304,6 +335,8 @@ def test_a_path_with_nothing_to_store_the_read_sends_nothing() -> None:
     with pytest.raises(Halt, match="nothing stores a read of the broker's clock here"):
         path.send(world.orders[0].client_order_id)
     assert world.submits == 0 and "clock" not in world.broker.calls
+    # It stops the order before its `sending` entry, so nothing is left for recover to look up.
+    assert "sending" not in world.kinds()
 
 
 # 4. The send stage
@@ -444,6 +477,48 @@ def test_a_read_a_store_outage_kept_from_storing_on_a_pairs_second_leg_cancels_t
     assert made.states() == {FIRST: "Cancelled", SECOND: "Abandoned"}
 
 
+class _DownAt(_Skewed):
+    """The whole store, the journal's included, stops answering during the second read."""
+
+    def __init__(self, inner: SimulatedBroker, skew: Skew, made: SendWorld) -> None:
+        super().__init__(inner, skew)
+        self._made = made
+
+    def clock(self) -> ClockRead:
+        made = self._inner.clock()
+        self._skew.reads += 1
+        if self._skew.reads >= 2:
+            self._made.store.refuse(("*", ""))
+        return made
+
+
+def test_a_store_down_for_the_read_and_the_journal_pages_once_more_and_writes_nothing() -> None:
+    """The store's own page names the step at the broker, and the stage's halt is the second."""
+    made = world(PAIR)
+    down = Skew(timedelta(0))
+    result = made.send_attempt(made.sender(brokers=lambda at: _DownAt(made.broker(), down, made)))
+    made.store.before = lambda *_: None
+    assert result.halt is not None
+    assert made.submits() == [FIRST]
+    assert made.states() == {FIRST: "Acknowledged", SECOND: "Sending"}
+    assert len(made.alarms.sent) == 2
+
+
+def test_a_slow_read_of_the_brokers_clock_is_named_in_the_halt_on_slow_passes() -> None:
+    world = World()
+    real = world.broker.clock
+
+    def slow() -> ClockRead:
+        world.clock.elapsed += 8
+        return real()
+
+    world.broker.clock = slow  # type: ignore[method-assign]
+    with pytest.raises(Halt, match="were not all read in one pass") as halted:
+        world.send()
+    assert "The broker's clock, read and stored, took up to 8.0 seconds" in halted.value.reason
+    assert world.submits == 0
+
+
 def test_the_kill_switchs_pass_never_reads_the_brokers_clock() -> None:
     from tests.test_kill_switch import pull, switch
 
@@ -507,6 +582,27 @@ def test_a_replay_reads_the_last_read_of_each_order_in_the_order_they_were_read(
 
 def test_a_decision_before_the_reads_began_compares_no_clock() -> None:
     assert _clocks(_sent((), CLOCK_FORMAT - 1), [SendingEntry(FIRST)], DECIDED) is None
+
+
+@pytest.mark.parametrize("why", [CLOCK_READ_FAILED, CLOCK_READ_UNSTORED])
+def test_an_order_whose_last_read_failed_after_a_stored_one_is_not_replayed(why: str) -> None:
+    """A slow first read made the pass again and the second failed, so the first stopped nothing."""
+    records = [
+        SendingEntry(FIRST),
+        AbandonedEntry(FIRST, f"the order {FIRST} is not sent: {why}: x"),
+    ]
+    with pytest.raises(ReplayUnreadable, match=f"shadow journaled {FIRST} as sending"):
+        _clocks(_sent((_ref(FIRST, 1),)), records, DECIDED)
+    # An order abandoned for another reason replays on its stored read.
+    other = [SendingEntry(FIRST), AbandonedEntry(FIRST, f"the order {FIRST} is not sent: {FAULT}")]
+    assert _clocks(_sent((_ref(FIRST, 1),)), other, DECIDED) == (_ref(FIRST, 1),)
+
+
+def test_a_replay_reads_a_dotted_strategys_reads_and_no_other_output_named_clock() -> None:
+    dotted = order_id("pairs.v2", DECIDED, 1)
+    first, again = _ref(dotted, 1), _ref(dotted, 2)
+    near = BlobRef(output_key(DEPLOYMENT, RUN, DECIDED, SEND_STAGE, "clock-near-1"), "0" * 64)
+    assert _clocks(_sent((first, near, again)), [SendingEntry(dotted)], DECIDED) == (again,)
 
 
 def test_an_order_shadow_sent_with_no_read_listed_is_not_replayed() -> None:

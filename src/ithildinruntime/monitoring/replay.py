@@ -106,6 +106,8 @@ from typing import Protocol
 from ithildinruntime.core import (
     AGED_WORDS,
     CLOCK_FORMAT,
+    CLOCK_READ_FAILED,
+    CLOCK_READ_UNSTORED,
     PORTFOLIO_STAGE,
     RECOVER_STAGE,
     REPLAY_OUTPUT,
@@ -130,6 +132,7 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.journal import (
+    AbandonedEntry,
     ClearEntry,
     DecisionEntry,
     GateAnswer,
@@ -758,9 +761,13 @@ def _clocks(
     """The read of the broker's clock each order of the send result was judged on, in order.
 
     `None` where the result's format is before `core.CLOCK_FORMAT`, since that
-    send stage compared no clock. An order read more than once, because a stage
-    that crashed after storing its read ran again, keeps its last read, which
-    is the one the order was sent or abandoned on. Every order shadow journaled
+    send stage compared no clock. An order is read more than once where a stage
+    that crashed after storing its read ran again, or where a slow read made
+    its pass of checks again, and keeps its last read, which is the one the
+    order was sent or abandoned on. An order whose `abandoned` says its read
+    failed or was not stored was judged on no stored read, though an earlier
+    pass may have stored one, so it makes the decision one the replay cannot
+    read too. Every order shadow journaled
     as `sending` at `at` reads the broker's clock before its broker call, so
     one with no read listed, whose read failed, was not stored or never came,
     makes the decision one the replay cannot read.
@@ -776,7 +783,17 @@ def _clocks(
         for r in records
         if isinstance(r, SendingEntry) and _of(r.client_order_id, at)
     }
-    if unread := sorted(sending - last.keys()):
+    stopped = {
+        r.client_order_id
+        for r in records
+        if isinstance(r, AbandonedEntry)
+        and _of(r.client_order_id, at)
+        and any(
+            r.reason.startswith(f"the order {r.client_order_id} is not sent: {why}")
+            for why in (CLOCK_READ_FAILED, CLOCK_READ_UNSTORED)
+        )
+    }
+    if unread := sorted((sending - last.keys()) | stopped):
         raise ReplayUnreadable(
             f"shadow journaled {', '.join(unread)} as sending and the send result lists no read "
             "of the broker's clock it was judged on, so the replay cannot judge the read as the "

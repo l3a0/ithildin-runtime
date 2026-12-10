@@ -22,6 +22,8 @@ __all__ = [
     "BROKER_TOLERANCE",
     "CLOCK_BOUND",
     "CLOCK_FORMAT",
+    "CLOCK_READ_FAILED",
+    "CLOCK_READ_UNSTORED",
     "DRIFT_PPM",
     "SYNC_BOUND",
     "answer_fault",
@@ -41,6 +43,11 @@ BROKER_TOLERANCE = timedelta(seconds=2)
 # new order. A replay reads whether a decision compared the clock from this number alone, never
 # from a read being absent, so a decision of a later format with no stored read halts its replay.
 CLOCK_FORMAT = 3
+# What an order's `abandoned` says, after `the order <id> is not sent: `, where its read of the
+# broker's clock failed or was not stored. A replay reads either as an order it cannot judge,
+# since a read stored on an earlier pass of the same order is not the one that stopped it.
+CLOCK_READ_FAILED = "the read of the broker's clock failed"
+CLOCK_READ_UNSTORED = "the read of the broker's clock was not stored"
 # How old a server's last answer may be.
 SYNC_BOUND = timedelta(seconds=300)
 # An answer less sure than this says too little to judge by, unless it proves a fault.
