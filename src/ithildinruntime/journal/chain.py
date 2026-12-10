@@ -150,6 +150,11 @@ class Journal:
             pass
         return self._known()
 
+    @property
+    def writer(self) -> str:
+        """The writer this journal records as, which each entry's body carries."""
+        return self._writer
+
     def view(self, through: int | None = None) -> View:
         """One consistent reading of the journal, through its newest entry.
 

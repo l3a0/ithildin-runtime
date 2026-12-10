@@ -8,15 +8,15 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
    it is handed and none by default. Test 2 of #4 hands it the ones it replays.
 2. Shadow trades through the same simulated broker, over the store the entry
    point hands it, which is `S3Store`. It takes its faults at each build of the
-   broker, for each decision, each kill switch pass and each sync thread pass,
-   from the run's own faults blob, which `_drilled` reads and only the owner
-   writes. An absent blob names no fault. A blob that cannot be read or names a
-   fault wrongly halts the decision it is read for, and the kill switch's pass
-   and the sync thread's pass run with no fault instead on any error, so a
-   drill never stops a cancel. Each decision a blob shaped
-   names it by its SHA-256 in every header it writes. A shadow run handed
-   faults through the constructor halts instead, so a fault meant for a test
-   never reaches shadow by that route.
+   broker, for each decision, each kill switch pass, each sync thread pass and
+   each probe of the broker's breaker, from the run's own faults blob, which
+   `_drilled` reads and only the owner writes. An absent blob names no fault. A
+   blob that cannot be read or names a fault wrongly halts the decision it is
+   read for, and the kill switch's pass and the sync thread's pass run with no
+   fault instead on any error, so a drill never stops a cancel. Each decision a
+   blob shaped names it by its SHA-256 in every header it writes. A shadow run
+   handed faults through the constructor halts instead, so a fault meant for a
+   test never reaches shadow by that route.
 3. The replay of a shadow decision, `runtime/replay.py`, hands the worker its
    broker through `brokers`, an explicit argument that no mode chooses. That
    broker, `StoredBrokers`, answers each call from what shadow stored for the
@@ -29,8 +29,10 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
    no live account. It reads the broker key at each build of the broker, so a
    key rotated between sessions needs no restart. A build, and so a read,
    comes at recover and at send of each decision, at the read after the
-   close, at each pass of a pulled kill switch, and at each pass of the sync
-   thread that finds its decision's send result stored, about once a minute. A
+   close, at each pass of a pulled kill switch, at each pass of the sync
+   thread that finds its decision's send result stored, about once a minute,
+   and at each probe of the broker's breaker, at most once each 60 seconds
+   while it is open. A
    key that cannot be read, or that is not the JSON object of `key_id` and
    `secret_key`, halts the decision it is read for under `KEY_UNREADABLE`,
    naming the error's code alone and no part of the value. A run handed no
@@ -106,6 +108,7 @@ from ithildinruntime.core import (
     read_records,
     sha256_of,
 )
+from ithildinruntime.core.broker_step import site_step
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.alarms import (
     KEY_UNREADABLE,
@@ -116,6 +119,7 @@ from ithildinruntime.execution.alarms import (
     SWITCH_CANCEL_LATE,
     SWITCH_NOT_DONE,
 )
+from ithildinruntime.execution.breaker import CANCEL_STEP, Breakers, KeyFailed
 from ithildinruntime.execution.brokers.alpaca import AlpacaBroker
 from ithildinruntime.execution.brokers.faults import Faults, read_drill
 from ithildinruntime.execution.brokers.log import SimulatedAccount
@@ -230,6 +234,20 @@ class ExecutionWorker:
         self._name = account
         self.storage = storage
         writer = secrets.token_hex(16)
+        # The broker's and the store's breakers, which a replay, on stored answers, has none of.
+        self.breakers: Breakers | None = None
+        if brokers is None:
+            self.breakers = Breakers(
+                clock,
+                account=account,
+                deployment=deployment,
+                run=run,
+                decisions=decisions,
+                alarm=lambda alarm: self.account.alarm(alarm, lambda: None),
+                owner_step=storage.owner_step,
+                cancel_step=site_step(mode, CANCEL_STEP),
+            )
+            storage.count_by(self.breakers.store.record)
         self.account = _account(
             store=store,
             storage=storage,
@@ -245,15 +263,17 @@ class ExecutionWorker:
             run=run,
             mode=mode,
             runner=runner,
+            breakers=self.breakers,
         )
         self._wait = wait
         self._runner = runner
         self._stops = stops
         made = (store, storage, account, clock, deployment, run, faults or Faults())
         # The replay's broker is chosen by this argument alone, on shadow alone.
-        self._brokers: Callable[[datetime], Broker] | Halt = (
+        built: Callable[[datetime], Broker] | Halt = (
             _brokers(mode, *made, key=key, alarm=self._key_alarm) if brokers is None else brokers
         )
+        self._brokers = self._counted(built)
         stage = table.stage(RECOVER_STAGE)
         if stage != RECOVER_ROW:
             # Recover would read the broker before the last send went out, or before the
@@ -314,7 +334,9 @@ class ExecutionWorker:
             )
         # The kill switch's pass, which the loop's kept handler runs. On shadow it builds its
         # broker with no fault on any error reading the faults blob, so a drill stops no cancel.
-        switch_brokers = _lenient(self._brokers)
+        switch_brokers = self._brokers
+        if isinstance(built, _Shadow) and not isinstance(self._brokers, Halt):
+            switch_brokers = self._counted(_lenient(built))
         hashes = (
             table.hashes_for(SEND_STAGE) if SEND_STAGE in {r.name for r in table.stages} else {}
         )
@@ -372,6 +394,12 @@ class ExecutionWorker:
         )
         # Set when this worker stores a send result, or when the process ends, so the sync wakes.
         self._wake = threading.Event()
+
+    def _counted(
+        self, brokers: Callable[[datetime], Broker] | Halt
+    ) -> Callable[[datetime], Broker] | Halt:
+        """`brokers`, counted by the broker's breaker where this process has breakers."""
+        return brokers if self.breakers is None else self.breakers.counted(brokers)
 
     def _key_alarm(self, alarm: Alarm) -> None:
         """Page that paper's broker key could not be read, before the decision halts."""
@@ -555,7 +583,8 @@ class SwitchWorker:
     loop that keeps this pass runs no stage either, as #307 asks. It builds the
     account and the pass as `ExecutionWorker` does, over the same broker the
     mode builds, with shadow's faults read leniently so a drill stops no
-    cancel. Its parts come from what does not need the files.
+    cancel, and with no breakers, for the reason `_account` gives.
+    Its parts come from what does not need the files.
 
     1. `decisions` and `closed` come from the plan the deployment's schedules
        and the session table give the run, which `runtime.entry` builds and
@@ -680,8 +709,13 @@ def _account(
     run: str,
     mode: Mode | str,
     runner: Runner | None,
+    breakers: Breakers | None = None,
 ) -> Account:
-    """One execution process's `Account`, which both workers build the same way."""
+    """One execution process's `Account`, which both workers build the same way.
+
+    `SwitchWorker` passes no `breakers`, since its pass alone runs and no
+    breaker refuses the kill switch.
+    """
     return Account(
         store=store,
         storage=storage,
@@ -697,6 +731,7 @@ def _account(
         run=run,
         mode=mode,
         runner=runner,
+        breakers=breakers,
     )
 
 
@@ -923,7 +958,8 @@ class _Paper:
             f"at {at.isoformat()}"
         )
         self._alarm(KEY_UNREADABLE(reason))
-        raise Halt(reason)
+        # A failed call of the broker, which its breaker counts.
+        raise KeyFailed(reason)
 
 
 def paper_brokers(

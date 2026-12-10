@@ -57,7 +57,10 @@ this order. docs/architecture/06-runtime.md's
 2. Each input's result in the row's order, each halt passed on, and then the
    snapshot, the constraints, the targets, and recover's book, valuation and
    caps, all read before any file of this stage's is stored.
-3. **The sync**: the five reads of the broker, stored afresh at
+3. **The sync**: first the answers this process still owes the journal, and
+   the breakers' check, `Breakers.check`, where an open breaker refuses the
+   decision and asks whether the account holds, or makes its one probe once
+   the 60-second hold has passed. Then the five reads of the broker, stored afresh at
    `broker-read-<n>.json`, a `read` entry, an entry for each new record, fill
    and open order as `execution/outside.py` sorts them, a halt on anything kept
    as unmatched, and `core.reconcile`. An order in doubt, a difference, and an entry past
@@ -436,6 +439,10 @@ class SendStage:
 
         # Step 3
         account.settle(report)
+        # The claim is this call's own, so an open breaker refuses here, or probes once it is due.
+        account.breakers(
+            at, lambda: broker_at(brokers, at, decision.names).account(), report, hold=True
+        )
         path = account.path(broker_at(brokers, at, decision.names), report)
         view = account.view(report)
         made = read_broker(path, fills_since(view))
@@ -2234,17 +2241,18 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
     """Halt where the journal after the sync differs from the broker, or another writer moved it.
 
     Between recover's book and this sync's `read` entry the journal may hold
-    reads, the loss stop's entries, a person's entries and a breaker's releases
-    alone, since anything else moved the book after recover stored it. Another
-    thread's firing may land there, and so may a person's `clear`, switch or
-    switch-off through the `ithildin` tool, a contract-suite run's `suite_end`,
-    which a person's release may write and which moves no book, and a
-    `breaker_release`, which another instance's breaker may write and which
-    moves no book either. None of a person's kinds moves a book recover
-    stored: a `clear` releases only an unmatched entry or a dispute, and recover's book
-    halts while either stands, and the send reads the kill switch and each
-    strategy's off switch before each order. So a strategy switched off in this
-    window leaves the other strategies sending.
+    reads, the loss stop's entries, a person's entries, a contract-suite run's
+    `suite_end` and a breaker's releases alone, since anything else moved the
+    book after recover stored it. Another thread's firing may land there, and
+    so may a person's `clear`, switch or switch-off through the `ithildin`
+    tool, a contract-suite run's `suite_end`, which a person's release may
+    write and which moves no book, and a `breaker_release`, which another
+    instance's breaker may write and which moves no book either. None of a
+    person's kinds moves a book recover stored: a `clear` releases only an
+    unmatched entry or a dispute, and recover's book halts while either stands,
+    and the send reads the kill switch and each strategy's off switch before
+    each order. So a strategy switched off in this window leaves the other
+    strategies sending.
     """
     latch, persons, ended = view.stop.entries, view.persons, set(view.suite_ends.values())
     released = view.breaker_releases

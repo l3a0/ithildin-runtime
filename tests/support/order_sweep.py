@@ -112,6 +112,16 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     ("tests/test_cancel.py", "call"): frozenset({"broker.cancel", "OrderPath.cancel"}),
     # A watcher of the simulated broker's submit and cancel, which calls each through once a call.
     ("tests/support/watched_broker.py", "call"): frozenset({"submit", "cancel"}),
+    # The broker's breaker, which counts each call of the broker the worker hands the path, so
+    # the path's own submit, search and cancel reach the broker through it and nothing else (#511).
+    ("src/ithildinruntime/execution/breaker.py", "call"): frozenset(
+        {"submit", "find_order", "cancel"}
+    ),
+    # The counting broker called by hand on a scripted transport that reaches no broker, and the
+    # simulated broker's submit, which a test wraps to open the breaker after one order (#511).
+    ("tests/test_breaker.py", "call"): frozenset(
+        {"counted.submit", "counted.cancel", "sim.submit"}
+    ),
     # A list read that breaks the journal first, handed to recover in place of the broker's.
     ("tests/test_recover.py", "call"): frozenset({"find_order"}),
     ("tests/support/journals.py", "call"): frozenset({"_build", "_append"}),

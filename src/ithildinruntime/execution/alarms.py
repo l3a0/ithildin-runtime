@@ -13,6 +13,8 @@ from ithildinruntime.core import EXPLAIN, STATUS, Clears, Kind
 
 __all__ = [
     "ANSWER_REFUSED",
+    "BREAKER_OPEN",
+    "BREAKER_TWICE",
     "CLAIM_NO_RUNNER",
     "CLAIM_TAKEN",
     "CLAIM_WAIT_LONG",
@@ -90,6 +92,20 @@ MOVED_BY_ANOTHER = Kind(
     _ORDER,
     "A number of an order's `verdict` or `sending` that another writer took",
     EXPLAIN,
+    Clears.BY_MODE,
+)
+BREAKER_OPEN = Kind(
+    "execution.breaker-open",
+    _ORDER,
+    "A breaker opened on the broker or the store",
+    STATUS,
+    Clears.BY_MODE,
+)
+BREAKER_TWICE = Kind(
+    "execution.breaker-twice",
+    _ORDER,
+    "A breaker's release journaled twice under one count",
+    STATUS,
     Clears.BY_MODE,
 )
 # Raised where paper's broker is built for a decision, from the key's read, before any call.

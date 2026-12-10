@@ -774,10 +774,10 @@ class HoldEntry:
 class BreakerReleaseEntry:
     """A breaker on the order path closed, and released the halt it stored, in one session.
 
-    #511's breakers write it, and this release reads it first, one release
-    before any release writes it, so a pin back still reads what the journal
-    holds. It moves no order and nothing in the book. The breaker's own halt,
-    once #511 builds it, is what stops new work, and this entry is the record
+    `execution/breaker.py` writes it, from #511's second release, and the
+    release before it reads it first, so a pin back still reads what the
+    journal holds. It moves no order and nothing in the book. The breaker's own
+    halt is what stops new work, and this entry is the record
     each release is counted by, since a breaker's count of failures lives in
     its process and a restart forgets it.
 
@@ -795,11 +795,14 @@ class BreakerReleaseEntry:
     - `reason` names the failures that opened the breaker and the read that
       closed it.
 
-    A retry recognises its entry by `(breaker, deployment, run, count)`. The
-    journal takes an entry only right after the view it was decided on, so a
-    writer that decides each release on its own view leaves no second entry
-    of one key. The view keeps every entry, a second of one key included, and
-    #511 says how the breakers count and report one.
+    A retry after a record that failed takes as its own only an entry equal
+    to it in every field and written by its own journal's writer, so another
+    instance's entry of the same count is never taken for it. The journal
+    takes an entry only right after the view it was decided on, so a writer
+    that decides each release on its own view leaves no second entry of one
+    key, `(breaker, deployment, run, count)`. The view keeps every entry, a
+    second of one key included. Every entry counts as a release, and a second
+    entry of one key pages once, as `execution/breaker.py` says.
     """
 
     breaker: str
