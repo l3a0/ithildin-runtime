@@ -538,13 +538,13 @@ def test_a_slow_read_of_the_brokers_clock_is_named_in_the_halt_on_slow_passes(
 ) -> None:
     """The halt names the longest broker's and storing's times apart, on any pass that read it.
 
-    The lease's renewal takes half a second on each pass, and so does the first check the pass reads
-    before it. Neither figure counts them.
+    Each store call on the lease and each list of the journal takes half a second. Every pass lists
+    the journal and then renews the lease before it reads the clock, and neither figure counts them.
     """
     world = World()
     lease = account_lease_key(WORLD_ACCOUNT)
     real_clock, real_keep = world.broker.clock, world.clocks
-    passes = {"clock": 0, "keep": 0, "checked": 0}
+    passes = {"clock": 0, "keep": 0}
 
     def took(seconds: tuple[int, ...], what: str) -> None:
         world.clock.elapsed += seconds[min(passes[what], len(seconds) - 1)]
@@ -562,10 +562,8 @@ def test_a_slow_read_of_the_brokers_clock_is_named_in_the_halt_on_slow_passes(
     world.clocks = keep  # type: ignore[assignment]
 
     def renewing(n: int, op: str, key: str) -> None:
-        if key == lease or passes["checked"] == passes["clock"]:
+        if key == lease or (op == "list" and key.startswith("journal/")):
             world.clock.elapsed += 0.5
-        if key != lease and passes["checked"] == passes["clock"]:
-            passes["checked"] += 1
 
     world.store.before = renewing
     with pytest.raises(Halt, match="were not all read in one pass") as halted:
@@ -576,6 +574,7 @@ def test_a_slow_read_of_the_brokers_clock_is_named_in_the_halt_on_slow_passes(
         f"The broker took up to {max(broker):.1f} seconds to answer its clock, and its read took "
         f"up to {max(store):.1f} seconds to store"
     ) in halted.value.reason
+    assert world.kinds() == ["intent", "verdict", "sending", "abandoned"]
     assert world.submits == 0
 
 
