@@ -1025,3 +1025,108 @@ def test_the_store_breakers_refusal_reads_no_loss_and_the_brokers_does() -> None
     assert read and "the broker breaker is open" in reason
     read, reason = loss_reads("store")
     assert read == [] and "the store breaker is open" in reason
+
+
+def test_the_counted_broker_calls_each_order_method_of_its_broker_once() -> None:
+    """The order sweep lets `breaker.py` name these three, so each is one pass-through call."""
+    import ast
+    import pathlib
+
+    tree = ast.parse(pathlib.Path(module.__file__).read_text())
+    called = sorted(
+        ast.unparse(node.func)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in {"submit", "find_order", "cancel"}
+    )
+    assert called == ["self._inner.cancel", "self._inner.find_order", "self._inner.submit"]
+
+
+def journal_down(made: SendWorld) -> None:
+    """Refuse every call on the account's journal, and nothing else in the store."""
+    made.store.refuse(("*", journal_entry_key(ACCOUNT, 1).rpartition("/")[0]))
+
+
+def test_a_release_whose_releases_cannot_be_read_leaves_the_breaker_open() -> None:
+    made, built = prepared()
+    opened(built.broker)
+    made.clock.wait(HOLD)
+    journal_down(made)
+    with pytest.raises(Refused, match="its releases could not be read"):
+        check(made)
+    assert built.broker.open
+    made.store.before = None
+    assert releases(made) == []
+
+
+@pytest.mark.parametrize("past", ["unreadable", "used"])
+def test_a_refusal_past_the_count_holds_where_the_caps_leave_the_cause_out(past: str) -> None:
+    """Past the count, or with the count unknown, the hold stands whatever the caps name."""
+    causes = [c for c in SHADOW_TOP["holding_causes"] if c != CAUSES["broker"]]  # type: ignore[attr-defined]
+    made, built = prepared({"release_needs_blob": False, "holding_causes": causes})
+    if past == "used":
+        for count in range(1, RELEASES + 1):
+            made._record(release(made, count))
+    opened(built.broker)
+    if past == "unreadable":
+        journal_down(made)
+    with pytest.raises(Refused, match="the account is held until a person clears it"):
+        check(made)
+    assert built.broker.held
+    key = account_halt_key(ACCOUNT, "execution", CAUSES["broker"], DECIDED, 1)
+    assert key in made.store.blobs
+
+
+def test_a_sync_pass_probes_with_a_read_of_the_broker() -> None:
+    from tests.test_sync_thread import sync
+
+    made = SendWorld(CLOSES, caps_top=SHADOW_TOP)
+    made.ready(DECIDED, PAIR)
+    assert made.send_stage().halt is None
+    built = breakered(made)
+    opened(built.broker)
+    made.clock.at = DECIDED + timedelta(seconds=60)
+    made.clock.wait(HOLD)
+    reads: list[str] = []
+    told = sync(made, brokers=built.counted(failing_reads(made, reads)))(lambda: False)
+    assert told.startswith("refused: the broker breaker is open"), told
+    assert reads == ["account"] and built.broker.open
+
+
+def person_clears(made: SendWorld, firing: str) -> int:
+    """A person's `clear` of `firing`, whatever hold it names: its entry's number."""
+    return made._record(ClearEntry(firing, None, "made up", BY))
+
+
+@pytest.mark.parametrize(
+    "firing",
+    [
+        held_at(DECIDED, "quote_aged"),
+        held_at(DECIDED - timedelta(days=30)),
+    ],
+    ids=["another-cause", "another-run"],
+)
+def test_a_clear_of_another_hold_allows_no_release(firing: str) -> None:
+    """Only a clear of a hold this breaker could write in this run allows one more release."""
+    made, built = prepared()
+    for count in range(1, RELEASES + 1):
+        made._record(release(made, count))
+    opened(built.broker)
+    with pytest.raises(Refused):
+        check(made)
+    person_clears(made, firing)
+    made.clock.wait(HOLD)
+    with pytest.raises(Refused, match="waits for `ithildin halt clear`"):
+        check(made)
+    assert len(releases(made)) == RELEASES
+
+
+def test_a_release_that_names_a_clear_of_another_cause_halts() -> None:
+    made, built = prepared()
+    other = person_clears(made, held_at(DECIDED, "quote_aged"))
+    made._record(release(made, 1, clear=other))
+    opened(built.broker)
+    made.clock.wait(HOLD)
+    with pytest.raises(Halt, match="no hold of its breaker's"):
+        check(made)
