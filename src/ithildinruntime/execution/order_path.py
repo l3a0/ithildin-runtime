@@ -190,7 +190,7 @@ from ithildinruntime.core import (
     to_utc,
     written_loss_stop,
 )
-from ithildinruntime.core.budget import forget, held_back, reserving
+from ithildinruntime.core.budget import forget, held_back, not_after, reserving
 from ithildinruntime.journal import (
     DOUBTFUL,
     ENDED,
@@ -3039,10 +3039,11 @@ class OrderPath:
         raises `ClockFault`, which holds nothing under `quote_aged`. A read the
         broker answered counts as an answer to the broker's breaker however
         skewed its time, and one with no answer counts toward opening it, as
-        `breaker._CountedBroker` says. A cancel and the kill switch never come
-        here. It returns the seconds the broker took to answer and the seconds
-        its read took to store, each on the monotonic clock, so a halt on slow
-        passes can name the longest of each.
+        `breaker._CountedBroker` says, except one the request budget held back,
+        which reached no broker. A cancel and the kill switch never come here.
+        It returns the seconds the read took, any wait for a budget token
+        included, and the seconds it took to store, each on the monotonic
+        clock, so a halt on slow passes can name the longest of each.
         """
         keep = self._clocks
         unsent = f"the order {name} is not sent"
@@ -3099,7 +3100,9 @@ class OrderPath:
         # What the budget held back is read from this call alone, whatever the broker.
         forget()
         try:
-            found = self._broker.submit(order.intent)
+            # A token that would come after the order's last moment holds the submit back.
+            with not_after(cleared.last.at):
+                found = self._broker.submit(order.intent)
         except Halt as halt:
             error, halted = error_name(halt), _reason(halt)
         except BaseException as raised:
@@ -3184,8 +3187,9 @@ class OrderPath:
                     f"the checks of {name} were not all read in one pass by the deadline: in every "
                     f"pass a read was tried again, or the pass took longer than {_PASS:g} seconds"
                     + (
-                        f". The broker took up to {answer:.1f} seconds to answer its clock, and "
-                        f"its read took up to {store:.1f} seconds to store"
+                        f". The broker's clock took up to {answer:.1f} seconds to read, any wait "
+                        f"for a token of the request budget included, and its read took up to "
+                        f"{store:.1f} seconds to store"
                         if answer is not None and store is not None
                         else ""
                     ),

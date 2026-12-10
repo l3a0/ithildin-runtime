@@ -55,6 +55,7 @@ import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from functools import wraps
 
 from .alarms import Alarm, Kind
@@ -151,6 +152,7 @@ class HeldBack(Exception):
 class _Local(threading.local):
     depth = 0
     held: str | None = None
+    not_after: datetime | None = None
 
 
 _local = _Local()
@@ -169,6 +171,23 @@ def reserved() -> Iterator[None]:
         yield
     finally:
         _local.depth -= 1
+
+
+@contextmanager
+def not_after(at: datetime) -> Iterator[None]:
+    """Hold back a request this thread makes inside that moves the account, past `at`.
+
+    The order path sends a submit inside it, with the order's last moment, so
+    a wait for a token never carries an order past the moment its checks were
+    read against. A token that would come after `at` comes too late, as one
+    past the call's deadline does.
+    """
+    before = _local.not_after
+    _local.not_after = at
+    try:
+        yield
+    finally:
+        _local.not_after = before
 
 
 def reserving[**P, R](method: Callable[P, R]) -> Callable[P, R]:
@@ -313,12 +332,21 @@ class Budget:
                 self._count(now, bucket)
                 return
             bucket = self.orders
-        wait = bucket.reserve(now, left, REQUEST_TIME if moves else 0.0)
+        last = _local.not_after if moves else None
+        until = left
+        if last is not None:
+            # A token that comes after the order's last moment comes too late.
+            until = min(left, REQUEST_TIME + (last - self._clock.now()).total_seconds())
+        wait = bucket.reserve(now, until, REQUEST_TIME if moves else 0.0)
         if wait is None:
+            had = (
+                f"before {last.isoformat()}, the order's last moment"
+                if last is not None and until < left
+                else f"within the {max(left, 0.0):.1f} seconds the call had left"
+            )
             _local.held = (
                 f"the request budget held back {self.process}'s {call}, since its {bucket.name} "
-                f"bucket, {bucket.per_minute} a minute, had no token within the "
-                f"{max(left, 0.0):.1f} seconds the call had left"
+                f"bucket, {bucket.per_minute} a minute, had no token {had}"
             )
             raise HeldBack(_local.held)
         _local.held = None

@@ -592,6 +592,7 @@ class AlpacaBroker:
         self._until = float("-inf")
         self._failure: str | None = None
         self._budget = budget
+        self._leaving = (clock.now(), clock.monotonic())
         # The call whose requests take tokens, which a page names.
         self._call = ""
         self._client = _Client(
@@ -802,14 +803,14 @@ class AlpacaBroker:
     def clock(self) -> ClockRead:
         """Alpaca's time from `GET /v2/clock`, with its page whole.
 
-        The platform's time is read just before the request, and the round trip
-        on the monotonic clock around the whole call, its tries included, so
-        the broker's time lies inside it on any good clock.
+        The platform's time is read just before the request leaves, after any
+        wait for the request budget's token, and the round trip on the
+        monotonic clock from then to the answer, so the broker's time lies
+        inside it on any good clock and a wait for a token widens nothing.
         """
         self._start()
-        asked = self._now()
-        went = self._clock.monotonic()
         page = self._page("clock", "/clock", None)
+        asked, went = self._leaving
         took = self._clock.monotonic() - went
         try:
             at = _time(_text(_object(_json(page.body)), "timestamp"))
@@ -858,6 +859,8 @@ class AlpacaBroker:
         """A token for the request about to leave, or `HeldBack` where none comes in time."""
         if self._budget is not None:
             self._budget.take(self._call, left, moves=moves)
+        # When the request leaves, past any wait for its token, which a read of the clock times.
+        self._leaving = (self._now(), self._clock.monotonic())
 
     def _limited(self) -> None:
         """Page that Alpaca answered the request under way with a 429."""

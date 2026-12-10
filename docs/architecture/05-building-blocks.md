@@ -1708,7 +1708,7 @@ Each request that leaves takes a token, so each page of a paged read takes one a
 | --- | --- | --- | --- |
 | Recover's read of the account | 5 | Each decision | Orders |
 | The send stage's read of the account | 5 | Each decision | Orders |
-| The send stage's orders | 2 a new order, its read of the broker's clock and its submit, and 1 more for each order in doubt | Each decision | Orders |
+| The send stage's orders | 2 a new order, its read of the broker's clock and its submit, 1 more for each pass of its checks made again, and 1 more for each order in doubt | Each decision | Orders |
 | The read after the close | 5 | Each decision | Orders |
 | The sync thread's pass | 5 | Each minute, on each instance | Orders |
 | The kill switch's pass | Its reads of the open orders and the order list, and each open order's cancels and lookups | Each pass | The reserve for each cancel, and for a read the reserve holds a token for. Orders for any other read |
@@ -1717,7 +1717,7 @@ A read of the account is five requests: positions, open orders, cash, activities
 
 ###### A wait counts inside the call's deadline
 
-Every request of one adapter call shares `CALL_DEADLINE`, 20 seconds. A takeover reads the order list only after the lease's 30 seconds and its 5-second margin, so the deadline ends 15 seconds before that. A wait for a token counts inside that deadline, so it keeps that bound. A request that moves the account, a submit or a cancel, keeps 15 seconds after its wait for its answer, Alpaca's connect and read timeouts together. A request whose token would come later than that is never sent.
+Every request of one adapter call shares `CALL_DEADLINE`, 20 seconds. A takeover reads the order list only after the lease's 30 seconds and its 5-second margin, so the deadline ends 15 seconds before that. A wait for a token counts inside that deadline, so it keeps that bound. A request that moves the account, a submit or a cancel, keeps 15 seconds after its wait for its answer, Alpaca's connect and read timeouts together. A request whose token would come later than that is never sent. A submit's token also comes no later than the order's last moment, the one its checks were read against just before, so a wait never carries an order past that moment. A submit whose token would come later is held back.
 
 The wait is a plain pause, which no stop ends, because a stop must not cut a request off between its token and its send. It needs no heartbeat, since the whole call, wait included, stays inside its 20 seconds, under the 30 past which the host's watchdog kills a worker.
 
@@ -1737,7 +1737,7 @@ The third sketch draws both on one bucket's share.
 | A page of a list, after the first | The page is dropped and the read is not whole, as for a page the deadline cuts short |
 | The first page of a list, or a read of one request | The read fails |
 | A read of the broker's clock before a new order | The read fails, so the order is not sent, and the order path journals it `abandoned` |
-| A submit | It is `not_sent`, never in doubt, since no byte left, and the order path journals it `abandoned` |
+| A submit, including one whose token would come after the order's last moment | It is `not_sent`, never in doubt, since no byte left, and the order path journals it `abandoned` |
 | A cancel | It is `not_sent`, which settles nothing, so a `cancel_answer` is journaled and the order is looked up. Only the kill switch's pass sends a cancel again, and no other stage does until [#273](https://github.com/l3a0/ithildin-runtime/issues/273), so the order stays `CancelSent`, and unless a lookup settles it, past its deadline, the earlier of the cancel cutoff and 2 minutes after its first `cancel` entry since the order last left `CancelSent`, the supervisor halts the run, as for any cancel whose answer is lost. An execution instance's cancel waits on the reserve at most one token's refill, so at the table's figures this case is left to the contract-suite run, whose one bucket serves both kinds |
 | A cancel by the broker's id, which the kill switch's pass sends for an order the journal does not hold | Its answer is journaled as not sent, with the budget's reason, and the order is looked up. The journal still counts that cancel as pending, so no later pass sends it again, and the pass's page says the cancel is pending. The page tells a person to cancel the order at the broker's site, and unless a lookup settles it, past its deadline, the earlier of the cancel cutoff and 2 minutes after its own `row_cancel` entry, the supervisor halts the run. At the table's figures the budget never holds this cancel back, as [The reserve serves one pass of the kill switch](#the-reserve-serves-one-pass-of-the-kill-switch) says, so this row is for a layout past them, where a reserve's refill and the 15 seconds a cancel keeps for its answer pass its 20-second deadline. The same holds where a lease lost before the call left such a cancel unsent |
 

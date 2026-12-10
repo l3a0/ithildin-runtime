@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from ithildinruntime.core import CANCEL_LIMIT, BrokerUnavailable, Halt, Mode, Outcome
+from ithildinruntime.core import CANCEL_LIMIT, BrokerUnavailable, Halt, Mode, OrderState, Outcome
 from ithildinruntime.core.budget import (
     LIMIT,
     NEAR_SHARE,
@@ -59,7 +59,7 @@ from ithildinruntime.journal import AbandonedEntry, CancelAnswerEntry
 from ithildinruntime.monitoring import load
 from ithildinruntime.runtime import units
 from ithildinruntime.runtime.execution_worker import StoredAnswers, StoredBrokers
-from tests.support.fake_broker import says
+from tests.support.fake_broker import accepted, says
 from tests.support.order_world import Alarms, Clock, World, last
 from tests.test_alpaca import AT, BASE, KEY_ID, SECRET, Script, an_order, body, intent, uuid
 from tests.test_cancel import AT as CANCELLED_AT
@@ -176,8 +176,8 @@ def test_2_every_share_and_token_adds_to_at_most_75_percent_of_the_limit_at_two_
 def test_7_drill_rests_busiest_minute_fits_an_instances_share_and_pages_at_three() -> None:
     """05-building-blocks.md quotes this minute: recover, the send stage and one sync pass."""
     account_read = 5
-    # Each of the two new orders reads the broker's clock before its submit.
-    orders = 2 * (1 + 1)
+    # Each of the two new orders reads the broker's clock before its submit, as measured below.
+    orders = 2 * _new_orders_requests()
     busiest = account_read + account_read + orders + account_read
     assert busiest == 19 <= instance_share(3).orders == 20
     # That minute passes 75% of the orders bucket at three instances, and not at two.
@@ -594,6 +594,75 @@ def test_8_3_a_submit_the_budget_held_back_is_journaled_abandoned_with_that_reas
     with pytest.raises(Exception, match=f"could not be sent to the broker: {HELD_BACK}"):
         world.send()
     assert last(world) == AbandonedEntry(last(world).client_order_id, HELD_BACK)
+
+
+def _budgeted(world: World, share: Share) -> Budget:
+    """`world`'s broker with its clock read and its submit each taking a token of a budget.
+
+    Each takes its token as an adapter does, and a submit held back answers
+    `not_sent`, as Alpaca's and the simulated broker's do.
+    """
+    made = budget(world.clock, share)
+    read = world.broker.clock
+
+    def clock() -> object:
+        made.take("clock", 20.0, moves=False)
+        return read()
+
+    def answer(order: object, number: int) -> object:
+        try:
+            made.take("send_order", 20.0, moves=True)
+        except HeldBack:
+            return says(Outcome.NOT_SENT, None, b"")(order, number)
+        return accepted(order, number, world.clock.now())
+
+    world.broker.clock = clock  # type: ignore[method-assign]
+    world.broker.answer = answer  # type: ignore[assignment]
+    return made
+
+
+def _new_orders_requests() -> int:
+    """The requests one new order makes of its broker, counted by a budget."""
+    world = World()
+    made = _budgeted(world, Share(60, 0))
+    assert world.send() is OrderState.ACKNOWLEDGED
+    return made.count()
+
+
+def test_7_a_new_order_reads_the_brokers_clock_and_submits_so_takes_two_tokens() -> None:
+    assert _new_orders_requests() == 2
+
+
+def test_8_3_a_submit_whose_token_would_come_after_its_last_moment_is_held_back() -> None:
+    """A wait for the submit's token never carries an order past the moment its checks read."""
+    world = World()
+    world.clock.moves = True
+    world.clock.at = world.clock.at.replace(hour=20, minute=59, second=53)
+    made = _budgeted(world, Share(20, 0))
+    # The bucket starts, and its tokens go, so the clock read and the submit each wait.
+    made.take("drained", 20.0, moves=False)
+    with pytest.raises(Halt, match=f"could not be sent to the broker: {HELD_BACK}"):
+        world.send()
+    assert world.state() is OrderState.ABANDONED
+    assert last(world) == AbandonedEntry(last(world).client_order_id, HELD_BACK)
+    said = held_back()
+    assert said is not None and "the order's last moment" in said
+    # Its token would have come after the cutoff, 21:00 on this day.
+    assert world.clock.now() < world.clock.now().replace(hour=21, minute=0, second=0)
+
+
+def test_a_clock_read_times_its_round_trip_from_after_its_wait_for_a_token() -> None:
+    """A wait for a token widens no window and moves no offset of Alpaca's clock read."""
+    clock = Clock(AT)
+    clock.moves = True
+    made = budget(clock, Share(15, 0))
+    # A broker whose time agrees with the platform's once the 4-second wait is over.
+    said = (AT + timedelta(seconds=4)).isoformat()
+    broker, _ = adapter(made, clock, Reply(200, body({"timestamp": said, "is_open": True})))
+    read = broker.clock()
+    assert clock.waits == [4.0]
+    assert read.asked_at == AT + timedelta(seconds=4)
+    assert (read.round_trip_us, read.offset_us) == (0, 0)
 
 
 def test_8_3_a_clock_read_the_budget_held_back_abandons_its_order_naming_the_budget() -> None:
