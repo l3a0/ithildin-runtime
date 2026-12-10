@@ -48,6 +48,7 @@ from ithildinruntime.core import (
     Snapshot,
     StageKind,
     StopState,
+    Storage,
     StrategyConfig,
     TargetPortfolio,
     Valuation,
@@ -175,11 +176,20 @@ class SendWorld(RecoverWorld):
         self.keeper = Gatekeeper(self.gate)
         self.account = self.fresh_account()
 
-    def fresh_account(self, writer: str | None = None, runner: Runner | None = None) -> Account:
-        """An `Account` as a new process builds it, over the same store and the planted gate."""
+    def fresh_account(
+        self,
+        writer: str | None = None,
+        runner: Runner | None = None,
+        storage: Storage | None = None,
+    ) -> Account:
+        """An `Account` as a new process builds it, over the same store and the planted gate.
+
+        `storage` is the process's, which a send stage built over it shares, as the
+        execution worker's do.
+        """
         made = Account(
             store=self.store,  # type: ignore[arg-type]
-            storage=self.storage(),
+            storage=storage or self.storage(),
             account=ACCOUNT,
             writer=writer or next(self.writers, "d" * 32),
             gate=self.keeper,  # type: ignore[arg-type]
@@ -311,12 +321,13 @@ class SendWorld(RecoverWorld):
         writer: str = "e" * 32,
         runner: Runner | None = None,
         stops: Path | None = None,
+        storage: Storage | None = None,
     ) -> SendStage:
         inputs = {name: HASHES for name in (DATA_STAGE, RECOVER_STAGE, RISK_STAGE, PORTFOLIO_STAGE)}
         return SendStage(
             account or self.account,
             brokers or (lambda at: self.broker()),
-            self.storage(),
+            storage or self.storage(),
             self.clock,  # type: ignore[arg-type]
             strategies=self.risked(),
             writer=writer,

@@ -1,0 +1,60 @@
+# Each capped component's restart cap, which host/ithildin_host.py's failure handler
+# reads, from runtime/units.py.
+deployment = "shadow"
+accounts = ["shadow1"]
+bucket = "ithildin-runtime-shadow"
+region = "us-east-1"
+
+[supervisor]
+cap = 3
+order_path = true
+units = ["ithildin-supervisor.service"]
+keeps = [2, 3, 4, 5, 6]
+
+[data]
+cap = 3
+order_path = true
+units = ["ithildin-data@1.service", "ithildin-data@2.service"]
+keeps = [2, 6]
+
+[alpha]
+cap = 3
+order_path = true
+units = ["ithildin-alpha@1.service", "ithildin-alpha@2.service"]
+keeps = [2, 6]
+
+[cost]
+cap = 3
+order_path = true
+units = ["ithildin-cost@1.service", "ithildin-cost@2.service"]
+keeps = [2, 6]
+
+[risk]
+cap = 3
+order_path = true
+units = ["ithildin-risk@1.service", "ithildin-risk@2.service"]
+keeps = [2, 6]
+
+[portfolio]
+cap = 3
+order_path = true
+units = ["ithildin-portfolio@1.service", "ithildin-portfolio@2.service"]
+keeps = [2, 6]
+
+[monitoring]
+cap = 2
+order_path = true
+units = ["ithildin-monitoring@1.service", "ithildin-monitoring@2.service"]
+keeps = [2, 6]
+
+[forwarder]
+cap = 3
+order_path = false
+units = ["ithildin-forwarder.service"]
+keeps = [2]
+
+[watchdog]
+cap = 3
+order_path = false
+units = ["ithildin-watchdog.service"]
+keeps = []

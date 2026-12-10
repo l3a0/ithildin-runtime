@@ -39,7 +39,8 @@ Then it checks, in order, and stops at the first that fails.
 5. A worker with a cap of N is crashed N + 1 times. Restart N runs, the crash
    after it fails the unit, and the `OnFailure` handler pages once as it
    restarts and once at its limit. A stop record is written for each stop, root's
-   and readable by the worker's group alone.
+   and readable by the worker's group alone. Its other instance runs, so the
+   component's restart cap halts nothing.
 6. Execution, which has no start limit, is crashed as many times and still runs.
    Each start hands its container the VM, its name, its systemd invocation and
    its restart count, and each crash leaves a stop record naming that
@@ -57,6 +58,11 @@ Then it checks, in order, and stops at the first that fails.
     container and no release file, and pages nothing but the supervisor stopped
     before its run's stop. The next morning's start then runs every unit again, those at their
     cap or down included.
+12. Alpha's two instances are crashed in turn. One restart below its cap and at it,
+    the handler counts them across both and stores no halt. One above, it stores the
+    run's halt and the cap's record, and pages that trading halts.
+13. The supervisor, whose one instance is the whole component, is crashed until its
+    unit stays down. With no instance running the handler stores the run's halt.
 
 Usage: sudo python3 scripts/units_check.py
 """
@@ -518,6 +524,10 @@ def cap_fails_the_unit(push: PushServer) -> None:
         raise CheckFailed(
             f"alpha@1's pages are not one as it restarts and one at its limit: {titles}"
         )
+    # alpha@2 runs, so the component's count across both stops at alpha@1's own limit.
+    counted(f"alpha's instances ran {cap} restarts, within its cap of {cap}", 0)
+    if halt_of().exists():
+        raise CheckFailed("one instance at its own limit, with the other running, halted the run")
     records = stop_records(unit)
     if len(records) < cap + 1 or any(r["exit_status"] != "137" for r in records[-cap - 1 :]):
         raise CheckFailed(f"alpha@1's stop records do not show {cap + 1} kills: {records}")
@@ -527,6 +537,101 @@ def cap_fails_the_unit(push: PushServer) -> None:
         if (got.st_uid, got.st_gid, got.st_mode & 0o777) != (0, USERS["alpha"], 0o640):
             raise CheckFailed(f"{path} is not root's, readable by alpha's group alone: {got}")
     say(f"5. restart {cap} of alpha@1 ran, crash {cap + 1} failed it, and its handler paged twice")
+
+
+def handler_said() -> str:
+    """What every run of the host's failure handler wrote to the journal."""
+    return sh("journalctl", "--unit=ithildin-alarm@*", "--no-pager", "--output=cat").stdout
+
+
+def counted(line: str, after: int) -> None:
+    """Wait for the failure handler to log `line` past the first `after` characters of its
+    journal, then for every run of it to end, so a halt it would store is stored."""
+    wait(f"the handler to say {line!r}", lambda: line in handler_said()[after:], 120)
+
+    def ended() -> bool:
+        listed = sh(
+            "systemctl",
+            "list-units",
+            "--all",
+            "--plain",
+            "--no-legend",
+            "--state=activating,active",
+            "ithildin-alarm@*",
+        )
+        return not listed.stdout.strip()
+
+    wait("every run of the failure handler to end", ended, 600)
+
+
+def restarts(n: int) -> str:
+    return f"{n} restart" if n == 1 else f"{n} restarts"
+
+
+def the_run() -> str:
+    return (RUN / "release" / "release").read_text().split("\n")[1]
+
+
+def halt_of() -> Path:
+    return STORE / "runs" / "ci" / the_run() / "halt.json"
+
+
+def cap_record(component: str) -> Path:
+    return STORE / "runs" / "ci" / the_run() / "caps" / f"{component}.json"
+
+
+def a_component_past_its_cap_halts_the_run(push: PushServer) -> None:
+    cap, units_ = 3, ("ithildin-alpha@1.service", "ithildin-alpha@2.service")
+    if any(state(u)["NRestarts"] != "0" for u in units_) or halt_of().exists():
+        raise CheckFailed("alpha's count or the run's halt was not clear before the check")
+    for crashed in range(1, cap + 2):
+        container = f"ithildin-alpha-{2 - crashed % 2}"
+        before = len(handler_said())
+        crash(container)
+        if crashed <= cap:
+            counted(f"alpha's instances ran {restarts(crashed)}, within its cap of {cap}", before)
+            if halt_of().exists():
+                raise CheckFailed(f"{crashed} restarts across alpha's instances halted the run")
+    wait("the run's halt", halt_of().exists, 120)
+    record = json.loads(cap_record("alpha").read_text())
+    if (record["component"], record["count"], record["cap"]) != ("alpha", cap + 1, cap):
+        raise CheckFailed(f"alpha's cap record does not name {cap + 1} restarts: {record}")
+    halt = json.loads(halt_of().read_text())
+    if not halt["reason"].startswith("alpha reached its restart cap"):
+        raise CheckFailed(f"the run's halt does not name alpha's cap: {halt}")
+    title = "ithildin ci: alpha reached its restart cap, and trading halts"
+    wait("the cap's page", lambda: any(p["title"] == title for p in push.pages), 60)
+    if [p["title"] for p in push.pages].count(title) != 1:
+        raise CheckFailed("the cap paged more than once")
+    say(f"12. {cap} restarts across alpha's instances halted nothing, and {cap + 1} halted the run")
+
+
+def the_supervisor_down_halts_the_run() -> None:
+    # The run's halt of step 12 is taken away, so this step shows the supervisor's own.
+    halt_of().unlink()
+    cap_record("alpha").unlink()
+    unit, container = "ithildin-supervisor.service", "ithildin-supervisor"
+    for _ in range(5):
+        if state(unit)["ActiveState"] == "failed":
+            break
+        crash(container)
+        wait(
+            "the supervisor to restart or stay down",
+            lambda: state(unit)["SubState"] != "running" or not running(container),
+            60,
+        )
+        wait(
+            "the supervisor to run again or stay down",
+            lambda: running(container) or state(unit)["ActiveState"] == "failed",
+            90,
+        )
+    if state(unit)["ActiveState"] != "failed":
+        raise CheckFailed(f"the supervisor did not stay down: {state(unit)}")
+    wait("the run's halt with the supervisor down", halt_of().exists, 120)
+    record = json.loads(cap_record("supervisor").read_text())
+    if record["running"] != 0 or record["instances"] != 1:
+        raise CheckFailed(f"the supervisor's cap record does not say none runs: {record}")
+    say("13. the supervisor's unit stayed down, and the handler halted the run")
 
 
 def runner_facts(container: str) -> dict[str, str]:
@@ -779,6 +884,8 @@ def main() -> int:
         systemd_restarts_a_frozen_watchdog,
         each_timer_starts_its_own_service,
         lambda: the_stop_leaves_nothing_and_the_next_morning_starts_again(push),
+        lambda: a_component_past_its_cap_halts_the_run(push),
+        the_supervisor_down_halts_the_run,
     ]
     try:
         for check in checks:

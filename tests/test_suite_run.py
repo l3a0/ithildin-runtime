@@ -23,6 +23,7 @@ from ithildinruntime.core import (
     CANCEL_LIMIT,
     SUITE,
     BeforeClose,
+    BrokerUnavailable,
     Halt,
     Mode,
     OrderIntent,
@@ -40,6 +41,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.storage import StoreUnavailable
 from ithildinruntime.execution import suite as runs
 from ithildinruntime.execution import switch
+from ithildinruntime.execution.brokers.alpaca import ORDER_PAGE, RECORD_PAGE, RateLimited
 from ithildinruntime.execution.brokers.faults import (
     CancelFault,
     CancelUntil,
@@ -1109,7 +1111,9 @@ def test_pages_that_agree_fail_where_a_record_cannot_be_stored(monkeypatch) -> N
     assert suite(made).order("sell") == 0
     made.clock.at = close_of(after(FULL)) + timedelta(minutes=1)
     # Two orders and two activities, so both reads measure something in pages of one row.
-    two = SimpleNamespace(records=(SimpleNamespace(record_id="a"), SimpleNamespace(record_id="b")))
+    two = SimpleNamespace(
+        records=(SimpleNamespace(record_id="a"), SimpleNamespace(record_id="b")), whole=True
+    )
     monkeypatch.setattr(OrderPath, "activities", lambda path, since: two)
     assert suite(made).pages(1) == 0
     run = suite(made)
@@ -1166,6 +1170,331 @@ def test_the_pages_step_compares_each_read_after_the_close() -> None:
     run = suite(made, out=out)
     run._paged = None
     assert run.pages(1) == 2 and "the run builds no broker with smaller pages" in out.getvalue()
+
+
+# A read's ids, and whether it is whole. An id stands for an order's and an activity's alike.
+Read = tuple[list[str], bool]
+SAME: Read = (["a", "b", "c"], True)
+
+
+def _paging(
+    monkeypatch, name: str, paged: Read | Exception, whole: Read | Exception, page: int = 1
+) -> tuple[int, dict]:
+    """The pages step in pages of `page` rows, where list `name` reads `paged` in pages and `whole`
+    whole, and its exit code and `name`'s record."""
+    code, found = _paged_lists(monkeypatch, name, paged, whole, page)
+    return code, found[name]
+
+
+def _paged_lists(
+    monkeypatch, name: str, paged: Read | Exception, whole: Read | Exception, page: int = 1
+) -> tuple[int, dict[str, dict]]:
+    """`_paging`'s run, with the record of each list.
+
+    The other list reads three rows the same both ways, so only `name` can fail the step. A
+    read may hold an id twice, as Alpaca's adapter keeps a page that repeats one and ends the
+    read as not whole, which no fault of the simulated broker does.
+    """
+    made = world()
+    bought(made)
+    made.clock.at = close_of(FULL) + timedelta(minutes=1)
+    reads = {"orders": (SAME, SAME), "activities": (SAME, SAME), name: (paged, whole)}
+    run = suite(made)
+    small = made.broker()
+    asked: list[int] = []
+    run._paged = lambda size: asked.append(size) or small  # type: ignore[method-assign]
+    # The order paths built on the broker with small pages, so a read is told apart by the
+    # broker its path holds rather than by the order the step reads in.
+    paging: set[int] = set()
+    built = run._account.path
+
+    def path(broker, report) -> OrderPath:
+        made_path = built(broker, report)
+        if broker is small:
+            paging.add(id(made_path))
+        return made_path
+
+    monkeypatch.setattr(run._account, "path", path)
+
+    def listed(kind: str):
+        def read(path: OrderPath, since: datetime) -> SimpleNamespace:
+            got = reads[kind][0 if id(path) in paging else 1]
+            if isinstance(got, Exception):
+                raise got
+            ids, is_whole = got
+            rows = tuple(SimpleNamespace(broker_order_id=i, record_id=i) for i in ids)
+            return SimpleNamespace(orders=rows, records=rows, whole=is_whole)
+
+        return read
+
+    monkeypatch.setattr(OrderPath, "orders", listed("orders"))
+    monkeypatch.setattr(OrderPath, "activities", listed("activities"))
+    code = run.pages(page)
+    # The step builds its small-page broker with the page it was asked for.
+    assert asked == [page]
+    found = {}
+    for kind in ("orders", "activities"):
+        (found[kind],) = [
+            json.loads(data)
+            for key, data in made.store.blobs.items()
+            if key.endswith(f"-{kind}.json")
+        ]
+    return code, found
+
+
+CUT = "unmeasured: the read in pages was cut short"
+TWICE = "so the broker broke a paging rule, which a rerun with a larger page can hide"
+MOVED = "so a paging rule broke or a row was booked between the reads"
+
+
+@pytest.mark.parametrize("name", ["orders", "activities"])
+@pytest.mark.parametrize(
+    ("paged", "whole", "same", "said"),
+    [
+        # Both whole and the same, which is the one case that holds.
+        (SAME, SAME, True, "3 rows in pages of 1 and 3 read whole, the same"),
+        # Both whole and different, by a row or by the order of the rows.
+        ((["a", "c"], True), SAME, False, "2 rows in pages of 1 and 3 read whole, not the same"),
+        # A read in pages that stops after one page and says it is whole, as a cursor that
+        # ends paging early shows, is measured by the whole read's rows.
+        ((["a"], True), SAME, False, "1 rows in pages of 1 and 3 read whole, not the same"),
+        (
+            (["b", "a", "c"], True),
+            SAME,
+            False,
+            "3 rows in pages of 1 and 3 read whole, not the same",
+        ),
+        # The read in pages cut short, which is no difference, and names a page to rerun with.
+        (
+            (["a"], False),
+            SAME,
+            None,
+            f"1 rows in pages of 1 and 3 read whole, {CUT}, so rerun with --page 2 to measure "
+            "this list",
+        ),
+        (
+            ([], False),
+            (["a"], True),
+            None,
+            f"0 rows in pages of 1 and 1 read whole, {CUT}, and 1 rows fit in one page of any "
+            "size, which measures nothing",
+        ),
+        # The whole read cut short, so the list's length is unknown and no page is named.
+        (
+            SAME,
+            (["a", "b"], False),
+            None,
+            "3 rows in pages of 1 and 2 read whole, unmeasured: the whole read was cut short, "
+            "so how many rows the list holds is unknown and no page is named to rerun with",
+        ),
+        (
+            (["a"], False),
+            (["a", "b"], False),
+            None,
+            "1 rows in pages of 1 and 2 read whole, unmeasured: the whole read was cut short, "
+            "and so was the read in pages, so how many rows the list holds is unknown and no "
+            "page is named to rerun with",
+        ),
+        (
+            (["a", "b"], False),
+            (["a"], False),
+            None,
+            "2 rows in pages of 1 and 1 read whole, unmeasured: the whole read was cut short, "
+            "and so was the read in pages, so how many rows the list holds is unknown and no "
+            "page is named to rerun with",
+        ),
+        # A read cut short whose rows are not the first rows of the other read, which is a
+        # difference, though a row booked between the reads shows the same way.
+        (
+            (["a", "c"], False),
+            SAME,
+            False,
+            f"2 rows in pages of 1 and 3 read whole, not the same: the reads disagree within "
+            f"their first 2 rows, {MOVED}",
+        ),
+        (
+            SAME,
+            (["b"], False),
+            False,
+            f"3 rows in pages of 1 and 1 read whole, not the same: the reads disagree within "
+            f"their first 1 rows, {MOVED}",
+        ),
+        (
+            (["b", "a"], False),
+            SAME,
+            False,
+            f"2 rows in pages of 1 and 3 read whole, not the same: the reads disagree within "
+            f"their first 2 rows, {MOVED}",
+        ),
+        (
+            (["a", "b", "c", "d"], False),
+            SAME,
+            False,
+            f"4 rows in pages of 1 and 3 read whole, not the same: the reads disagree within "
+            f"their first 4 rows, {MOVED}",
+        ),
+        (
+            (["b"], False),
+            (["a", "b"], False),
+            False,
+            f"1 rows in pages of 1 and 2 read whole, not the same: the reads disagree within "
+            f"their first 1 rows, {MOVED}",
+        ),
+        (
+            (["a"], True),
+            (["a", "b"], False),
+            False,
+            f"1 rows in pages of 1 and 2 read whole, not the same: the reads disagree within "
+            f"their first 2 rows, {MOVED}",
+        ),
+        # A read not whole that holds an id twice, which is a difference and names no page.
+        (
+            (["a", "b", "b"], False),
+            SAME,
+            False,
+            f"3 rows in pages of 1 and 3 read whole, not the same: the read in pages holds b "
+            f"twice, {TWICE}",
+        ),
+        (
+            SAME,
+            (["a", "b", "b"], False),
+            False,
+            f"3 rows in pages of 1 and 3 read whole, not the same: the whole read holds b "
+            f"twice, {TWICE}",
+        ),
+        (
+            (["a", "a"], False),
+            (["c", "b", "c"], True),
+            False,
+            f"2 rows in pages of 1 and 3 read whole, not the same: each read holds an id twice, "
+            f"a in pages and c whole, {TWICE}",
+        ),
+    ],
+)
+def test_pages_read_a_repeat_or_a_mismatched_prefix_as_a_difference_and_a_cut_read_as_unmeasured(
+    monkeypatch, name, paged, whole, same, said
+) -> None:
+    code, found = _paging(monkeypatch, name, paged, whole)
+    assert code == (0 if same else 1)
+    assert found["said"] == said and found["same"] is same
+    # A list cut short is unmeasured unless its rows show a difference, which is measured.
+    assert found["measured"] is (same is not None)
+    assert (found["paged_rows"], found["paged_whole"]) == (len(paged[0]), paged[1])
+    assert (found["rows"], found["whole"]) == (len(whole[0]), whole[1])
+
+
+@pytest.mark.parametrize("name", ["orders", "activities"])
+@pytest.mark.parametrize("failed", ["paged", "whole"])
+@pytest.mark.parametrize("halted", [False, True])
+def test_a_read_that_fails_fails_the_step_and_names_the_error(
+    monkeypatch, name, failed, halted
+) -> None:
+    """A read that raises fails the step, though the other list read the same both ways."""
+    if halted:
+        refused: Exception = Halt("the broker answered for another account")
+        said = "a read failed: the broker answered for another account"
+    else:
+        refused = BrokerUnavailable(name, RateLimited)
+        said = f"a read failed: BrokerUnavailable: the broker's {name} failed with RateLimited"
+    reads = {"paged": SAME, "whole": SAME, failed: refused}
+    code, found = _paged_lists(monkeypatch, name, reads["paged"], reads["whole"])
+    assert code == 1
+    assert found[name]["said"] == said
+    # The other list still gets its line after the failed one.
+    (other,) = {"orders", "activities"} - {name}
+    assert found[other]["said"] == "3 rows in pages of 1 and 3 read whole, the same"
+    assert found[other]["same"] is True
+
+
+def test_a_list_cut_short_in_pages_names_a_page_alpacas_adapter_takes() -> None:
+    # One `--page` sets both lists' page, and the adapter refuses an order page past 500 and
+    # an activity page past 100.
+    assert runs.RERUN_PAGE == min(ORDER_PAGE, RECORD_PAGE)
+
+
+@pytest.mark.parametrize("name", ["orders", "activities"])
+@pytest.mark.parametrize(
+    ("paged", "same", "said"),
+    [
+        (SAME, True, "3 rows in pages of 3 and 3 read whole, the same"),
+        # Two whole reads that differ within one page measured no paging either.
+        ((["a", "c"], True), False, "2 rows in pages of 3 and 3 read whole, not the same"),
+    ],
+)
+def test_a_list_that_fills_one_page_exactly_measures_nothing(
+    monkeypatch, name, paged, same, said
+) -> None:
+    code, found = _paging(monkeypatch, name, paged, SAME, page=3)
+    assert code == 1 and (found["same"], found["measured"]) == (same, False)
+    assert (
+        found["said"] == f"{said}, and 3 rows a page reads them in one page, which measures nothing"
+    )
+
+
+@pytest.mark.parametrize("name", ["orders", "activities"])
+def test_a_read_in_pages_that_takes_two_pages_measures_the_list(monkeypatch, name) -> None:
+    """A read in pages that holds more rows than one page paged, though the whole read fits."""
+    code, found = _paging(monkeypatch, name, (["a", "b", "c", "d"], True), SAME, page=3)
+    assert code == 1 and (found["same"], found["measured"]) == (False, True)
+    assert found["said"] == "4 rows in pages of 3 and 3 read whole, not the same"
+
+
+MANY = [str(n) for n in range(250)]
+
+
+@pytest.mark.parametrize("name", ["orders", "activities"])
+@pytest.mark.parametrize(
+    ("kept", "total", "page", "ending"),
+    [
+        (40, 250, 1, "so rerun with --page 100 to measure this list"),
+        # Pages of 100 cut short again name the same page, and say a rerun may be cut short.
+        (
+            200,
+            250,
+            100,
+            "so rerun with --page 100, though no page of at most 100 that measures this list "
+            "reads it in fewer requests than pages of 100, so the rerun may be cut short again",
+        ),
+        # A page smaller than the one cut short, which reads the list in as few requests.
+        (
+            49,
+            50,
+            50,
+            "so rerun with --page 49, though no page of at most 100 that measures this list "
+            "reads it in fewer requests than pages of 50, so the rerun may be cut short again",
+        ),
+    ],
+)
+def test_a_list_cut_short_in_pages_names_a_page_of_at_most_100(
+    monkeypatch, name, kept, total, page, ending
+) -> None:
+    paged, whole = (MANY[:kept], False), (MANY[:total], True)
+    code, found = _paging(monkeypatch, name, paged, whole, page=page)
+    assert code == 1 and found["said"].endswith(f"{CUT}, {ending}")
+
+
+@pytest.mark.parametrize(
+    ("nth", "said"),
+    [
+        (
+            1,
+            f"orders: 1 rows in pages of 1 and 2 read whole, {CUT}, so rerun with --page 1, though",
+        ),
+        (2, "orders: 2 rows in pages of 1 and 1 read whole, unmeasured: the whole read was cut"),
+    ],
+)
+def test_an_order_list_the_simulated_broker_cuts_short_is_unmeasured(nth, said) -> None:
+    made = world(Faults(cancels={ID: CancelFault.REFUSE}))
+    assert bought(made) == 1
+    decided(made, after(FULL))
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=4)
+    assert suite(made).order("sell") == 0
+    made.clock.at = close_of(after(FULL)) + timedelta(minutes=1)
+    # The step reads the orders in pages first, then whole.
+    made.faults = Faults(reads={("orders", made.log.reads.get("orders", 0) + nth): ReadFault.SHORT})
+    out = io.StringIO()
+    assert suite(made, out=out).pages(1) == 1
+    assert said in out.getvalue() and "not the same" not in out.getvalue()
 
 
 def test_no_strategy_takes_the_suites_name() -> None:

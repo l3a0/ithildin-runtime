@@ -31,8 +31,10 @@ from ithildinruntime.core import (
     Mode,
     OrderIntent,
     OrderLookup,
+    OrdersRead,
     OrderState,
     OrderType,
+    RecordsRead,
     Session,
     Storage,
     StrategyConfig,
@@ -75,6 +77,10 @@ CANCEL_AT = BeforeClose(13)
 START_AFTER = BeforeClose(40)
 # How many times the run times a full order list.
 LISTS = 5
+# The largest page the paging step names to rerun with. One `--page` sets both lists' page, and
+# Alpaca's adapter refuses an activity page past its `RECORD_PAGE` of 100, so a larger one
+# leaves the rerun unrun.
+RERUN_PAGE = 100
 # How often the run reads the journal for the decision, the broker's list for its order and
 # the broker's copy for its cancel, and how long it waits for the order to list.
 _POLL = timedelta(seconds=5)
@@ -460,7 +466,11 @@ class Suite:
     # Paging
 
     def pages(self, page: int) -> int:
-        """Read the orders and activities in pages of `page` rows and whole, and compare them."""
+        """Read the orders and activities in pages of `page` rows and whole, and compare them.
+
+        `_compared` says what each list's two reads show. A list cut short is unmeasured unless
+        the rows it kept already show a difference.
+        """
         now = self._clock.now()
         records = self._records(self._deployment, self._run, now.replace(microsecond=0))
         try:
@@ -481,25 +491,28 @@ class Suite:
             return UNRUN
         held = True
         for what, read in (
-            ("orders", lambda p: [o.broker_order_id for o in p.orders(opened).orders]),
-            ("activities", lambda p: [r.record_id for r in p.activities(opened).records]),
+            ("orders", lambda p: _order_ids(p.orders(opened))),
+            ("activities", lambda p: _record_ids(p.activities(opened))),
         ):
             try:
-                rows, all_rows = read(small), read(whole)
+                (rows, paged_whole), (all_rows, all_whole) = read(small), read(whole)
             except (Halt, BrokerUnavailable) as failed:
                 records(what, f"a read failed: {_reason(failed)}")
                 held = False
                 continue
-            same = rows == all_rows
-            measured = len(all_rows) > page
-            said = (
-                f"{len(rows)} rows in pages of {page} and {len(all_rows)} read whole, "
-                f"{'the same' if same else 'not the same'}"
+            said, same, measured = _compared(page, rows, paged_whole, all_rows, all_whole)
+            records(
+                what,
+                said,
+                same=same,
+                measured=measured,
+                rows=len(all_rows),
+                whole=all_whole,
+                paged_rows=len(rows),
+                paged_whole=paged_whole,
+                page=page,
             )
-            if not measured:
-                said += f", and {page} rows a page reads them in one page, which measures nothing"
-            records(what, said, same=same, measured=measured, rows=len(all_rows), page=page)
-            held = held and same and measured
+            held = held and bool(same) and measured
         return DONE if held and not records.lost else FAILED
 
     # Release
@@ -708,3 +721,111 @@ def _reason(error: BaseException) -> str:
 
 def _minutes(at: BeforeClose) -> str:
     return f"close−{at.minutes}"
+
+
+def _order_ids(read: OrdersRead) -> tuple[list[str], bool]:
+    """A read's order ids in the order it listed them, and whether the read is whole."""
+    return [order.broker_order_id for order in read.orders], read.whole
+
+
+def _record_ids(read: RecordsRead) -> tuple[list[str], bool]:
+    """A read's record ids in the order it listed them, and whether the read is whole."""
+    return [record.record_id for record in read.records], read.whole
+
+
+def _twice(ids: Sequence[str]) -> str | None:
+    """The first id that `ids` holds a second time, or `None`."""
+    seen: set[str] = set()
+    for found in ids:
+        if found in seen:
+            return found
+        seen.add(found)
+    return None
+
+
+def _compared(
+    page: int, rows: list[str], paged_whole: bool, all_rows: list[str], all_whole: bool
+) -> tuple[str, bool | None, bool]:
+    """The line for one list read in pages of `page` and whole, whether the two reads are the
+    same, and whether they measured the paging rules.
+
+    1. An id that either read holds twice is a difference, whatever `whole` says. The
+       adapter keeps a page that repeats an id, and a repeat is how a broken paging rule
+       shows, which a larger page can hide, so the line names no page to rerun with.
+    2. Otherwise, where a read is not whole, the rows it kept are compared with the same
+       number of rows at the start of the other read, since both list oldest first. Where
+       they differ, a row is missing or out of place, which is a difference too. A row
+       booked between the two reads shows the same way, and the line names both.
+    3. Otherwise a read that is not whole leaves the list unmeasured, with `None` for
+       whether the two are the same. A read cut short by the call's deadline or its size
+       says nothing more about the paging rules. Where only the read in pages was cut
+       short, the line names the largest page, of at most `RERUN_PAGE`, that still reads
+       the list in more than one page, and says where no such page reads it in fewer
+       requests than `page` did. Where the whole read was cut short, the list's length
+       is unknown, so it names none, and a list of one row or none fits in one page of
+       any size, so it names none either.
+    4. Otherwise the two are compared, and two reads that each fit in one page measure nothing.
+    """
+    said = f"{len(rows)} rows in pages of {page} and {len(all_rows)} read whole"
+    paged_twice, whole_twice = _twice(rows), _twice(all_rows)
+    broken = "so the broker broke a paging rule, which a rerun with a larger page can hide"
+    if paged_twice is not None or whole_twice is not None:
+        if paged_twice is not None and whole_twice is not None:
+            which = f"each read holds an id twice, {paged_twice} in pages and {whole_twice} whole"
+        elif paged_twice is not None:
+            which = f"the read in pages holds {paged_twice} twice"
+        else:
+            which = f"the whole read holds {whole_twice} twice"
+        return f"{said}, not the same: {which}, {broken}", False, True
+    if not (paged_whole and all_whole):
+        # The rows the cut read kept, or where both were cut short the rows both kept. A cut
+        # read that kept more rows than the whole one holds a row the other lacks.
+        if all_whole:
+            kept = len(rows)
+        elif paged_whole:
+            kept = len(all_rows)
+        else:
+            kept = min(len(rows), len(all_rows))
+        if rows[:kept] != all_rows[:kept]:
+            return (
+                f"{said}, not the same: the reads disagree within their first {kept} rows, so a "
+                "paging rule broke or a row was booked between the reads",
+                False,
+                True,
+            )
+    if not all_whole:
+        also = ", and so was the read in pages" if not paged_whole else ""
+        return (
+            f"{said}, unmeasured: the whole read was cut short{also}, so how many rows the "
+            "list holds is unknown and no page is named to rerun with",
+            None,
+            False,
+        )
+    if not paged_whole:
+        if len(all_rows) < 2:
+            return (
+                f"{said}, unmeasured: the read in pages was cut short, and {len(all_rows)} "
+                "rows fit in one page of any size, which measures nothing",
+                None,
+                False,
+            )
+        rerun = min(RERUN_PAGE, len(all_rows) - 1)
+        if rerun > page:
+            again = " to measure this list"
+        else:
+            again = (
+                f", though no page of at most {RERUN_PAGE} that measures this list reads it in "
+                f"fewer requests than pages of {page}, so the rerun may be cut short again"
+            )
+        return (
+            f"{said}, unmeasured: the read in pages was cut short, so rerun with "
+            f"--page {rerun}{again}",
+            None,
+            False,
+        )
+    same = rows == all_rows
+    measured = max(len(rows), len(all_rows)) > page
+    said += f", {'the same' if same else 'not the same'}"
+    if not measured:
+        said += f", and {page} rows a page reads them in one page, which measures nothing"
+    return said, same, measured

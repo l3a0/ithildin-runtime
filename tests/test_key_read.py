@@ -1743,9 +1743,39 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     # Each listing's expected names, and no account id in anything recorded on the public issue.
     assert (
         "The first listing below should print one name, the `<e>` environment's account as step "
-        "1's list names it, and the second should print `FullAWSAccess` and "
-        "`ithildin-<e>-broker-key`." in put
+        "1's list names it, and the second should print `FullAWSAccess`, "
+        "`ithildin-<e>-broker-key`, and on shadow and paper once it is attached, "
+        "`ithildin-<e>-protected-stores`." in put
     )
+    # No account takes the protected stores' policy until its drill and its change and
+    # detach steps land, and a shell that never typed `p` finds the broker key's policy.
+    assert (
+        "Stop where `p` is `protected-stores`, until "
+        "[#656](https://github.com/l3a0/ithildin-runtime/issues/656)'s drill and its change and "
+        "detach steps have landed." in put
+    )
+    block = put[put.index("2. **Create the policy") :]
+    block = block[block.index("```bash\n") + 8 :]
+    lines = block[: block.index("```")].strip().split("\n")
+    assert lines[0].strip().startswith("policy=$(aws organizations list-policies")
+    assert "'ithildin-$e-${p:-broker-key}'" in lines[0]
+    assert lines[1].strip().startswith('file=; what=; case "${p:-broker-key}" in')
+    assert lines[2].strip().startswith('if [ ! -s "$file" ]; then echo "no file to send: stop";')
+    assert '--name "ithildin-$e-${p:-broker-key}"' in lines[2]
+    # The protected stores' branch fetches and sends its own file, and a failed fetch leaves
+    # no file behind for the send to read.
+    assert 'protected-stores) file="protected-stores-$e.json";' in lines[1]
+    # The policy binds only its own account's principals, so the page and the policy's
+    # description say so.
+    assert "to every principal of the account but the owner, and spares the journal's" in put
+    assert "to all in the account but their writers" in lines[1]
+    assert (
+        'curl -fsSL "https://raw.githubusercontent.com/l3a0/ithildin-runtime/$(cat "$HOME/commit")'
+        '/infra/organization/protected-stores/$e.json" -o "$file"' in lines[1]
+    )
+    assert '|| { rm -f "$file"; echo "no $file: stop"; }' in lines[1]
+    # A reopened shell that never ran step 2's second line compares the broker key's file.
+    assert '<(jq -cS . "${file:-$e.json}") && echo same' in put
     start = page.index("### Guard each runtime account from the management account")
     guard = page[start : page.index("\n### ", start + 4)]
     assert "No account's id enters a file or an issue." in guard
@@ -1789,7 +1819,8 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     # Only the first listing can show a wrong account. A third policy on the right account
     # stops the steps and detaches nothing.
     assert (
-        "A policy name in the second listing other than those two means another policy is "
+        "A policy name in the second listing other than those step 5 expects means another "
+        "policy is "
         "attached to this account. Then stop, detach nothing, and record it on [#479]" in put
     )
     assert (
@@ -1805,7 +1836,7 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     # An attach that did not land stops the steps rather than passing unseen.
     assert (
         "   2. A first listing that does not name the `<e>` environment's account, or a second "
-        "that lacks `ithildin-<e>-broker-key`, means the attach did not land. Stop, and record it "
+        "that lacks `ithildin-<e>-<p>`, means the attach did not land. Stop, and record it "
         "on [#479]" in put
     )
     assert (
@@ -1815,7 +1846,7 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     # A pull says why, and a stop says the switch stays pulled.
     assert (
         "with `--name policy-wrong-account` and `--reason \"step 5.1 of Put an account's file in "
-        "place: ithildin-<e>-broker-key reached this account; ends once the policy is detached "
+        "place: ithildin-<e>-<p> reached this account; ends once the policy is detached "
         "from it and execution's cancels are done\"`" in put
     )
     assert (

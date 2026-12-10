@@ -27,8 +27,18 @@ stops it nor loses what it found:
    fill left, the same way, and never cancels it.
 3. **`pages`**, after the session's read after the close, reads the
    account's orders and activities with pages of `--page` rows, 1 unless
-   given, and once with whole pages, and compares the rows. A read counts only
-   where the account holds more rows than one small page.
+   given, and once with whole pages, and compares the rows. A list counts only
+   where both its reads are whole and either read holds more rows than one
+   small page, or where its rows already show a difference. A difference holds
+   whatever else the read says: an id that either read holds twice, or rows a
+   read cut short kept that are not the first rows of the other read. The
+   second can also be a row booked between the two reads, and its line says
+   so. Otherwise a read cut short,
+   by the call's deadline or its size limit, leaves its list unmeasured and
+   fails the step. The list's line then names how many rows each read kept
+   and a `--page` of at most 100 to rerun with. It names none where the whole
+   read was cut short, since the list's length is then unknown, or where the
+   list holds one row or none, which no page measures.
 4. **`release`** ends a run that left no record of its end, once each of its
    orders is settled. It looks each order a crash left unsettled up, through
    `OrderPath.settle`, which sends nothing, and journals the end once however
@@ -121,6 +131,10 @@ def _built(out: Any) -> tuple[Suite, Any]:
 
     settings = read_settings()
     parts = parts_for(settings, "execution", threading.Event())
+    if parts.unloaded is not None:
+        # Every step refuses naming the file, as each did before execution served the switch
+        # with no stage table. `order` would otherwise refuse because no strategy trades GLD.
+        raise parts.unloaded
     worker = parts.worker
     clock = parts.clock
     if clock is None or parts.key is None or worker.mode is not Mode.PAPER:

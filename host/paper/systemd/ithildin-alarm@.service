@@ -4,5 +4,5 @@ Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architectu
 
 [Service]
 Type=oneshot
-TimeoutStartSec=90s
+TimeoutStartSec=600s
 ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py alarm %i

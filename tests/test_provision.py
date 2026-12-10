@@ -1266,6 +1266,9 @@ def test_the_install_places_each_file_and_makes_the_users_and_directories(
     ).read_bytes()
     assert (lib / "ithildin_host.py").stat().st_mode & 0o777 == 0o755
     assert (lib / "machine.toml").read_text() == (ROOT / "host/shadow/machine.toml").read_text()
+    # The failure handler reads the restart caps from here.
+    assert (lib / "caps.toml").read_text() == (ROOT / "host/shadow/caps.toml").read_text()
+    assert (lib / "caps.toml").stat().st_mode & 0o777 == 0o644
     for unit in (ROOT / "host/shadow/systemd").rglob("*"):
         if unit.is_file():
             placed = root / "etc/systemd/system" / unit.relative_to(ROOT / "host/shadow/systemd")
@@ -1299,6 +1302,10 @@ def test_the_install_keeps_a_journal_the_image_has_and_fails_on_a_failed_step(
     ]
     # CI's row has no machine values.
     assert not (root / "usr/lib/ithildin/machine.toml").exists()
+    # CI's handler reads the caps all the same, with its folder store in place of a bucket.
+    assert (root / "usr/lib/ithildin/caps.toml").read_text() == (
+        ROOT / "host/ci/caps.toml"
+    ).read_text()
     with pytest.raises(provision.Failed, match="systemd-sysusers failed while installing"):
         provision.install(ROOT / "host", "ci", root, Commands(failing=("systemd-sysusers",)))
 

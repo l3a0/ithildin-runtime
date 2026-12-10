@@ -55,6 +55,7 @@ from ithildinruntime.core import (
 )
 
 __all__ = [
+    "BREAKERS",
     "EXPLAINING",
     "KINDS",
     "PERSON_KINDS",
@@ -63,6 +64,7 @@ __all__ = [
     "ROW_OUTCOMES",
     "AbandonedEntry",
     "AckEntry",
+    "BreakerReleaseEntry",
     "CancelAnswerEntry",
     "CancelEntry",
     "CancelRefusedEntry",
@@ -127,6 +129,9 @@ _NONCE = re.compile(r"[0-9a-f]{1,64}")
 _SHOWN = 80
 # What an answer to a `row_cancel` comes to. Only `open` leaves the cancel pending.
 ROW_OUTCOMES = ("settled", "refused", "open")
+# The dependencies of the order path that each have a breaker: the broker, and the store that holds
+# the lease and the journal. The order path reads its market data only through the store.
+BREAKERS = ("broker", "store")
 # The kinds of a broker's own record that move the book's cash with no halt: the closed list.
 # A kind may join it in a later release and never leave it, since every old entry still reads.
 EXPLAINING = frozenset({RecordKind.FEE, RecordKind.INTEREST, RecordKind.DIVIDEND})
@@ -766,6 +771,47 @@ class HoldEntry:
 
 
 @dataclass(frozen=True)
+class BreakerReleaseEntry:
+    """A breaker on the order path closed, and released the halt it stored, in one session.
+
+    #511's breakers write it, and this release reads it first, one release
+    before any release writes it, so a pin back still reads what the journal
+    holds. It moves no order and nothing in the book. The breaker's own halt,
+    once #511 builds it, is what stops new work, and this entry is the record
+    each release is counted by, since a breaker's count of failures lives in
+    its process and a restart forgets it.
+
+    - `breaker` names the breaker, one of `BREAKERS`.
+    - `deployment` and `run` name the session whose releases it counts.
+    - `count` is this release's number among that breaker's releases in the
+      session, from 1.
+    - `opened_at` is when the breaker first opened after its last release in
+      the session, or after the session began, in UTC. A failed probe opens
+      it again without moving `opened_at`, so `opened_at` to the entry's
+      `built_at` spans the whole outage the release ends.
+    - `clear` is the number of the `clear` entry that let this release go past
+      the session's count, or `None` for a release inside it. One clear allows
+      one release.
+    - `reason` names the failures that opened the breaker and the read that
+      closed it.
+
+    A retry recognises its entry by `(breaker, deployment, run, count)`. The
+    journal takes an entry only right after the view it was decided on, so a
+    writer that decides each release on its own view leaves no second entry
+    of one key. The view keeps every entry, a second of one key included, and
+    #511 says how the breakers count and report one.
+    """
+
+    breaker: str
+    deployment: str
+    run: str
+    count: int
+    opened_at: datetime
+    clear: int | None
+    reason: str
+
+
+@dataclass(frozen=True)
 class SuiteEntry:
     """A contract-suite run the owner started by hand, and the orders it plans, in order.
 
@@ -852,6 +898,7 @@ Record = (
     | SwitchClearNamedEntry
     | SuiteEntry
     | SuiteEndEntry
+    | BreakerReleaseEntry
 )
 
 KINDS: Mapping[str, type] = MappingProxyType(
@@ -896,6 +943,7 @@ KINDS: Mapping[str, type] = MappingProxyType(
         "switch_clear_named": SwitchClearNamedEntry,
         "suite": SuiteEntry,
         "suite_end": SuiteEndEntry,
+        "breaker_release": BreakerReleaseEntry,
     }
 )
 # The kinds only a person writes, through `runtime.ithildin`, and the one list of them. None moves
@@ -1125,6 +1173,19 @@ def _past_bounds(record: Record) -> Iterator[str]:
                 yield "it names no account halt's firing"
             if not record.reason:
                 yield "it gives no reason"
+        case BreakerReleaseEntry():
+            if record.breaker not in BREAKERS:
+                yield "it names no breaker of the order path's"
+            if not is_name(record.deployment) or not is_name(record.run):
+                yield "it names no session's deployment and run"
+            if record.count < 1:
+                yield f"it names the count {record.count}, which no release is"
+            if record.clear is not None and record.clear < 1:
+                yield f"it names entry {record.clear}, which no journal holds"
+            if not record.reason:
+                yield "it gives no reason"
+            elif len(record.reason) > REASON_LIMIT:
+                yield f"its reason has {len(record.reason)} characters, more than {REASON_LIMIT}"
         case TakeoverEntry():
             yield from _blobs(record.orders)
             if not record.tag:

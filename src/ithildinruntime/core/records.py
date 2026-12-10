@@ -1565,7 +1565,9 @@ class BlobHeader(_Record):
     configuration file. A stage that belongs to one strategy records that
     strategy alone, and a stage the deployment's strategies share records
     every one of them, so a change to one strategy's file leaves every other
-    strategy's blobs naming the same version. The codec writes the map with
+    strategy's blobs naming the same version. Where a file cannot be read, as
+    the kill switch's blobs name it when no stage table builds, its SHA-256 is
+    `core.strategy.NO_BYTES`, the hash of no bytes. The codec writes the map with
     its keys sorted, so its bytes do not depend on the order it was built in.
     """
 

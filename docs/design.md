@@ -765,7 +765,15 @@ Every worker, in every mode, finishes its decision loop once it has a result for
 A supervisor instance stores the run's stop once four things hold.
 
 1. Every decision has a result.
-2. In shadow, paper and live, every blob a stored halt of the run names is stored with the bytes the halt names. A process that cannot store a capture, or a mark such as a fired loss stop's `stop.json` or the account's hold, keeps it in memory and retries it, and every later halt names it. Once that process is gone nothing else holds the mark, and a clean stop would let the next start trade with no hold. So the stop waits, and where a blob is still not stored an hour after the close the run stalls and the next start holds every strategy. A blob counts from the first time the supervisor finds it, because `ithildin stop clear` deletes `stop.json` once the journal holds its firing. The stop waits only for what a stored halt names, so two firings get no wait: one the journal never took, for which the latch has not yet tried `stop.json`, and one fired by an execution instance waiting on another's claim, which stores no halt of its own. Each rests on the page `LOSS_PAST` or `LOSS_FIRED`, and on `PROCESS_ENDS`, and [#638](https://github.com/l3a0/ithildin-runtime/issues/638) tracks closing both.
+2. In shadow, paper and live, every blob a stored halt of the run names is stored with the bytes the halt names. A process that cannot store a capture, or a mark such as a fired loss stop's `stop.json` or the account's hold, keeps it in memory and retries it, and every later halt names it. Once that process is gone nothing else holds the mark, and a clean stop would let the next start trade with no hold. So the stop waits, and where a blob is still not stored an hour after the close the run stalls and the next start holds every strategy. A blob counts from the first time the supervisor finds it, because `ithildin stop clear` deletes `stop.json` once the journal holds its firing. An execution instance waiting on another's claim on a send ends its wait with the runner's result, so its own halt is never the decision's. Where its read of the day's loss halts while it holds a blob S3 has not stored, such as a firing whose journal entry and `stop.json` were both refused, it stores that halt beside the send result, at `runs/<deployment>/<run>/<decision>/execution/send/wait-halt.json`, and the stop waits for each blob it names. That halt can land after the runner's result, at a retry, so the supervisor reads it on each tick where nothing else keeps the stop out, and stores the stop on the first such tick where none is found or every blob each found one names is stored. A stall reads it too, so the stall's alarm names its blobs. Three cases still leave a firing with no wait, and each rests on the pages below.
+
+   1. A waiting process whose every write S3 refuses until the stop, and which then dies, leaves no halt, because one that lands after the stop is stored is never read.
+   2. A second waiting halt of the same decision, from a waiter restarted or handed the message again, finds the first at the key, which stands for it, so the stop waits for what the first one names, not the second. The waiter writes a line to standard error saying so.
+   3. A waiting halt that fails before it reaches the store is neither stored nor held. The waiter writes a line to standard error saying so.
+
+   A line to standard error pages nobody. The store's outage page and the stop timer's page for a worker that still holds a blob tell the owner, and `journalctl -u 'ithildin-execution@*'` on the host finds the line for the review afterwards.
+
+   The stop waits only for what a stored halt names, so a firing the journal never took, for which the latch has not yet tried `stop.json`, gets no wait. It rests on the page `LOSS_PAST` or `LOSS_FIRED`, and on `PROCESS_ENDS`, and [#638](https://github.com/l3a0/ithildin-runtime/issues/638) tracks closing it.
 3. Monitoring has recorded each of the plan's ping-only entries, which a weekday market holiday's plan and an early close's carry, as the rule that the dead-man check follows the schedule says.
 4. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close, monitoring's daily report and its comparison with a replay of the same day each have a result at the session's last decision, a halted one included. The outcome match has also run at or after thirty minutes past the close. A request still in flight then, such as an order on the close the broker still holds working, is judged by a later run, which reads how far this one judged from its record.
 
@@ -1272,8 +1280,10 @@ already names. Each worker instance runs under one fixed container name, its
 component and its number, removed when it stops, so a gone container is a fact the host reports, not a guess
 from a stopped heartbeat. A send stage whose runner is alive is left to
 it, which also covers SQS handing a second instance a copy of the
-runner's message. The instance that finds that claim stores nothing. It
-reads the day's loss once and fires the stop only on a reading past it,
+runner's message. The instance that finds that claim stores no result.
+Where its read of the day's loss halts while it holds a blob S3 has not
+stored, it stores that halt, as [Who stores the stop, and when](#who-stores-the-stop-and-when)
+says. It reads the day's loss once and fires the stop only on a reading past it,
 then polls every 2 seconds for the stage's result and for whether the
 runner is gone. It returns a stored result unchanged, and it alarms once
 it has waited past 70 seconds and again each hour. It holds that alarm while the journal shows an order of the decision `Sending` or `InDoubt`, since the runner may be looking it up, for at most the stage's bound of about 520 seconds from the newest `sending` and never past the cancel cutoff less the stage's margin. Where the journal cannot be read, or holds no such order, it alarms at 70 seconds. A process built with
@@ -1819,7 +1829,7 @@ describes, and [#237](https://github.com/l3a0/ithildin-runtime/issues/237) build
 7. **Stopping drains the pool.** When the host stops the container, the loop
    stops receiving and lets each handler finish within the unit's stop
    timeout, beating while every busy handler reports, or whatever they do while the process holds a halt or a capture S3 has not stored. A loop that ends on a failure drains the same way.
-   1. A stop ends a handler's wait on the clock at once, so a handler waits that way only before it has written anything, as data's does for its decision time, and as a standby does while another call holds the decision's claim, as [How a component learns of a change](#how-a-component-learns-of-a-change) says. There are two exceptions, both in the send stage, as [Who takes over a dead send stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says: its wait on a live runner's claim, and a takeover's wait on the account's lease another handler holds. Each wait sends nothing and cancels nothing, and before it has written only the answers the journal was owed and a loss stop's firing, which a rerun finds stored and does not repeat. It stores no result, not even a halt, because a stop is no fault in the decision, and any message the handler holds returns to the queue. A check, on another instance or when this one next starts, starts the decision again where it finds no result stored for it. The price is a decision due within the stop timeout, which this instance could have finished.
+   1. A stop ends a handler's wait on the clock at once, so a handler waits that way only before it has written anything, as data's does for its decision time, and as a standby does while another call holds the decision's claim, as [How a component learns of a change](#how-a-component-learns-of-a-change) says. There are two exceptions, both in the send stage, as [Who takes over a dead send stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says: its wait on a live runner's claim, and a takeover's wait on the account's lease another handler holds. Each wait sends nothing and cancels nothing, and before it has written only the answers the journal was owed, a loss stop's firing, and, for the wait on a live runner's claim, a halt at `wait-halt.json` where its read of the day's loss halted while the process held a blob S3 has not stored. A rerun finds each stored and does not repeat it. It stores no result, not even a halt as its result, because a stop is no fault in the decision, and any message the handler holds returns to the queue. A check, on another instance or when this one next starts, starts the decision again where it finds no result stored for it. The price is a decision due within the stop timeout, which this instance could have finished.
    2. A handler that has written anything, a send stage's claim included, gets the stop timeout, apart from the two waits that item 1 names. A progress report never ends a handler on a stop, because that could fall between a broker's answer and its journal entry. `tests/test_stop_rule.py` lists the modules that wait on the clock, so a stage that adds a wait meets this rule in review.
    3. A message whose handler did not finish, or whose item ended with no
       result stored or held, returns to the queue, and an execution send stage left unfinished is taken over as [Who takes over a dead send
@@ -2132,13 +2142,50 @@ takes a two-part name whose second part is a declared strategy, so a strategy
 cannot be named `send` beside the shared stage `execution/send`.
 
 Every worker loads every strategy its deployment names, so a strategy file
-that fails to load stops every worker's stages at the start. Like a configuration key
-outside the committed list, it names the strategy and the file where the
-halt-state monitor reads it, waits for the owner, and halts new orders only.
-Execution still serves cancels and the kill switch as
+that fails to load stops every worker's stages at the start. It stops every
+process that fails to load from sending a new order, and execution's process still serves cancels and the kill switch, as
 [Every change can be undone or switched off](#every-change-can-be-undone-or-switched-off)
-says, so [#10](https://github.com/l3a0/ithildin-runtime/issues/10) builds
-execution's entry point to serve them when no strategy table can be built.
+says. On a host that process does not start on such a release, as item 2 says.
+What each process does follows.
+
+1. **Every worker but execution, and the supervisor, stop at their start.** Each
+   alarms under `A strategy file that does not load`, naming the strategy and
+   the file, and ends with 6, which its unit does not restart into. So the
+   supervisor writes no plan, and on a host no new worker starts on that release,
+   as item 2 says.
+2. **Execution's process serves the kill switch alone.** It alarms the same
+   way, then runs a receive loop with no stage that keeps the switch's pass.
+   The pass builds its broker for the plan the deployment's schedules and the
+   session table give the day, the one the supervisor would store, which
+   execution stores nowhere. The process waits for neither a stored plan nor
+   the local release file, and it sends nothing. On a host its unit still
+   waits for that file, because the unit runs the image the file names, and
+   the supervisor writes no such file on this release. So on a host no worker
+   starts on it. Workers the machine released earlier in the session run on
+   with no supervisor and may send orders, so the supervisor's alarm says to
+   pull the kill switch at once and clear it once a start of the supervisor's
+   unit writes the local release file again, which a start that fails leaves
+   as it was. The pull's output says whether
+   anything served it, and the alarm gives the owner's step. The process
+   serves the switch on a host only where its own read of the files fails and the
+   supervisor's did not. [#661](https://github.com/l3a0/ithildin-runtime/issues/661)
+   holds starting execution on such a release.
+3. **The switch's blobs name each file's own hash.** Each header names, for each
+   strategy the deployment names, the SHA-256 of its file's bytes, which is the
+   strategy's configuration hash where the file loads, and the SHA-256 of no
+   bytes where the file cannot be read.
+
+A release whose strategy files load ends it, and the halt's row in
+[Halts and drills](halts-and-drills.md#alarms-of-the-supervisor-and-the-commands)
+says when that takes effect. CI loads every tracked strategy
+file and builds every environment's table for every worker and the supervisor,
+so such a file reaches a machine only where CI was bypassed, and the drill runs
+in CI alone, as [Alarms of the supervisor and the
+commands](halts-and-drills.md#alarms-of-the-supervisor-and-the-commands) says.
+The price is that the start's
+lookups of what an earlier session left do not run either, because they are the
+supervisor's to page on and the supervisor is down too, so the kill switch's own
+lookup of an order in doubt is the one that runs.
 
 A file that loads can still hold a section its module refuses. That section
 halts the module's stage at each decision, with the reason stored as the
@@ -3212,7 +3259,7 @@ A job that consumes broker messages, the journal or captured data halts with the
 4. **An automatic restart, reschedule or scale step is capped, recorded and reported, a halt is never a failure to heal, and a missing reading leads to no step at all.** Farcic's self-healing at the level of the system restarts a failed process or scales a service by its response time. He warns that recovery often needs a person to find the cause, so a notification goes with it (DT p. 302). He finds a bare redeploy incomplete, because someone needs to be notified and what came before the failure examined (DT p. 263). His redeploy brings back the release that ran before the failure and builds nothing (DT p. 331), while Docker's `always` policy restarts a container without limit (DT p. 345). The subsections after this list, from [Automatic restarts: which release a restart starts](#automatic-restarts-which-release-a-restart-starts) to [Automatic restarts: the switch that turns healing off](#automatic-restarts-the-switch-that-turns-healing-off), say how this rule applies.
 5. **Every component's log lines leave its machine as structured records, into one place that can be searched, no log write waits on that place, and the journal is never one of them.** Farcic finds a service's logs spread over several files and several servers, and gathers them into one store that can be searched (DT p. 349, p. 350, p. 362). The machine keeps no state, so a log kept there is lost with it. Here each component writes structured lines, those a decision led to carrying its id under [Monitoring answers whether there is a problem first](#monitoring-answers-whether-there-is-a-problem-first), through a bounded buffer that drops and counts what it cannot write rather than wait, under that section's rule that every queue and buffer states its bound. A stalled log pipeline then never stalls the order path, which [Keep the order path isolated](#keep-the-order-path-isolated) lets monitoring fail without. The buffer's fill and the shipping lag alarm under the first monitors' heartbeat at 75% of the buffer's bound, under [Design ahead](#design-ahead-and-write-down-where-the-build-stops), below the point where a line drops. Lines still in the buffer at a crash go with the process, and the buffer's bound caps how many. Comparing lines written with lines received waits for real use, and [#32](https://github.com/l3a0/ithildin-runtime/issues/32) holds the deferral. The price is that a line lost after the buffer goes unnoticed until an incident looks for it. The log store sits in the environment's own cloud account, a component's credential for it can only write, under the component's own prefix, and only the owner and the operator read it, and no line from any component carries a credential, token or account number. The lines are diagnostic data, with the owner and end date the data-cost rule below gives them. The journal and captured data are recorded facts with their own stores, so no log pipeline, retention rule or cleanup reaches them.
 
-The faults this group adds to the list in [Faults are expected](#faults-are-expected-and-the-platform-checks-itself-while-it-runs) inject its failures at run time. The failures that happen at deploy time, which are a Startup check that fails on a new release, a deployment state that cannot be read, a drift the check reports and an infrastructure change rolled back and forward, each have a CI test and a drill on the paper host under the charter's Release table. The restart cap and a crash loop slower than its window run under the host's real supervisor, as [#32](https://github.com/l3a0/ithildin-runtime/issues/32) builds, and every alarm the group adds has a drill.
+The faults this group adds to the list in [Faults are expected](#faults-are-expected-and-the-platform-checks-itself-while-it-runs) inject its failures at run time. The failures that happen at deploy time, which are a Startup check that fails on a new release, a deployment state that cannot be read, a drift the check reports and an infrastructure change rolled back and forward, each have a CI test and a drill on the paper host under the charter's Release table. The restart cap and a crash loop slower than its window run under the host's real supervisor, as [#648](https://github.com/l3a0/ithildin-runtime/issues/648) builds for the cap and [#32](https://github.com/l3a0/ithildin-runtime/issues/32) keeps for the slow loop, and every alarm the group adds has a drill.
 
 #### Infrastructure code: what it declares
 
@@ -3283,7 +3330,7 @@ The one exception is the VM change credential on paper and live, which may chang
 
 On shadow the apply credential makes these changes, and shadow's journal holds simulated fills only, which is the accepted price.
 
-The guard behind these refusals sits where the role it binds cannot edit it. A check on every plan refuses any such change whether or not the store's block is still in the code. [#32](https://github.com/l3a0/ithildin-runtime/issues/32) holds how both are built and tested.
+The guard behind these refusals sits where the role it binds cannot edit it. A check on every plan refuses any such change whether or not the store's block is still in the code. [#656](https://github.com/l3a0/ithildin-runtime/issues/656) holds how the guard is built and tested, and [#654](https://github.com/l3a0/ithildin-runtime/issues/654) holds the check on every plan.
 
 #### Infrastructure code: what the operator may do
 
@@ -3339,11 +3386,11 @@ An execution restart that cannot confirm its digest serves nothing and pages the
 
 #### Automatic restarts: how restarts are counted
 
-One implementation counts each component's restarts in a written window, and [#32](https://github.com/l3a0/ithildin-runtime/issues/32) holds which implementation it is, for every component but capture and execution, which [Automatic restarts: the two components that keep on past their cap](#automatic-restarts-the-two-components-that-keep-on-past-their-cap) covers.
+One implementation counts each component's restarts over the session, for every component but capture and execution, which [Automatic restarts: the two components that keep on past their cap](#automatic-restarts-the-two-components-that-keep-on-past-their-cap) covers. It is the host's failure handler, which reads each instance's count from systemd each time a unit fails, as [What reaching a component's restart cap does](architecture/07-deployment.md#what-reaching-a-components-restart-cap-does) says, and [#648](https://github.com/l3a0/ithildin-runtime/issues/648) builds it.
 
 1. The count runs across a component's instances.
 2. One instance past its own limit, execution's and capture's apart, is taken out and alarms while the others carry on.
-3. The cap is reached when the count across instances reaches it or no instance is healthy.
+3. The cap is reached when the count across instances passes it, or when no instance runs and one is down, as [What reaching a component's restart cap does](architecture/07-deployment.md#what-reaching-a-components-restart-cap-does) says.
 4. The cap of N lets the Nth restart run, and the crash after it is the one that reaches the cap.
 
 Each component's class under this rule is written down, and a component with no written class counts as one the order path depends on. The replay harness's restarter is a stand-in under [The code holds its own rules](#the-code-holds-its-own-rules-and-every-check-runs-in-production), so a crash's outcome has one definition.
@@ -4887,6 +4934,10 @@ This section lists every decision made on the project, oldest first, one heading
 
 5. Settled in the build of [#597](https://github.com/l3a0/ithildin-runtime/issues/597): data's standby and execution's read after the close share one function, `stand_by` in `core/stages.py`, and its claim holds a token and names no runner. Turned down: naming the runner, as the send stage's claim does, which would let a standby tell at once that a holder's process was restarted. That would move the reading of the host's stop records into `core`, and data's containers would need the runner's facts, which only execution's read today, to save one handoff after a restart. The price is that a restarted process finds its own earlier claim and waits one handoff, a minute for a data decision, and for the close the close's handoff on the close's result and the daily report, while the run's stop does not move. [The plan audit](https://github.com/l3a0/ithildin-runtime/issues/597#issuecomment-7553341184), and [the owner's question](https://github.com/l3a0/ithildin-runtime/issues/597#issuecomment-7531846671). Governs: `### How a component learns of a change` in design.md, and `stand_by` in `src/ithildinruntime/core/stages.py`.
 6. The owner ruled that execution's standby on the read after the close waits 5 minutes past the close and `READ_AFTER`, `HANDOFF`, before it claims again and reads the account in place of a claim's holder that died or is slow. The metric was the slowest account read the broker allows. Alpaca's calls each end within 20 seconds, so the close's five reads may take 100 seconds, and 5 minutes is three times that. Turned down: data's 60 seconds, under which a paper read slower than a minute reads a second time and pages. The price is that a holder that dies makes the close's result, and the daily report that reads it, 5 minutes later, while the run's stop does not move. [The ruling](https://github.com/l3a0/ithildin-runtime/issues/597#issuecomment-7556973365) Governs: `### Strategies, schedules and decisions` in design.md, and `HANDOFF` in `src/ithildinruntime/execution/close.py`.
+
+7. The owner ruled that an execution instance waiting on another's claim on a send stores a halt of its own beside the decision's send result, where its read of the day's loss halts while it holds a blob S3 has not stored, and that the supervisor's stop waits for each blob that halt names. It is written through `Storage.hold_create`, so a refused one is held and retried as the firing is. The owner chose option A of [#641](https://github.com/l3a0/ithildin-runtime/issues/641), as [the ruling on #641](https://github.com/l3a0/ithildin-runtime/issues/641#issuecomment-7565020914) records. The metric was whether a morning after a firing that did land needs `ithildin halt clear` on top of `ithildin stop clear`. Turned down: storing the run's halt, which needs no new key but leaves the run halted once the firing lands, so the next morning needs both clears, and resting on the pages alone, which needs a person to act before the next session's start. The price is a new key, `wait-halt.json`, and a read of it for each send decision when the stop is otherwise ready or the run stalls. Three cases still leave a firing with no wait, as [Who stores the stop, and when](#who-stores-the-stop-and-when) lists, and the pages cover them. Governs: `#### Who stores the stop, and when`, `### Rule 9, fifth item: who takes over a dead send stage` and `### How a component learns of a change` in design.md, `### When the run stops` and `#### Prepare, once per decision` in architecture/06-runtime.md, the stall row in halts-and-drills.md, the exit-4 row of what-a-person-runs.md, the key table in architecture/08-crosscutting-concepts.md, `wait_halt_key` in `core/keys.py`, `SendStage._wait_halt` in `execution/send.py`, `Supervisor._watch` in `runtime/supervisor/__init__.py`, and `Marks` in `runtime/supervisor/marks.py`.
+
+8. The owner accepted that root on the shadow and paper VM may reach `ithildin halt clear` through the process roles it assumes to hand each container its credential, answering "Accept" to the recommendation in round 1 of the review of [PR #669](https://github.com/l3a0/ithildin-runtime/pull/669). The metric was whether the restart cap's handler adds reach the host lacked. Root on the VM already holds every process's credential, and on live a clear releases nothing without the owner's release blob. This settles [#648](https://github.com/l3a0/ithildin-runtime/issues/648)'s ask for a test that tries a clear with the halt writer's credential and expects it refused: the VM's own grant creates only a run's halt and its cap records, and its reach through the roles it assumes is accepted rather than refused. Turned down: a host role that assumes no other, which needs a second instance profile. The price is that a host taken over can clear a halt on shadow and paper. [The ruling](https://github.com/l3a0/ithildin-runtime/issues/648#issuecomment-7570210565). Governs: `#### What reaching a component's restart cap does` in docs/architecture/07-deployment.md.
 
 ### 2026-12-10
 

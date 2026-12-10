@@ -100,6 +100,12 @@ class Table:
 
     Each row is listed after every stage it reads, because the replay and
     test 1 run the rows one at a time in that order.
+
+    A table with no stages at all may still hear control blobs. It is the one
+    execution runs when the deployment's strategy files do not load, which
+    serves the account's kill switch alone, as `runtime.deployment.switch_table`
+    says. A table with stages refuses a component that hears a blob and runs
+    none of them.
     """
 
     stages: tuple[Stage, ...]
@@ -160,7 +166,7 @@ class Table:
                 if name not in by_name:
                     raise ValueError(f"stage {stage.name} follows {name}, which no row declares")
         for heard in self.hears:
-            if heard.component not in {s.component for s in stages}:
+            if stages and heard.component not in {s.component for s in stages}:
                 raise ValueError(f"{heard.component} hears a blob and runs no stage")
         object.__setattr__(self, "_by_name", by_name)
         self._refuse_cycles()
