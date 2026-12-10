@@ -114,7 +114,7 @@ BREAKER_TWICE = Kind(
 BUDGET_NEAR = Kind(
     "execution.budget-near",
     _ORDER,
-    "Broker requests pass 75% of a process's share",
+    "Broker requests on one bucket pass 75% of that bucket's share",
     STATUS,
     Clears.BY_MODE,
 )

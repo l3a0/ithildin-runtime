@@ -130,8 +130,8 @@ def test_a_changed_figure_reaches_every_scene_that_quotes_it() -> None:
     assert shares.title == "How the account's 400 a minute are shared"
     assert {"reserve: 100", "orders: 120", "suite 24", "75%: 300"} <= set(_labels(shares))
     assert _labels(shares).count("33") == 3 and _labels(shares).count("40") == 3
-    assert "With every bucket's 12 tokens, the shares add to 295, under 300." in _labels(shares)
-    assert "80% of its share:\nthe process pages" in _labels(r.alarm(made_up))
+    assert "The shares and every bucket's 12 tokens add to 295, under 300." in _labels(shares)
+    assert "80% of the bucket's share:\nthe process pages" in _labels(r.alarm(made_up))
 
 
 # --- Words ---------------------------------------------------------------------
@@ -172,7 +172,7 @@ def test_the_sharing_scene_says_these_words_in_this_order() -> None:
         "20",
         "instance 3",
         "Each instance takes 16 of the reserve and 20 of the orders, rounded down.",
-        "With every bucket's 4 tokens, the shares add to 148, under 150.",
+        "The shares and every bucket's 4 tokens add to 148, under 150.",
     ]
 
 
@@ -181,9 +181,9 @@ def test_the_alarm_scene_says_these_words_in_this_order() -> None:
     assert scene.title == "When a process pages, and when a request waits"
     assert _labels(scene) == [
         "none",
-        "its share",
-        "its requests in a minute",
-        "75% of its share:\nthe process pages",
+        "the bucket's share",
+        "its requests on the bucket in a minute",
+        "75% of the bucket's share:\nthe process pages",
         "a request waits for its token inside\nits call's deadline, and one whose\n"
         "token comes too late is never sent",
     ]
@@ -192,10 +192,16 @@ def test_the_alarm_scene_says_these_words_in_this_order() -> None:
 # --- Colours -------------------------------------------------------------------
 
 
+def test_no_bucket_draws_more_tokens_than_it_holds() -> None:
+    buckets = r.buckets(FOUND)
+    for tag in ("reserve", "orders"):
+        assert 0 < len(_step(buckets, f"{tag}-tokens").x) <= FOUND.cap, tag
+
+
 def test_each_mark_carries_the_ink_its_meaning_calls_for() -> None:
     buckets, shares, alarm = r.buckets(FOUND), r.sharing(FOUND), r.alarm(FOUND)
     assert _step(buckets, "reserve-tokens").color == ACCENT
-    assert _step(buckets, "orders-tokens").color == ACCENT
+    assert _step(buckets, "orders-tokens").color == INK
     assert _step(buckets, "empty").color == LOST
     assert (
         _label(buckets, "empty: it waits\ninside its call's\ndeadline, or is\nnever sent").color

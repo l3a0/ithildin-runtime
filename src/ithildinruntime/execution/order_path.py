@@ -3974,6 +3974,8 @@ def row_answer(
     if said is Outcome.NOT_FOUND:
         return entry("is answered with no such order", raw, False, came)
     if said not in (Outcome.ACCEPTED, Outcome.REJECTED):
+        if said is Outcome.NOT_SENT and not lookup and held_back() is not None:
+            return entry(f"was not sent: {HELD_BACK}", raw, False, came, lost=True)
         return entry(f"is answered {_outcome(said)}", raw, False, came, lost=True)
     if copy is None:
         if said is Outcome.ACCEPTED:

@@ -21,7 +21,11 @@ module builds it in six parts.
    bucket holds no lock the other needs.
 3. **The bucket follows the caller.** A thread sets the reserve with
    `reserved` for the calls of a cancel or a stop, and every other request
-   draws on orders. `reserving` marks a method that runs under it.
+   draws on orders. `reserving` marks a method that runs under it. Only a
+   submit or a cancel waits on the reserve. A read there takes a token the
+   reserve holds now, or else draws on orders, so no lookup queues ahead of a
+   cancel, and a cancel on the reserve waits at most one token's refill, which
+   `test_request_budget.py` holds under the 5 seconds a cancel may wait.
 4. **A wait counts inside the call's deadline.** `Budget.take` is handed
    the seconds the call has left, and a request whose token would come too
    late is held back, never sent, by raising `HeldBack` before it waits. A
@@ -33,8 +37,10 @@ module builds it in six parts.
    adapter does as each of its calls starts. So the order path can say that
    the budget held a submit or a cancel back, and the broker's breaker can
    count such a call nowhere.
-6. **Two pages.** A process whose requests in a minute pass `NEAR_SHARE` of
-   its share pages once as it passes, and again only after it falls back. A
+6. **Two pages.** A process whose requests in a minute on either bucket pass
+   `NEAR_SHARE` of that bucket's share pages once as they pass, and again only
+   after they fall back. One bucket alone never reaches 75% of both shares
+   together, so each bucket is counted on its own. A
    429 pages each time, naming the call and the count. Each page's cause is
    scoped by the process alone, so the pager's hold collapses a flood.
 """
@@ -50,12 +56,14 @@ from functools import wraps
 
 from .alarms import Alarm, Kind
 from .ports import Clock
+from .runs import KILL_SWITCH_CANCELS
 
 __all__ = [
     "LIMIT",
     "NEAR_SHARE",
     "ORDERS",
     "ORDERS_LANE",
+    "LOST_PASS_ORDERS",
     "PASS_ORDERS",
     "PLANNED",
     "REQUEST_TIME",
@@ -98,8 +106,10 @@ NEAR_SHARE = 0.75
 # timeout and read timeout together, which tests/test_request_budget.py holds it to.
 REQUEST_TIME = 15.0
 # The most open orders one pass of the kill switch serves from an empty reserve within
-# `core.CANCEL_LIMIT`, at three instances, its reads and lookups included.
-PASS_ORDERS = 14
+# `core.CANCEL_LIMIT`, at three instances, its reads and lookups included, where the broker
+# answers each cancel. Where it loses every answer, `LOST_PASS_ORDERS` fit.
+PASS_ORDERS = 7
+LOST_PASS_ORDERS = 3
 
 ORDERS_LANE = "orders"
 RESERVE_LANE = "reserve"
@@ -140,13 +150,19 @@ def planned(instances: int) -> int:
     return instances * (each.total + each.buckets * TOKENS) + SUITE + TOKENS
 
 
-def pass_requests(open_orders: int) -> int:
+def pass_requests(open_orders: int, *, lost: bool = False) -> int:
     """The requests one pass of the kill switch makes at most over `open_orders` open orders.
 
-    It reads the open orders, may read the order list for a takeover of the
-    lease, and sends each cancel, whose lost answer is looked up once.
+    Three are the pass's own: its read of the open orders, a read of the order
+    list for a takeover of the lease, and its second read once it has sent a
+    cancel. Each order then takes two to settle where it is in doubt, finding
+    it and looking it up, its cancel, and one lookup where the second read no
+    longer lists it. Where the broker loses each cancel's answer, `lost`, the
+    pass looks each up and sends it again, up to `KILL_SWITCH_CANCELS` cancels.
     """
-    return 2 + 2 * open_orders
+    sends = KILL_SWITCH_CANCELS if lost else 1
+    looked = sends if lost else 0
+    return 3 + (2 + sends + looked + 1) * open_orders
 
 
 class HeldBack(Exception):
@@ -215,6 +231,15 @@ class _Bucket:
         # one reads no clock.
         self._at: float | None = None
         self._lock = threading.Lock()
+        # When each request this bucket served in the last minute left, oldest first, and
+        # whether that count is past `NEAR_SHARE` of its share.
+        self.sent: list[float] = []
+        self.over = False
+
+    @property
+    def threshold(self) -> float:
+        """The requests in a minute on this bucket past which its process pages."""
+        return NEAR_SHARE * self.per_minute
 
     def reserve(self, now: float, left: float, room: float) -> float | None:
         """The seconds until a token comes, reserved, or `None` where it comes too late.
@@ -230,6 +255,17 @@ class _Bucket:
                 return None
             self._tokens -= 1.0
             return wait
+
+    def free(self, now: float) -> bool:
+        """Take a token only where one is held now, so the request waits for nothing here."""
+        with self._lock:
+            assert self._at is not None, "a bucket is started before its first token"
+            self._tokens = min(float(TOKENS), self._tokens + (now - self._at) * self._rate)
+            self._at = now
+            if self._tokens < 1.0:
+                return False
+            self._tokens -= 1.0
+            return True
 
 
 class Budget:
@@ -267,13 +303,7 @@ class Budget:
         # When each request of the last minute left, oldest first.
         self._sent: list[float] = []
         self._lock = threading.Lock()
-        self._over = False
         self._thread = threading.local()
-
-    @property
-    def threshold(self) -> float:
-        """The requests in a minute past which the process pages."""
-        return NEAR_SHARE * self.share.total
 
     def take(self, call: str, left: float, *, moves: bool) -> None:
         """Take a token for one request of `call`, waiting for it, or raise `HeldBack`.
@@ -289,6 +319,16 @@ class Budget:
             for each in (self.orders, self.reserve):
                 if each is not None and each._at is None:
                     each._at = now
+        if bucket is self.reserve and not moves:
+            # A read never waits on the reserve, so no read queues ahead of a cancel there, and
+            # a cancel waits at most one token's refill. A read the reserve cannot serve at once
+            # draws on orders.
+            if bucket.free(now):
+                _local.held = None
+                self._thread.until = now
+                self._count(now, bucket)
+                return
+            bucket = self.orders
         wait = bucket.reserve(now, left, REQUEST_TIME if moves else 0.0)
         if wait is None:
             _local.held = (
@@ -301,7 +341,7 @@ class Budget:
         self._thread.until = now + wait
         if wait > 0:
             self._pause(wait)
-        self._count(now + wait)
+        self._count(now + wait, bucket)
 
     def rate_limited(self, call: str) -> None:
         """Page that the broker answered `call` with a 429, naming this minute's count."""
@@ -325,24 +365,29 @@ class Budget:
     def _now(self) -> float:
         return max(self._clock.monotonic(), getattr(self._thread, "until", float("-inf")))
 
-    def _count(self, at: float) -> None:
+    def _count(self, at: float, bucket: _Bucket) -> None:
+        # Each bucket pages on its own count, since one bucket alone never reaches 75% of the
+        # two together: it serves at most its share and its tokens in a minute.
         with self._lock:
             bisect.insort(self._sent, at)
             self._drop(at)
-            count = len(self._sent)
-            crossed = count > self.threshold and not self._over
-            self._over = count > self.threshold
+            bisect.insort(bucket.sent, at)
+            _drop(bucket.sent, at)
+            count = len(bucket.sent)
+            crossed = count > bucket.threshold and not bucket.over
+            bucket.over = count > bucket.threshold
         if crossed:
             self._page(
                 self._near(
-                    f"{self.process} sent {count} requests to the broker in the last minute, "
-                    f"past {NEAR_SHARE:.0%} of its share of {self.share.total} a minute",
+                    f"{self.process} sent {count} requests on its {bucket.name} bucket in the "
+                    f"last minute, past {NEAR_SHARE:.0%} of that bucket's share of "
+                    f"{bucket.per_minute} a minute",
                     scope=self.process,
                 )
             )
 
     def _drop(self, now: float) -> None:
-        del self._sent[: bisect.bisect_right(self._sent, now - _MINUTE)]
+        _drop(self._sent, now)
 
     def _page(self, alarm: Alarm) -> None:
         # A page that cannot be sent changes no request, and the account's alarm says so itself.
@@ -350,3 +395,8 @@ class Budget:
             self._alarm(alarm)
         except Exception:
             return
+
+
+def _drop(sent: list[float], now: float) -> None:
+    """Drop the times of `sent` more than a minute before `now`."""
+    del sent[: bisect.bisect_right(sent, now - _MINUTE)]

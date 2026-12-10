@@ -255,6 +255,9 @@ def test_a_malformed_strategy_file_halts_new_orders_and_its_switch_still_cancels
 
     assert _until(done)
     assert made.states() == {first: "Cancelled", second: "Cancelled"}
+    # The kill switch alone holds an instance's share, and its pass drew on the reserve (#510).
+    assert worker.budget is not None
+    assert worker.budget.reserve is not None and worker.budget.count() > 0
     loop.stop()
     thread.join(10)
     assert not thread.is_alive() and failures == []

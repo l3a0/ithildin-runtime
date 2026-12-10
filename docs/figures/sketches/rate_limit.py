@@ -14,7 +14,7 @@ style of the blog's sketch notes with :mod:`ithildincore.whiteboard`.
    shares of it, the line at 75% of it, and each instance's shares, rounded
    down.
 3. :func:`alarm`, "When a process pages, and when a request waits": one
-   process's requests against its share, the page at the doc's threshold, and
+   bucket's requests against its share, the page at the doc's threshold, and
    a request that waits for its token inside its call's deadline.
 
 Scenes 1 and 3 are schematic. Their shapes, their token counts and how far the
@@ -95,7 +95,9 @@ def figures(doc: Path = DOC) -> Figures:
     # An image's alt text quotes the sketches' own labels, so it is dropped:
     # a figure read from it would be the sketch quoting itself.
     section = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text[start : end if end != -1 else None])
-    limit = int(_find(r"splits the account's (\d+) requests a minute", section, "the limit")[1])
+    limit = int(
+        _find(r"How the account's (\d+) requests a minute are shared", section, "the limit")[1]
+    )
     instances = _WORDS[_find(r"share, for (\w+) instances", section, "the instances")[1]]
     reserve_row = _find(
         r"\| The reserve \| A quarter, (\d+) a minute \| (\d+) a minute, rounded down \|",
@@ -129,7 +131,7 @@ def figures(doc: Path = DOC) -> Figures:
         reserve_each=int(reserve_row[2]),
         orders_each=int(orders_row[2]),
         cap=cap,
-        alarm_percent=int(_find(r"pass (\d+)% of its share", section, "the alarm")[1]),
+        alarm_percent=int(_find(r"pass (\d+)% of that bucket's share", section, "the alarm")[1]),
         planned=int(sums[7]),
         in_all=int(sums[6]),
     )
@@ -191,7 +193,15 @@ def _row(
     cap = lip - 0.2
     steps: list[Stroke | Label] = [
         stroke(f"{tag}-bucket", _bucket(floor, lip), frames=6),
-        stroke(f"{tag}-tokens", _tokens(floor, tokens), color=ACCENT, dots=8, frames=3),
+        # The reserve's tokens take the reserve's berry and the orders' take ink, as in the
+        # first sketch.
+        stroke(
+            f"{tag}-tokens",
+            _tokens(floor, tokens),
+            color=ACCENT if tag == "reserve" else INK,
+            dots=8,
+            frames=2,
+        ),
         Label(name, sum(LIP) / 2, floor - 0.34, names=f"{tag}-bucket", ha="center", size=12),
         stroke(
             f"{tag}-refill",
@@ -269,7 +279,7 @@ def buckets(found: Figures | None = None) -> Scene:
     steps = _row(
         "reserve",
         "cancels, a takeover,\nthe kill switch, the\nstart, and their reads",
-        6,
+        3,
         "goes to the broker",
         "the reserve",
         notes=True,
@@ -278,7 +288,7 @@ def buckets(found: Figures | None = None) -> Scene:
     steps += _row(
         "orders",
         "new orders and\nevery other read",
-        8,
+        4,
         "goes to the broker",
         "orders and lookups",
         notes=False,
@@ -416,7 +426,7 @@ def sharing(found: Figures | None = None) -> Scene:
             size=11,
         ),
         Label(
-            f"With every bucket's {f.cap} tokens, the shares add to {f.in_all}, under {f.planned}.",
+            f"The shares and every bucket's {f.cap} tokens add to {f.in_all}, under {f.planned}.",
             BAR_X,
             0.24,
             names="i2-orders",
@@ -431,9 +441,9 @@ def sharing(found: Figures | None = None) -> Scene:
 
 # --- One process's alarm ---------------------------------------------------------
 
-#: The gauge runs from no requests to the process's share, and the alarm sits
+#: The gauge runs from no requests to one bucket's share, and the alarm sits
 #: at this fraction of it. The level drawn past the alarm is illustrative.
-GAUGE = (0.8, 8.8)
+GAUGE = (0.8, 8.3)
 GAUGE_Y = 2.2
 LEVEL = 0.83
 
@@ -443,7 +453,7 @@ def _at(fraction: float) -> float:
 
 
 def alarm(found: Figures | None = None) -> Scene:
-    """One process's requests against its share, its page and a request's wait."""
+    """One bucket's requests against its share, the process's page and a request's wait."""
     percent = (found or figures()).alarm_percent
     alarm_x, level_x = _at(percent / 100), _at(LEVEL)
     steps: list[Stroke | Label] = [
@@ -460,7 +470,7 @@ def alarm(found: Figures | None = None) -> Scene:
             width=2.6,
             frames=2,
         ),
-        Label("its share", GAUGE[1], GAUGE_Y - 0.64, names="share", ha="center", size=12),
+        Label("the bucket's share", GAUGE[1], GAUGE_Y - 0.64, names="share", ha="center", size=12),
         stroke(
             "level",
             line([(GAUGE[0], GAUGE_Y), (level_x, GAUGE_Y)], per_unit=8),
@@ -469,7 +479,7 @@ def alarm(found: Figures | None = None) -> Scene:
             frames=8,
         ),
         Label(
-            "its requests in a minute",
+            "its requests on the bucket in a minute",
             GAUGE[0],
             GAUGE_Y + 0.52,
             names="level",
@@ -484,7 +494,7 @@ def alarm(found: Figures | None = None) -> Scene:
             frames=3,
         ),
         Label(
-            f"{percent}% of its share:\nthe process pages",
+            f"{percent}% of the bucket's share:\nthe process pages",
             alarm_x,
             GAUGE_Y + 1.3,
             names="alarm",

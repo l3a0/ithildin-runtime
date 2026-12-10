@@ -663,6 +663,22 @@ class SwitchWorker:
             mode=mode,
             runner=runner,
         )
+        # The kill switch alone still calls the account in an instance's place, so it holds an
+        # instance's share, and a 429 on its cancels pages as on any instance's.
+        self.budget: Budget | None = None
+        if _budgeted(mode):
+            from .units import INSTANCES
+
+            named = runner.container if runner is not None and runner.container else None
+            self.budget = Budget(
+                clock,
+                instance_share(len(INSTANCES)),
+                process=named or "execution with the kill switch alone",
+                pause=pause,
+                alarm=lambda alarm: self.account.alarm(alarm, lambda: None),
+                near=BUDGET_NEAR,
+                refused=RATE_LIMITED,
+            )
         brokers = _brokers(
             mode,
             store,
@@ -674,6 +690,7 @@ class SwitchWorker:
             Faults(),
             key=key,
             alarm=lambda alarm: self.account.alarm(alarm, lambda: None),
+            budget=self.budget,
         )
         self.switch = KillSwitch(
             self.account,

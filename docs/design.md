@@ -2895,7 +2895,7 @@ SHA-256, read in place outside this repository.
 
 ## Data structures
 
-This section names the formal data structure behind each part and says why it fits, and it marks four upgrades. Each structure is named for what it is, so a reader can look up its known properties rather than reverse them from the prose.
+This section names the formal data structure behind each part and says why it fits, and it marks three upgrades. Each structure is named for what it is, so a reader can look up its known properties rather than reverse them from the prose.
 
 **Table:** The formal structure behind each part
 
@@ -2912,9 +2912,9 @@ This section names the formal data structure behind each part and says why it fi
 | Each component's queue | An at-least-once work queue with competing consumers | Events are only hints and the state lives in the keys, so the queue needs no ordering and any free instance can take an item |
 | An order's lifecycle | A finite state machine whose transitions are journal entries | Each move is recorded before it happens, so replay reaches the same state |
 | The stages within a decision | A directed acyclic graph of stages, declared in one table in `runtime` | One declaration drives both the event routes and the order stages wait in |
-| The broker's request budget, an upgrade | Two token buckets per process that calls the account, one for its share of orders and other lookups and one for its share of the reserve for cancels, the kill switch's pass, a takeover and execution's start, and every read and lookup those need | It refills continuously rather than at a minute's edge, so a burst cannot spend a minute's share in a second, and a refused request knows how long to wait |
+| The broker's request budget | Two token buckets per execution instance, and one for the contract-suite run, one for its share of orders and other lookups and one for its share of the reserve for cancels, the kill switch's pass, a takeover and execution's start, and every read and lookup those need | It refills continuously rather than at a minute's edge, so a burst cannot spend a minute's share in a second, and a refused request knows how long to wait |
 
-The four upgrades are this doc's proposal for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11), as the rules they sit in say. Five structures were weighed and turned down, as the register records: a Merkle tree for the journal, CRDTs, a consensus log, an ordered queue per account, and a Bloom filter for duplicate fills.
+The three upgrades are this doc's proposal for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11), as the rules they sit in say, and the request budget is built under [#510](https://github.com/l3a0/ithildin-runtime/issues/510). Five structures were weighed and turned down, as the register records: a Merkle tree for the journal, CRDTs, a consensus log, an ordered queue per account, and a Bloom filter for duplicate fills.
 
 ## Design principles
 

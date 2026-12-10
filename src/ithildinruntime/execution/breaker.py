@@ -13,10 +13,12 @@ releases` give the rules, and this module builds them in six parts.
    retries of `Tries` or `core.Storage` give up, and a `Conflict` counts
    nowhere, since two instances write one journal all day. `failed` says which
    answers count. A call that passes while a breaker is open closes nothing.
-   A call that the request budget held back a request of, `core.budget`,
-   reached no broker, so it counts nowhere and clears nothing, and a flood
-   the budget absorbs opens no breaker. A refusal of new work comes before
-   any call, so it takes no token from the budget.
+   A call any of whose requests the request budget, `core.budget`, held back
+   is not recorded, so it counts nowhere and clears nothing, and a flood the
+   budget absorbs opens no breaker. A paged read whose first page the broker
+   answered is not recorded either, which leaves the breaker as it was. A
+   refusal of new work comes before any call, so it takes no token from the
+   budget.
 2. **A page at each opening**, `BREAKER_OPEN`, which leaves by the forwarder.
 3. **A refusal of new work, as a `Halt`.** `Breakers.check` runs where a
    decision would start new work: recover, the send stage once its claim is

@@ -22,6 +22,7 @@ import pytest
 from ithildinruntime.core import CANCEL_LIMIT, BrokerUnavailable, Mode, Outcome
 from ithildinruntime.core.budget import (
     LIMIT,
+    LOST_PASS_ORDERS,
     NEAR_SHARE,
     ORDERS,
     ORDERS_LANE,
@@ -56,7 +57,7 @@ from ithildinruntime.execution.brokers.alpaca import (
     AlpacaBroker,
     Reply,
 )
-from ithildinruntime.execution.order_path import HELD_BACK, cancel_entry
+from ithildinruntime.execution.order_path import HELD_BACK, cancel_entry, row_answer
 from ithildinruntime.journal import AbandonedEntry, CancelAnswerEntry
 from ithildinruntime.monitoring import load
 from ithildinruntime.runtime import units
@@ -133,7 +134,7 @@ def test_1_each_bucket_starts_empty_refills_at_its_share_and_holds_at_most_its_t
     clock = Clock(AT)
     made = budget(clock, Share(60, 30))
     with reserved():
-        made.take("cancel", 20.0, moves=False)
+        made.take("cancel", 20.0, moves=True)
     # Each starts empty, so the reserve's first token comes after 2 seconds at 30 a minute,
     # and the orders bucket, its own, had only those 2 seconds of 60 a minute.
     assert clock.waits == [2.0]
@@ -171,9 +172,19 @@ def test_2_every_share_and_token_adds_to_at_most_75_percent_of_the_limit_at_two_
     assert planned(3) == 3 * (20 + 16 + 2 * TOKENS) + SUITE + TOKENS == 148
     assert planned(2) <= PLANNED and planned(3) <= PLANNED
     # A fourth instance breaks the sum, so a layout past three changes the figures first.
-    assert planned(4) > PLANNED
+    assert planned(4) == 156 > PLANNED
     assert instance_share(2) == Share(ORDERS // 2, RESERVE // 2) == Share(30, 25)
     assert instance_share(3) == Share(20, 16)
+
+
+def test_7_drill_rests_busiest_minute_fits_an_instances_share_at_three() -> None:
+    """05-building-blocks.md quotes this minute: recover, the send stage and one sync pass."""
+    account_read = 5
+    busiest = account_read + account_read + 2 + account_read
+    assert busiest == 17 <= instance_share(3).orders == 20
+    text = BUILDING_BLOCKS.read_text()
+    assert "which is 17 requests against its 20 a minute at three instances" in text
+    assert "A fourth instance would bring the sum to 156" in text
 
 
 def test_every_429_pages_naming_the_call_under_one_cause_for_the_process() -> None:
@@ -361,6 +372,82 @@ def test_6_a_sync_read_draws_on_orders_while_a_cancel_on_another_thread_draws_on
     assert seen == {"sync": ORDERS_LANE, "cancel": RESERVE_LANE}
 
 
+@pytest.mark.parametrize("instances", [2, 3])
+def test_6_lookups_on_the_reserve_never_queue_ahead_of_a_cancel(instances: int) -> None:
+    """The sync's and the start's lookups draw on the reserve beside the kill switch's pass.
+
+    Back to back they once took every token a cancel was waiting for, so the cancel was held
+    back and the switch spent its limit of cancels having sent nothing.
+    """
+    clock = Clock(AT)
+    claimed, leave = threading.Semaphore(0), threading.Event()
+
+    def pause(seconds: float) -> None:
+        # Each lookup holds its claim and waits on its own thread, so the claims stand
+        # together ahead of the cancel.
+        if threading.current_thread().name.startswith("lookup"):
+            claimed.release()
+            leave.wait(10)
+        else:
+            clock.wait(seconds)
+
+    made = Budget(
+        clock,
+        instance_share(instances),
+        process=PROCESS,
+        pause=pause,
+        alarm=lambda alarm: None,
+        near=BUDGET_NEAR,
+        refused=RATE_LIMITED,
+    )
+
+    @reserving
+    def lookup() -> None:
+        try:
+            made.take("lookup", CALL_DEADLINE, moves=False)
+        except HeldBack:
+            claimed.release()
+
+    others = [threading.Thread(target=lookup, name=f"lookup-{n}") for n in range(TOKENS)]
+    for each in others:
+        each.start()
+    for _ in others:
+        assert claimed.acquire(timeout=10)
+    try:
+        with reserved():
+            made.take("cancel_order", CALL_DEADLINE, moves=True)
+    finally:
+        leave.set()
+        for each in others:
+            each.join(10)
+    assert held_back() is None
+    # The cancel waits at most one token's refill, whatever the lookups before it.
+    assert clock.elapsed <= 60 / instance_share(instances).reserve
+
+
+@pytest.mark.parametrize("instances", [1, 2, 3])
+def test_6_one_tokens_refill_on_the_reserve_fits_the_wait_a_cancel_may_make(
+    instances: int,
+) -> None:
+    assert 60 / instance_share(instances).reserve + REQUEST_TIME <= CALL_DEADLINE
+
+
+def test_6_a_lookup_the_reserve_cannot_serve_at_once_draws_on_orders() -> None:
+    clock = Clock(AT)
+    made = budget(clock, Share(60, 1))
+    # The first request starts both buckets empty, and a minute fills the reserve's one token.
+    made.take("open_orders", CALL_DEADLINE, moves=False)
+    clock.wait(60.0)
+    clock.waits.clear()
+    with reserved():
+        made.take("lookup", CALL_DEADLINE, moves=False)
+        assert clock.waits == []
+        # The reserve is empty now, so the next lookup draws on orders' full bucket at once,
+        # where it would have waited a minute behind the reserve's refill.
+        made.take("lookup", CALL_DEADLINE, moves=False)
+    assert clock.waits == [] and made.count() == 2
+
+
 # 7. A token for each request that leaves.
 
 
@@ -414,10 +501,46 @@ def test_8_2_a_first_page_whose_token_never_comes_fails_the_read_with_nothing_se
     clock = Clock(AT)
     made = budget(clock, Share(1, 0))
     broker, script = adapter(made, clock, Reply(200, body([])))
-    with pytest.raises(BrokerUnavailable, match="HeldBack") as failed:
+    with pytest.raises(BrokerUnavailable) as failed:
         broker.open_orders()
-    assert failed.value.__context__ is None
+    # The halt that quotes it says the budget held it back, not that the broker failed.
+    assert str(failed.value) == (
+        "the request budget held back the broker's open_orders, so nothing was sent"
+    )
+    assert failed.value.error == "HeldBack" and failed.value.__context__ is None
     assert script.asked == [] and clock.waits == [] and made.count() == 0
+
+
+# 6 a minute is a token every 10 seconds: a read's wait fits its 20, and a submit or a cancel,
+# which keeps 15 after its wait, does not.
+TEN_SECONDS = Share(6, 0)
+
+
+def test_8_alpacas_submit_and_cancel_keep_15_seconds_and_its_reads_do_not() -> None:
+    clock = Clock(AT)
+    broker, script = adapter(budget(clock, TEN_SECONDS), clock, Reply(200, body([])))
+    assert broker.submit(intent()).outcome is Outcome.NOT_SENT
+    assert broker.cancel(uuid(7)).outcome is Outcome.NOT_SENT
+    assert script.asked == [] and clock.waits == []
+    found = broker.open_orders()
+    assert found.whole and len(script.asked) == 1 and clock.waits == [10.0]
+
+
+def test_8_the_simulated_brokers_submit_and_cancel_keep_15_seconds_and_its_reads_do_not(
+    case: Case,
+) -> None:
+    worker = shadow(case)
+    # The breaker wraps the broker the builder makes, and the budget is the broker's own.
+    made = worker._brokers(DECIDED[0])._inner  # type: ignore[operator]
+    assert isinstance(made, simulated.SimulatedBroker)
+    clock = Clock(AT)
+    made._budget = budget(clock, TEN_SECONDS)
+    submitted = made.submit(intent())
+    assert submitted.outcome is Outcome.NOT_SENT and held_back() is not None
+    assert made.cancel("sim-o-1").outcome is Outcome.NOT_SENT
+    assert clock.waits == []
+    made.open_orders()
+    assert clock.waits == [10.0] and held_back() is None
 
 
 def test_8_3_a_submit_whose_token_never_comes_is_not_sent_and_says_the_budget_held_it() -> None:
@@ -472,6 +595,26 @@ def test_8_4_a_cancel_whose_token_never_comes_is_not_sent_and_its_order_is_looke
     forget()
     plain = cancel_entry(FIRST, ORDER, 9, ack, None, CANCELLED_AT)
     assert HELD_BACK not in plain.record.reason and plain.lost
+
+
+def test_8_4_a_cancel_by_the_brokers_id_the_budget_held_back_says_so() -> None:
+    """The kill switch cancels a row the journal does not hold by the broker's id."""
+    clock = Clock(AT)
+    broker, script = adapter(budget(clock, Share(1, 0)), clock, Reply(204, b""))
+    with reserved():
+        ack = broker.cancel(uuid(7))
+    assert ack.outcome is Outcome.NOT_SENT and script.asked == []
+    record, said, lost = row_answer(uuid(7), 9, ack, None, CANCELLED_AT)
+    assert (record.outcome, lost) == ("open", True)
+    assert HELD_BACK in record.reason and HELD_BACK in said
+    forget()
+    plain, _, _ = row_answer(uuid(7), 9, ack, None, CANCELLED_AT)
+    assert HELD_BACK not in plain.reason
+    # A lookup's not-sent is never the budget's word on a cancel.
+    with reserved():
+        broker.cancel(uuid(7))
+    looked, _, _ = row_answer(uuid(7), 9, ack, None, CANCELLED_AT, lookup=True)
+    assert HELD_BACK not in looked.reason
 
 
 def test_8_4_a_lookups_not_sent_is_never_read_as_the_budgets() -> None:
@@ -551,6 +694,74 @@ def test_10_one_more_open_order_than_the_pass_bound_does_not_fit_at_three_instan
     assert clock.elapsed >= CANCEL_LIMIT.total_seconds()
 
 
+@pytest.mark.parametrize("instances", [2, 3])
+def test_10_a_pass_whose_cancels_lose_their_answers_serves_fewer_orders(instances: int) -> None:
+    clock = Clock(AT)
+    made = budget(clock, instance_share(instances))
+    with reserved():
+        for _ in range(pass_requests(LOST_PASS_ORDERS, lost=True)):
+            made.take("cancel", CALL_DEADLINE, moves=True)
+    assert clock.elapsed < CANCEL_LIMIT.total_seconds()
+
+
+def test_10_one_more_order_than_a_lost_pass_serves_does_not_fit_at_three_instances() -> None:
+    clock = Clock(AT)
+    made = budget(clock, instance_share(3))
+    with reserved():
+        for _ in range(pass_requests(LOST_PASS_ORDERS + 1, lost=True)):
+            made.take("cancel", CALL_DEADLINE, moves=True)
+    assert clock.elapsed >= CANCEL_LIMIT.total_seconds()
+
+
+@pytest.mark.parametrize("lost", [False, True])
+def test_10_a_real_pass_makes_no_more_requests_than_the_count(monkeypatch, lost: bool) -> None:
+    """The count is a formula, so a real pass over the resting pair is held to it.
+
+    The pair's first leg is in doubt where the broker loses its cancels' answers, the
+    harshest shape the simulated broker gives a pass.
+    """
+    from ithildinruntime.execution.brokers.simulated import CancelFault, SimulatedBroker
+    from tests.test_kill_switch import faulted, passed, pull, resting, switch
+
+    made = faulted(CancelFault.LOSE_REQUEST) if lost else resting()
+    pull(made)
+    asked: list[str] = []
+    real = SimulatedBroker._spent
+
+    def spent(self, name: str, *, moves: bool = False) -> bool:
+        asked.append(name)
+        return real(self, name, moves=moves)
+
+    monkeypatch.setattr(SimulatedBroker, "_spent", spent)
+    passed(switch(made))
+    # The pair is two orders, a leg in each instrument.
+    assert 0 < len(asked) <= pass_requests(2, lost=lost)
+
+
+def test_10_the_figures_the_doc_quotes_for_a_pass() -> None:
+    """05-building-blocks.md's pass section quotes these, so each is held here."""
+    reserve = instance_share(3).reserve
+    assert pass_requests(0) == 3
+    assert pass_requests(1) - pass_requests(0) == 4
+    assert pass_requests(1, lost=True) - pass_requests(0) == 9
+    assert (PASS_ORDERS, pass_requests(PASS_ORDERS)) == (7, 31)
+    assert pass_requests(PASS_ORDERS) * 60 / reserve == 116.25
+    assert LOST_PASS_ORDERS == 3
+    assert 60 / reserve == 3.75
+    assert CALL_DEADLINE - REQUEST_TIME == 5
+    text = BUILDING_BLOCKS.read_text()
+    for quoted in (
+        "a pass over 7 open orders makes at most 31 requests",
+        "the 31st token comes after 116.25 seconds",
+        "an 8th order would not fit",
+        "which is 9 requests for that order",
+        "A pass over 3 orders that all lose their answers fits",
+        "3.75 seconds at three instances, inside the 5 seconds a cancel may wait",
+        "a strategy that allows more than 7",
+    ):
+        assert quoted in text, quoted
+
+
 def _open_orders(table: object) -> list[int]:
     if isinstance(table, dict):
         found = [table["max_open_orders"]] if "max_open_orders" in table else []
@@ -574,26 +785,62 @@ def test_10_every_strategys_open_orders_fit_one_pass() -> None:
     ]
     assert len(found) == len(list(STRATEGIES.glob("*.toml"))) >= 2
     assert max(found) <= PASS_ORDERS
+    # The doc quotes today's largest, so a strategy that changes it changes the doc too.
+    assert max(found) == 4
+    assert "any strategy's constraints allow, which is 4 today" in BUILDING_BLOCKS.read_text()
 
 
-# 11 and 13. The alarm at 75% of a process's share, under one cause through a flood.
+# 11 and 13. The alarm at 75% of a bucket's share, under one cause for the process through a flood.
 
 
 def test_a_flood_through_the_workers_builder_pages_once_past_75_percent(case: Case) -> None:
+    """Lookups alone flood the orders bucket, which never reaches 75% of both shares together."""
     worker = shadow(case)
     assert worker.budget is not None
     broker = worker._brokers(DECIDED[0])  # type: ignore[operator]
     for _ in range(90):
         broker.open_orders()
-        with reserved():
-            broker.open_orders()
     near = [a for a in case.alarms.alarms if a.row == BUDGET_NEAR.row]
     assert len(near) == 1, [a.reason for a in near]
     (alarm,) = near
     # The account adds its own name, so the cause stays one for the process and the account.
     assert alarm.cause == f"{BUDGET_NEAR.cause}:{worker.budget.process}:{WORKER_ACCOUNT}"
-    assert "past 75% of its share of 55 a minute" in alarm.reason
-    assert worker.budget.threshold == NEAR_SHARE * TWO.total and NEAR_SHARE == load.NEAR
+    assert "on its orders bucket" in alarm.reason
+    assert "past 75% of that bucket's share of 30 a minute" in alarm.reason
+    assert worker.budget.orders.threshold == NEAR_SHARE * TWO.orders and NEAR_SHARE == load.NEAR
+
+
+@pytest.mark.parametrize("instances", [1, 2, 3])
+@pytest.mark.parametrize("lane_name", [ORDERS_LANE, RESERVE_LANE])
+def test_11_one_bucket_alone_pages_past_75_percent_of_its_share(
+    instances: int, lane_name: str
+) -> None:
+    clock, alarms = Clock(AT), Alarms()
+    share = instance_share(instances)
+    made = budget(clock, share, alarms=alarms)
+    bucket = made.orders if lane_name == ORDERS_LANE else made.reserve
+    assert bucket is not None
+    # Cancels wait on the reserve, and reads on orders, so each floods its bucket alone.
+    for _ in range(2 * bucket.per_minute):
+        if lane_name == RESERVE_LANE:
+            with reserved():
+                made.take("cancel_order", 60.0, moves=True)
+        else:
+            made.take("open_orders", 60.0, moves=False)
+    assert len(alarms.alarms) == 1, [a.reason for a in alarms.alarms]
+    assert f"on its {lane_name} bucket" in alarms.alarms[0].reason
+    # One bucket never reaches 75% of both together, so a count of both could not page.
+    assert bucket.per_minute + TOKENS <= NEAR_SHARE * share.total
+
+
+@pytest.mark.parametrize(("sent", "pages"), [(9, 0), (10, 1)])
+def test_11_the_suites_one_bucket_pages_past_9_of_its_12(sent: int, pages: int) -> None:
+    clock, alarms = Clock(AT), Alarms()
+    made = budget(clock, Share(SUITE, 0), alarms=alarms)
+    assert made.orders.threshold == 9.0
+    for _ in range(sent):
+        made.take("open_orders", 60.0, moves=False)
+    assert len(alarms.alarms) == pages
 
 
 def test_11_a_process_pages_again_only_after_its_requests_fall_back() -> None:
@@ -601,20 +848,60 @@ def test_11_a_process_pages_again_only_after_its_requests_fall_back() -> None:
     made = budget(clock, alarms=alarms)
 
     def flood(count: int) -> None:
-        for n in range(count):
-            if n % 2:
-                with reserved():
-                    made.take("cancel", 20.0, moves=False)
-            else:
-                made.take("open_orders", 20.0, moves=False)
+        for _ in range(count):
+            made.take("open_orders", 60.0, moves=False)
 
-    flood(160)
+    flood(60)
     assert len(alarms.alarms) == 1
     clock.wait(61.0)
     assert made.count() == 0
-    flood(160)
+    flood(60)
     assert len(alarms.alarms) == 2
     assert {a.cause for a in alarms.alarms} == {f"{BUDGET_NEAR.cause}:{PROCESS}"}
+
+
+def test_2_the_contract_suite_run_holds_one_bucket_of_its_own_share(monkeypatch) -> None:
+    """`runtime.suite._built` hands its one budget to both of the run's brokers."""
+    from types import SimpleNamespace
+
+    from ithildinruntime.runtime import entry, execution_worker, settings, suite
+
+    worker = SimpleNamespace(
+        mode=Mode.PAPER,
+        store=None,
+        storage=None,
+        account="paper-account",
+        stress_moves=None,
+        alerts=None,
+        pause=None,
+        run="run",
+        deployment="deployment",
+        table=SimpleNamespace(strategies=()),
+    )
+    parts = SimpleNamespace(
+        unloaded=None, worker=worker, clock=Clock(AT), key=lambda: "key", measured=False
+    )
+    parts.servers = "servers"
+    handed: list[object] = []
+
+    def brokers(account, clock, key, alarm, *page, budget=None):
+        handed.append(budget)
+        return lambda at: None
+
+    monkeypatch.setattr(settings, "read_settings", lambda: None)
+    monkeypatch.setattr(entry, "parts_for", lambda *args: parts)
+    monkeypatch.setattr(execution_worker, "paper_brokers", brokers)
+    monkeypatch.setattr(suite, "Account", lambda **kw: SimpleNamespace(**kw))
+    monkeypatch.setattr(suite, "Gate", lambda records: None)
+    monkeypatch.setattr(suite, "read_records", lambda moves: None)
+    monkeypatch.setattr(suite, "Suite", lambda **kw: SimpleNamespace(**kw))
+    built, servers = suite._built(None)
+    built.paged(1)
+    assert servers == "servers" and len(handed) == 2
+    made = handed[0]
+    assert isinstance(made, Budget) and handed[1] is made
+    assert made.share == Share(SUITE, 0) and made.reserve is None
+    assert made.process == "the contract-suite run"
 
 
 # 12. No backtest or replay carries the budget.
@@ -650,7 +937,7 @@ def test_a_call_the_budget_held_back_neither_counts_nor_clears_the_broker_breake
     for n in range(FAILURES - 1):
         one.record(f"made up {n}")
     before = one.failures()
-    with pytest.raises(BrokerUnavailable, match="HeldBack"):
+    with pytest.raises(BrokerUnavailable, match="the request budget held back"):
         counted.open_orders()
     assert counted.submit(intent()).outcome is Outcome.NOT_SENT
     with reserved():
