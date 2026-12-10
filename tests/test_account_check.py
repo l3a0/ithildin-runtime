@@ -1110,11 +1110,27 @@ def test_a_halt_that_already_gives_a_pulls_words_gains_no_second_copy() -> None:
     joined(halt, ". Pull outside-3 by hand")
     assert halt.reason == "the read halted. Pull it by hand. Pull outside-3 by hand"
     assert str(halt) == halt.reason
-    seven = ". Pull outside-7 by hand"
-    twice = f"{seven}. The alarm could not be sent: RuntimeError. Pull outside-9 by hand"
+
+
+def test_a_halt_gains_the_words_of_one_more_pull_whole() -> None:
+    from ithildinruntime.execution.account import joined
+
+    seven, nine = ". Pull outside-7 by hand", ". Pull outside-9 by hand"
+    unsent = ". The alarm could not be sent: RuntimeError"
     two = Halt(f"the read halted{seven}")
-    joined(two, f"{twice}. The alarm could not be sent: RuntimeError")
-    assert "outside-9" in two.reason, two.reason
+    joined(two, f"{seven}{unsent}{nine}{unsent}")
+    assert two.reason == f"the read halted{seven}{seven}{unsent}{nine}{unsent}"
+
+
+def test_a_halt_whose_page_failed_gains_no_copy_of_the_same_pulls_sent_later() -> None:
+    from ithildinruntime.execution.account import joined
+
+    seven, nine = ". Pull outside-7 by hand", ". Pull outside-9 by hand"
+    unsent = ". The alarm could not be sent: RuntimeError"
+    said = f"the read halted{seven}{unsent}{nine}"
+    two = Halt(said)
+    joined(two, f"{seven}{nine}")
+    assert two.reason == said
 
 
 def refused_once(made: RecoverWorld) -> list[bool]:

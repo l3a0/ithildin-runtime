@@ -39,11 +39,10 @@ platform did not send` and #659 give the rules, in five parts.
    entry names the role's ARN, which STS gives.
 5. **A create the store refuses, or that gets no answer, pages** once in a
    process once the page is sent, so a page that could not be sent is tried
-   again at the next read. It names the owner's pull by hand, the halt that
-   recover or the close raises before its read of the broker ends carries the
-   same words, as does a sync pass's halt on what it read, and it leaves the
-   pull owed, while the entry's own hold still stops new orders. No breaker
-   refuses the create, since it is no new work.
+   again at the next read. It names the owner's pull by hand, which a reader's
+   halt may carry too, and it leaves the pull owed, while the entry's own hold
+   still stops new orders. No breaker refuses the create, since it is no new
+   work.
 
 What a person reads names the entry's number and the pull's name, and never
 the broker's text.
