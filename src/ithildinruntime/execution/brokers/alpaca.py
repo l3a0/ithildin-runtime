@@ -592,7 +592,8 @@ class AlpacaBroker:
         self._until = float("-inf")
         self._failure: str | None = None
         self._budget = budget
-        self._leaving = (clock.now(), clock.monotonic())
+        # When this thread's last request left, which a read of the clock times from.
+        self._here = threading.local()
         # The call whose requests take tokens, which a page names.
         self._call = ""
         self._client = _Client(
@@ -810,7 +811,7 @@ class AlpacaBroker:
         """
         self._start()
         page = self._page("clock", "/clock", None)
-        asked, went = self._leaving
+        asked, went = self._here.leaving
         took = self._clock.monotonic() - went
         try:
             at = _time(_text(_object(_json(page.body)), "timestamp"))
@@ -860,7 +861,7 @@ class AlpacaBroker:
         if self._budget is not None:
             self._budget.take(self._call, left, moves=moves)
         # When the request leaves, past any wait for its token, which a read of the clock times.
-        self._leaving = (self._now(), self._clock.monotonic())
+        self._here.leaving = (self._now(), self._clock.monotonic())
 
     def _limited(self) -> None:
         """Page that Alpaca answered the request under way with a 429."""

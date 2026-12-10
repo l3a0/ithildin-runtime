@@ -31,8 +31,11 @@ module builds it in six parts.
    the seconds the call has left, and a request whose token would come too
    late is held back, never sent, by raising `HeldBack` before it waits. A
    request that moves the account keeps `REQUEST_TIME` after its wait, so its
-   answer has the time it had before the budget. The wait is a plain pause,
-   which no stop ends, and it never outlasts the call's deadline.
+   answer has the time it had before the budget. Inside `not_after(at)`, a
+   request that moves the account also waits no later than `at`, which the
+   order path sets to the order's last moment around each submit. The wait
+   is a plain pause, which no stop ends, and it never outlasts the call's
+   deadline.
 5. **What the budget held back.** `held_back` gives the reason of the
    request this thread last had held back, and `forget` clears it, which an
    adapter does as each of its calls starts. So the order path can say that
@@ -313,6 +316,7 @@ class Budget:
 
         `left` is the seconds the call has left, and `moves` says the request
         moves the account, a submit or a cancel, which keeps `REQUEST_TIME`.
+        Inside `not_after(at)`, such a request also waits no later than `at`.
         """
         bucket = self.orders
         if lane() == RESERVE_LANE and self.reserve is not None:

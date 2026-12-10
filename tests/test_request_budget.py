@@ -20,6 +20,7 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import CANCEL_LIMIT, BrokerUnavailable, Halt, Mode, OrderState, Outcome
+from ithildinruntime.core import budget as budget_module
 from ithildinruntime.core.budget import (
     LIMIT,
     NEAR_SHARE,
@@ -38,6 +39,7 @@ from ithildinruntime.core.budget import (
     held_back,
     instance_share,
     lane,
+    not_after,
     planned,
     reserved,
     reserving,
@@ -649,6 +651,46 @@ def test_8_3_a_submit_whose_token_would_come_after_its_last_moment_is_held_back(
     assert said is not None and "the order's last moment" in said
     # Its token would have come after the cutoff, 21:00 on this day.
     assert world.clock.now() < world.clock.now().replace(hour=21, minute=0, second=0)
+
+
+@pytest.mark.parametrize(
+    ("started", "token", "sent"),
+    [(50, "20:59:59", True), (51, "21:00:00", True), (52, "21:00:01", False)],
+)
+def test_8_3_a_submit_is_sent_where_its_token_comes_by_its_last_moment(
+    started: int, token: str, sent: bool
+) -> None:
+    """The edge of the cap: a token at the order's last moment is in time, and one after is not.
+
+    The bucket starts drained at 20:59 and `started` seconds, so the drain,
+    the clock read and the submit each wait 3 seconds, and the submit's token
+    comes at `token`. The cutoff, 21:00, is the order's last moment.
+    """
+    world = World()
+    world.clock.moves = True
+    world.clock.at = world.clock.at.replace(hour=20, minute=59, second=started)
+    made = _budgeted(world, Share(20, 0))
+    made.take("drained", 20.0, moves=False)
+    if sent:
+        assert world.send() is OrderState.ACKNOWLEDGED
+        assert world.clock.now().time().isoformat() == token
+        assert world.clock.waits == [3.0, 3.0, 3.0]
+    else:
+        with pytest.raises(Halt, match=f"could not be sent to the broker: {HELD_BACK}"):
+            world.send()
+        assert world.clock.waits == [3.0, 3.0]
+    # The cap ends with the submit, so nothing after it on this thread is held to it.
+    assert budget_module._local.not_after is None
+
+
+def test_a_read_inside_a_past_last_moment_waits_for_its_token_as_ever() -> None:
+    """The cap reaches only a request that moves the account."""
+    clock = Clock(AT)
+    made = budget(clock, Share(20, 0))
+    made.take("drained", 20.0, moves=False)
+    with not_after(AT - timedelta(seconds=30)):
+        made.take("positions", 20.0, moves=False)
+    assert held_back() is None and clock.waits == [3.0, 3.0]
 
 
 def test_a_clock_read_times_its_round_trip_from_after_its_wait_for_a_token() -> None:
