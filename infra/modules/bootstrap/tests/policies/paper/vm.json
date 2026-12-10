@@ -30,8 +30,8 @@
       ],
       "Effect": "Allow",
       "Resource": [
-        "arn:aws:s3:::ithildin-runtime-paper/runs/paper/*/halt.json",
-        "arn:aws:s3:::ithildin-runtime-paper/runs/paper/*/caps/*"
+        "arn:aws:s3:::ithildin-runtime-paper/runs/paper/????-??-??/halt.json",
+        "arn:aws:s3:::ithildin-runtime-paper/runs/paper/????-??-??/caps/*.json"
       ],
       "Sid": "CreateARunsHaltAndItsCapRecords"
     },

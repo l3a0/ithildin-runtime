@@ -30,8 +30,8 @@
       ],
       "Effect": "Allow",
       "Resource": [
-        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/halt.json",
-        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/caps/*"
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/????-??-??/halt.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/????-??-??/caps/*.json"
       ],
       "Sid": "CreateARunsHaltAndItsCapRecords"
     },

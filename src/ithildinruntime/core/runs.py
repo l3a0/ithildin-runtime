@@ -29,9 +29,10 @@ format 1.
    naming the component, its count across its instances, its last exit and how
    many of its instances still run. The handler writes it before the run's
    halt, so `ithildin halt explain` names the cap even where an earlier halt
-   already stood, and `ithildin halt clear` refuses while the newest run holds
-   one. The handler runs without this package, so it writes the record's
-   canonical bytes itself, and tests/test_restart_cap.py decodes them here.
+   already stood, and `ithildin halt clear` refuses while the newest run from
+   yesterday on, in UTC, up to today, holds one. The handler runs without this
+   package, so it writes the record's canonical bytes itself, and
+   tests/test_restart_cap.py decodes them here.
 
 `CANCEL_CUTOFF` is how many minutes before the close the exchange's closing
 auction stops taking cancels, as 06-runtime.md's `#### The cancel cutoff`

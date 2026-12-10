@@ -560,8 +560,8 @@ def _capped(tools: Tools, account: Account) -> None:
     owner restarts it by hand on the VM, and the command cannot see which. So a
     clear waits for the next session's run, whose start brings it up again, and
     the run's own halt stands for the rest of its session either way. It reads
-    the newest run from yesterday on, in UTC, up to today, as `halt explain`
-    does, so a key written ahead for a later run never hides today's record. A
+    the newest run from yesterday on, in UTC, as `halt explain` does, and only up
+    to today, so a key written ahead for a later run never hides today's record. A
     record older than that names a run whose cap no session since has met, and
     the next session's start holds what that run left until it runs.
     """

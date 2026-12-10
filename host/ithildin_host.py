@@ -605,8 +605,10 @@ def down(state: Mapping[str, str], keeps: Iterable[int]) -> bool:
     An exit on a code the unit does not restart keeps the outcome
     docs/what-a-person-runs.md's table gives it, and a clean end, or a stop by
     the stop timer or a person, leaves the unit inactive rather than failed, so
-    neither is down. A unit whose state systemd would not give is down, because
-    nothing shows it runs.
+    neither is down. The supervisor is the one exception: a person's stop of it
+    mid-session ends it on exit 7, which its unit restarts on a crash, so that stop
+    reads as down and halts the run, which fails safe. A unit whose state systemd
+    would not give is down, because nothing shows it runs.
     """
     if not state:
         return True
@@ -623,15 +625,15 @@ def reached(
     """Whether the cap is reached, the restarts across the instances, and how many run.
 
     The cap of N is reached when the instances' restarts together pass N, or
-    when no instance runs and one is down. An instance that ended on an exit its
-    unit does not restart keeps the outcome that exit has, so it is neither down
-    nor running, and the cap is reached once every other instance is down. One
-    instance at its own limit, N restarts, reaches nothing while another runs.
+    when no instance runs and one is down. An instance that ended cleanly, or on
+    an exit its unit does not restart, is neither down nor running, so instances
+    that all ended that way reach nothing. One instance at its own limit, N
+    restarts, reaches nothing while another runs.
     """
     count = sum(restarts_ran(state) for state in states.values())
-    others = [state for state in states.values() if not kept(state, keeps)]
-    every = bool(others) and all(down(state, keeps) for state in others)
-    return count > cap or every, count, sum(running(state) for state in states.values())
+    live = sum(running(state) for state in states.values())
+    every = live == 0 and any(down(state, keeps) for state in states.values())
+    return count > cap or every, count, live
 
 
 def canonical(record: Mapping[str, object]) -> bytes:
@@ -739,7 +741,12 @@ class Bucket:
                 **{"If-None-Match": "*", "x-amz-checksum-sha256": checksum},
             )
         except Exception as error:  # noqa: BLE001 - any fault is a store that did not take it
-            raise StoreFailed(f"{key}: {type(error).__name__}: {error}") from None
+            # Only the provisioning script's own failures are written to name no secret. Any
+            # other error's text can quote what it was given, a header holding the session's
+            # token included, so it is named by its type alone.
+            failed = getattr(provision, "Failed", ())
+            said = f": {error}" if isinstance(error, failed) else ""
+            raise StoreFailed(f"{key}: {type(error).__name__}{said}") from None
         if status == 200:
             return True
         if status == 412:
@@ -872,18 +879,26 @@ def restart_cap(
     record still names the cap. It pages once, and a record under `alarms`, which
     the morning start clears, holds back a second halt and page in the session.
     A fault in any step, one this code did not foresee included, pages and
-    returns 1, writing no such record, so the next failure tries again. `sent`
+    returns 1, writing no such record, so the next failure tries again. Host
+    settings it cannot read leave it no address to page, so it stores the halt
+    all the same, says so in its journal, and returns 1. `sent`
     holds the titles this handler's run has paged, so its second check tries the
     store again and repeats no page.
     """
+    unread = ""
     try:
         environment, address = host_settings(settings)
     except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
-        say(f"no cap check for {unit}: the host's settings cannot be read: {type(error).__name__}")
-        return 1
+        # The push address is in this file, so nothing can page, and the halt is all that is
+        # left. Storing it needs only the caps file and the release file.
+        unread = type(error).__name__
+        environment, address = "", ""
     paged: set[str] = set() if sent is None else sent
 
     def page(title: str, body: str) -> bool:
+        if unread:
+            say(f"{title}: not paged, since the host's settings cannot be read: {unread}")
+            return False
         if title in paged:
             say(f"{title}: paged already by this run of the handler")
             return True

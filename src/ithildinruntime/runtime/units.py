@@ -52,7 +52,8 @@ writes, so the timers, the restart caps and the mounts have one source.
    The failure handler also counts a capped component's restarts across its
    instances, from `caps.toml`, which this module writes beside the units:
    each capped component's N, its class in `CLASSES`, its units, the exit
-   codes its unit does not restart, and where the run's halt is stored.
+   codes its unit does not restart, the environment's accounts, which a page
+   names to pull, and where the run's halt is stored.
 8. **The timers and the boot.** The start timer runs at `timer_calendar()`,
    the stop timer at `stop_calendar()`, and a boot inside that window on a
    weekday starts the run's units.

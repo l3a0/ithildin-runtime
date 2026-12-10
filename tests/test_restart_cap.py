@@ -193,7 +193,11 @@ def test_an_instance_is_down_only_when_it_failed_on_an_exit_its_unit_would_resta
         (CRASHED.format(n=4), RUNS.format(n=0), False, 3),
         # Every instance down halts, whatever the count.
         (CRASHED.format(n=0), KILLED.format(n=0), True, 0),
-        (CRASHED.format(n=0), ENDED.format(n=0), False, 0),
+        # An instance that ended cleanly mid-session, as SIGTERM leaves a worker, does not run,
+        # so the other one down leaves none running.
+        (CRASHED.format(n=0), ENDED.format(n=0), True, 0),
+        # Every instance ended cleanly, as at the end of a session, halts nothing.
+        (ENDED.format(n=0), ENDED.format(n=1), False, 1),
         # An instance on a code its unit does not restart is neither down nor running, so the
         # other one down leaves none running and halts.
         (CRASHED.format(n=3), KEPT.format(n=2), True, 3),
@@ -346,7 +350,11 @@ def test_a_component_with_no_written_class_counts_as_one_the_order_path_depends_
 
 
 class Refusing:
+    def __init__(self) -> None:
+        self.tries = 0
+
     def create(self, key: str, data: bytes) -> bool:
+        self.tries += 1
         raise host.StoreFailed(f"{key}: S3 answered 403: AccessDenied")
 
 
@@ -391,15 +399,117 @@ def test_the_caps_record_is_stored_before_the_runs_halt(tmp_path: Path) -> None:
 def test_the_second_check_tries_the_store_again_and_repeats_no_page(tmp_path: Path) -> None:
     files = Host(tmp_path)
     systemd = alpha(CRASHED.format(n=3), CRASHED.format(n=3))
+    refusing = Refusing()
     sent: set[str] = set()
     for _ in range(2):
         assert (
             files.check(
-                "ithildin-alpha@1.service", systemd, store=lambda table: Refusing(), sent=sent
+                "ithildin-alpha@1.service", systemd, store=lambda table: refusing, sent=sent
             )
             == 1
         )
+    assert refusing.tries == 2
     assert len(files.pages) == 1
+
+
+def test_a_page_that_failed_is_sent_by_the_second_check(tmp_path: Path) -> None:
+    files = Host(tmp_path)
+    systemd = alpha(CRASHED.format(n=3), CRASHED.format(n=3))
+    down = [True]
+
+    def send(address: str, title: str, body: str) -> int:
+        if down[0]:
+            return 503
+        return files.send(address, title, body)
+
+    sent: set[str] = set()
+    store = lambda table: Refusing()  # noqa: E731
+    assert files.check("ithildin-alpha@1.service", systemd, store=store, send=send, sent=sent) == 1
+    assert files.pages == []
+    down[0] = False
+    assert files.check("ithildin-alpha@1.service", systemd, store=store, send=send, sent=sent) == 1
+    ((title, _),) = files.pages
+    assert title.endswith("the run's halt could not be stored")
+
+
+def test_unreadable_caps_outside_the_session_page_nothing(tmp_path: Path) -> None:
+    files = Host(tmp_path)
+    files.caps.write_text("deployment = \n")
+    systemd = Systemd({}, target=False)
+    assert files.check("ithildin-alpha@1.service", systemd) == 0
+    assert files.pages == []
+
+
+def test_host_settings_that_cannot_be_read_still_store_the_halt(tmp_path: Path) -> None:
+    files = Host(tmp_path)
+    files.settings.write_text("environment = \n")
+    systemd = alpha(CRASHED.format(n=3), CRASHED.format(n=3))
+    # No address is left to page, so the check fails its unit, yet the halt is stored.
+    assert files.check("ithildin-alpha@1.service", systemd) == 1
+    assert files.halt().exists() and files.record("alpha").exists()
+    assert files.pages == []
+
+
+def test_an_instance_ended_mid_session_and_the_other_at_its_limit_halts(tmp_path: Path) -> None:
+    files = Host(tmp_path)
+    systemd = alpha(ENDED.format(n=0), CRASHED.format(n=3))
+    assert files.check("ithildin-alpha@2.service", systemd) == 0
+    assert files.halt().exists()
+
+
+def test_a_supervisor_running_after_a_clean_exit_still_lets_a_cap_halt(tmp_path: Path) -> None:
+    files = Host(tmp_path)
+    systemd = alpha(CRASHED.format(n=3), CRASHED.format(n=3))
+    # Restarted by hand after it ended the session, so it runs again.
+    systemd.states["ithildin-supervisor.service"] = (
+        "ActiveState=active\nSubState=running\nResult=success\nExecMainCode=1\n"
+        "ExecMainStatus=0\nNRestarts=0\nStartLimitBurst=4\n"
+    )
+    assert files.check("ithildin-alpha@1.service", systemd) == 0
+    assert files.halt().exists()
+
+
+@pytest.mark.parametrize(
+    ("raised", "said"),
+    [
+        # http.client quotes a header value it refuses, the session's token included.
+        (ValueError("Invalid header value b'T0K3N\\nX: 1'"), "runs/shadow/r/halt.json: ValueError"),
+        (
+            "failed",
+            "runs/shadow/r/halt.json: Failed: the instance metadata service answered 404",
+        ),
+    ],
+)
+def test_a_fault_reaching_the_bucket_names_its_type_and_only_the_scripts_own_words(
+    monkeypatch: pytest.MonkeyPatch, raised: object, said: str
+) -> None:
+    real = host._provision()
+    error = (
+        real.Failed("the instance metadata service answered 404") if raised == "failed" else raised
+    )
+
+    class Provision:
+        Failed = real.Failed
+        _code = staticmethod(real._code)
+
+        @staticmethod
+        def metadata() -> tuple[object, object]:
+            raise error  # type: ignore[misc]
+
+    monkeypatch.setattr(host, "_provision", lambda: Provision)
+    with pytest.raises(host.StoreFailed) as refused:
+        host.Bucket("ithildin-runtime-shadow", "us-east-1").create("runs/shadow/r/halt.json", b"{}")
+    assert str(refused.value) == said
+
+
+def test_a_provisioning_script_that_cannot_load_is_a_store_that_did_not_take_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = tmp_path / "ithildin_provision.py"
+    broken.write_text("raise RuntimeError\n")
+    monkeypatch.setattr(host, "__file__", str(tmp_path / "ithildin_host.py"))
+    with pytest.raises(host.StoreFailed, match="cannot be loaded: RuntimeError"):
+        host._provision()
 
 
 def test_the_page_names_each_account_of_its_environment_to_pull(tmp_path: Path) -> None:
@@ -519,7 +629,11 @@ def test_the_bucket_store_creates_only_where_absent_and_reads_a_refusal_as_a_fau
 ) -> None:
     real = host._provision()
     sent: list[tuple[str, dict[str, object]]] = []
-    message = b"<Code>AccessDenied</Code><Message>User: arn:aws:sts::918273645501:x</Message>"
+    message = (
+        b"<Code>AccessDenied</Code><Message>User: arn:aws:sts::918273645501:assumed-role/"
+        b"ithildin-shadow-vm/i-0abc is not authorized</Message><RequestId>R3QU35T</RequestId>"
+        b"<HostId>H0ST1D</HostId>"
+    )
     answers = iter([(200, b""), (412, b""), (403, message)])
 
     class Aws:
@@ -532,6 +646,7 @@ def test_the_bucket_store_creates_only_where_absent_and_reads_a_refusal_as_a_fau
 
     class Provision:
         _code = staticmethod(real._code)
+        Failed = real.Failed
 
         @staticmethod
         def metadata() -> tuple[object, object]:
@@ -542,9 +657,9 @@ def test_the_bucket_store_creates_only_where_absent_and_reads_a_refusal_as_a_fau
     bucket = host.Bucket("ithildin-runtime-shadow", "us-east-1")
     assert bucket.create("runs/shadow/r/halt.json", b"{}") is True
     assert bucket.create("runs/shadow/r/halt.json", b"{}") is False
-    with pytest.raises(host.StoreFailed, match="S3 answered 403 AccessDenied") as refused:
+    with pytest.raises(host.StoreFailed) as refused:
         bucket.create("runs/shadow/r/halt.json", b"{}")
-    assert "918273645501" not in str(refused.value)
+    assert str(refused.value) == "runs/shadow/r/halt.json: S3 answered 403 AccessDenied"
     url, given = sent[0]
     assert (
         url == "https://ithildin-runtime-shadow.s3.us-east-1.amazonaws.com/runs/shadow/r/halt.json"

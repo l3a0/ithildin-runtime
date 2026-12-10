@@ -1219,8 +1219,8 @@ resource "aws_iam_role_policy" "vm" {
         Effect = "Allow"
         Action = ["s3:PutObject"]
         Resource = [
-          "${local.runs}/*/halt.json",
-          "${local.runs}/*/caps/*",
+          "${local.runs}/????-??-??/halt.json",
+          "${local.runs}/????-??-??/caps/*.json",
         ]
       },
       {
