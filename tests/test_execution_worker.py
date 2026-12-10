@@ -787,6 +787,17 @@ def test_9_an_alias_that_names_no_account_halts_each_decision_and_not_the_start(
     assert result.halt is not None and "is no alias a journal is kept under" in result.halt.reason
 
 
+@pytest.mark.parametrize("account", ["", "a/b", ".."])
+def test_9_an_alias_that_names_no_account_keeps_the_halt_that_came_first(
+    case: Case, account: str
+) -> None:
+    """The pull before a halt adds nothing where no journal is kept, so data's halt stands."""
+    worker = case.worker(account=account)
+    result = worker.recover(Item(AT[0], RECOVER_STAGE), _Quiet())
+    assert result.halt is not None
+    assert "is no alias a journal is kept under" not in result.halt.reason, result.halt.reason
+
+
 def test_9_stress_records_that_cannot_be_read_stop_no_start(case: Case, tmp_path: Path) -> None:
     """The gate halts each order on them. Recover reads none."""
     case.opened()

@@ -27,6 +27,7 @@ from ithildinruntime.core import (
     FillsRead,
     Halt,
     StoreError,
+    StoreUnavailable,
     SwitchEntry,
     SwitchPull,
     body_bytes,
@@ -38,6 +39,7 @@ from ithildinruntime.core import (
     setting_text,
 )
 from ithildinruntime.core.holding import ACCOUNT_SETTINGS
+from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.account_check import settings_differences
 from ithildinruntime.execution.alarms import OUTSIDE_LOST, OUTSIDE_PULL
 from ithildinruntime.execution.brokers.faults import Faults, ForeignOrder, OrderFault
@@ -1083,6 +1085,73 @@ def test_recover_with_no_broker_still_makes_a_pull_still_owed() -> None:
     result = made.attempt(made.stage(brokers=Halt("no broker is built on shadow")))
     assert result.halt is not None and result.halt.reason == "no broker is built on shadow"
     assert [p["name"] for p in pulls(made)] == [name]
+
+
+def test_a_pull_that_fails_before_recovers_halt_joins_its_words_to_that_halt() -> None:
+    """The halt carries the pull by hand, since the pull's own page may not be sent."""
+    made, name = owing()
+    key = kill_switch_key(ACCOUNT)
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key:
+            raise StoreError(key, "503 SlowDown")
+
+    made.store.before = refuse
+    result = made.attempt(made.stage(brokers=Halt("no broker is built on shadow")))
+    assert result.halt is not None
+    assert result.halt.reason.startswith("no broker is built on shadow. "), result.halt.reason
+    assert f"the pull under {name}" in result.halt.reason, result.halt.reason
+    assert pulls(made) == []
+
+
+@pytest.mark.parametrize("step", ["settle", "breakers"])
+def test_recover_that_halts_on_its_settle_or_a_breaker_still_makes_a_pull_still_owed(
+    step: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made, name = owing()
+
+    def halting(*args: object, **kwargs: object) -> None:
+        raise Halt(f"the {step} halted")
+
+    monkeypatch.setattr(Account, step, halting)
+    result = made.attempt(made.stage())
+    assert result.halt is not None and result.halt.reason == f"the {step} halted"
+    assert [p["name"] for p in pulls(made)] == [name]
+
+
+def test_the_close_that_halts_on_its_settle_still_makes_a_pull_still_owed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ithildinruntime.runtime.loop import Item
+    from tests.test_close import stage as close_stage
+
+    made, name = owing()
+    made_stage = close_stage(made)
+
+    def halting(*args: object, **kwargs: object) -> None:
+        raise Halt("the settle halted")
+
+    monkeypatch.setattr(Account, "settle", halting)
+    result = made_stage(Item(made.at, CLOSE_STAGE), Waits())
+    assert result.halt is not None and result.halt.reason.startswith("the settle halted. ")
+    assert [p["name"] for p in pulls(made)] == [name]
+
+
+def test_the_pull_before_a_halt_reads_the_journal_again_after_one_error() -> None:
+    """One error on the journal's read does not leave the pull to the next session."""
+    made, name = owing()
+    failed = [False]
+
+    def once(number: int, op: str, at: str) -> None:
+        if op == "list" and at.startswith(f"journal/{ACCOUNT}/") and not failed[0]:
+            failed[0] = True
+            raise StoreUnavailable(at, "503 SlowDown")
+
+    made.store.before = once
+    result = made.attempt(made.stage(brokers=Halt("no broker is built on shadow")))
+    assert failed[0] and result.halt is not None
+    assert [p["name"] for p in pulls(made)] == [name]
+    assert not [a for a in made.alarms.sent if "journal could not be read" in a]
 
 
 def test_the_pull_before_a_halt_pages_nothing_where_the_journal_cannot_be_read() -> None:

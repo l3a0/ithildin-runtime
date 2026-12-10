@@ -223,9 +223,10 @@ class CloseStage:
             if isinstance(brokers, Halt):
                 raise Halt(brokers.reason)
             account.settle(report)
-        except Halt:
-            # A pull still owed is made before a halt here stops the read, as `outside_pull` says.
-            account.pull_first(report)
+        except Halt as halt:
+            # A pull still owed is made before a halt here stops the read, and the words of one
+            # that did not land join the halt, as `outside_pull` says.
+            account.pull_first(halt, report)
             raise
         view = account.view(report)
         if view.unmatched:

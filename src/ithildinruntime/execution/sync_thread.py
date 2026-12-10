@@ -27,9 +27,10 @@ but a pull of the kill switch still owed, as `outside_pull` says.
    `PASS_LIMIT` on the monotonic clock. A lookup comes after every fill is
    journaled and takes up to `LOOKUP_LIMIT`, so it starts only where that much
    remains before the next decision, and `PASS_LIMIT` does not bound it. A
-   pass that looks up orders on a slow broker can run long enough to page. So
-   every write but three starts and ends before the next decision, a write
-   retried to its limit included.
+   pass that looks up orders on a slow broker can run long enough to page. A
+   pull of the kill switch makes two reads and two writes, so it starts only
+   where `PULL_LIMIT` remains. So every write but three starts and ends before
+   the next decision, a write retried to its limit included.
    1. A lookup's own two entries, its `read` and its end, try again with no
       check when another writer takes their number, so one may land just
       after the next decision. Each append still claims its number, so the
@@ -59,7 +60,9 @@ but a pull of the kill switch still owed, as `outside_pull` says.
    gives, and takes the journal's view after that read, so a cancel journaled
    between the two does not halt it.
 7. **It journals nothing where the read changes nothing**, as `sync.changes`
-   says, beyond a pull still owed, made with the same limit as a write. It
+   says, beyond a pull still owed. That pull is made on every pass that reads
+   the broker, before the pass skips or halts on the read, and its own failure
+   pages while the pass's halt still says why it stopped. It
    looks up no `CancelSent` order and no cancel by the broker's id,
    which keep their own deadline and which recover, the kill switch's pass and
    execution's start look up. Otherwise it stores the read under `SYNC_STAGE` at the pass's own
@@ -139,6 +142,7 @@ from .outside_pull import owed
 from .recover import fills_since
 from .sync import (
     LOOKUP_LIMIT,
+    PULL_LIMIT,
     WRITE_LIMIT,
     Answered,
     Keep,
@@ -214,7 +218,8 @@ class _Guard:
         now = self._clock.now()
         if now + max(limit, NEAR) > self._bound:
             raise _Near(
-                f"the sync thread stopped within {NEAR.total_seconds():.0f} seconds of "
+                f"the sync thread stopped within {max(limit, NEAR).total_seconds():.0f} "
+                "seconds of "
                 f"{self._bound.isoformat()}, and the next reader reads the rest"
             )
         if limit >= LOOKUP_LIMIT:
@@ -223,8 +228,8 @@ class _Guard:
         if elapsed + limit.total_seconds() > PASS_LIMIT.total_seconds():
             raise Halt(
                 f"the sync thread's pass reached its limit of {PASS_LIMIT.total_seconds():.0f} "
-                "seconds before it journaled what it read, so the reads of the broker or the "
-                "store are slow, and the next pass reads again"
+                "seconds before its next step, so the reads of the broker or the store are "
+                "slow, and the next pass reads again"
             )
 
 
@@ -320,23 +325,39 @@ class SyncPass:
         path = account.path(broker_at(self._brokers, at, decision.names), report)
         read = read_broker(path, fills_since(before))
         view = account.view(report)
+
+        def pull_owed() -> None:
+            # A pull still owed, such as one whose entry landed with its answer lost, is made on
+            # every pass that reads the broker until the journal names it, before the pass skips
+            # or halts, as `outside_pull` says. With none owed it makes no call.
+            if owed(view):
+                guard(PULL_LIMIT)
+                account.pull_owed(view, report)
+
+        def halting(halt: Halt) -> Halt:
+            # The pull's own failure pages, and the pass's halt still says why it stopped.
+            with suppress(Halt):
+                pull_owed()
+            return halt
+
         if doubtful := _doubtful(view):
+            pull_owed()
             return f"skipped: the order {doubtful} may be with the broker under no id"
         if short := read.short:
-            raise Halt(
-                f"the broker's {', '.join(short)} did not come whole, so the sync thread "
-                "journaled nothing"
+            raise halting(
+                Halt(
+                    f"the broker's {', '.join(short)} did not come whole, so the sync thread "
+                    "journaled nothing"
+                )
             )
         if view.disputes:
             # A fill in dispute halts every reader of the book, and no pass finishes past it.
-            _ = view.book
+            try:
+                _ = view.book
+            except Halt as halt:
+                raise halting(halt) from None
         if not changes(view, read):
-            # A pull still owed, such as one whose entry landed with its answer lost, is made on
-            # every pass until the journal names it, as `outside_pull` says. With none owed it
-            # makes no call.
-            if owed(view):
-                guard(2 * WRITE_LIMIT)
-                account.pull_owed(view, report)
+            pull_owed()
             return "quiet"
         guard(2 * WRITE_LIMIT)
 

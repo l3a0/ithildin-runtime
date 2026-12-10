@@ -227,10 +227,11 @@ class RecoverStage:
         account, brokers = self._account, self._brokers
         try:
             snapshot = self._ready(decision, at, report)
-        except Halt:
+        except Halt as halt:
             # A pull still owed, such as one a crash or the sync thread's guard left, is made
-            # before a halt here stops the decision, as `outside_pull` says.
-            account.pull_first(report)
+            # before a halt here stops the decision, and the words of one that did not land join
+            # the halt, as `outside_pull` says.
+            account.pull_first(halt, report)
             raise
         view = account.view(report)
         if view.opened_at is None:

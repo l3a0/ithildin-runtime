@@ -76,7 +76,6 @@ from .lease import AccountLease, Holder
 from .order_path import (
     Named,
     OrderPath,
-    Outage,
     Shared,
     Unread,
     Unstored,
@@ -336,24 +335,32 @@ class Account:
             what = f"the account's halts could not be listed to journal them: {code_of(error)}"
             raise shared.outage(what) from None
 
-    def pull_first(self, report: Callable[[], None]) -> None:
-        """Make each pull still owed before anything that can halt a decision: `outside_pull`.
+    def pull_first(self, halt: Halt, report: Callable[[], None]) -> None:
+        """Make each pull still owed before `halt` stops a decision: `outside_pull`.
 
         Recover and the read after the close call it where they halt before
         their own pull, so a missing input, a breaker or a missing broker cannot
-        leave an outside order resting. It
-        reads the journal once, with no retry and no page, so a store that is
-        down costs the caller's own read no time and no second page. A pull
-        that fails pages as it would anywhere, and the caller's own pull makes
-        it again and halts on it.
+        leave an outside order resting. It reads the journal with the account's
+        patience and no page, so a store that is down sends no second page, and
+        the next sync pass or the next decision's recover makes the pull. The
+        words of a pull that did not land join `halt`'s reason, since its page
+        may not be sent and the halt is then the only place that gives the pull
+        by hand. `halt` keeps its type, so the caller raises it as it was.
         """
-        shared = self._held()
         try:
-            view = shared.journal.view()
-            if view.unmatched:
-                self.pull_owed(view, report)
-        except (StoreError, Outage, Halt):
+            shared = self._held()
+            view = shared.patience.tries(quietly(report))(shared.journal.view)
+        except (StoreError, Halt):
             return
+        if not view.unmatched:
+            return
+        try:
+            words = self.pull_owed(view, report)
+        except Halt as failed:
+            words = f". {failed.reason}"
+        if words:
+            halt.reason += words
+            halt.args = (halt.reason,)
 
     def pull_owed(self, view: View, report: Callable[[], None]) -> str:
         """Pull the kill switch for each unmatched order or fill `view` owes: `outside_pull`.

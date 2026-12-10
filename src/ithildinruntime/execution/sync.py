@@ -90,6 +90,7 @@ from .outside_pull import owed
 __all__ = [
     "AT_THE_BROKER",
     "LOOKUP_LIMIT",
+    "PULL_LIMIT",
     "Answered",
     "WRITE_LIMIT",
     "UNSETTLED",
@@ -115,6 +116,10 @@ WRITE_LIMIT = timedelta(seconds=40)
 # as `OrderPath._kept` and `_journaled` make them. A cancel's lookup takes longer, and the sync
 # makes none.
 LOOKUP_LIMIT = timedelta(seconds=20) + 6 * WRITE_LIMIT
+# The longest one pull of the kill switch takes, as `outside_pull` makes it: a read of the journal
+# before the switch's create, the create, a read before its entry, and the entry, each at the
+# limit of a write.
+PULL_LIMIT = 4 * WRITE_LIMIT
 # How many numbers one entry may lose to another writer.
 _NUMBERS = 100
 # An order the broker has, as the journal's own groups of states give it, and every other
@@ -345,7 +350,9 @@ def journal_read(
     its own result.
 
     `guard` is called before each write to the journal, with `WRITE_LIMIT`,
-    and before each lookup, with `LOOKUP_LIMIT`, and raises to stop there, as
+    before each pull of the kill switch, with `PULL_LIMIT`, after a failed
+    write with `WRITE_LIMIT + PULL_LIMIT`, and before each lookup, with
+    `LOOKUP_LIMIT`, and raises to stop there, as
     the sync thread's does near the next decision. A guard's halt goes on as
     any other, the lookups listed first. A write retried after another writer
     took its number is guarded again.
@@ -397,14 +404,14 @@ def journal_read(
         # first, as `outside_pull` says. A new view holds a write that landed with its answer
         # lost, and the last one stands where none can be read. A pull that fails pages on its
         # own, and this stop goes on. A stop `guard` made writes nothing more, and the next
-        # reader pulls. Nor does the read and the pull start unless their three writes' limits
-        # remain, so the guard is asked again first. Where it stops them, near the next
+        # reader pulls. Nor does the read and the pull start unless the limits of the read and
+        # the pull remain, so the guard is asked again first. Where it stops them, near the next
         # decision, past the pass's own limit or as the process ends, the next pass or recover
         # pulls, and recover makes the pull before anything that can halt it.
         if stopped[0]:
             raise
         try:
-            guard(3 * WRITE_LIMIT)
+            guard(WRITE_LIMIT + PULL_LIMIT)
         except BaseException:
             raise error from None
         with suppress(Exception):
@@ -417,9 +424,19 @@ def journal_read(
     # as `outside_pull` says, and its words join the halt the book raises below.
     pulled = ""
     if owed(view):
-        # The pull starts only where its two writes' limits remain, as a quiet pass's does.
-        # Where the guard stops it, the pass stops, and the next pass or recover pulls.
-        guard(2 * WRITE_LIMIT)
+        # The pull starts only where its limit remains, as a quiet pass's does. Where the guard
+        # stops it, the pass stops, and the next pass or recover pulls. A stop at the pass's own
+        # limit says so, since the entries it read are journaled and only the pull is not.
+        try:
+            guard(PULL_LIMIT)
+        except Halt as halt:
+            if type(halt) is not Halt:
+                raise
+            names = ", ".join(name for _, name in owed(view))
+            raise Halt(
+                f"{halt.reason}. The entries it read are journaled, and the kill switch pull "
+                f"they owe under {names} is not made, so the next pass or recover makes it"
+            ) from None
     if view.unmatched:
         try:
             pulled = account.pull_owed(view, report)

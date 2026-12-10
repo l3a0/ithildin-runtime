@@ -19,8 +19,10 @@ platform did not send` and #659 give the rules, in five parts.
 2. **Whatever journals the entry pulls at once**: recover, the send stage's
    read, the sync thread, the read after the close and a lookup, each through
    `pull_owed`. Recover and the read after the close also pull whatever is owed
-   when they start, and so does each pass of the sync thread, even one that
-   finds nothing new. Where an entry's own write met an outage, its answer may
+   when they start, before anything halts them, and add the words of a pull
+   that did not land to their halt. So does each pass of the sync thread that
+   reads the broker, even one that finds nothing new or halts on what it read.
+   Where an entry's own write met an outage, its answer may
    be lost with the entry landed, so `lost` pages the pull by hand under the
    pull's own name.
 3. **Execution creates the switch, and never rewrites it.** Its role may create

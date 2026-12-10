@@ -47,7 +47,13 @@ from ithildinruntime.execution.brokers.faults import (
     OrderFault,
     ReadFault,
 )
-from ithildinruntime.execution.sync import LOOKUP_LIMIT, WRITE_LIMIT, changes, read_broker
+from ithildinruntime.execution.sync import (
+    LOOKUP_LIMIT,
+    PULL_LIMIT,
+    WRITE_LIMIT,
+    changes,
+    read_broker,
+)
 from ithildinruntime.execution.sync_thread import (
     _BROKER_CALL,
     ALARM_AFTER,
@@ -222,7 +228,7 @@ def test_a_lookup_starts_only_where_it_ends_before_the_next_decision() -> None:
     later = DECIDED + timedelta(minutes=6)
     made.clock.at = later - LOOKUP_LIMIT + TICK
     told = sync(made, (DECIDED, later))()
-    assert told.startswith("stopped: the sync thread stopped within 60 seconds of "), told
+    assert told.startswith("stopped: the sync thread stopped within 260 seconds of "), told
     assert made.states() == {first: "Acknowledged", second: "Filled"}
     assert not [k for k in synced(made) if "-lookup-" in k]
     # Where the lookup ends before the next decision, it runs.
@@ -1282,8 +1288,110 @@ def test_a_pass_the_guard_stops_leaves_the_pull_to_the_next_reader() -> None:
     assert kill_switch_key(ACCOUNT) not in made.store.blobs
 
 
+def test_a_pass_whose_read_is_short_still_makes_a_pull_still_owed_and_halts_on_the_read() -> None:
+    """A pass that reads the broker makes a pull still owed before it halts on what it read."""
+    made = world()
+    strangers(made, 1)
+    key = kill_switch_key(ACCOUNT)
+    fills = made.broker().fills(DECIDED).fills
+    odd = replace(fills[-1], broker_order_id="b-unknown-0", fill_id="sim-f-9")
+    whole = doctored(made, fills=lambda since: FillsRead((*fills, odd), page(), True))
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key:
+            raise StoreError(key, "503 SlowDown")
+
+    made.store.before = refuse
+    made.clock.at += timedelta(seconds=60)
+    with pytest.raises(Halt, match="the pull under outside-"):
+        sync(made, brokers=whole)()
+    made.store.before = lambda n, op, at: None
+    made.clock.at += timedelta(seconds=60)
+    short = doctored(made, fills=lambda since: FillsRead((), page(), False))
+    with pytest.raises(Halt, match="^the broker's fills did not come whole, so the sync thread"):
+        sync(made, brokers=short)()
+    assert key in made.store.blobs
+
+
+def owed_pull(made: SendWorld) -> tuple[str, list[object]]:
+    """A pull left owed by a refused create, the switch's key and the fills that owe it."""
+    strangers(made, 1)
+    key = kill_switch_key(ACCOUNT)
+    fills = made.broker().fills(DECIDED).fills
+    odd = replace(fills[-1], broker_order_id="b-unknown-0", fill_id="sim-f-9")
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key:
+            raise StoreError(key, "503 SlowDown")
+
+    made.store.before = refuse
+    made.clock.at += timedelta(seconds=60)
+    whole = doctored(made, fills=lambda since: FillsRead((*fills, odd), page(), True))
+    with pytest.raises(Halt, match="the pull under outside-"):
+        sync(made, brokers=whole)()
+    return key, [*fills, odd]
+
+
+def test_a_pass_that_halts_on_a_dispute_still_makes_a_pull_still_owed() -> None:
+    made = world()
+    key, (first, *rest) = owed_pull(made)
+    disputed = FillsRead((replace(first, price=first.price + 1), *rest), page(), True)
+    made.clock.at += timedelta(seconds=60)
+    with pytest.raises(Halt):
+        sync(made, brokers=doctored(made, fills=lambda since: disputed))()
+    assert key not in made.store.blobs
+    made.store.before = lambda n, op, at: None
+    made.clock.at += timedelta(seconds=60)
+    with pytest.raises(Halt, match="is in dispute"):
+        sync(made, brokers=doctored(made, fills=lambda since: disputed))()
+    assert key in made.store.blobs
+
+
+def test_a_pass_that_skips_on_an_order_in_doubt_after_its_read_still_makes_a_pull_still_owed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another writer's order in doubt, seen only after the read, skips the pass after the pull."""
+    from ithildinruntime.execution import sync_thread
+
+    made = world()
+    key, fills = owed_pull(made)
+    made.store.before = lambda n, op, at: None
+    seen = [0]
+
+    def doubtful(view: object) -> str | None:
+        seen[0] += 1
+        return "o-1" if seen[0] == 2 else None
+
+    monkeypatch.setattr(sync_thread, "_doubtful", doubtful)
+    made.clock.at += timedelta(seconds=60)
+    read = FillsRead(tuple(fills), page(), True)
+    told = sync(made, brokers=doctored(made, fills=lambda since: read))()
+    assert told == "skipped: the order o-1 may be with the broker under no id"
+    assert key in made.store.blobs
+
+
+def test_a_pass_past_its_limit_once_its_entries_land_names_the_pull_it_owes() -> None:
+    """The halt says the entries are journaled and the pull is left to the next reader."""
+    made = world()
+    brokers = strangers(made, 1)
+    made.clock.at += timedelta(seconds=60)
+
+    def landed(number: int, op: str, key: str) -> None:
+        if op == "create" and b'"unmatched_fill"' in made.store.blobs.get(key, b""):
+            made.clock.elapsed += PASS_LIMIT.total_seconds()
+
+    made.store.after = landed
+    with pytest.raises(Halt) as raised:
+        sync(made, brokers=brokers)()
+    reason = raised.value.reason
+    assert reason.startswith("the sync thread's pass reached its limit of 240 seconds"), reason
+    assert "The entries it read are journaled, and the kill switch pull they owe under " in reason
+    assert "unmatched_fill" in made.kinds()
+    assert kill_switch_key(ACCOUNT) not in made.store.blobs
+
+
 def test_a_quiet_pass_near_the_next_decision_leaves_the_pull_to_recover() -> None:
-    """The pull still owed starts only where a write's limit remains before the next decision."""
+    """The pull still owed starts only where its own limit remains before the next decision."""
     made = world()
     brokers = strangers(made, 1)
     key = kill_switch_key(ACCOUNT)
@@ -1301,16 +1409,16 @@ def test_a_quiet_pass_near_the_next_decision_leaves_the_pull_to_recover() -> Non
     made.clock.at = later - PASS_LIMIT
 
     def slow(at: datetime) -> object:
-        made.clock.at = later - 2 * WRITE_LIMIT + TICK
+        made.clock.at = later - PULL_LIMIT + TICK
         return brokers(at)
 
     told = sync(made, (DECIDED, later), brokers=slow)()
-    assert told.startswith("stopped: the sync thread stopped within 60 seconds of "), told
+    assert told.startswith("stopped: the sync thread stopped within 160 seconds of "), told
     assert key not in made.store.blobs
 
 
 def test_a_failed_write_near_the_next_decision_leaves_the_pull_to_recover() -> None:
-    """After a write fails, the read and the pull start only where three writes' limits remain."""
+    """After a write fails, the read and the pull start only where both their limits remain."""
     made = world()
     base = strangers(made, 2)
     later = DECIDED + timedelta(minutes=6)
@@ -1318,7 +1426,7 @@ def test_a_failed_write_near_the_next_decision_leaves_the_pull_to_recover() -> N
     landed = [False]
 
     def slow(at: datetime) -> object:
-        made.clock.at = later - timedelta(seconds=140)
+        made.clock.at = later - timedelta(seconds=200)
         return base(at)
 
     def write(number: int, op: str, key: str) -> None:
@@ -1334,8 +1442,9 @@ def test_a_failed_write_near_the_next_decision_leaves_the_pull_to_recover() -> N
     made.store.before, made.store.after = write, seen
     with pytest.raises(Halt, match="unmatched_fill was not stored"):
         sync(made, (DECIDED, later), brokers=slow)()
-    # One write's limit remains, which would let a single write start, but not three.
-    assert made.clock.at + max(WRITE_LIMIT, NEAR) <= later < made.clock.at + 3 * WRITE_LIMIT
+    # Three writes' limits remain, which would let a read and two writes start, but not a read
+    # and a whole pull.
+    assert made.clock.at + 3 * WRITE_LIMIT <= later < made.clock.at + WRITE_LIMIT + PULL_LIMIT
     assert kill_switch_key(ACCOUNT) not in made.store.blobs
 
 
@@ -1372,7 +1481,7 @@ def test_a_quiet_pass_whose_pull_meets_the_outage_has_not_finished_and_pages_lat
 
 
 def test_a_pass_whose_entries_land_near_the_next_decision_leaves_the_pull_to_recover() -> None:
-    """The pull after the entries starts only where its two writes' limits remain."""
+    """The pull after the entries starts only where the pull's own limit remains."""
     made = world()
     brokers = strangers(made, 1)
     later = DECIDED + timedelta(minutes=6)
@@ -1380,10 +1489,10 @@ def test_a_pass_whose_entries_land_near_the_next_decision_leaves_the_pull_to_rec
 
     def landed(number: int, op: str, key: str) -> None:
         if op == "create" and b'"unmatched_fill"' in made.store.blobs.get(key, b""):
-            made.clock.at = later - 2 * WRITE_LIMIT + TICK
+            made.clock.at = later - PULL_LIMIT + TICK
 
     made.store.after = landed
     told = sync(made, (DECIDED, later), brokers=brokers)()
-    assert told.startswith("stopped: the sync thread stopped within 60 seconds of "), told
+    assert told.startswith("stopped: the sync thread stopped within 160 seconds of "), told
     assert "unmatched_fill" in made.kinds()
     assert kill_switch_key(ACCOUNT) not in made.store.blobs
