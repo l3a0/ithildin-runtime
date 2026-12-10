@@ -42,8 +42,7 @@ switch judge no reading, because they read the clock only to stamp an entry.
 
 **No new order goes out on a clock the broker has not vouched for just before
 it.** Step 8 reads the broker's clock on the pass of checks it is about to
-count, after the lease's renewal, so the read's own storing, a check for a free
-key, more than one on a pass made again, and one write, retried up to their
+count, after the lease's renewal, so the read's own storing, retried up to its
 deadline, is the only store work between the read and the call, and a read that
 takes the pass past `_PASS` makes the pass again. It stores the read before it
 is judged, and raises `ClockFault` where the broker's time lies outside the
@@ -3027,7 +3026,7 @@ class OrderPath:
         `breaker._CountedBroker` says. A cancel and the kill switch never come
         here. It returns the seconds the broker took to answer and the seconds
         its read took to store, each on the monotonic clock, so a halt on slow
-        passes can say which of the two was slow.
+        passes can name the longest of each.
         """
         keep = self._clocks
         unsent = f"the order {name} is not sent"

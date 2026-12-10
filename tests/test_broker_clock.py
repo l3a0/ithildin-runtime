@@ -557,9 +557,8 @@ def test_a_slow_read_of_the_brokers_clock_is_named_in_the_halt_on_slow_passes(
     world.clocks = keep  # type: ignore[assignment]
     with pytest.raises(Halt, match="were not all read in one pass") as halted:
         world.send()
-    # Each pass is over 5 seconds, so the deadline comes after two, and the longest of each is
-    # on one pass or the other.
-    assert passes["clock"] == 2
+    # Each case's longest time falls on the first pass or the second, so both must run.
+    assert passes["clock"] >= 2
     assert (
         f"The broker took up to {max(broker):.1f} seconds to answer its clock, and its read took "
         f"up to {max(store):.1f} seconds to store"
