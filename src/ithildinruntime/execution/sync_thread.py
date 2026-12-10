@@ -81,10 +81,10 @@ hold the journal already holds, such as an unmatched entry. The thread sends no
 page for the hold, and the next recover or the read after the close meets it,
 halts and pages. A pull of the kill switch an unmatched order or fill owes is
 made in the pass, and one that does not land pages until its page is sent, as
-`outside_pull` says. Its words join the pass's halt on what it read, and a pass
-stopped at its own limit before its writes or its pull names each pull it still
-owes. Any other halt has not finished. A fill in dispute is journaled as a
-`disputed_fill`, which halts every reader of the book until a person settles
+`outside_pull` says. Its words may join the pass's halt on what it read, and a
+pass stopped at its own limit before its writes or its pull names each pull it
+still owes. Any other halt has not finished. A fill in dispute is journaled as
+a `disputed_fill`, which halts every reader of the book until a person settles
 it. A broker or a store that did not answer leaves nothing stored or journaled
 past what the pass had written, and the next pass reads again. A lookup whose
 own stored answer halts it, as `sync.Answered` marks, ends the thread's writes
