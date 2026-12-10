@@ -1634,7 +1634,6 @@ def test_a_failed_probe_after_a_broken_count_still_gives_its_words(name: str) ->
         with pytest.raises(Refused) as refused:
             made.account.breakers(at, down, lambda: None, hold=True)
         reason = refused.value.reason
-        # The store that is down cannot give the releases used, so only the broker's says it.
         assert f"names no clear. {BROKEN}" in reason, reason
         assert f". The {name} breaker's release at entry 4 is past" in reason
         assert "until a person clears it" not in reason
@@ -1667,8 +1666,11 @@ def test_refusing_gives_a_broken_counts_words(name: str) -> None:
         check(made)
     with pytest.raises(Refused) as refused:
         built.refusing()
-    assert f". The {name} breaker's release at entry 4 is past" in refused.value.reason
-    assert f"names no clear. {BROKEN}" in refused.value.reason
+    # The opening, the release that broke the count and the person's step, and nothing more.
+    assert refused.value.reason == (
+        f"{built._opening(breaker)}. The {name} breaker's release at entry 4 is past the "
+        f"session's 2 releases and names no clear. {BROKEN}"
+    )
     assert refused.value.reason == checked.value.reason
 
 
@@ -1688,3 +1690,51 @@ def test_a_broken_count_whose_journal_read_fails_is_a_store_outage() -> None:
         with pytest.raises(StoreRefused) as refused:
             check(made, at=at)
         assert f"names no clear. {BROKEN}" in refused.value.reason
+
+
+def test_a_broken_count_refusal_inside_the_hold_follows_its_own_read_of_the_store() -> None:
+    """The store that answered the probe and is down a second later gives an outage, and a plain
+    refusal once it answers again, whatever the last probe found."""
+    made, built = prepared(SHADOW_TOP)
+    for count in range(1, RELEASES + 2):
+        made._record(release(made, count, breaker="store"))
+    opened(built.store)
+    made.clock.wait(HOLD)
+    with pytest.raises(Refused) as found:
+        check(made)
+    assert type(found.value) is Refused
+    made.clock.wait(1)
+    made.store.refuse(("*", ""))
+    with pytest.raises(StoreRefused) as down:
+        check(made, at=LATER)
+    assert f"names no clear. {BROKEN}" in down.value.reason
+    made.store.refuse()
+    made.clock.wait(1)
+    with pytest.raises(Refused) as back:
+        check(made, at=LATER)
+    assert type(back.value) is Refused
+    assert back.value.reason == found.value.reason
+
+
+def test_a_broken_count_whose_journal_read_halts_is_no_store_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An entry that halts the journal's read came from a store that answered, so the refusal
+    stays plain and the send stage still reads the day's loss."""
+    made, built = prepared(SHADOW_TOP)
+    for count in range(1, RELEASES + 2):
+        made._record(release(made, count, breaker="store"))
+    opened(built.store)
+    made.clock.wait(HOLD)
+    with pytest.raises(Refused):
+        check(made)
+
+    def halts(self, through=None):
+        raise Halt("an entry halts the fold")
+
+    monkeypatch.setattr(Journal, "view", halts)
+    made.clock.wait(1)
+    with pytest.raises(Refused) as refused:
+        check(made, at=LATER)
+    assert type(refused.value) is Refused
+    assert f"names no clear. {BROKEN}" in refused.value.reason

@@ -20,9 +20,9 @@ releases` give the rules, and this module builds them in six parts.
    no retry loop retries and which the stage stores as its result, so both
    instances and a restart read it. The store's is a `StoreRefused`, an
    `Outage`, so the send stage reads no loss on it, apart from a refusal on a
-   broken count where the store's last probe answered, which is a plain
-   `Refused`. `refusing` is the last
-   check before each `sending` entry. A cancel, the kill switch, a takeover,
+   broken count whose own read of the store answered, which is a plain
+   `Refused`. `refusing` is the last check before each `sending` entry, which
+   keeps only its reason. A cancel, the kill switch, a takeover,
    execution's start and the read after the close never meet a refusal.
 4. **One probe each `HOLD` seconds.** Once the hold has passed, the first check
    makes one read of the dependency. A success releases the breaker where it
@@ -46,8 +46,8 @@ releases` give the rules, and this module builds them in six parts.
    hold, or that is past the count, names an earlier `clear` of the breaker's
    own hold that no other release named, so one clear allows one release. A
    release that breaks this holds as an unreadable count does, and each
-   refusal until the breaker closes says so, with a plain `Refused` unless the
-   store's last probe failed.
+   refusal until the breaker closes says so, with a plain `Refused` unless its
+   own read of the store fails.
 """
 
 from __future__ import annotations
@@ -192,8 +192,6 @@ class Breaker:
         self.pending: BreakerReleaseEntry | None = None
         # Why its probe found its releases break the count, which stays so until it closes.
         self.broken: str | None = None
-        # Whether its last probe failed, so a refusal on a broken count knows the store is down.
-        self.failed = False
 
     @property
     def open(self) -> bool:
@@ -385,9 +383,7 @@ class Breakers:
                             probe()
                     except Exception:
                         breaker.reopen()
-                        breaker.failed = True
                     else:
-                        breaker.failed = False
                         try:
                             why = self._release(breaker, ledger)
                         except _BrokenCount as broken:
@@ -399,12 +395,8 @@ class Breakers:
                             if why is None:
                                 continue
                             breaker.reopen()
-                            if breaker.broken is not None:
-                                # With the count broken, only a read of the journal that failed
-                                # gives a reason, so the store is down as a failed probe says.
-                                breaker.failed = True
                 # A broken count stays broken until the breaker closes, so every refusal of the
-                # opening says so, and only one whose store's last probe failed is an outage.
+                # opening says so.
                 if breaker.broken is not None:
                     raise self._refused(
                         breaker,
@@ -413,7 +405,6 @@ class Breakers:
                         hold=hold,
                         why=breaker.broken,
                         broken=True,
-                        outage=breaker.failed and breaker is self.store,
                     )
                 raise self._refused(breaker, at, ledger, hold=hold, why=why)
 
@@ -547,23 +538,26 @@ class Breakers:
         hold: bool,
         why: str | None,
         broken: bool = False,
-        outage: bool = False,
     ) -> Refused:
         """The refusal, after asking whether the account holds where `hold` says to.
 
         A `broken` count, which the journal's releases break, holds as an
         unreadable count does. Its refusal is a plain `Refused` even on the
-        store's breaker, since the store answered when the count was found, so
-        the send stage still reads the day's loss. Only an `outage`, where the
-        store's last probe failed, makes it a `StoreRefused`.
+        store's breaker where this call's own read of the store answers, so the
+        send stage still reads the day's loss, and a `StoreRefused` where the
+        store fails that read, so no stage reads a loss from a store that is down.
         """
         store = breaker is self.store
         try:
             # The store's breaker reads once, since its store just failed. The broker's retries
             # as every journal read does, so one store error does not count as past the count.
             used: int | None = len(self._own(breaker.name, ledger.view(store)))
-        except (Halt, StoreError):
-            used = None
+            down = False
+        except StoreError:
+            used, down = None, store
+        except Halt:
+            # A journal entry that halts the read came from a store that answered.
+            used, down = None, False
         if hold and not breaker.held:
             force = None
             if broken:
@@ -583,7 +577,7 @@ class Breakers:
             breaker.held, _ = ledger.hold(CAUSES[breaker.name], at, reason, force, store, lost)
         said = self._reason(breaker, used, why, broken=broken)
         # A refusal like any other, so a sync pass counts it as finished and pages nothing.
-        return Refused(breaker.name, said) if broken and not outage else _refusal(breaker, said)
+        return Refused(breaker.name, said) if broken and not down else _refusal(breaker, said)
 
     def _reason(
         self,
@@ -598,7 +592,7 @@ class Breakers:
 
         A held account's reason gives no count of releases left, since on live,
         whose caps hold every opening, none is. A broken count's gives neither a
-        count nor a hold, since the release's own words say the count is past
+        count nor a hold, since the breaking release's own words say what broke the count
         and a clear can lift the hold while the count stays broken.
         """
         said = self._opening(breaker)
