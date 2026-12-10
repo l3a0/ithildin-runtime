@@ -60,9 +60,11 @@ NAMESPACE = "Ithildin/Drift"
 REGION = "us-east-1"
 
 # An AWS CLI or OpenTofu error names a code such as AccessDenied or NoSuchBucket. A code is
-# letters alone and starts with a capital, so no account id, bucket name or ARN can match.
+# letters alone and starts with a capital, so no account id or bucket name can match, and
+# one that follows a slash, a colon, a dot or a hyphen is part of an ARN or a name, such as
+# a role named ExampleDenied, so it is not taken either.
 ERROR_CODE = re.compile(
-    r"\b((?:NoSuch|Invalid)[A-Za-z]+|[A-Z][A-Za-z]+(?:Exception|Denied|NotFound|Expired)"
+    r"(?<![\w/:.-])((?:NoSuch|Invalid)[A-Za-z]+|[A-Z][A-Za-z]+(?:Exception|Denied|NotFound|Expired)"
     r"|ExpiredToken|Throttling|RequestLimitExceeded)\b"
 )
 
@@ -190,13 +192,15 @@ Run = Callable[[Sequence[str], Mapping[str, str] | None], Done]
 
 
 def run(args: Sequence[str], env: Mapping[str, str] | None = None) -> Done:
+    # The GitHub token reaches gh alone, never OpenTofu, its providers or the AWS CLI.
+    base = {k: v for k, v in os.environ.items() if args[0] == "gh" or k != "GH_TOKEN"}
     done = subprocess.run(
         list(args),
         capture_output=True,
         text=True,
         check=False,
         cwd=ROOT,
-        env=None if env is None else {**os.environ, **env},
+        env={**base, **(env or {})},
     )
     return Done(done.returncode, done.stdout, done.stderr)
 

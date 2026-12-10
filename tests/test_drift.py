@@ -189,6 +189,7 @@ def test_each_job_runs_its_environment_with_that_environments_role_and_secrets()
         role = [s for s in steps if s.get("uses", "").startswith("aws-actions/")][0]
         upper = environment.upper()
         assert role["with"]["role-to-assume"] == f"${{{{ secrets.AWS_{upper}_DRIFT_ROLE_ARN }}}}"
+        assert role["with"]["mask-aws-account-id"] is True
         (compare,) = [s for s in steps if "drift.py" in s.get("run", "")]
         assert compare["run"] == f"python3 infra/ci/drift.py {environment}"
         needed = {i for r in drift.ROOTS[environment] for i in r.inputs.values()} - {"HOST_COMMIT"}
@@ -237,6 +238,10 @@ SECRET_TYPES = {
     "aws_rds_cluster",
     "random_password",
     "tls_private_key",
+    "aws_cloudwatch_event_connection",
+    "aws_iam_service_specific_credential",
+    "aws_cognito_user_pool_client",
+    "aws_kms_secrets",
 }
 
 
@@ -561,12 +566,16 @@ def test_a_lock_older_than_any_apply_is_a_difference(tmp_path) -> None:
     ],
 )
 def test_a_failed_call_is_no_result_and_sends_no_ran(verb, error, summary, tmp_path) -> None:
-    fake = Fake(fail={verb: error}, unfinished_apply="tofu apply (shadow)")
+    # The error quotes an account, an ARN and a value, which reach the report alone.
+    leak = f" arn:aws:iam::123456789012:role/ExampleDenied {SECRET_VALUE}"
+    fake = Fake(fail={verb: error + leak}, unfinished_apply="tofu apply (shadow)")
     outcome = _check("shadow", fake, tmp_path)
     assert outcome.status == drift.NO_RESULT
     assert "Ran" not in fake.metrics
     assert outcome.summary == f"no result: {summary}"
     assert not [v for v in GIVEN.values() if v in outcome.summary]
+    assert "123456789012" not in outcome.summary
+    assert SECRET_VALUE not in outcome.summary
 
 
 def test_a_partial_run_still_sends_the_differences_it_found(tmp_path) -> None:
@@ -675,12 +684,31 @@ def test_the_error_code_names_the_code_alone(message: str) -> None:
     "message",
     [
         "arn:aws:iam::123456789012:role/OrganizationAccountAccessRole",
+        "arn:aws:iam::123456789012:role/ExampleDenied",
+        "the role example-ThrottlingException is missing",
         "bucket example-state-123456789012 not found",
         "Error: 123456789012",
     ],
 )
 def test_the_error_code_never_takes_an_account_or_a_name(message: str) -> None:
     assert drift.code(message) == "no error code"
+
+
+def test_the_github_token_reaches_gh_alone(monkeypatch) -> None:
+    seen = {}
+
+    def fake_run(args, **kwargs):
+        seen[args[0]] = kwargs["env"]
+        return type("Done", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setenv("GH_TOKEN", "token")
+    monkeypatch.setattr(drift.subprocess, "run", fake_run)
+    drift.run(["gh", "api", "x"])
+    drift.run(["tofu", "plan"], {"TF_VAR_a": "b"})
+    drift.run(["aws", "s3api", "head-object"])
+    assert seen["gh"]["GH_TOKEN"] == "token"
+    assert "GH_TOKEN" not in seen["tofu"] and "GH_TOKEN" not in seen["aws"]
+    assert seen["tofu"]["TF_VAR_a"] == "b"
 
 
 # The data bucket admits the drift role to its settings and to no object, and the drift
