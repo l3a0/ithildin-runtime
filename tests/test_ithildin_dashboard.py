@@ -77,6 +77,7 @@ from tests.test_ithildin_reads import (
     NOW,
     RUN,
     SHADOW,
+    STRATEGY_HALT,
     WRITER,
     Failing,
     NoGitHub,
@@ -675,9 +676,15 @@ def test_the_halts_name_their_kind() -> None:
     (halt,) = shown(store)["halts"]["open"]
     assert halt["kind"] == "account halt"
     stopped = StrategyHalt(1, NAME, "drill_rest", "unclean_stop", "unclean", RUN, NOW)
-    put(store, f"accounts/{NAME}/strategies/drill_rest/halts/unclean_stop.json", encode(stopped))
-    kinds = {h["id"]: h["kind"] for h in shown(store)["halts"]["open"]}
-    assert sorted(kinds.values()) == ["account halt", "strategy halt"], kinds
+    strategy, firing = STRATEGY_HALT.split("/")
+    put(store, f"accounts/{NAME}/strategies/{strategy}/halts/{firing}.json", encode(stopped))
+    halts = {h["id"]: h for h in shown(store)["halts"]["open"]}
+    # A firing's own id, so the page offers the command that reads it, as for an account halt.
+    assert halts[STRATEGY_HALT]["kind"] == "strategy halt"
+    assert halts[STRATEGY_HALT]["command"] == (
+        f"ithildin halt explain --account {NAME} {STRATEGY_HALT}"
+    )
+    assert sorted(h["kind"] for h in halts.values()) == ["account halt", "strategy halt"]
 
 
 def test_the_lease_shows_its_holder() -> None:
