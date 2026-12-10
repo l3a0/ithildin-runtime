@@ -333,6 +333,9 @@ def test_execution_with_no_table_settles_its_account_once_its_loop_ends(monkeypa
     )
 
     class Ends:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
         def run(self) -> None:
             raise RuntimeError("the loop failed")
 
@@ -397,6 +400,9 @@ def test_execution_with_no_table_serves_the_switch_alone_from_its_start(
             seen.update(kwargs)
             self.storage = kwargs["storage"]
 
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
         def run(self) -> None:
             seen["ran"] = True
 
@@ -453,6 +459,9 @@ def test_execution_with_no_table_on_paper_gives_the_owners_step_at_the_broker(
         def __init__(self, **kwargs) -> None:
             self.storage = kwargs["storage"]
 
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
         def run(self) -> None:
             pass
 
@@ -488,6 +497,9 @@ def test_execution_with_no_table_names_no_bytes_for_a_missing_file(
             seen.update(kwargs)
             self.storage = kwargs["storage"]
 
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
         def run(self) -> None:
             pass
 
@@ -508,6 +520,9 @@ def test_execution_with_no_table_on_a_holiday_tells_its_switch_the_day_is_closed
         def __init__(self, **kwargs) -> None:
             seen.update(kwargs)
             self.storage = kwargs["storage"]
+
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
 
         def run(self) -> None:
             pass
@@ -668,6 +683,9 @@ def test_execution_with_no_table_checks_one_storage_starts_its_servers_and_runs_
             seen.update(kwargs)
             self.storage = kwargs["storage"]
 
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
         def run(self) -> None:
             calls.append("the loop ran alone")
 
@@ -693,6 +711,8 @@ def test_execution_with_no_table_checks_one_storage_starts_its_servers_and_runs_
     assert servers == ("servers", parts.servers, False)
     (checked, made, checked_loop) = calls[1]
     assert checked == "one storage" and isinstance(made, SwitchWorker) and checked_loop is loop
+    # Its pass's lookups pull the kill switch for an order or fill the platform did not send.
+    assert parts.caller is not None and made.account._held().pulls is not None
     assert ran == "ran" and isinstance(loop, Recorder)
     assert len(calls) == 3
     # The loop beats the unit's heartbeat, which the host's watchdog reads.

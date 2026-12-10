@@ -81,6 +81,9 @@ class CheckedBroker(FakeBroker):
     def account(self):
         return self._sim.account()
 
+    def settings(self, account):
+        return self._sim.settings(account)
+
     def fills(self, since: datetime):
         return self._sim.fills(since)
 

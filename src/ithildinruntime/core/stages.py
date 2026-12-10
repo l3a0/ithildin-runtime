@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 
 from .codec import CodecError, encode
@@ -130,11 +130,16 @@ def stand_by(
 
 @dataclass(frozen=True)
 class Own[T]:
-    """One of the stage's own files as it is stored: its key and SHA-256, its header, its entry."""
+    """One of the stage's own files as it is stored: its key and SHA-256, its header, its entry.
+
+    `later` is where this attempt's own capture was stored, where it differs from the one
+    that counts, and `None` otherwise.
+    """
 
     ref: BlobRef
     header: BlobHeader
     entry: T
+    later: BlobRef | None = None
 
 
 class StageRun:
@@ -376,7 +381,7 @@ class StageDecision:
         self._note(stored.counts)
         if stored.ref == stored.counts:
             return Own(stored.counts, self._header(), entry)
-        return self._read_back(stored.counts, kind)
+        return replace(self._read_back(stored.counts, kind), later=stored.ref)
 
     def fresh[T](
         self,

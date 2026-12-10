@@ -23,6 +23,7 @@ from ithildinruntime.core import (
     MONITORING_STAGE,
     RECOVER_STAGE,
     SEND_STAGE,
+    SETTINGS_OUTPUT,
     AccountRead,
     AfterClose,
     Broker,
@@ -73,6 +74,7 @@ def stage(
     brokers: Callable[[datetime], Broker] | Halt | None = None,
     decisions: tuple[datetime, ...] = (),
     reported: Halt | None = None,
+    holds_settings: bool = False,
 ) -> CloseStage:
     return CloseStage(
         world.account,
@@ -86,6 +88,7 @@ def stage(
         run=world.run,
         release=world.release,
         config_hashes=HASHES,
+        holds_settings=holds_settings,
         reported=reported,
     )
 
@@ -175,7 +178,11 @@ def test_the_last_decision_reads_after_the_close_and_names_what_settled() -> Non
         world.clock.at == close_of(DAYS[1]) + timedelta(minutes=5) == close_of(DAYS[1]) + READ_AFTER
     )
     keys = [ref.key.rpartition("/")[2] for ref in result.outputs]
-    assert keys == [f"{ACCOUNT_OUTPUT}.json", f"{AFTER_CLOSE_OUTPUT}.json"]
+    assert keys == [
+        f"{ACCOUNT_OUTPUT}.json",
+        f"{SETTINGS_OUTPUT}.json",
+        f"{AFTER_CLOSE_OUTPUT}.json",
+    ]
     # The market order's fill, which the send stage left to the next read.
     assert world.kinds(before) == ["read", "fill"]
     found = after_close(world)
@@ -270,11 +277,14 @@ def test_a_standby_after_a_holder_that_stored_its_capture_pages_a_crash_or_a_slo
     assert result.halt is None
     assert claim(world, 2) in world.store.blobs
     assert later_capture(world) in world.store.blobs
-    (page,) = [a for a in world.alarms.alarms if a.cause.startswith("storage.later-capture")]
-    assert page.reason.endswith(
-        "Only the times the pages came differ, as on a second attempt after a crash, "
-        "or a standby's read after the claim's holder took past the handoff"
-    )
+    # One page for each capture the standby read again: the account's and its settings'.
+    pages = [a for a in world.alarms.alarms if a.cause.startswith("storage.later-capture")]
+    assert sorted(p.cause.rpartition("/")[2] for p in pages) == ["account.json", "settings.json"]
+    for page in pages:
+        assert page.reason.endswith(
+            "came differ, as on a second attempt after a crash, "
+            "or a standby's read after the claim's holder took past the handoff"
+        )
 
 
 def test_a_stop_during_the_standbys_wait_ends_it_having_written_nothing() -> None:
@@ -309,7 +319,11 @@ def test_s3_not_answering_the_claim_still_reads() -> None:
     assert result.halt is None
     assert claim(world) not in world.store.blobs
     keys = [ref.key.rpartition("/")[2] for ref in result.outputs]
-    assert keys == [f"{ACCOUNT_OUTPUT}.json", f"{AFTER_CLOSE_OUTPUT}.json"]
+    assert keys == [
+        f"{ACCOUNT_OUTPUT}.json",
+        f"{SETTINGS_OUTPUT}.json",
+        f"{AFTER_CLOSE_OUTPUT}.json",
+    ]
 
 
 def test_the_handoff_outlasts_three_times_the_five_reads_at_the_brokers_call_deadline() -> None:

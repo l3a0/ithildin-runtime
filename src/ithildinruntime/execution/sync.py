@@ -18,10 +18,13 @@ position catches up.
 2. `journal_read` records the `read` entry that names the stored capture, before
    any value in it changes the journal, and halts on a read that did not come
    whole. `changes` says whether a read would change the journal at all, so the
-   sync thread stores and journals nothing for a read that would not.
+   sync thread stores and journals nothing for a read that would not, beyond a
+   pull of the kill switch still owed.
 3. It records an entry for each new record, fill and open order the broker
    lists, as `execution/outside.py` sorts them, and halts on a fill in dispute
-   or anything kept as unmatched, ahead of any lookup.
+   or anything kept as unmatched, ahead of any lookup. Before it halts, it makes
+   each pull of the kill switch an unmatched order or fill owes, as
+   `execution/outside_pull.py` says.
 4. It looks up each order the journal holds at the broker that the broker no
    longer lists, and records the entry of its end, or halts. Every answer is
    stored as it came, and a `read` entry names it, before anything judges it.
@@ -40,6 +43,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -84,10 +88,12 @@ from ithildinruntime.journal import (
 from .account import Account, StageRecord
 from .order_path import OrderPath, copy_differs, ended_entry
 from .outside import fill_entry, load_ranges, order_entry, record_entry
+from .outside_pull import owed
 
 __all__ = [
     "AT_THE_BROKER",
     "LOOKUP_LIMIT",
+    "PULL_LIMIT",
     "Answered",
     "WRITE_LIMIT",
     "UNSETTLED",
@@ -114,6 +120,10 @@ WRITE_LIMIT = timedelta(seconds=40)
 # as `OrderPath._kept` and `_journaled` make them. A cancel's lookup takes longer, and the sync
 # makes none.
 LOOKUP_LIMIT = timedelta(seconds=20) + 6 * WRITE_LIMIT
+# The longest one pull of the kill switch takes, as `outside_pull` makes it: a read of the journal
+# before the switch's create, the create, a read before its entry, and the entry, each at the
+# limit of a write.
+PULL_LIMIT = 4 * WRITE_LIMIT
 # How many numbers one entry may lose to another writer.
 _NUMBERS = 100
 # An order the broker has, as the journal's own groups of states give it, and every other
@@ -366,16 +376,22 @@ def journal_read(
     its own result.
 
     `guard` is called before each write to the journal, with `WRITE_LIMIT`,
-    and before each lookup, with `LOOKUP_LIMIT`, and raises to stop there, as
+    before each pull of the kill switch, with `PULL_LIMIT`, after a failed
+    write with `WRITE_LIMIT + PULL_LIMIT`, and before each lookup, with
+    `LOOKUP_LIMIT`, and raises to stop there, as
     the sync thread's does near the next decision. A guard's halt goes on as
-    any other, the lookups listed first. A write retried after another writer
-    took its number is guarded again.
+    any other, the lookups listed first. A write of its own retried after
+    another writer took its number is guarded again. A pull's own entry is
+    not, as the sync thread's step 2 says.
 
     `cancels` false looks up no `CancelSent` order and no cancel by the
     broker's id, as the sync thread asks: their cancels keep their own
     deadline, and recover, the kill switch's pass and execution's start look
     them up.
     """
+
+    # Whether `guard` stopped the writes, which leaves an owed pull to the next reader.
+    stopped = [False]
 
     def guarded(
         decide: Callable[[View], StageRecord | None],
@@ -384,7 +400,11 @@ def journal_read(
         def decided(v: View) -> StageRecord | None:
             made = decide(v)
             if made is not None:
-                guard(WRITE_LIMIT)
+                try:
+                    guard(WRITE_LIMIT)
+                except BaseException:
+                    stopped[0] = True
+                    raise
             return made
 
         return decided
@@ -396,16 +416,66 @@ def journal_read(
     if short := read.short:
         raise Halt(f"the broker's {', '.join(short)} did not come whole, as {ref.key}")
     ranges = load_ranges()
-    for one in read.records.records:
-        made = guarded(lambda v, r=one: record_entry(v, r, seq, ranges))
-        view = recorded(account, view, made, report)
-    for fill in read.fills.fills:
-        view = recorded(account, view, guarded(lambda v, f=fill: fill_entry(v, f, seq)), report)
-    for listed_order in read.open_orders.orders:
-        made = guarded(lambda v, o=listed_order: order_entry(v, o, seq))
-        view = recorded(account, view, made, report)
+    try:
+        for one in read.records.records:
+            made = guarded(lambda v, r=one: record_entry(v, r, seq, ranges))
+            view = recorded(account, view, made, report)
+        for fill in read.fills.fills:
+            made = guarded(lambda v, f=fill: fill_entry(v, f, seq))
+            view = recorded(account, view, made, report)
+        for listed_order in read.open_orders.orders:
+            made = guarded(lambda v, o=listed_order: order_entry(v, o, seq))
+            view = recorded(account, view, made, report)
+    except Exception as error:
+        # A write that fails after an unmatched entry landed still owes that entry its pull, made
+        # first, as `outside_pull` says. A new view holds a write that landed with its answer
+        # lost, and the last one stands where none can be read. A pull that fails pages on its
+        # own, and this stop goes on. A stop `guard` made writes nothing more, and the next
+        # reader pulls. Nor does the read and the pull start unless the limits of the read and
+        # the pull remain, so the guard is asked again first. Where it stops them, near the next
+        # decision, past the pass's own limit or as the process ends, the next pass or recover
+        # pulls, and recover makes the pull before anything that can halt it.
+        if stopped[0]:
+            raise
+        try:
+            guard(WRITE_LIMIT + PULL_LIMIT)
+        except BaseException:
+            raise error from None
+        with suppress(Exception):
+            view = account.view(report)
+        if view.unmatched:
+            with suppress(Outage, Halt):
+                account.pull_owed(view, report)
+        raise
+    # Each order or fill kept as unmatched owes a pull of the kill switch, made here at once,
+    # as `outside_pull` says, and its words join the halt the book raises below.
+    pulled = ""
+    if owed(view):
+        # The pull starts only where its limit remains, as a quiet pass's does. Where the guard
+        # stops it, the pass stops, and the next pass or recover pulls. A stop at the pass's own
+        # limit says so, since the entries it read are journaled and only the pull is not.
+        try:
+            guard(PULL_LIMIT)
+        except Halt as halt:
+            if type(halt) is not Halt:
+                raise
+            names = ", ".join(name for _, name in owed(view))
+            raise Halt(
+                f"{halt.reason}. The entries it read are journaled, and the kill switch pull "
+                f"they owe under {names} is not made, so the next pass or recover makes it"
+            ) from None
+    if view.unmatched:
+        try:
+            pulled = account.pull_owed(view, report)
+        except Outage:
+            raise
+        except Halt as halt:
+            pulled = f". {halt.reason}"
     # A fill in dispute, and anything kept as unmatched, halts here, ahead of any lookup.
-    _ = view.book
+    try:
+        _ = view.book
+    except Halt as halt:
+        raise Halt(f"{halt.reason}{pulled}") from None
     listed = {order.broker_order_id for order in read.open_orders.orders}
     try:
         for name, order in view.live.items():

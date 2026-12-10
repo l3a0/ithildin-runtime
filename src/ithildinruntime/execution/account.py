@@ -21,6 +21,7 @@ call with the reason instead.
 
 from __future__ import annotations
 
+import re
 import threading
 from collections.abc import Callable
 from datetime import datetime
@@ -74,7 +75,19 @@ from .controls import Controls
 from .holds import held, holding_keys, journal_holds
 from .latch import Latch
 from .lease import AccountLease, Holder
-from .order_path import Named, OrderPath, Shared, Unread, Unstored, judged, quietly, read_loss
+from .order_path import (
+    UNSENT,
+    Named,
+    OrderPath,
+    Shared,
+    Unread,
+    Unstored,
+    alarm_of,
+    judged,
+    quietly,
+    read_loss,
+)
+from .outside_pull import OutsidePulls
 from .patience import Patience, Tries, code_of
 from .runner import Runner
 
@@ -146,6 +159,22 @@ def _holder(writer: str, release: str | None, run: str | None, runner: Runner | 
     )
 
 
+# Each "could not be sent" a pull's words may carry, one per page.
+_UNSENT = re.compile(re.escape(UNSENT) + r"[^.]*")
+
+
+def joined(halt: Halt, words: str) -> None:
+    """Add the words of a pull that did not land to `halt`, unless it holds them already.
+
+    Words that differ only in saying a page could not be sent are the same
+    words, for each pull they name, and words naming one more pull are new.
+    The halt keeps its type, so its caller raises it as it was: `outside_pull`.
+    """
+    if words and _UNSENT.sub("", words) not in _UNSENT.sub("", halt.reason):
+        halt.reason += words
+        halt.args = (halt.reason,)
+
+
 class Account:
     """The journal of one account, what its paths share, and the answers it still owes the journal.
 
@@ -156,7 +185,10 @@ class Account:
     measured against the time servers, false for a backtest alone, and has no
     default, as `order_path.judged` says. `release` and `run` are what the
     lease's holder records of the process, and so is `runner` where the host
-    handed in every fact of it.
+    handed in every fact of it. `caller` gives the ARN STS names the process's
+    login by, and only an `Account` given one pulls the kill switch for an
+    order or fill it did not send, as `outside_pull` says. A backtest and a
+    replay pass none, since neither stores a switch any process reads.
     """
 
     def __init__(
@@ -176,6 +208,7 @@ class Account:
         mode: Mode | str | None = None,
         runner: Runner | None = None,
         breakers: Breakers | None = None,
+        caller: Callable[[], str] | None = None,
     ) -> None:
         self.alias = account
         self._mode = mode
@@ -193,6 +226,9 @@ class Account:
         else:
             named = Named(alerts, account)
             lock = threading.Lock()
+            pulls = None
+            if caller is not None:
+                pulls = OutsidePulls(store, account, clock, caller, lambda a: alarm_of(named, a))
             self._shared = Shared(
                 account=account,
                 store=store,
@@ -210,6 +246,7 @@ class Account:
                 measured=measured,
                 lock=lock,
                 breakers=breakers,
+                pulls=pulls,
             )
 
     def pause(self, seconds: float) -> None:
@@ -297,7 +334,8 @@ class Account:
             _, after = tries(lambda: shared.journal.record(view, record, at))
         except StoreError as error:
             what = f"a {kind_of(record)} was not stored in the journal"
-            raise shared.outage(f"{what}: {code_of(error)}") from None
+            step = shared.lost_entry(record, view)
+            raise shared.outage(f"{what}: {code_of(error)}{step}") from None
         return after
 
     def hold(self, cause: str, at: datetime, reason: str, report: Callable[[], None]) -> str:
@@ -325,6 +363,43 @@ class Account:
         except StoreError as error:
             what = f"the account's halts could not be listed to journal them: {code_of(error)}"
             raise shared.outage(what) from None
+
+    def pull_first(self, halt: Halt, report: Callable[[], None], said: str = "") -> None:
+        """Make each pull still owed before `halt` stops a decision: `outside_pull`.
+
+        Recover and the read after the close call it where they halt before
+        their own pull, so a missing input, a breaker or a missing broker cannot
+        leave an outside order resting. It reads the journal with the account's
+        patience and no page, so a store that is down sends no second page, and
+        the next sync pass or the next decision's recover makes the pull. The
+        words of a pull that did not land join `halt`'s reason, since its page
+        may not be sent and the halt is then the only place that gives the pull
+        by hand. `halt` keeps its type, so the caller raises it as it was.
+
+        `said` holds the words of an earlier pull in the same attempt. They join
+        `halt` only where the journal cannot be read again, since a read that
+        answers shows whether that pull has landed since.
+        """
+        try:
+            shared = self._held()
+            view = shared.patience.tries(quietly(report))(shared.journal.view)
+        except (StoreError, Halt):
+            joined(halt, said)
+            return
+        if not view.unmatched:
+            return
+        try:
+            words = self.pull_owed(view, report)
+        except Halt as failed:
+            words = f". {failed.reason}"
+        joined(halt, words)
+
+    def pull_owed(self, view: View, report: Callable[[], None]) -> str:
+        """Pull the kill switch for each unmatched order or fill `view` owes: `outside_pull`.
+
+        It gives the words a halt adds for each pull that did not land.
+        """
+        return self._held().pull_owed(view, quietly(report))
 
     def switched(self, report: Callable[[], None]) -> str | None:
         """`"pulled"`, the reason the account's kill switch could not be read, or `None`.

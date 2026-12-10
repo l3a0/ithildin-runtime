@@ -28,9 +28,13 @@
       "Resource": [
         "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/execution/recover/account.json",
         "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/execution/recover/account.attempt-*.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/execution/recover/settings.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/execution/recover/settings.attempt-*.json",
         "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/execution/send/broker-read-*.json",
         "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/execution/close/account.json",
-        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/execution/close/account.attempt-*.json"
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/execution/close/account.attempt-*.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/execution/close/settings.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/execution/close/settings.attempt-*.json"
       ],
       "Sid": "RefuseTheBrokersPages"
     },

@@ -516,6 +516,28 @@ def test_9_a_replays_worker_builds_no_breakers(case: Case) -> None:
     assert not isinstance(worker.switch._brokers, _Counted)
 
 
+def test_659_the_worker_hands_its_account_the_login_its_pulls_name_and_a_replay_none(
+    case: Case,
+) -> None:
+    """Only a worker given STS's caller pulls the kill switch, and a replay pulls nothing."""
+    from ithildinruntime.runtime.execution_worker import StoredAnswers, StoredBrokers
+
+    def caller() -> str:
+        return "arn:aws:sts::000000000000:assumed-role/stand-in/session"
+
+    assert case.worker(Mode.PAPER, caller=caller).account._held().pulls is not None
+    assert case.worker(Mode.PAPER).account._held().pulls is None
+    stored = StoredBrokers(StoredAnswers(ACCOUNT, (), ()), HistoryClock(readings=None))
+    replay = case.worker(Mode.SHADOW, brokers=stored, caller=caller)
+    assert replay.account._held().pulls is None
+
+
+@pytest.mark.parametrize("mode", list(Mode))
+def test_659_only_paper_and_live_hold_a_configuration_the_account_check_reads(mode: Mode) -> None:
+    holds = execution_worker._holds_settings(mode)
+    assert holds is (mode in (Mode.PAPER, Mode.LIVE))
+
+
 @pytest.mark.parametrize("which", ["broker", "store"])
 def test_9_the_workers_account_refuses_a_decision_while_its_breaker_is_open(
     case: Case, which: str
@@ -763,6 +785,17 @@ def test_9_an_alias_that_names_no_account_halts_each_decision_and_not_the_start(
     case.data(0, case.silent)
     result = worker.recover(Item(AT[0], RECOVER_STAGE), _Quiet())
     assert result.halt is not None and "is no alias a journal is kept under" in result.halt.reason
+
+
+@pytest.mark.parametrize("account", ["", "a/b", ".."])
+def test_9_an_alias_that_names_no_account_keeps_the_halt_that_came_first(
+    case: Case, account: str
+) -> None:
+    """The pull before a halt adds nothing where no journal is kept, so data's halt stands."""
+    worker = case.worker(account=account)
+    result = worker.recover(Item(AT[0], RECOVER_STAGE), _Quiet())
+    assert result.halt is not None
+    assert "is no alias a journal is kept under" not in result.halt.reason, result.halt.reason
 
 
 def test_9_stress_records_that_cannot_be_read_stop_no_start(case: Case, tmp_path: Path) -> None:

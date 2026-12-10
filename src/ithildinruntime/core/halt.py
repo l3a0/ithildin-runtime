@@ -9,7 +9,8 @@ dataclass exception raised inside a `@contextmanager` block comes out as
 `Outage` is a `Halt` on a store that did not answer, whose alarm has already
 been tried. A caller that meets one stops its later reads and writes of the
 store, since each would alarm on the same outage again. The order path still
-tries four writes after one, as the class says. Data's stage and the read
+tries four writes after one, and pulls the kill switch for an unmatched order
+or fill that landed, as the class says. Data's stage and the read
 after the close read their capture after one on their claim or on a
 standby's read of the result, in `stand_by`, and store it or hold it unstored.
 
@@ -68,13 +69,17 @@ class Outage(Halt):
     its stop and died, and the latch holds a firing whose writes fail. It tries to
     release the account's lease, which is its own key. A release that fails then
     pages only where another handler refused it or the lease is gone, and one the
-    store does not answer adds its words to the halt. A halt on an entry the
-    journal did not take after a broker's answer, while that answer is held only in
-    memory, is not one, because only the process that got it holds it. Data's stage
-    and the read after the close read their capture after one on their claim or on
-    a standby's read of the result, in `stand_by`, and store it or hold it
-    unstored, because a snapshot not taken at the decision cannot be taken later,
-    and the close's day would otherwise go unchecked until the next recover.
+    store does not answer adds its words to the halt. A read of the broker or a
+    lookup whose write fails once an unmatched order or fill landed still pulls the
+    kill switch for it, as `execution.outside_pull` says, because a resting order a
+    stolen key placed is worth a second page, and a pull that fails pages on its
+    own. A halt on an entry the journal did not take after a broker's answer, while
+    that answer is held only in memory, is not one, because only the process that
+    got it holds it. Data's stage and the read after the close read their capture
+    after one on their claim or on a standby's read of the result, in `stand_by`,
+    and store it or hold it unstored, because a snapshot not taken at the decision
+    cannot be taken later, and the close's day would otherwise go unchecked until
+    the next recover.
 
     `after_call` is set on one raised after a broker's call went out, as a
     cancel's lookup raises when the store refuses its capture, so a page can say

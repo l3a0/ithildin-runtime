@@ -24,6 +24,7 @@ from ithildinruntime.core import (
     RECOVER_STAGE,
     RISK_STAGE,
     SEND_STAGE,
+    SETTINGS_OUTPUT,
     SNAPSHOT_OUTPUT,
     VALUATION_OUTPUT,
     AccountRead,
@@ -267,14 +268,21 @@ def test_1_each_file_of_ten_decisions_is_the_one_worked_by_hand() -> None:
             output_key(DEPLOYMENT, world.run, at, DATA_STAGE, SNAPSHOT_OUTPUT),
         }
         assert set(world.file(ACCOUNT_OUTPUT).header.inputs) == inputs
-        inputs |= {world.key(ACCOUNT_OUTPUT), caps_key(ACCOUNT)}
+        inputs |= {world.key(ACCOUNT_OUTPUT), world.key(SETTINGS_OUTPUT), caps_key(ACCOUNT)}
         for name in (CAPS_OUTPUT, BOOK_OUTPUT, VALUATION_OUTPUT):
             named = world.file(name).header.inputs
             assert set(named) == inputs
             assert named[caps_key(ACCOUNT)] == sha256_of(world.store.blobs[caps_key(ACCOUNT)])
         assert set(world.result.header.inputs) == inputs
         assert [ref.key for ref in world.result.outputs] == [
-            world.key(name) for name in (ACCOUNT_OUTPUT, CAPS_OUTPUT, BOOK_OUTPUT, VALUATION_OUTPUT)
+            world.key(name)
+            for name in (
+                ACCOUNT_OUTPUT,
+                SETTINGS_OUTPUT,
+                CAPS_OUTPUT,
+                BOOK_OUTPUT,
+                VALUATION_OUTPUT,
+            )
         ]
         assert sorted(world.stored()) == [f"{name}.json" for name in sorted(FILES)]
         # The risk stage on what recover wrote, beside the model on the hand-worked files.
@@ -326,6 +334,8 @@ def faulted(faults: Faults) -> RecoverWorld:
 
 DATA_KEYS = {"data/result.json", "data/snapshot.json"}
 CAPTURED = DATA_KEYS | {"execution/recover/account.json"}
+# The account's settings, which recover stores once its read of the broker is journaled.
+SETTINGS = "execution/recover/settings.json"
 
 
 def named(world: RecoverWorld, result: DecisionResult) -> set[str]:
@@ -350,7 +360,7 @@ def halts(
     assert world.kinds(world.before) == kinds
     assert named(world, result) == inputs
     # A stored lookup is listed with the captures, since it is stored before it is judged.
-    captures = [name for name in files if name.startswith(("account", "lookup"))]
+    captures = [name for name in files if name.startswith(("account", "lookup", "settings"))]
     assert [ref.key.rpartition("/")[2] for ref in result.outputs] == captures
     assert SECRET[:9] not in result.halt.reason + str(world.alarms.sent)
     return result.halt.reason
@@ -365,13 +375,20 @@ def test_2_the_run_each_halt_stands_beside_stores_a_result() -> None:
     result = world.stage()(Item(world.at, RECOVER_STAGE), waits)
     world.store.after = lambda n, op, key: None
     # The loop is told the handler is not hung between every two writes: the simulator's
-    # call, account.json, the read and fill entries, caps.json, book.json, valuation.json.
-    assert len(reported) == 7
+    # call, account.json, the read and fill entries, settings.json, caps.json, book.json,
+    # valuation.json.
+    assert len(reported) == 8
     assert all(b > a for a, b in zip(reported, reported[1:], strict=False)), reported
     assert result.halt is None
     assert world.kinds(before) == ["read", "fill"]
-    assert list(world.stored()) == ["account.json", "book.json", "caps.json", "valuation.json"]
-    assert named(world, result) == CAPTURED | {caps_key(ACCOUNT)}
+    assert list(world.stored()) == [
+        "account.json",
+        "book.json",
+        "caps.json",
+        "settings.json",
+        "valuation.json",
+    ]
+    assert named(world, result) == CAPTURED | {SETTINGS, caps_key(ACCOUNT)}
     book = world.entry(BOOK_OUTPUT)
     assert dict(book.positions_by_strategy[gates.CHAN]) == {USO: D(-18)}
     (opened,) = book.open_orders_by_strategy[gates.CHAN]
@@ -464,7 +481,7 @@ def test_2_the_reads_are_made_in_their_order_with_the_fills_last() -> None:
     world, calls = ready(), []
     result = world.attempt(world.stage(brokers=doctored(world, calls=calls)))
     assert result.halt is None
-    assert calls == ["positions", "open_orders", "account", "activities", "fills"]
+    assert calls == ["positions", "open_orders", "account", "activities", "fills", "settings"]
 
 
 class Doctored:
@@ -572,8 +589,8 @@ def test_2_a_caps_blob_missing_or_refused(blob: object, said: str, read: bool) -
         # A broker's account number in place of the alias is never shown.
         wrong = caps_blob(world.caps, SECRET) if blob == "other" else blob
         world.store.put(caps_key(ACCOUNT), wrong)  # type: ignore[arg-type]
-    inputs = CAPTURED | ({caps_key(ACCOUNT)} if read else set())
-    halts(world, said, ["account.json"], ["read", "fill"], inputs)
+    inputs = CAPTURED | {SETTINGS} | ({caps_key(ACCOUNT)} if read else set())
+    halts(world, said, ["account.json", "settings.json"], ["read", "fill"], inputs)
 
 
 def test_2_a_held_instrument_with_no_bar_of_the_session_valued_halts() -> None:
@@ -587,9 +604,9 @@ def test_2_a_held_instrument_with_no_bar_of_the_session_valued_halts() -> None:
     halts(
         world,
         f"USO has 0 daily bars for {DAYS[2].isoformat()}, not one",
-        ["account.json", "caps.json"],
+        ["account.json", "caps.json", "settings.json"],
         ["read"],
-        CAPTURED | {caps_key(ACCOUNT)},
+        CAPTURED | {SETTINGS, caps_key(ACCOUNT)},
     )
 
 
@@ -1282,7 +1299,15 @@ def test_2_an_order_the_broker_no_longer_lists_is_looked_up_and_its_end_journale
     reads = list(world.view().reads.values())
     assert reads[-1].ref.key == key
     assert key in [ref.key for ref in result.outputs]
-    assert calls == ["positions", "open_orders", "account", "activities", "fills", "lookup"]
+    assert calls == [
+        "positions",
+        "open_orders",
+        "account",
+        "activities",
+        "fills",
+        "lookup",
+        "settings",
+    ]
     last = record_of(list(Journal(Memory(world.store.blobs), ACCOUNT).read())[-1])
     assert (last.raw, last.cut) == (b"what it said", False)
     assert world.entry(BOOK_OUTPUT).open_orders_by_strategy == {}
@@ -1513,7 +1538,7 @@ def test_2_an_order_whose_fills_explain_it_is_not_looked_up() -> None:
     world.prepare(close_of(DAYS[2]))
     calls: list[str] = []
     assert world.attempt(world.stage(brokers=doctored(world, calls=calls))).halt is None
-    assert calls == list(READS)
+    assert calls == [*READS, "settings"]
 
 
 def test_2_a_part_filled_order_that_expired_is_journaled() -> None:
@@ -1593,8 +1618,9 @@ def killed(world: RecoverWorld, at: int, landed: bool) -> None:
     world.restart()
 
 
-WRITES = 11  # the simulator's call, five files and five entries
+WRITES = 12  # the simulator's call, six files and five entries
 ENDED = 8  # the write of the end entry of the order that expired
+SETTINGS_AT = 9  # the write of settings.json
 
 
 def test_3_a_recover_writes_in_its_order() -> None:
@@ -1608,6 +1634,8 @@ def test_3_a_recover_writes_in_its_order() -> None:
         # The lookup of the order that expired, stored before its `read` entry and its end.
         "lookup-1.json",
         *entries[3:],
+        # The account's settings, read once the entries are journaled, then judged.
+        "settings.json",
         "caps.json",
         "book.json",
         "valuation.json",
@@ -1630,8 +1658,8 @@ def test_3_a_kill_at_a_write_then_a_rerun_gives_the_same_files(at: int, landed: 
 
 
 @pytest.mark.parametrize("gone", [False, True])
-# Each is a write after the end entry: `caps.json`, `book.json` and `valuation.json`.
-@pytest.mark.parametrize("at", [9, 10, 11])
+# Each is a write after the settings: `caps.json`, `book.json` and `valuation.json`.
+@pytest.mark.parametrize("at", [10, 11, 12])
 def test_3_with_the_caps_rewritten_between_attempts_the_stored_ones_stand(
     at: int, gone: bool
 ) -> None:
@@ -1676,7 +1704,7 @@ def test_3_with_an_entry_appended_between_attempts_the_stored_book_stands() -> N
     whole = busy()
     result = whole.attempt()
     # After `book.json` and after `valuation.json`.
-    for at in (10, 11):
+    for at in (11, 12):
         world = busy()
         killed(world, at, True)
         # An entry that moves nothing of the book, so the comparison still agrees.
@@ -1824,7 +1852,14 @@ def test_3_a_second_read_whose_pages_alone_came_later_goes_on_from_the_first() -
         # rerun looks the order up again, and journals a second `read` entry for it.
         kinds = [*BUSY_KINDS[:4], "read", *BUSY_KINDS[4:]] if at == ENDED else BUSY_KINDS
         assert world.kinds(12) == kinds, at
-        if at > ENDED:
+        if at == SETTINGS_AT:
+            # The end landed and the settings did not, so the rerun asked for the settings a
+            # second later. Its settings, and the headers that name them, are its own, and
+            # every file holds what a run with no kill holds.
+            assert world.stored()["account.json"] == whole.stored()["account.json"]
+            for name in (CAPS_OUTPUT, BOOK_OUTPUT, VALUATION_OUTPUT):
+                assert world.entry(name) == whole.entry(name), name
+        elif at > ENDED:
             # The first capture and the end landed, so every file comes from them as in a run
             # with no kill.
             held = {k: v for k, v in world.stored().items() if "attempt" not in k}
@@ -1844,7 +1879,12 @@ def test_3_a_second_read_whose_pages_alone_came_later_goes_on_from_the_first() -
                 assert replace(mine, replayed_through=0) == replace(theirs, replayed_through=0)
 
             def unlooked(inputs: Mapping[str, str]) -> dict[str, str]:
-                return {k: v for k, v in inputs.items() if "/lookup-" not in k}
+                # The rerun stored the settings too, whose header names its own lookup.
+                return {
+                    k: v
+                    for k, v in inputs.items()
+                    if "/lookup-" not in k and not k.endswith("/settings.json")
+                }
 
             assert unlooked(again.header.inputs) == unlooked(result.header.inputs)
             # The result and the header name every lookup the journal names, in its order, the
@@ -2246,7 +2286,7 @@ def test_6_an_entry_stamped_at_the_prior_close_and_one_microsecond_after_it(
         "checked against"
     )
     # The search reads ahead of the first file kept.
-    assert list(world.stored()) == ["account.json"]
+    assert list(world.stored()) == ["account.json", "settings.json"]
 
 
 @pytest.mark.parametrize(
@@ -2268,7 +2308,7 @@ def test_6_v_is_of_the_session_before_the_decisions(day: date, prior: date) -> N
 def test_6_a_resumed_recover_past_an_append_values_the_stored_book() -> None:
     world = busy()
     # Ahead of `valuation.json`.
-    killed(world, 11, False)
+    killed(world, 12, False)
     stored = world.entry(BOOK_OUTPUT)
     world._record(ReadEntry(SEND_STAGE, world.at, BlobRef("r-2", "b" * 64), world.at))
     assert world.attempt().halt is None
@@ -2373,7 +2413,7 @@ def test_183_a_change_of_series_between_the_two_halts_beside_a_run_with_none() -
         f"from a-vendor as of {DAYS[1].isoformat()} in this decision's, so the two are of two "
         "series"
     )
-    assert list(world.stored()) == ["account.json"]
+    assert list(world.stored()) == ["account.json", "settings.json"]
     # Every later decision of the session compares with the same source.
     later = close_of(DAYS[2]) - timedelta(minutes=20)
     world.prepare(later, other_series(world, later))
@@ -2406,7 +2446,7 @@ def test_183_a_close_of_vs_session_replaced_since_halts(change: str) -> None:
         f"{first_value(world).marks[GLD]} in the valuation of the decision at "
         f"{FIRST.isoformat()}, which this decision copies"
     )
-    assert list(world.stored()) == ["account.json"]
+    assert list(world.stored()) == ["account.json", "settings.json"]
 
 
 @pytest.mark.parametrize("where", ["source", "this"])
@@ -2624,8 +2664,8 @@ def calls_of(world: RecoverWorld) -> int:
 
 
 # A process that has just started, which reads its journal and its simulator's log whole.
-CALLS = 47  # 42 with the list of the halts folder, then the lookup: its find and put, a view,
-# its `read` and a view
+CALLS = 49  # 42 with the list of the halts folder, then the lookup: its find and put, a view,
+# its `read` and a view, then the settings: their find and put
 
 
 def test_7_the_calls_of_one_recover_are_counted() -> None:
@@ -2889,7 +2929,7 @@ def test_2_a_fill_in_dispute_is_named_ahead_of_any_lookup() -> None:
 def test_3_a_stored_book_other_than_the_journals_halts() -> None:
     world = busy()
     # Ahead of `valuation.json`.
-    killed(world, 11, False)
+    killed(world, 12, False)
     held = world.file(BOOK_OUTPUT)
     moved = replace(held.entries[0], cash=held.entries[0].cash + 500)
     world.store.put(
@@ -2976,7 +3016,7 @@ def two_ended() -> RecoverWorld:
     return world
 
 
-TWO_WRITES = 13  # the simulator's call, six files and six entries
+TWO_WRITES = 14  # the simulator's call, seven files and six entries
 
 
 @pytest.mark.parametrize("landed", [False, True])

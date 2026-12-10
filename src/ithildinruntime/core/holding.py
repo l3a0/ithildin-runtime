@@ -24,6 +24,7 @@ after the owner narrows the set, until a person clears it.
 `QUOTE_AGED` is the word of the two cases the 2026-11-26 ruling on #206 leaves
 out of the hold off live, which no draft lists, so it holds only where rule 2
 or an earlier one does.
+`ACCOUNT_SETTINGS`, #659's account check, is not one of them either.
 `execution/breaker.py`'s `CAUSES` holds two more, `broker_breaker` and
 `store_breaker`, which no draft lists either.
 """
@@ -39,6 +40,7 @@ from .keys import caps_key
 from .limits import parse_holding_causes, parse_release_needs_blob
 
 __all__ = [
+    "ACCOUNT_SETTINGS",
     "BOOK_DIFFERS",
     "CAUSES",
     "LOSS_UNREAD",
@@ -74,6 +76,10 @@ CAUSES = (
     BOOK_DIFFERS,
     LOSS_UNREAD,
 )
+# A broker account whose settings differ from what the caps pin, which #659's account check
+# raises. Shadow's draft never lists it, so caps that need no release blob and write
+# `holding_causes` hold nothing on it until the owner adds it, as #659's caps write does on paper.
+ACCOUNT_SETTINGS = "account_settings"
 # A quote that would not last its plan's sends, or that reaches its maximum age after the gate.
 QUOTE_AGED = "quote_aged"
 

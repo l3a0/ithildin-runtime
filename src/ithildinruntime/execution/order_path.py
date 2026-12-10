@@ -89,7 +89,8 @@ that this process holds and the journal has not taken is stored first.
    shows a fill, or a state other than working, pending a cancel or rejected,
    since a fill never shrinks, an end never changes and a state the adapter
    does not map may hold a fill. Any other row, more than one, or a
-   lookup that disagrees is journaled as an `unmatched_order` and halts. Each
+   lookup that disagrees is journaled as an `unmatched_order`, which pulls the
+   account's kill switch as `outside_pull` says, and halts. Each
    outcome that leaves the order in doubt and that a later lookup may settle
    raises `StillInDoubt`, which the send stage tries again on.
 
@@ -107,6 +108,7 @@ import secrets
 import threading
 from collections import deque
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
@@ -120,6 +122,7 @@ from ithildinruntime.core import (
     QUOTE_FAULT,
     STORE_OUTAGE,
     SUITE,
+    AccountSettings,
     Ack,
     Alarm,
     Alerts,
@@ -258,6 +261,7 @@ from .lease import (
     Taken,
     TakeoverRead,
 )
+from .outside_pull import OutsidePulls
 from .patience import Patience, Tries, code_of
 
 __all__ = [
@@ -340,6 +344,15 @@ def quietly(report: Callable[[], None]) -> Callable[[], None]:
     return call
 
 
+def alarm_of(alerts: Alerts, alarm: Alarm) -> str:
+    """`_alarm`, for the account's kill switch pulls, which send through the same channel."""
+    return _alarm(alerts, alarm)
+
+
+# What `_alarm` adds where an alarm could not be sent.
+UNSENT = ". The alarm could not be sent: "
+
+
 def _alarm(alerts: Alerts, alarm: Alarm) -> str:
     """Send one alarm, and say what a halt adds where it could not be sent.
 
@@ -349,7 +362,7 @@ def _alarm(alerts: Alerts, alarm: Alarm) -> str:
     try:
         alerts.alarm(alarm)
     except BaseException as error:
-        return f". The alarm could not be sent: {error_name(error)}"
+        return f"{UNSENT}{error_name(error)}"
     return ""
 
 
@@ -843,6 +856,41 @@ class Shared:
     lock: threading.Lock = field(default_factory=threading.Lock)
     # The process's breakers, whose open one refuses each `sending` entry, or `None` for none.
     breakers: Breakers | None = None
+    # The kill switch pulls the account's unmatched orders and fills owe, or `None` for none.
+    pulls: OutsidePulls | None = None
+
+    def pull_owed(self, view: View, report: Callable[[], None]) -> str:
+        """Pull the kill switch for each unmatched order or fill `view` owes: `outside_pull`.
+
+        `view` is the caller's own, read or written just before, so no read of the
+        journal whose failure stops the pull comes before the first create. It gives the words
+        a halt adds for each pull that did not land. A journal that cannot be written once a
+        switch stands leaves that pull for the next read to journal, and once every owed pull
+        was tried it raises as any write of the journal does, naming each switch that stands.
+        """
+        if self.pulls is None:
+            return ""
+        tries = self.patience.tries(report)
+        view_of = lambda: tries(self.journal.view)  # noqa: E731
+        now = self.clock.now
+
+        def append(view: View, record: Record) -> View:
+            # Read once, so a resend builds the same bytes, as `Journal.record` asks.
+            at = now()
+            _, after = tries(lambda: self.journal.record(view, record, at))
+            return after
+
+        _, said, failed = self.pulls.pull_owed(view, view_of, append)
+        if failed is not None:
+            raise self.outage(f"a kill switch pull may not be journaled: {code_of(failed)}{said}")
+        return said
+
+    def lost_entry(self, record: Record, view: View) -> str:
+        """Page the pull an unmatched entry whose answer was lost may owe: `outside_pull`.
+
+        An account with no pulls, as the contract suite and replay run, gives none.
+        """
+        return "" if self.pulls is None else self.pulls.lost(record, view)
 
     def alarm(self, alarm: Alarm) -> str:
         """Send one alarm, and say what a halt adds where it could not be sent."""
@@ -1574,7 +1622,8 @@ class OrderPath:
                 continue
             except StoreError as error:
                 what = f"the {kind_of(record)} of {name} was not stored in the journal"
-                raise self._outage(f"{what}: {code_of(error)}") from None
+                step = self._shared.lost_entry(record, view)
+                raise self._outage(f"{what}: {code_of(error)}{step}") from None
             return view
         raise Halt(f"other writers took {_NUMBERS} numbers in a row")
 
@@ -1587,6 +1636,8 @@ class OrderPath:
         would meet it too.
         """
         said = [reason]
+        # The view after the last row journaled, which the pull reads instead of a new one.
+        after: View | None = None
         for row in rows:
             if not is_broker_id(row.broker_order_id):
                 said.append(
@@ -1599,13 +1650,30 @@ class OrderPath:
                 return None if held is Repeat.HELD else UnmatchedOrderEntry(row, seq, _text(reason))
 
             try:
-                self._appended(row.broker_order_id, made)
+                after = self._appended(row.broker_order_id, made)
             except Outage as outage:
-                # It paged already, and the halt still says why the row was kept.
+                # It paged already, and the halt still says why the row was kept. A row kept
+                # before it, or this one where it landed with its answer lost, still owes its
+                # pull, made first, whose own failure pages too. A new view holds the second.
+                with suppress(Exception):
+                    after = self._view()
+                if after is not None:
+                    with suppress(Outage, Halt):
+                        self._shared.pull_owed(after, self._report)
                 raise Outage(f"{reason}. {outage.reason}") from None
             except Halt as halt:
                 said.append(halt.reason)
-        return Halt(". ".join(said))
+        # Each row kept owes a pull of the kill switch, made at once, as `outside_pull` says. A
+        # lookup that journaled no row pulls nothing here, and recover, the close, the sync
+        # thread and the kill switch's own worker pull whatever is still owed.
+        try:
+            pulled = "" if after is None else self._shared.pull_owed(after, self._report)
+        except Outage as outage:
+            # It paged already, and stays an outage, as each read's outage above does.
+            raise Outage(f"{'. '.join(said)}. {outage.reason}") from None
+        except Halt as halt:
+            pulled = f". {halt.reason}"
+        return Halt(". ".join(said) + pulled)
 
     # The day's loss
 
@@ -1644,6 +1712,10 @@ class OrderPath:
 
     def account(self) -> CashRead:
         return self._called("account", CashRead, lambda b: b.account())
+
+    def settings(self, account: CashRead) -> AccountSettings:
+        """The account's settings beside its cash read, which #659's account check judges."""
+        return self._called("settings", AccountSettings, lambda b: b.settings(account))
 
     def activities(self, since: datetime) -> RecordsRead:
         return self._called("activities", RecordsRead, lambda b: b.activities(since))

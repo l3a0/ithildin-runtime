@@ -1,0 +1,31 @@
+{
+  "note": "The account check's three answers in Alpaca's documented shapes, scrubbed of the account number and every withdrawal address, as #659 asks. test_alpaca.py fails on either.",
+  "account": {
+    "id": "00000000-0000-4000-8000-000000000000",
+    "account_number": "PA0000000000",
+    "status": "ACTIVE",
+    "currency": "USD",
+    "cash": "100000",
+    "crypto_status": "ACTIVE"
+  },
+  "configurations": {
+    "disable_overnight_trading": false,
+    "fractional_trading": true,
+    "max_margin_multiplier": "1",
+    "max_options_trading_level": 0,
+    "no_shorting": true,
+    "ptp_no_exception_entry": false,
+    "suspend_trade": false,
+    "trade_confirm_email": "all"
+  },
+  "whitelists": [
+    {
+      "id": "00000000-0000-4000-8000-000000000041",
+      "address": "SCRUBBED",
+      "asset": "USDC",
+      "chain": "ETH",
+      "created_at": "2026-12-01T00:00:00Z",
+      "status": "APPROVED"
+    }
+  ]
+}

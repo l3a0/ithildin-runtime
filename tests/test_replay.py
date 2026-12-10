@@ -1127,3 +1127,49 @@ def test_8_a_second_attempt_starts_from_an_empty_folder(made: Replaying) -> None
     assert all(len(names) == 1 and names[0] != "replay-left" for names in folders)
     assert folders[0] != folders[1]
     assert list(made.folder.iterdir()) == []
+
+
+# #659: the account's settings, which recover reads from its format 3 on
+
+
+def _recover_stored(made: Replaying, at: datetime, format: int) -> None:
+    """Rewrite shadow's stored recover result at `at` as one of `format`, with no settings read."""
+    from ithildinruntime.core import (
+        RECOVER_STAGE,
+        SETTINGS_OUTPUT,
+        DecisionResult,
+        decode,
+        result_key,
+    )
+    from tests.support.trading import DEPLOYMENT, RUN
+
+    store, key = made.made.store, result_key(DEPLOYMENT, RUN, at, RECOVER_STAGE)
+    found = decode(store.get(key), DecisionResult)
+    outputs = tuple(o for o in found.outputs if not o.key.endswith(f"/{SETTINGS_OUTPUT}.json"))
+    assert len(outputs) == len(found.outputs) - 1
+    data = encode(replace(found, header=replace(found.header, format=format), outputs=outputs))
+    store.replace_if_match(key, data, sha256_of(data), store.head(key).etag)
+
+
+def test_659_a_recover_of_the_settings_format_with_no_settings_read_is_not_compared(
+    made: Replaying,
+) -> None:
+    from ithildinruntime.core import RECOVER_SETTINGS_FORMAT
+
+    at = made.decide(0)
+    _recover_stored(made, at, RECOVER_SETTINGS_FORMAT)
+    one = only(made.compare(at))
+    assert one.end is Compared.UNCOMPARED
+    assert "a read of the account's settings" in one.why
+
+
+def test_659_a_recover_of_a_format_before_the_settings_replays_with_no_read(
+    made: Replaying,
+) -> None:
+    from ithildinruntime.core import RECOVER_SETTINGS_FORMAT
+
+    at = made.decide(0)
+    _recover_stored(made, at, RECOVER_SETTINGS_FORMAT - 1)
+    one = only(made.compare(at))
+    assert "a read of the account's settings" not in one.why
+    assert one.end is not Compared.UNCOMPARED, one.why

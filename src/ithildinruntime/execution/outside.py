@@ -18,7 +18,9 @@ becomes, or `None` where the view holds it already.
 
 An unmatched entry moves nothing and holds the account, because the book halts
 while one stands, until a `clear` journaled after it passes the release test in
-`core.release`. An order that may be with the broker unmapped, one `Sending` or
+`core.release`. An unmatched fill or order also pulls the account's kill switch,
+which `outside_pull` makes, since the hold stops new orders but not one already
+resting at the broker. An order that may be with the broker unmapped, one `Sending` or
 `InDoubt`, could own the fill or the order, so while one stands nothing is kept
 as unmatched and the read halts instead.
 
