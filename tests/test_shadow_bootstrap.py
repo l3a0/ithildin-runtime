@@ -229,6 +229,13 @@ ROWS = [
     ("monitoring", "s3:PutObject", obj(keys.page_claim_key(DEPLOYMENT, RUN, "late")), True),
     ("supervisor", "s3:GetObject", obj(keys.page_claim_key(DEPLOYMENT, RUN, "late")), False),
     ("monitoring", "s3:PutObject", obj(keys.load_claim_key("decisions", "near")), True),
+    # The apply role reads each run's plan for the window between sessions, and nothing
+    # else a run holds, its stop included, whose existence it learns by listing its name.
+    ("apply", "s3:GetObject", obj(keys.plan_key(DEPLOYMENT, RUN)), True),
+    ("apply", "s3:GetObject", obj(keys.run_stop_key(DEPLOYMENT, RUN)), False),
+    ("apply", "s3:GetObject", stage("execution/recover", "account"), False),
+    ("apply", "s3:GetObject", obj(keys.journal_entry_key(ACCOUNT, 1)), False),
+    ("apply", "s3:PutObject", obj(keys.plan_key(DEPLOYMENT, RUN)), False),
     # A run's own blobs are the supervisor's.
     ("supervisor", "s3:PutObject", obj(keys.plan_key(DEPLOYMENT, RUN)), True),
     ("supervisor", "s3:PutObject", obj(keys.run_stop_key(DEPLOYMENT, RUN)), True),
@@ -845,15 +852,25 @@ def _vm_change_rows() -> list[tuple[str, str, str, bool]]:
     """Shadow's apply rows, asked of paper's VM change role under paper's names.
 
     The VM change role holds the VM grants shadow's apply role holds in its managed policy,
-    and none of its inline ones, so a call shadow's apply role makes through the managed
-    policy alone is one the VM change role makes, and every other call is refused.
+    and of its inline ones only the reads of the window between sessions, so a call shadow's
+    apply role makes through the managed policy alone or through those reads is one the VM
+    change role makes, and every other call is refused.
     """
+    window = [
+        s
+        for s in _policy("apply")
+        if s["Sid"] in ("ListTheRunsForTheWindow", "ReadEachRunsPlanForTheWindow")
+    ]
     return [
         (
             "vm-change",
             action,
             as_paper(resource),
-            expected and _managed_alone("apply", action, resource),
+            expected
+            and (
+                _managed_alone("apply", action, resource)
+                or any(_covers(w, action, resource) for w in window)
+            ),
         )
         for role, action, resource, expected in ROWS
         if role == "apply"
@@ -1329,7 +1346,13 @@ def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
         for s in expected["vm"]["Statement"]
         if s["Effect"] == "Deny" and s["Sid"] not in ("RefusePassingRoles", "RefuseChangingTheVM")
     ]
-    expected["vm-change"] = {"Version": "2012-10-17", "Statement": [*state, passing, *common]}
+    # It also reads what the window between sessions needs, as the apply role does.
+    window = _papers(shadow["apply"])["Statement"][3:5]
+    assert [s["Sid"] for s in window] == ["ListTheRunsForTheWindow", "ReadEachRunsPlanForTheWindow"]
+    expected["vm-change"] = {
+        "Version": "2012-10-17",
+        "Statement": [*state, *window, passing, *common],
+    }
     # Paper's apply role passes neither the VM's role nor the image build's, and carries
     # the refusal of VM changes.
     apply = expected["apply"]["Statement"]
@@ -1833,3 +1856,27 @@ def test_shadows_bucket_lets_the_promotion_role_read_exactly_what_its_policy_rea
         if resource.startswith(f"{BUCKET}/")
     )
     assert sorted(_list(INFRA / "bucket" / "main.tf", "promotion_reads")) == role
+
+
+def test_the_apply_and_vm_change_roles_list_only_their_own_runs_for_the_window() -> None:
+    # The list carries its prefix as a condition, so a role reads the names under its own
+    # deployment's runs and no other key's.
+    for role, folder, name in (
+        ("apply", POLICIES, SHADOW.name),
+        ("apply", PAPER_POLICIES, PAPER.name),
+        ("vm-change", PAPER_POLICIES, PAPER.name),
+    ):
+        lists = [s for s in _policy(role, folder) if s["Sid"] == "ListTheRunsForTheWindow"]
+        assert lists == [
+            {
+                "Sid": "ListTheRunsForTheWindow",
+                "Effect": "Allow",
+                "Action": ["s3:ListBucket"],
+                "Resource": [f"arn:aws:s3:::ithildin-runtime-{name}"],
+                "Condition": {"StringLike": {"s3:prefix": [f"runs/{name}/*"]}},
+            }
+        ]
+        plan = f"arn:aws:s3:::ithildin-runtime-{name}/{keys.plan_key(name, RUN)}"
+        stop = f"arn:aws:s3:::ithildin-runtime-{name}/{keys.run_stop_key(name, RUN)}"
+        assert allowed(role, "s3:GetObject", plan, folder=folder)
+        assert not allowed(role, "s3:GetObject", stop, even_if_conditional=True, folder=folder)

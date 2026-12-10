@@ -17,6 +17,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Set up the test environment](#set-up-the-test-environment)
   - [Set up the shadow environment](#set-up-the-shadow-environment)
   - [Set up the paper environment](#set-up-the-paper-environment)
+  - [Check an apply on shadow and paper](#check-an-apply-on-shadow-and-paper)
   - [Guard each runtime account from the management account](#guard-each-runtime-account-from-the-management-account)
   - [Work on shadow's VM](#work-on-shadows-vm)
   - [Drill shadow before paper's gate](#drill-shadow-before-papers-gate)
@@ -1461,7 +1462,7 @@ A run of `tofu apply (paper VM)` applies only while its commit is `main`'s head,
 
 The same steps approve a paper VM job that waits, and re-run one that failed at `Apply` or at its rollout once [Clear a failed build of the VM's image on paper](#clear-a-failed-build-of-the-vms-image-on-paper) or [Clear a failed VM rollout on paper](#clear-a-failed-vm-rollout-on-paper) has cleared the cause.
 
-Paper's VM runs sessions once it starts, and an approved run refreshes the VM as soon as its apply ends, whatever the time, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window. So approve a paper VM job only between paper's sessions, because an approval given during one replaces paper's VM mid-session.
+Paper's VM runs sessions once it starts, and an approved run refreshes the VM as soon as its apply ends, whatever the time. The job's window check refuses a plan that changes paper's VM until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) writes the window's bound, so such a run applies only from a dispatch that carries the owner's override, as [Override the window between sessions](#override-the-window-between-sessions) says. Add `-f window_override="<reason>"` to step 3's dispatch for it. So give that override and approve a paper VM job only between paper's sessions, because one given during a session replaces paper's VM mid-session.
 
 1. **Read both commits.** Run `gh api repos/l3a0/ithildin-runtime/commits/main --jq .sha` for `main`'s head, and `gh run view <run id> --repo l3a0/ithildin-runtime --json headSha --jq .headSha` for the run's.
 2. **Where they match**, the run is `main`'s head. Where its paper VM job waits, approve it, as step 1 of [Check paper's VM after the merge that adds its job](#check-papers-vm-after-the-merge-that-adds-its-job) says. Where it failed, at the head check because GitHub did not say which commit is `main`'s head, or at a later step whose cause is cleared, re-run its failed jobs with "Re-run failed jobs" on the run's page, and approve the job again. Where the run lists no jobs, follow step 3 from its first item, which clears any older waiting job before the dispatch.
@@ -1648,6 +1649,39 @@ Two routes roll paper back, the same two [Roll shadow back](#roll-shadow-back) g
 Where the earlier digest pins another dead-man schedule or grace, set paper's check back to it before the next session, as [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) says.
 
 The drill of paper's rollback gates leaving paper, so it stays with the rows on [#11](https://github.com/l3a0/ithildin-runtime/issues/11).
+
+### Check an apply on shadow and paper
+
+Two checks in `infra/ci/` stand between a plan and its apply on shadow and on paper. Each of the three apply jobs, `tofu apply (shadow)`, `tofu apply (paper)` and `tofu apply (paper VM)`, runs both after its plan, and runs the window check again just before `Apply`. A job that fails at either check has applied nothing. The owner's own apply from the laptop runs them the same way.
+
+#### Check a plan before an apply
+
+`infra/ci/refuse_store_changes.py` protects each environment's runtime bucket, which holds the journal, the halt state, the lease and the owner's records, none of which can be captured again. It refuses a plan that deletes, replaces, creates or updates that bucket, or that creates, updates or deletes any `aws_s3_*` resource on it, such as a lifecycle rule, the bucket policy or an object. It finds the bucket by its name, so it refuses the change whether or not the bucket's block is still in the code. A `no-op`, a `read` and a `forget`, which a `removed` block with `destroy = false` plans, pass. Its log names each refused change's address and actions, and no value.
+
+No apply job's configuration holds a bucket, so a job that fails at `Refuse a plan that changes a protected store` means a change brought a bucket into a configuration the workflow applies. Revert that change. The workflow takes no override for this check.
+
+A bootstrap or a bucket is applied by hand, from the laptop. There, save the plan, check it, and apply the saved plan, in place of a bare `apply`:
+
+1. Run the `init` the setup section names, then `tofu -chdir=<root> plan -out=check.tfplan` with the same `-var` values its `apply` takes. Here `<root>` is the configuration, such as `infra/shadow/bootstrap` or `infra/paper/bucket`.
+2. Run `tofu -chdir=<root> show -json check.tfplan | python3 infra/ci/refuse_store_changes.py`.
+3. Run `tofu -chdir=<root> show -json check.tfplan | python3 infra/ci/apply_window.py --environment <shadow or paper>`, in the same tab, whose keys read the session records in the environment's bucket. [Override the window between sessions](#override-the-window-between-sessions) says what it refuses.
+4. Where both print no `::error::` line, run `tofu -chdir=<root> apply check.tfplan`, and then `rm <root>/check.tfplan`, because a saved plan holds the configuration's values.
+
+An apply of a bucket configuration that changes the bucket's settings is refused by step 2 on purpose, because it changes a protected store. Where the change is the one the merged pull request means, add `--override "<reason>"` to step 2's command, naming the pull request. It prints the refused changes beside the reason and exits 0.
+
+#### Override the window between sessions
+
+`infra/ci/apply_window.py` refuses an apply that touches execution, its roles and grants, its queue and the rules that wake it, the host's VM, or the runtime bucket, unless it runs in the window between sessions. The window holds while no session is open and the next start is more than a written bound away, as [When a refresh may run](architecture/07-deployment.md#when-a-refresh-may-run) defines it. A session counts as open from the start timer's firing or its plan, until its stop record exists, and at the latest until half an hour past the later of the stop timer and an hour past the session's close. Two kinds of change never wait: the session-ready check, and the queues and rules of every worker but execution. Shadow's VM does not wait either, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window for the refresh, because shadow's VM may refresh mid-session while paper's keeps the window.
+
+[#11](https://github.com/l3a0/ithildin-runtime/issues/11) writes the bound. Until it does, no time counts as inside the window, so every apply that touches one of those refuses, with or without a session open, and each one waits on this override. A job that fails at `Check the window between sessions` or `Check the window between sessions again` names in its log what the plan touches and why it refused: the open session, the next start, or what it could not read.
+
+To override the window for one run of the workflow:
+
+1. **Read the refusal.** Check from the log what the plan touches, and that no session is open, or that an incident needs the change during one. The override pulls no kill switch. An emergency rollback of a VM image during a session pulls it first, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds.
+2. **Dispatch a run from `main` with the reason**, with `gh workflow run infra.yml --repo l3a0/ithildin-runtime --ref main -f window_override="<reason>"`. The workflow takes the reason only from a run the repository's owner started, and a run anyone else started refuses. Every apply job of that run takes the override. Each prints the reason and what its plan touched as a warning, which is the override's record. Approve its paper jobs as usual.
+3. **Re-run the refused job of the push's own run** with "Re-run failed jobs", once the dispatched run's apply has passed. It now plans no change, so it passes, and the push's `deploy` reads it. [Re-run a failed apply on shadow](#re-run-a-failed-apply-on-shadow) says when to re-run nothing because a newer push has reached `main`.
+
+From the laptop, add `--override "<reason>"` to the window check's command in [Check a plan before an apply](#check-a-plan-before-an-apply). A hand apply of a bootstrap touches roles, so until the bound is written each one needs it.
 
 ### Guard each runtime account from the management account
 

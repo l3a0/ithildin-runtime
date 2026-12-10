@@ -3252,7 +3252,7 @@ An apply that touches any of these happens between sessions, as [Every change ca
 - The host's restart settings and switch.
 - The stores of the journal, the halt state or the lease.
 
-So a merge's apply starts only inside the window between sessions that [When a refresh may run](architecture/07-deployment.md#when-a-refresh-may-run) defines, while no session is open and the next start is more than its bound away. That is checked at the apply's start and again just before its first change. Otherwise the apply changes nothing, alarms and waits for the next window, unless the owner overrides it for an incident, as [#32](https://github.com/l3a0/ithildin-runtime/issues/32) holds.
+So a merge's apply starts only inside the window between sessions that [When a refresh may run](architecture/07-deployment.md#when-a-refresh-may-run) defines, while no session is open and the next start is more than its bound away. That is checked at the apply's start and again just before its first change. Otherwise the apply changes nothing, alarms and waits for the next window, unless the owner overrides it for an incident, by dispatching a run with the reason, as [Override the window between sessions](what-a-person-runs.md#override-the-window-between-sessions) lays out.
 
 #### Infrastructure code: rolling a change back and forward
 
