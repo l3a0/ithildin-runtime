@@ -441,7 +441,7 @@ def long_page(made: SendWorld, stage) -> str:
 
 
 STEP = (
-    "storing nothing. If a planned leg may rest unhedged, pull the account's kill switch at "
+    "storing no result. If a planned leg may rest unhedged, pull the account's kill switch at "
     f"once, whatever the time, with `ithildin switch pull --account {ACCOUNT} --name claim-wait`. "
     "It cancels every order resting in the account, other strategies' included, and stops the "
     "runner before its next order. Look each planned order up in the broker's console. Once the "

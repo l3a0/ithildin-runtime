@@ -101,6 +101,7 @@ __all__ = [
     "timestamp_part",
     "utc_time_part",
     "valuation_key",
+    "wait_halt_key",
 ]
 
 # A part that sits beside another inside one segment, joined by `-`, holds no
@@ -457,6 +458,16 @@ def takeover_key(deployment: str, run: str, at: datetime, attempt: int = 1) -> s
 
 def claim_key(deployment: str, run: str, decision_at: datetime) -> str:
     return capture_claim_key(deployment, run, decision_at, SEND_STAGE)
+
+
+def wait_halt_key(deployment: str, run: str, decision_at: datetime) -> str:
+    """The halt an execution instance stores while it waits on another's claim on a send.
+
+    It sits beside the send stage's result, and holds a decision result whose
+    halt names each blob the waiting process holds that S3 has not stored, such
+    as a fired loss stop's. The supervisor's stop waits for each of them.
+    """
+    return f"{_stage_prefix(deployment, run, decision_at, SEND_STAGE)}/wait-halt.json"
 
 
 def capture_claim_key(
