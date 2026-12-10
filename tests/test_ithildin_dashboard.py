@@ -34,6 +34,7 @@ from ithildinruntime.core import (
     OutputFile,
     RunHalt,
     StopBlob,
+    StrategyHalt,
     SupervisorStart,
     account,
     account_halts_prefix,
@@ -673,6 +674,10 @@ def test_the_halts_name_their_kind() -> None:
     hold(store)
     (halt,) = shown(store)["halts"]["open"]
     assert halt["kind"] == "account halt"
+    stopped = StrategyHalt(1, NAME, "drill_rest", "unclean_stop", "unclean", RUN, NOW)
+    put(store, f"accounts/{NAME}/strategies/drill_rest/halts/unclean_stop.json", encode(stopped))
+    kinds = {h["id"]: h["kind"] for h in shown(store)["halts"]["open"]}
+    assert sorted(kinds.values()) == ["account halt", "strategy halt"], kinds
 
 
 def test_the_lease_shows_its_holder() -> None:
