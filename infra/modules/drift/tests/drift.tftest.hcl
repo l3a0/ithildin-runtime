@@ -143,7 +143,7 @@ run "each_page_says_what_to_read_and_run_in_full" {
   assert {
     condition = (
       aws_cloudwatch_metric_alarm.silent.alarm_description == join("\n", [
-        "shadow: the drift check reported no complete run for ${jsondecode(file("${path.module}/../../drift.json")).bound_hours} hours. A failed run reports none, and a schedule that is off or not running starts none.",
+        "shadow: the drift check reported no complete run for ${jsondecode(file("${path.module}/../../drift.json")).bound_hours} hours. A failed shadow job reports none, and a schedule that is off or not running starts none.",
         "Run first: gh api repos/l3a0/ithildin-runtime/actions/workflows/drift.yml --jq .state, then gh run list --repo l3a0/ithildin-runtime --workflow drift.yml --limit 5. The runbook row's link says what each answer calls for. Read first: the CloudWatch log group /ithildin/shadow/drift, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with any lines under it.",
         "Runbook: docs/halts-and-drills.md, A scheduled check's result is missing past its bound",
       ])
