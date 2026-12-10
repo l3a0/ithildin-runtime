@@ -82,27 +82,27 @@ page for the hold, and the next recover or the read after the close meets it,
 halts and pages. A pull of the kill switch an unmatched order or fill owes is
 made in the pass, and one that does not land pages until its page is sent, as
 `outside_pull` says. Its words may join the pass's halt on what it read, and a
-pass stopped at its own limit before its writes or its pull names each pull it
-still owes. Any other halt has not finished. A fill in dispute is journaled as
-a `disputed_fill`, which halts every reader of the book until a person settles
-it. A broker or a store that did not answer leaves nothing stored or journaled
-past what the pass had written, and the next pass reads again. A lookup whose
-own stored answer halts it, as `sync.Answered` marks, ends the thread's writes
-until the next decision. Each later pass of that span halts on it and writes
-nothing, so the journal does not gain the same lookup each minute, and the next
-recover reads it. An answer that shows more shares filled than the journal
-holds, on the order's side and within its size, may only be ahead of the
-broker's fills, so the first such halt at a decision leaves the next pass free
-to read again, and a second ends the writes the same way. Any other ends them
-at once. The thread keeps this in memory, so an instance started again looks
-the order up once more before its writes stop, or twice more where the answer
-is ahead. `SyncWatch` pages once no pass has finished for `ALARM_AFTER`
-seconds, on the receive loop's ticker. The page names a pass still running,
-with how long it has run, once it has run `PASS_LIMIT` or where no pass halted
-before it. Otherwise it names the last pass's halt, the thread's death among
-them, or says no pass is running. Every page carries one restart step for a
-stuck pass or a dead thread, taken only before the close and while no send can
-run.
+pass stopped at its own limit just before its writes or its pull names each
+pull it still owes. Any other halt has not finished. A fill in dispute is
+journaled as a `disputed_fill`, which halts every reader of the book until a
+person settles it. A broker or a store that did not answer leaves nothing
+stored or journaled past what the pass had written, and the next pass reads
+again. A lookup whose own stored answer halts it, as `sync.Answered` marks,
+ends the thread's writes until the next decision. Each later pass of that span
+halts on it and writes nothing, so the journal does not gain the same lookup
+each minute, and the next recover reads it. An answer that shows more shares
+filled than the journal holds, on the order's side and within its size, may
+only be ahead of the broker's fills, so the first such halt at a decision
+leaves the next pass free to read again, and a second ends the writes the same
+way. Any other ends them at once. The thread keeps this in memory, so an
+instance started again looks the order up once more before its writes stop, or
+twice more where the answer is ahead. `SyncWatch` pages once no pass has
+finished for `ALARM_AFTER` seconds, on the receive loop's ticker. The page
+names a pass still running, with how long it has run, once it has run
+`PASS_LIMIT` or where no pass halted before it. Otherwise it names the last
+pass's halt, the thread's death among them, or says no pass is running. Every
+page carries one restart step for a stuck pass or a dead thread, taken only
+before the close and while no send can run.
 
 Two instances of execution run all day on shadow and paper, so two threads run
 at once. They journal nothing twice, because a writer that finds an entry's
