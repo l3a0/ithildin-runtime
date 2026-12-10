@@ -97,7 +97,7 @@
   "newest_sent_at": "2026-10-01T19:40:42+00:00",
   "stop_alone": [45],
   "afterwards": {
-    "through": 84,
+    "through": 85,
     "rows": [[75, "x-1", 76]],
     "clears": {
       "51": [null],
@@ -105,6 +105,7 @@
     },
     "holds": {"execution-book_differs-20261001T194000Z-1": 74},
     "pulls": {},
+    "breaker_releases": [[85, "store", 1]],
     "switched": [["\"5f1c0e9a2b7d4c3e8a6f0b1d2c3e4f5a\"", "2026-10-01T19:40:41+00:00", 71]],
     "stop": {"standing": null, "alone": [], "covered": ["\"5d41402abc4b2a76b9719d911017c592\""]},
     "cash": "97440.859552",
