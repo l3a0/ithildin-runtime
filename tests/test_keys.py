@@ -24,6 +24,8 @@ ROWS = [
     (core.plan_key("paper", RUN), "runs/paper/2026-11-02/plan.json"),
     (core.comparison_key("paper", RUN), "runs/paper/2026-11-02/comparison.json"),
     (core.run_halt_key("paper", RUN), "runs/paper/2026-11-02/halt.json"),
+    (core.run_caps_prefix("paper", RUN), "runs/paper/2026-11-02/caps/"),
+    (core.run_cap_key("paper", RUN, "alpha"), "runs/paper/2026-11-02/caps/alpha.json"),
     (core.run_stop_key("paper", RUN), "runs/paper/2026-11-02/stop.json"),
     (core.drill_faults_key("shadow", RUN), "runs/shadow/2026-11-02/drills/faults.json"),
     (core.drill_move_key("shadow", RUN), "runs/shadow/2026-11-02/drills/move.json"),
@@ -200,6 +202,8 @@ def test_the_time_parts_are_utc_and_sort_in_order() -> None:
         lambda: core.supervisor_start_key("paper", RUN, "boot/7", 1),
         lambda: core.supervisor_start_key("paper", RUN, "boot7", 1_000_000),
         lambda: core.account_halt_key("paper1", "execution", "cancel", FIRED, 0),
+        lambda: core.run_cap_key("paper", RUN, "../halt"),
+        lambda: core.run_cap_key("paper", RUN, ""),
     ],
 )
 def test_a_part_that_would_break_a_key_is_refused(build) -> None:

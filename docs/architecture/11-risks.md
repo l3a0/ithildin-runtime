@@ -59,6 +59,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [What says the marketlake pin is due a raise](07-deployment.md#what-says-the-marketlake-pin-is-due-a-raise)
 - [The price of four environments](07-deployment.md#the-price-of-four-environments)
 - [What the session-ready check catches](07-deployment.md#what-the-session-ready-check-catches)
+- [What reaching a component's restart cap does](07-deployment.md#what-reaching-a-components-restart-cap-does)
 
 ## Prices in Crosscutting concepts
 

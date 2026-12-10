@@ -26,6 +26,17 @@
     },
     {
       "Action": [
+        "s3:PutObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/runs/paper/????-??-??/halt.json",
+        "arn:aws:s3:::ithildin-runtime-paper/runs/paper/????-??-??/caps/*.json"
+      ],
+      "Sid": "CreateARunsHaltAndItsCapRecords"
+    },
+    {
+      "Action": [
         "ssm:GetParameter",
         "ssm:GetParameters"
       ],
