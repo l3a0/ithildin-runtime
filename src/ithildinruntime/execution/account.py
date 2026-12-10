@@ -363,7 +363,8 @@ class Account:
         the next sync pass or the next decision's recover makes the pull. The
         words of a pull that did not land join `halt`'s reason, since its page
         may not be sent and the halt is then the only place that gives the pull
-        by hand. `halt` keeps its type, so the caller raises it as it was.
+        by hand. A later journal write that halts in the same read drops them,
+        as `journal_read` says. `halt` keeps its type, so the caller raises it as it was.
 
         `said` holds the words of an earlier pull in the same attempt. They join
         `halt` only where the journal cannot be read again, since a read that

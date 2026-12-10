@@ -20,8 +20,10 @@ platform did not send` and #659 give the rules, in five parts.
    read, the sync thread, the read after the close and a lookup, each through
    `pull_owed`. Recover and the read after the close also pull whatever is owed
    when they start, before anything halts them, and add the words of a pull
-   that did not land to their halt. So does each pass of the sync thread that
-   reads the broker, even one that finds nothing new or halts on what it read.
+   that did not land to their halt. Each pass of the sync thread that reads
+   the broker, even one that finds nothing new or halts on what it read, also
+   makes a pull still owed, and its halt may carry the words. A later journal
+   write that halts in the same read drops them, and the page gives the pull.
    Where an entry's own write met an outage, its answer may
    be lost with the entry landed, so `lost` pages the pull by hand under the
    pull's own name.
