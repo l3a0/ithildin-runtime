@@ -491,13 +491,29 @@ def test_9_a_key_that_cannot_be_read_halts_the_decision_and_pages_its_code_alone
     assert worker.breakers.broker.failures() == "the broker key's read failed"
 
 
-def test_9_the_store_breaker_counts_each_call_the_storage_makes(case: Case) -> None:
-    """The worker hands its storage the store breaker's count, once per call."""
+def test_9_the_workers_storage_counts_into_its_store_breaker(case: Case) -> None:
+    """The worker hands its storage the store breaker's count."""
     worker = case.worker(Mode.SHADOW)
     assert worker.breakers is not None
     for _ in range(3):
         worker.storage._count("made up")  # type: ignore[attr-defined]
     assert worker.breakers.store.open
+
+
+@pytest.mark.parametrize("which", ["broker", "store"])
+def test_9_the_workers_account_refuses_a_decision_while_its_breaker_is_open(
+    case: Case, which: str
+) -> None:
+    """The worker hands its account its own breakers, so recover refuses through them."""
+    case.opened()
+    worker = case.worker(Mode.SHADOW)
+    assert worker.breakers is not None
+    case.data(0, case.silent)
+    breaker = getattr(worker.breakers, which)
+    for n in range(3):
+        breaker.record(f"made-up failure {n}")
+    result = worker.recover(Item(AT[0], RECOVER_STAGE), _Quiet())
+    assert result.halt is not None and f"the {which} breaker is open" in result.halt.reason
 
 
 def test_9_a_key_that_is_not_json_chains_no_error_that_holds_it() -> None:

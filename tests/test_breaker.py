@@ -488,8 +488,13 @@ def test_fault_18_releases_one_below_the_count_at_it_and_one_above() -> None:
         assert probes == [] or len(probes) == count - 1
         used = f"It has used {count - 1} of the session's {RELEASES} releases"
         assert used in refused.value.reason
-        nexts = "holds the account" if count == RELEASES else "only where the caps hold it"
-        assert nexts in refused.value.reason
+        if count == RELEASES:
+            assert refused.value.reason.endswith(", and its next opening holds the account")
+            assert "only where the caps hold it" not in refused.value.reason
+        else:
+            assert "its next opening holds the account only where the caps hold it" in (
+                refused.value.reason
+            )
         assert not built.broker.held and made.view().holds == {}
         made.clock.wait(HOLD)
         check(made, probes)
@@ -736,6 +741,7 @@ def test_two_callers_in_one_process_make_one_probe_and_one_release() -> None:
         caller.start()
     for caller in callers:
         caller.join(10)
+        assert not caller.is_alive()
     assert errors == [] and probes == [1]
     assert [e.count for e in releases(made)] == [1] and not built.broker.open
 
@@ -825,7 +831,7 @@ def test_a_release_whose_record_fails_leaves_the_breaker_open() -> None:
     opened(built.broker)
     made.clock.wait(HOLD)
     made.store.refuse(("create", journal_entry_key(ACCOUNT, 1).rpartition("/")[0]))
-    with pytest.raises(Refused, match="was not stored|could not be read"):
+    with pytest.raises(Refused, match="its release was not stored"):
         check(made)
     assert built.broker.open and releases(made) == []
 
@@ -952,8 +958,11 @@ def test_the_send_stage_meets_the_breaker_only_once_its_claim_is_its_own() -> No
     assert other.halt is not None and "breaker" not in other.halt.reason
 
 
+@pytest.mark.parametrize("which", ["broker", "store"])
 @pytest.mark.parametrize("top", [SHADOW_TOP, LIVE_TOP], ids=["shadow", "live"])
-def test_a_breaker_that_opens_partway_through_a_plan_stops_its_later_orders(top: dict) -> None:
+def test_a_breaker_that_opens_partway_through_a_plan_stops_its_later_orders(
+    top: dict, which: str
+) -> None:
     """The refusal at `sending` is no aged quote, so even on live it writes no `quote_aged` hold."""
     made = SendWorld(CLOSES, caps_top=top)
     made.ready(DECIDED, PAIR)
@@ -967,14 +976,14 @@ def test_a_breaker_that_opens_partway_through_a_plan_stops_its_later_orders(top:
         def submit(order):
             answer = real(order)
             sent.append(order.client_order_id)
-            opened(built.broker)
+            opened(getattr(built, which))
             return answer
 
         sim.submit = submit  # type: ignore[method-assign]
         return sim
 
     result = made.send_attempt(made.sender(brokers=opening_after_one))
-    assert result.halt is not None
+    assert result.halt is not None and f"the {which} breaker is open" in result.halt.reason
     assert len(sent) == 1
     assert made.kinds(made.before).count("sending") == 1
     assert not any("quote_aged" in key for key in made.store.blobs), list(made.store.blobs)
@@ -1162,5 +1171,174 @@ def test_a_release_that_names_a_clear_of_another_cause_halts() -> None:
     made._record(release(made, 1, clear=other))
     opened(built.broker)
     made.clock.wait(HOLD)
-    with pytest.raises(Halt, match="no hold of its breaker's"):
+    # A refusal, so a sync pass counts it as finished and pages no late restart.
+    with pytest.raises(Refused, match="no hold of its breaker's"):
         check(made)
+
+
+def test_with_both_breakers_open_the_send_stage_reads_no_loss() -> None:
+    """The store's breaker is checked first, so its refusal passes with no reading of the store."""
+    made = SendWorld(CLOSES, caps_top=SHADOW_TOP)
+    made.ready(DECIDED, PAIR)
+    built = breakered(made)
+    opened(built.broker)
+    opened(built.store)
+    read: list[str] = []
+    real = Account.loss
+
+    def counted(account, *args, **kwargs):
+        read.append("loss")
+        return real(account, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(Account, "loss", counted)
+        result = made.send_attempt()
+    assert result.halt is not None and "the store breaker is open" in result.halt.reason
+    assert read == []
+
+
+def test_after_a_release_one_failure_does_not_reopen() -> None:
+    """A release starts the count of failures from zero."""
+    made, built = prepared()
+    opened(built.broker)
+    made.clock.wait(HOLD)
+    check(made)
+    assert not built.broker.open
+    for n in range(1, FAILURES):
+        built.broker.record(f"failure {n}")
+        assert not built.broker.open
+    built.broker.record("the third failure")
+    assert built.broker.open
+
+
+def landing_then_lost(lost: list[int], fails_only: bool = False):
+    """A `Journal.record` whose first release write lands, or fails, and then raises."""
+    real = Journal.record
+
+    def record(journal, view, entry, at):
+        if isinstance(entry, BreakerReleaseEntry) and not lost:
+            lost.append(entry.count)
+            if not fails_only:
+                real(journal, view, entry, at)
+            raise Halt("the store's answer was lost")
+        return real(journal, view, entry, at)
+
+    return record
+
+
+def test_a_release_after_a_recognised_retry_writes_its_own_entry() -> None:
+    """Release 1 lands with its answer lost and its retry recognises it. Release 2 writes anew."""
+    made, built = prepared()
+    lost: list[int] = []
+    opened(built.broker)
+    made.clock.wait(HOLD)
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(Journal, "record", landing_then_lost(lost))
+        with pytest.raises(Refused, match="its release was not stored"):
+            check(made)
+    made.clock.wait(HOLD)
+    check(made)
+    assert not built.broker.open and [e.count for e in releases(made)] == [1]
+    opened(built.broker)
+    made.clock.wait(HOLD)
+    check(made)
+    assert [e.count for e in releases(made)] == [1, 2]
+
+
+def test_a_failed_second_release_is_not_taken_for_this_writers_first() -> None:
+    """A retry closes only on its own entry, never on an earlier release of the same writer."""
+    made, built = prepared()
+    opened(built.broker)
+    made.clock.wait(HOLD)
+    check(made)
+    assert [e.count for e in releases(made)] == [1]
+    failed: list[int] = []
+    opened(built.broker)
+    made.clock.wait(HOLD)
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(Journal, "record", landing_then_lost(failed, fails_only=True))
+        with pytest.raises(Refused, match="its release was not stored"):
+            check(made)
+    assert built.broker.open and [e.count for e in releases(made)] == [1]
+    made.clock.wait(HOLD)
+    check(made)
+    assert [e.count for e in releases(made)] == [1, 2]
+
+
+def test_the_stores_releases_do_not_count_against_the_brokers() -> None:
+    made, built = prepared()
+    for count in range(1, RELEASES + 1):
+        made._record(release(made, count, breaker="store"))
+    opened(built.broker)
+    with pytest.raises(Refused, match="It has used 0 of the session's 2 releases"):
+        check(made)
+    made.clock.wait(HOLD)
+    check(made)
+    assert (releases(made)[-1].breaker, releases(made)[-1].count) == ("broker", 1)
+
+
+def test_another_deployments_releases_do_not_count() -> None:
+    made, built = prepared()
+    for count in range(1, RELEASES + 1):
+        made._record(
+            BreakerReleaseEntry("broker", "other-deployment", made.run, count, DECIDED, None, "x")
+        )
+    opened(built.broker)
+    with pytest.raises(Refused, match="It has used 0 of the session's 2 releases"):
+        check(made)
+
+
+@pytest.mark.parametrize("length", [599, 600, 601, 2000])
+def test_long_failures_still_release(length: int) -> None:
+    """A release's reason is cut to 400 characters, so the entry's own limit never refuses it."""
+    made, built = prepared()
+    for _ in range(FAILURES):
+        built.broker.record("x" * length)
+    made.clock.wait(HOLD)
+    check(made)
+    assert not built.broker.open
+    (only,) = releases(made)
+    assert len(only.reason) <= 400
+
+
+class _Unanswering:
+    """A broker each of whose calls passes its deadline."""
+
+    alias = "unanswering"
+
+    def __getattr__(self, name: str):
+        def call(*args: object) -> None:
+            raise BrokerUnavailable(name, PastDeadline())
+
+        return call
+
+
+COUNTED_CALLS = {
+    "submit": (intent(),),
+    "find_order": (intent(), DECIDED, None),
+    "orders": (DECIDED,),
+    "lookup": ("order-1",),
+    "fills": (DECIDED,),
+    "positions": (),
+    "open_orders": (),
+    "account": (),
+    "activities": (DECIDED,),
+    "cancel": ("order-1",),
+    "clock": (),
+}
+
+
+@pytest.mark.parametrize("already", [False, True], ids=["closed", "open"])
+@pytest.mark.parametrize("method", sorted(COUNTED_CALLS))
+def test_each_call_of_the_counted_broker_reaches_the_broker_and_counts_a_failure(
+    method: str, already: bool
+) -> None:
+    """Every call goes to the broker, an open breaker's included, and each failure counts."""
+    made, built = prepared()
+    if already:
+        opened(built.broker)
+    counted = built.counted(lambda at: _Unanswering())(DECIDED)
+    with pytest.raises(BrokerUnavailable) as raised:
+        getattr(counted, method)(*COUNTED_CALLS[method])
+    assert raised.value.call == method
+    assert built.broker.failures()

@@ -30,8 +30,9 @@ releases` give the rules, and this module builds them in six parts.
    lands on, viewed and decided again after another writer takes its number. A
    retry after a record that failed closes only on an entry equal to its
    own in every field and written by its own journal's writer, so another
-   instance's entry of the same count is never taken for it. Every entry counts, a second entry of one
-   key included, which pages once. A record that fails leaves the breaker open.
+   instance's entry of the same count is never taken for it. Every entry
+   counts, a second entry of one key included, which pages once. A record
+   that fails leaves the breaker open.
 6. **A hold past the count.** Each refused decision of recover or the send
    stage asks `core.holds` about the breaker's own cause, so live, whose caps
    set `release_needs_blob`, holds an opening at the first decision it
