@@ -46,9 +46,7 @@ releases` give the rules, and this module builds them in six parts.
    hold, or that is past the count, names an earlier `clear` of the breaker's
    own hold that no other release named, so one clear allows one release. A
    release that breaks this holds as an unreadable count does, and each
-   refusal until the breaker closes says so, with a plain `Refused` apart from
-   the store's breaker in `check`, which gives a `StoreRefused` where its own
-   read of the store fails.
+   refusal until the breaker closes says so, with the type part 3 gives.
 """
 
 from __future__ import annotations
