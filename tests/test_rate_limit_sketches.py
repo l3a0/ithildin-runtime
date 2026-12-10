@@ -150,7 +150,7 @@ def test_the_buckets_scene_says_these_words_in_this_order() -> None:
         "orders and lookups",
         "new orders, other\nreads, and a read\nthe reserve has no\ntoken for at once",
         "goes to the broker",
-        "empty: a submit\nor cancel waits\ninside its call's\ndeadline, or is\nnever sent",
+        "empty: a request\nwaits inside its\ncall's deadline,\nor is never sent",
     ]
 
 
@@ -203,7 +203,7 @@ def test_each_mark_carries_the_ink_its_meaning_calls_for() -> None:
     assert _step(buckets, "reserve-tokens").color == ACCENT
     assert _step(buckets, "orders-tokens").color == INK
     assert _step(buckets, "empty").color == LOST
-    empty = "empty: a submit\nor cancel waits\ninside its call's\ndeadline, or is\nnever sent"
+    empty = "empty: a request\nwaits inside its\ncall's deadline,\nor is never sent"
     assert _label(buckets, empty).color == LOST
     assert _step(buckets, "reserve-cap").color == MUTED
     assert _step(buckets, "reserve-cap").dashed

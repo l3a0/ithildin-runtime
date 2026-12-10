@@ -263,7 +263,7 @@ def _empty() -> list[Stroke | Label]:
         stroke("empty", outline, color=LOST, frames=3),
         stroke("empty-cross", cross, color=LOST, frames=3),
         Label(
-            "empty: a submit\nor cancel waits\ninside its call's\ndeadline, or is\nnever sent",
+            "empty: a request\nwaits inside its\ncall's deadline,\nor is never sent",
             7.95,
             2.0,
             names="empty",

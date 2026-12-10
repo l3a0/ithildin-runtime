@@ -110,7 +110,8 @@ BREAKER_TWICE = Kind(
     STATUS,
     Clears.BY_MODE,
 )
-# Raised by the request budget, `core.budget`, scoped by the process alone, so a flood pages once.
+# Raised by the request budget, `core.budget`, scoped by the process and the bucket, so a flood of
+# one bucket pages once and the reserve's page is never held behind the orders bucket's.
 BUDGET_NEAR = Kind(
     "execution.budget-near",
     _ORDER,

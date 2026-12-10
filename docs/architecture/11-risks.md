@@ -25,7 +25,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [Package layout and the import rule](05-building-blocks.md#package-layout-and-the-import-rule)
 - [How the shares are split](05-building-blocks.md#how-the-shares-are-split)
 - [Which bucket a request draws on](05-building-blocks.md#which-bucket-a-request-draws-on)
-- [The reserve serves one pass of the kill switch](05-building-blocks.md#the-reserve-serves-one-pass-of-the-kill-switch)
+- [How long a pass takes](05-building-blocks.md#how-long-a-pass-takes)
 - [Where the limits come from](05-building-blocks.md#where-the-limits-come-from)
 - [How the stress move is measured](05-building-blocks.md#how-the-stress-move-is-measured)
 - [How the caps are held to the stress move's record](05-building-blocks.md#how-the-caps-are-held-to-the-stress-moves-record)

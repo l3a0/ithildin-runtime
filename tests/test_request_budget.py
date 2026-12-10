@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from ithildinruntime.core import CANCEL_LIMIT, BrokerUnavailable, Mode, Outcome
+from ithildinruntime.core import CANCEL_LIMIT, BrokerUnavailable, Halt, Mode, Outcome
 from ithildinruntime.core.budget import (
     LIMIT,
     NEAR_SHARE,
@@ -69,7 +69,6 @@ from tests.test_execution_worker import Case
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILDING_BLOCKS = ROOT / "docs" / "architecture" / "05-building-blocks.md"
-STRATEGIES = ROOT / "src" / "ithildinruntime" / "strategies"
 PROCESS = "execution-1"
 # Two instances' share, as `units.INSTANCES` counts them.
 TWO = instance_share(2)
@@ -447,7 +446,7 @@ def test_6_lookups_on_the_reserve_never_queue_ahead_of_a_cancel(instances: int) 
     assert clock.elapsed <= 60 / instance_share(instances).reserve
 
 
-@pytest.mark.parametrize("instances", [1, 2, 3])
+@pytest.mark.parametrize("instances", sorted({1, 2, 3, len(units.INSTANCES)}))
 def test_6_one_tokens_refill_on_the_reserve_fits_the_wait_a_cancel_may_make(
     instances: int,
 ) -> None:
@@ -709,9 +708,11 @@ def test_10_a_real_pass_from_empty_buckets_holds_back_nothing_and_waits_one_refi
     clock = Clock(AT)
     shared = budget(clock, instance_share(3))
     held: list[str] = []
+    asked: list[tuple[str, str]] = []
     take = shared.take
 
     def watched(name: str, left: float, *, moves: bool) -> None:
+        asked.append((name, lane()))
         try:
             take(name, left, moves=moves)
         except HeldBack:
@@ -725,9 +726,17 @@ def test_10_a_real_pass_from_empty_buckets_holds_back_nothing_and_waits_one_refi
         broker._budget = shared
         return broker
 
-    passed(switch(made, brokers=brokers))
-    # No request of the pass is held back, its cancels included, however its cancels fare.
+    result = passed(switch(made, brokers=brokers))
+    # The pass's cancels reach the budget on the reserve, and none is held back.
+    assert ("cancel_order", RESERVE_LANE) in asked
     assert held == [] and shared.reserve is not None and shared.reserve.sent
+    # The pass ends as it does with no budget: done where the broker's answers settle each
+    # cancel, and halted, with a leg still pending its cancel, where they never do.
+    if fault in (None, "lose_answer"):
+        assert result is True
+        assert list(made.states().values()) == ["Cancelled", "Cancelled"]
+    else:
+        assert isinstance(result, Halt) and "cancels are not done" in result.reason
     # Cancels go out one at a time and no read queues on the reserve, so a cancel waits at
     # most one token's refill, and a read on orders no longer than that.
     assert clock.waits and max(clock.waits) <= 60 / instance_share(3).reserve
@@ -741,15 +750,15 @@ def test_10_the_figures_the_doc_quotes_for_a_pass() -> None:
     assert CALL_DEADLINE - REQUEST_TIME == 5
     text = BUILDING_BLOCKS.read_text()
     for quoted in (
-        "The budget never holds back a request of the kill switch's pass that cancels an order",
+        "The budget never holds back a cancel of the pass.",
         "3.75 seconds at three instances. A cancel may wait 5 seconds",
-        "Lookups made on the reserve from other threads while a cancel waits",
-        "This doc proposes that the pass is held to these two guarantees",
+        "lookups made on the reserve from other threads while a cancel waits",
+        "This doc proposes that the pass is held to the two guarantees",
     ):
         assert quoted in text, quoted
 
 
-# 11 and 13. The alarm at 75% of a bucket's share, under one cause for the process through a flood.
+# 11 and 13. The alarm at 75% of a bucket's share, under one cause for each bucket of the process.
 
 
 def test_a_flood_through_the_workers_builder_pages_once_past_75_percent(case: Case) -> None:
