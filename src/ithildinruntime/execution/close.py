@@ -94,7 +94,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import ENDED, lone_legs, planned_orders
 
-from .account import Account, broker_at
+from .account import Account, broker_at, joined
 from .account_check import checked_settings
 from .alarms import CLOSE_READ, LONE_LEG
 from .recover import fills_since
@@ -229,41 +229,47 @@ class CloseStage:
             account.pull_first(halt, report)
             raise
         view = account.view(report)
+        pulled = ""
         if view.unmatched:
-            # A pull an unmatched entry still owes is made first, as `outside_pull` says, and the
-            # read below makes it again where it did not land.
-            account.pull_owed(view, report)
+            # A pull an unmatched entry still owes is made first, as `outside_pull` says. The read
+            # below makes it again where it did not land, and the words of one that did not land
+            # join any halt before that read's own.
+            pulled = account.pull_owed(view, report)
             view = account.view(report)
-        if view.opened_at is None:
-            # A journal with no entry has no book, whose own halt says so.
-            _ = view.book
-        if unsettled := [o for o in view.live.values() if o.state in UNSETTLED]:
-            said = "; ".join(_unsettled(o, view.late) for o in unsettled)
-            raise Halt(
-                f"account {account.alias}: the read after the close of {day.isoformat()} "
-                f"settles nothing, and the next recover settles each order no answer settled: "
-                f"{said}"
+        try:
+            if view.opened_at is None:
+                # A journal with no entry has no book, whose own halt says so.
+                _ = view.book
+            if unsettled := [o for o in view.live.values() if o.state in UNSETTLED]:
+                said = "; ".join(_unsettled(o, view.late) for o in unsettled)
+                raise Halt(
+                    f"account {account.alias}: the read after the close of {day.isoformat()} "
+                    f"settles nothing, and the next recover settles each order no answer settled: "
+                    f"{said}"
+                )
+            path = account.path(broker_at(brokers, at, decision.names), report)
+            read, _, view, seq = checked_read(
+                account,
+                path,
+                view,
+                decision,
+                fills_since(view),
+                deployment=self._run.deployment,
+                run=self._run.run,
+                stage=self._run.stage,
+                at=at,
+                clock=self._clock,
+                report=report,
+                attempts="the read after the close",
+                when=f"after the close of {day.isoformat()}, ",
+                # The owner's ruling of 2026-12-01: a difference here holds nothing, and the next
+                # recover, which reads the same fills before any order, holds it where it stands.
+                holds=False,
+                standby=True,
             )
-        path = account.path(broker_at(brokers, at, decision.names), report)
-        read, _, view, seq = checked_read(
-            account,
-            path,
-            view,
-            decision,
-            fills_since(view),
-            deployment=self._run.deployment,
-            run=self._run.run,
-            stage=self._run.stage,
-            at=at,
-            clock=self._clock,
-            report=report,
-            attempts="the read after the close",
-            when=f"after the close of {day.isoformat()}, ",
-            # The owner's ruling of 2026-12-01: a difference here holds nothing, and the next
-            # recover, which reads the same fills before any order, holds it where it stands.
-            holds=False,
-            standby=True,
-        )
+        except Halt as halt:
+            joined(halt, pulled)
+            raise
         if why := checked_settings(
             path, decision, read.cash, account=account.alias, holds_settings=self._holds_settings
         ):

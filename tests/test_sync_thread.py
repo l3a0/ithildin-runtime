@@ -1370,6 +1370,40 @@ def test_a_pass_that_skips_on_an_order_in_doubt_after_its_read_still_makes_a_pul
     assert key in made.store.blobs
 
 
+def test_a_quiet_pass_at_its_limit_names_the_pull_it_still_owes() -> None:
+    """The late page quotes this halt, so it says a pull is still owed."""
+    made = world()
+    key, fills = owed_pull(made)
+    made.store.before = lambda n, op, at: None
+    read = FillsRead(tuple(fills), page(), True)
+
+    def slow(since: datetime) -> object:
+        made.clock.elapsed += (PASS_LIMIT - PULL_LIMIT).total_seconds() + 1
+        return read
+
+    made.clock.at += timedelta(seconds=60)
+    with pytest.raises(Halt) as raised:
+        sync(made, brokers=doctored(made, fills=slow))()
+    reason = raised.value.reason
+    assert reason.startswith("the sync thread's pass reached its limit of 240 seconds"), reason
+    assert "The kill switch pull still owed under outside-" in reason, reason
+    assert key not in made.store.blobs
+
+
+def test_a_short_read_whose_pull_meets_the_outage_keeps_its_own_halt_and_the_pulls_words() -> None:
+    made = world()
+    key, fills = owed_pull(made)
+    made.store.refuse(("create", "journal/"))
+    made.clock.at += timedelta(seconds=60)
+    short = doctored(made, fills=lambda since: FillsRead((), page(), False))
+    with pytest.raises(Halt) as raised:
+        sync(made, brokers=short)()
+    reason = raised.value.reason
+    assert reason.startswith("the broker's fills did not come whole"), reason
+    assert "may not be journaled" in reason, reason
+    assert key in made.store.blobs
+
+
 def test_a_pass_past_its_limit_once_its_entries_land_names_the_pull_it_owes() -> None:
     """The halt says the entries are journaled and the pull is left to the next reader."""
     made = world()
@@ -1446,6 +1480,30 @@ def test_a_failed_write_near_the_next_decision_leaves_the_pull_to_recover() -> N
     # and a whole pull.
     assert made.clock.at + 3 * WRITE_LIMIT <= later < made.clock.at + WRITE_LIMIT + PULL_LIMIT
     assert kill_switch_key(ACCOUNT) not in made.store.blobs
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["at the limit", "a tick past it"])
+def test_a_failed_write_pulls_only_where_a_read_and_a_whole_pull_remain(late: bool) -> None:
+    """The read and the pull after a failed write start only where both their limits remain."""
+    made = world()
+    base = strangers(made, 2)
+    later = DECIDED + timedelta(minutes=6)
+    made.clock.at = later - PASS_LIMIT
+    landed = [False]
+
+    def write(number: int, op: str, key: str) -> None:
+        if op == "create" and key.startswith("journal/") and landed[0]:
+            made.clock.at = later - (WRITE_LIMIT + PULL_LIMIT) + (TICK if late else timedelta(0))
+            raise StoreError(key, "503 SlowDown")
+
+    def seen(number: int, op: str, key: str) -> None:
+        if op == "create" and b'"unmatched_fill"' in made.store.blobs.get(key, b""):
+            landed[0] = True
+
+    made.store.before, made.store.after = write, seen
+    with pytest.raises(Halt, match="unmatched_fill was not stored"):
+        sync(made, (DECIDED, later), brokers=base)()
+    assert (kill_switch_key(ACCOUNT) in made.store.blobs) is not late
 
 
 def test_a_quiet_pass_whose_pull_meets_the_outage_has_not_finished_and_pages_late() -> None:

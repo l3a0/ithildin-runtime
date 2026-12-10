@@ -156,6 +156,16 @@ def _holder(writer: str, release: str | None, run: str | None, runner: Runner | 
     )
 
 
+def joined(halt: Halt, words: str) -> None:
+    """Add the words of a pull that did not land to `halt`, unless it holds them already.
+
+    The halt keeps its type, so its caller raises it as it was: `outside_pull`.
+    """
+    if words and words not in halt.reason:
+        halt.reason += words
+        halt.args = (halt.reason,)
+
+
 class Account:
     """The journal of one account, what its paths share, and the answers it still owes the journal.
 
@@ -358,9 +368,7 @@ class Account:
             words = self.pull_owed(view, report)
         except Halt as failed:
             words = f". {failed.reason}"
-        if words:
-            halt.reason += words
-            halt.args = (halt.reason,)
+        joined(halt, words)
 
     def pull_owed(self, view: View, report: Callable[[], None]) -> str:
         """Pull the kill switch for each unmatched order or fill `view` owes: `outside_pull`.

@@ -354,8 +354,9 @@ def journal_read(
     write with `WRITE_LIMIT + PULL_LIMIT`, and before each lookup, with
     `LOOKUP_LIMIT`, and raises to stop there, as
     the sync thread's does near the next decision. A guard's halt goes on as
-    any other, the lookups listed first. A write retried after another writer
-    took its number is guarded again.
+    any other, the lookups listed first. A write of its own retried after
+    another writer took its number is guarded again. A pull's own entry is
+    not, as the sync thread's step 2 says.
 
     `cancels` false looks up no `CancelSent` order and no cancel by the
     broker's id, as the sync thread asks: their cancels keep their own

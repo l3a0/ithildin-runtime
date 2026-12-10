@@ -116,7 +116,7 @@ from ithildinruntime.journal import (
     earlier_in_session,
 )
 
-from .account import Account, broker_at
+from .account import Account, broker_at, joined
 from .account_check import checked_settings
 from .alarms import NOT_SETTLED, OPEN_PAST_CLOSE
 from .order_path import OrderPath, Outage
@@ -239,29 +239,33 @@ class RecoverStage:
             _ = view.book
         if account.journal_holds(view, report):
             view = account.view(report)
+        pulled = ""
         if view.unmatched:
             # A pull an unmatched entry still owes, such as one a crash left, is made first, as
-            # `outside_pull` says. The read below makes it again where it did not land, and its
-            # halt says so.
-            account.pull_owed(view, report)
+            # `outside_pull` says. The read below makes it again where it did not land, and the
+            # words of one that did not land join any halt before that read's own.
+            pulled = account.pull_owed(view, report)
             view = account.view(report)
-        path = account.path(broker_at(brokers, at, decision.names), report)
-        view = self._settled(decision, path, view, at, report)
-
-        read, _, view, _ = checked_read(
-            account,
-            path,
-            view,
-            decision,
-            fills_since(view),
-            deployment=self._run.deployment,
-            run=self._run.run,
-            stage=self._run.stage,
-            at=at,
-            clock=self._clock,
-            report=report,
-            attempts="one decision",
-        )
+        try:
+            path = account.path(broker_at(brokers, at, decision.names), report)
+            view = self._settled(decision, path, view, at, report)
+            read, _, view, _ = checked_read(
+                account,
+                path,
+                view,
+                decision,
+                fills_since(view),
+                deployment=self._run.deployment,
+                run=self._run.run,
+                stage=self._run.stage,
+                at=at,
+                clock=self._clock,
+                report=report,
+                attempts="one decision",
+            )
+        except Halt as halt:
+            joined(halt, pulled)
+            raise
         # The caps file follows a pass, so where an earlier attempt stored it the check passed.
         stored = decision.own(CAPS_OUTPUT, HardCaps)
         why = checked_settings(

@@ -38,7 +38,9 @@ platform did not send` and #659 give the rules, in five parts.
    never a person's pull of the same name, whose own run journals it. The
    entry names the role's ARN, which STS gives.
 5. **A create the store refuses, or that gets no answer, pages** once in a
-   process, naming the owner's pull by hand, and leaves the pull owed, while
+   process once the page is sent, so a page that could not be sent is tried
+   again at the next read. It names the owner's pull by hand, the halt of the
+   reader that made it carries the same words, and it leaves the pull owed, while
    the entry's own hold still stops new orders. No breaker refuses the create,
    since it is no new work.
 
@@ -330,8 +332,18 @@ class OutsidePulls:
         return self._said_once(name, words)
 
     def _said_once(self, name: str, words: str, kind: Kind = OUTSIDE_PULL) -> str:
+        """Page `words` once a process, and give what the halt adds.
+
+        A page counts as said only once it was sent, so the next read that
+        meets the same pull pages again, since a halt the pull's words join may
+        be one no page reaches, such as data's halt that recover passes on.
+        """
         with self._lock:
             if (name, words) in self._said:
                 return f". {words}"
             self._said.add((name, words))
-        return f". {words}{self._alarm(kind(words, scope=name))}"
+        unsent = self._alarm(kind(words, scope=name))
+        if unsent:
+            with self._lock:
+                self._said.discard((name, words))
+        return f". {words}{unsent}"

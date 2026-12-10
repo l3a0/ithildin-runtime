@@ -1069,6 +1069,102 @@ def test_recover_makes_a_pull_still_owed_before_it_reads_the_broker() -> None:
     assert [p["name"] for p in pulls(made)] == [name]
 
 
+def refused_create(made: RecoverWorld) -> None:
+    """Refuse the create of the kill switch, so each pull still owed does not land."""
+    key = kill_switch_key(ACCOUNT)
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key:
+            raise StoreError(key, "503 SlowDown")
+
+    made.store.before = refuse
+
+
+def test_recovers_own_pull_joins_its_words_to_a_broker_read_that_halts() -> None:
+    """A broker read that halts before its own pull still gives the pull by hand."""
+    made, name = owing()
+    refused_create(made)
+    result = made.attempt(made.stage(brokers=refusing(made)))
+    assert result.halt is not None
+    assert f"the pull under {name}" in result.halt.reason, result.halt.reason
+    assert result.halt.reason.count(f"the pull under {name}") == 1, result.halt.reason
+
+
+def test_recovers_halt_that_already_gives_the_pull_by_hand_gives_it_once() -> None:
+    """The read's own halt names the same pull, so recover adds no second copy."""
+    made, name = owing()
+    refused_create(made)
+    result = made.attempt(made.stage())
+    assert result.halt is not None
+    assert result.halt.reason.count(f"the pull under {name}") == 1, result.halt.reason
+
+
+def test_a_halt_that_already_gives_a_pulls_words_gains_no_second_copy() -> None:
+    from ithildinruntime.execution.account import joined
+
+    halt = Halt("the read halted. Pull it by hand")
+    joined(halt, ". Pull it by hand")
+    assert halt.reason == "the read halted. Pull it by hand"
+    joined(halt, ". Pull outside-3 by hand")
+    assert halt.reason == "the read halted. Pull it by hand. Pull outside-3 by hand"
+    assert str(halt) == halt.reason
+
+
+@pytest.mark.parametrize("brokers", ["none", "refusing"])
+def test_the_closes_pull_joins_its_words_to_the_closes_halt(brokers: str) -> None:
+    from ithildinruntime.runtime.loop import Item
+    from tests.test_close import stage as close_stage
+
+    made, name = owing()
+    refused_create(made)
+    built = Halt("no broker is built on shadow") if brokers == "none" else refusing(made)
+    result = close_stage(made, brokers=built)(Item(made.at, CLOSE_STAGE), Waits())
+    assert result.halt is not None
+    assert f"the pull under {name}" in result.halt.reason, result.halt.reason
+
+
+def test_a_pull_whose_entry_is_not_journaled_before_recovers_halt_joins_that_halt() -> None:
+    """The switch stands, its entry's write fails, and recover's halt says so."""
+    made, name = owing()
+    made.store.refuse(("create", f"journal/{ACCOUNT}/"))
+    result = made.attempt(made.stage(brokers=Halt("no broker is built on shadow")))
+    assert kill_switch_key(ACCOUNT) in made.store.blobs
+    assert result.halt is not None
+    assert result.halt.reason.startswith("no broker is built on shadow. "), result.halt.reason
+    assert "may not be journaled" in result.halt.reason, result.halt.reason
+
+
+def test_a_pull_whose_entry_is_not_journaled_before_the_closes_halt_joins_that_halt() -> None:
+    from ithildinruntime.runtime.loop import Item
+    from tests.test_close import stage as close_stage
+
+    made, name = owing()
+    made.store.refuse(("create", f"journal/{ACCOUNT}/"))
+    built = close_stage(made, brokers=Halt("no broker is built on shadow"))
+    result = built(Item(made.at, CLOSE_STAGE), Waits())
+    assert kill_switch_key(ACCOUNT) in made.store.blobs
+    assert result.halt is not None
+    assert result.halt.reason.startswith("no broker is built on shadow. "), result.halt.reason
+    assert "may not be journaled" in result.halt.reason, result.halt.reason
+    assert str(result.halt.reason) == result.halt.reason
+
+
+def test_a_pull_page_that_could_not_be_sent_is_sent_at_the_next_read() -> None:
+    """A page counts as said once it was sent, so a halt no page reaches still leaves one."""
+    made, name = owing()
+    refused_create(made)
+    stage = made.stage(brokers=Halt("no broker is built on shadow"))
+    made.alarms.error = RuntimeError("the channel is down")
+    made.attempt(stage)
+    tried = [r for r in made.alarms.sent if f"the pull under {name}" in r]
+    made.alarms.error = None
+    made.attempt(stage)
+    sent = [r for r in made.alarms.sent if f"the pull under {name}" in r]
+    assert len(sent) == len(tried) + 1, (tried, sent)
+    made.attempt(stage)
+    assert [r for r in made.alarms.sent if f"the pull under {name}" in r] == sent
+
+
 def test_recover_that_halts_on_datas_result_still_makes_a_pull_still_owed() -> None:
     """A missing input halts recover, and the pull a crash left is made before that halt."""
     from tests.test_recover import DATA_STAGE, DEPLOYMENT
@@ -1155,7 +1251,7 @@ def test_the_pull_before_a_halt_reads_the_journal_again_after_one_error() -> Non
 
 
 def test_the_pull_before_a_halt_pages_nothing_where_the_journal_cannot_be_read() -> None:
-    """The pull before a halt reads the journal once, so a store that is down pages once."""
+    """The pull before a halt reads the journal with no page, so a store that is down pages once."""
     made, stage = unmatched()
     made.store.refuse(("list", f"journal/{ACCOUNT}/"))
     result = made.attempt(made.stage(brokers=Halt("no broker is built on shadow")))
