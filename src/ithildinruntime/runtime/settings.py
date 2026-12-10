@@ -50,7 +50,9 @@ Four more facts of the process's runner, which `execution.runner.Runner` holds,
 come from the environment rather than the file, so an older release, which
 refuses a key it does not know, still starts on a host that hands them in.
 Execution's unit hands in each one it checked against its pattern, and none of
-them is required, since a fact missing reads as a runner that is alive.
+them is required to start, since a fact missing reads as a runner that is alive.
+During a session, a missing container name or count brings execution up halted,
+as `runtime.restarts` says.
 
 1. `ITHILDIN_VM`, the VM's instance id, which the provisioning step writes to a
    file only root reads.

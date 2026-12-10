@@ -364,7 +364,13 @@ def failed_count(state: Mapping[str, str]) -> int | None:
     return max(int(count) - 1, 0)
 
 
-def execution_step(unit: str, state: Mapping[str, str], caps: Mapping[str, object] | None) -> str:
+def execution_step(
+    unit: str,
+    state: Mapping[str, str],
+    caps: Mapping[str, object] | None,
+    *,
+    after_stop: bool = False,
+) -> str:
     """The broker step an execution unit's page adds, or "" where its start served cancels.
 
     A start that ends with 2 could not confirm its image's digest, so it ran
@@ -373,7 +379,8 @@ def execution_step(unit: str, state: Mapping[str, str], caps: Mapping[str, objec
     and fails too. Both leave no instance's cancel to count on, so the page
     gives the step at the broker, which caps.toml words for this environment.
     Where caps.toml cannot be read, the count is not judged and the step is
-    the general one.
+    the general one. After the supervisor ended the session, `after_stop`, a
+    start's restarts neither count nor halt, so its count is not judged.
     """
     if not EXECUTION_UNIT.fullmatch(unit):
         return ""
@@ -387,7 +394,7 @@ def execution_step(unit: str, state: Mapping[str, str], caps: Mapping[str, objec
         )
     count = failed_count(state)
     if isinstance(limit, int) and not isinstance(limit, bool) and count is not None:
-        if count > limit:
+        if count > limit and not after_stop:
             return (
                 f" This start was past its limit of {limit} restarts in the session, so it had "
                 "come up halted and served the kill switch alone, and it failed too. "
@@ -580,9 +587,13 @@ def alarm(
         # The page goes on, and an execution unit's gives the general step at the broker.
         caps = None
     paged: str | None = None
+    # Once the supervisor ended the session, execution's restarts neither count nor halt.
+    after_stop = (
+        caps is not None and EXECUTION_UNIT.fullmatch(unit) is not None and ended(caps, runner)
+    )
     for _ in range(2):
         state = unit_state(unit, runner)
-        step = execution_step(unit, state, caps)
+        step = execution_step(unit, state, caps, after_stop=after_stop)
         # A page that gives the step at the broker is an outcome of its own, so an earlier
         # page of a start that served cancels does not hold it back for an hour.
         happened = outcome_of(unit, state) + (" at the broker" if step else "")

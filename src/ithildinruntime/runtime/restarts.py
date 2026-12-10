@@ -36,10 +36,14 @@ Each instance's count and halt are its own. One halted instance leaves the other
 trading, so the run goes on, and the halt is never the run's.
 
 A halted start runs `SwitchWorker`, the kill switch's pass alone, which sends no
-new order and no plan's own cancel. It reads no queue, through `WatchQueue`,
-because the instances share execution's queue and a loop with no stage deletes
-every event it has no stage for, which the instance still trading needs. It
-pages under `EXECUTION_HALTED`, naming the instance, its count and the owner's
+new order and no plan's own cancel. Beside it runs the start's takeover of each
+send stage whose runner is gone, as a trading start's does, so an accepted leg
+whose partner was not accepted, left by an earlier invocation or boot of this
+instance on this VM, is cancelled. A stage another VM left reads as alive, so a
+replaced VM's lone leg waits for the kill switch's pull, which the page names.
+It reads no queue, through `WatchQueue`, because the instances share
+execution's queue and a loop with no stage deletes every event it has no stage
+for, which the instance still trading needs. It pages under `EXECUTION_HALTED`, naming the instance, its count and the owner's
 step.
 
 Every start this checks stores a `core.ExecutionStart` once its loop serves the
@@ -174,7 +178,11 @@ def halted_words(scope: str, runner: Runner, reason: str) -> str:
         f"{scope}: {named} came up halted, with {counted}: {reason}. It sends no new order "
         "and no plan's own cancel, serves the kill switch, and reads no queue. The other "
         "instance trades on where it runs, and where none does, each decision halts at its "
-        f"deadline and the session waits for the owner. {step}"
+        "deadline and the session waits for the owner. Its start takes over a send stage an "
+        "earlier start on this VM left, and cancels an accepted leg whose partner was not "
+        "accepted. A stage another VM left reads as alive, so where the VM was replaced and a "
+        "leg may rest unhedged, first pull the account's kill switch, then look each planned "
+        f"order up at the broker's site. {step}"
     )
 
 

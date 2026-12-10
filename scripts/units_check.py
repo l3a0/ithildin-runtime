@@ -723,20 +723,20 @@ def execution_halts_past_its_restarts(push: PushServer) -> None:
             f"the kill switch from {record['started_at']} at {record['serving_at']}"
         )
         if halted and crashed == HALTED_PAST + 1:
-            said = sh("journalctl", f"--unit={unit}", "--no-pager", check=False).stdout
-            if "command.execution-halted" not in said or "came up halted" not in said:
-                raise CheckFailed(f"{container} came up halted with no page in its journal")
+            wait(
+                f"{container}'s halted page in its journal",
+                lambda: all(
+                    words in sh("journalctl", f"--unit={unit}", "--no-pager", check=False).stdout
+                    for words in ("command.execution-halted", "came up halted")
+                ),
+                30,
+            )
         if crashed > HALTED_PAST and delays and delays[-1] >= MAX_DELAY:
             break
         if crashed > 12:
             raise CheckFailed(f"execution@1's delay never reached {MAX_DELAY:g}s: {delays}")
         crash(container)
         crashed += 1
-        records = [r for r in stop_records(unit) if r.get("invocation") == invocation]
-        if len(records) != 1 or records[0].get("removed") is not True:
-            raise CheckFailed(
-                f"execution@1's stop of {invocation} left no removed record: {records}"
-            )
         wait(
             f"restart {crashed} of execution@1",
             lambda n=crashed: state(unit)["NRestarts"] == str(n),
@@ -744,6 +744,13 @@ def execution_halts_past_its_restarts(push: PushServer) -> None:
         )
         if state(unit)["ActiveState"] == "failed":
             raise CheckFailed(f"execution@1 failed after {crashed} crashes")
+        # The stop's record is written by the unit's ExecStopPost, which has run once
+        # systemd counts the restart.
+        records = [r for r in stop_records(unit) if r.get("invocation") == invocation]
+        if len(records) != 1 or records[0].get("removed") is not True:
+            raise CheckFailed(
+                f"execution@1's stop of {invocation} left no removed record: {records}"
+            )
         delays.append(seconds_of(state_of(unit, "RestartUSecNext")))
     if max(delays) > MAX_DELAY or delays != sorted(delays):
         raise CheckFailed(f"execution@1's delays did not grow to {MAX_DELAY:g}s and stop: {delays}")

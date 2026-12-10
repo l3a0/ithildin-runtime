@@ -1411,6 +1411,59 @@ def test_an_execution_page_names_the_broker_where_its_start_served_no_cancel(
     assert ("past its limit of 3 restarts" in step) is (named == "halted")
 
 
+def test_after_the_sessions_end_a_count_past_the_limit_names_no_broker() -> None:
+    """Restarts after the run's stop neither count nor halt, so such a start had not halted."""
+    past = {"ExecMainStatus": "1", "SubState": "auto-restart", "NRestarts": "40"}
+    assert (
+        host.execution_step("ithildin-execution@1.service", past, PAPER_CAPS, after_stop=True) == ""
+    )
+    no_digest = {"ExecMainStatus": "2", "SubState": "auto-restart", "NRestarts": "40"}
+    step = host.execution_step(
+        "ithildin-execution@1.service", no_digest, PAPER_CAPS, after_stop=True
+    )
+    assert "could not confirm its image's digest" in step
+
+
+def test_the_alarm_handler_judges_no_count_once_the_supervisor_ended(tmp_path: Path) -> None:
+    caps = tmp_path / "caps.toml"
+    caps.write_text(
+        'deployment = "ci"\nfolder = "/srv"\nexecution_halted_past = 3\n'
+        '[supervisor]\ncap = 4\nclass = "order path"\norder_path = true\n'
+        'units = ["ithildin-supervisor.service"]\n'
+    )
+    states = {
+        "ithildin-execution@1.service": (
+            "ActiveState=activating\nSubState=auto-restart\nNRestarts=40\nExecMainStatus=1\n"
+        ),
+        "ithildin-supervisor.service": "ActiveState=inactive\nExecMainCode=1\nExecMainStatus=0\n",
+    }
+
+    def runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 0, states[argv[2]], "")
+
+    sent: list[str] = []
+    host.alarm(
+        "ithildin-execution@1.service",
+        runner=runner,
+        settings=_host_settings(tmp_path),
+        send=lambda address, title, body: sent.append(body) or 200,
+        alarms=tmp_path / "alarms",
+        caps_path=caps,
+    )
+    assert len(sent) == 1 and "broker" not in sent[0] and "past its limit" not in sent[0]
+    # While the session runs, the same count names the broker.
+    states["ithildin-supervisor.service"] = "ActiveState=active\nExecMainCode=0\nExecMainStatus=0\n"
+    host.alarm(
+        "ithildin-execution@1.service",
+        runner=runner,
+        settings=_host_settings(tmp_path),
+        send=lambda address, title, body: sent.append(body) or 200,
+        alarms=tmp_path / "alarms2",
+        caps_path=caps,
+    )
+    assert len(sent) == 2 and "past its limit of 3 restarts" in sent[1]
+
+
 def test_only_an_execution_unit_names_the_broker() -> None:
     state = {"ExecMainStatus": "2", "SubState": "auto-restart", "NRestarts": "9"}
     for unit in ("ithildin-risk@1.service", "ithildin-supervisor.service"):

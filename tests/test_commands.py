@@ -169,10 +169,11 @@ def test_a_runner_fact_that_fails_its_pattern_reads_as_missing_and_raises_nothin
         ("1796049060.x", None),
         ("-1796049060", None),
         ("1e9", None),
+        ("999999999999", None),
         ("", None),
         (None, None),
     ],
-    ids=["fraction", "whole", "not-digits", "negative", "exponent", "empty", "absent"],
+    ids=["fraction", "whole", "not-digits", "negative", "exponent", "past-9999", "empty", "absent"],
 )
 def test_the_time_a_unit_started_is_read_or_reads_as_none(
     tmp_path: Path, boot: Path, monkeypatch, value: str | None, read: datetime | None

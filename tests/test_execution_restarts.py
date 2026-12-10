@@ -85,9 +85,12 @@ def test_a_start_at_its_limit_trades(kept) -> None:
 
 
 def test_a_start_past_its_limit_comes_up_halted(kept) -> None:
-    held, _ = kept
+    held, store = kept
     reason = halt(held, runner(EXECUTION_HALTED_PAST + 1))
     assert reason == "it restarted 4 times in this session, past its limit of 3"
+    # Its boot is recorded whatever its count, so a later start on a replaced VM still halts.
+    record = decode(store.get(execution_boot_key(DEPLOYMENT, RUN, FIRST)), ExecutionBoot)
+    assert record.boot == BOOT
 
 
 def test_a_start_on_a_new_boot_with_no_local_state_comes_up_halted(kept, tmp_path) -> None:
@@ -173,6 +176,7 @@ class Seen:
         self.execution: dict = {}
         self.switch: dict = {}
         self.ran: list[str] = []
+        self.switch_worker: object = None
 
 
 def _wired(tmp_path: Path, monkeypatch, mode: Mode = Mode.SHADOW):
@@ -264,6 +268,12 @@ def test_a_start_past_its_limit_comes_up_halted_and_serves_the_kill_switch(
     assert "sends no new order and no plan's own cancel, serves the kill switch" in alarm.reason
     assert "systemctl reset-failed ithildin-execution@1" in alarm.reason
     assert "systemctl restart ithildin-execution@1" in alarm.reason
+    # A replaced VM's lone leg is reached by no takeover, so the page names the pull.
+    assert "cancels an accepted leg whose partner was not accepted" in alarm.reason
+    assert (
+        "where the VM was replaced and a leg may rest unhedged, first pull the account's "
+        "kill switch" in alarm.reason
+    )
     record = _start_record(worker)
     assert record.halted is not None and record.count == 4 and record.limit == 3
     assert record.started_at == STARTED and record.unit_time is True
@@ -289,12 +299,15 @@ def test_a_start_at_its_limit_comes_up_trading_and_records_its_start(tmp_path, m
 
 def test_a_start_after_the_runs_stop_neither_halts_nor_pages(tmp_path, monkeypatch) -> None:
     worker, seen = _wired(tmp_path, monkeypatch)
+    recorders: list[object] = []
+    monkeypatch.setattr(entry, "recorder", lambda *given: recorders.append(given))
     stop = run_stop_key(DEPLOYMENT, RUN)
     worker.store.create(stop, b"{}", sha256_of(b"{}"))
     entry.run_execution(worker, clock=object(), measured=False, servers=None, runner=runner(40))  # type: ignore[arg-type]
     assert seen.ran == ["trading"] and worker.alerts.alarms == []
-    # The check ran not at all, so it created no boot record and stores no start.
+    # The check ran not at all, so it created no boot record and starts no recorder of a start.
     assert worker.store.list(f"runs/{DEPLOYMENT}/{RUN}/execution/", None) == []
+    assert recorders == []
 
 
 def test_a_backtest_never_counts_its_restarts(tmp_path, monkeypatch) -> None:
@@ -309,6 +322,151 @@ def test_a_start_with_no_runner_never_counts_its_restarts(tmp_path, monkeypatch)
     assert seen.ran == ["trading"] and worker.alerts.alarms == []
 
 
+def _real_switch(monkeypatch, seen: Seen) -> None:
+    """The real switch worker in place of the stand-in, its loop's run recorded."""
+    from ithildinruntime.runtime import execution_worker
+
+    class Switch(execution_worker.SwitchWorker):
+        def __init__(self, **given) -> None:
+            super().__init__(**given)
+            seen.switch_worker = self
+
+        def run(self, loop) -> None:
+            seen.ran.append("halted")
+
+    monkeypatch.setattr(entry, "SwitchWorker", Switch)
+
+
+def test_a_halted_starts_switch_is_built_for_the_plans_decisions(tmp_path, monkeypatch) -> None:
+    """A switch built for no decision builds no broker, so a pull would cancel nothing."""
+    worker, seen = _wired(tmp_path, monkeypatch)
+    _real_switch(monkeypatch, seen)
+    made = runner(EXECUTION_HALTED_PAST + 1)
+    entry.run_execution(worker, clock=object(), measured=False, servers=None, runner=made)  # type: ignore[arg-type]
+    assert seen.ran == ["halted"]
+    switch = seen.loop["kept"].handler
+    assert switch._decisions == tuple(d.at for d in _plan().decisions)
+    assert switch._closed is False
+
+
+def test_a_halted_starts_switch_builds_the_starts_takeover(tmp_path, monkeypatch) -> None:
+    """A lone leg an earlier invocation or boot left is reached only by a start's takeover."""
+    from ithildinruntime.execution.start import StartSettle
+
+    worker, seen = _wired(tmp_path, monkeypatch)
+    _real_switch(monkeypatch, seen)
+    made = runner(EXECUTION_HALTED_PAST + 1)
+    stops = tmp_path / "stops"
+    entry.run_execution(
+        worker,
+        clock=object(),  # type: ignore[arg-type]
+        measured=False,
+        servers=None,
+        runner=made,
+        stops=stops,
+    )
+    built = seen.switch_worker.start  # type: ignore[attr-defined]
+    assert isinstance(built, StartSettle)
+    # Over the switch's own account, so the lease and the journal are the pass's.
+    assert built._account is seen.loop["kept"].handler._account
+    assert built._runner is made and built._stops == stops
+    assert built._strategies == worker.table.strategies
+
+
+def test_a_switch_worker_runs_its_start_beside_the_loop_and_ends_it_with_the_loop() -> None:
+    from ithildinruntime.runtime import execution_worker
+
+    called = threading.Event()
+    ended: list[bool] = []
+
+    class Start:
+        def __call__(self, ending, pause) -> tuple[str, ...]:
+            ended.append(ending())
+            called.set()
+            return ()
+
+    class Loop:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
+        def run(self) -> None:
+            assert called.wait(5), "the start did not run while the loop served"
+
+    made = object.__new__(execution_worker.SwitchWorker)
+    made.start = Start()
+    made.account, made._name, made._owner_step = None, "shadow1", "step"
+    settled: list[str] = []
+    original = execution_worker._settle
+    execution_worker._settle = lambda account, name, step: settled.append(name)
+    try:
+        made.run(Loop())  # type: ignore[arg-type]
+    finally:
+        execution_worker._settle = original
+    assert ended == [False] and settled == ["shadow1"]
+
+
+def test_a_halted_start_refuses_a_loop_over_another_storage(tmp_path, monkeypatch) -> None:
+    """Over two, a blob the switch's account holds unstored could be dropped at a clean end."""
+    worker, seen = _wired(tmp_path, monkeypatch)
+    _real_switch(monkeypatch, seen)
+    loop = entry.ReceiveLoop
+
+    class Other(loop):  # type: ignore[misc, valid-type]
+        def __init__(self, **given) -> None:
+            super().__init__(**given)
+            self.storage = object()
+
+    monkeypatch.setattr(entry, "ReceiveLoop", Other)
+    made = runner(EXECUTION_HALTED_PAST + 1)
+    with pytest.raises(RuntimeError, match="built over two Storages"):
+        entry.run_execution(worker, clock=object(), measured=False, servers=None, runner=made)  # type: ignore[arg-type]
+    assert seen.ran == []
+
+
+def test_a_halted_start_on_a_closed_day_tells_its_switch_so(tmp_path, monkeypatch) -> None:
+    worker, seen = _wired(tmp_path, monkeypatch)
+    _real_switch(monkeypatch, seen)
+    monkeypatch.setattr(entry, "closed_day", lambda plan: True)
+    made = runner(EXECUTION_HALTED_PAST + 1)
+    entry.run_execution(worker, clock=object(), measured=False, servers=None, runner=made)  # type: ignore[arg-type]
+    assert seen.ran == ["halted"] and seen.loop["kept"].handler._closed is True
+
+
+def test_a_start_whose_read_of_the_runs_stop_fails_still_runs_the_check(
+    tmp_path, monkeypatch
+) -> None:
+    """A store that cannot say whether the run stopped reads as not stopped, so it halts."""
+    worker, seen = _wired(tmp_path, monkeypatch)
+    stop = run_stop_key(DEPLOYMENT, RUN)
+    real = worker.storage.exists
+
+    def exists(key: str) -> bool:
+        if key == stop:
+            raise OSError("the store does not answer")
+        return real(key)
+
+    monkeypatch.setattr(worker.storage, "exists", exists)
+    made = runner(EXECUTION_HALTED_PAST + 1)
+    entry.run_execution(worker, clock=object(), measured=False, servers=None, runner=made)  # type: ignore[arg-type]
+    assert seen.ran == ["halted"] and seen.execution == {}
+
+
+def test_a_stop_the_store_cannot_read_reads_as_not_stored() -> None:
+    class Down:
+        def exists(self, key: str) -> bool:
+            raise OSError("the store does not answer")
+
+    assert entry._run_stopped(Down(), DEPLOYMENT, RUN) is False  # type: ignore[arg-type]
+
+
+def test_a_recorder_whose_process_ends_before_serving_stores_nothing() -> None:
+    stored: list[datetime] = []
+    made = restarts.recorder(lambda wait: False, lambda: True, stored.append, lambda: STARTED)
+    made.start()
+    made.join(5)
+    assert not made.is_alive() and stored == []
+
+
 # 4. The halted loop, run for real
 
 
@@ -316,7 +474,7 @@ def _put(store: FolderStore, key: str, data: bytes) -> None:
     store.create(key, data, sha256_of(data))
 
 
-def test_the_halted_loop_reads_no_queue_and_serves_a_pulled_switch(tmp_path) -> None:
+def test_the_halted_loop_reads_no_queue_and_runs_the_switchs_pass_on_each_change(tmp_path) -> None:
     from tests.test_kill_switch_drill import _kind
 
     store = FolderStore(tmp_path / "store")

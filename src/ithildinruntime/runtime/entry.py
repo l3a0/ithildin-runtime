@@ -674,6 +674,7 @@ def run_execution(
             key=key,
             closed=closed[plan.run],
             record=lambda loop: record(loop, plan.run),
+            stops=stops,
         )
 
     def beside() -> Beside:
@@ -706,11 +707,15 @@ def _run_halted(
     key: Callable[[], str] | None,
     closed: bool,
     record: Callable[[ReceiveLoop], None],
+    stops: Path | None = None,
 ) -> int:
     """Execution's start that came up halted past its restarts: the kill switch's pass alone.
 
     It pages under `EXECUTION_HALTED` and runs `SwitchWorker`, which sends no
-    new order and no plan's own cancel, on `deployment.switch_table`. Its loop
+    new order and no plan's own cancel, on `deployment.switch_table`. Beside
+    its loop runs the start's lookups and its takeover of each send stage
+    whose runner is gone, as a trading start's does, so a lone leg an earlier
+    invocation or boot of this instance left is cancelled. Its loop
     reads no queue, through `runtime.restarts.WatchQueue`, which hears the
     account's kill switch and the run's stop by reading their blobs, because a
     loop with no stage would delete every event of execution's queue that the
@@ -740,6 +745,9 @@ def _run_halted(
         closed=closed,
         key=key,
         runner=runner,
+        settles=True,
+        stops=stops,
+        strategies=worker.table.strategies if SEND_STAGE in stages else None,
     )
     stop_key = run_stop_key(worker.deployment, plan.run)
     loop = ReceiveLoop(

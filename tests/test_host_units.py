@@ -730,6 +730,11 @@ def test_the_units_check_reads_the_release_tables_names() -> None:
     assert check.TIME_SERVERS == tuple(server.name for server in place.machine.time_servers)
     assert check.REPOSITORY == place.image
     assert check.RUN == Path(units.RUN)
+    # The restart numbers check 6 drills, copied from runtime/units.py.
+    assert (check.HALTED_PAST, check.MAX_DELAY) == (
+        units.EXECUTION_HALTED_PAST,
+        units.EXECUTION_MAX_DELAY,
+    )
     keys = ("mirror", "pin", "release_file", "store", "pipes", "lake")
     assert check.worker_settings() == {"environment": "ci", **{k: CONTAINER_PATHS[k] for k in keys}}
 
