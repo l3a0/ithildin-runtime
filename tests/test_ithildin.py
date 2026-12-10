@@ -369,8 +369,12 @@ def test_on_paper_the_check_compares_the_commit_each_promotion_record_names() ->
 def test_on_paper_the_check_refuses_a_release_its_promotion_record_says_does_not_read() -> None:
     store = Memory()
     promoted(store)
-    with pytest.raises(Refused, match="the pin runs sha256:a+ at commit 111111111111, which"):
+    with pytest.raises(Refused) as refused:
         check(store, PAPER, ["clear"], Hub(holds={PROMOTED: False}), NOW)
+    assert str(refused.value) == (
+        f"the pin runs {DIGEST} at commit 111111111111, which does not read clear, first read by "
+        f"pull request #{READERS['clear']}. Wait until every session runs a release that reads it"
+    )
 
 
 def test_a_deploy_record_is_read_before_a_promotion_record_as_the_vms_start_check_does() -> None:
