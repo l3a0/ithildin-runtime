@@ -112,13 +112,14 @@ def monitored(
     """Monitoring's status of `DECISION`, and its result listing it, as monitoring stores both.
 
     `listed` names other bytes for the result to list, as a status left by an
-    attempt whose result then listed another.
+    attempt whose result then listed another. A result with `halt` lists the
+    status too, as a halted result lists what its stage captured.
     """
     data = encode_output(MonitoringStatus, OutputFile(HEADER, (status,), False))
     put(store, STATUS, data)
     made = DecisionResult(
         dataclasses.replace(HEADER, kind="result"),
-        (BlobRef(STATUS, sha256_of(listed or data)),) if halt is None else (),
+        (BlobRef(STATUS, sha256_of(listed or data)),),
         halt,
     )
     put(store, result_key("shadow", RUN, DECISION, MONITORING_STAGE), encode(made))
