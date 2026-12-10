@@ -72,20 +72,20 @@ function verdict(a) {
 
 function needs(a) {
   const items = a.needs;
-  const body = items.length ? items.map(x => `<div class="need"><span class="sev ${esc(x.sev)}">${ICON[x.sev]} ${x.sev === 'halt' ? 'Halted' : 'Look'}</span><div><div>${esc(x.what)}</div>${x.at ? `<div class="src">${time(x.at)}, ${esc(ago(x.at))}</div>` : ''}</div>${x.command ? copy(x.command) : ''}</div>`).join('') : `<p class="empty">Nothing needs you: ${esc(a.verdict.words)}.</p>`;
-  return `<div class="panel"><h2>Needs you${items.length ? ` (${items.length})` : ''}</h2>${body}<p class="src">From the kill switch, the loss stop and each strategy's off switch, each read as pulled, fired or halting where it could not be read, the open halts and the run's halt, the newest decision, the supervisor's heartbeat and monitoring's ping, the newest run's orders and every read that failed, worst first. Each command only reads, and none is a clear, because each clear has rules of its own that <code>ithildin status</code> shows.</p></div>`;
+  const body = items.length ? items.map(x => `<div class="need"><span class="sev ${esc(x.sev)}">${ICON[x.sev]} ${x.sev === 'halt' ? 'Halted' : 'Look'}</span><div><div>${esc(x.what)}</div>${x.at ? `<div class="src">${time(x.at)}, ${esc(ago(x.at))}</div>` : ''}</div>${x.command ? copy(x.command) : ''}</div>`).join('') : `<p class="empty">Nothing needs you: ${esc(shown(a).words)}.</p>`;
+  return `<div class="panel"><h2>Needs you${items.length ? ` (${items.length})` : ''}</h2>${body}<p class="src">From the kill switch, the loss stop and each strategy's off switch, each read as pulled, fired or halting where it could not be read, the open halts and the run's halt, the newest decision, the supervisor's heartbeat and monitoring's ping, the newest run's orders and every read that failed, worst first. Each command only reads, and none is a clear, because each clear checks what this page cannot see. <code>ithildin status</code> names a fired stop's clear and each entry of a pulled switch.</p></div>`;
 }
 
 function tiles(a) {
   const drills = a.drills.items;
-  const held = drills.filter(d => d.held && d.digest === a.pin.digest).length;
+  const held = a.tiles.drills_held;
   const halts = a.tiles.halts;
   const stop = a.stop.state === 'not fired' && !a.stop.known ? 'not known, the journal was not read' : 'the day\'s loss itself is not stored before the close';
   const t = [
     {l: 'Orders in the newest run', v: a.orders.known ? a.orders.items.length : '?', s: a.orders.known ? `${a.tiles.working} waiting on the broker` : 'journal not read'},
     {l: 'Open halts', v: halts, sev: halts ? 'halt' : 'ok', s: a.halts.missed.length ? 'a halts folder was not listed' : halts ? 'see Needs you' : 'none stand'},
     {l: 'Loss stop', v: a.stop.state === 'fired' ? 'Fired' : a.stop.state === 'unread' ? 'Read as fired' : 'Not fired', sev: a.tiles.stop, s: stop},
-    {l: 'Drills held on the pin', v: a.drills.known ? `${held} of ${drills.length}` : '?', s: 'each drill\'s newest record'},
+    {l: 'Drills held on the pin', v: a.drills.known && held !== null ? `${held} of ${drills.length}` : '?', s: held === null ? 'the pin was not read' : 'each drill\'s newest record'},
   ];
   return `<div class="panel"><h2>Key figures</h2><div class="tiles">${t.map(x => `<div class="tile"><div class="l">${esc(x.l)}</div><div class="fig-n">${esc(x.v)}</div><div class="s">${x.sev ? `<span class="sev ${x.sev}">${ICON[x.sev]}</span> ` : ''}${esc(x.s)}</div></div>`).join('')}</div></div>`;
 }
@@ -141,9 +141,7 @@ function orders(a) {
   const o = a.orders;
   if (!o.known) return '<div class="panel"><h2>Orders in the newest run</h2><p class="empty">The journal could not be read.</p></div>';
   const rows = o.items.map(x => [time(x.sent_at), esc(x.strategy), esc(x.instrument), `<span class="nowrap">${esc(x.qty)}</span>`, esc(`${x.type} ${x.time_in_force}`), state(x.state === 'Filled' ? 'ok' : x.working ? 'warn' : x.state === 'Intended' || x.state === 'Approved' ? 'wait' : 'off', x.state), esc(x.filled)]);
-  const counts = {};
-  for (const x of o.items) counts[x.state] = (counts[x.state] || 0) + 1;
-  const by = Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ');
+  const by = a.tiles.by_state.map(([k, n]) => `${n} ${k}`).join(', ');
   return `<div class="panel"><h2>Orders in the newest run</h2>${rows.length ? `<p>${esc(by)}</p>` + table(['Sent', 'Strategy', 'Instrument', 'Qty', 'Type', 'State', 'Filled'], rows) : '<p class="empty">No order in the newest run.</p>'}<p class="src">From the journal, in the order their intents were journaled. Slippage against the decision's quote ${gap}</p></div>`;
 }
 
@@ -163,7 +161,7 @@ function drills(a) {
   const d = a.drills;
   if (!d.known) return '<div class="panel"><h2>Drills</h2><p class="empty">The drill records could not be listed.</p></div>';
   const yn = v => v === true ? 'arrived' : v === false ? 'missing' : 'none sent';
-  const rows = d.items.map(x => [esc(x.row), esc(x.gate), esc(x.session), state(x.held ? 'ok' : 'halt', x.held ? 'Held' : 'Failed'), x.digest === a.pin.digest ? 'the pin\'s' : 'another', esc(yn(x.push)), esc(yn(x.email)), `${time(x.at)}, ${esc(ago(x.at))}`]);
+  const rows = d.items.map(x => [esc(x.row), esc(x.gate), esc(x.session), state(x.held ? 'ok' : 'halt', x.held ? 'Held' : 'Failed'), x.on_pin === null ? 'not known' : x.on_pin ? 'the pin\'s' : 'another', esc(yn(x.push)), esc(yn(x.email)), `${time(x.at)}, ${esc(ago(x.at))}`]);
   return `<div class="panel"><h2>Drills</h2>${rows.length ? table(['Drill', 'Gate', 'Session', 'Outcome', 'Digest', 'Push', 'Email', 'Recorded'], rows) : '<p class="empty">No drill record of this deployment.</p>'}<p class="src">Each drill's newest record. Whether a record counts toward a gate is the gate's rule, which no code reads yet, so the page shows the record's age and marks none expired. The next gate's rows with no passing record ${gap}</p></div>`;
 }
 
@@ -190,6 +188,18 @@ function render() {
   for (const g of view.querySelectorAll('.grid')) g.style.gridTemplateColumns = `max-content repeat(${g.dataset.cols}, minmax(44px, 1fr))`;
 }
 
+// Whether the reading on screen is older than STALE refreshes, marking the page so if it is.
+function age() {
+  const old = Boolean(DATA) && Date.now() - new Date(DATA.read_at) > STALE * (DATA.refresh || 60) * 1000;
+  document.body.classList.toggle('stale', old);
+  if (old !== OLD) {
+    OLD = old;
+    render();
+  }
+  return old;
+}
+setInterval(age, 5000);
+
 async function refresh() {
   const stop = new AbortController();
   const late = setTimeout(() => stop.abort(), TIMEOUT);
@@ -199,17 +209,12 @@ async function refresh() {
     DATA = await answer.json();
     NOW = new Date();
     document.getElementById('stamp').innerHTML = `Read ${time(DATA.read_at)}, again every ${esc(DATA.refresh)} seconds. Times in ${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)}.`;
-    document.body.classList.remove('stale');
-    OLD = false;
+    // A fresh reading clears the stale mark, and one older than the bound keeps it.
+    age();
     render();
   } catch (error) {
     const why = error.name === 'AbortError' ? `no answer in ${TIMEOUT / 1000} seconds` : error.message;
-    const old = DATA && Date.now() - new Date(DATA.read_at) > STALE * (DATA.refresh || 60) * 1000;
-    if (old) document.body.classList.add('stale');
-    if (old && !OLD) {
-      OLD = true;
-      render();
-    }
+    const old = age();
     document.getElementById('stamp').textContent = DATA ? `The last refresh failed: ${why}. The page shows the reading of ${DATA.read_at}${old ? ', which is stale' : ''}.` : `The first refresh failed: ${why}.`;
   } finally {
     clearTimeout(late);

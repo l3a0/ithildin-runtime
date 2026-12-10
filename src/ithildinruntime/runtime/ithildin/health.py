@@ -28,8 +28,9 @@ follow, which `reads.py`'s rules for `status` carry over to a page.
 6. **What stops trading reads as halted, as execution reads it.** A kill
    switch or loss stop that cannot be read is read as pulled or fired, and a
    strategy's off switch that cannot be read as halting each decision, because
-   execution reads them so. `needs` lists each, worst first, with a command that only reads
-   wherever a clear has rules of its own, which every clear has.
+   execution reads them so. `needs` lists each, worst first, with a command that
+   only reads and never a clear, because each clear checks what the page
+   cannot see, and on live only the owner may run one.
 """
 
 from __future__ import annotations
@@ -52,6 +53,7 @@ from ithildinruntime.core import (
     SwitchUnreadable,
     account_halts_prefix,
     decode,
+    is_name,
     loss_stop_key,
     output_key,
     page_sent_key,
@@ -85,6 +87,7 @@ from .reads import (
     _recent_runs,
     _releases,
     _results_by_stage,
+    _since,
     _stop_firing,
     _stop_state,
     _supervisor_beat,
@@ -92,7 +95,6 @@ from .reads import (
     _time,
     _Unread,
 )
-from .reads import _WINDOW as _EXPLAINED
 
 __all__ = ["OUTSIDE", "SUPERVISOR_LIMIT", "account_health", "iso", "no_account"]
 
@@ -174,6 +176,9 @@ def account_health(
     shown["silent"] = _silent(shown, now)
     shown["verdict"] = _verdict(shown)
     shown["needs"] = _needs(shown)
+    pin = shown["pin"]["digest"] if shown["pin"]["state"] == "stored" else None
+    for drill in shown["drills"]["items"]:
+        drill["on_pin"] = None if pin is None else drill["digest"] == pin
     shown["tiles"] = _tiles(shown)
     return shown
 
@@ -220,8 +225,9 @@ def _stop(read: _Reader, account: Account, view: View | None) -> Json:
         # The firing is named only by the journal, so the page names no entry to guess.
         why = "the journal could not be read, so the firing in force is not known"
         return {"state": "fired", "why": why, "command": status}
-    # The clear is never copied: it has rules the page cannot see, such as waiting for the
-    # restart a stall needs, and on live only the owner may run it. `status` prints it.
+    # The clear is never copied: it checks that every release still running reads
+    # `stop_cleared`, which the page cannot see, and on live only the owner may run it.
+    # `status` names the entry to clear and the command that clears it.
     _, what = _stop_firing(view, latch, loss_stop_key(account.name))
     return {"state": "fired", "why": what, "command": status}
 
@@ -305,8 +311,8 @@ def _newest_run(read: _Reader, account: Account, now: datetime) -> Json | None:
     return {
         "name": run,
         # Whether `ithildin halt explain` with no id reads this run, which it does from
-        # yesterday on in UTC, as `ithildin halt clear` checks the runs it reads.
-        "explained": run >= (now - _EXPLAINED).date().isoformat(),
+        # yesterday on in UTC.
+        "explained": run >= _since(now),
         "ended": _ended(read, account, run, keys, now),
         "caps": [
             {
@@ -452,7 +458,9 @@ def _pages(read: _Reader, account: Account, run: Json | None) -> Json:
                 "claimed_at": None if claimed is None else iso(claimed),
                 "reason": str(body.get("reason", "")),
                 "section": str(body.get("section", "")),
-                "sent": page_sent_key(account.deployment, run["name"], page) in keys,
+                # A name no key may hold reads as not sent, rather than hiding the account.
+                "sent": is_name(page)
+                and page_sent_key(account.deployment, run["name"], page) in keys,
             }
         )
     return {"known": True, "items": items}
@@ -599,10 +607,12 @@ def _verdict(shown: Mapping[str, Any]) -> Json:
 def _needs(shown: Mapping[str, Any]) -> list[Json]:
     """What needs a person, worst first, each with a command to copy where one helps.
 
-    A pulled kill switch and a fired loss stop copy `status` and never a clear,
-    because each clear has rules of its own, such as a `rollback` entry, which
-    stays until the rolled back digest runs, or a stall, which needs a restart
-    before the stop is cleared.
+    A pulled kill switch and a fired loss stop copy `status` and never a clear.
+    Each clear checks what the page cannot see, such as every release still
+    running reading the clear, a switch's `rollback` entry stays until the
+    rolled back digest runs, and on live only the owner may clear either.
+    `status` names a fired stop's entry and its clear, and each entry of a
+    pulled switch.
     """
     account = shown["account"]
     status = f"ithildin status --account {account}"
@@ -631,8 +641,13 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
     if run is not None and run["ended"].startswith("halted"):
         # `halt explain` and `halt clear` read runs from yesterday on, so an older run gets
         # no command that would print nothing about it.
-        explain = f"ithildin halt explain --account {account}" if run["explained"] else None
-        older = "" if run["explained"] else ", older than yesterday, which no command reads"
+        explain = f"ithildin halt explain --account {account}" if run["explained"] else status
+        older = (
+            ""
+            if run["explained"]
+            else ", older than yesterday, which no command reads. A run's halt stands for its "
+            "own session, and `ithildin status` shows what holds now"
+        )
         halt.append(_need(f"Run {run['name']} {run['ended']}{older}", explain))
         for cap in run["caps"]:
             what = (
@@ -676,10 +691,18 @@ def _tiles(shown: Mapping[str, Any]) -> Json:
         stop_state = "ok" if stop["known"] else "warn"
     else:
         stop_state = "halt"
+    by_state: dict[str, int] = {}
+    for order in shown["orders"]["items"]:
+        by_state[order["state"]] = by_state.get(order["state"], 0) + 1
     return {
         "halts": len(shown["halts"]["open"]) + (1 if halted else 0),
         "stop": stop_state,
         "working": sum(1 for o in shown["orders"]["items"] if o["working"]),
+        "by_state": [[state, n] for state, n in by_state.items()],
+        # Unknown where the pin was not read, since a drill on the pin cannot be told apart.
+        "drills_held": None
+        if shown["pin"]["state"] != "stored"
+        else sum(1 for d in shown["drills"]["items"] if d["held"] and d["on_pin"]),
     }
 
 

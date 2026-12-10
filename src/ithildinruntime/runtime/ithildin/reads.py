@@ -704,6 +704,15 @@ def _pin(read: _Reader) -> Mapping[str, object] | None | _Unread:
     return read.object(release_pin_key(), "pin")
 
 
+def _since(now: datetime, window: timedelta = _WINDOW) -> str:
+    """The first run day a read `window` back from `now` takes, in UTC, as `YYYY-MM-DD`.
+
+    `status` and `halt explain` with no id read runs from this day on, so the
+    dashboard asks the same question of a run it shows.
+    """
+    return (now - window).date().isoformat()
+
+
 def _recent_runs(
     read: _Reader, account: Account, now: datetime, window: timedelta = _WINDOW
 ) -> dict[str, list[str]] | _Unread:
@@ -714,7 +723,7 @@ def _recent_runs(
     this lists the same prefix with the same bound and reads nothing more.
     """
     prefix = f"runs/{account.deployment}/"
-    since = (now - window).date().isoformat()
+    since = _since(now, window)
     keys = read.list(prefix, f"{prefix}{since}", f"runs since {since}")
     if isinstance(keys, _Unread):
         return keys
@@ -1193,7 +1202,7 @@ def _result(
         if re.fullmatch(rf"execution-[^/]+-{decision}-[0-9]+", name):
             read.say(
                 f"hold: its fault wrote {name}, which holds the account. Read it with "
-                f"`ithildin halt explain --account {account.name} {name}`"
+                f"`ithildin halt explain --account {account.name} {shlex.quote(name)}`"
             )
 
 

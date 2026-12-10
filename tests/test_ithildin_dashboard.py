@@ -35,6 +35,7 @@ from ithildinruntime.core import (
     RunHalt,
     StopBlob,
     account,
+    account_halts_prefix,
     account_lease_key,
     drill_record_key,
     encode,
@@ -740,20 +741,101 @@ def test_status_says_each_load_claim_where_it_read_it() -> None:
     assert "requests" in said[2] and "writes" in said[3]
 
 
-def test_a_halted_run_older_than_yesterday_copies_no_command_that_cannot_read_it() -> None:
+def test_a_halted_run_copies_halt_explain_only_from_yesterday_on() -> None:
+    # `halt explain` with no id reads runs from yesterday on, so a run that halted yesterday,
+    # the one read the next morning, keeps its command, and one older copies `status`.
     store, _ = base()
     put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
     put(store, run_halt_key("shadow", RUN), encode(RunHalt(1, "shadow", RUN, "a cap", NOW)))
     cap = CapReached(1, "shadow", RUN, "alpha", 4, 3, 0, 2, "it ended with status 1", NOW)
     put(store, run_cap_key("shadow", RUN, "alpha"), encode(cap))
-    got = shown(store, NOW + timedelta(days=4))
-    assert got["run"]["explained"] is False
-    run_need, cap_need = got["needs"][:2]
-    assert run_need["command"] is None and cap_need["command"] is None
-    assert "older than yesterday" in run_need["what"]
-    assert "refuses" not in cap_need["what"]
-    assert got["tiles"]["halts"] == 1
-    assert shown(store)["run"]["explained"] is True
+    explain, status = f"ithildin halt explain --account {NAME}", f"ithildin status --account {NAME}"
+    for days, explained in ((0, True), (1, True), (2, False), (4, False)):
+        got = shown(store, NOW + timedelta(days=days))
+        assert got["run"]["explained"] is explained, days
+        run_need, cap_need = got["needs"][:2]
+        assert (run_need["command"], cap_need["command"]) == (
+            (explain, explain) if explained else (status, status)
+        )
+        assert ("older than yesterday" in run_need["what"]) is not explained
+        assert ("refuses" in cap_need["what"]) is explained
+        assert got["tiles"]["halts"] == 1
+
+
+def test_the_loss_stop_figure_reads_as_execution_reads_the_stop() -> None:
+    # Not fired, with the journal read: healthy. Not fired, with the journal unread: whether a
+    # firing stands is not known. Not read at all: read as fired.
+    store, _ = base()
+    assert shown(store)["tiles"]["stop"] == "ok"
+    journal = Failing(store.blobs, "503 SlowDown", lists={f"journal/{NAME}/"})
+    got = account_health(journal, SHADOW, NOW)
+    assert (got["stop"]["state"], got["tiles"]["stop"]) == ("not fired", "warn")
+    key = loss_stop_key(NAME)
+    stop = Failing(store.blobs, "503 SlowDown", gets={key}, heads={key})
+    assert account_health(stop, SHADOW, NOW)["tiles"]["stop"] == "halt"
+
+
+def test_the_order_figures_count_working_orders_and_each_state() -> None:
+    store, journal = base()
+    a_run(store)
+    one, two = planned(1, 4, at=DECISION), planned(2, 3, at=DECISION)
+    ours = dataclasses.replace(decision(one, two, at=DECISION), deployment="shadow")
+    for made in (read(), ours, *route("Approved", one), *route("CancelSent", two)):
+        add(journal, made)
+    tiles = shown(store)["tiles"]
+    assert tiles["working"] == 1
+    assert sorted(tiles["by_state"]) == [["Approved", 1], ["CancelSent", 1]]
+
+
+def test_the_drill_figure_counts_on_the_pin_only_where_the_pin_was_read() -> None:
+    store, _ = base()
+    for days, digest in ((1, DIGEST), (3, "sha256:" + "b" * 64)):
+        at = NOW - timedelta(days=days)
+        record = dataclasses.replace(drill(at), drill=f"d{days}", digest=digest)
+        put(store, drill_record_key(f"d{days}", at), encode(record))
+    got = shown(store)
+    assert sorted((d["drill"], d["on_pin"]) for d in got["drills"]["items"]) == [
+        ("d1", True),
+        ("d3", False),
+    ]
+    assert got["tiles"]["drills_held"] == 1
+    unread = account_health(
+        Failing(store.blobs, "503 SlowDown", gets={release_pin_key()}), SHADOW, NOW
+    )
+    assert unread["tiles"]["drills_held"] is None
+    assert {d["on_pin"] for d in unread["drills"]["items"]} == {None}
+
+
+def test_a_page_claim_no_key_may_name_hides_nothing_else() -> None:
+    store, _ = base()
+    a_run(store)
+    put(store, f"{pages_prefix('shadow', RUN)}a b/claim.json", b'{"reason": "x"}')
+    got = shown(store)
+    assert {p["page"]: p["sent"] for p in got["pages"]["items"]}["a b"] is False
+    assert got["switch"] == {"state": "not pulled"}
+
+
+def test_status_says_no_level_claimed_only_where_the_claims_were_listed() -> None:
+    store, _ = base()
+    _, out, _ = run_on(Failing(store.blobs, "503 SlowDown", lists={load_prefix()}), "status")
+    assert not any("no level claimed" in line for line in out)
+    _, out, _ = run_on(store, "status")
+    assert any("no level claimed" in line for line in out)
+
+
+def test_halt_explain_quotes_a_halts_name_from_a_key_in_the_line_it_prints() -> None:
+    # Any writer of the bucket names an account halt in its key, so the pasted line runs
+    # nothing else.
+    store, _ = base()
+    halted = result("execution", record("bad"))
+    put(store, result_key("shadow", RUN, DECISION, "execution"), halted)
+    name = "execution-$(id>x)-20261201T194000Z-1"
+    put(store, f"{account_halts_prefix(NAME)}{name}.json", b"{}")
+    _, out, _ = run_on(
+        store, "halt", "explain", "--account", NAME, f"shadow/{RUN}/20261201T194000Z/execution"
+    )
+    (line,) = [line for line in out if "$(id" in line]
+    assert line.endswith(f"`ithildin halt explain --account {NAME} '{name}'`")
 
 
 # One board of every environment

@@ -41,8 +41,8 @@ waits on no caller lookup, GitHub or the journal.
    actions `adapters.S3Store` needs on the account's own bucket and denies every
    `ssm:`, `kms:` and `sts:` action, so a fault in the tool cannot read the
    broker key, write a parameter or reach IAM. `ithildin dashboard` assumes it
-   under `_read_policy`, which allows only getting and listing and denies the
-   bucket's writes and deletes as well, because its page stays open for hours.
+   under `_read_policy`, which allows only getting and listing and denies every
+   other action, because its page stays open for hours.
    The profile itself stays the
    role's, so code in the tool's process can still open a session of its own. It
    may import only `core`, `adapters`, `journal` and `runtime.opening`, the
