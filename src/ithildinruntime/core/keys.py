@@ -48,6 +48,9 @@ __all__ = [
     "decision_part",
     "deploy_record_key",
     "drill_record_key",
+    "execution_boot_key",
+    "execution_instance_prefix",
+    "execution_start_key",
     "flag_claim_key",
     "flag_sent_key",
     "flags_prefix",
@@ -336,6 +339,21 @@ def starts_prefix(deployment: str, run: str) -> str:
 def supervisor_start_key(deployment: str, run: str, boot: str, count: int) -> str:
     prefix = starts_prefix(deployment, run)
     return f"{prefix}{_name(boot, 'boot')}/{_padded(count, 6, 'count')}.json"
+
+
+def execution_instance_prefix(deployment: str, run: str, instance: str) -> str:
+    """The folder of one execution instance's records in a run, named by its container."""
+    return f"{_run_prefix(deployment, run)}/execution/instances/{_name(instance, 'instance')}/"
+
+
+def execution_boot_key(deployment: str, run: str, instance: str) -> str:
+    """The boot an execution instance's first start in a run ran on, created once."""
+    return f"{execution_instance_prefix(deployment, run, instance)}boot.json"
+
+
+def execution_start_key(deployment: str, run: str, instance: str, at: datetime) -> str:
+    """One start of an execution instance in a run, named by the time its unit started it."""
+    return f"{execution_instance_prefix(deployment, run, instance)}starts/{utc_time_part(at)}.json"
 
 
 def result_key(deployment: str, run: str, decision_at: datetime, stage: str) -> str:
