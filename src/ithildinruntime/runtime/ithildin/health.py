@@ -602,9 +602,9 @@ def _verdict(shown: Mapping[str, Any]) -> Json:
         }
     if shown["silent"] is not None:
         return {"state": "warn", "words": shown["silent"]}
-    unpinned = _unpinned(shown)
-    if unpinned is not None:
-        return {"state": "warn", "words": unpinned}
+    refused = _clears_refuse(shown)
+    if refused is not None:
+        return {"state": "warn", "words": refused}
     states = {s["state"] for s in shown["strategies"]}
     if "off" in states:
         return {"state": "warn", "words": "A strategy is switched off"}
@@ -680,9 +680,11 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
         warn.append(_need(what, halted["command"], halted["at"]))
     if shown["silent"] is not None:
         warn.append(_need(shown["silent"], status))
-    unpinned = _unpinned(shown)
-    if unpinned is not None:
-        warn.append(_need(unpinned, status))
+    refused = _clears_refuse(shown)
+    if refused is not None:
+        # `status` only repeats the value, and the runbook's row for a pin with no digest says
+        # what to do, so this copies nothing.
+        warn.append(_need(refused))
     for s in shown["strategies"]:
         if s["state"] == "off":
             warn.append(_need(f"Strategy {s['strategy']} is switched off", status))
@@ -700,17 +702,37 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
     return [{"sev": "halt", **n} for n in halt] + [{"sev": "warn", **n} for n in warn]
 
 
-def _unpinned(shown: Mapping[str, Any]) -> str | None:
-    """Why no release is pinned, or `None` where one is or the pin was not read.
+def _clears_refuse(shown: Mapping[str, Any]) -> str | None:
+    """Why every clear refuses on the release, or `None` where nothing the page read says so.
 
-    A pin that was not read is among the failed reads already. Every clear
-    checks the pin first and refuses without a digest, so the page says so.
+    Every clear first checks the pin, and each supervisor start of a run from
+    yesterday on that stored no clean stop, and refuses one that names no
+    digest. The host refuses such a pin at the next session's start too. A pin
+    that was not read is among the failed reads already. A start's record that
+    names no digest is read only on the newest run.
     """
     pin = shown["pin"]
     if pin["state"] == "none":
-        return "No release is pinned, so every clear refuses until one is"
+        return (
+            "No release is pinned, so every clear and the next session's start refuse until a "
+            "deploy pins one"
+        )
     if pin["state"] == "stored" and pin["digest"] is None:
-        return "The pin names no release digest, so every clear refuses until it does"
+        return (
+            "The pin names no release digest, so every clear and the next session's start "
+            "refuse. Only a hand write leaves a pin so, so tell the owner"
+        )
+    run = shown["run"]
+    if (
+        run is not None
+        and run["explained"]
+        and run["ended"] != "stopped cleanly"
+        and not all(is_digest(r) for r in run["releases"])
+    ):
+        return (
+            f"A supervisor start of run {run['name']} names no release digest, so every clear "
+            "refuses. Only a hand write leaves a start so, so tell the owner"
+        )
     return None
 
 

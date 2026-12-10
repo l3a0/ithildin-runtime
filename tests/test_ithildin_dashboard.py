@@ -510,15 +510,24 @@ def test_the_heartbeat_and_ping_lines_read_exactly_the_last_24_hours() -> None:
     assert got["beats"]["ping"]["at"] == iso(new)
 
 
-def test_a_pin_that_names_no_digest_needs_a_look_since_every_clear_refuses() -> None:
+def test_a_pin_or_start_that_names_no_digest_needs_a_look_since_every_clear_refuses() -> None:
     store, _ = base()
     put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
     beat = NOW - timedelta(seconds=30)
     put(store, heartbeat_key("shadow", "supervisor", beat), encode(Heartbeat(1, "sup-1", beat)))
     assert shown(store)["verdict"] == {"state": "ok", "words": "Trading"}
+    pinned = store.blobs[release_pin_key()]
     cases = (
-        (b'{"digest": "latest"}', "The pin names no release digest"),
-        (None, "No release is pinned"),
+        (
+            b'{"digest": "latest"}',
+            "The pin names no release digest, so every clear and the next session's start "
+            "refuse. Only a hand write leaves a pin so, so tell the owner",
+        ),
+        (
+            None,
+            "No release is pinned, so every clear and the next session's start refuse until a "
+            "deploy pins one",
+        ),
     )
     for pin, words in cases:
         if pin is None:
@@ -526,10 +535,26 @@ def test_a_pin_that_names_no_digest_needs_a_look_since_every_clear_refuses() -> 
         else:
             put(store, release_pin_key(), pin)
         got = shown(store)
-        assert got["verdict"]["state"] == "warn"
-        assert got["verdict"]["words"].startswith(words)
-        (need,) = [n for n in got["needs"] if n["what"].startswith(words)]
-        assert need["command"] == f"ithildin status --account {NAME}"
+        assert got["verdict"] == {"state": "warn", "words": words}
+        assert {"sev": "warn", "what": words, "command": None, "at": None} in got["needs"]
+    # A pin that could not be read is a failed read, never a claim that none is stored.
+    put(store, release_pin_key(), pinned)
+    got = account_health(
+        Failing(store.blobs, "503 SlowDown", gets={release_pin_key()}), SHADOW, NOW
+    )
+    assert got["verdict"] == {"state": "warn", "words": "Some reads failed"}
+    assert not [n for n in got["needs"] if "pinned" in n["what"] or "pin names" in n["what"]]
+    # A start of the open run that names no digest refuses every clear too.
+    odd = SupervisorStart(1, "shadow", RUN, "boot1", 1, "latest", NOW)
+    put(store, supervisor_start_key("shadow", RUN, "boot1", 1), encode(odd))
+    words = (
+        f"A supervisor start of run {RUN} names no release digest, so every clear refuses. "
+        "Only a hand write leaves a start so, so tell the owner"
+    )
+    assert shown(store)["verdict"] == {"state": "warn", "words": words}
+    # Once the run stopped cleanly, a clear no longer reads its starts.
+    put(store, f"runs/shadow/{RUN}/stop.json", b"{}")
+    assert shown(store)["verdict"] == {"state": "ok", "words": "Session ended"}
 
 
 def test_a_run_that_stopped_cleanly_reads_as_ended() -> None:
@@ -572,7 +597,8 @@ def test_a_run_halt_names_each_restart_cap_it_reached() -> None:
         ("halt", "run halt"),
         ("run halt", "decision"),
         ("decision", "silent"),
-        ("silent", "strategy"),
+        ("silent", "unpinned"),
+        ("unpinned", "strategy"),
         ("strategy", "strategy unread"),
         ("strategy unread", "unread"),
         ("unread", "no run"),
@@ -583,7 +609,14 @@ def test_the_verdict_names_the_worst_of_two(worse: str, better: str) -> None:
         quiet = shown(base()[0])
         state = {
             **quiet,
-            "run": {"name": RUN, "ended": "open", "decisions": [], "caps": []},
+            "run": {
+                "name": RUN,
+                "ended": "open",
+                "decisions": [],
+                "caps": [],
+                "releases": [],
+                "explained": True,
+            },
             "silent": None,
         }
         # The worse case is set last, so where two set one field, as a switch pulled and one
@@ -612,6 +645,8 @@ def test_the_verdict_names_the_worst_of_two(worse: str, better: str) -> None:
                 state["run"] = {**state["run"], "decisions": [newest]}
             elif case == "silent":
                 state["silent"] = "silent"
+            elif case == "unpinned":
+                state["pin"] = {"state": "none"}
             elif case == "strategy":
                 state["strategies"] = [{"strategy": "drill_rest", "state": "off"}]
             elif case == "unread":

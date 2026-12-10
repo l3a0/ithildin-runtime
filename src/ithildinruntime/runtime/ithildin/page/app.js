@@ -73,7 +73,7 @@ function verdict(a) {
 function needs(a) {
   const items = a.needs;
   const body = items.length ? items.map(x => `<div class="need"><span class="sev ${esc(x.sev)}">${ICON[x.sev]} ${x.sev === 'halt' ? 'Halted' : 'Look'}</span><div><div>${esc(x.what)}</div>${x.at ? `<div class="src">${time(x.at)}, ${esc(ago(x.at))}</div>` : ''}</div>${x.command ? copy(x.command) : ''}</div>`).join('') : `<p class="empty">Nothing needs you: ${esc(shown(a).words)}.</p>`;
-  return `<div class="panel"><h2>Needs you${items.length ? ` (${items.length})` : ''}</h2>${body}<p class="src">From the kill switch, the loss stop and each strategy's off switch, each read as pulled, fired or halting where it could not be read, the open halts and the run's halt, the newest decision, the supervisor's heartbeat and monitoring's ping, the newest run's orders and every read that failed, worst first. Each command only reads, and none is a clear, because each clear checks what this page cannot see. <code>ithildin status</code> names a fired stop's clear and each entry of a pulled switch.</p></div>`;
+  return `<div class="panel"><h2>Needs you${items.length ? ` (${items.length})` : ''}</h2>${body}<p class="src">From the kill switch, the loss stop and each strategy's off switch, each read as pulled, fired or halting where it could not be read, the open halts and the run's halt, the newest decision, the supervisor's heartbeat and monitoring's ping, the release pin and the newest run's supervisor starts, the newest run's orders and every read that failed, worst first. Each command only reads, and none is a clear, because each clear checks what this page cannot see. <code>ithildin status</code> names a fired stop's clear and each entry of a pulled switch.</p></div>`;
 }
 
 function tiles(a) {
