@@ -56,7 +56,7 @@ from ithildinruntime.monitoring import Compared
 from tests.support.order_world import SHADOW_TOP, Clock
 from tests.support.send_world import SendWorld
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT
-from tests.test_alpaca import an_error, body, broker, intent, refused_connect, reset, uuid
+from tests.test_alpaca import an_error, an_order, body, broker, intent, refused_connect, reset, uuid
 from tests.test_kill_switch import CLOSES, DECIDED, FIRST, PAIR, SECOND, pull, switch
 
 BY = "arn:aws:sts::000000000000:assumed-role/owner/made-up"
@@ -323,6 +323,21 @@ def test_an_alpaca_answer_after_a_failure_starts_the_count_again() -> None:
         counted.account()
     counted.cancel(uuid(7))
     assert one.failures() == ""
+
+
+def test_an_open_breakers_broker_still_sends_each_submit_and_cancel_it_is_handed() -> None:
+    """The breaker counts calls and refuses none. What stops new orders is the check before."""
+    made, sent = broker(
+        Reply(200, body(an_order(client=intent().client_order_id))), Reply(204, b"")
+    )
+    one = Breaker("broker", Clock(DECIDED), lambda b: None)  # type: ignore[arg-type]
+    for n in range(FAILURES):
+        one.record(f"made up {n}")
+    assert one.open
+    counted = module._CountedBroker(made, one)  # type: ignore[arg-type]
+    counted.submit(intent())
+    counted.cancel(uuid(7))
+    assert [a["method"] for a in sent.asked] == ["POST", "DELETE"]
 
 
 def test_a_store_call_counts_once_where_its_retries_give_up_and_a_conflict_counts_nowhere() -> None:
