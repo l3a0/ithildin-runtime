@@ -615,6 +615,20 @@ def test_the_start_cancels_an_accepted_leg_whose_partner_was_rejected() -> None:
     assert f"The legs stand so: {first} is Cancelled" in reason
 
 
+def test_the_start_leaves_a_lone_leg_to_the_send_handler_while_no_result_is_stored() -> None:
+    """A halted start's page promises a takeover only once the stage's result is stored."""
+    made = world(Faults(orders={order_id(CHAN, close_of(FULL), 2): OrderFault.REJECT}))
+    killed_when(made, lambda kinds: kinds[-1:] == ["rejected"])
+    first, second = legs(made)
+    assert made.states() == {first: "Acknowledged", second: "Rejected"}
+    # The runner is gone, as above, but no result is stored, so the stage is the send handler's.
+    assert made.result_key(SEND_STAGE) not in made.store.blobs
+    kinds = made.kinds()
+    assert start(made)() == ()
+    assert made.states() == {first: "Acknowledged", second: "Rejected"}
+    assert made.kinds() == kinds and taken(made) == []
+
+
 def test_the_start_pages_the_partner_it_cancels_after_a_person_cancelled_a_leg(capsys) -> None:
     made = world()
     result = made.send_attempt(made.sender(runner=ONE))

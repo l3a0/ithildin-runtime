@@ -111,15 +111,20 @@ def test_a_start_with_no_count_comes_up_halted(kept) -> None:
     assert halt(held, runner(None)) == "systemd handed it no count of its restarts"
 
 
-def test_a_halted_page_with_no_count_promises_no_takeover_and_names_the_pull() -> None:
+def test_a_halted_page_with_no_count_says_its_takeover_reaches_nothing_and_names_the_pull() -> None:
     """A runner missing a fact reads every claim as alive, so its start takes nothing over."""
     made = runner(None)
     assert not made.whole
     words = restarts.halted_words("execution@ci/x", made, "no count", "acct1")
     assert "only where the stage's send result is already stored, its own runner's facts" in words
-    assert "`ithildin switch pull --account acct1 --name halted-start`" in words
+    assert "its takeover reaches no stage at all" in words
+    # Round 1's sentence promised a takeover for every halted start.
+    assert "Its start takes over a send stage" not in words
+    assert "even while the other instance trades, first pull the kill switch" in words
+    assert "`ithildin switch pull --account acct1 --name halted-start --reason " in words
     unnamed = restarts.halted_words("execution@ci", runner(4, container=None), "no name")
-    assert "`ithildin switch pull --account <account> --name halted-start` for each" in unnamed
+    assert "`ithildin switch pull --account <account> --name halted-start --reason " in unnamed
+    assert "clear the entry with `ithildin switch clear --name halted-start`" in unnamed
 
 
 @pytest.mark.parametrize("container", [None, "ithildin-execution-0", "ithildin-risk-1", ""])
@@ -285,7 +290,8 @@ def test_a_start_past_its_limit_comes_up_halted_and_serves_the_kill_switch(
         "result is already stored" in alarm.reason
     )
     assert "where no instance trades and a leg may rest unhedged" in alarm.reason
-    assert "`ithildin switch pull --account acct1 --name halted-start`" in alarm.reason
+    assert "reaches no stage at all" not in alarm.reason
+    assert "`ithildin switch pull --account acct1 --name halted-start --reason " in alarm.reason
     record = _start_record(worker)
     assert record.halted is not None and record.count == 4 and record.limit == 3
     assert record.started_at == STARTED and record.unit_time is True
@@ -362,7 +368,7 @@ def test_a_halted_starts_switch_is_built_for_the_plans_decisions(tmp_path, monke
 
 
 def test_a_halted_starts_switch_builds_the_starts_takeover(tmp_path, monkeypatch) -> None:
-    """A lone leg an earlier invocation or boot left is reached only by a start's takeover."""
+    """A lone leg whose send result is stored, left by a gone runner, only a start reaches."""
     from ithildinruntime.execution.start import StartSettle
 
     worker, seen = _wired(tmp_path, monkeypatch)

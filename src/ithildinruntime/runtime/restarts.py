@@ -173,11 +173,20 @@ def halted_words(scope: str, runner: Runner, reason: str, account: str | None = 
     count = runner.restart_count
     counted = "no count of its restarts" if count is None else f"{count} restarts this session"
     unit = instance.replace("ithildin-execution-", "ithildin-execution@") if instance else None
+    why = "--reason 'a leg may rest unhedged; clear once the broker shows each planned leg settled'"
     pull = (
-        f"`ithildin switch pull --account {account} --name halted-start`"
+        f"`ithildin switch pull --account {account} --name halted-start {why}`"
         if account
-        else "`ithildin switch pull --account <account> --name halted-start` for each account "
-        "`ithildin status` lists"
+        else f"`ithildin switch pull --account <account> --name halted-start {why}` for each "
+        "account `ithildin status` lists"
+    )
+    when = (
+        "So where no instance trades and a leg may rest unhedged, as after a reboot or a "
+        "replaced VM brings both up halted"
+        if runner.whole
+        else "This start's own facts are not whole, so its takeover reaches no stage at all, "
+        "and a leg an earlier invocation of it left is reached by no instance. So where a leg "
+        "may rest unhedged, even while the other instance trades"
     )
     step = (
         f"On the VM, once the cause is fixed, run `systemctl reset-failed {unit}`, then "
@@ -195,9 +204,10 @@ def halted_words(scope: str, runner: Runner, reason: str, account: str | None = 
         "partner was not accepted only where the stage's send result is already stored, its own "
         "runner's facts are whole and the stage's runner reads as gone. A stage with no stored "
         "result is left to the send handler of an instance still trading, and a stage another "
-        "VM left reads as alive. So where no instance trades and a leg may rest unhedged, as "
-        "after a reboot or a replaced VM brings both up halted, first pull the kill switch with "
-        f"{pull}, then look each planned order up at the broker's site. {step}"
+        f"VM left reads as alive. {when}, first pull the kill switch with "
+        f"{pull}, then look each planned order up at the broker's site. Once no leg rests "
+        "unhedged there, clear the entry with `ithildin switch clear --name halted-start`. "
+        f"{step}"
     )
 
 
