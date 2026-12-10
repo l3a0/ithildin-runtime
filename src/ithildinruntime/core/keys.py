@@ -114,7 +114,7 @@ _WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._]*")
 # An output's name holds no `.`, so it cannot spell an attempt key, and these
 # names belong to the key table's own rows.
 _OUTPUT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
-_RESERVED = re.compile(r"result|claim|broker-read-[0-9]+|lookup-[0-9]+|clock-.+-[0-9]+")
+_RESERVED = re.compile(r"result|claim|broker-read-[0-9]+|lookup-[0-9]+|clock-ith-.+-[0-9]+")
 _DIGEST = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
 _ORDER_ID = re.compile(r"ith-(.+)-([0-9]{8}T[0-9]{6}Z)-([0-9]{2})")
 # Alpaca's create order page says a client order id has at most this many characters
@@ -432,7 +432,7 @@ def clock_key(
 
     Each order's read sits under a key of its own, so a replay finds each one.
     """
-    if not isinstance(order, str) or not _ORDER_ID.fullmatch(order) or not _OUTPUT.fullmatch(order):
+    if not isinstance(order, str) or not _ORDER_ID.fullmatch(order) or not is_name(order):
         raise ValueError(f"order {order!r} cannot be part of a key")
     n = _count(attempt, "attempt")
     return f"{_stage_prefix(deployment, run, decision_at, stage)}/clock-{order}-{n}.json"
@@ -471,7 +471,11 @@ def suite_lookup_key(deployment: str, run: str, started_at: datetime, attempt: i
 def suite_clock_key(
     deployment: str, run: str, started_at: datetime, order: str, attempt: int
 ) -> str:
-    """A read of the broker's clock made right before a contract-suite run's order was sent."""
+    """A read of the broker's clock made right before a contract-suite run's order was sent.
+
+    The suite counts `attempt` across the whole run rather than per order, so
+    each read has a key of its own either way.
+    """
     return clock_key(deployment, run, started_at, SUITE_STAGE, order, attempt)
 
 

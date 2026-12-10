@@ -453,10 +453,6 @@ sequenceDiagram
         X->>X: runs the risk gate check at that reading's time
         X->>J: journals the approval
         X->>X: judges one reading of the clock: is it<br/>before the order's last moment?
-        X->>B: asks the broker for its clock
-        B-->>X: returns the broker's time
-        X->>F: stores the read under the order's own key
-        X->>X: does the broker's time lie within 2 seconds<br/>of the platform's send and receive times?
         X->>J: journals the sending entry
         X->>J: replays the book again
         X->>F: are the hard caps' limits unchanged?
@@ -466,6 +462,10 @@ sequenceDiagram
         X->>F: is the lease tag unchanged?
         X->>F: has the loss stop not fired?
         X->>F: is the strategy not off,<br/>and no halt of its stored?
+        X->>B: asks the broker for its clock
+        B-->>X: returns the broker's time
+        X->>F: stores the read under the order's own key
+        X->>X: does the broker's time lie within 2 seconds<br/>of the platform's send and receive times?
         X->>X: judges one reading of the clock: is it<br/>before the order's last moment?
         X->>B: sends the order, with its client order id
         B-->>X: answers
@@ -726,8 +726,8 @@ Each order goes through the order path alone, and the journal gains a line befor
 5. Read the snapshot, the constraints and the valuation, and halt unless each is the file the plan was made from.
 6. View the journal a second time, so the risk gate sees every order already approved, and then read the loss stop. Then read the clock once, judged, and check the order's last moment on that reading: its market-on-close cutoff or its session's close.
 7. Ask the risk gate at that same reading's time, and journal its answer. A quote it marked ends the order's last moment sooner, where the quote reaches its maximum age first. A refusal ends the order there. One that read a loss past its stop, or a loss stop that stands or cannot be read, halts the decision too.
-8. Check the order's last moment again, on a judged reading. Then check that neither breaker is open, through `Breakers.refusing`, which makes no probe, so a breaker that opened partway through the plan stops its later orders. Then read the broker's clock, store the read under the order's own key, and check that the broker's time lies within the platform's send and receive times, widened by 2 seconds on each side, as [The broker's clock before each new order](#the-brokers-clock-before-each-new-order) says. Then journal that it is sending.
-9. Make the checks in the table below, on a third view. A pass in which any read had to be tried again, or that took longer than 5 seconds, is made again whole.
+8. Check the order's last moment again, on a judged reading. Then check that neither breaker is open, through `Breakers.refusing`, which makes no probe, so a breaker that opened partway through the plan stops its later orders. Then journal that it is sending.
+9. Make the checks in the table below, on a third view. On a pass that reached the lease's renewal on time, read the broker's clock between check 5 and check 8, store the read under the order's own key, and check that the broker's time lies within the platform's send and receive times, widened by 2 seconds on each side, as [The broker's clock before each new order](#the-brokers-clock-before-each-new-order) says. A pass in which any read had to be tried again, or that took longer than 5 seconds with the broker's read included, is made again whole.
 10. Send, with the order's client order id.
 11. Journal the broker's answer: the ack, the rejection, or the order's doubt. An answer that proves nothing was sent journals the order `Abandoned` and halts the decision.
 12. Release the lease by a conditional rewrite that clears its holder, whatever ended the send, so another instance's cancels wait for at most one order.
@@ -753,14 +753,14 @@ Every reading of the clock that checks an order's last moment or hands the gate 
 
 #### The broker's clock before each new order
 
-No new order goes out on a clock the broker has not vouched for just before it, because a clock running slow reads a passed cutoff as still open. `OrderPath` makes the comparison, so it covers the send stage and the contract suite's run alike, in four steps.
+No new order goes out on a clock the broker has not vouched for just before it, because a clock running slow reads a passed cutoff as still open. `OrderPath` makes the comparison on the pass of checks that comes right before the broker's call, after the order's `sending` entry and the lease's renewal, so no store call and no wait comes between the read and the call. A pause that starts after an earlier read would stop the monotonic clock too, so no other check would see it. The path makes the comparison in four steps, so it covers the send stage and the contract suite's run alike.
 
 1. **Read the broker's clock.** Alpaca's adapter asks `GET /v2/clock`, notes the platform's time just before the request, and measures the round trip on the monotonic clock, which a step of the wall clock does not move. The simulated broker answers with the platform's own clock, so shadow's comparison reads no offset.
-2. **Store the read before judging it.** The caller hands the path what stores it: the send stage stores it under its decision as `clock-<order>-<n>.json` and lists it in its result, and the contract suite's run stores it beside its own records. A path with nothing to store the read, or a read that is not stored, stops the order before its `sending` entry and halts the decision.
+2. **Store the read before judging it.** The caller hands the path what stores it: the send stage stores it under its decision as `clock-<order>-<n>.json` and lists it in its result, and the contract suite's run stores it beside its own records. A path with nothing to store the read stops the order before its `sending` entry. A read that is not stored, a store that stopped answering included, journals the order `Abandoned` and halts the decision.
 3. **Judge it.** The broker's time passes where it lies between the platform's send and receive times, widened by 2 seconds on each side, `core.BROKER_TOLERANCE`. Each read records its offset, the broker's time less the middle of the round trip, which [Read the broker's clock offsets on paper](../what-a-person-runs.md#read-the-brokers-clock-offsets-on-paper) reads before paper is left.
-4. **Stop on a fault.** A time outside the window journals the order `Abandoned` as a `ClockFault`, with no `quote_aged` hold, and the stage's end abandons the orders not yet sent. A read that fails journals the order `Abandoned` and halts the decision, which pages as any stored halt does. Neither stops the cancel that keeps a pair whole nor the kill switch's pass, which never read the broker's clock.
+4. **Stop on a fault.** A time outside the window journals the order `Abandoned` as a `ClockFault`, with no `quote_aged` hold, and the stage's end abandons the orders not yet sent. A read that fails journals the order `Abandoned` and halts the decision, which pages as any stored halt does. A read that takes the pass past 5 seconds makes the pass again whole, with a read of its own, so a kill switch pulled during a slow read stops the order. Neither stops the cancel that keeps a pair whole nor the kill switch's pass, which never read the broker's clock.
 
-A replay judges each order's stored read as the run did, so a decision that halted on the broker's clock halts again in its replay. A send result of a format before 3, `core.CLOCK_FORMAT`, compared no clock, and its replay compares none. A later decision where an order shadow journaled as `sending` has no read listed is not replayed. A read past the last one stored is for an order shadow never sent, and answers with the replay's own clock, since the comparison already reads that order as a difference.
+A replay judges each order's stored read as the run did, so a decision that halted on the broker's clock halts again in its replay. A send result of a format before 3, `core.CLOCK_FORMAT`, compared no clock, and its replay compares none. A later decision where an order shadow journaled as `sending` has no read listed is not replayed, and that includes an order whose read failed or was not stored. A read past the last one stored is for an order shadow never journaled as `sending`, and answers with the replay's own clock, since the comparison already reads that order as a difference.
 
 A cancel the plan asks for takes the same shape, as the sequence diagram above shows: take the lease, journal the cancel, check, call the broker, journal the outcome and release the lease.
 

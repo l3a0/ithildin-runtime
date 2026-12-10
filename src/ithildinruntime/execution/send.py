@@ -89,9 +89,9 @@ this order. docs/architecture/06-runtime.md's
    the next recover. A store that stops answering at the ask pages once, and nothing more
    is asked or journaled. A plan none of whose orders has an entry stays so,
    with nothing sent.
-8. `OrderPath.send` for each order in the plan's order, each first reading
-   the broker's clock, which `sync.clock_keeper` stores under the decision
-   and lists in the result. An order the
+8. `OrderPath.send` for each order in the plan's order, each reading the
+   broker's clock just before its broker call, which `sync.clock_keeper`
+   stores under the decision and lists in the result. An order the
    journal shows `Sending` or `InDoubt` after its send is looked up every
    `retrying.INTERVAL` for at most `retrying.WINDOW` from the first `sending`
    the stage looks up, and never sent again. One that settles `Acknowledged`

@@ -22,7 +22,7 @@ vouched for just before it. These tests hold six things.
    answered, however far its time.
 6. The replay, which judges each stored read as the run did, answers a read
    past the last one stored with its own clock, and does not replay a decision
-   where an order shadow sent has no read listed.
+   where an order shadow journaled as sending has no read listed.
 """
 
 from __future__ import annotations
@@ -41,9 +41,11 @@ from ithildinruntime.core import (
     BlobRef,
     BrokerUnavailable,
     ClockRead,
+    CodecError,
     DecisionResult,
     Halt,
     OrderState,
+    Outage,
     ReceivedPage,
     Snapshot,
     StageKind,
@@ -53,6 +55,7 @@ from ithildinruntime.core import (
     decode_output,
     encode,
     encode_output,
+    kill_switch_key,
     order_id,
     result_key,
     sha256_of,
@@ -60,14 +63,17 @@ from ithildinruntime.core import (
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.order_path import ClockFault
+from ithildinruntime.execution.sync import clock_keeper
 from ithildinruntime.journal import AbandonedEntry, CancelRefusedEntry, SendingEntry, record_of
 from ithildinruntime.monitoring import Compared
 from ithildinruntime.monitoring.replay import ReplayUnreadable, _clocks
 from ithildinruntime.runtime.execution_worker import StoredAnswers, StoredBrokers
+from tests.support.order_world import ACCOUNT as WORLD_ACCOUNT
 from tests.support.order_world import AT, NOW, World, order
 from tests.support.replaying import Replaying
 from tests.support.send_world import CHAN, SendWorld
 from tests.support.sim_world import ACCOUNT, FULL, GLD, USO, after, close_of
+from tests.support.sim_world import DEPLOYMENT as SIM_DEPLOYMENT
 from tests.support.trading import DEPLOYMENT, RUN
 
 US = timedelta(microseconds=1)
@@ -135,7 +141,8 @@ def test_a_read_measures_its_offset_from_the_middle_of_its_round_trip() -> None:
     "changes",
     [
         {"offset_us": 1},
-        {"round_trip_us": -1, "offset_us": 0},
+        # The offset these times give for a trip of -1, so only the trip's own check refuses it.
+        {"round_trip_us": -1, "offset_us": 1},
         {"round_trip_us": 1.0},
         {"offset_us": True},
         {"at": AT.replace(tzinfo=None)},
@@ -163,6 +170,25 @@ def test_each_read_has_a_key_of_its_own_order_and_attempt() -> None:
         clock_key(DEPLOYMENT, RUN, DECIDED, SEND_STAGE, "../escape", 1)
 
 
+def test_a_read_no_record_can_hold_halts_without_quoting_the_brokers_field() -> None:
+    """A field the codec refuses came from the broker, so the halt names the order and no more."""
+    planted = "<the broker's planted field>"
+
+    class _Refusing:
+        def fresh(self, *_: object) -> object:
+            raise CodecError(f"a read holds {planted}")
+
+    stored = clock_keeper(_Refusing(), DEPLOYMENT, RUN, "execution/send", DECIDED)  # type: ignore[arg-type]
+    read = ClockRead.measured(AT, AT, 0, (ReceivedPage(b"{}", AT),))
+    with pytest.raises(Halt) as raised:
+        stored(FIRST, read)
+    assert (
+        raised.value.reason
+        == f"what the broker answered of its clock before {FIRST} is no stored read"
+    )
+    assert raised.value.__cause__ is None and raised.value.__suppress_context__
+
+
 # 3. The order path
 
 
@@ -176,7 +202,7 @@ def test_a_broker_clock_three_minutes_off_abandons_the_order_and_sends_nothing(
         world.send()
     assert world.submits == 0
     assert world.state() is OrderState.ABANDONED
-    assert world.kinds() == ["intent", "verdict", "abandoned"]
+    assert world.kinds() == ["intent", "verdict", "sending", "abandoned"]
     # The read was stored under the order's own name before it was judged.
     ((name, kept),) = world.clocks.reads
     assert name == world.orders[0].client_order_id
@@ -197,12 +223,39 @@ def test_a_broker_clock_at_the_edge_sends_with_the_read_kept() -> None:
     assert world.broker.calls.index("clock") < world.broker.calls.index("submit")
 
 
-def test_each_new_order_reads_the_clock_once_before_its_sending_entry() -> None:
+def test_each_new_order_reads_the_clock_once_after_its_sending_entry() -> None:
     world = World(orders=(order(1, 2), order(2, -3, "USO")))
+    kinds: list[list[str]] = []
+    real = world.broker.clock
+
+    def read() -> ClockRead:
+        kinds.append(world.kinds())
+        return real()
+
+    world.broker.clock = read  # type: ignore[method-assign]
     assert world.send(1) is OrderState.ACKNOWLEDGED
     assert world.send(2) is OrderState.ACKNOWLEDGED
     assert [name for name, _ in world.clocks.reads] == [o.client_order_id for o in world.orders]
     assert world.broker.calls.count("clock") == 2
+    # Each read comes after its order's `sending` entry, so no check of the pass follows it.
+    assert [k[-1] for k in kinds] == ["sending", "sending"]
+
+
+def test_a_slow_read_with_the_kill_switch_pulled_during_it_sends_nothing() -> None:
+    """The read took 8 seconds, past the 5 a pass may take, so the pass is made again whole."""
+    world = World()
+    real = world.broker.clock
+
+    def slow() -> ClockRead:
+        world.clock.elapsed += 8
+        world.store.put(kill_switch_key(WORLD_ACCOUNT), b"{}")
+        world.broker.reads.pop("clock")
+        return real()
+
+    world.broker.reads["clock"] = slow
+    with pytest.raises(Halt, match="kill switch"):
+        world.send()
+    assert world.submits == 0
 
 
 def test_a_read_that_fails_abandons_the_order_and_halts_as_no_clock_fault() -> None:
@@ -222,8 +275,12 @@ def test_a_read_that_fails_abandons_the_order_and_halts_as_no_clock_fault() -> N
 
 @pytest.mark.parametrize(
     ("refusal", "said"),
-    [(Halt("the store is down"), "the store is down"), (ValueError("bad"), "ValueError")],
-    ids=["halt", "error"],
+    [
+        (Halt("the store is down"), "the store is down"),
+        (Outage("the store stopped answering"), "the store stopped answering"),
+        (ValueError("bad"), "ValueError"),
+    ],
+    ids=["halt", "outage", "error"],
 )
 def test_a_read_the_store_refuses_is_never_judged_and_sends_nothing(
     refusal: BaseException, said: str
@@ -234,7 +291,8 @@ def test_a_read_the_store_refuses_is_never_judged_and_sends_nothing(
     world.clocks.refuse = refusal
     with pytest.raises(Halt) as halted:
         world.send()
-    assert not isinstance(halted.value, ClockFault)
+    # A store that stopped answering still leaves the order `abandoned`, which a pair needs.
+    assert type(halted.value) is Halt
     assert f"the read of the broker's clock was not stored: {said}" in halted.value.reason
     assert world.submits == 0
     assert world.state() is OrderState.ABANDONED
@@ -321,7 +379,11 @@ def test_row_259_a_broker_clock_three_minutes_ahead_halts_the_decision() -> None
     made = world()
     result = made.send_attempt(made.sender(brokers=Skew(THREE_MINUTES).over(made)))
     assert result.halt is not None and FAULT in result.halt.reason
-    assert "180.000000 seconds ahead of the platform's" in result.halt.reason
+    assert (
+        f"the broker's clock read {(DECIDED + THREE_MINUTES).isoformat()}, 180.000000 seconds "
+        f"ahead of the platform's, which asked at {DECIDED.isoformat()} and had its answer "
+        "0.000000 seconds later, past the tolerance of 2.000000 seconds on each side"
+    ) in result.halt.reason
     assert made.submits() == []
     assert made.states() == {FIRST: "Abandoned"}
     # A clock fault holds nothing, whatever a quote's age would say.
@@ -337,7 +399,8 @@ def test_row_259_a_clock_skewed_past_the_cutoff_on_a_pairs_second_leg_still_canc
 
     The first leg went out on a good read. The second's read halts it, so the cancel that keeps
     the pair whole goes to the first leg, which no clock reading stops, and the broker, past its
-    cutoff, refuses it, which the journal records.
+    cutoff, refuses it, which the journal records. The simulated broker has no cancel cutoff, so
+    the injected refusal stands in for the one a broker past its cutoff gives.
     """
     made = world(PAIR, Faults(cancels={FIRST: CancelFault.REFUSE}))
     skew = Skew(timedelta(minutes=11), first=2)
@@ -345,10 +408,40 @@ def test_row_259_a_clock_skewed_past_the_cutoff_on_a_pairs_second_leg_still_canc
     assert result.halt is not None and FAULT in result.halt.reason
     assert made.submits() == [FIRST]
     records = [record_of(entry) for entry in made.account._held().journal.read()]
-    assert [r.client_order_id for r in records if isinstance(r, SendingEntry)] == [FIRST]
+    assert [r.client_order_id for r in records if isinstance(r, SendingEntry)] == [FIRST, SECOND]
     assert any(type(r).__name__ == "CancelEntry" and r.client_order_id == FIRST for r in records)
     assert any(isinstance(r, CancelRefusedEntry) for r in records)
     assert made.states()[SECOND] == "Abandoned"
+
+
+class _Failing(_Skewed):
+    def clock(self) -> ClockRead:
+        self._skew.reads += 1
+        if self._skew.reads >= self._skew.first:
+            raise BrokerUnavailable("clock", TimeoutError)
+        return self._inner.clock()
+
+
+def test_a_failed_read_on_a_pairs_second_leg_cancels_the_first() -> None:
+    made = world(PAIR)
+    fails = Skew(timedelta(0), first=2)
+    result = made.send_attempt(made.sender(brokers=lambda at: _Failing(made.broker(), fails)))
+    assert result.halt is not None
+    assert "the read of the broker's clock failed" in result.halt.reason
+    assert made.submits() == [FIRST]
+    assert made.states() == {FIRST: "Cancelled", SECOND: "Abandoned"}
+
+
+def test_a_read_a_store_outage_kept_from_storing_on_a_pairs_second_leg_cancels_the_first() -> None:
+    """The store refuses the second leg's read alone, and the journal still answers."""
+    made = world(PAIR)
+    read = clock_key(SIM_DEPLOYMENT, made.run, DECIDED, SEND_STAGE, SECOND, 1)
+    made.store.refuse(("*", read.removesuffix("1.json")))
+    result = made.send_attempt()
+    assert result.halt is not None
+    assert "the read of the broker's clock was not stored" in result.halt.reason
+    assert made.submits() == [FIRST]
+    assert made.states() == {FIRST: "Cancelled", SECOND: "Abandoned"}
 
 
 def test_the_kill_switchs_pass_never_reads_the_brokers_clock() -> None:
@@ -418,7 +511,7 @@ def test_a_decision_before_the_reads_began_compares_no_clock() -> None:
 
 def test_an_order_shadow_sent_with_no_read_listed_is_not_replayed() -> None:
     with pytest.raises(
-        ReplayUnreadable, match=f"shadow sent {SECOND} and the send result lists no"
+        ReplayUnreadable, match=f"shadow journaled {SECOND} as sending and the send result lists no"
     ):
         _clocks(_sent((_ref(FIRST, 1),)), [SendingEntry(FIRST), SendingEntry(SECOND)], DECIDED)
     # An order of another decision needs no read of this one.

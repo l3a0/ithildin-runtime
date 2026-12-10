@@ -45,6 +45,7 @@ from ithildinruntime.core import (
     Outcome,
     RecordKind,
     TimeInForce,
+    broker_clock_fault,
 )
 from ithildinruntime.execution import lease
 from ithildinruntime.execution.brokers import alpaca
@@ -995,6 +996,28 @@ def test_the_clocks_read_takes_its_round_trip_from_the_monotonic_clock() -> None
     read = made.clock()
     assert (read.asked_at, read.round_trip_us) == (AT, 300_000)
     assert read.offset_us == 1_000_000 - 150_000
+
+
+def test_the_clocks_read_takes_the_platforms_time_before_the_request() -> None:
+    """Both clocks move 3 seconds during the request, so a time read after it is 3 seconds late.
+
+    The window then starts at the platform's time before the request, and the
+    broker's answer 1 second into a 3-second round trip passes with an offset of
+    1 second less half the trip.
+    """
+    clock = Clock(AT)
+    page = _made("clock", {"timestamp": "2026-12-03T15:40:01-05:00", "is_open": True})
+
+    def answer(asked: dict[str, object]) -> Reply:
+        clock.elapsed += 3.0
+        clock.at = AT + timedelta(seconds=3)
+        return Reply(200, body(page))
+
+    made, _ = broker(answer, clock=clock)
+    read = made.clock()
+    assert (read.asked_at, read.round_trip_us) == (AT, 3_000_000)
+    assert read.offset_us == 1_000_000 - 1_500_000
+    assert broker_clock_fault(read) is None
 
 
 @pytest.mark.parametrize("answer", [{"is_open": True}, {"timestamp": "noon"}, []])

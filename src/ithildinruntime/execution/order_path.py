@@ -17,14 +17,14 @@ per order` gives the steps.
 6. The `verdict` entry, and the loss stop's firing where it read the day's loss
    past its stop.
 7. The order's last moment again, on a judged reading, then `Breakers.refusing`,
-   which makes no probe, then the broker's clock, read, stored through what
-   the caller handed and compared by `core.broker_clock_fault`, and the
-   `sending` entry.
+   which makes no probe, and the `sending` entry.
 8. The private submit, which takes that entry's acknowledgement and nothing
    else. It views the journal again, refuses an order the journal does not show
    as just approved and just sending, reads the hard caps, the loss stop and
-   every control again, checks the order's last moment on a judged reading, and
-   calls the broker. A firing this process holds, and the count of its firings
+   every control again, renews the lease, reads the broker's clock, stores the
+   read through what the caller handed and compares it by
+   `core.broker_clock_fault`, checks the order's last moment on a judged
+   reading, and calls the broker. A firing this process holds, and the count of its firings
    since the checks began, are read last, under the lock the call is marked
    under.
 9. The entry that says what the broker answered.
@@ -41,13 +41,15 @@ halt waits on from #11 applies to it as to any other. A cancel and the kill
 switch judge no reading, because they read the clock only to stamp an entry.
 
 **No new order goes out on a clock the broker has not vouched for just
-before it.** Step 7 reads the broker's clock, stores the read before it is
-judged, and raises `ClockFault` where the broker's time lies outside the
-platform's send and receive times widened by `core.BROKER_TOLERANCE` on each
-side, so the order is journaled `abandoned` and the decision halts with no
-`quote_aged` hold. A cancel and the kill switch never read the broker's clock.
-docs/architecture/06-runtime.md's `#### The broker's clock before each new
-order` carries the reasoning.
+before it.** Step 8 reads the broker's clock on the pass of checks it is
+about to count, after the lease's renewal, so no store call comes between the
+read and the call, and a read that takes the pass past `_PASS` makes the pass
+again. It stores the read before it is judged, and raises `ClockFault` where
+the broker's time lies outside the platform's send and receive times widened
+by `core.BROKER_TOLERANCE` on each side, so the order is journaled
+`abandoned` and the decision halts with no `quote_aged` hold. A cancel and
+the kill switch never read the broker's clock. docs/architecture/06-runtime.md's
+`#### The broker's clock before each new order` carries the reasoning.
 
 The account's lease, which `execution/lease.py` holds, wraps those steps. `send`
 reads the journal, then takes the lease, and journals a takeover where one is
@@ -2982,7 +2984,9 @@ class OrderPath:
                 self._shared.breakers.refusing()
             except Halt as halt:
                 raise self._ended(name, halt.reason) from None
-        self._broker_clock(name)
+        if self._clocks is None:
+            unsent = f"the order {name} is not sent"
+            raise self._ended(name, f"{unsent}: nothing stores a read of the broker's clock here")
         try:
             ack, _ = self._record(approved.view, SendingEntry(name), approved.last.at)
         except NumberTaken:
@@ -3001,45 +3005,43 @@ class OrderPath:
     def _broker_clock(self, name: str) -> None:
         """Read the broker's clock, store the read under the order's name, then judge it.
 
-        It runs before each new order's `sending` entry, so nothing has reached
-        the broker, and a cancel and the kill switch never come here. The
-        judging is `core.broker_clock_fault`'s, on the read's own fields. A read
-        that fails, and a read that cannot be stored, journal the order
-        `abandoned` and halt, apart from a store that stopped answering, which
-        paged and leaves the order's `intent` for the next recover. A broker's
-        time past the tolerance journals it `abandoned` and raises `ClockFault`,
-        which holds nothing under `quote_aged`. A read the broker answered
-        counts as an answer to the broker's breaker however skewed its time,
-        and one with no answer counts toward opening it, as `breaker._CountedBroker`
-        says.
+        `_checked` calls it on the pass it is about to count, after the lease's
+        renewal and before that pass's time is checked against `_PASS`, so a
+        slow read makes the pass again and no store call comes between the
+        read and the broker's call. The order's `sending` stands, and nothing
+        has reached the broker, so every failure here raises, and `_sent`
+        journals the order `abandoned` and keeps a pair whole. A read that
+        fails, and one that cannot be stored, a store that stopped answering
+        included, raise a `Halt`. A broker's time past the tolerance raises
+        `ClockFault`, which holds nothing under `quote_aged`. A read the broker
+        answered counts as an answer to the broker's breaker however skewed its
+        time, and one with no answer counts toward opening it, as
+        `breaker._CountedBroker` says. A cancel and the kill switch never come
+        here.
         """
         keep = self._clocks
         unsent = f"the order {name} is not sent"
         if keep is None:
-            raise self._ended(name, f"{unsent}: nothing stores a read of the broker's clock here")
+            raise Halt(f"{unsent}: nothing stores a read of the broker's clock here")
         try:
             read = self._called("clock", ClockRead, lambda b: b.clock())
         except (Halt, BrokerUnavailable) as failed:
-            why = f"{unsent}: the read of the broker's clock failed: {_said(failed)}"
-            raise self._ended(name, why) from None
+            raise Halt(
+                f"{unsent}: the read of the broker's clock failed: {_said(failed)}"
+            ) from None
         try:
             ref = keep(name, read)
-        except Outage:
-            raise
         except Halt as halt:
+            # An `Outage` too: the journal may answer, so `_sent` journals it `abandoned`.
             why = f"{unsent}: the read of the broker's clock was not stored: {halt.reason}"
-            raise self._ended(name, why) from None
+            raise Halt(why) from None
         except Exception as error:
             why = f"{unsent}: the read of the broker's clock was not stored: {error_name(error)}"
-            raise self._ended(name, why) from None
+            raise Halt(why) from None
         self._report()
         fault = broker_clock_fault(read)
-        if fault is None:
-            return
-        halt = self._ended(name, f"{unsent}: {fault}. The read is stored at {ref.key}")
-        if type(halt) is Halt:
-            raise ClockFault(halt.reason)
-        raise halt
+        if fault is not None:
+            raise ClockFault(f"{unsent}: {fault}. The read is stored at {ref.key}")
 
     def _submit(self, ack: JournalAck) -> _Answer:
         """Call the broker for the order whose `sending` entry `ack` acknowledges.
@@ -3127,6 +3129,7 @@ class OrderPath:
                 # carries this path's own tag, which the renewal proves by rewriting it on that
                 # tag. A renewal that waited leaves the pass behind as a read that waited does.
                 self._renew(tries)
+                self._broker_clock(name)
                 if not tries.waited and shared.clock.monotonic() - began <= _PASS:
                     try:
                         return order, self._before(name, cleared.last), fired

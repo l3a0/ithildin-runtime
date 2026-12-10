@@ -179,7 +179,7 @@ ORDER_FIELDS = ("client_order_id", "strategy", "instrument", "qty", "type", "tim
 # between decisions rather than the decision's own.
 _LOOKUP = re.compile(r"lookup-[0-9]+\.json")
 # A read of the broker's clock the send stage stored before one of its new orders.
-_CLOCK = re.compile(r"clock-(.+)-([0-9]+)\.json")
+_CLOCK = re.compile(r"clock-(ith-.+)-([0-9]+)\.json")
 # What a halt's words hold that differs between shadow and its replay, which `_plain` sets
 # aside: the alarm's fate, which only shadow sends, each time read, and a quote's age.
 _NOISE = (
@@ -761,7 +761,8 @@ def _clocks(
     send stage compared no clock. An order read more than once, because a stage
     that crashed after storing its read ran again, keeps its last read, which
     is the one the order was sent or abandoned on. Every order shadow journaled
-    as `sending` at `at` was judged on a read first, so one with no read listed
+    as `sending` at `at` reads the broker's clock before its broker call, so
+    one with no read listed, whose read failed, was not stored or never came,
     makes the decision one the replay cannot read.
     """
     if sent.header.format < CLOCK_FORMAT:
@@ -769,7 +770,6 @@ def _clocks(
     last: dict[str, BlobRef] = {}
     for ref in sent.outputs:
         if (named := _CLOCK.fullmatch(ref.key.rpartition("/")[2])) is not None:
-            last.pop(named[1], None)
             last[named[1]] = ref
     sending = {
         r.client_order_id
@@ -778,8 +778,9 @@ def _clocks(
     }
     if unread := sorted(sending - last.keys()):
         raise ReplayUnreadable(
-            f"shadow sent {', '.join(unread)} and the send result lists no read of the broker's "
-            "clock it was judged on, so the replay cannot judge the read as the run did"
+            f"shadow journaled {', '.join(unread)} as sending and the send result lists no read "
+            "of the broker's clock it was judged on, so the replay cannot judge the read as the "
+            "run did"
         )
     return tuple(last.values())
 
