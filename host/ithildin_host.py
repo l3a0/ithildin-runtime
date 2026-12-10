@@ -872,7 +872,8 @@ def restart_cap(
 
     It counts only while `ithildin.target` is active and the supervisor has not
     ended the session, so the stop timer's stop, a unit a person runs outside the
-    session and a worker that fails after the run's stop is stored reach nothing.
+    session and a worker that fails once the supervisor has exited 0, which it
+    does only after the run's stop is stored, reach nothing.
     A component of any other class pages through the handler and stays down, as
     before. Where the cap is reached it stores the cap's record, then the run's
     halt, each created only where absent, so an earlier halt is kept and the

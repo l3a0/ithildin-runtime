@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 import tomllib
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -440,14 +441,47 @@ def test_unreadable_caps_outside_the_session_page_nothing(tmp_path: Path) -> Non
     assert files.pages == []
 
 
-def test_host_settings_that_cannot_be_read_still_store_the_halt(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("spoil", "raised"),
+    [
+        pytest.param(
+            lambda files: files.settings.write_text("environment = \n"),
+            "TOMLDecodeError",
+            id="not-toml",
+        ),
+        pytest.param(lambda files: files.settings.unlink(), "FileNotFoundError", id="no-file"),
+        pytest.param(
+            lambda files: (files.settings.parent / "push_topic").unlink(),
+            "FileNotFoundError",
+            id="no-topic-file",
+        ),
+        pytest.param(
+            lambda files: files.settings.write_text('environment = "shadow"\n'),
+            "ValueError",
+            id="no-topic-key",
+        ),
+        pytest.param(
+            lambda files: (files.settings.parent / "push_topic").write_text(
+                "http://ntfy.example/t\n"
+            ),
+            "ValueError",
+            id="not-https",
+        ),
+    ],
+)
+def test_host_settings_that_cannot_be_read_still_store_the_halt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], spoil: Callable[[Host], object], raised: str
+) -> None:
     files = Host(tmp_path)
-    files.settings.write_text("environment = \n")
+    spoil(files)
     systemd = alpha(CRASHED.format(n=3), CRASHED.format(n=3))
-    # No address is left to page, so the check fails its unit, yet the halt is stored.
+    # No address is left to page, so the check fails its unit, yet the halt is stored,
+    # and its journal is the one record of why nothing paged.
     assert files.check("ithildin-alpha@1.service", systemd) == 1
     assert files.halt().exists() and files.record("alpha").exists()
     assert files.pages == []
+    said = [line for line in capsys.readouterr().out.splitlines() if "not paged" in line]
+    assert said and all(line.endswith(f"cannot be read: {raised}") for line in said)
 
 
 def test_an_instance_ended_mid_session_and_the_other_at_its_limit_halts(tmp_path: Path) -> None:
