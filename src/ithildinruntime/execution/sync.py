@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -372,14 +373,23 @@ def journal_read(
     if short := read.short:
         raise Halt(f"the broker's {', '.join(short)} did not come whole, as {ref.key}")
     ranges = load_ranges()
-    for one in read.records.records:
-        made = guarded(lambda v, r=one: record_entry(v, r, seq, ranges))
-        view = recorded(account, view, made, report)
-    for fill in read.fills.fills:
-        view = recorded(account, view, guarded(lambda v, f=fill: fill_entry(v, f, seq)), report)
-    for listed_order in read.open_orders.orders:
-        made = guarded(lambda v, o=listed_order: order_entry(v, o, seq))
-        view = recorded(account, view, made, report)
+    try:
+        for one in read.records.records:
+            made = guarded(lambda v, r=one: record_entry(v, r, seq, ranges))
+            view = recorded(account, view, made, report)
+        for fill in read.fills.fills:
+            made = guarded(lambda v, f=fill: fill_entry(v, f, seq))
+            view = recorded(account, view, made, report)
+        for listed_order in read.open_orders.orders:
+            made = guarded(lambda v, o=listed_order: order_entry(v, o, seq))
+            view = recorded(account, view, made, report)
+    except Exception:
+        # A write that fails after an unmatched entry landed still owes that entry its pull, made
+        # first, as `outside_pull` says. A pull that fails pages on its own, and this stop goes on.
+        if view.unmatched:
+            with suppress(Outage, Halt):
+                account.pull_owed(view, report)
+        raise
     # Each order or fill kept as unmatched owes a pull of the kill switch, made here at once,
     # as `outside_pull` says, and its words join the halt the book raises below.
     pulled = ""

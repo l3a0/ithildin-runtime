@@ -94,6 +94,7 @@ import secrets
 import threading
 from collections import deque
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from fractions import Fraction
@@ -839,8 +840,8 @@ class Shared:
     def pull_owed(self, view: View, report: Callable[[], None]) -> str:
         """Pull the kill switch for each unmatched order or fill `view` owes: `outside_pull`.
 
-        `view` is the caller's own, which holds the entry it just journaled, so
-        no read of the journal comes before the first pull. It gives the words
+        `view` is the caller's own, read or written just before, so no read of the
+        journal whose failure stops the pull comes before the first create. It gives the words
         a halt adds for each pull that did not land. A
         journal that cannot be read or written leaves each pull unjournaled,
         though a switch created before the failure stands, and raises as any
@@ -1612,11 +1613,17 @@ class OrderPath:
             try:
                 after = self._appended(row.broker_order_id, made)
             except Outage as outage:
-                # It paged already, and the halt still says why the row was kept.
+                # It paged already, and the halt still says why the row was kept. A row kept
+                # before it still owes its pull, made first, whose own failure pages too.
+                if after is not None:
+                    with suppress(Outage, Halt):
+                        self._shared.pull_owed(after, self._report)
                 raise Outage(f"{reason}. {outage.reason}") from None
             except Halt as halt:
                 said.append(halt.reason)
-        # Each row kept owes a pull of the kill switch, made at once, as `outside_pull` says.
+        # Each row kept owes a pull of the kill switch, made at once, as `outside_pull` says. A
+        # lookup that journaled no row pulls nothing here, and recover, the close and the sync
+        # thread pull whatever is still owed.
         try:
             pulled = "" if after is None else self._shared.pull_owed(after, self._report)
         except Outage as outage:

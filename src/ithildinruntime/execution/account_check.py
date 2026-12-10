@@ -105,9 +105,15 @@ def checked_settings(
     if not found:
         return None
     said = "; ".join(dict.fromkeys(found))
+    later = capture.later
+    also = (
+        f', and the lines that start "in a later read" as {later.key} holds it'
+        if later is not None and any(one.startswith("in a later read, ") for one in found)
+        else ""
+    )
     return (
         f"the broker account {account}'s settings differ from what the caps blob pins, as "
-        f"{capture.ref.key} holds them: {said}"
+        f"{capture.ref.key} holds them{also}: {said}"
     )
 
 
