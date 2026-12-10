@@ -320,15 +320,28 @@ def test_the_check_reads_no_run_that_stopped_or_is_older_than_yesterday() -> Non
     check(store, SHADOW, ["clear"], Hub(), NOW)
 
 
+CURE = "Tell the owner, and write no record by hand, because the VM's start check would accept it"
+PROMOTION = f"release/promotions/{DIGEST}.json"
+DEPLOY = deploy_record_key(DIGEST)
+NO_COMMIT = f"the promotion record of the pin at {PROMOTION} names no commit. {CURE}"
+OTHER_DIGEST = (
+    f"the promotion record of the pin at {PROMOTION} names another digest or none. {CURE}"
+)
+
+
 @pytest.mark.parametrize(
     ("change", "said"),
     [
         (lambda s: s.blobs.pop(release_pin_key()), "the pin at release/pin.json is not stored"),
         (
             lambda s: s.blobs.pop(deploy_record_key(DIGEST)),
-            "neither a deploy record nor a promotion record of the pin is stored",
+            "neither a deploy record nor a promotion record of the pin is stored, at "
+            f"{DEPLOY} or {PROMOTION}. {CURE}",
         ),
-        (lambda s: s.blobs.update({release_pin_key(): b'{"digest":"x"}'}), "names no digest"),
+        (
+            lambda s: s.blobs.update({release_pin_key(): b'{"digest":"x"}'}),
+            "release/pin.json names no digest",
+        ),
     ],
 )
 def test_the_check_refuses_a_pin_or_record_it_cannot_follow(change, said: str) -> None:
@@ -336,8 +349,9 @@ def test_the_check_refuses_a_pin_or_record_it_cannot_follow(change, said: str) -
     released(store)
     change(store)
     store._keys = sorted(store.blobs)
-    with pytest.raises(Refused, match=said):
+    with pytest.raises(Refused) as refused:
         check(store, SHADOW, ["clear"], Hub(), NOW)
+    assert str(refused.value) == said
 
 
 def test_on_paper_the_check_compares_the_commit_each_promotion_record_names() -> None:
@@ -373,15 +387,6 @@ def test_on_shadow_a_promotion_record_admits_a_release_as_the_vms_start_check_do
     promoted(store)
     check(store, SHADOW, ["clear"], hub, NOW)
     assert hub.asked == [f"pull {READERS['clear']}", "compare 1111"]
-
-
-CURE = "Tell the owner, and write no record by hand, because the VM's start check would accept it"
-PROMOTION = f"release/promotions/{DIGEST}.json"
-DEPLOY = deploy_record_key(DIGEST)
-NO_COMMIT = f"the promotion record of the pin at {PROMOTION} names no commit. {CURE}"
-OTHER_DIGEST = (
-    f"the promotion record of the pin at {PROMOTION} names another digest or none. {CURE}"
-)
 
 
 @pytest.mark.parametrize(
@@ -484,8 +489,12 @@ def test_an_open_runs_release_with_no_record_refuses_and_names_the_run() -> None
     promoted(store)
     started = SupervisorStart(1, "paper", "2026-12-01", "boot1", 1, OLD, NOW)
     put(store, supervisor_start_key("paper", "2026-12-01", "boot1", 1), encode(started))
-    with pytest.raises(Refused, match="neither a deploy record nor a promotion record of run "):
+    with pytest.raises(Refused) as refused:
         check(store, PAPER, ["clear"], Hub(holds={PROMOTED: True}), NOW)
+    assert str(refused.value) == (
+        "neither a deploy record nor a promotion record of run 2026-12-01 is stored, at "
+        f"{deploy_record_key(OLD)} or {promotion_record_key(OLD)}. {CURE}"
+    )
 
 
 def test_the_check_refuses_a_reader_that_has_not_merged() -> None:

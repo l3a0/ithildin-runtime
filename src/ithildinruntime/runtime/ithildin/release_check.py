@@ -36,7 +36,7 @@ none, because every release reads its `opening`.
 
 The check asks GitHub through the `gh` command, under the person's own login,
 and a GitHub that cannot answer refuses, because a write it let through could
-halt every fold of the account. The price is a GitHub call per write and a
+halt every fold of the account. The price is a GitHub call per writing command and a
 refusal while a session still runs an older release. A tool older than the
 journal halts on the newer kind when it views the journal, as any release does.
 """

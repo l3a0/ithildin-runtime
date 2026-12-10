@@ -1,4 +1,4 @@
-"""The pull request that first reads each journal kind a person writes.
+"""The pull request that first reads each journal kind only a person writes.
 
 docs/architecture/08-crosscutting-concepts.md's rule on kinds asks that a kind
 be read one release before it is written. A worker writes only what its own
