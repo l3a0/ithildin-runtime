@@ -35,12 +35,15 @@ before it builds anything that sends.
 Each instance's count and halt are its own. One halted instance leaves the other
 trading, so the run goes on, and the halt is never the run's.
 
-A halted start runs `SwitchWorker`, the kill switch's pass alone, which sends no
-new order and no plan's own cancel. Beside it runs the start's takeover of each
-send stage whose runner is gone, as a trading start's does, so an accepted leg
-whose partner was not accepted, left by an earlier invocation or boot of this
-instance on this VM, is cancelled. A stage another VM left reads as alive, so a
-replaced VM's lone leg waits for the kill switch's pull, which the page names.
+A halted start runs `SwitchWorker`, the kill switch's pass, which sends no new
+order and no plan's own cancel. Beside it runs the start's lookups and its
+takeover, as a trading start's does, which cancels an accepted leg whose
+partner was not accepted only where the stage's send result is already stored,
+the start's own runner is whole and the stage's runner reads as gone, such as
+an earlier invocation on this VM or the other instance's removed container. A
+stage with no stored result is left to the send handler of an instance still
+trading, and one another VM left reads as alive. So a lone leg no instance
+reaches waits for the kill switch's pull, which the page names.
 It reads no queue, through `WatchQueue`, because the instances share
 execution's queue and a loop with no stage deletes every event it has no stage
 for, which the instance still trading needs. It pages under
@@ -159,13 +162,23 @@ def start_halt(
     return None
 
 
-def halted_words(scope: str, runner: Runner, reason: str) -> str:
-    """The page that an instance came up halted, naming it, its count and the owner's step."""
+def halted_words(scope: str, runner: Runner, reason: str, account: str | None = None) -> str:
+    """The page that an instance came up halted, naming it, its count and the owner's step.
+
+    The start's takeover reaches only some stages, so the page names the kill
+    switch's pull, on `account` where it is known, for a leg it may leave.
+    """
     instance = instance_of(runner)
     named = instance or "an execution instance with no container's name"
     count = runner.restart_count
     counted = "no count of its restarts" if count is None else f"{count} restarts this session"
     unit = instance.replace("ithildin-execution-", "ithildin-execution@") if instance else None
+    pull = (
+        f"`ithildin switch pull --account {account} --name halted-start`"
+        if account
+        else "`ithildin switch pull --account <account> --name halted-start` for each account "
+        "`ithildin status` lists"
+    )
     step = (
         f"On the VM, once the cause is fixed, run `systemctl reset-failed {unit}`, then "
         f"`systemctl restart {unit}`, which clears its count, and it comes up trading if its "
@@ -178,11 +191,13 @@ def halted_words(scope: str, runner: Runner, reason: str) -> str:
         f"{scope}: {named} came up halted, with {counted}: {reason}. It sends no new order "
         "and no plan's own cancel, serves the kill switch, and reads no queue. The other "
         "instance trades on where it runs, and where none does, each decision halts at its "
-        "deadline and the session waits for the owner. Its start takes over a send stage an "
-        "earlier start on this VM left, and cancels an accepted leg whose partner was not "
-        "accepted. A stage another VM left reads as alive, so where the VM was replaced and a "
-        "leg may rest unhedged, first pull the account's kill switch, then look each planned "
-        f"order up at the broker's site. {step}"
+        "deadline and the session waits for the owner. Its start cancels an accepted leg whose "
+        "partner was not accepted only where the stage's send result is already stored, its own "
+        "runner's facts are whole and the stage's runner reads as gone. A stage with no stored "
+        "result is left to the send handler of an instance still trading, and a stage another "
+        "VM left reads as alive. So where no instance trades and a leg may rest unhedged, as "
+        "after a reboot or a replaced VM brings both up halted, first pull the kill switch with "
+        f"{pull}, then look each planned order up at the broker's site. {step}"
     )
 
 

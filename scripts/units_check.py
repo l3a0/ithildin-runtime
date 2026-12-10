@@ -47,7 +47,7 @@ Then it checks, in order, and stops at the first that fails.
    leaves a stop record naming that invocation, which says the container is
    removed. Each start stores its record once it serves the kill switch. The
    starts at 2 and 3 restarts come up trading, and every one past 3 comes up
-   halted and pages. A halted start that fails pages the step at the broker.
+   halted, the first of them with its page in the journal. A halted start that fails pages the step at the broker.
    The owner's step on the VM, `systemctl reset-failed` then `systemctl
    restart`, brings it back trading, and a clean exit by `docker stop` brings
    it back trading with its count one higher.

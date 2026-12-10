@@ -616,12 +616,12 @@ class SwitchWorker:
     each order in doubt still runs.
 
     A start halted past its restarts, `runtime.restarts` says, passes
-    `settles`. Its supervisor runs, and the send stage an earlier invocation
-    or boot of this instance left may hold an accepted leg whose partner was
-    not accepted, which no other start reaches. So it runs the start's
-    lookups and its takeover of each send stage whose runner is gone, as
-    `ExecutionWorker` does, beside the loop once it serves the kill switch.
-    The takeover sends no new order, and its only cancel keeps a pair whole.
+    `settles`. Its supervisor runs, and a send stage whose result is already
+    stored, whose runner is gone, may hold an accepted leg whose partner was
+    not accepted, which only a start reaches. So it runs the start's lookups
+    and takeover, as `ExecutionWorker` does, beside the loop once it serves
+    the kill switch, and starts no step once the loop has ended. The takeover
+    sends no new order, and its only cancel keeps a pair whole.
     """
 
     def __init__(
@@ -773,8 +773,8 @@ def _account(
 ) -> Account:
     """One execution process's `Account`, which both workers build the same way.
 
-    `SwitchWorker` passes no `breakers`, since its pass alone runs and no
-    breaker refuses the kill switch.
+    `SwitchWorker` passes no `breakers`, since it sends no new order and no
+    breaker refuses the kill switch's pass or a start's cancel.
     """
     return Account(
         store=store,

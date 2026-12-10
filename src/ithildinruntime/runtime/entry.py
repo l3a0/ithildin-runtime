@@ -95,7 +95,7 @@ soon as the cause of an exit is fixed, as design.md's `#### Automatic restarts:
 the two components that keep on past their cap` says. A start past
 `runtime.units.EXECUTION_HALTED_PAST` restarts in a session, or on another boot
 than the session's first start of its instance, comes up halted, serving the
-kill switch alone, as `runtime/restarts.py` says. After 4, 5 or 6 a person
+kill switch and sending no new order, as `runtime/restarts.py` says. After 4, 5 or 6 a person
 starts the supervisor's unit again once the cause is fixed.
 """
 
@@ -566,7 +566,7 @@ def run_execution(
     Where a host's unit runs it, the start asks `runtime.restarts.start_halt`
     whether it comes up halted, once it has the plan and before it builds
     anything that sends, unless the run's stop is stored. A halted start runs
-    the kill switch's pass alone, as `_run_halted` says. Either way, the start
+    the kill switch's pass and sends no new order, as `_run_halted` says. Either way, the start
     stores its record once its loop serves the kill switch, timed from
     `started`, the unit's own start where the unit handed one in, or else from
     this call.
@@ -709,13 +709,13 @@ def _run_halted(
     record: Callable[[ReceiveLoop], None],
     stops: Path | None = None,
 ) -> int:
-    """Execution's start that came up halted past its restarts: the kill switch's pass alone.
+    """Execution's start that came up halted past its restarts: the kill switch's pass.
 
     It pages under `EXECUTION_HALTED` and runs `SwitchWorker`, which sends no
     new order and no plan's own cancel, on `deployment.switch_table`. Beside
-    its loop runs the start's lookups and its takeover of each send stage
-    whose runner is gone, as a trading start's does, so a lone leg an earlier
-    invocation or boot of this instance left is cancelled. Its loop
+    its loop runs the start's lookups and its takeover, as a trading start's
+    does, which reaches a send stage only where its result is already stored,
+    as `runtime/restarts.py` says. Its loop
     reads no queue, through `runtime.restarts.WatchQueue`, which hears the
     account's kill switch and the run's stop by reading their blobs, because a
     loop with no stage would delete every event of execution's queue that the
@@ -724,7 +724,8 @@ def _run_halted(
     """
     instance = instance_of(runner)
     scope = f"execution@{worker.deployment}" + (f"/{instance}" if instance else "")
-    worker.alerts.alarm(EXECUTION_HALTED(halted_words(scope, runner, reason), scope=scope))
+    words = halted_words(scope, runner, reason, worker.account)
+    worker.alerts.alarm(EXECUTION_HALTED(words, scope=scope))
     stages = {stage.name for stage in worker.table.stages}
     made = SwitchWorker(
         mode=worker.mode,

@@ -5,8 +5,8 @@
    start of its instance, and one whose boot record the store cannot create.
 2. Only a host's unit counts its restarts, so a backtest never halts.
 3. `run_execution` asks it once it has the plan, never after the run's stop,
-   and a halted start runs the kill switch's pass alone over a loop that reads
-   no queue, and pages.
+   and a halted start runs the kill switch's pass and the start's takeover over
+   a loop that reads no queue, and pages.
 4. Every start it checks stores its record once its loop serves the kill switch.
 5. `WatchQueue` hears a blob by its tag, and nothing else.
 """
@@ -109,6 +109,17 @@ def test_a_start_on_a_new_boot_with_no_local_state_comes_up_halted(kept, tmp_pat
 def test_a_start_with_no_count_comes_up_halted(kept) -> None:
     held, _ = kept
     assert halt(held, runner(None)) == "systemd handed it no count of its restarts"
+
+
+def test_a_halted_page_with_no_count_promises_no_takeover_and_names_the_pull() -> None:
+    """A runner missing a fact reads every claim as alive, so its start takes nothing over."""
+    made = runner(None)
+    assert not made.whole
+    words = restarts.halted_words("execution@ci/x", made, "no count", "acct1")
+    assert "only where the stage's send result is already stored, its own runner's facts" in words
+    assert "`ithildin switch pull --account acct1 --name halted-start`" in words
+    unnamed = restarts.halted_words("execution@ci", runner(4, container=None), "no name")
+    assert "`ithildin switch pull --account <account> --name halted-start` for each" in unnamed
 
 
 @pytest.mark.parametrize("container", [None, "ithildin-execution-0", "ithildin-risk-1", ""])
@@ -268,12 +279,13 @@ def test_a_start_past_its_limit_comes_up_halted_and_serves_the_kill_switch(
     assert "sends no new order and no plan's own cancel, serves the kill switch" in alarm.reason
     assert "systemctl reset-failed ithildin-execution@1" in alarm.reason
     assert "systemctl restart ithildin-execution@1" in alarm.reason
-    # A replaced VM's lone leg is reached by no takeover, so the page names the pull.
-    assert "cancels an accepted leg whose partner was not accepted" in alarm.reason
+    # The takeover reaches only some stages, so the page names the account's pull.
     assert (
-        "where the VM was replaced and a leg may rest unhedged, first pull the account's "
-        "kill switch" in alarm.reason
+        "cancels an accepted leg whose partner was not accepted only where the stage's send "
+        "result is already stored" in alarm.reason
     )
+    assert "where no instance trades and a leg may rest unhedged" in alarm.reason
+    assert "`ithildin switch pull --account acct1 --name halted-start`" in alarm.reason
     record = _start_record(worker)
     assert record.halted is not None and record.count == 4 and record.limit == 3
     assert record.started_at == STARTED and record.unit_time is True
@@ -371,6 +383,10 @@ def test_a_halted_starts_switch_builds_the_starts_takeover(tmp_path, monkeypatch
     assert built._account is seen.loop["kept"].handler._account
     assert built._runner is made and built._stops == stops
     assert built._strategies == worker.table.strategies
+    # Built for the plan's decisions and the run's day, as a trading start's is: with none, its
+    # takeover loops over nothing and cancels no lone leg.
+    assert built._decisions == tuple(d.at for d in _plan().decisions)
+    assert built._day == datetime(2026, 11, 30).date()
 
 
 def test_a_switch_worker_runs_its_start_beside_the_loop_and_ends_it_with_the_loop() -> None:
@@ -403,6 +419,69 @@ def test_a_switch_worker_runs_its_start_beside_the_loop_and_ends_it_with_the_loo
     finally:
         execution_worker._settle = original
     assert ended == [False] and settled == ["shadow1"]
+
+
+def test_a_switch_worker_tells_its_start_the_loop_ended_before_the_last_settle() -> None:
+    """A takeover step that would start after the loop's end, beside the last settle, does not."""
+    from ithildinruntime.runtime import execution_worker
+
+    entered, settling, done = threading.Event(), threading.Event(), threading.Event()
+    held: dict[str, object] = {}
+    seen: dict[str, bool] = {}
+
+    class Start:
+        def __call__(self, ending, pause) -> tuple[str, ...]:
+            held["ending"] = ending
+            entered.set()
+            settling.wait(5)
+            seen["start"] = ending()
+            done.set()
+            return ()
+
+    class Loop:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
+        def run(self) -> None:
+            # The loop ends only once the start is under way.
+            assert entered.wait(5)
+
+    def settle(account, name, step) -> None:
+        seen["settle"] = held["ending"]()  # type: ignore[operator]
+        settling.set()
+
+    made = object.__new__(execution_worker.SwitchWorker)
+    made.start = Start()
+    made.account, made._name, made._owner_step = None, "shadow1", "step"
+    original = execution_worker._settle
+    execution_worker._settle = settle
+    try:
+        made.run(Loop())  # type: ignore[arg-type]
+    finally:
+        execution_worker._settle = original
+    assert done.wait(5)
+    assert seen == {"settle": True, "start": True}
+
+
+def test_a_start_whose_loop_ended_before_it_served_runs_nothing() -> None:
+    from ithildinruntime.runtime import execution_worker
+
+    called: list[str] = []
+    ending = threading.Event()
+    ending.set()
+
+    class Loop:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
+    execution_worker._run_start(
+        lambda ended, pause: called.append("start") or (),  # type: ignore[arg-type]
+        None,  # type: ignore[arg-type]
+        "step",
+        Loop(),  # type: ignore[arg-type]
+        ending,
+    )
+    assert called == []
 
 
 def test_a_halted_start_refuses_a_loop_over_another_storage(tmp_path, monkeypatch) -> None:
