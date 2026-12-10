@@ -559,8 +559,26 @@ class ExecutionWorker:
         _settle(self.account, self._name, self._owner_step)
 
 
+def _pull_owed(account: Account) -> None:
+    """Make each pull of the kill switch still owed, where no recover or sync pass will.
+
+    A pull that does not land pages on its own. No halt follows to carry its words, so
+    they go to the host's journal, as does any fault of the pull, and the caller goes on.
+    """
+    try:
+        words = account.pull_owed(account.view(lambda: None), lambda: None)
+    except Halt as halt:
+        words = halt.reason
+    except Exception as error:
+        told = "".join(traceback.format_exception(error))
+        sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
+        return
+    if words:
+        sys.stderr.write(f"execution made no pull still owed: {words.strip()}\n")
+
+
 def _run_start(
-    start: StartSettle,
+    start: StartSettle | None,
     account: Account,
     owner_step: str,
     loop: ReceiveLoop,
@@ -569,10 +587,10 @@ def _run_start(
 ) -> None:
     """Run a start's lookups and takeovers once the loop has started, and page any fault.
 
-    Both `ExecutionWorker` and a halted `SwitchWorker` run it, so the rule lives once.
-    A halted start passes `pulls_first`, so each pull of the kill switch still owed is
-    made before its lookups, since no recover or sync pass follows it. A pull that does
-    not land pages on its own, and a journal that cannot be read pages its outage.
+    Both `ExecutionWorker` and `SwitchWorker` run it, so the rule lives once. A
+    `SwitchWorker` passes `pulls_first`, so each pull of the kill switch still owed is
+    made before any lookups, since no recover or sync pass runs beside it, and passes
+    no start where it was built with none.
     """
     while not loop.wait_started(1.0):
         if ending.is_set():
@@ -580,10 +598,9 @@ def _run_start(
     if ending.is_set():
         return
     if pulls_first:
-        try:
-            account.pull_owed(account.view(lambda: None), lambda: None)
-        except Halt as halt:
-            sys.stderr.write(f"execution's start made no pull still owed: {halt.reason}\n")
+        _pull_owed(account)
+    if start is None:
+        return
     try:
         faults = start(ending.is_set, ending.wait)
     except Exception as error:
@@ -642,10 +659,11 @@ class SwitchWorker:
     and takeover, as `ExecutionWorker` does, beside the loop once it serves
     the kill switch, and starts no step once the loop has ended. The takeover
     sends no new order, and its only cancel keeps a pair whole. No recover
-    or sync pass follows a halted start, so before its lookups it makes each
-    pull of the kill switch still owed for an order or fill the platform did
-    not send. `caller` is as `ExecutionWorker` takes it, and only a process
-    given one pulls, as `execution.outside_pull` says.
+    or sync pass runs beside it, so once its loop serves the kill switch it
+    makes each pull of the kill switch still owed for an order or fill the
+    platform did not send, before any lookups. `caller` is as
+    `ExecutionWorker` takes it, and only a process given one pulls, as
+    `execution.outside_pull` says.
     """
 
     def __init__(
@@ -748,17 +766,17 @@ class SwitchWorker:
     def run(self, loop: ReceiveLoop) -> None:
         """Run the loop to its end, then store what the journal still lacks, as execution does.
 
-        Where the start is built, it runs on a thread of its own once the loop
-        serves the kill switch, and starts no step once the loop has ended.
+        Once the loop serves the kill switch, a thread of its own makes each
+        pull still owed and then, where the start is built, runs the start,
+        which starts no step once the loop has ended.
         """
         ending = threading.Event()
-        if self.start is not None:
-            threading.Thread(
-                target=_run_start,
-                args=(self.start, self.account, self._owner_step, loop, ending, True),
-                name="execution-start",
-                daemon=True,
-            ).start()
+        threading.Thread(
+            target=_run_start,
+            args=(self.start, self.account, self._owner_step, loop, ending, True),
+            name="execution-start",
+            daemon=True,
+        ).start()
         try:
             loop.run()
         finally:

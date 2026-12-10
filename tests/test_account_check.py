@@ -1095,7 +1095,63 @@ def test_a_halted_start_whose_journal_cannot_be_read_goes_on_to_its_lookups(caps
 
     _run_start(start, made.account, "step", Loop(), threading.Event(), True)  # type: ignore[arg-type]
     assert looked == [True]
-    assert "execution's start made no pull still owed" in capsys.readouterr().err
+    assert "execution made no pull still owed" in capsys.readouterr().err
+
+
+def test_a_halted_start_whose_pull_does_not_land_writes_its_words_and_goes_on(capsys) -> None:
+    """No halt follows to carry the words, and the page may not have been sent."""
+    import threading
+
+    from ithildinruntime.runtime.execution_worker import _run_start
+
+    made, name = owing()
+    key = kill_switch_key(ACCOUNT)
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key:
+            raise StoreError(key, "503 SlowDown")
+
+    made.store.before = refuse
+    looked: list[bool] = []
+
+    class Loop:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
+    def start(ending, wait) -> tuple[str, ...]:
+        looked.append(True)
+        return ()
+
+    _run_start(start, made.account, "step", Loop(), threading.Event(), True)  # type: ignore[arg-type]
+    assert looked == [True] and pulls(made) == []
+    told = capsys.readouterr().err
+    assert "execution made no pull still owed" in told and name in told
+
+
+def test_a_halted_start_whose_pull_raises_goes_on_to_its_lookups(capsys, monkeypatch) -> None:
+    import threading
+
+    from ithildinruntime.runtime.execution_worker import _run_start
+
+    made, _ = owing()
+
+    def broken(view, report) -> str:
+        raise RuntimeError("a bug in the pull")
+
+    monkeypatch.setattr(made.account, "pull_owed", broken)
+    looked: list[bool] = []
+
+    class Loop:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
+    def start(ending, wait) -> tuple[str, ...]:
+        looked.append(True)
+        return ()
+
+    _run_start(start, made.account, "step", Loop(), threading.Event(), True)  # type: ignore[arg-type]
+    assert looked == [True]
+    assert "| RuntimeError: a bug in the pull" in capsys.readouterr().err
 
 
 def refusing(made: RecoverWorld):

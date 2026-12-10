@@ -719,7 +719,8 @@ def _run_halted(
     new order and no plan's own cancel, on `deployment.switch_table`. Beside
     its loop runs the start's lookups and its takeover, as a trading start's
     does, which reaches a send stage only where its result is already stored,
-    as `runtime/restarts.py` says. Its loop
+    as `runtime/restarts.py` says, after each pull of the kill switch still
+    owed. Its loop
     reads no queue, through `runtime.restarts.WatchQueue`, which hears the
     account's kill switch and the run's stop by reading their blobs, because a
     loop with no stage would delete every event of execution's queue that the

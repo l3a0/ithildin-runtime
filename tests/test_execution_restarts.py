@@ -494,6 +494,55 @@ def test_a_switch_worker_runs_its_start_beside_the_loop_and_ends_it_with_the_loo
     assert ended == ["pulled", False] and settled == ["shadow1"]
 
 
+def test_a_switch_worker_with_no_start_still_makes_each_pull_still_owed() -> None:
+    """Execution whose strategy files do not load runs no recover, sync pass or start."""
+    from ithildinruntime.runtime import execution_worker
+
+    made_pulls: list = []
+    pulled = threading.Event()
+
+    class Owed(_Owed):
+        def pull_owed(self, view, report) -> str:
+            words = super().pull_owed(view, report)
+            pulled.set()
+            return words
+
+    class Loop:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
+        def run(self) -> None:
+            assert pulled.wait(5), "the worker made no pull still owed while the loop served"
+
+    made = object.__new__(execution_worker.SwitchWorker)
+    made.start = None
+    made.account, made._name, made._owner_step = Owed(made_pulls), "shadow1", "step"
+    original = execution_worker._settle
+    execution_worker._settle = lambda account, name, step: None
+    try:
+        made.run(Loop())  # type: ignore[arg-type]
+    finally:
+        execution_worker._settle = original
+    assert made_pulls == ["pulled"]
+
+
+def test_a_trading_start_leaves_its_pulls_to_recover() -> None:
+    """An `ExecutionWorker`'s recover and sync thread make its pulls, so its start does not."""
+    from ithildinruntime.runtime import execution_worker
+
+    looked: list = []
+
+    class Loop:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
+    made = object.__new__(execution_worker.ExecutionWorker)
+    made.start = lambda ending, wait: looked.append("looked") or ()
+    made.account, made._owner_step = _Owed(looked), "step"
+    made._start(Loop(), threading.Event())  # type: ignore[arg-type]
+    assert looked == ["looked"]
+
+
 def test_a_switch_worker_tells_its_start_the_loop_ended_before_the_last_settle() -> None:
     """A takeover step that would start after the loop's end, beside the last settle, does not."""
     from ithildinruntime.runtime import execution_worker

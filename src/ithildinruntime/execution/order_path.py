@@ -1664,8 +1664,8 @@ class OrderPath:
             except Halt as halt:
                 said.append(halt.reason)
         # Each row kept owes a pull of the kill switch, made at once, as `outside_pull` says. A
-        # lookup that journaled no row pulls nothing here, and recover, the close and the sync
-        # thread pull whatever is still owed.
+        # lookup that journaled no row pulls nothing here, and recover, the close, the sync
+        # thread and the kill switch's own worker pull whatever is still owed.
         try:
             pulled = "" if after is None else self._shared.pull_owed(after, self._report)
         except Outage as outage:
