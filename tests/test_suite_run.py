@@ -1255,6 +1255,9 @@ MOVED = "so a paging rule broke or a row was booked between the reads"
         (SAME, SAME, True, "3 rows in pages of 1 and 3 read whole, the same"),
         # Both whole and different, by a row or by the order of the rows.
         ((["a", "c"], True), SAME, False, "2 rows in pages of 1 and 3 read whole, not the same"),
+        # A read in pages that stops after one page and says it is whole, as a cursor that
+        # ends paging early shows, is measured by the whole read's rows.
+        ((["a"], True), SAME, False, "1 rows in pages of 1 and 3 read whole, not the same"),
         (
             (["b", "a", "c"], True),
             SAME,
