@@ -536,8 +536,12 @@ def test_a_store_down_for_the_read_and_the_journal_pages_once_more_and_writes_no
 def test_a_slow_read_of_the_brokers_clock_is_named_in_the_halt_on_slow_passes(
     broker: tuple[int, ...], store: tuple[int, ...]
 ) -> None:
-    """The halt names the longest broker's time and storing's time apart, over every pass."""
+    """The halt names the longest broker's time and storing's time apart, over every pass.
+
+    The lease's renewal takes a second on each pass, which neither figure counts.
+    """
     world = World()
+    lease = account_lease_key(WORLD_ACCOUNT)
     real_clock, real_keep = world.broker.clock, world.clocks
     passes = {"clock": 0, "keep": 0}
 
@@ -555,6 +559,12 @@ def test_a_slow_read_of_the_brokers_clock_is_named_in_the_halt_on_slow_passes(
 
     world.broker.clock = clock  # type: ignore[method-assign]
     world.clocks = keep  # type: ignore[assignment]
+
+    def renewing(n: int, op: str, key: str) -> None:
+        if key == lease:
+            world.clock.elapsed += 1
+
+    world.store.before = renewing
     with pytest.raises(Halt, match="were not all read in one pass") as halted:
         world.send()
     # Each case's longest time falls on the first pass or the second, so both must run.

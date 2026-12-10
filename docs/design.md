@@ -2337,7 +2337,7 @@ Five rules keep a day of decisions safe.
       clock, would miss a pause, which stops the monotonic clock too, so it
       runs before every new order, and the price is one request an order. It
       runs on the pass of checks right before the call, and a read that takes
-      that pass past 5 seconds makes the pass again. So the read's own storing, retried up to its deadline, is the only store work between the read and the call, and a
+      that pass past 5 seconds makes the pass again. So the read's own storing, each of its calls retried up to its deadline, is the only store work between the read and the call, and a
       pause of the VM during that storing is the one stretch no check sees. A
       time outside the window journals the order `Abandoned` as a
       `ClockFault`, with no `quote_aged` hold, and the stage's end abandons

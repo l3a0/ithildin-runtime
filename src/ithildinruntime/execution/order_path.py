@@ -42,15 +42,15 @@ switch judge no reading, because they read the clock only to stamp an entry.
 
 **No new order goes out on a clock the broker has not vouched for just before
 it.** Step 8 reads the broker's clock on the pass of checks it is about to
-count, after the lease's renewal, so the read's own storing, retried up to its
-deadline, is the only store work between the read and the call, and a read that
-takes the pass past `_PASS` makes the pass again. It stores the read before it
-is judged, and raises `ClockFault` where the broker's time lies outside the
-platform's send and receive times widened by `core.BROKER_TOLERANCE` on each
-side, so the order is journaled `abandoned` and the decision halts with no
-`quote_aged` hold. A cancel and the kill switch never read the broker's clock.
-docs/architecture/06-runtime.md's `#### The broker's clock before each new
-order` carries the reasoning.
+count, after the lease's renewal, so the read's own storing, each of its calls
+retried up to its deadline, is the only store work between the read and the
+call, and a read that takes the pass past `_PASS` makes the pass again. It
+stores the read before it is judged, and raises `ClockFault` where the broker's
+time lies outside the platform's send and receive times widened by
+`core.BROKER_TOLERANCE` on each side, so the order is journaled `abandoned` and
+the decision halts with no `quote_aged` hold. A cancel and the kill switch
+never read the broker's clock. docs/architecture/06-runtime.md's `#### The
+broker's clock before each new order` carries the reasoning.
 
 The account's lease, which `execution/lease.py` holds, wraps those steps. `send`
 reads the journal, then takes the lease, and journals a takeover where one is
@@ -3109,8 +3109,7 @@ class OrderPath:
         shared, name = self._shared, cleared.name
         tries = shared.patience.tries(self._report, cleared.last.at)
         # The longest the broker took to answer its clock, and the longest its read took to
-        # store, on any pass, which a halt on passes too slow names apart, so a slow broker
-        # is not read as a slow store, nor a slow store as a slow broker.
+        # store, on any pass, which a halt on passes too slow names apart.
         answer = store = None
         while True:
             tries.waited, began = False, shared.clock.monotonic()
