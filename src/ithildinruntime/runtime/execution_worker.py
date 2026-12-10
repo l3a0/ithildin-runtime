@@ -583,7 +583,8 @@ class SwitchWorker:
     loop that keeps this pass runs no stage either, as #307 asks. It builds the
     account and the pass as `ExecutionWorker` does, over the same broker the
     mode builds, with shadow's faults read leniently so a drill stops no
-    cancel. Its parts come from what does not need the files.
+    cancel, and with no breakers, since the kill switch never meets a refusal.
+    Its parts come from what does not need the files.
 
     1. `decisions` and `closed` come from the plan the deployment's schedules
        and the session table give the run, which `runtime.entry` builds and

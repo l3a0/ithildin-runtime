@@ -261,6 +261,37 @@ def test_a_malformed_strategy_file_halts_new_orders_and_its_switch_still_cancels
     assert alarms.reasons == []
 
 
+def test_execution_with_no_table_builds_no_breaker_so_a_store_that_gives_up_pages_none() -> None:
+    """Only the kill switch's pass runs, which never meets a refusal, so no breaker is built.
+
+    A breaker there would page that execution reads the store once each 60 seconds
+    until it answers, and nothing in this process would ever make that read.
+    """
+    made = SendWorld(CLOSES)
+    made.ready(DECIDED, {CHAN: {GLD: 3, USO: -5}})
+    worker = SwitchWorker(
+        mode=Mode.SHADOW,
+        store=made.store,  # type: ignore[arg-type]
+        storage=made.storage(),
+        account=ACCOUNT,
+        clock=made.clock,  # type: ignore[arg-type]
+        alerts=made.alarms,
+        retry=made.retry,
+        pause=made.clock.wait,
+        deployment=DEPLOYMENT,
+        run=made.run,
+        release=made.release,
+        hashes={},
+        stress_moves=STRESS_MOVES,
+        measured=False,
+        decisions=(DECIDED,),
+        closed=False,
+    )
+    # The store's breaker counts through the account's patience, and here nothing counts.
+    assert worker.account._held().patience._count is None
+    assert not [alarm for alarm in made.alarms.alarms if "breaker" in alarm.reason]
+
+
 def test_execution_with_no_table_settles_its_account_once_its_loop_ends(monkeypatch) -> None:
     """What the journal still lacks is stored at the end, as execution's own worker does."""
     from ithildinruntime.runtime import execution_worker
