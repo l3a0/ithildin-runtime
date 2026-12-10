@@ -93,6 +93,8 @@ run "one_difference_found_outside_an_apply_of_its_root_pages" {
       && aws_cloudwatch_metric_alarm.found.statistic == "Sum"
       && aws_cloudwatch_metric_alarm.found.threshold == 1
       && aws_cloudwatch_metric_alarm.found.datapoints_to_alarm == 1
+      && aws_cloudwatch_metric_alarm.found.period == 3600
+      && aws_cloudwatch_metric_alarm.found.evaluation_periods == 6
       && aws_cloudwatch_metric_alarm.found.comparison_operator == "GreaterThanOrEqualToThreshold"
       && aws_cloudwatch_metric_alarm.found.treat_missing_data == "notBreaching"
       && aws_cloudwatch_metric_alarm.found.alarm_actions == toset(["arn:aws:sns:us-east-1:000000000000:ithildin-shadow-alarms"])
@@ -120,8 +122,8 @@ run "each_page_names_the_report_and_its_runbook_row" {
     condition = (
       endswith(aws_cloudwatch_metric_alarm.found.alarm_description, "Runbook: docs/halts-and-drills.md, A drift check found a difference")
       && strcontains(aws_cloudwatch_metric_alarm.found.alarm_description, "outside an apply of the root it sits in")
-      && strcontains(aws_cloudwatch_metric_alarm.found.alarm_description, "The run that paged wrote its report in the hour before this page.")
-      && !strcontains(aws_cloudwatch_metric_alarm.silent.alarm_description, "the run that paged")
+      && strcontains(aws_cloudwatch_metric_alarm.found.alarm_description, "Read it from an hour before this page.")
+      && !strcontains(aws_cloudwatch_metric_alarm.silent.alarm_description, "an hour before this page")
       && endswith(aws_cloudwatch_metric_alarm.silent.alarm_description, "Runbook: docs/halts-and-drills.md, A scheduled check's result is missing past its bound")
     )
     error_message = "A drift page names the wrong runbook row."

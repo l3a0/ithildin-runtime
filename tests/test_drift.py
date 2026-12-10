@@ -702,8 +702,8 @@ def test_a_failed_call_is_no_result_and_sends_no_ran(verb, error, summary, tmp_p
     assert "123456789012" not in outcome.summary
     assert SECRET_VALUE not in outcome.summary
     # The tool's own error reaches the account's report, where the report could be written.
-    if verb not in {"create-log-stream", "put-log-events", "put-metric-data"}:
-        assert any(SECRET_VALUE in line for line in fake.report)
+    written = verb not in {"create-log-stream", "put-log-events", "put-metric-data"}
+    assert any(SECRET_VALUE in line for line in fake.report) is written
 
 
 def test_a_partial_run_still_sends_the_differences_it_found(tmp_path) -> None:

@@ -63,20 +63,20 @@ locals {
   prefix = "ithildin-${local.environment}"
   region = "arn:aws:%s:us-east-1:${local.account_id}"
 
-  first   = "Read first: the CloudWatch log group ${local.log_group}, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, and any lock older than three hours"
+  first   = "Read first: the CloudWatch log group ${local.log_group}, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with the tool's output"
   runbook = "Runbook: docs/halts-and-drills.md, A drift check found a difference"
   pages = {
     silent = {
       lines = [
         "${local.environment}: the drift check reported no complete run for ${local.timing.bound_hours} hours. A run that could not read a root, was refused a read, or failed a plan reports none, and GitHub may have dropped or turned off the schedule.",
-        "Run first: gh run list --workflow drift.yml --limit 5, then read the newest failed run's log, which names the root it could not compare. ${local.first}.",
+        "Run first: gh run list --workflow drift.yml --limit 5, then read the newest failed run's summary, which says what stopped it. ${local.first}.",
         "Runbook: docs/halts-and-drills.md, A scheduled check's result is missing past its bound",
       ]
     }
     found = {
       lines = [
         "${local.environment}: the drift check found a difference between infra/ and what the account holds, outside an apply of the root it sits in.",
-        "${local.first}. The run that paged wrote its report in the hour before this page.",
+        "${local.first}. Read it from an hour before this page.",
         local.runbook,
       ]
     }
