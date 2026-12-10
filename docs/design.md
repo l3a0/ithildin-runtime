@@ -2154,7 +2154,8 @@ What each process does follows.
    starts on it. Workers the machine released earlier in the session run on
    with no supervisor and may send orders, so the supervisor's alarm says to
    pull the kill switch at once and clear it once a start of the supervisor's
-   unit succeeds and writes the day's plan. The pull's output says whether
+   unit writes the local release file again, which a start that fails leaves
+   as it was. The pull's output says whether
    anything served it, and the alarm gives the owner's step. The process
    serves the switch on a host only where its own read of the files fails and the
    supervisor's did not. [#661](https://github.com/l3a0/ithildin-runtime/issues/661)

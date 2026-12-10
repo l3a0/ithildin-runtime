@@ -543,7 +543,8 @@ def test_the_supervisor_alarms_naming_the_file_and_ends_with_6(
         "workers this machine released earlier in the session run on with no supervisor and "
         "may send orders. So pull the kill switch at once with `ithildin switch pull --account "
         f"{account} --name strategy-unloaded` and a reason saying it ends once a start of the "
-        "supervisor's unit succeeds and writes the day's plan, and clear it then with "
+        "supervisor's unit writes the local release file again, which a start that fails leaves "
+        "as it was, and clear it then with "
         f"`ithildin switch clear --account {account} --name strategy-unloaded --reason <why>`, "
         "which on paper waits until the owner has read a passing record of the `named-pulls` "
         "drill. The pull's output says whether anything served it" in alarm.reason
