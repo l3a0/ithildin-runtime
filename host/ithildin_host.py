@@ -607,7 +607,8 @@ def down(state: Mapping[str, str], keeps: Iterable[int]) -> bool:
     the stop timer or a person, leaves the unit inactive rather than failed, so
     neither is down. The supervisor is the one exception: a person's stop of it
     mid-session ends it on exit 7, which its unit restarts on a crash, so that stop
-    reads as down and halts the run, which fails safe. A unit whose state systemd
+    reads as down and reaches the cap, as any other down instance does, which
+    fails safe. A unit whose state systemd
     would not give is down, because nothing shows it runs.
     """
     if not state:
