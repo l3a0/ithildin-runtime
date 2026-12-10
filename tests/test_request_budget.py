@@ -693,7 +693,7 @@ def test_9_no_wait_outlasts_the_seconds_the_call_has_left(share: Share, moves: b
     assert all(wait + room <= CALL_DEADLINE for wait in clock.waits)
 
 
-# 10. The budget never holds back a request of the kill switch's pass.
+# 10. The budget never holds back a cancel of the kill switch's pass, and each waits one refill.
 
 
 @pytest.mark.parametrize("fault", [None, "lose_answer", "lose_request", "lose_confirmation"])
@@ -742,6 +742,64 @@ def test_10_a_real_pass_from_empty_buckets_holds_back_nothing_and_waits_one_refi
     assert clock.waits and max(clock.waits) <= 60 / instance_share(3).reserve
     # At the table's figures the whole pass ends inside the 2 minutes a cancel may stay pending.
     assert clock.elapsed < CANCEL_LIMIT.total_seconds()
+
+
+@pytest.mark.parametrize("held_back", [False, True])
+def test_10_a_lost_cancel_whose_lookup_the_budget_holds_back_is_sent_no_more(
+    monkeypatch, held_back: bool
+) -> None:
+    """The broker loses the first leg's first cancel, and the lookup after it may be held back.
+
+    Answered, the lookup leads to the cancel sent again and the pass done. Held back, the
+    cancel stays pending and no pass sends it again, as the pass section's price says.
+    """
+    from ithildinruntime.execution.brokers.faults import CancelFault
+    from tests.test_kill_switch import faulted, passed, pull, switch
+
+    made = faulted(CancelFault.LOSE_REQUEST)
+    pull(made)
+    shared = budget(Clock(AT), instance_share(3))
+    take = shared.take
+    sent: list[str] = []
+
+    def watched(name: str, left: float, *, moves: bool) -> None:
+        if held_back and name == "lookup" and sent == ["cancel_order"]:
+            sent.append("held")
+            raise HeldBack("the orders bucket had no token")
+        if name == "cancel_order":
+            sent.append(name)
+        take(name, left, moves=moves)
+
+    shared.take = watched  # type: ignore[method-assign]
+    fault = simulated.SimulatedBroker._cancel_fault
+    lost: list[object] = []
+
+    def once(self: simulated.SimulatedBroker, order: object, now: object) -> object:
+        found = fault(self, order, now)  # type: ignore[arg-type]
+        if found is CancelFault.LOSE_REQUEST:
+            lost.append(found)
+            return found if len(lost) == 1 else None
+        return found
+
+    monkeypatch.setattr(simulated.SimulatedBroker, "_cancel_fault", once)
+
+    def brokers(at: object) -> simulated.SimulatedBroker:
+        broker = made.broker()
+        broker._budget = shared
+        return broker
+
+    stage = switch(made, brokers=brokers)
+    results = [passed(stage) for _ in range(3)]
+    if held_back:
+        assert results == [False, False, False]
+        assert sorted(made.states().values()) == ["CancelSent", "Cancelled"]
+        # The leg's one cancel, then the other leg's, and none sent again after the lookup.
+        assert sent == ["cancel_order", "held", "cancel_order"]
+    else:
+        assert results[0] is True
+        assert list(made.states().values()) == ["Cancelled", "Cancelled"]
+    text = BUILDING_BLOCKS.read_text()
+    assert "A lookup that fails leaves the cancel pending and sends it no more" in text
 
 
 def test_10_the_figures_the_doc_quotes_for_a_pass() -> None:

@@ -1698,7 +1698,7 @@ A submit has no such rule on orders, because the reads it would push aside have 
 | A takeover | `execution.order_path:OrderPath.take_over`, `execution.order_path:OrderPath._takeover` | The reserve |
 | A settle of a pair's leg in doubt before its partner's cancel | `execution.send:SendStage._settle_partner` | The reserve |
 
-A caller marked for the reserve sends each submit and cancel there. Its reads take a reserve token where one is held, and otherwise draw on orders, as the shares table above says.
+A caller marked for the reserve sends each cancel there, and none of them submits an order. Its reads take a reserve token where one is held, and otherwise draw on orders, as the shares table above says.
 
 Each request that leaves takes a token, so each page of a paged read takes one and so does a read of the broker's clock. The simulated broker answers each list in one page, so it takes one token a call. The table below gives what each caller asks of the broker at one page a list, a row to each group of requests.
 
@@ -1749,6 +1749,8 @@ The kill switch's pass gives two guarantees, whatever the number of open orders.
 1. The budget never holds back a cancel of the pass.
 2. Each cancel waits at most one refill of the reserve, 3.75 seconds at three instances, from an empty reserve too. A pull often follows a restart, and the buckets are empty at a process's first request.
 
+This doc proposes these two guarantees in place of a count of the pass's requests, as [How long a pass takes](#how-long-a-pass-takes) explains.
+
 Two rules of the code make both true.
 
 1. Cancels go out one at a time under the account's lease, so at most one cancel waits on the reserve at a time. A second thread's cancel finds the lease held and stops there, before it asks the budget for a token. Without the lease, two cancels sent at once on an empty reserve at three instances leave the second held back.
@@ -1768,7 +1770,7 @@ The pass's reads and lookups take a reserve token where one is held, and otherwi
 
 The number of open orders sets how long the pass takes, not whether its cancels leave. A pass over more orders, or beside a sync thread reading back to back, sends its later cancels later, since each read and each cancel waits its turn. The pull's own deadline is 2 minutes after the pull, or the day's cancel cutoff where that comes first. It happens to share its 2 minutes with `CANCEL_LIMIT`, how long one cancel may stay pending, and the two are separate limits. The price is a pass whose last cancel leaves after the pull's deadline. Then the page that execution has not journaled its cancels done within the deadline fires, and a person cancels what still rests at the broker's site.
 
-A cancel's own limit counts from its first `cancel` entry since the order last left `CancelSent`, and a cancel sent again does not reset it. So the number of other open orders adds nothing to it. Where the broker loses a cancel's answer, though, the lookup and the cancel sent again wait their turn inside it, and the lookup can wait on a busy orders bucket. So the budget can delay a cancel sent again past that limit, which then halts the run as for any cancel whose answer is lost.
+A cancel's own limit, 2 minutes, counts from its first `cancel` entry since the order last left `CancelSent`, and a cancel sent again does not reset it. So the number of other open orders adds nothing to it. Where the broker loses a cancel's answer, the pass looks the order up before it sends the cancel again. A lookup that fails leaves the cancel pending and sends it no more, in this pass or a later one, and the budget holding the lookup back is one way it fails. The pass then says nothing more of that order until the cancel's limit passes, when it pages, the run halts, and a person cancels the order at the broker's site, as for any cancel whose answer is lost and never settled.
 
 This doc proposes that the pass is held to the two guarantees rather than to a count of its requests over the most open orders the hard caps allow. A count has to follow the orders open, the answers the broker loses, a takeover of the lease that fails and is tried again before each later cancel, and how busy the orders bucket is, and two counts written so far each missed one of those. A cancel by the broker's id for a row the journal does not hold is beyond the journal's count, and its own deadline pages too.
 
