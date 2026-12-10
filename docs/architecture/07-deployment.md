@@ -1619,7 +1619,7 @@ The drift check compares each account with the code in `infra/` and pages the ow
 4. The next scheduled run after an apply is the check after the apply. It usually comes within 15 minutes, though GitHub can delay or drop a scheduled run, and the alarm on a missing result covers a run that never comes.
 5. It compares each VM group's launch template version, each VM's version and the template's newest version with the version the code makes, so a rollback that left the template ahead of the group is found, as [Why the group's template changes only when its refresh succeeds](#why-the-groups-template-changes-only-when-its-refresh-succeeds) says.
 6. It writes each difference, by address and action and never by value, to the log group `/ithildin/<environment>/drift` in that account, which keeps it 30 days. On a failure it also writes there the last lines of the failing tool's output or error as the tool printed them, or of the traceback where a tool's answer could not be read, which can name an ARN or an account. The job's public summary carries counts alone. This doc proposes that the report is read in the account alone, which [#481](https://github.com/l3a0/ithildin-runtime/issues/481) puts to the owner.
-7. It sends `Differences` on every run that reaches its report, and `Ran` only once every root was compared. An alarm on `Differences` pages that a difference was found, and an alarm on `Ran` that reads a missing value as breaching pages when no complete run has landed within `bound_hours`, 24 hours today. Each page is fixed text that names the log group, so it carries nothing the report holds.
+7. It sends `Differences` on every run that reaches its report, before it writes the report, so a report that cannot be written still pages, and `Ran` only once every root was compared. An alarm on `Differences` pages that a difference was found, and an alarm on `Ran` that reads a missing value as breaching pages when no complete run has landed within `bound_hours`, 24 hours today. Each page is fixed text that names the log group, so it carries nothing the report holds.
 8. The job fails only when it has no result. A found difference pages through its alarm and leaves the job green, so GitHub does not mail a failure every 15 minutes until the difference is put right.
 
 The figure below is a C4 dynamic diagram of one run in one environment.
@@ -1637,8 +1637,9 @@ sequenceDiagram
         W->>S: reads the root's state and whether a lock is held
         W->>A: plans the root with -lock=false and reads its VM versions
     end
+    W->>C: sends Differences
     W->>C: writes the report to /ithildin/#lt;environment#gt;/drift
-    W->>C: sends Differences, and Ran once every root was compared
+    W->>C: sends Ran once every root was compared
     C-->>C: pages on a difference, or on no Ran within the bound
 ```
 

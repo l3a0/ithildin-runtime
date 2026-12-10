@@ -28,7 +28,8 @@ write only its own report and its two metrics. A run does five things.
    not be read, which can name an ARN or an account.
 5. Only once it compared every root does it send `Ran`, which the silent alarm counts. It
    sends `Differences`, the number of differences found outside an apply of the root they
-   sit in, which the found
+   sit in, before it writes the report, so a report that cannot be written still lets the
+   found
    alarm pages on. A run that could not compare a root sends no `Ran`, and once the bound
    in `infra/drift.json` passes with none, the silent alarm pages.
 
@@ -86,6 +87,11 @@ LOCK_AGE = timedelta(hours=3)
 # What a tool's answer raises when it is not the shape the check reads, such as output
 # that is not JSON or a time with no zone. Each one ends the run as no result.
 UNREADABLE = (ValueError, KeyError, TypeError, AttributeError)
+
+
+def tail(text: str) -> list[str]:
+    """The last 40 lines of a tool's output or a traceback, indented under a no-result line."""
+    return [f"  {line}" for line in text.splitlines()[-40:]]
 
 
 class Root(NamedTuple):
@@ -478,12 +484,12 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
     except UNREADABLE:
         failed = "GitHub's answer on the runs of infra.yml could not be read"
         lines.append(f"No result: {failed}")
-        lines.extend(f"  {line}" for line in traceback.format_exc().splitlines()[-40:])
+        lines.extend(tail(traceback.format_exc()))
         commit = ""
     except NoResult as error:
         failed = str(error.args[0])
         lines.append(f"No result: {failed}")
-        lines.extend(f"  {line}" for line in "".join(error.args[1:]).splitlines()[-40:])
+        lines.extend(tail("".join(error.args[1:])))
         commit = ""
     if not failed:
         for root in ROOTS[environment]:
@@ -494,12 +500,12 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
             except UNREADABLE as error:
                 failed = f"{root.name}: a tool's answer could not be read, {type(error).__name__}"
                 lines.append(f"No result: {failed}")
-                lines.extend(f"  {line}" for line in traceback.format_exc().splitlines()[-40:])
+                lines.extend(tail(traceback.format_exc()))
                 break
             except NoResult as error:
                 failed = str(error.args[0])
                 lines.append(f"No result: {failed}")
-                lines.extend(f"  {line}" for line in "".join(error.args[1:]).splitlines()[-40:])
+                lines.extend(tail("".join(error.args[1:])))
                 break
             compared += 1
             root_applying = root.name in in_flight or found.locked

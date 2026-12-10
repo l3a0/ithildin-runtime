@@ -579,6 +579,12 @@ def test_a_difference_is_counted_though_the_report_cannot_be_written(tmp_path) -
     assert fake.metrics == {"Differences": 1}
 
 
+def test_a_failure_keeps_the_last_40_lines_of_what_the_tool_printed() -> None:
+    printed = "\n".join(f"line {n}" for n in range(50))
+    assert drift.tail(printed) == [f"  line {n}" for n in range(10, 50)]
+    assert drift.tail("one line") == ["  one line"]
+
+
 def test_a_traceback_longer_than_40_lines_keeps_its_last_40(monkeypatch, tmp_path) -> None:
     # An error whose message runs to 50 lines makes a traceback longer than the cut.
     message = "\n".join(f"line {n}" for n in range(50))
@@ -674,6 +680,9 @@ def test_a_failed_call_is_no_result_and_sends_no_ran(verb, error, summary, tmp_p
     assert not [v for v in GIVEN.values() if v in outcome.summary]
     assert "123456789012" not in outcome.summary
     assert SECRET_VALUE not in outcome.summary
+    # The tool's own error reaches the account's report, where the report could be written.
+    written = verb not in {"create-log-stream", "put-log-events", "put-metric-data"}
+    assert any(SECRET_VALUE in line for line in fake.report) is written
 
 
 def test_a_partial_run_still_sends_the_differences_it_found(tmp_path) -> None:
