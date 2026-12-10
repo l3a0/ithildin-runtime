@@ -203,13 +203,16 @@ run "each_page_reaches_the_push_destination_through_the_route_role_under_its_bou
 
   assert {
     condition = alltrue([for k, r in aws_cloudwatch_event_rule.page :
-      jsondecode(r.event_pattern).resources == ["arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-shadow-drift-${k}"]
-      && jsondecode(r.event_pattern).detail == { state = { value = ["ALARM"] } }
-      && jsondecode(r.event_pattern).source == ["aws.cloudwatch"]
-      && jsondecode(r.event_pattern)["detail-type"] == ["CloudWatch Alarm State Change"]
+      jsondecode(r.event_pattern) == {
+        source        = ["aws.cloudwatch"]
+        "detail-type" = ["CloudWatch Alarm State Change"]
+        resources     = ["arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-shadow-drift-${k}"]
+        detail        = { state = { value = ["ALARM"] } }
+      }
       && (r.state == null || r.state == "ENABLED")
+      && r.is_enabled != false
     ])
-    error_message = "A drift rule carries another alarm's change, or a change to a state other than ALARM."
+    error_message = "A drift rule is disabled, or carries a change other than its own alarm's move to ALARM from CloudWatch."
   }
 
   assert {
