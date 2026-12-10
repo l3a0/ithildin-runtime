@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from ithildinruntime.core import BrokerUnavailable, Mode, Outcome
+from ithildinruntime.core import CANCEL_LIMIT, BrokerUnavailable, Mode, Outcome
 from ithildinruntime.core.budget import (
     LIMIT,
     NEAR_SHARE,
@@ -731,6 +731,8 @@ def test_10_a_real_pass_from_empty_buckets_holds_back_nothing_and_waits_one_refi
     # Cancels go out one at a time and no read queues on the reserve, so a cancel waits at
     # most one token's refill, and a read on orders no longer than that.
     assert clock.waits and max(clock.waits) <= 60 / instance_share(3).reserve
+    # At the table's figures the whole pass ends inside the 2 minutes a cancel may stay pending.
+    assert clock.elapsed < CANCEL_LIMIT.total_seconds()
 
 
 def test_10_the_figures_the_doc_quotes_for_a_pass() -> None:
@@ -741,6 +743,8 @@ def test_10_the_figures_the_doc_quotes_for_a_pass() -> None:
     for quoted in (
         "The budget never holds back a request of the kill switch's pass that cancels an order",
         "3.75 seconds at three instances. A cancel may wait 5 seconds",
+        "Lookups made on the reserve from other threads while a cancel waits",
+        "This doc proposes that the pass is held to these two guarantees",
     ):
         assert quoted in text, quoted
 

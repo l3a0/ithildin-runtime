@@ -24,7 +24,8 @@ module builds it in six parts.
    draws on orders. `reserving` marks a method that runs under it. Only a
    submit or a cancel waits on the reserve. A read there takes a token the
    reserve holds now, or else draws on orders, so no lookup queues ahead of a
-   cancel, and a cancel on the reserve waits at most one token's refill, which
+   cancel. Every cancel takes the account's lease, so one cancel at most waits
+   on the reserve at a time, and it waits at most one token's refill, which
    `test_request_budget.py` holds under the 5 seconds a cancel may wait.
 4. **A wait counts inside the call's deadline.** `Budget.take` is handed
    the seconds the call has left, and a request whose token would come too
