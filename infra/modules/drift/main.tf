@@ -63,13 +63,13 @@ locals {
   prefix = "ithildin-${local.environment}"
   region = "arn:aws:%s:us-east-1:${local.account_id}"
 
-  first   = "Read first: the CloudWatch log group ${local.log_group}, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with the tool's output or a traceback"
+  first   = "Read first: the CloudWatch log group ${local.log_group}, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with any lines under it"
   runbook = "Runbook: docs/halts-and-drills.md, A drift check found a difference"
   pages = {
     silent = {
       lines = [
         "${local.environment}: the drift check reported no complete run for ${local.timing.bound_hours} hours. A failed run reports none, and a schedule that is off or not running starts none.",
-        "Run first: gh api repos/l3a0/ithildin-runtime/actions/workflows/drift.yml --jq .state. If it starts disabled, run gh workflow enable drift.yml --repo l3a0/ithildin-runtime. If active, read the newest failed run's summary or log in gh run list --repo l3a0/ithildin-runtime --workflow drift.yml --limit 5, or where no run is newer than the bound, run gh workflow run drift.yml --repo l3a0/ithildin-runtime. ${local.first}.",
+        "Run first: gh api repos/l3a0/ithildin-runtime/actions/workflows/drift.yml --jq .state, then gh run list --repo l3a0/ithildin-runtime --workflow drift.yml --limit 5. The runbook row's link says what each answer calls for. ${local.first}.",
         "Runbook: docs/halts-and-drills.md, A scheduled check's result is missing past its bound",
       ]
     }
