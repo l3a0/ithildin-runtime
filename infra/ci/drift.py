@@ -28,10 +28,10 @@ write only its own report and its two metrics. A run does five things.
    not be read, which can name an ARN or an account.
 5. Only once it compared every root does it send `Ran`, which the silent alarm counts. It
    sends `Differences`, the number of differences found outside an apply of the root they
-   sit in, before it writes the report, so a report that cannot be written still lets the
-   found
-   alarm pages on. A run that could not compare a root sends no `Ran`, and once the bound
-   in `infra/drift.json` passes with none, the silent alarm pages.
+   sit in, which the found alarm pages on. It sends it before it writes the report, so a
+   difference still pages when the report cannot be written. A run that could not compare a
+   root sends no `Ran`, and once the bound in `infra/drift.json` passes with none, the silent
+   alarm pages.
 
 The repository is public, so the job's log and step summary say only pass, differences or
 no result, with counts and the name of a root that could not be compared, and never an
@@ -281,7 +281,9 @@ def host_commit(environment: str, call: Run = run) -> str:
     done = call(["git", "log", "-1", "--format=%H", "--", *HOST_FILES[environment]], None)
     commit = done.stdout.strip()
     if done.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", commit):
-        raise NoResult(f"no commit changed {environment}'s host files in this checkout's history")
+        raise NoResult(
+            f"no commit changed {environment}'s host files in this checkout's history", done.stderr
+        )
     return commit
 
 

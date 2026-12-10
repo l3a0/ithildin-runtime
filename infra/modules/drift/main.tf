@@ -63,7 +63,7 @@ locals {
   prefix = "ithildin-${local.environment}"
   region = "arn:aws:%s:us-east-1:${local.account_id}"
 
-  first   = "Read first: the CloudWatch log group ${local.log_group}, in this account, whose stream from the run that paged names each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, and any lock older than three hours"
+  first   = "Read first: the CloudWatch log group ${local.log_group}, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, and any lock older than three hours"
   runbook = "Runbook: docs/halts-and-drills.md, A drift check found a difference"
   pages = {
     silent = {
@@ -76,7 +76,7 @@ locals {
     found = {
       lines = [
         "${local.environment}: the drift check found a difference between infra/ and what the account holds, outside an apply of the root it sits in.",
-        "${local.first}.",
+        "${local.first}. The run that paged wrote its report in the hour before this page.",
         local.runbook,
       ]
     }

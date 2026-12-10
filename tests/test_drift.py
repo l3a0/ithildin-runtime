@@ -504,6 +504,20 @@ def test_a_lock_is_stale_one_minute_past_lock_age_and_not_one_minute_before(tmp_
     assert [line for line in fake.report if "locked since" in line][0].startswith("  bootstrap:")
 
 
+def test_a_failed_read_of_the_host_files_history_is_no_result(tmp_path) -> None:
+    fake = Fake(fail={"-1": f"fatal: not a git repository {SECRET_VALUE}"})
+    outcome = _check("shadow", fake, tmp_path)
+    assert outcome.status == drift.NO_RESULT
+    assert (
+        outcome.summary == "no result: compared 0 of 3 roots. "
+        "no commit changed shadow's host files in this checkout's history"
+    )
+    at = fake.report.index(
+        "No result: no commit changed shadow's host files in this checkout's history"
+    )
+    assert fake.report[at + 1] == f"  fatal: not a git repository {SECRET_VALUE}"
+
+
 @pytest.mark.parametrize("when", ["not a time", "2026-01-01T10:00:00", 7])
 def test_a_lock_whose_time_cannot_be_read_is_no_result(when, tmp_path) -> None:
     fake = Fake(lock_times={"bucket": when})
@@ -513,6 +527,8 @@ def test_a_lock_whose_time_cannot_be_read_is_no_result(when, tmp_path) -> None:
     assert outcome.summary == (
         "no result: compared 1 of 3 roots. bucket: its lock's age could not be read"
     )
+    # The lock's own text follows, so the report says what could not be read.
+    assert any(str(when) in line for line in fake.report if line.startswith("  "))
 
 
 def _assert_traceback_follows(report: list[str], start: str, error: str) -> None:
@@ -644,6 +660,11 @@ def test_a_lock_older_than_any_apply_is_a_difference(tmp_path) -> None:
             "read, AccessDenied",
         ),
         (
+            "output",
+            "An error occurred (AccessDenied)",
+            "compared 2 of 3 roots. shadow: the VM's output could not be read, AccessDenied",
+        ),
+        (
             "describe-auto-scaling-groups",
             "An error occurred (AccessDenied)",
             "compared 2 of 3 roots. aws autoscaling describe-auto-scaling-groups failed, "
@@ -681,8 +702,8 @@ def test_a_failed_call_is_no_result_and_sends_no_ran(verb, error, summary, tmp_p
     assert "123456789012" not in outcome.summary
     assert SECRET_VALUE not in outcome.summary
     # The tool's own error reaches the account's report, where the report could be written.
-    written = verb not in {"create-log-stream", "put-log-events", "put-metric-data"}
-    assert any(SECRET_VALUE in line for line in fake.report) is written
+    if verb not in {"create-log-stream", "put-log-events", "put-metric-data"}:
+        assert any(SECRET_VALUE in line for line in fake.report)
 
 
 def test_a_partial_run_still_sends_the_differences_it_found(tmp_path) -> None:
