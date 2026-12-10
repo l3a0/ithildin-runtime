@@ -40,9 +40,11 @@ module builds it in six parts.
 6. **Two pages.** A process whose requests in a minute on either bucket pass
    `NEAR_SHARE` of that bucket's share pages once as they pass, and again only
    after they fall back. One bucket alone never reaches 75% of both shares
-   together, so each bucket is counted on its own. A
-   429 pages each time, naming the call and the count. Each page's cause is
-   scoped by the process alone, so the pager's hold collapses a flood.
+   together, so each bucket is counted on its own, and its page's cause is
+   scoped by the process and the bucket, so the reserve's page is never held
+   behind the orders bucket's. A 429 pages each time, naming the call and the
+   count, under a cause scoped by the process alone, so the pager's hold
+   collapses a flood.
 """
 
 from __future__ import annotations
@@ -56,15 +58,12 @@ from functools import wraps
 
 from .alarms import Alarm, Kind
 from .ports import Clock
-from .runs import KILL_SWITCH_CANCELS
 
 __all__ = [
     "LIMIT",
     "NEAR_SHARE",
     "ORDERS",
     "ORDERS_LANE",
-    "LOST_PASS_ORDERS",
-    "PASS_ORDERS",
     "PLANNED",
     "REQUEST_TIME",
     "RESERVE",
@@ -78,7 +77,6 @@ __all__ = [
     "held_back",
     "instance_share",
     "lane",
-    "pass_requests",
     "planned",
     "reserved",
     "reserving",
@@ -105,11 +103,6 @@ NEAR_SHARE = 0.75
 # Seconds a request that moves the account keeps after its wait: Alpaca's adapter's connect
 # timeout and read timeout together, which tests/test_request_budget.py holds it to.
 REQUEST_TIME = 15.0
-# The most open orders one pass of the kill switch serves from an empty reserve within
-# `core.CANCEL_LIMIT`, at three instances, its reads and lookups included, where the broker
-# answers each cancel. Where it loses every answer, `LOST_PASS_ORDERS` fit.
-PASS_ORDERS = 7
-LOST_PASS_ORDERS = 3
 
 ORDERS_LANE = "orders"
 RESERVE_LANE = "reserve"
@@ -150,21 +143,6 @@ def planned(instances: int) -> int:
     return instances * (each.total + each.buckets * TOKENS) + SUITE + TOKENS
 
 
-def pass_requests(open_orders: int, *, lost: bool = False) -> int:
-    """The requests one pass of the kill switch makes at most over `open_orders` open orders.
-
-    Three are the pass's own: its read of the open orders, a read of the order
-    list for a takeover of the lease, and its second read once it has sent a
-    cancel. Each order then takes two to settle where it is in doubt, finding
-    it and looking it up, its cancel, and one lookup where the second read no
-    longer lists it. Where the broker loses each cancel's answer, `lost`, the
-    pass looks each up and sends it again, up to `KILL_SWITCH_CANCELS` cancels.
-    """
-    sends = KILL_SWITCH_CANCELS if lost else 1
-    looked = sends if lost else 0
-    return 3 + (2 + sends + looked + 1) * open_orders
-
-
 class HeldBack(Exception):
     """The request budget held a request back, so no byte of it left."""
 
@@ -179,7 +157,12 @@ _local = _Local()
 
 @contextmanager
 def reserved() -> Iterator[None]:
-    """Draw every request this thread makes inside on the reserve."""
+    """Draw every request this thread makes inside on the reserve.
+
+    A read inside takes a reserve token only where the reserve holds one at
+    that moment, and otherwise draws on orders, so only a submit or a cancel
+    waits on the reserve.
+    """
     _local.depth += 1
     try:
         yield
@@ -188,7 +171,7 @@ def reserved() -> Iterator[None]:
 
 
 def reserving[**P, R](method: Callable[P, R]) -> Callable[P, R]:
-    """`method`, run with every request it makes drawn on the reserve."""
+    """`method`, run with every request it makes drawn on the reserve, as `reserved` says."""
 
     @wraps(method)
     def run(*args: P.args, **kwargs: P.kwargs) -> R:
@@ -382,7 +365,7 @@ class Budget:
                     f"{self.process} sent {count} requests on its {bucket.name} bucket in the "
                     f"last minute, past {NEAR_SHARE:.0%} of that bucket's share of "
                     f"{bucket.per_minute} a minute",
-                    scope=self.process,
+                    scope=f"{self.process}:{bucket.name}",
                 )
             )
 

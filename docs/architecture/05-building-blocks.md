@@ -1646,7 +1646,7 @@ Two kinds of process call the account on paper.
 
 | Share | Of the account's limit | Each instance's share, for three instances | For two instances | What draws on it |
 | --- | --- | --- | --- | --- |
-| The reserve | A quarter, 50 a minute | 16 a minute, rounded down | 25 a minute | Cancels, the kill switch's pass, a takeover and execution's start, and every read and lookup those need |
+| The reserve | A quarter, 50 a minute | 16 a minute, rounded down | 25 a minute | Cancels, the kill switch's pass, a takeover and execution's start, and every read and lookup those need where the reserve holds a token at that moment |
 | Orders and lookups | 60 a minute | 20 a minute, rounded down | 30 a minute | New orders and every other read and lookup |
 | The contract-suite run | 12 a minute, in one bucket | None | None | Every request of a contract-suite run |
 
@@ -1673,15 +1673,15 @@ One budget serves the whole process. Every broker the process builds, on every t
 
 The second sketch follows a request through a process's two buckets.
 
-![Animated sketch titled “One process, two token buckets”. A bucket holding three berry tokens is drawn and named “the reserve”, with a grey arrow into it labelled “refills all the time” and a dashed line labelled “holds at most 4 tokens”. An arrow brings “cancels, a takeover, the kill switch, the start, and their reads” into it, and an arrow out, labelled “takes a token”, leads to “goes to the broker”. A second bucket, “orders and lookups”, holding four black tokens, with the same refill and dashed line, takes “new orders and every other read” and also leads to “goes to the broker”. Last, a vermilion empty bucket with a cross is labelled “empty: it waits inside its call's deadline, or is never sent”. The finished drawing holds for 12 seconds.](../figures/rate-limit-buckets.gif)
+![Animated sketch titled “One process, two token buckets”. A bucket holding three berry tokens is drawn and named “the reserve”, with a grey arrow into it labelled “refills all the time” and a dashed line labelled “holds at most 4 tokens”. An arrow brings “cancels, a takeover, the kill switch, the start, and their reads” into it, and an arrow out, labelled “takes a token”, leads to “goes to the broker”. A second bucket, “orders and lookups”, holding four black tokens, with the same refill and dashed line, takes “new orders, other reads, and a read the reserve has no token for at once” and also leads to “goes to the broker”. Last, a vermilion empty bucket with a cross is labelled “empty: a submit or cancel waits inside its call's deadline, or is never sent”. The finished drawing holds for 12 seconds.](../figures/rate-limit-buckets.gif)
 
 ###### Which bucket a request draws on
 
-The bucket follows the caller, not the broker it calls through, because the sync thread and the kill switch share one builder of brokers. A method marked `reserving` in `core.budget` draws every request it makes on the reserve, and every other request draws on orders. A cancel the send stage makes draws on the reserve, though the stage itself draws on orders.
+The bucket follows the caller, not the broker it calls through, because the sync thread and the kill switch share one builder of brokers. A method marked `reserving` in `core.budget` draws the requests it makes on the reserve, and every other request draws on orders. A cancel the send stage makes draws on the reserve, though the stage itself draws on orders.
 
-Only a submit or a cancel waits on the reserve. A lookup or a read there takes a token the reserve holds at that moment, and otherwise draws on orders. So no lookup queues ahead of a cancel, even where the sync thread, execution's start and the kill switch look orders up at once. The lease sends one submit or cancel at a time, so a cancel on the reserve waits at most one token's refill, 3.75 seconds at three instances, inside the 5 seconds a cancel may wait.
+Only a submit or a cancel waits on the reserve. A lookup or a read there takes a token the reserve holds at that moment, and otherwise draws on orders. So no lookup queues ahead of a cancel, even where the sync thread, execution's start and the kill switch look orders up at once. The lease sends one submit or cancel at a time, so a cancel on the reserve waits at most one token's refill, 3.75 seconds at three instances. A cancel may wait 5 seconds, its call's 20-second deadline less the 15 seconds it keeps for its answer, as [A wait counts inside the call's deadline](#a-wait-counts-inside-the-calls-deadline) says.
 
-A submit has no such rule on orders, because the reads it would push aside have nowhere else to go. The sync thread's reads run on their own thread, so a submit that asks for its token while they wait on a drained orders bucket queues behind them, and where their waits add past 5 seconds it is held back. It is journaled `abandoned`, and the decision halts and pages. The price is that halted decision, paid only when a submit lands inside a sync pass on a low bucket, and more often at three instances than at two, since each instance's refill is slower.
+A submit has no such rule on orders, because the reads it would push aside have nowhere else to go. The sync thread's reads run on their own thread, and so does a read of the reserve's callers that found the reserve empty, so a submit that asks for its token while such reads wait on a drained orders bucket queues behind them, and where their waits add past 5 seconds it is held back. It is journaled `abandoned`, and the decision halts and pages. The price is that halted decision, paid only when a submit lands inside a sync pass on a low bucket, and more often at three instances than at two, since each instance's refill is slower.
 
 **Table:** Which bucket each caller's requests draw on
 
@@ -1711,7 +1711,7 @@ Each request that leaves takes a token, so each page of a paged read takes one a
 | The sync thread's pass | 5 | Each minute, on each instance | Orders |
 | The kill switch's pass | 3, and 4 an open order, or 9 where the broker loses each cancel's answer | Each pass | The reserve |
 
-A read of the account is five requests: positions, open orders, cash, activities and fills. At `drill_rest`'s decisions, 20 minutes apart, with its 2 open orders, an instance's busiest minute holds recover's 5, the send stage's 5 and 2, and the sync thread's 5, which is 17 requests against its 20 a minute at three instances.
+A read of the account is five requests: positions, open orders, cash, activities and fills. At `drill_rest`'s decisions, 20 minutes apart, with its 2 open orders, an instance's busiest minute holds recover's 5, the send stage's 5 and 2, and the sync thread's 5, which is 17 requests against its 20 a minute at three instances. That minute passes 15, 75% of the orders bucket's 20, so at three instances the 75% page fires at each such decision. The price is that page at three instances, which nothing runs yet, so a layout of three changes the figures or accepts the page first. At two instances the orders bucket's 30 puts the page at 22.5, past that minute.
 
 ###### A wait counts inside the call's deadline
 
@@ -1721,7 +1721,7 @@ The wait is a plain pause, which no stop ends, because a stop must not cut a req
 
 Each bucket's share sets two thresholds.
 
-1. A process pages when its requests on one bucket in a minute pass 75% of that bucket's share, once as they pass and again only after they fall back. Each bucket is counted on its own, because one bucket alone serves at most its share and its 4 tokens in a minute, which never reaches 75% of both shares together.
+1. A process pages when its requests on one bucket in a minute pass 75% of that bucket's share, once as they pass and again only after they fall back. Each bucket is counted on its own, because one bucket alone serves at most its share and its 4 tokens in a minute, which never reaches 75% of both shares together. A page's cause names the process and the bucket, so the reserve's page is never held behind the orders bucket's.
 2. A request waits for its token inside its call's deadline, and one whose token would come too late is never sent.
 
 The third sketch draws both on one bucket's share.
@@ -1736,23 +1736,20 @@ The third sketch draws both on one bucket's share.
 | The first page of a list, or a read of one request | The read fails |
 | A submit | It is `not_sent`, never in doubt, since no byte left, and the order path journals it `abandoned` |
 | A cancel | It is `not_sent`, which settles nothing, so a `cancel_answer` is journaled and the order is looked up. Only the kill switch's pass sends a cancel again, and no other stage does until [#273](https://github.com/l3a0/ithildin-runtime/issues/273), so the order stays `CancelSent`, and past `CANCEL_LIMIT` the supervisor halts the run, as for any cancel whose answer is lost. An execution instance's cancel waits on the reserve at most one token's refill, so at the table's figures this case is left to the contract-suite run, whose one bucket serves both kinds |
+| A cancel by the broker's id, which the kill switch's pass sends for an order the journal does not hold | Its answer is journaled as not sent, with the budget's reason, and the order is looked up. The journal still counts that cancel as pending, so no later pass sends it again, and the pass's page says the cancel is pending. The page tells a person to cancel the order at the broker's site, and past `CANCEL_LIMIT` the supervisor halts the run. The same holds where a lease lost before the call left such a cancel unsent |
 
-In each case the entry's reason, and every page and halt that quotes it, says that the request budget held the request back, so no page sends a person to look for a fault at the broker.
+The entry's reason for a submit, a cancel, a cancel by the broker's id and a read that fails says that the request budget held the request back, and so does each page and halt that quotes that reason, so none sends a person to look for a fault at the broker. A read that comes back not whole, and the later page of a pass whose cancel by the broker's id is pending, do not name the budget.
 
 ###### The reserve serves one pass of the kill switch
 
-A pass of the kill switch makes three requests of its own, and up to four for each open order.
+The budget never holds back a request of the kill switch's pass that cancels an order, whatever the number of open orders, for two reasons.
 
-1. Its own three are its read of the open orders, a read of the order list for a takeover of the lease, and a second read of the open orders once it has sent a cancel.
-2. An order in doubt is settled first, by finding it and looking it up, which is two requests.
-3. Each order's cancel is one.
-4. An order the second read no longer lists is looked up once more.
+1. Cancels go out one at a time under the account's lease, so at most one cancel waits on the reserve at a time.
+2. A read on the reserve takes a token only where the reserve holds one at that moment, so no read queues there ahead of a cancel.
 
-So a pass over 7 open orders makes at most 31 requests. From an empty reserve at three instances, 16 a minute, the 31st token comes after 116.25 seconds, inside the 2 minutes a cancel may stay pending, and an 8th order would not fit. A pull often follows a restart, and the buckets are empty at a process's first request, so the pass is sized from empty. `tests/test_request_budget.py` runs a real pass and holds its requests to this count.
+So each cancel waits at most one token's refill, from an empty reserve too. A pull often follows a restart, and the buckets are empty at a process's first request. The pass's reads and lookups take a reserve token where one is held, and otherwise wait on orders like any read. A read held back there fails as a read the broker did not answer, and the pass still cancels each order the journal holds open, whether or not its read listed it, and runs again until its cancels are done. `tests/test_request_budget.py` runs a real pass at three instances from empty buckets, with the broker answering each cancel and with each way the simulated broker loses a cancel, and expects nothing held back and no wait longer than one refill.
 
-Where the broker loses a cancel's answer, the pass looks the order up and sends the cancel again, up to 3 cancels with a lookup after each, which is 9 requests for that order. A pass over 3 orders that all lose their answers fits in 2 minutes, and a 4th pushes the pass past them. That case is sized on the pass whose cancels are answered, because a cancel still lost after 3 tries halts the run at its deadline whatever the budget does. The price is that a 4th order's first cancel can leave about 2 minutes after the pull when every answer before it was lost.
-
-The gate counts every open order of the account against the strategy it checks, and a strategy's limit is the lower of its own and the hard caps'. So the account holds at most as many open orders as the largest `max_open_orders` any strategy's constraints allow, which is 4 today, and `tests/test_request_budget.py` fails a strategy that allows more than 7. A contract-suite run's orders are held to the hard caps' `max_open_orders` alone, which the owner sets in the caps blob outside this repository, so that limit stays at 7 or under as well. A row the journal does not hold, which the pass cancels by the broker's id, is beyond that count, and its own deadline pages.
+The number of open orders sets how long the pass takes, not whether its cancels leave. A pass over more orders, or beside a sync thread reading back to back, sends its later cancels later, since each read and each cancel waits its turn. The price is a pass whose last cancel leaves after the pull's own deadline, 2 minutes after the pull or the day's cancel cutoff where that comes first, which pages that the switch's cancels are late. No figure here bounds that length, because it rests on the orders open, the answers the broker loses, whether the lease's takeover fails and how busy orders is. A cancel by the broker's id for a row the journal does not hold is beyond the journal's count, and its own deadline pages too.
 
 ###### How the budget and the breakers sit together
 

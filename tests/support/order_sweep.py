@@ -123,7 +123,8 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
         {"counted.submit", "counted.cancel", "sim.submit"}
     ),
     # Alpaca's adapter and the counting broker over it, on a scripted transport that reaches no
-    # broker, called by hand to show what the request budget holds back (#510).
+    # broker, and the simulated broker, called by hand to show what the request budget holds
+    # back (#510).
     ("tests/test_request_budget.py", "call"): frozenset(
         {"broker.submit", "broker.cancel", "counted.submit", "counted.cancel"}
     ),

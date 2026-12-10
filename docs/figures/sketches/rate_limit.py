@@ -263,9 +263,9 @@ def _empty() -> list[Stroke | Label]:
         stroke("empty", outline, color=LOST, frames=3),
         stroke("empty-cross", cross, color=LOST, frames=3),
         Label(
-            "empty: it waits\ninside its call's\ndeadline, or is\nnever sent",
+            "empty: a submit\nor cancel waits\ninside its call's\ndeadline, or is\nnever sent",
             7.95,
-            2.1,
+            2.0,
             names="empty",
             color=LOST,
             size=11,
@@ -287,7 +287,7 @@ def buckets(found: Figures | None = None) -> Scene:
     )
     steps += _row(
         "orders",
-        "new orders and\nevery other read",
+        "new orders, other\nreads, and a read\nthe reserve has no\ntoken for at once",
         4,
         "goes to the broker",
         "orders and lookups",
