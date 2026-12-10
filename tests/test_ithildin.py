@@ -43,6 +43,7 @@ from ithildinruntime.core import (
     encode,
     loss_stop_key,
     match_key,
+    promotion_record_key,
     release_key,
     release_pin_key,
     run_cap_key,
@@ -91,6 +92,10 @@ NOW = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)
 DIGEST = "sha256:" + "a" * 64
 OLD = "sha256:" + "b" * 64
 COMMIT, OLDER, READER = "c" * 40, "d" * 40, "e" * 40
+# The commit a promotion record names, apart from every deploy record's, so a check that
+# compares it shows it read the promotion record.
+PROMOTED = "1" * 40
+PAPER = account("paper1")
 HALT = "execution-book_differs-20261201T194000Z-1"
 # How a line the tool prints names the caller: the ARN without its account number.
 WHO = "assumed-role/owner/session"
@@ -123,13 +128,33 @@ def released(store: Memory, digest: str = DIGEST, commit: str = COMMIT) -> None:
     store._keys = sorted(store.blobs)
 
 
+def promoted(store: Memory, digest: str = DIGEST, commit: str = PROMOTED) -> None:
+    """A paper store whose pin names `digest`, with the promotion record naming `commit`.
+
+    The record's fields are those `runtime.promotion.promotion_record` writes, and the store
+    holds no deploy record, as paper's bucket holds none.
+    """
+    store.blobs[release_pin_key()] = json.dumps({"digest": digest}).encode()
+    record = {
+        "format": 1,
+        "digest": digest,
+        "commit": commit,
+        "sessions": {"shadow": ["2026-11-30"]},
+        "decisions": {"shadow": 1},
+        "run": "1",
+        "at": "2026-11-30T23:00:00Z",
+    }
+    store.blobs[promotion_record_key(digest)] = json.dumps(record).encode()
+    store._keys = sorted(store.blobs)
+
+
 def put(store: Memory, key: str, data: bytes) -> None:
     store.blobs[key] = data
     store._keys = sorted(store.blobs)
 
 
-def caps(release_needs_blob: object = False) -> bytes:
-    top = {"format": 1, "account": NAME, "limits": {}, "release_needs_blob": release_needs_blob}
+def caps(release_needs_blob: object = False, name: str = NAME) -> bytes:
+    top = {"format": 1, "account": name, "limits": {}, "release_needs_blob": release_needs_blob}
     return json.dumps(top).encode()
 
 
@@ -299,7 +324,10 @@ def test_the_check_reads_no_run_that_stopped_or_is_older_than_yesterday() -> Non
     ("change", "said"),
     [
         (lambda s: s.blobs.pop(release_pin_key()), "the pin at release/pin.json is not stored"),
-        (lambda s: s.blobs.pop(deploy_record_key(DIGEST)), "the deploy record of the pin"),
+        (
+            lambda s: s.blobs.pop(deploy_record_key(DIGEST)),
+            "neither a deploy record nor a promotion record of the pin is stored",
+        ),
         (lambda s: s.blobs.update({release_pin_key(): b'{"digest":"x"}'}), "names no digest"),
     ],
 )
@@ -310,6 +338,69 @@ def test_the_check_refuses_a_pin_or_record_it_cannot_follow(change, said: str) -
     store._keys = sorted(store.blobs)
     with pytest.raises(Refused, match=said):
         check(store, SHADOW, ["clear"], Hub(), NOW)
+
+
+def test_on_paper_the_check_compares_the_commit_each_promotion_record_names() -> None:
+    store, hub = Memory(), Hub(holds={PROMOTED: True, OLDER: True})
+    promoted(store)
+    started = SupervisorStart(1, "paper", "2026-12-01", "boot1", 1, OLD, NOW)
+    put(store, supervisor_start_key("paper", "2026-12-01", "boot1", 1), encode(started))
+    promoted_old = {"format": 1, "digest": OLD, "commit": OLDER}
+    put(store, promotion_record_key(OLD), json.dumps(promoted_old).encode())
+    assert not [k for k in store.blobs if k.startswith("release/deploys/")]
+    check(store, PAPER, ["clear"], hub, NOW)
+    assert hub.asked == [f"pull {READERS['clear']}", "compare 1111", "compare dddd"]
+
+
+def test_on_paper_the_check_refuses_a_release_its_promotion_record_says_does_not_read() -> None:
+    store = Memory()
+    promoted(store)
+    with pytest.raises(Refused, match="the pin runs sha256:a+ at commit 111111111111, which"):
+        check(store, PAPER, ["clear"], Hub(holds={PROMOTED: False}), NOW)
+
+
+def test_a_deploy_record_is_read_before_a_promotion_record_as_the_vms_start_check_does() -> None:
+    store, hub = Memory(), Hub(holds={PROMOTED: False})
+    released(store)
+    put(store, promotion_record_key(DIGEST), json.dumps({"commit": PROMOTED}).encode())
+    check(store, SHADOW, ["clear"], hub, NOW)
+    assert hub.asked == [f"pull {READERS['clear']}", "compare cccc"]
+
+
+@pytest.mark.parametrize(
+    ("record", "said"),
+    [
+        (
+            None,
+            "neither a deploy record nor a promotion record of the pin is stored, at "
+            f"release/deploys/{DIGEST}.json or release/promotions/{DIGEST}.json",
+        ),
+        ({"format": 1, "digest": DIGEST}, f"the promotion record of the pin, {DIGEST}, names no"),
+        ({"commit": "c" * 39}, "the promotion record of the pin, .*, names no commit"),
+        ({"commit": None}, "the promotion record of the pin, .*, names no commit"),
+        ([PROMOTED], f"the promotion record of the pin at release/promotions/{DIGEST}.json is not"),
+    ],
+)
+def test_on_paper_a_promotion_record_missing_or_naming_no_commit_refuses(record, said) -> None:
+    store = Memory()
+    promoted(store)
+    if record is None:
+        store.blobs.pop(promotion_record_key(DIGEST))
+    else:
+        store.blobs[promotion_record_key(DIGEST)] = json.dumps(record).encode()
+    store._keys = sorted(store.blobs)
+    hub = Hub()
+    with pytest.raises(Refused, match=said):
+        check(store, PAPER, ["clear"], hub, NOW)
+    assert hub.asked == []
+
+
+def test_a_deploy_record_naming_no_commit_refuses_beside_a_good_promotion_record() -> None:
+    store = Memory()
+    promoted(store)
+    put(store, deploy_record_key(DIGEST), json.dumps({"digest": DIGEST}).encode())
+    with pytest.raises(Refused, match="the deploy record of the pin, .*, names no commit"):
+        check(store, PAPER, ["clear"], Hub(), NOW)
 
 
 def test_the_check_refuses_a_reader_that_has_not_merged() -> None:
@@ -763,18 +854,20 @@ def test_another_writers_clear_of_the_same_firing_is_found_and_not_written_twice
 # stop clear
 
 
-def fired(store: Memory, stored: bool = True, blob: bool = True) -> tuple[Journal, int]:
+def fired(
+    store: Memory, stored: bool = True, blob: bool = True, name: str = NAME
+) -> tuple[Journal, int]:
     """A firing of the loss stop, with its blob and its `stop_stored` where asked."""
-    journal = Journal(store, NAME, WRITER)
-    _, view = journal.record(journal.view(), opening(account=NAME), NOW)
+    journal = Journal(store, name, WRITER)
+    _, view = journal.record(journal.view(), opening(account=name), NOW)
     reading = LossReading(Decimal("101"), Decimal("100"), True, NOW.date())
     entry = StopFiredEntry("a" * 32, None, None, None, reading, "the day's loss read past it")
     _, view = journal.record(view, entry, NOW)
     seq = view.through.seq
     if blob:
-        made = StopBlob(entry.firing, NAME, None, None, None, reading, entry.reason, seq)
+        made = StopBlob(entry.firing, name, None, None, None, reading, entry.reason, seq)
         data = encode(made)
-        tag = store.create(loss_stop_key(NAME), data, sha256_of(data))
+        tag = store.create(loss_stop_key(name), data, sha256_of(data))
         if stored:
             journal.record(view, StopStoredEntry(seq, tag), NOW)
     return journal, seq

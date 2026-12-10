@@ -12,9 +12,17 @@ and refuses unless each passes.
    digest only for its session. Only runs from yesterday on are listed, because
    a full listing of a deployment's runs grows with every decision.
 2. **The commit of each.** Nothing in the image records its commit, so the
-   deploy record at `release/deploys/<digest>.json` that `scripts/deploy_shadow.py`
-   writes is the one link from a digest to its code. A digest with no record is
-   refused.
+   record that admitted the digest to the account's bucket is the one link from a
+   digest to its code. Shadow holds the deploy record at
+   `release/deploys/<digest>.json` that `scripts/deploy_shadow.py` writes. Paper
+   holds the promotion record at `release/promotions/<digest>.json`, whose
+   `commit` the promotion job copied from shadow's deploy record after checking
+   the digest's attestation. The check reads the deploy record first and the
+   promotion record second, in the order the VM's start check in
+   `host/ithildin_provision.py` reads them, so it never asks which environment an
+   account is in, and the commit it compares is the one the record that let the
+   digest run names. A digest with neither record, or whose record names no
+   commit, is refused.
 3. **The commit that first reads the kind.** `core.READERS` names the pull
    request, because this repository squash-merges and a pull request cannot
    name its own merge commit. GitHub gives that pull request's merge commit, and
@@ -49,6 +57,7 @@ from ithildinruntime.core import (
     SupervisorStart,
     decode,
     deploy_record_key,
+    promotion_record_key,
     release_pin_key,
 )
 
@@ -208,11 +217,7 @@ def check(
     releases = running(store, account, now)
     commits: dict[str, str] = {}
     for digest, where in releases.items():
-        record = _json(store, deploy_record_key(digest), f"the deploy record of {where}")
-        commit = record.get("commit")
-        if not isinstance(commit, str) or _COMMIT.fullmatch(commit) is None:
-            raise Refused(f"the deploy record of {where}, {digest}, names no commit")
-        commits[digest] = commit
+        commits[digest] = _commit(store, digest, where)
     for kind in kinds:
         pull_request = READERS.get(kind)
         if not pull_request:
@@ -232,11 +237,43 @@ def check(
                 )
 
 
+def _commit(store: BlobStore, digest: str, where: str) -> str:
+    """The commit the record that admitted `digest` names: its deploy record, else its promotion's.
+
+    Shadow's deploy job writes a deploy record and paper's promotion job a promotion record,
+    each in its own environment's bucket, so the account's own store holds whichever admitted
+    the digest there. Both are read from that store, and neither from another environment's.
+    """
+    for key, what in (
+        (deploy_record_key(digest), "deploy record"),
+        (promotion_record_key(digest), "promotion record"),
+    ):
+        record = _stored(store, key, f"the {what} of {where}")
+        if record is None:
+            continue
+        commit = record.get("commit")
+        if not isinstance(commit, str) or _COMMIT.fullmatch(commit) is None:
+            raise Refused(f"the {what} of {where}, {digest}, names no commit")
+        return commit
+    raise Refused(
+        f"neither a deploy record nor a promotion record of {where} is stored, at "
+        f"{deploy_record_key(digest)} or {promotion_record_key(digest)}"
+    )
+
+
 def _json(store: BlobStore, key: str, what: str) -> Mapping[str, object]:
+    found = _stored(store, key, what)
+    if found is None:
+        raise Refused(f"{what} at {key} is not stored")
+    return found
+
+
+def _stored(store: BlobStore, key: str, what: str) -> Mapping[str, object] | None:
+    """The JSON object at `key`, or `None` where nothing is stored there."""
     try:
         data = store.get(key)
     except BlobMissing:
-        raise Refused(f"{what} at {key} is not stored") from None
+        return None
     except StoreError as error:
         raise Unreachable(f"{what} at {key} could not be read: {error.answer}") from None
     try:
