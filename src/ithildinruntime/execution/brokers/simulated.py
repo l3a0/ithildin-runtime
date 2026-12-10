@@ -63,6 +63,7 @@ from ithildinruntime.core import (
     BrokerUnavailable,
     CashRead,
     Clock,
+    ClockRead,
     Fill,
     FillBasis,
     FillsRead,
@@ -335,8 +336,10 @@ class SimulatedBroker:
         now, _, short = self._read("activities", lambda log: None)
         return RecordsRead((), *_page(b"[]", now, short))
 
-    def clock(self) -> datetime:
-        return self._clock.now()
+    def clock(self) -> ClockRead:
+        """The platform's own clock, so on shadow the comparison reads no offset."""
+        now = self._clock.now()
+        return ClockRead.measured(now, now, 0, (ReceivedPage(now.isoformat().encode(), now),))
 
     def _read[R](
         self, name: str, part: Callable[[SimulatedAccount], R]

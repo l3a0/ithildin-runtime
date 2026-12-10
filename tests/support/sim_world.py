@@ -68,6 +68,7 @@ from ithildinruntime.journal import (
 )
 from ithildinruntime.risk import Gate
 from tests.support import gates
+from tests.support.broker_clocks import Clocks
 from tests.support.order_world import Alarms, Clock, Wired, caps_blob, order
 from tests.support.quotes import NONE_READ, quote, read_at
 from tests.support.splits import NO_SPLITS
@@ -116,6 +117,7 @@ class SimWorld:
     def __post_init__(self) -> None:
         self.clock = Clock(datetime.min)
         self.alarms = Alarms()
+        self.clocks = Clocks()
         self.constraints = gates.constraints()
         # A gate's record is good for a year, and no run here crosses into another.
         self.year = min(d.year for by in self.closes.values() for d in by)
@@ -288,7 +290,8 @@ class SimWorld:
         return SimulatedBroker(self.log, self.clock, prices, self.faults)  # type: ignore[arg-type]
 
     def path(self, broker: object | None = None) -> OrderPath:
-        return self.account.path(broker or self.broker(), lambda: None)  # type: ignore[arg-type]
+        broker = broker or self.broker()
+        return self.account.path(broker, lambda: None, clocks=self.clocks)  # type: ignore[arg-type]
 
     def send(self, intent: OrderIntent, broker: object | None = None) -> OrderState:
         return self.path(broker).send(intent.client_order_id)

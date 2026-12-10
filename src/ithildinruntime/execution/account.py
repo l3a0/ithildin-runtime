@@ -34,6 +34,7 @@ from ithildinruntime.core import (
     BlobStore,
     Broker,
     Clock,
+    ClockRead,
     Halt,
     LossReading,
     Mode,
@@ -263,9 +264,19 @@ class Account:
         """`step`, a person's step at the broker's site, or on shadow, one saying it has none."""
         return site_step(self._mode, step) if self._mode is not None else step
 
-    def path(self, broker: Broker, report: Callable[[], None]) -> OrderPath:
-        """The order path for one decision's broker, calling `report` as it works."""
-        return OrderPath(self._shared, broker, report)
+    def path(
+        self,
+        broker: Broker,
+        report: Callable[[], None],
+        *,
+        clocks: Callable[[str, ClockRead], BlobRef] | None = None,
+    ) -> OrderPath:
+        """The order path for one decision's broker, calling `report` as it works.
+
+        `clocks` stores each read of the broker's clock under its order's name,
+        and a path built without it sends no new order.
+        """
+        return OrderPath(self._shared, broker, report, clocks=clocks)
 
     def loss(
         self,

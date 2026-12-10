@@ -538,7 +538,7 @@ def test_the_switch_and_a_sync_look_up_one_order_and_journal_one_end(monkeypatch
     def lookup(self, broker_order_id):
         calls.append(broker_order_id)
         if len(calls) == 1:
-            path = made.account.path(made.broker(), lambda: None)
+            path = made.path()
             state, _ = path.cancel_lookup(FIRST, keep.quietly, SEND_STAGE, DECIDED)
             assert state is OrderState.CANCELLED
         return real(self, broker_order_id)
@@ -666,7 +666,7 @@ def test_a_repeat_the_journal_does_not_take_is_not_sent(monkeypatch) -> None:
     from ithildinruntime.journal import CancelEntry
 
     made = faulted(CancelFault.LOSE_REQUEST)
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     keep = lambda found: BlobRef("unused", "0" * 64)  # noqa: E731
     calls = watch_cancels(monkeypatch)
 
@@ -746,7 +746,7 @@ def test_one_call_sends_no_more_than_the_limit_whatever_its_rule_allows(monkeypa
     from ithildinruntime.core import SWITCH_STAGE
 
     made = faulted(CancelFault.LOSE_REQUEST)
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     numbers = count(1)
 
     def keep(found):
@@ -1134,7 +1134,7 @@ def test_a_late_cancel_the_holder_settled_before_the_wait_pages_nothing(
     def settle_then_cancel(path, name, *args, **kwargs):
         if name == second:
             shared.lease.release(held.pop().held, tries())
-            other = made.account.path(made.broker(), lambda: None)
+            other = made.path()
             state, _ = other.cancel_lookup(first, keep, "execution/send", DECIDED)
             assert state is OrderState.CANCELLED
             held.append(shared.lease.take(holder, tries(), True, lambda: Halt("held")))
@@ -1251,7 +1251,7 @@ def test_a_cancel_refused_before_the_pull_lends_the_pulls_cancel_none_of_its_age
     past the 2-minute limit while still before the cancel cutoff.
     """
     made = faulted(CancelFault.REFUSE)
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     keep = lambda found: BlobRef("unused", "0" * 64)  # noqa: E731
     refused = path.cancel(FIRST, made.view().through.seq, keep, "execution/send", DECIDED)
     assert refused.state is OrderState.ACKNOWLEDGED
@@ -1598,7 +1598,7 @@ def test_a_refused_pair_keeping_cancel_stops_none_of_the_switchs_own(monkeypatch
     """A refusal of another cancel than this pull's own counts for none of the pull's cancels."""
     made = faulted(CancelFault.REFUSE)
     shared = made.account._held()
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     view = made.view()
     keep = lambda found: BlobRef("unused", "0" * 64)  # noqa: E731
     outcome = path.cancel(FIRST, view.through.seq, keep, "execution/send", DECIDED)
@@ -1631,7 +1631,7 @@ def test_each_orders_refusal_is_read_by_its_own_cancels_cause(monkeypatch, befor
     made.ready(DECIDED, PAIR)
     assert made.send_stage().halt is None
     # One leg's cancel that would keep the pair whole is refused, before any pull.
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     keep = lambda found: BlobRef("unused", "0" * 64)  # noqa: E731
     done = path.cancel(before, made.view().through.seq, keep, "execution/send", DECIDED)
     assert done.state is OrderState.ACKNOWLEDGED

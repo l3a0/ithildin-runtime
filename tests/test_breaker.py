@@ -261,6 +261,7 @@ def _alpaca(call: str, *answers):
         "cancel": lambda: counted.cancel(uuid(7)),
         "lookup": lambda: counted.lookup(uuid(7)),
         "account": counted.account,
+        "clock": counted.clock,
     }
     try:
         calls[call]()
@@ -309,6 +310,13 @@ ALPACA = [
     ("account", Reply(200, b"not json"), True),
     ("account", requests.exceptions.ReadTimeout(), True),
     ("account", PastDeadline(), True),
+    # A read of the clock the broker did not answer counts, and one it answered does not, however
+    # far its time is from the platform's, since a skewed clock says nothing of whether it answers.
+    ("clock", Reply(429, b""), True),
+    ("clock", Reply(503, b""), True),
+    ("clock", Reply(200, body({"is_open": True})), True),
+    ("clock", requests.exceptions.ReadTimeout(), True),
+    ("clock", Reply(200, body({"timestamp": "2030-01-02T15:40:00-05:00", "is_open": True})), False),
 ]
 
 

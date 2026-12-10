@@ -524,13 +524,14 @@ def test_a_fee_booked_between_recover_and_send_is_explained_only_by_its_record(
     if listed:
         assert result.halt is None, result.halt.reason
         assert "outside_record" in made.kinds(made.before)
-        # The stored broker read the `read` entry names holds the record, at format 2.
+        # The stored broker read the `read` entry names holds the record, as every format from
+        # 2 on does. The send stage's is 3, which adds its reads of the broker's clock.
         key = broker_read_key(DEPLOYMENT, made.run, made.at, 1)
         stored = decode_output(made.store.blobs[key], AccountRead)
-        assert stored.header.format == 2
+        assert stored.header.format == 3
         (read,) = stored.entries
         assert read.records.records == (fee,)
-        assert result.header.format == 2
+        assert result.header.format == 3
     else:
         assert result.halt is not None and "the book and the broker differ" in result.halt.reason
         assert made.submits() == []

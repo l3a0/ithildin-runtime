@@ -2,6 +2,8 @@
 # reads, from runtime/units.py.
 deployment = "paper"
 accounts = ["paper1"]
+execution_halted_past = 3
+console = "Cancel each order still open in the account at the broker's own site, and leave the kill switch pulled"
 bucket = "ithildin-runtime-paper"
 region = "us-east-1"
 

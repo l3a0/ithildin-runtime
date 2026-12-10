@@ -1,23 +1,53 @@
-"""The bounds on the machine's clock, and the one rule that halts on a reading of it.
+"""The bounds on the machine's clock, and the rules that halt on a reading of it.
 
 docs/design.md's `### Time comes from one clock, and order from sequence
 numbers` says why: the machine's offset from reference time and the age of its
 last answer are readings of the clock, and either past its bound halts trading.
 Every component that judges a reading calls `clock_faults`.
+
+The time servers cannot see a pause of the VM, which stops both of its clocks,
+or an error common to both servers, which moves them together. So the order
+path also compares the broker's clock with the platform's before each new
+order, and `broker_clock_fault` is that rule.
 """
 
 from __future__ import annotations
 
 from datetime import timedelta
 
-from .records import ClockReading, TimeAnswer
+from .records import ClockRead, ClockReading, TimeAnswer
 
-__all__ = ["ANSWER_BOUND", "CLOCK_BOUND", "DRIFT_PPM", "SYNC_BOUND", "answer_fault", "clock_faults"]
+__all__ = [
+    "ANSWER_BOUND",
+    "BROKER_TOLERANCE",
+    "CLOCK_BOUND",
+    "CLOCK_FORMAT",
+    "CLOCK_READ_FAILED",
+    "CLOCK_READ_UNSTORED",
+    "DRIFT_PPM",
+    "SYNC_BOUND",
+    "answer_fault",
+    "broker_clock_fault",
+    "clock_faults",
+]
 
 # How far the machine's clock may be from a server's time, its error included. It
 # bounds one clock, so a time measured between two stamps, or between two
 # machines, can be off by twice it.
 CLOCK_BOUND = timedelta(seconds=1)
+# How far the broker's time may fall outside the platform's send and receive times, on each
+# side, before no new order goes out. Twice `CLOCK_BOUND`, so a skew the time servers already
+# bound halts there first. The owner set it on #658.
+BROKER_TOLERANCE = timedelta(seconds=2)
+# The send stage's format number from which it stores a read of the broker's clock before each
+# new order. A replay reads whether a decision compared the clock from this number alone, never
+# from a read being absent, so a decision of a later format with no stored read halts its replay.
+CLOCK_FORMAT = 3
+# What an order's `abandoned` says, after `the order <id> is not sent: `, where its read of the
+# broker's clock failed or was not stored. A replay reads either as an order it cannot judge,
+# since a read stored on an earlier pass of the same order is not the one that stopped it.
+CLOCK_READ_FAILED = "the read of the broker's clock failed"
+CLOCK_READ_UNSTORED = "the read of the broker's clock was not stored"
 # How old a server's last answer may be.
 SYNC_BOUND = timedelta(seconds=300)
 # An answer less sure than this says too little to judge by, unless it proves a fault.
@@ -62,6 +92,28 @@ def answer_fault(answer: TimeAnswer) -> str | None:
             f"{_shown(CLOCK_BOUND)}"
         )
     return None
+
+
+def broker_clock_fault(read: ClockRead) -> str | None:
+    """Why the broker's time in `read` stops a new order, or `None` where it passes.
+
+    The window runs from the platform's time just before the request to that
+    time plus the round trip, measured on the monotonic clock, so a slow
+    answer is not read as a skewed clock. It is widened by `BROKER_TOLERANCE`
+    on each side, and a broker's time on its edge passes. The read's own
+    fields decide, so a replay of a stored read judges it as the run did.
+    """
+    since = (read.at - read.asked_at) // _MICROSECOND
+    tolerance = BROKER_TOLERANCE // _MICROSECOND
+    if -tolerance <= since <= read.round_trip_us + tolerance:
+        return None
+    side = "ahead of" if since > 0 else "behind"
+    return (
+        f"the broker's clock read {read.at.isoformat()}, {_seconds(abs(read.offset_us))} seconds "
+        f"{side} the platform's, which asked at {read.asked_at.isoformat()} and had its answer "
+        f"{_seconds(read.round_trip_us)} seconds later, past the tolerance of "
+        f"{_shown(BROKER_TOLERANCE)} on each side"
+    )
 
 
 def _shown(bound: timedelta) -> str:

@@ -337,13 +337,79 @@ _OUTCOMES = {
 }
 
 
+# Execution's units, whose pages give the step at the broker where a start served nothing.
+EXECUTION_UNIT = re.compile(r"ithildin-execution@[1-9][0-9]{0,2}\.service")
+# The step at the broker where caps.toml cannot say this environment's own. It is
+# core.broker_step's CONSOLE_STEP, which tests/test_host_script.py pins it to.
+CONSOLE = (
+    "Cancel each order still open in the account at the broker's own site, and leave the "
+    "kill switch pulled"
+)
+# The exit with which an execution start that could not confirm its image's digest ends.
+NO_DIGEST = "2"
+
+
+def failed_count(state: Mapping[str, str]) -> int | None:
+    """The count of restarts the start that failed was handed, or `None` where unread.
+
+    A unit waiting in `auto-restart` has not yet counted the restart it waits
+    on, so its `NRestarts` is the failed start's own count. Past that, systemd
+    has counted the next start, so the failed one's is one fewer.
+    """
+    count = state.get("NRestarts", "")
+    if not count.isdigit():
+        return None
+    if state.get("SubState", "") == "auto-restart":
+        return int(count)
+    return max(int(count) - 1, 0)
+
+
+def execution_step(
+    unit: str,
+    state: Mapping[str, str],
+    caps: Mapping[str, object] | None,
+    *,
+    after_stop: bool = False,
+) -> str:
+    """The broker step an execution unit's page adds, or "" where its start served cancels.
+
+    A start that ends with 2 could not confirm its image's digest, so it ran
+    nothing and served neither a cancel nor the kill switch. A start past
+    `execution_halted_past` had come up halted, sending no new order,
+    and fails too. Both leave no instance's cancel to count on, so the page
+    gives the step at the broker, which caps.toml words for this environment.
+    Where caps.toml cannot be read, the count is not judged and the step is
+    the general one. After the supervisor ended the session, `after_stop`, a
+    start's restarts neither count nor halt, so its count is not judged.
+    """
+    if not EXECUTION_UNIT.fullmatch(unit):
+        return ""
+    console = caps.get("console") if caps is not None else None
+    limit = caps.get("execution_halted_past") if caps is not None else None
+    step = console if isinstance(console, str) and console else CONSOLE
+    if state.get("ExecMainStatus") == NO_DIGEST:
+        return (
+            " This start could not confirm its image's digest, so it ran nothing and served "
+            f"neither a cancel nor the kill switch. {step}."
+        )
+    count = failed_count(state)
+    if isinstance(limit, int) and not isinstance(limit, bool) and count is not None:
+        if count > limit and not after_stop:
+            return (
+                f" This start was past its limit of {limit} restarts in the session, so it had "
+                "come up halted and sent no new order, and it failed too. "
+                f"{step}."
+            )
+    return ""
+
+
 def alarm_text(
-    unit: str, environment: str, state: Mapping[str, str], said: str = ""
+    unit: str, environment: str, state: Mapping[str, str], said: str = "", step: str = ""
 ) -> tuple[str, str]:
     """The page's title and body for a unit that failed, saying whether it restarts.
 
     `said` is a provisioning step's own last line in the run that failed, which the body
-    quotes.
+    quotes. `step` is `execution_step`'s, which the body ends with.
     """
     result = state.get("Result") or "unknown"
     happened = outcome_of(unit, state)
@@ -387,7 +453,7 @@ def alarm_text(
         f"{unit} {headline}, {then}.{why}{first} Its result is {result}, its main process last "
         f"ended with status {status}, and it has restarted {restarts} times since its last "
         f"start.{killed} Read `journalctl -u {unit}` and the stop records under {STOPS}, "
-        f"fix the cause, then {again}"
+        f"fix the cause, then {again}{step}"
     )
     return title, body
 
@@ -449,10 +515,13 @@ def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
     failure is news. This is the host's own rule, beside `adapters/ntfy.Pager`,
     because the handler must page when the image or the forwarder is what failed, so it
     runs without the package. It times on the monotonic clock, which a reboot restarts
-    along with `/run`, so a step of the wall clock holds no page.
+    along with `/run`, so a step of the wall clock holds no page. An execution page that
+    gives the step at the broker, `alarm`'s outcome ending " at the broker", is held as
+    its outcome is, and pages at once where the last page gave no such step.
     """
     held = ("restarts", "unread", "timer")
-    if happened not in held or record is None or record.get("outcome") != happened:
+    base = happened.removesuffix(" at the broker")
+    if base not in held or record is None or record.get("outcome") != happened:
         return True
     at = record.get("at")
     return not isinstance(at, (int, float)) or now - at >= REPEAT
@@ -499,6 +568,7 @@ def alarm(
     pause: Callable[[float], None] = time.sleep,
     alarms: Path = ALARMS,
     clock: Callable[[], float] = time.monotonic,
+    caps_path: Path = CAPS,
 ) -> int:
     """Page that `unit` failed, where its outcome is due, and return 0, or 1 on a refused page.
 
@@ -511,10 +581,22 @@ def alarm(
     except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
         say(f"no page for {unit}: the host's settings cannot be read: {type(error).__name__}")
         return 1
+    try:
+        caps: dict[str, object] | None = read_caps(caps_path)
+    except CapUnread:
+        # The page goes on, and an execution unit's gives the general step at the broker.
+        caps = None
     paged: str | None = None
+    # Once the supervisor ended the session, execution's restarts neither count nor halt.
+    after_stop = (
+        caps is not None and EXECUTION_UNIT.fullmatch(unit) is not None and ended(caps, runner)
+    )
     for _ in range(2):
         state = unit_state(unit, runner)
-        happened = outcome_of(unit, state)
+        step = execution_step(unit, state, caps, after_stop=after_stop)
+        # A page that gives the step at the broker is an outcome of its own, so an earlier
+        # page of a start that served cancels does not hold it back for an hour.
+        happened = outcome_of(unit, state) + (" at the broker" if step else "")
         if happened == paged:
             break
         if not due(_last(alarms, unit), happened, clock()):
@@ -527,7 +609,7 @@ def alarm(
             if unit in PROVISIONING and state.get("Result") == "start-limit-hit"
             else provision_said(unit, runner)
         )
-        title, body = alarm_text(unit, environment, state, said)
+        title, body = alarm_text(unit, environment, state, said, step)
         if not _push(unit, address, title, body, send, pause):
             return 1
         try:

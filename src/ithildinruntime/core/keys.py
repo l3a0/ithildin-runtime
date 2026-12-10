@@ -48,6 +48,9 @@ __all__ = [
     "decision_part",
     "deploy_record_key",
     "drill_record_key",
+    "execution_boot_key",
+    "execution_instance_prefix",
+    "execution_start_key",
     "flag_claim_key",
     "flag_sent_key",
     "flags_prefix",
@@ -57,6 +60,7 @@ __all__ = [
     "kill_switch_key",
     "load_claim_key",
     "load_prefix",
+    "clock_key",
     "lookup_key",
     "load_sent_key",
     "loss_stop_key",
@@ -82,6 +86,7 @@ __all__ = [
     "release_key",
     "release_pin_key",
     "strategies_prefix",
+    "suite_clock_key",
     "suite_lookup_key",
     "suite_record_key",
     "restart_key",
@@ -112,7 +117,7 @@ _WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._]*")
 # An output's name holds no `.`, so it cannot spell an attempt key, and these
 # names belong to the key table's own rows.
 _OUTPUT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
-_RESERVED = re.compile(r"result|claim|broker-read-[0-9]+|lookup-[0-9]+")
+_RESERVED = re.compile(r"result|claim|broker-read-[0-9]+|lookup-[0-9]+|clock-ith-.+-[0-9]+")
 _DIGEST = re.compile(r"[A-Za-z0-9][A-Za-z0-9:._-]*")
 _ORDER_ID = re.compile(r"ith-(.+)-([0-9]{8}T[0-9]{6}Z)-([0-9]{2})")
 # Alpaca's create order page says a client order id has at most this many characters
@@ -336,6 +341,21 @@ def supervisor_start_key(deployment: str, run: str, boot: str, count: int) -> st
     return f"{prefix}{_name(boot, 'boot')}/{_padded(count, 6, 'count')}.json"
 
 
+def execution_instance_prefix(deployment: str, run: str, instance: str) -> str:
+    """The folder of one execution instance's records in a run, named by its container."""
+    return f"{_run_prefix(deployment, run)}/execution/instances/{_name(instance, 'instance')}/"
+
+
+def execution_boot_key(deployment: str, run: str, instance: str) -> str:
+    """The boot an execution instance's first start in a run ran on, created once."""
+    return f"{execution_instance_prefix(deployment, run, instance)}boot.json"
+
+
+def execution_start_key(deployment: str, run: str, instance: str, at: datetime) -> str:
+    """One start of an execution instance in a run, named by the time its unit started it."""
+    return f"{execution_instance_prefix(deployment, run, instance)}starts/{utc_time_part(at)}.json"
+
+
 def result_key(deployment: str, run: str, decision_at: datetime, stage: str) -> str:
     return f"{_stage_prefix(deployment, run, decision_at, stage)}/result.json"
 
@@ -423,6 +443,19 @@ def lookup_key(deployment: str, run: str, decision_at: datetime, stage: str, att
     return f"{_stage_prefix(deployment, run, decision_at, stage)}/lookup-{n}.json"
 
 
+def clock_key(
+    deployment: str, run: str, decision_at: datetime, stage: str, order: str, attempt: int
+) -> str:
+    """A read of the broker's clock made right before the order `order` was sent.
+
+    Each order's read sits under a key of its own, so a replay finds each one.
+    """
+    if not isinstance(order, str) or not _ORDER_ID.fullmatch(order) or not is_name(order):
+        raise ValueError(f"order {order!r} cannot be part of a key")
+    n = _count(attempt, "attempt")
+    return f"{_stage_prefix(deployment, run, decision_at, stage)}/clock-{order}-{n}.json"
+
+
 def start_lookup_key(
     deployment: str, run: str, decision_at: datetime, started_at: datetime, attempt: int
 ) -> str:
@@ -451,6 +484,17 @@ def suite_record_key(deployment: str, run: str, started_at: datetime, count: int
 def suite_lookup_key(deployment: str, run: str, started_at: datetime, attempt: int) -> str:
     """A broker's answer about one order of a contract-suite run, kept as it came."""
     return lookup_key(deployment, run, started_at, SUITE_STAGE, attempt)
+
+
+def suite_clock_key(
+    deployment: str, run: str, started_at: datetime, order: str, attempt: int
+) -> str:
+    """A read of the broker's clock made right before a contract-suite run's order was sent.
+
+    The suite counts `attempt` across the whole run rather than per order, so
+    each read has a key of its own either way.
+    """
+    return clock_key(deployment, run, started_at, SUITE_STAGE, order, attempt)
 
 
 def attempt_key(

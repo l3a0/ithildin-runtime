@@ -48,6 +48,7 @@ from ithildinruntime.core import (
     Outcome,
     RecordKind,
     TimeInForce,
+    broker_clock_fault,
 )
 from ithildinruntime.execution import lease
 from ithildinruntime.execution.brokers import alpaca
@@ -993,12 +994,54 @@ def test_positions_cash_and_the_clock() -> None:
     )
     assert made.positions().positions == {"GLD": 4, "USO": -3, "SLV": -3}
     assert made.account().cash == D("100000.25")
-    assert made.clock() == datetime(2026, 12, 3, 20, 40, 0, 123456, tzinfo=UTC)
+    read = made.clock()
+    assert read.at == datetime(2026, 12, 3, 20, 40, 0, 123456, tzinfo=UTC)
+    assert (read.asked_at, read.round_trip_us, read.offset_us) == (AT, 0, 123456)
+    assert [page.body for page in read.received] == [body(clock)] and read.whole
     assert [a["url"] for a in script.asked] == [
         f"{BASE}/v2/positions",
         f"{BASE}/v2/account",
         f"{BASE}/v2/clock",
     ]
+
+
+def test_the_clocks_read_takes_its_round_trip_from_the_monotonic_clock() -> None:
+    """The wall clock does not move here, so only the monotonic reading gives the 0.3 seconds."""
+    clock = Clock(AT)
+    page = _made("clock", {"timestamp": "2026-12-03T15:40:01-05:00", "is_open": True})
+    made, _ = broker(stepping(clock, 0.3, Reply(200, body(page))), clock=clock)
+    read = made.clock()
+    assert (read.asked_at, read.round_trip_us) == (AT, 300_000)
+    assert read.offset_us == 1_000_000 - 150_000
+
+
+def test_the_clocks_read_takes_the_platforms_time_before_the_request() -> None:
+    """Both clocks move 3 seconds during the request, so a time read after it is 3 seconds late.
+
+    The window then starts at the platform's time before the request, and the
+    broker's answer 1 second into a 3-second round trip passes with an offset of
+    1 second less half the trip.
+    """
+    clock = Clock(AT)
+    page = _made("clock", {"timestamp": "2026-12-03T15:40:01-05:00", "is_open": True})
+
+    def answer(asked: dict[str, object]) -> Reply:
+        clock.elapsed += 3.0
+        clock.at = AT + timedelta(seconds=3)
+        return Reply(200, body(page))
+
+    made, _ = broker(answer, clock=clock)
+    read = made.clock()
+    assert (read.asked_at, read.round_trip_us) == (AT, 3_000_000)
+    assert read.offset_us == 1_000_000 - 1_500_000
+    assert broker_clock_fault(read) is None
+
+
+@pytest.mark.parametrize("answer", [{"is_open": True}, {"timestamp": "noon"}, []])
+def test_a_clock_alpaca_did_not_give_fails_the_read(answer) -> None:
+    made, _ = broker(Reply(200, body(answer)))
+    with pytest.raises(BrokerUnavailable, match="clock"):
+        made.clock()
 
 
 @pytest.mark.parametrize(
@@ -1323,6 +1366,15 @@ def stepping(clock: Clock, seconds: float, reply: Reply) -> Callable[[dict[str, 
     def answer(asked: dict[str, object]) -> Reply:
         clock.elapsed += seconds
         return reply
+
+    return answer
+
+
+def alpacas_time(clock: Clock) -> Callable[[dict[str, object]], Reply]:
+    """Alpaca's answer to a read of its clock, which reads the platform's time as it is asked."""
+
+    def answer(asked: dict[str, object]) -> Reply:
+        return Reply(200, body({"timestamp": clock.now().isoformat(), "is_open": True}))
 
     return answer
 
@@ -2029,14 +2081,15 @@ def echoed(asked: dict[str, object]) -> Reply:
 )
 def test_the_order_path_journals_each_answer_of_alpacas(answer, state) -> None:
     made, one = path_world()
-    adapter, script = broker(answer, clock=made.clock)
+    adapter, script = broker(alpacas_time(made.clock), answer, clock=made.clock)
     if state is OrderState.ABANDONED:
         with pytest.raises(Halt, match="could not be sent to the broker"):
             made.send(one, adapter)
         assert made.view().orders[one.client_order_id].state is state
     else:
         assert made.send(one, adapter) is state
-    assert len(script.asked) == 1
+    # The read of Alpaca's clock comes first, and then the one order.
+    assert [a["url"] for a in script.asked] == [f"{BASE}/v2/clock", f"{BASE}/v2/orders"]
 
 
 # The account check's reads (#659)

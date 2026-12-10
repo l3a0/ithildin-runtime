@@ -21,8 +21,10 @@ per order` gives the steps.
 8. The private submit, which takes that entry's acknowledgement and nothing
    else. It views the journal again, refuses an order the journal does not show
    as just approved and just sending, reads the hard caps, the loss stop and
-   every control again, checks the order's last moment on a judged reading, and
-   calls the broker. A firing this process holds, and the count of its firings
+   every control again, renews the lease, reads the broker's clock, stores the
+   read through what the caller handed and compares it by
+   `core.broker_clock_fault`, checks the order's last moment on a judged
+   reading, and calls the broker. A firing this process holds, and the count of its firings
    since the checks began, are read last, under the lock the call is marked
    under.
 9. The entry that says what the broker answered.
@@ -37,6 +39,18 @@ because a clock gone wrong says nothing about the quote. On shadow and paper
 the next decision on a good clock goes on, and on live the hold that every
 halt waits on from #11 applies to it as to any other. A cancel and the kill
 switch judge no reading, because they read the clock only to stamp an entry.
+
+**No new order goes out on a clock the broker has not vouched for just before
+it.** Step 8 reads the broker's clock on the pass of checks it is about to
+count, after the lease's renewal, so the read's own storing, each of its calls
+retried up to its deadline, is the only store work between the read and the
+call, and a read that takes the pass past `_PASS` makes the pass again. It
+stores the read before it is judged, and raises `ClockFault` where the broker's
+time lies outside the platform's send and receive times widened by
+`core.BROKER_TOLERANCE` on each side, so the order is journaled `abandoned` and
+the decision halts with no `quote_aged` hold. A cancel and the kill switch
+never read the broker's clock. docs/architecture/06-runtime.md's `#### The
+broker's clock before each new order` carries the reasoning.
 
 The account's lease, which `execution/lease.py` holds, wraps those steps. `send`
 reads the journal, then takes the lease, and journals a takeover where one is
@@ -101,6 +115,8 @@ from fractions import Fraction
 from typing import NamedTuple
 
 from ithildinruntime.core import (
+    CLOCK_READ_FAILED,
+    CLOCK_READ_UNSTORED,
     KILL_SWITCH_CANCELS,
     QUOTE_AGED,
     QUOTE_FAULT,
@@ -122,6 +138,7 @@ from ithildinruntime.core import (
     CashRead,
     Clears,
     Clock,
+    ClockRead,
     ClockReading,
     FillsRead,
     FoundOrder,
@@ -153,6 +170,7 @@ from ithildinruntime.core import (
     StrategyConfig,
     Verdict,
     account_halt_key,
+    broker_clock_fault,
     caps_alone,
     caps_key,
     clock_faults,
@@ -1142,10 +1160,20 @@ class OrderPath:
     broker's answer and its entry.
     """
 
-    def __init__(self, shared: Shared | Halt, broker: Broker, report: Callable[[], None]) -> None:
+    def __init__(
+        self,
+        shared: Shared | Halt,
+        broker: Broker,
+        report: Callable[[], None],
+        *,
+        clocks: Callable[[str, ClockRead], BlobRef] | None = None,
+    ) -> None:
         self._held = shared
         self._broker = broker
         self._report = quietly(report)
+        # What stores each read of the broker's clock under its order's name, which the caller
+        # hands in. A path handed none sends no new order.
+        self._clocks = clocks
         # The account's lease as this path last wrote it, from a take until its release.
         self._lease: Held | None = None
 
@@ -1193,7 +1221,8 @@ class OrderPath:
             if ack.seq not in self._shared.called:
                 if isinstance(error, Outage):
                     # It paged, and each write the store would refuse would page it again.
-                    raise self._held_unsent(client_order_id, error, went) from None
+                    whole = isinstance(error, _ReadUnstored)
+                    raise self._held_unsent(client_order_id, error, went, whole) from None
                 self._not_sent(client_order_id, _said(error), went)
                 raise
             # The broker may have the order, whatever went wrong after its call.
@@ -3031,6 +3060,9 @@ class OrderPath:
                 self._shared.breakers.refusing()
             except Halt as halt:
                 raise self._ended(name, halt.reason) from None
+        if self._clocks is None:
+            unsent = f"the order {name} is not sent"
+            raise self._ended(name, f"{unsent}: nothing stores a read of the broker's clock here")
         try:
             ack, _ = self._record(approved.view, SendingEntry(name), approved.last.at)
         except NumberTaken:
@@ -3045,6 +3077,56 @@ class OrderPath:
         with self._shared.lock:
             self._shared.cleared[ack.seq] = _Cleared(ack, name, approved.last, approved.caps)
         return ack
+
+    def _broker_clock(self, name: str) -> tuple[float, float]:
+        """Read the broker's clock, store the read under the order's name, then judge it.
+
+        `_checked` calls it on the pass it is about to count, after the lease's
+        renewal and before that pass's time is checked against `_PASS`, so a
+        slow read makes the pass again, and the read's own storing is the only
+        store work between the read and the broker's call. A pause of the VM
+        during that storing is the stretch no check can see. The order's
+        `sending` stands, and nothing has reached the broker, so every failure
+        here raises, and `_sent` journals the order `abandoned` and keeps a
+        pair whole. A read that fails, and one that cannot be stored, raise a
+        `Halt`. A store that stopped answering raises `_ReadUnstored`, so
+        `_sent` tries the `abandoned` once with no page and keeps the pair
+        whole where the journal took it. A broker's time past the tolerance
+        raises `ClockFault`, which holds nothing under `quote_aged`. A read the
+        broker answered counts as an answer to the broker's breaker however
+        skewed its time, and one with no answer counts toward opening it, as
+        `breaker._CountedBroker` says. A cancel and the kill switch never come
+        here. It returns the seconds the broker took to answer and the seconds
+        its read took to store, each on the monotonic clock, so a halt on slow
+        passes can name the longest of each.
+        """
+        keep = self._clocks
+        unsent = f"the order {name} is not sent"
+        if keep is None:
+            raise Halt(f"{unsent}: nothing stores a read of the broker's clock here")
+        went = self._shared.clock.monotonic()
+        try:
+            read = self._called("clock", ClockRead, lambda b: b.clock())
+        except (Halt, BrokerUnavailable) as failed:
+            raise Halt(f"{unsent}: {CLOCK_READ_FAILED}: {_said(failed)}") from None
+        answered = self._shared.clock.monotonic()
+        try:
+            ref = keep(name, read)
+        except Outage as outage:
+            why = f"{unsent}: {CLOCK_READ_UNSTORED}: {outage.reason}"
+            raise _ReadUnstored(why) from None
+        except Halt as halt:
+            why = f"{unsent}: {CLOCK_READ_UNSTORED}: {halt.reason}"
+            raise Halt(why) from None
+        except Exception as error:
+            why = f"{unsent}: {CLOCK_READ_UNSTORED}: {error_name(error)}"
+            raise Halt(why) from None
+        stored = self._shared.clock.monotonic()
+        self._report()
+        fault = broker_clock_fault(read)
+        if fault is not None:
+            raise ClockFault(f"{unsent}: {fault}. The read is stored at {ref.key}")
+        return answered - went, stored - answered
 
     def _submit(self, ack: JournalAck) -> _Answer:
         """Call the broker for the order whose `sending` entry `ack` acknowledges.
@@ -3098,6 +3180,9 @@ class OrderPath:
         """
         shared, name = self._shared, cleared.name
         tries = shared.patience.tries(self._report, cleared.last.at)
+        # The longest the broker took to answer its clock, and the longest its read took to
+        # store, on any pass that read the clock, which a halt on passes too slow names apart.
+        answer = store = None
         while True:
             tries.waited, began = False, shared.clock.monotonic()
             with shared.lock:
@@ -3132,6 +3217,9 @@ class OrderPath:
                 # carries this path's own tag, which the renewal proves by rewriting it on that
                 # tag. A renewal that waited leaves the pass behind as a read that waited does.
                 self._renew(tries)
+                answered, stored = self._broker_clock(name)
+                answer = answered if answer is None else max(answer, answered)
+                store = stored if store is None else max(store, stored)
                 if not tries.waited and shared.clock.monotonic() - began <= _PASS:
                     try:
                         return order, self._before(name, cleared.last), fired
@@ -3148,7 +3236,13 @@ class OrderPath:
                     cleared.last,
                     planned,
                     f"the checks of {name} were not all read in one pass by the deadline: in every "
-                    f"pass a read was tried again, or the pass took longer than {_PASS:g} seconds",
+                    f"pass a read was tried again, or the pass took longer than {_PASS:g} seconds"
+                    + (
+                        f". The broker took up to {answer:.1f} seconds to answer its clock, and "
+                        f"its read took up to {store:.1f} seconds to store"
+                        if answer is not None and store is not None
+                        else ""
+                    ),
                 )
 
     def _aged_out(
@@ -3267,7 +3361,7 @@ class OrderPath:
         kept = raw[:RAW_LIMIT] if raw is not None else None
         return InDoubtEntry(answer.order.client_order_id, reason, kept, cut, at or answer.at)
 
-    def _held_unsent(self, name: str, outage: Outage, at: datetime) -> Halt:
+    def _held_unsent(self, name: str, outage: Outage, at: datetime, whole: bool = False) -> Halt:
         """Keep the `abandoned` of an order with a `sending` that never left, and try it once.
 
         The store has just failed and paged, so the one try sends no page about it.
@@ -3277,6 +3371,9 @@ class OrderPath:
         `Halt`, so the send stage reads the journal, where another writer may have
         sent the order. A process that dies first
         leaves the `sending` with no answer, which the next recover looks up.
+        `whole` is for an outage of a store outside the journal, the one that
+        holds a read of the broker's clock, where a journal that shows the order
+        `Abandoned` gives a plain `Halt`, so the send stage keeps a pair whole.
         """
         try:
             at = self._shared.clock.now()
@@ -3294,6 +3391,8 @@ class OrderPath:
                 "It is kept and tried again before the next send"
             )
         if state is OrderState.ABANDONED:
+            if whole:
+                return Halt(f"{reason}. The journal shows {name} {state}")
             return Outage(f"{reason}. The journal shows {name} {state}")
         if state is not None:
             # The journal's fold refused the entry and took the `in_doubt` that stands in for it,
@@ -3455,6 +3554,18 @@ class LookupUnstored(Outage):
 
 class Unread(Halt):
     """A halt on an input of the day's loss, so the loss was not read at all."""
+
+
+class _ReadUnstored(Outage):
+    """A store that stopped answering while it stored a read of the broker's clock.
+
+    It paged as any outage does. The journal may still answer, since it may sit
+    in another store, so `_sent` tries the order's `abandoned` once with no page,
+    and gives a plain `Halt` where the journal took it, so the send stage cancels
+    a pair's other leg. Where the journal does not answer either, it stays an
+    `Outage`, nothing else is written, and the send stage's halt pages once more,
+    naming each leg and the step at the broker.
+    """
 
 
 class ClockFault(Halt):

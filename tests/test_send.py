@@ -1478,7 +1478,7 @@ def test_a_refused_plan_stops_its_writes_at_the_first_outage(monkeypatch, at: st
     monkeypatch.setattr(OrderPath, "hold", hold)
     monkeypatch.setattr(OrderPath, "abandon", abandon)
     stage = made.sender()
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     alarms = len(made.alarms.sent)
     with pytest.raises(Halt) as halted:
         stage._asked(path, names, lambda: None)
@@ -1537,7 +1537,7 @@ def test_a_refused_plan_whose_journal_cannot_be_read_still_pages_that_nothing_is
     monkeypatch.setattr(OrderPath, "hold", lambda self, n: ())
     monkeypatch.setattr(OrderPath, "abandon", lambda self, name, why: tried.append(name))
     stage = made.sender()
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     monkeypatch.setattr(
         Account, "view", lambda *a: (_ for _ in ()).throw(Halt("entry 9 is refused"))
     )

@@ -65,6 +65,7 @@ from ithildinruntime.core import (
     BrokerUnavailable,
     CashRead,
     Clock,
+    ClockRead,
     FillsRead,
     FoundOrder,
     Halt,
@@ -830,5 +831,8 @@ class _CountedBroker:
     def cancel(self, broker_order_id: str) -> Ack:
         return self._call(lambda: self._inner.cancel(broker_order_id))
 
-    def clock(self) -> datetime:
+    def clock(self) -> ClockRead:
+        # A read with no answer counts, as any call's does. A read the broker answered counts as
+        # an answer, however far its time is from the platform's, since a skewed clock says
+        # nothing of whether the broker answers.
         return self._call(self._inner.clock)

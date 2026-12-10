@@ -92,7 +92,10 @@ raises the same alarm again and spends
 the day's restarts. Execution's units have no start limit and restart on any
 exit while a session is open, so a cancel and the kill switch are served again as
 soon as the cause of an exit is fixed, as design.md's `#### Automatic restarts:
-the two components that keep on past their cap` says. After 4, 5 or 6 a person
+the two components that keep on past their cap` says. A start past
+`runtime.units.EXECUTION_HALTED_PAST` restarts in a session, or on another boot
+than the session's first start of its instance, comes up halted, serving the
+kill switch and sending no new order, as `runtime/restarts.py` says. After 4, 5 or 6 a person
 starts the supervisor's unit again once the cause is fixed.
 """
 
@@ -146,6 +149,7 @@ from ithildinruntime.core import (
     DATA_STAGE,
     PORTFOLIO_STAGE,
     RISK_STAGE,
+    SEND_STAGE,
     STRESS_MOVES,
     Alerts,
     BlobStore,
@@ -162,6 +166,7 @@ from ithildinruntime.core import (
     Timer,
     build_plan,
     decode,
+    kill_switch_key,
     load_sessions,
     plan_key,
     run_part,
@@ -175,7 +180,7 @@ from ithildinruntime.execution.retrying import STOP_TIMEOUT
 from ithildinruntime.execution.runner import Runner
 from ithildinruntime.monitoring import LoadFinding
 
-from .alarms import PLAN_UNRUN, SETTING, STRATEGY_UNLOADED
+from .alarms import EXECUTION_HALTED, PLAN_UNRUN, SETTING, STRATEGY_UNLOADED
 from .alpha_worker import alpha_handlers
 from .cost_worker import cost_handlers
 from .data_worker import DataBuckets, data_buckets, data_handler
@@ -191,6 +196,15 @@ from .forwarder import FileDayCount, Forwarder, ForwarderState, Journalctl
 from .loop import Beside, Handler, Kept, ReceiveLoop, Table, routes
 from .monitoring_worker import MonitoringWorker
 from .portfolio_worker import portfolio_handler
+from .restarts import (
+    WatchQueue,
+    checks_restarts,
+    halted_words,
+    instance_of,
+    record_start,
+    recorder,
+    start_halt,
+)
 from .risk_worker import risk_handler
 from .settings import (
     STOPS,
@@ -371,6 +385,7 @@ def _serve(
     kept_for: Callable[[], Kept] | None = None,
     check: Callable[[Plan], None] | None = None,
     beside_for: Callable[[], Beside] | None = None,
+    divert: Callable[[Plan], int | None] | None = None,
 ) -> int:
     try:
         plan = wait_for_plan(worker)
@@ -391,6 +406,11 @@ def _serve(
         return EXIT_PLAN
     if plan is None:
         return 0
+    if divert is not None:
+        # A start that runs another loop than the plan's stages, as execution's halted start does.
+        diverted = divert(plan)
+        if diverted is not None:
+            return diverted
     handlers = handlers_for(plan)
     loop = ReceiveLoop(
         worker=f"{component}@{worker.deployment}",
@@ -534,6 +554,7 @@ def run_execution(
     runner: Runner | None = None,
     stops: Path | None = None,
     caller: Callable[[], str] | None = None,
+    started: datetime | None = None,
 ) -> int:
     """Execution's worker, which settles its account once the loop has ended.
 
@@ -542,8 +563,45 @@ def run_execution(
     is. `servers` is started before the loop and stopped after it. `runner` and
     `stops` are what the worker's claim and lease name and read, and `caller`
     what its pull of the kill switch journals, as `ExecutionWorker` says.
+
+    Where a host's unit runs it, the start asks `runtime.restarts.start_halt`
+    whether it comes up halted, once it has the plan and before it builds
+    anything that sends, unless the run's stop is stored. A halted start runs
+    the kill switch's pass and sends no new order, as `_run_halted` says. Either way, the start
+    stores its record once its loop serves the kill switch, timed from
+    `started`, the unit's own start where the unit handed one in, or else from
+    this call.
     """
     made: list[ExecutionWorker] = []
+    counts = runner is not None and checks_restarts(worker.mode, runner)
+    unit_time = started is not None
+    # The time this start's record is timed from, read here only where a start is recorded.
+    started_at = started if started is not None or not counts else worker.timer.now()
+    # Why this start comes up halted, by run, and which runs the check was asked for.
+    halted: dict[str, str] = {}
+    checked: set[str] = set()
+    # The run whose stages this start runs.
+    runs: list[str] = []
+
+    def record(loop: ReceiveLoop, run_id: str) -> None:
+        if runner is None or started_at is None or run_id not in checked:
+            return
+        reason = halted.get(run_id)
+        recorder(
+            loop.wait_started,
+            worker.stop.is_set,
+            lambda at: record_start(
+                worker.storage,
+                deployment=worker.deployment,
+                run=run_id,
+                runner=runner,
+                halted=reason,
+                started_at=started_at,
+                unit_time=unit_time,
+                serving_at=at,
+            ),
+            worker.timer.now,
+        ).start()
 
     def wait() -> None:
         if measured and servers is not None:
@@ -553,6 +611,7 @@ def run_execution(
     closed: dict[str, bool] = {}
 
     def handlers(plan: Plan) -> Mapping[str, Handler]:
+        runs.append(plan.run)
         made.append(
             ExecutionWorker(
                 mode=worker.mode,
@@ -582,6 +641,7 @@ def run_execution(
 
     def run(loop: ReceiveLoop) -> None:
         one_storage(made[0], loop)
+        record(loop, runs[0])
         made[0].run(loop)
 
     def kept() -> Kept:
@@ -590,6 +650,34 @@ def run_execution(
 
     def check(plan: Plan) -> None:
         closed[plan.run] = closed_day(plan)
+        if runner is None or not counts:
+            return
+        if _run_stopped(worker.storage, worker.deployment, plan.run):
+            # Starts after the run's stop neither halt nor page.
+            return
+        checked.add(plan.run)
+        reason = start_halt(
+            worker.storage, deployment=worker.deployment, run=plan.run, runner=runner
+        )
+        if reason is not None:
+            halted[plan.run] = reason
+
+    def divert(plan: Plan) -> int | None:
+        reason = halted.get(plan.run)
+        if reason is None or runner is None:
+            return None
+        return _run_halted(
+            worker,
+            plan,
+            reason,
+            runner=runner,
+            clock=clock,
+            measured=measured,
+            key=key,
+            closed=closed[plan.run],
+            record=lambda loop: record(loop, plan.run),
+            stops=stops,
+        )
 
     def beside() -> Beside:
         # The sync thread's alarm on the loop's ticker, and its wake on a stored send result.
@@ -597,9 +685,97 @@ def run_execution(
 
     return _with_servers(
         servers,
-        lambda: _serve(worker, "execution", handlers, run, kept, check, beside),
+        lambda: _serve(worker, "execution", handlers, run, kept, check, beside, divert),
         wait=False,
     )
+
+
+def _run_stopped(storage: Storage, deployment: str, run: str) -> bool:
+    """Whether the run's stop is stored. A store that does not answer reads as not stored."""
+    try:
+        return storage.exists(run_stop_key(deployment, run))
+    except Exception:  # noqa: BLE001 - not stored, so the restart check runs
+        return False
+
+
+def _run_halted(
+    worker: Worker,
+    plan: Plan,
+    reason: str,
+    *,
+    runner: Runner,
+    clock: Clock,
+    measured: bool,
+    key: Callable[[], str] | None,
+    closed: bool,
+    record: Callable[[ReceiveLoop], None],
+    stops: Path | None = None,
+) -> int:
+    """Execution's start that came up halted past its restarts: the kill switch's pass.
+
+    It pages under `EXECUTION_HALTED` and runs `SwitchWorker`, which sends no
+    new order and no plan's own cancel, on `deployment.switch_table`. Beside
+    its loop runs the start's lookups and its takeover, as a trading start's
+    does, which reaches a send stage only where its result is already stored,
+    as `runtime/restarts.py` says. Its loop
+    reads no queue, through `runtime.restarts.WatchQueue`, which hears the
+    account's kill switch and the run's stop by reading their blobs, because a
+    loop with no stage would delete every event of execution's queue that the
+    instance still trading needs. It ends at the run's stop, as any execution
+    loop does.
+    """
+    instance = instance_of(runner)
+    scope = f"execution@{worker.deployment}" + (f"/{instance}" if instance else "")
+    words = halted_words(scope, runner, reason, worker.account)
+    worker.alerts.alarm(EXECUTION_HALTED(words, scope=scope))
+    stages = {stage.name for stage in worker.table.stages}
+    made = SwitchWorker(
+        mode=worker.mode,
+        store=worker.store,
+        storage=worker.storage,
+        account=worker.account,
+        clock=clock,
+        alerts=worker.alerts,
+        retry=RETRY,
+        pause=worker.pause,
+        deployment=worker.deployment,
+        run=plan.run,
+        release=plan.release,
+        hashes=worker.table.hashes_for(SEND_STAGE) if SEND_STAGE in stages else {},
+        stress_moves=worker.stress_moves,
+        measured=measured,
+        decisions=tuple(decision.at for decision in plan.decisions),
+        closed=closed,
+        key=key,
+        runner=runner,
+        settles=True,
+        stops=stops,
+        strategies=worker.table.strategies if SEND_STAGE in stages else None,
+    )
+    stop_key = run_stop_key(worker.deployment, plan.run)
+    loop = ReceiveLoop(
+        worker=f"execution@{worker.deployment}",
+        component="execution",
+        table=switch_table(),
+        plan=plan,
+        queue=WatchQueue(worker.store, worker.bucket, (kill_switch_key(worker.account), stop_key)),
+        storage=worker.storage,
+        bucket=worker.bucket,
+        handlers={},
+        alerts=worker.alerts,
+        timer=worker.timer,
+        beat=worker.beat,
+        pool_size=worker.pool_size,
+        stop_key=stop_key,
+        kept=made.kept,
+    )
+
+    def run(built: ReceiveLoop) -> None:
+        one_storage(made, built)
+        record(built)
+        made.run(built)
+
+    return _run_loop(worker, "execution", loop, run)
 
 
 def run_switch(
@@ -1172,6 +1348,7 @@ def serve(
             runner=parts.runner,
             stops=parts.stops,
             caller=parts.caller,
+            started=settings.unit_started,
         )
     cores = {"alpha": run_alpha, "cost": run_cost, "risk": run_risk, "portfolio": run_portfolio}
     return cores[component](worker)

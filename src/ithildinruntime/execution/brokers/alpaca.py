@@ -96,6 +96,7 @@ from ithildinruntime.core import (
     BrokerUnavailable,
     CashRead,
     Clock,
+    ClockRead,
     CodecError,
     Fill,
     FillsRead,
@@ -802,13 +803,23 @@ class AlpacaBroker:
             raise BrokerUnavailable("activities", Unreadable) from None
         return RecordsRead(tuple(records), pages, whole)
 
-    def clock(self) -> datetime:
+    def clock(self) -> ClockRead:
+        """Alpaca's time from `GET /v2/clock`, with its page whole.
+
+        The platform's time is read just before the request, and the round trip
+        on the monotonic clock around the whole call, its tries included, so
+        the broker's time lies inside it on any good clock.
+        """
         self._start()
+        asked = self._now()
+        went = self._clock.monotonic()
         page = self._page("clock", "/clock", None)
+        took = self._clock.monotonic() - went
         try:
-            return _time(_text(_object(_json(page.body)), "timestamp"))
+            at = _time(_text(_object(_json(page.body)), "timestamp"))
         except Unreadable:
             raise BrokerUnavailable("clock", Unreadable) from None
+        return ClockRead.measured(at, asked, max(0, round(took * 1_000_000)), (page,))
 
     # What every call does around its request
 
