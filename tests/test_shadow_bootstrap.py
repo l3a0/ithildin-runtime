@@ -90,7 +90,10 @@ def _matches(patterns: list[str], value: str, *, ignore_case: bool = False) -> b
 
 
 def _covers(statement: dict, action: str, resource: str) -> bool:
-    if not _matches(_listed(statement["Action"]), action, ignore_case=True):
+    if "NotAction" in statement:
+        if _matches(_listed(statement["NotAction"]), action, ignore_case=True):
+            return False
+    elif not _matches(_listed(statement["Action"]), action, ignore_case=True):
         return False
     if "NotResource" in statement:
         return not _matches(_listed(statement["NotResource"]), resource)
