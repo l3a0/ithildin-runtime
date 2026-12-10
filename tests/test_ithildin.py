@@ -378,6 +378,10 @@ def test_on_shadow_a_promotion_record_admits_a_release_as_the_vms_start_check_do
 CURE = "Tell the owner, and write no record by hand, because the VM's start check would accept it"
 PROMOTION = f"release/promotions/{DIGEST}.json"
 DEPLOY = deploy_record_key(DIGEST)
+NO_COMMIT = f"the promotion record of the pin at {PROMOTION} names no commit. {CURE}"
+OTHER_DIGEST = (
+    f"the promotion record of the pin at {PROMOTION} names another digest or none. {CURE}"
+)
 
 
 @pytest.mark.parametrize(
@@ -388,19 +392,13 @@ DEPLOY = deploy_record_key(DIGEST)
             "neither a deploy record nor a promotion record of the pin is stored, at "
             f"release/deploys/{DIGEST}.json or {PROMOTION}. {CURE}",
         ),
-        (
-            {"format": 1, "digest": DIGEST},
-            f"the promotion record of the pin at {PROMOTION} names no",
-        ),
-        ({"digest": DIGEST, "commit": "c" * 39}, "names no commit"),
-        ({"digest": DIGEST, "commit": PROMOTED + "/x"}, "names no commit"),
-        ({"digest": DIGEST, "commit": None}, "names no commit"),
-        ({"digest": DIGEST, "commit": int(PROMOTED)}, f"names no commit. {CURE}"),
-        (
-            {"digest": OLD, "commit": PROMOTED},
-            f"at {PROMOTION} names another digest or none. {CURE}",
-        ),
-        ({"commit": PROMOTED}, f"at {PROMOTION} names another digest or none"),
+        ({"format": 1, "digest": DIGEST}, NO_COMMIT),
+        ({"digest": DIGEST, "commit": "c" * 39}, NO_COMMIT),
+        ({"digest": DIGEST, "commit": PROMOTED + "/x"}, NO_COMMIT),
+        ({"digest": DIGEST, "commit": None}, NO_COMMIT),
+        ({"digest": DIGEST, "commit": int(PROMOTED)}, NO_COMMIT),
+        ({"digest": OLD, "commit": PROMOTED}, OTHER_DIGEST),
+        ({"commit": PROMOTED}, OTHER_DIGEST),
         (
             [PROMOTED],
             f"the promotion record of the pin at {PROMOTION} is not a JSON object. {CURE}",
@@ -418,7 +416,7 @@ def test_on_paper_a_promotion_record_missing_or_naming_no_commit_refuses(record,
     hub = Hub()
     with pytest.raises(Refused) as refused:
         check(store, PAPER, ["clear"], hub, NOW)
-    assert said in str(refused.value)
+    assert str(refused.value) == said
     assert hub.asked == []
 
 

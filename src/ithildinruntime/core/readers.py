@@ -6,8 +6,8 @@ release reads, but the `ithildin` tool runs from a person's checkout while the
 VM runs the pinned image, so the tool can write a kind the running release
 cannot read, and `journal.record_of` halts every fold on such an entry.
 
-So before it appends, the tool asks whether each release still running, and
-the pin, contains the pull request this table names for the kind it writes.
+So before it appends a kind this table names, the tool asks whether each
+release still running, and the pin, contains the pull request named for it.
 This repository squash-merges, so a pull request cannot name its own merge
 commit. The table names the pull request, and the tool resolves its merge
 commit through GitHub. #355's rollback check reads the same table to refuse a

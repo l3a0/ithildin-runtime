@@ -2,8 +2,9 @@
 
 The tool runs from a person's checkout, while the VM runs the image its pin
 names, and `journal.record_of` halts every fold of an account on a kind its
-release does not read. So before it appends, a writing command takes four steps,
-and refuses unless each passes.
+release does not read. So before it appends the entry it is named for, a writing
+command takes four steps, and refuses unless each passes. `account open` takes
+none, because every release reads its `opening`.
 
 1. **The releases still running.** It reads the environment's pin at
    `release/pin.json`, which the next session takes, and the `release` of each
