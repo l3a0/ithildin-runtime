@@ -831,9 +831,10 @@ def pull_words(table: Mapping[str, object] | None) -> str:
 
 
 def ended(table: Mapping[str, object], runner: Run) -> bool:
-    """Whether the supervisor ended the session, which it does once the run's stop is stored.
+    """Whether the supervisor ended the session: its run's stop is stored, or no session is due.
 
-    The supervisor exits 0 only once its run's stop is stored, as
+    The supervisor exits 0 once its run's stop is stored, or on a day with no
+    ping due, when it writes no release file and leaves no run to halt, as
     docs/what-a-person-runs.md's table of exit codes says, and its unit then stays
     inactive until the stop timer stops `ithildin.target`. So a worker that
     fails in that gap fails after the session's end, and halts nothing. It reads the
@@ -873,7 +874,8 @@ def restart_cap(
     It counts only while `ithildin.target` is active and the supervisor has not
     ended the session, so the stop timer's stop, a unit a person runs outside the
     session and a worker that fails once the supervisor has exited 0, which it
-    does only after the run's stop is stored, reach nothing.
+    does after the run's stop is stored or on a day with no ping due, reach
+    nothing.
     A component of any other class pages through the handler and stays down, as
     before. Where the cap is reached it stores the cap's record, then the run's
     halt, each created only where absent, so an earlier halt is kept and the

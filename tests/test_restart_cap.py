@@ -456,6 +456,13 @@ def test_unreadable_caps_outside_the_session_page_nothing(tmp_path: Path) -> Non
             id="no-topic-file",
         ),
         pytest.param(
+            lambda files: files.settings.write_text(
+                f'push_topic = "{files.settings.parent / "push_topic"}"\n'
+            ),
+            "ValueError",
+            id="no-environment-key",
+        ),
+        pytest.param(
             lambda files: files.settings.write_text('environment = "shadow"\n'),
             "ValueError",
             id="no-topic-key",
