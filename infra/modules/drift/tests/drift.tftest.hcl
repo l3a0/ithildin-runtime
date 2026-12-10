@@ -74,9 +74,11 @@ run "a_missing_result_pages_once_the_bound_infra_drift_json_sets_passes" {
       && aws_cloudwatch_metric_alarm.silent.actions_enabled == true
       && aws_cloudwatch_metric_alarm.silent.dimensions == null
       && aws_cloudwatch_metric_alarm.silent.unit == null
+      && aws_cloudwatch_metric_alarm.silent.ok_actions == null
+      && aws_cloudwatch_metric_alarm.silent.insufficient_data_actions == null
       && aws_cloudwatch_metric_alarm.silent.alarm_actions == toset(["arn:aws:sns:us-east-1:000000000000:ithildin-shadow-alarms"])
     )
-    error_message = "The silence alarm does not page once no complete run has reported within the bound infra/drift.json sets."
+    error_message = "The silence alarm does not page once no complete run has reported within the bound infra/drift.json sets. Once a change to it is applied, rerun the drift part of the missing-result drill in docs/halts-and-drills.md and post its times on #643."
   }
 
   assert {
@@ -100,6 +102,11 @@ run "one_difference_found_outside_an_apply_of_its_root_pages" {
       && aws_cloudwatch_metric_alarm.found.evaluation_periods == 6
       && aws_cloudwatch_metric_alarm.found.comparison_operator == "GreaterThanOrEqualToThreshold"
       && aws_cloudwatch_metric_alarm.found.treat_missing_data == "notBreaching"
+      && aws_cloudwatch_metric_alarm.found.actions_enabled == true
+      && aws_cloudwatch_metric_alarm.found.dimensions == null
+      && aws_cloudwatch_metric_alarm.found.unit == null
+      && aws_cloudwatch_metric_alarm.found.ok_actions == null
+      && aws_cloudwatch_metric_alarm.found.insufficient_data_actions == null
       && aws_cloudwatch_metric_alarm.found.alarm_actions == toset(["arn:aws:sns:us-east-1:000000000000:ithildin-shadow-alarms"])
     )
     error_message = "The difference alarm does not page on one difference."
@@ -198,6 +205,9 @@ run "each_page_reaches_the_push_destination_through_the_route_role_under_its_bou
     condition = alltrue([for k, r in aws_cloudwatch_event_rule.page :
       jsondecode(r.event_pattern).resources == ["arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-shadow-drift-${k}"]
       && jsondecode(r.event_pattern).detail == { state = { value = ["ALARM"] } }
+      && jsondecode(r.event_pattern).source == ["aws.cloudwatch"]
+      && jsondecode(r.event_pattern)["detail-type"] == ["CloudWatch Alarm State Change"]
+      && (r.state == null || r.state == "ENABLED")
     ])
     error_message = "A drift rule carries another alarm's change, or a change to a state other than ALARM."
   }
