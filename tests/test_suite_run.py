@@ -1410,12 +1410,21 @@ def test_a_list_cut_short_in_pages_names_a_page_alpacas_adapter_takes() -> None:
 
 
 @pytest.mark.parametrize("name", ["orders", "activities"])
-def test_a_list_that_fills_one_page_exactly_measures_nothing(monkeypatch, name) -> None:
-    code, found = _paging(monkeypatch, name, SAME, SAME, page=3)
-    assert code == 1 and (found["same"], found["measured"]) == (True, False)
-    assert found["said"] == (
-        "3 rows in pages of 3 and 3 read whole, the same, and 3 rows a page reads them in one "
-        "page, which measures nothing"
+@pytest.mark.parametrize(
+    ("paged", "same", "said"),
+    [
+        (SAME, True, "3 rows in pages of 3 and 3 read whole, the same"),
+        # Two whole reads that differ within one page measured no paging either.
+        ((["a", "c"], True), False, "2 rows in pages of 3 and 3 read whole, not the same"),
+    ],
+)
+def test_a_list_that_fills_one_page_exactly_measures_nothing(
+    monkeypatch, name, paged, same, said
+) -> None:
+    code, found = _paging(monkeypatch, name, paged, SAME, page=3)
+    assert code == 1 and (found["same"], found["measured"]) == (same, False)
+    assert (
+        found["said"] == f"{said}, and 3 rows a page reads them in one page, which measures nothing"
     )
 
 
