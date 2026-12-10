@@ -34,6 +34,7 @@ from ithildinruntime.core import (
     encode,
     execution_boot_key,
     execution_start_key,
+    is_switch_name,
     kill_switch_key,
     run_stop_key,
     sha256_of,
@@ -130,12 +131,19 @@ def test_a_halted_page_with_no_count_says_its_takeover_reaches_nothing_and_names
         "`ithildin switch clear --account <account> --name halted-start --reason <why>`" in unnamed
     )
     # Every command the page gives parses as the tool reads it.
-    for page in (words, unnamed):
+    for page, placeholder in ((words, False), (unnamed, True)):
         commands = re.findall(r"`(ithildin switch [^`]+)`", page)
         assert len(commands) == 2
+        names = set()
         for command in commands:
+            # Only a page that knows no account gives the placeholder.
+            assert ("<account>" in command) is placeholder
             filled = command.replace("<account>", "acct1").replace("<why>", "done")
-            ithildin._parser().parse_args(shlex.split(filled)[1:])
+            args = ithildin._parser().parse_args(shlex.split(filled)[1:])
+            assert args.account == "acct1" and is_switch_name(args.name)
+            names.add(args.name)
+        # The pull and the clear name one entry, so the clear ends this cause's pull.
+        assert names == {restarts.HALTED_ENTRY}
 
 
 @pytest.mark.parametrize("container", [None, "ithildin-execution-0", "ithildin-risk-1", ""])
@@ -303,6 +311,9 @@ def test_a_start_past_its_limit_comes_up_halted_and_serves_the_kill_switch(
     assert "where no instance trades and a leg may rest unhedged" in alarm.reason
     assert "reaches no stage at all" not in alarm.reason
     assert "`ithildin switch pull --account acct1 --name halted-start --reason " in alarm.reason
+    assert "`ithildin switch clear --account acct1 --name halted-start --reason <why>`" in (
+        alarm.reason
+    )
     record = _start_record(worker)
     assert record.halted is not None and record.count == 4 and record.limit == 3
     assert record.started_at == STARTED and record.unit_time is True
