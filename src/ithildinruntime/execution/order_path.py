@@ -43,14 +43,15 @@ switch judge no reading, because they read the clock only to stamp an entry.
 **No new order goes out on a clock the broker has not vouched for just before
 it.** Step 8 reads the broker's clock on the pass of checks it is about to
 count, after the lease's renewal, so the read's own storing, a check for a free
-key and one write, retried up to their deadline, is the only store work between
-the read and the call, and a read that takes the pass past `_PASS` makes the
-pass again. It stores the read before it is judged, and raises `ClockFault`
-where the broker's time lies outside the platform's send and receive times
-widened by `core.BROKER_TOLERANCE` on each side, so the order is journaled
-`abandoned` and the decision halts with no `quote_aged` hold. A cancel and the
-kill switch never read the broker's clock. docs/architecture/06-runtime.md's
-`#### The broker's clock before each new order` carries the reasoning.
+key, more than one on a pass made again, and one write, retried up to their
+deadline, is the only store work between the read and the call, and a read that
+takes the pass past `_PASS` makes the pass again. It stores the read before it
+is judged, and raises `ClockFault` where the broker's time lies outside the
+platform's send and receive times widened by `core.BROKER_TOLERANCE` on each
+side, so the order is journaled `abandoned` and the decision halts with no
+`quote_aged` hold. A cancel and the kill switch never read the broker's clock.
+docs/architecture/06-runtime.md's `#### The broker's clock before each new
+order` carries the reasoning.
 
 The account's lease, which `execution/lease.py` holds, wraps those steps. `send`
 reads the journal, then takes the lease, and journals a takeover where one is
@@ -3012,7 +3013,7 @@ class OrderPath:
         `_checked` calls it on the pass it is about to count, after the lease's
         renewal and before that pass's time is checked against `_PASS`, so a
         slow read makes the pass again, and the read's own storing is the only
-        store call between the read and the broker's call. A pause of the VM
+        store work between the read and the broker's call. A pause of the VM
         during that storing is the stretch no check can see. The order's
         `sending` stands, and nothing has reached the broker, so every failure
         here raises, and `_sent` journals the order `abandoned` and keeps a

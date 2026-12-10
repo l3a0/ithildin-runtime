@@ -523,29 +523,46 @@ def test_a_store_down_for_the_read_and_the_journal_pages_once_more_and_writes_no
     assert len(made.alarms.sent) == 2
 
 
-@pytest.mark.parametrize(("broker", "store"), [(8, 0), (0, 6)], ids=["slow broker", "slow store"])
+@pytest.mark.parametrize(
+    ("broker", "store"),
+    [
+        ((6, 8), (0, 0)),
+        ((8, 6), (0, 0)),
+        ((0, 0), (6, 8)),
+        ((0, 0), (8, 6)),
+    ],
+    ids=["broker slower later", "broker slower first", "store slower later", "store slower first"],
+)
 def test_a_slow_read_of_the_brokers_clock_is_named_in_the_halt_on_slow_passes(
-    broker: int, store: int
+    broker: tuple[int, ...], store: tuple[int, ...]
 ) -> None:
-    """The halt names the broker's time and the storing's time apart, so neither is blamed."""
+    """The halt names the longest broker's time and storing's time apart, over every pass."""
     world = World()
     real_clock, real_keep = world.broker.clock, world.clocks
+    passes = {"clock": 0, "keep": 0}
+
+    def took(seconds: tuple[int, ...], what: str) -> None:
+        world.clock.elapsed += seconds[min(passes[what], len(seconds) - 1)]
+        passes[what] += 1
 
     def clock() -> ClockRead:
-        world.clock.elapsed += broker
+        took(broker, "clock")
         return real_clock()
 
     def keep(name: str, read: ClockRead) -> BlobRef:
-        world.clock.elapsed += store
+        took(store, "keep")
         return real_keep(name, read)
 
     world.broker.clock = clock  # type: ignore[method-assign]
     world.clocks = keep  # type: ignore[assignment]
     with pytest.raises(Halt, match="were not all read in one pass") as halted:
         world.send()
+    # Each pass is over 5 seconds, so the deadline comes after two, and the longest of each is
+    # on one pass or the other.
+    assert passes["clock"] == 2
     assert (
-        f"The broker took up to {broker:.1f} seconds to answer its clock, and its read took up "
-        f"to {store:.1f} seconds to store"
+        f"The broker took up to {max(broker):.1f} seconds to answer its clock, and its read took "
+        f"up to {max(store):.1f} seconds to store"
     ) in halted.value.reason
     assert world.submits == 0
 
