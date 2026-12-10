@@ -215,7 +215,8 @@ def halted_words(scope: str, runner: Runner, reason: str, account: str | None = 
         f"VM left reads as alive. {when}, first pull the kill switch with "
         f"{pull}, then look each planned order up at the broker's site. Once any replaced VM "
         "is terminated and no leg rests unhedged there, clear the entry with "
-        f"{clear_step(account or '<account>', HALTED_ENTRY)}. {step}"
+        f"{clear_step(account or '<account>', HALTED_ENTRY)}"
+        f"{'' if account else ', for each account pulled'}. {step}"
     )
 
 
