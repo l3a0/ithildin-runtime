@@ -118,8 +118,7 @@ OUTSIDE = (
     "the budget alarm and the month's spend, which AWS Budgets holds",
     "every alarm but monitoring's own, and the forwarder's refusals and count of pages, which "
     "the forwarder keeps on the host",
-    "each time server's offset from the machine's clock, and the request budget, which the "
-    "processes hold in memory",
+    "the request budget, which the processes hold in memory",
 )
 
 Json = dict[str, Any]
