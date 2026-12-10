@@ -2141,7 +2141,8 @@ What each process does follows.
 1. **Every worker but execution, and the supervisor, stop at their start.** Each
    alarms under `A strategy file that does not load`, naming the strategy and
    the file, and ends with 6, which its unit does not restart into. So the
-   supervisor writes no plan and no new worker starts on that release.
+   supervisor writes no plan, and on a host no new worker starts on that release,
+   as item 2 says.
 2. **Execution's process serves the kill switch alone.** It alarms the same
    way, then runs a receive loop with no stage that keeps the switch's pass.
    The pass builds its broker for the plan the deployment's schedules and the
@@ -2152,11 +2153,10 @@ What each process does follows.
    the supervisor writes no such file on this release. So on a host no worker
    starts on it. Workers the machine released earlier in the session run on
    with no supervisor and may send orders, so the supervisor's alarm says to
-   pull the kill switch at once and clear it once the supervisor starts without
-   the alarm. The pull's output says whether anything served it, and the alarm
-   gives the owner's step.
-   The process serves the
-   switch on a host only where its own read of the files fails and the
+   pull the kill switch at once and clear it once a start of the supervisor's
+   unit succeeds and writes the day's plan. The pull's output says whether
+   anything served it, and the alarm gives the owner's step. The process
+   serves the switch on a host only where its own read of the files fails and the
    supervisor's did not. [#661](https://github.com/l3a0/ithildin-runtime/issues/661)
    holds starting execution on such a release.
 3. **The switch's blobs name each file's own hash.** Each header names, for each

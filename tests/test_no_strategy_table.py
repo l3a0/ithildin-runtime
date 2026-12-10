@@ -528,6 +528,7 @@ def test_the_supervisor_alarms_naming_the_file_and_ends_with_6(
     from tests.test_commands import _settings_in
 
     settings = _settings_in(tmp_path, boot, mode)
+    account = settings.environment.deployment.account
     outcome = entry.supervise(settings, threading.Event(), StandInClients(), NOON)
     assert outcome.code == 6
     assert f"strategies/{DRILL}.toml is not TOML" in outcome.line
@@ -540,10 +541,12 @@ def test_the_supervisor_alarms_naming_the_file_and_ends_with_6(
     assert "writes no plan and no local release file" in alarm.reason
     assert (
         "workers this machine released earlier in the session run on with no supervisor and "
-        "may send orders. So pull the kill switch at once, with --name strategy-unloaded and a "
-        "reason saying it ends once the supervisor starts without this alarm, as "
-        "what-a-person-runs.md's Every kill switch pull in these steps says, and clear it then. "
-        "The pull's output says whether anything served it" in alarm.reason
+        "may send orders. So pull the kill switch at once with `ithildin switch pull --account "
+        f"{account} --name strategy-unloaded` and a reason saying it ends once a start of the "
+        "supervisor's unit succeeds and writes the day's plan, and clear it then with "
+        f"`ithildin switch clear --account {account} --name strategy-unloaded --reason <why>`, "
+        "which on paper waits until the owner has read a passing record of the `named-pulls` "
+        "drill. The pull's output says whether anything served it" in alarm.reason
     )
     assert f"meanwhile, {step}" in alarm.reason
     # Its unit reads the pin the session's start resolved, so a new pin takes the next session.

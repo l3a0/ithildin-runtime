@@ -168,6 +168,7 @@ from ithildinruntime.core import (
     run_stop_key,
 )
 from ithildinruntime.core.broker_step import NO_SITE, site_step
+from ithildinruntime.core.switch import clear_step, pull_step
 from ithildinruntime.data.reference import QuoteKinds
 from ithildinruntime.data.splits import SplitRecord
 from ithildinruntime.execution.retrying import STOP_TIMEOUT
@@ -248,6 +249,10 @@ __all__ = [
 
 EXIT_SETTING = 2
 EXIT_PLAN = 6
+
+# The kill switch entry the supervisor's alarm asks for where a strategy file does not
+# load, so its clear ends this cause's pull and no other.
+STRATEGY_UNLOADED_ENTRY = "strategy-unloaded"
 PLAN_EVERY = 5.0
 # Below the loop's 30-second heartbeat limit, since `core.Storage` reports
 # nothing while it tries a read again, as runtime/execution_worker.py says.
@@ -1223,21 +1228,23 @@ def supervise(
         table = deployment_table(place.deployment)
     except Halt as halt:
         scope = f"supervisor@{place.deployment.name}"
+        account = place.deployment.account
         LogAlerts("supervisor").alarm(
             STRATEGY_UNLOADED(
                 f"{scope}: {halt.reason}, so no stage table builds, and the supervisor writes "
                 "no plan and no local release file. The host starts no worker without that "
                 "file, but workers this machine released earlier in the session run on with no "
-                "supervisor and may send orders. So pull the kill switch at once, with --name "
-                "strategy-unloaded and a reason saying it ends once the supervisor starts "
-                "without this alarm, as what-a-person-runs.md's Every kill switch pull in these "
-                "steps says, and clear it then. The pull's output says whether anything served "
-                f"it, and meanwhile, {owner_step(place.mode)}. A "
-                "release whose strategy files "
-                "load ends this, and a pin moved now takes the next session, because the "
-                "supervisor's unit reads the pin the session's start resolved. So a start of this "
-                "unit alone in this session reads the same release again, which clears only a "
-                "fault outside the files. The unit does not restart on its own",
+                "supervisor and may send orders. So pull the kill switch at once with "
+                f"{pull_step(account, STRATEGY_UNLOADED_ENTRY)} and a reason saying it ends "
+                "once a start of the supervisor's unit succeeds and writes the day's "
+                "plan, and clear it then with "
+                f"{clear_step(account, STRATEGY_UNLOADED_ENTRY)}. The pull's output says "
+                f"whether anything served it, and meanwhile, {owner_step(place.mode)}. A "
+                "release whose strategy files load ends this, and a pin moved now takes the "
+                "next session, because the supervisor's unit reads the pin the session's "
+                "start resolved. So a start of this unit alone in this session reads the "
+                "same release again, which clears only a fault outside the files. The unit "
+                "does not restart on its own",
                 scope=scope,
             )
         )
