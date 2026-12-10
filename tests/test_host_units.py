@@ -18,6 +18,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tomllib
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -25,6 +26,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from ithildinruntime.core import check_times, load_sessions
+from ithildinruntime.core.broker_step import CONSOLE_STEP, site_step
 from ithildinruntime.runtime import settings, units
 from ithildinruntime.runtime.deployment import (
     ENVIRONMENTS,
@@ -115,14 +117,15 @@ def test_each_unit_restarts_up_to_its_cap_and_pages_each_failure(component: str)
     text = text or unit_file(component)
     assert setting(text, "OnFailure") == ["ithildin-alarm@%n.service"]
     if component == "execution":
-        # No start limit, a restart on any exit, and a back-off to five minutes, so a crash
-        # loop restarts at most 3600 / 300 = 12 times an hour once the delay reaches its top.
+        # No start limit, a restart on any exit, and a back-off to thirty seconds, so a crash
+        # loop restarts at most 3600 / 30 = 120 times an hour once the delay reaches its top,
+        # and a start past its count comes up halted rather than sending.
         assert setting(text, "StartLimitIntervalSec") == ["0"]
         assert setting(text, "StartLimitBurst") == []
         assert setting(text, "Restart") == ["always"]
         assert setting(text, "RestartSec") == ["5s"]
         assert setting(text, "RestartSteps") == ["6"]
-        assert setting(text, "RestartMaxDelaySec") == ["5min"]
+        assert setting(text, "RestartMaxDelaySec") == ["30s"]
         assert setting(text, "RestartPreventExitStatus") == []
         return
     # The burst counts the first start, so a cap of N restarts is a burst of N + 1.
@@ -329,8 +332,11 @@ def test_each_container_is_fenced_and_mounts_only_its_own_but_executions_stop_re
         'case "$$n" in *[!0-9]*|"") n=;; esac; '
         'case "$$INVOCATION_ID" in *[!0-9a-f]*|"") unset INVOCATION_ID;; esac; '
     )
+    # Execution reads the time its start began first, so the digest's read counts in it.
+    began = 't=$$(/usr/bin/date +%%s.%%N 2>/dev/null); case "$$t" in *[!0-9.]*|"") t=;; esac; '
     assert start.startswith(
-        "/bin/sh -c 'd=$$(/usr/bin/timeout 10 /usr/bin/python3 "
+        f"/bin/sh -c '{began if component == 'execution' else ''}"
+        "d=$$(/usr/bin/timeout 10 /usr/bin/python3 "
         "/usr/lib/ithildin/ithildin_host.py digest "
         f'/run/ithildin/{source}) || {{ echo "ithildin: no one sha256 digest was read '
         f'from /run/ithildin/{source} in time" >&2; exit 2; }}; '
@@ -355,6 +361,47 @@ def test_execution_alone_hands_its_container_its_runners_four_facts(component: s
     # Each is a variable runtime/settings.py reads, from the environment.
     named = [flag.split()[1].strip('"').split("=")[0] for flag in handed]
     assert named == list(RUNNER_VARIABLES.values())
+
+
+@pytest.mark.parametrize("component", CONTAINERS)
+def test_execution_alone_hands_its_container_the_time_its_start_began(component: str) -> None:
+    (start,) = setting(unit_file(component), "ExecStart")
+    flag = f'--env "{settings.STARTED_VARIABLE}=$$t"'
+    assert (f" {flag} " in start) is (component == "execution")
+
+
+@pytest.mark.parametrize(
+    ("said", "handed"),
+    [("1765370000.123456789", "1765370000.123456789"), ("17653x", ""), ("", "")],
+    ids=["a-time", "not-a-time", "none"],
+)
+def test_executions_start_time_is_emptied_where_date_gives_no_time(
+    tmp_path: Path, said: str, handed: str
+) -> None:
+    date = tmp_path / "date"
+    date.write_text(f"#!/bin/sh\nprintf '%s' '{said}'\n")
+    date.chmod(0o755)
+    # systemd reads `%%` as one `%`, which the shell here is handed as systemd would.
+    shell = " ".join(units._start_time()).replace("%%", "%").replace("/usr/bin/date", str(date))
+    done = subprocess.run(
+        ["/bin/sh", "-c", shell + ' echo "[$t]"'],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert done.stdout == f"[{handed}]\n"
+
+
+@pytest.mark.parametrize("name", ["shadow", "paper", "ci"])
+def test_caps_toml_holds_executions_halted_count_and_the_step_at_the_broker(name: str) -> None:
+    caps = tomllib.loads(host_files(ENVIRONMENTS[name])["caps.toml"])
+    assert caps["execution_halted_past"] == units.EXECUTION_HALTED_PAST == 3
+    assert caps["console"] == site_step(ENVIRONMENTS[name].mode, CONSOLE_STEP)
+    if name == "paper":
+        assert caps["console"] == CONSOLE_STEP
+    else:
+        assert "broker's own site" not in caps["console"]
 
 
 def _facts_shell(tmp_path: Path, instance: str | None, restarts: str) -> str:

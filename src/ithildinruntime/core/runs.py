@@ -33,6 +33,16 @@ format 1.
    yesterday on, in UTC, up to today, holds one. The handler runs without this
    package, so it writes the record's canonical bytes itself, and
    tests/test_restart_cap.py decodes them here.
+7. **`ExecutionBoot`** names the boot an execution instance's first start in
+   a run ran on, at `execution_boot_key`, created once and never changed.
+   Every later start of that instance creates the same bytes, so a start that
+   finds other bytes standing runs on another boot, and systemd's count of its
+   restarts, which starts at 0 on every boot, cannot say how often it
+   restarted. `runtime/restarts.py` reads it.
+8. **`ExecutionStart`** records one start of an execution instance, at
+   `execution_start_key`: its boot, the count systemd handed it, whether it
+   came up halted and why, and how long it took from its unit's start to
+   serving the kill switch.
 
 `CANCEL_CUTOFF` is how many minutes before the close the exchange's closing
 auction stops taking cancels, as 06-runtime.md's `#### The cancel cutoff`
@@ -84,6 +94,8 @@ __all__ = [
     "CANCEL_CUTOFF",
     "CANCEL_LIMIT",
     "CapReached",
+    "ExecutionBoot",
+    "ExecutionStart",
     "IN_DOUBT_LIMIT",
     "KILL_SWITCH_CANCELS",
     "MATCH_EVERY",
@@ -208,6 +220,48 @@ class SupervisorStart(_Record):
     count: int
     release: str
     started_at: datetime
+
+
+@dataclass(frozen=True)
+class ExecutionBoot(_Record):
+    """The boot an execution instance's first start in a run ran on, created once.
+
+    It holds nothing a later start of the same instance on the same boot would
+    write differently, so that start creates the same bytes and finds them
+    standing.
+    """
+
+    format: int
+    deployment: str
+    run: str
+    instance: str
+    boot: str
+
+
+@dataclass(frozen=True)
+class ExecutionStart(_Record):
+    """One start of an execution instance, and how long it took to serve the kill switch.
+
+    - `count` is the restarts systemd handed the start, or `None` where it
+      handed none, and `limit` the number past which a start comes up halted.
+    - `halted` is why the start came up halted, or `None` where it trades.
+    - `started_at` is when its unit started it, after the restart's delay, or
+      when the process started where the unit handed no time, which `unit_time`
+      says. `serving_at` is when the loop's kept handler, which runs the kill
+      switch's pass and so every cancel this start serves, had started.
+    """
+
+    format: int
+    deployment: str
+    run: str
+    instance: str
+    boot: str
+    count: int | None
+    limit: int
+    halted: str | None
+    started_at: datetime
+    unit_time: bool
+    serving_at: datetime
 
 
 @dataclass(frozen=True)

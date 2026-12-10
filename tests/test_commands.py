@@ -22,6 +22,7 @@ import time
 import types
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from importlib.metadata import entry_points
 from pathlib import Path
 
@@ -158,6 +159,29 @@ def test_a_runner_fact_that_fails_its_pattern_reads_as_missing_and_raises_nothin
         # An empty value is no fact at all.
         field = {"ITHILDIN_VM": "vm", "INVOCATION_ID": "invocation"}.get(name, "restarts")
         assert getattr(settings, field) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "read"),
+    [
+        ("1796049060.5", datetime(2026, 11, 30, 14, 31, 0, 500000, tzinfo=UTC)),
+        ("1796049060", datetime(2026, 11, 30, 14, 31, tzinfo=UTC)),
+        ("1796049060.x", None),
+        ("-1796049060", None),
+        ("1e9", None),
+        ("", None),
+        (None, None),
+    ],
+    ids=["fraction", "whole", "not-digits", "negative", "exponent", "empty", "absent"],
+)
+def test_the_time_a_unit_started_is_read_or_reads_as_none(
+    tmp_path: Path, boot: Path, monkeypatch, value: str | None, read: datetime | None
+) -> None:
+    monkeypatch.delenv("ITHILDIN_STARTED", raising=False)
+    _environment(monkeypatch, _write(tmp_path, GOOD) | RUNNER_FACTS)
+    if value is not None:
+        monkeypatch.setenv("ITHILDIN_STARTED", value)
+    assert read_settings(boot_id=boot).unit_started == read
 
 
 @pytest.mark.parametrize(
@@ -1352,7 +1376,9 @@ def test_serve_hands_execution_whether_it_measures_its_clock(measured: bool, mon
     parts = dataclasses.replace(parts, key=lambda: "the key")
     monkeypatch.setattr(entry, "parts_for", lambda *a, **k: parts)
     monkeypatch.setattr(entry, "run_execution", lambda worker, **given: handed.update(given) or 0)
-    assert entry.serve(object(), "execution", threading.Event()) == 0  # type: ignore[arg-type]
+    assert (
+        entry.serve(types.SimpleNamespace(unit_started=None), "execution", threading.Event()) == 0
+    )  # type: ignore[arg-type]
     assert handed["measured"] is measured
     assert handed["key"] is parts.key
 
@@ -1367,8 +1393,14 @@ def test_serve_hands_execution_its_runner_and_the_stop_records(monkeypatch) -> N
     parts = dataclasses.replace(parts, runner=runner, stops=STOPS)
     monkeypatch.setattr(entry, "parts_for", lambda *a, **k: parts)
     monkeypatch.setattr(entry, "run_execution", lambda worker, **given: handed.update(given) or 0)
-    assert entry.serve(object(), "execution", threading.Event()) == 0  # type: ignore[arg-type]
+    from datetime import UTC, datetime
+
+    began = datetime(2026, 11, 30, 14, 31, tzinfo=UTC)
+    settings = types.SimpleNamespace(unit_started=began)
+    assert entry.serve(settings, "execution", threading.Event()) == 0  # type: ignore[arg-type]
     assert (handed["runner"], handed["stops"]) == (runner, STOPS)
+    # The time the unit started this start, which the start's record is timed from.
+    assert handed["started"] == began
 
 
 def test_run_execution_hands_each_worker_its_runner_and_the_stop_records(monkeypatch) -> None:
@@ -1380,7 +1412,9 @@ def test_run_execution_hands_each_worker_its_runner_and_the_stop_records(monkeyp
         def __init__(self, **given: object) -> None:
             built.update(given)
 
-    def serve(worker, component, handlers, run=None, kept=None, check=None, beside=None) -> int:
+    def serve(
+        worker, component, handlers, run=None, kept=None, check=None, beside=None, divert=None
+    ) -> int:
         plan = types.SimpleNamespace(run="2026-11-30", release="r", decisions=(), mode="backtest")
         check(plan)
         handlers(plan)
@@ -1420,7 +1454,9 @@ def test_the_send_stages_wait_asks_the_servers_only_where_the_clock_is_measured(
         def __init__(self, **given: object) -> None:
             built.update(given)
 
-    def serve(worker, component, handlers, run=None, kept=None, check=None, beside=None) -> int:
+    def serve(
+        worker, component, handlers, run=None, kept=None, check=None, beside=None, divert=None
+    ) -> int:
         plan = types.SimpleNamespace(run="2026-11-30", release="r", decisions=(), mode="backtest")
         check(plan)
         handlers(plan)

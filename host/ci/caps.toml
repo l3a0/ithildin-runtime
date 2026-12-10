@@ -2,6 +2,8 @@
 # reads, from runtime/units.py.
 deployment = "ci"
 accounts = []
+execution_halted_past = 3
+console = "No step waits at a broker on shadow, whose broker is the simulated one, with no site to check or cancel at"
 folder = "/srv/ithildin/store"
 
 [supervisor]

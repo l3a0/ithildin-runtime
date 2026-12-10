@@ -2,6 +2,8 @@
 # reads, from runtime/units.py.
 deployment = "shadow"
 accounts = ["shadow1"]
+execution_halted_past = 3
+console = "No step waits at a broker on shadow, whose broker is the simulated one, with no site to check or cancel at"
 bucket = "ithildin-runtime-shadow"
 region = "us-east-1"
 

@@ -1364,3 +1364,121 @@ def test_both_docker_calls_fit_inside_every_stop_timeout_that_runs_the_stop_hand
     # Each of ci, shadow and paper runs it from nine units, so a unit that spells the call
     # another way drops out of the filter and fails here.
     assert checked == 27
+
+
+# An execution unit's page names the step at the broker where its start served no cancel.
+
+PAPER_CAPS = {"execution_halted_past": 3, "console": "Cancel at the broker's own site"}
+
+
+def test_the_host_scripts_step_at_the_broker_is_cores() -> None:
+    from ithildinruntime.core.broker_step import CONSOLE_STEP
+
+    assert host.CONSOLE == CONSOLE_STEP
+
+
+@pytest.mark.parametrize(
+    ("state", "named"),
+    [
+        ({"ExecMainStatus": "2", "SubState": "auto-restart", "NRestarts": "0"}, "digest"),
+        ({"ExecMainStatus": "1", "SubState": "auto-restart", "NRestarts": "4"}, "halted"),
+        ({"ExecMainStatus": "1", "SubState": "auto-restart-queued", "NRestarts": "5"}, "halted"),
+        ({"ExecMainStatus": "1", "SubState": "running", "NRestarts": "5"}, "halted"),
+        ({"ExecMainStatus": "1", "SubState": "auto-restart", "NRestarts": "3"}, None),
+        ({"ExecMainStatus": "1", "SubState": "running", "NRestarts": "4"}, None),
+        ({"ExecMainStatus": "1", "SubState": "auto-restart", "NRestarts": ""}, None),
+    ],
+    ids=[
+        "no-digest",
+        "past-waiting",
+        "past-queued",
+        "past-running-again",
+        "at-limit-waiting",
+        "at-limit-running-again",
+        "count-unread",
+    ],
+)
+def test_an_execution_page_names_the_broker_where_its_start_served_no_cancel(
+    state: dict[str, str], named: str | None
+) -> None:
+    step = host.execution_step("ithildin-execution@2.service", state, PAPER_CAPS)
+    _, body = host.alarm_text("ithildin-execution@2.service", "paper", state, step=step)
+    if named is None:
+        assert step == "" and "broker" not in body
+        return
+    assert body.endswith(step) and step.endswith("Cancel at the broker's own site.")
+    assert ("could not confirm its image's digest" in step) is (named == "digest")
+    assert ("past its limit of 3 restarts" in step) is (named == "halted")
+
+
+def test_only_an_execution_unit_names_the_broker() -> None:
+    state = {"ExecMainStatus": "2", "SubState": "auto-restart", "NRestarts": "9"}
+    for unit in ("ithildin-risk@1.service", "ithildin-supervisor.service"):
+        assert host.execution_step(unit, state, PAPER_CAPS) == ""
+
+
+def test_with_caps_unread_a_digest_failure_still_names_the_general_step() -> None:
+    no_digest = {"ExecMainStatus": "2", "SubState": "auto-restart", "NRestarts": "0"}
+    step = host.execution_step("ithildin-execution@1.service", no_digest, None)
+    assert step.endswith(host.CONSOLE + ".")
+    # With no written count, a count is not judged.
+    past = {"ExecMainStatus": "1", "SubState": "auto-restart", "NRestarts": "9"}
+    assert host.execution_step("ithildin-execution@1.service", past, None) == ""
+
+
+def test_the_alarm_handler_pages_the_step_caps_toml_words(tmp_path: Path) -> None:
+    caps = tmp_path / "caps.toml"
+    caps.write_text(
+        'deployment = "shadow"\nfolder = "/srv"\nexecution_halted_past = 3\n'
+        'console = "No step waits at a broker on shadow"\n'
+    )
+    sent: list[tuple[str, str, str]] = []
+    unit = Unit(
+        "ithildin-execution@1.service",
+        "ActiveState=activating\nSubState=auto-restart\nNRestarts=0\nExecMainStatus=2\n",
+    )
+    code = host.alarm(
+        "ithildin-execution@1.service",
+        runner=unit,
+        settings=_host_settings(tmp_path),
+        send=lambda address, title, body: sent.append((address, title, body)) or 200,
+        alarms=tmp_path / "alarms",
+        caps_path=caps,
+    )
+    assert code == 0
+    assert sent[0][2].endswith("No step waits at a broker on shadow.")
+
+
+def test_a_page_at_the_broker_goes_at_once_and_its_repeat_is_held(tmp_path: Path) -> None:
+    caps = tmp_path / "caps.toml"
+    caps.write_text('deployment = "ci"\nfolder = "/srv"\nexecution_halted_past = 3\n')
+    sent: list[str] = []
+    now = [0.0]
+
+    def page(count: int) -> None:
+        unit = Unit(
+            "ithildin-execution@1.service",
+            f"ActiveState=activating\nSubState=auto-restart\nNRestarts={count}\nExecMainStatus=1\n",
+        )
+        host.alarm(
+            "ithildin-execution@1.service",
+            runner=unit,
+            settings=_host_settings(tmp_path),
+            send=lambda address, title, body: sent.append(body) or 200,
+            alarms=tmp_path / "alarms",
+            clock=lambda: now[0],
+            caps_path=caps,
+        )
+
+    page(1)
+    page(2)
+    assert len(sent) == 1 and "broker" not in sent[0]
+    # The first start past the limit that fails pages at once, naming the broker.
+    page(4)
+    assert len(sent) == 2 and "past its limit of 3 restarts" in sent[1]
+    # Its repeat within the hour is held, and one an hour on pages.
+    page(5)
+    assert len(sent) == 2
+    now[0] = host.REPEAT
+    page(6)
+    assert len(sent) == 3

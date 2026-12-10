@@ -57,14 +57,21 @@ them is required, since a fact missing reads as a runner that is alive.
 2. `ITHILDIN_CONTAINER`, the container's name.
 3. `INVOCATION_ID`, systemd's id of this start of the unit.
 4. `ITHILDIN_RESTARTS`, the unit's count of restarts at this start.
+
+One more, `ITHILDIN_STARTED`, is the time the unit started this start, in
+seconds since the epoch, which execution's record of the start measures its
+time to serve the kill switch from. `Settings.unit_started` reads it, and a
+value that is absent or no such time reads as `None`.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ithildinruntime.core import is_name
@@ -77,6 +84,7 @@ __all__ = [
     "RUNNER_VARIABLES",
     "STOPS",
     "SETTINGS_VARIABLE",
+    "STARTED_VARIABLE",
     "ForwarderSettings",
     "SettingError",
     "Settings",
@@ -87,6 +95,8 @@ __all__ = [
 ]
 
 SETTINGS_VARIABLE = "ITHILDIN_SETTINGS"
+# Seconds since the epoch, as `date +%s.%N` writes them.
+_STARTED = re.compile(r"[0-9]{1,12}(\.[0-9]{1,9})?")
 # The environment's variables that name the process's runner, by the field each fills.
 RUNNER_VARIABLES: Mapping[str, str] = {
     "vm": "ITHILDIN_VM",
@@ -94,6 +104,8 @@ RUNNER_VARIABLES: Mapping[str, str] = {
     "invocation": "INVOCATION_ID",
     "restart_count": "ITHILDIN_RESTARTS",
 }
+# The time execution's unit started this start, in seconds since the epoch.
+STARTED_VARIABLE = "ITHILDIN_STARTED"
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 # Where execution's container sees each execution instance's folder of stop records, which
 # `runtime/units.py`'s `CONTAINER_PATHS` names too and a test holds equal.
@@ -134,6 +146,19 @@ class Settings:
     container: str | None = None
     invocation: str | None = None
     restarts: str | None = None
+    # The time the unit started this start, as the environment handed it, or `None`.
+    started: str | None = None
+
+    @property
+    def unit_started(self) -> datetime | None:
+        """The time the unit started this start, in UTC, or `None` where none was handed in."""
+        text = self.started
+        if text is None or not _STARTED.fullmatch(text):
+            return None
+        try:
+            return datetime.fromtimestamp(float(text), UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
 
     @property
     def runner(self) -> Runner:
@@ -224,6 +249,7 @@ def _runner_facts(variables: Mapping[str, str]) -> dict[str, str | None]:
     named = {field: variables.get(variable) for field, variable in RUNNER_VARIABLES.items()}
     facts = {field: value or None for field, value in named.items()}
     facts["restarts"] = facts.pop("restart_count")
+    facts["started"] = variables.get(STARTED_VARIABLE) or None
     return facts
 
 
