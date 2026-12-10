@@ -1750,7 +1750,7 @@ The kill switch's pass gives two guarantees, whatever the number of open orders.
 1. The budget never holds back a cancel of the pass.
 2. Each cancel waits at most one refill of the reserve, 3.75 seconds at three instances, from an empty reserve too. A pull often follows a restart, and the buckets are empty at a process's first request.
 
-This doc proposes these two guarantees in place of a count of the pass's requests, as [How long a pass takes](#how-long-a-pass-takes) explains.
+The two guarantees stand in place of a count of the pass's requests, as [How long a pass takes](#how-long-a-pass-takes) explains, and [design.md](../design.md#decisions)'s `## Decisions` records the ruling for 2026-12-10.
 
 Two rules of the code make both true.
 
@@ -1773,7 +1773,7 @@ The number of open orders sets how long the pass takes, not whether its cancels 
 
 A cancel's own limit is the earlier of the cancel cutoff and 2 minutes after its first `cancel` entry since the order last left `CancelSent`. A cancel sent again does not reset it. So the number of other open orders adds nothing to it. Where the broker loses a cancel's answer, the pass looks the order up before it sends the cancel again. A lookup that fails leaves the cancel pending and sends it no more, in this pass or a later one, and the budget holding the lookup back is one way it fails. What follows is what follows any failed lookup of a cancel: a later read or lookup may settle the order, and otherwise the page for a cancel left pending past its deadline fires and the run halts, as [Alarms on the order path](../halts-and-drills.md#alarms-on-the-order-path) says in its row for a cancel the kill switch's pass waits on, left pending past its deadline.
 
-This doc proposes that the pass is held to the two guarantees rather than to a count of its requests over the most open orders the hard caps allow. A count has to follow the orders open, the answers the broker loses, a takeover of the lease that fails and is tried again before each later cancel, and how busy the orders bucket is, and two counts written so far each missed one of those. A cancel by the broker's id for a row the journal does not hold is beyond the journal's count, and its own deadline pages too.
+The pass is held to the two guarantees rather than to a count of its requests over the most open orders the hard caps allow. A count has to follow the orders open, the answers the broker loses, a takeover of the lease that fails and is tried again before each later cancel, and how busy the orders bucket is, and two counts written so far each missed one of those. A cancel by the broker's id for a row the journal does not hold is beyond the journal's count, and its own deadline pages too.
 
 ###### How the budget and the breakers sit together
 

@@ -993,7 +993,7 @@ def test_10_the_figures_the_doc_quotes_for_a_pass() -> None:
         "The budget never holds back a cancel of the pass.",
         "3.75 seconds at three instances. A cancel may wait 5 seconds",
         "lookups made on the reserve from other threads while a cancel waits",
-        "This doc proposes that the pass is held to the two guarantees",
+        "The pass is held to the two guarantees rather than to a count",
     ):
         assert quoted in text, quoted
 
