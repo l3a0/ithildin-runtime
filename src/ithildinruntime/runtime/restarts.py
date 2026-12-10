@@ -73,6 +73,7 @@ from ithildinruntime.core import (
     ExecutionStart,
     Mode,
     Storage,
+    clear_step,
     encode,
     error_name,
     execution_boot_key,
@@ -162,6 +163,10 @@ def start_halt(
     return None
 
 
+# The kill switch entry a halted start's page names, so its clear ends this cause and no other.
+HALTED_ENTRY = "halted-start"
+
+
 def halted_words(scope: str, runner: Runner, reason: str, account: str | None = None) -> str:
     """The page that an instance came up halted, naming it, its count and the owner's step.
 
@@ -173,11 +178,14 @@ def halted_words(scope: str, runner: Runner, reason: str, account: str | None = 
     count = runner.restart_count
     counted = "no count of its restarts" if count is None else f"{count} restarts this session"
     unit = instance.replace("ithildin-execution-", "ithildin-execution@") if instance else None
-    why = "--reason 'a leg may rest unhedged; clear once the broker shows each planned leg settled'"
+    why = (
+        "--reason 'a leg may rest unhedged; clear once any replaced VM is terminated and the "
+        "broker shows no leg resting unhedged'"
+    )
     pull = (
-        f"`ithildin switch pull --account {account} --name halted-start {why}`"
+        f"`ithildin switch pull --account {account} --name {HALTED_ENTRY} {why}`"
         if account
-        else f"`ithildin switch pull --account <account> --name halted-start {why}` for each "
+        else f"`ithildin switch pull --account <account> --name {HALTED_ENTRY} {why}` for each "
         "account `ithildin status` lists"
     )
     when = (
@@ -205,9 +213,9 @@ def halted_words(scope: str, runner: Runner, reason: str, account: str | None = 
         "runner's facts are whole and the stage's runner reads as gone. A stage with no stored "
         "result is left to the send handler of an instance still trading, and a stage another "
         f"VM left reads as alive. {when}, first pull the kill switch with "
-        f"{pull}, then look each planned order up at the broker's site. Once no leg rests "
-        "unhedged there, clear the entry with `ithildin switch clear --name halted-start`. "
-        f"{step}"
+        f"{pull}, then look each planned order up at the broker's site. Once any replaced VM "
+        "is terminated and no leg rests unhedged there, clear the entry with "
+        f"{clear_step(account or '<account>', HALTED_ENTRY)}. {step}"
     )
 
 

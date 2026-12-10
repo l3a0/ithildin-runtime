@@ -14,6 +14,8 @@
 from __future__ import annotations
 
 import dataclasses
+import re
+import shlex
 import threading
 import time
 from datetime import UTC, datetime
@@ -37,7 +39,7 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.execution.runner import Runner
-from ithildinruntime.runtime import entry, restarts
+from ithildinruntime.runtime import entry, ithildin, restarts
 from ithildinruntime.runtime.alarms import EXECUTION_HALTED
 from ithildinruntime.runtime.deployment import switch_table
 from ithildinruntime.runtime.loop import Kept, ReceiveLoop
@@ -124,7 +126,16 @@ def test_a_halted_page_with_no_count_says_its_takeover_reaches_nothing_and_names
     assert "`ithildin switch pull --account acct1 --name halted-start --reason " in words
     unnamed = restarts.halted_words("execution@ci", runner(4, container=None), "no name")
     assert "`ithildin switch pull --account <account> --name halted-start --reason " in unnamed
-    assert "clear the entry with `ithildin switch clear --name halted-start`" in unnamed
+    assert (
+        "`ithildin switch clear --account <account> --name halted-start --reason <why>`" in unnamed
+    )
+    # Every command the page gives parses as the tool reads it.
+    for page in (words, unnamed):
+        commands = re.findall(r"`(ithildin switch [^`]+)`", page)
+        assert len(commands) == 2
+        for command in commands:
+            filled = command.replace("<account>", "acct1").replace("<why>", "done")
+            ithildin._parser().parse_args(shlex.split(filled)[1:])
 
 
 @pytest.mark.parametrize("container", [None, "ithildin-execution-0", "ithildin-risk-1", ""])
