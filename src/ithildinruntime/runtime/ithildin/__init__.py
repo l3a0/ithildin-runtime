@@ -257,10 +257,10 @@ def _read_policy(bucket: str) -> str:
     """The session policy of the dashboard's session: reading and listing its bucket alone.
 
     The dashboard stays open for hours, so its session cannot write or delete,
-    which `_policy` allows the writing commands. It denies the same `ssm:`,
-    `kms:` and `sts:` actions, and denies each write in `_WRITES` outright, because
-    a session policy narrows only what the role's own policy grants, and a
-    bucket's policy that names the session could still grant a write.
+    which `_policy` allows the writing commands. It denies every action but
+    those two, `ssm:`, `kms:` and `sts:` included. An explicit deny wins over any
+    allow, so a bucket's policy that names the session cannot grant it a write
+    either.
     """
     objects = {
         "Effect": "Allow",
@@ -268,20 +268,8 @@ def _read_policy(bucket: str) -> str:
         "Resource": f"arn:aws:s3:::{bucket}/*",
     }
     listing = {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": f"arn:aws:s3:::{bucket}"}
-    deny = {"Effect": "Deny", "Action": ["kms:*", "ssm:*", "sts:*", *_WRITES], "Resource": "*"}
+    deny = {"Effect": "Deny", "NotAction": ["s3:GetObject", "s3:ListBucket"], "Resource": "*"}
     return json.dumps({"Version": "2012-10-17", "Statement": [objects, listing, deny]})
-
-
-# What the dashboard's session denies itself beyond what `_policy` denies, so that it cannot
-# write or delete even where a bucket's own policy came to allow it.
-_WRITES = (
-    "s3:PutObject",
-    "s3:DeleteObject",
-    "s3:DeleteObjectVersion",
-    "s3:PutObjectRetention",
-    "s3:PutObjectLegalHold",
-    "s3:BypassGovernanceRetention",
-)
 
 
 def _readers(place: Account) -> Tools:

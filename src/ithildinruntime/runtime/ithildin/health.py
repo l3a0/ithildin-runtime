@@ -27,9 +27,9 @@ follow, which `reads.py`'s rules for `status` carry over to a page.
    session that ended last.
 6. **What stops trading reads as halted, as execution reads it.** A kill
    switch or loss stop that cannot be read is read as pulled or fired, and a
-   strategy's off switch that cannot be read as off, because execution reads
-   them so. `needs` lists each, worst first, with a command that only reads
-   wherever a clear has rules of its own.
+   strategy's off switch that cannot be read as halting each decision, because
+   execution reads them so. `needs` lists each, worst first, with a command that only reads
+   wherever a clear has rules of its own, which every clear has.
 """
 
 from __future__ import annotations
@@ -50,15 +50,18 @@ from ithildinruntime.core import (
     Lease,
     StopState,
     SwitchUnreadable,
+    account_halts_prefix,
     decode,
     loss_stop_key,
     output_key,
+    page_sent_key,
     pages_prefix,
     plan_key,
     read_kill_switch,
     sha256_of,
 )
-from ithildinruntime.journal import NOT_SENT, OPEN, Journal, View
+from ithildinruntime.journal import Journal, View
+from ithildinruntime.journal.initial_risk import WORKING
 from ithildinruntime.journal.stop import Latched
 
 from .reads import (
@@ -89,6 +92,7 @@ from .reads import (
     _time,
     _Unread,
 )
+from .reads import _WINDOW as _EXPLAINED
 
 __all__ = ["OUTSIDE", "SUPERVISOR_LIMIT", "account_health", "iso", "no_account"]
 
@@ -104,8 +108,6 @@ _RUN_WINDOW = timedelta(days=7)
 # silent: monitoring's own `SUPERVISOR_LIMIT`, which tests/test_ithildin_dashboard.py holds this
 # to, since the tool may not import monitoring.
 SUPERVISOR_LIMIT = timedelta(seconds=60)
-# The orders the broker still owes an answer or a fill, as the journal's own sets name them.
-_WORKING = OPEN - NOT_SENT
 # What is stored outside the account's bucket, where the dashboard's session cannot read.
 OUTSIDE = (
     "the session-ready check and the promotion job's check, which are CloudWatch alarms",
@@ -172,6 +174,7 @@ def account_health(
     shown["silent"] = _silent(shown, now)
     shown["verdict"] = _verdict(shown)
     shown["needs"] = _needs(shown)
+    shown["tiles"] = _tiles(shown)
     return shown
 
 
@@ -212,19 +215,15 @@ def _stop(read: _Reader, account: Account, view: View | None) -> Json:
         return {"state": "unread"}
     if state is StopState.ABSENT:
         return {"state": "not fired", "known": view is not None}
+    status = f"ithildin status --account {account.name}"
     if view is None:
-        # The firing to clear is named only by the journal, so the page names no entry to guess.
-        return {
-            "state": "fired",
-            "why": "the journal could not be read, so the firing in force is not known",
-            "command": f"ithildin status --account {account.name}",
-        }
-    fired, what = _stop_firing(view, latch, loss_stop_key(account.name))
-    return {
-        "state": "fired",
-        "why": what,
-        "command": f"ithildin stop clear --account {account.name} --fired {fired} --reason <why>",
-    }
+        # The firing is named only by the journal, so the page names no entry to guess.
+        why = "the journal could not be read, so the firing in force is not known"
+        return {"state": "fired", "why": why, "command": status}
+    # The clear is never copied: it has rules the page cannot see, such as waiting for the
+    # restart a stall needs, and on live only the owner may run it. `status` prints it.
+    _, what = _stop_firing(view, latch, loss_stop_key(account.name))
+    return {"state": "fired", "why": what, "command": status}
 
 
 def _lease(read: _Reader, account: Account) -> Json:
@@ -264,7 +263,7 @@ def _halts(read: _Reader, account: Account, view: View | None) -> Json:
 
 
 def _kind(key: str, account: Account) -> str:
-    return "account halt" if key.startswith(f"accounts/{account.name}/halts/") else "strategy halt"
+    return "account halt" if key.startswith(account_halts_prefix(account.name)) else "strategy halt"
 
 
 def _pinned(read: _Reader) -> Json:
@@ -305,6 +304,9 @@ def _newest_run(read: _Reader, account: Account, now: datetime) -> Json | None:
     monitoring = results.get(MONITORING_STAGE, {})
     return {
         "name": run,
+        # Whether `ithildin halt explain` with no id reads this run, which it does from
+        # yesterday on in UTC, as `ithildin halt clear` checks the runs it reads.
+        "explained": run >= (now - _EXPLAINED).date().isoformat(),
         "ended": _ended(read, account, run, keys, now),
         "caps": [
             {
@@ -376,15 +378,18 @@ def _beats(read: _Reader, account: Account, now: datetime) -> Json:
     key = _newest_beat(read, account, _SUPERVISOR, now, what)
     if isinstance(key, str):
         beat = _supervisor_beat(read, key, what)
-        if beat is not None:
-            shown["supervisor"] = {"at": iso(beat.at)}
+        shown["supervisor"] = {"unread": True} if beat is None else {"at": iso(beat.at)}
     elif isinstance(key, _Unread):
         shown["supervisor"] = {"unread": True}
     what = "newest ping record"
     key = _newest_beat(read, account, _MONITORING, now, what)
+    if isinstance(key, _Unread):
+        shown["ping"] = {"unread": True}
     if isinstance(key, str):
         body = _ping(read, key, what)
-        if body is not None:
+        if body is None:
+            shown["ping"] = {"unread": True}
+        else:
             at = _time(body.get("at"))
             shown["ping"] = {
                 "at": None if at is None else iso(at),
@@ -417,7 +422,7 @@ def _orders(view: View | None, account: Account, run: Json | None) -> Json:
                 "type": str(intent.type),
                 "time_in_force": str(intent.time_in_force),
                 "state": str(record.state),
-                "working": record.state in _WORKING,
+                "working": record.state in WORKING,
                 "filled": str(record.filled),
                 "sent_at": None if record.sent_at is None else iso(record.sent_at),
                 "decision_at": iso(decided.decision_at),
@@ -447,7 +452,7 @@ def _pages(read: _Reader, account: Account, run: Json | None) -> Json:
                 "claimed_at": None if claimed is None else iso(claimed),
                 "reason": str(body.get("reason", "")),
                 "section": str(body.get("section", "")),
-                "sent": f"{prefix}{page}/sent.json" in keys,
+                "sent": page_sent_key(account.deployment, run["name"], page) in keys,
             }
         )
     return {"known": True, "items": items}
@@ -526,10 +531,12 @@ def _silent(shown: Mapping[str, Any], now: datetime) -> str | None:
     beat = shown["beats"]["supervisor"]
     if beat is None:
         return "No supervisor heartbeat is stored since yesterday in an open run"
-    if "at" in beat and now - datetime.fromisoformat(beat["at"]) > SUPERVISOR_LIMIT:
+    if "unread" in beat:
+        return "The supervisor's newest heartbeat could not be read, in an open run"
+    if now - datetime.fromisoformat(beat["at"]) > SUPERVISOR_LIMIT:
         return f"The supervisor's newest heartbeat is of {beat['at']}, in an open run"
     ping = shown["beats"]["ping"]
-    if ping is not None and ping["withheld"]:
+    if ping is not None and ping.get("withheld"):
         return "Monitoring withheld its newest dead-man ping"
     return None
 
@@ -592,9 +599,10 @@ def _verdict(shown: Mapping[str, Any]) -> Json:
 def _needs(shown: Mapping[str, Any]) -> list[Json]:
     """What needs a person, worst first, each with a command to copy where one helps.
 
-    A pulled kill switch copies `status` and never a clear, because a clear has
-    rules of its own, such as a `rollback` entry, which stays until the rolled
-    back digest runs.
+    A pulled kill switch and a fired loss stop copy `status` and never a clear,
+    because each clear has rules of its own, such as a `rollback` entry, which
+    stays until the rolled back digest runs, or a stall, which needs a restart
+    before the stop is cleared.
     """
     account = shown["account"]
     status = f"ithildin status --account {account}"
@@ -621,15 +629,19 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
         halt.append(_need(what, h["command"], h["at"]))
     run = shown["run"]
     if run is not None and run["ended"].startswith("halted"):
-        explain = f"ithildin halt explain --account {account}"
-        halt.append(_need(f"Run {run['name']} {run['ended']}", explain))
+        # `halt explain` and `halt clear` read runs from yesterday on, so an older run gets
+        # no command that would print nothing about it.
+        explain = f"ithildin halt explain --account {account}" if run["explained"] else None
+        older = "" if run["explained"] else ", older than yesterday, which no command reads"
+        halt.append(_need(f"Run {run['name']} {run['ended']}{older}", explain))
         for cap in run["caps"]:
             what = (
                 f"{cap['component']} reached its restart cap: {cap['count']} restarts under a cap "
                 f"of {cap['cap']}, {cap['running']} of {cap['instances']} instances running. Its "
-                f"last exit: {cap['last_exit']}. `ithildin halt clear` refuses until the next "
-                "session's start has run"
+                f"last exit: {cap['last_exit']}"
             )
+            if run["explained"]:
+                what += ". `ithildin halt clear` refuses until the next session's start has run"
             halt.append(_need(what, explain, cap["at"]))
     halted = _newest_halted(run)
     if halted is not None:
@@ -654,6 +666,21 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
             warn.append(_need(what, status, o["sent_at"]))
     warn.extend(_need(line) for line in shown["unread"])
     return [{"sev": "halt", **n} for n in halt] + [{"sev": "warn", **n} for n in warn]
+
+
+def _tiles(shown: Mapping[str, Any]) -> Json:
+    """The key figures' counts and states, so the page draws them and works none out."""
+    run, stop = shown["run"], shown["stop"]
+    halted = run is not None and run["ended"].startswith("halted")
+    if stop["state"] == "not fired":
+        stop_state = "ok" if stop["known"] else "warn"
+    else:
+        stop_state = "halt"
+    return {
+        "halts": len(shown["halts"]["open"]) + (1 if halted else 0),
+        "stop": stop_state,
+        "working": sum(1 for o in shown["orders"]["items"] if o["working"]),
+    }
 
 
 def _need(what: str, command: str | None = None, at: str | None = None) -> Json:

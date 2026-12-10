@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -889,11 +890,14 @@ def _outcome(result: DecisionResult, account: Account, run: str, decision: str, 
 
 
 def _explain_result(account: Account, run: str, decision: str, stage: str) -> str:
-    """The command that shows a stage's halted result of a decision."""
-    return (
-        f"ithildin halt explain --account {account.name} "
-        f"{account.deployment}/{run}/{decision}/{stage}"
-    )
+    """The command that shows a stage's halted result of a decision.
+
+    The stage comes from a key any writer of the bucket names, so the id is
+    quoted for a shell, and a person who pastes the line runs no other command.
+    A name a key may hold needs no quoting, so the usual line is unchanged.
+    """
+    named = shlex.quote(f"{account.deployment}/{run}/{decision}/{stage}")
+    return f"ithildin halt explain --account {account.name} {named}"
 
 
 def _after_clear(
@@ -1110,19 +1114,25 @@ def _newest_beat(
 
 
 def _load(read: _Reader) -> None:
-    claims = _load_claims(read)
-    if claims is None:
-        return
-    if not claims:
-        read.say("load: no level claimed")
-    for parameter, level, stored in claims:
+    def said(claim: tuple[str, str, datetime | None]) -> None:
+        parameter, level, stored = claim
         when = f"on {stored:%Y-%m-%d}" if stored is not None else "at a time unread"
         read.say(f"load: {parameter} reached its {level} level {when}, no issue filed")
 
+    claims = _load_claims(read, said)
+    if claims == []:
+        read.say("load: no level claimed")
 
-def _load_claims(read: _Reader) -> list[tuple[str, str, datetime | None]] | None:
+
+def _load_claims(
+    read: _Reader, each: Callable[[tuple[str, str, datetime | None]], None] = lambda claim: None
+) -> list[tuple[str, str, datetime | None]] | None:
     """Each load level monitoring claimed, as (parameter, level, when it was stored), or `None`
-    where the claims could not be listed."""
+    where the claims could not be listed.
+
+    `each` is called with each claim as soon as it is read, so a line a failed
+    read prints falls between the claims around it, as `status` says them.
+    """
     keys = read.list(load_prefix(), None, "load claims")
     if isinstance(keys, _Unread):
         return None
@@ -1130,7 +1140,9 @@ def _load_claims(read: _Reader) -> list[tuple[str, str, datetime | None]] | None
     for key in (k for k in keys if k.endswith("/claim.json")):
         parameter, _, level = key.removeprefix(load_prefix()).split("/")[0].partition("-")
         blob = read.head(key, f"load claim {key}")
-        claims.append((parameter, level, blob.stored_at if isinstance(blob, StoredBlob) else None))
+        claim = (parameter, level, blob.stored_at if isinstance(blob, StoredBlob) else None)
+        claims.append(claim)
+        each(claim)
     return claims
 
 
