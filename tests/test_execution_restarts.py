@@ -1,4 +1,4 @@
-"""Execution comes up halted past its restart count, as `runtime/restarts.py` says.
+"""An execution instance comes up halted past its own restart count, as `runtime/restarts.py` says.
 
 1. `start_halt` halts a start past the written count, one with no count, no
    container's name or no boot, one on a boot other than the session's first
