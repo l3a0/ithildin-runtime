@@ -135,17 +135,25 @@ run "each_page_names_the_report_and_its_runbook_row" {
   }
 }
 
-# Each page's second line is pinned whole, so a change to what a page tells the
-# owner to read or run fails here.
+# Each page's whole text is pinned, so a change to what a page tells the owner fails here
+# and changes this test in the same commit.
 run "each_page_says_what_to_read_and_run_in_full" {
   command = plan
 
   assert {
     condition = (
-      split("\n", aws_cloudwatch_metric_alarm.found.alarm_description)[1] == "Read first: the CloudWatch log group /ithildin/shadow/drift, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with the tool's output or a traceback. Read it from an hour before this page."
-      && split("\n", aws_cloudwatch_metric_alarm.silent.alarm_description)[1] == "Run first: gh run list --repo l3a0/ithildin-runtime --workflow drift.yml --limit 5. If the newest run is older than the bound, the schedule stopped: gh workflow enable drift.yml starts it where it is off, and gh workflow run drift.yml runs it once where it is on, each with --repo l3a0/ithildin-runtime. Otherwise read the newest failed run's summary, or its log where it has none. Read first: the CloudWatch log group /ithildin/shadow/drift, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with the tool's output or a traceback."
+      aws_cloudwatch_metric_alarm.silent.alarm_description == join("\n", [
+        "shadow: the drift check reported no complete run for 24 hours. A run that failed reports none, and a schedule that is off or that GitHub stopped running starts none.",
+        "Run first: gh workflow list --all --repo l3a0/ithildin-runtime, which shows whether drift.yml is off, then gh run list --repo l3a0/ithildin-runtime --workflow drift.yml --limit 5, and read the newest failed run's summary, or its log where it has none. Read first: the CloudWatch log group /ithildin/shadow/drift, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with the tool's output or a traceback.",
+        "Runbook: docs/halts-and-drills.md, A scheduled check's result is missing past its bound",
+      ])
+      && aws_cloudwatch_metric_alarm.found.alarm_description == join("\n", [
+        "shadow: the drift check found a difference between infra/ and what the account holds, outside an apply of the root it sits in.",
+        "Read first: the CloudWatch log group /ithildin/shadow/drift, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with the tool's output or a traceback. Read it from an hour before this page.",
+        "Runbook: docs/halts-and-drills.md, A drift check found a difference",
+      ])
     )
-    error_message = "A drift page tells the owner to read or run something other than its pinned text."
+    error_message = "A drift page says something other than its pinned text."
   }
 }
 

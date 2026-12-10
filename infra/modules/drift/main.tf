@@ -68,8 +68,8 @@ locals {
   pages = {
     silent = {
       lines = [
-        "${local.environment}: the drift check reported no complete run for ${local.timing.bound_hours} hours. A run that failed reports none, and GitHub may have dropped or turned off the schedule.",
-        "Run first: gh run list --repo l3a0/ithildin-runtime --workflow drift.yml --limit 5. If the newest run is older than the bound, the schedule stopped: gh workflow enable drift.yml starts it where it is off, and gh workflow run drift.yml runs it once where it is on, each with --repo l3a0/ithildin-runtime. Otherwise read the newest failed run's summary, or its log where it has none. ${local.first}.",
+        "${local.environment}: the drift check reported no complete run for ${local.timing.bound_hours} hours. A run that failed reports none, and a schedule that is off or that GitHub stopped running starts none.",
+        "Run first: gh workflow list --all --repo l3a0/ithildin-runtime, which shows whether drift.yml is off, then gh run list --repo l3a0/ithildin-runtime --workflow drift.yml --limit 5, and read the newest failed run's summary, or its log where it has none. ${local.first}.",
         "Runbook: docs/halts-and-drills.md, A scheduled check's result is missing past its bound",
       ]
     }
