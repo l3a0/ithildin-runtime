@@ -81,6 +81,10 @@ PASS, FOUND, NO_RESULT = 0, 1, 2
 # its prompt. tests/test_drift.py holds it above every apply job's timeout.
 LOCK_AGE = timedelta(hours=3)
 
+# What a tool's answer raises when it is not the shape the check reads, such as output
+# that is not JSON or a time with no zone. Each one ends the run as no result.
+UNREADABLE = (ValueError, KeyError, TypeError, IndexError, AttributeError)
+
 
 class Root(NamedTuple):
     """One OpenTofu root: its folder, its key in the state bucket and its inputs."""
@@ -334,9 +338,10 @@ def compare(
     if lock.returncode == 0:
         try:
             taken = datetime.fromisoformat(json.loads(lock.stdout)["LastModified"])
-        except (ValueError, KeyError, TypeError) as error:
+            age = datetime.now(UTC) - taken
+        except UNREADABLE as error:
             raise NoResult(f"{root.name}: its lock's age could not be read", lock.stdout) from error
-        if datetime.now(UTC) - taken > LOCK_AGE:
+        if age > LOCK_AGE:
             stale = f"{root.name}: its state has been locked since {taken:%Y-%m-%dT%H:%MZ}"
     plan = scratch / f"{root.name}.tfplan"
     done = call(
@@ -462,6 +467,10 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
                 "so a difference there pages no one."
             )
         commit = host_commit(environment, call) if environment in HOST_FILES else ""
+    except UNREADABLE:
+        failed = "GitHub's answer on the runs of infra.yml could not be read"
+        lines.append(f"No result: {failed}")
+        commit = ""
     except NoResult as error:
         failed = str(error.args[0])
         lines.append(f"No result: {failed}")
@@ -472,6 +481,10 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
                 variables = inputs(root, {**given, "HOST_COMMIT": commit})
                 found = compare(root, given.get("STATE_BUCKET", ""), variables, scratch, call)
                 off = vm_versions(root, call) if root.vm else []
+            except UNREADABLE as error:
+                failed = f"{root.name}: a tool's answer could not be read, {type(error).__name__}"
+                lines.append(f"No result: {failed}")
+                break
             except NoResult as error:
                 failed = str(error.args[0])
                 lines.append(f"No result: {failed}")

@@ -82,7 +82,7 @@ run "a_missing_result_pages_once_the_bound_infra_drift_json_sets_passes" {
   }
 }
 
-run "one_difference_found_while_no_apply_ran_pages" {
+run "one_difference_found_outside_an_apply_of_its_root_pages" {
   command = plan
 
   assert {
@@ -110,6 +110,7 @@ run "each_page_names_the_report_and_its_runbook_row" {
     condition = alltrue([for a in [aws_cloudwatch_metric_alarm.silent, aws_cloudwatch_metric_alarm.found] :
       strcontains(a.alarm_description, "the CloudWatch log group /ithildin/shadow/drift, in this account")
       && strcontains(a.alarm_description, "Runbook: docs/halts-and-drills.md, ")
+      && strcontains(a.alarm_description, "any lock older than three hours")
       && length(a.alarm_description) <= 1024
     ])
     error_message = "A drift page does not name the log group its report is in and its runbook row, or passes CloudWatch's 1,024 characters."
@@ -118,6 +119,7 @@ run "each_page_names_the_report_and_its_runbook_row" {
   assert {
     condition = (
       endswith(aws_cloudwatch_metric_alarm.found.alarm_description, "Runbook: docs/halts-and-drills.md, A drift check found a difference")
+      && strcontains(aws_cloudwatch_metric_alarm.found.alarm_description, "outside an apply of the root it sits in")
       && endswith(aws_cloudwatch_metric_alarm.silent.alarm_description, "Runbook: docs/halts-and-drills.md, A scheduled check's result is missing past its bound")
     )
     error_message = "A drift page names the wrong runbook row."

@@ -550,9 +550,11 @@ STATE = "arn:aws:s3:::example-state"
     ],
 )
 def test_the_drift_role_reads_state_and_is_refused_every_write_on_it(action, resource, expected):
-    # The role's own Allow grants no write here, and its NotAction refusal would stop one if
-    # it did. The evaluator test below holds how that refusal is read.
+    # The role's own Allow grants no write here, so the refusal is asked about on its own too:
+    # its deny statements alone refuse every write and no read.
     assert allowed("drift", action, resource, even_if_conditional=not expected) is expected
+    denies = [s for s in _policy("drift") if s["Effect"] == "Deny"]
+    assert any(_refuses(s, action, resource) for s in denies) is not expected
 
 
 def test_the_evaluator_reads_a_notaction_refusal_as_covering_every_other_action(monkeypatch):
@@ -562,6 +564,7 @@ def test_the_evaluator_reads_a_notaction_refusal_as_covering_every_other_action(
     ]
     monkeypatch.setattr(sys.modules[__name__], "_policy", lambda role, folder=None: statements)
     assert allowed("r", "s3:GetObject", "a")
+    assert allowed("r", "s3:getobject", "a")
     assert not allowed("r", "s3:PutObject", "a")
     assert not allowed("r", "s3:putbucketpolicy", "a")
 
