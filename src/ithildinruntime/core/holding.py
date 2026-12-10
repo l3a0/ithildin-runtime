@@ -77,8 +77,8 @@ CAUSES = (
     LOSS_UNREAD,
 )
 # A broker account whose settings differ from what the caps pin, which #659's account check
-# raises. No draft lists it, so where an account's caps write `holding_causes`, it holds only once
-# the owner adds it there.
+# raises. Shadow's draft never lists it, so where an account's caps write `holding_causes`, it
+# holds only once the owner adds it there, as paper's caps do.
 ACCOUNT_SETTINGS = "account_settings"
 # A quote that would not last its plan's sends, or that reaches its maximum age after the gate.
 QUOTE_AGED = "quote_aged"

@@ -39,7 +39,9 @@ broker holds none, and shadow's caps pin none.
 
 What a person reads names a setting or a whitelist entry's id, and never a
 value, a withdrawal address or the account's number, which stay in the stored
-pages.
+pages. A setting the caps do not pin is named only where Alpaca documents the
+name, and a whitelist entry only where its id is a UUID. Any other is named by
+its place in the answer.
 """
 
 from __future__ import annotations
@@ -131,9 +133,11 @@ def settings_differences(
             for name in sorted(set(pins.configuration) & set(configuration))
             if pins.configuration[name] != configuration[name]
         ]
+        held = list(configuration)
         found += [
-            f"the setting {_shown(name)} is not pinned"
-            for name in sorted(set(configuration) - set(pins.configuration))
+            f"the setting {_shown(name, held)} is not pinned"
+            for name in held
+            if name not in pins.configuration
         ]
         found += [
             f"the pinned setting {name} is missing from the answer"
@@ -154,16 +158,31 @@ def _same(first: AccountSettings, second: AccountSettings) -> bool:
     )
 
 
-# A setting name a halt may show: Alpaca's names are lower case words, and an account number is
-# upper case, so a name the broker made up of one never reaches a person.
-_SETTING = re.compile(r"[a-z][a-z0-9_]{0,63}")
+# The setting names a halt may show: the eight Alpaca's reference for the account's configuration
+# lists, read on 2026-12-10 at https://docs.alpaca.markets/reference/getaccountconfig-1. A pinned
+# name is the owner's own and is shown too. Any other is text the broker made up, which could hold
+# an account number or a lower case address, so it is shown by its place alone.
+_DOCUMENTED = frozenset(
+    {
+        "disable_overnight_trading",
+        "fractional_trading",
+        "max_margin_multiplier",
+        "max_options_trading_level",
+        "no_shorting",
+        "ptp_no_exception_entry",
+        "suspend_trade",
+        "trade_confirm_email",
+    }
+)
 # A whitelist id a halt may show: Alpaca gives each entry a UUID, and an address is never one.
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 
 
-def _shown(name: str) -> str:
-    """A setting the broker named, as a halt may show it: its name, or a stand-in for one."""
-    return name if _SETTING.fullmatch(name) else "whose name is not shown"
+def _shown(name: str, held: list[str]) -> str:
+    """A setting the broker named, as a halt may show it: its name, or its place in `held`."""
+    if name in _DOCUMENTED:
+        return name
+    return f"{held.index(name) + 1} of {len(held)} in the answer, whose name is not shown,"
 
 
 def _whitelist(whitelist: tuple[str, ...] | None) -> list[str]:

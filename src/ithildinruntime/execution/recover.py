@@ -17,9 +17,11 @@ step` says why each comes where it does.
 2. The answers this process still owes the journal, then the breakers'
    check, `Breakers.check`, before the first call of the broker or the
    journal: an open breaker refuses the decision and asks whether the account
-   holds, or makes its one probe once the 60-second hold has passed. Then a
-   view of the journal, a `hold` entry for each halt in the account's halts folder that no entry
-   names, and each plan a send stage left unfinished, settled by
+   holds, or makes its one probe once the 60-second hold has passed. Then the
+   kill switch pulls an earlier unmatched entry still owes, as
+   `execution/outside_pull.py` says, then a view of the journal, a `hold`
+   entry for each halt in the account's halts folder that no entry names, and
+   each plan a send stage left unfinished, settled by
    `OrderPath.settle`, which sends none of its orders. An order that stays
    unsettled halts here with an alarm.
 3. Five reads of the broker, the records after the cash and the fills last.

@@ -13,7 +13,10 @@ platform did not send` and #659 give the rules, in five parts.
    `switch_clear_named` of that name. So a crash between the entry and the pull
    leaves it owed, and a pull a person cleared is not pulled again. The journal
    is read once more just before each create, since a person's clear journals
-   before it deletes the blob.
+   before it deletes the blob. A read that fails there shows no clear, so the
+   create goes ahead, because a stop a person cleared can be cleared again
+   while an order left resting cannot be called back. One process makes one
+   pass at a time.
 2. **Whatever journals the entry pulls at once**: recover, the send stage's
    read, the sync thread, the read after the close and a lookup, each through
    `pull_owed`. Recover and the read after the close also pull whatever is owed
@@ -27,7 +30,9 @@ platform did not send` and #659 give the rules, in five parts.
 4. **The blob first, the entry after**, as the `ithildin` tool pulls. Where the
    switch's body already holds an entry of the pull's name, the pull counts as
    made, and execution journals the `switch_pull_named` it lacks rather than
-   pulling again. The entry names the role's ARN, which STS gives.
+   pulling again. It journals the pull that execution made, by its reason, and
+   never a person's pull of the same name, whose own run journals it. The
+   entry names the role's ARN, which STS gives.
 5. **A create the store refuses, or that gets no answer, pages** once in a
    process, naming the owner's pull by hand, and leaves the pull owed, while
    the entry's own hold still stops new orders. No breaker refuses the create,
@@ -49,6 +54,7 @@ from ithildinruntime.core import (
     BlobStore,
     BodyUnreadable,
     Clock,
+    Halt,
     KeyExists,
     StoredBlob,
     StoreError,
@@ -125,6 +131,8 @@ class OutsidePulls:
         # Each alarm this process sent, so a pull that keeps failing pages once.
         self._said: set[tuple[str, str]] = set()
         self._lock = threading.Lock()
+        # One pass at a time, so the sync thread and a stage never interleave a read and a create.
+        self._pass = threading.Lock()
 
     def pull_owed(
         self,
@@ -140,10 +148,11 @@ class OutsidePulls:
         each pull that did not land.
         """
         journaled, said = False, ""
-        for seq, name in owed(view):
-            done, words = self._pulled(seq, name, view_of, append)
-            journaled = journaled or done
-            said += words
+        with self._pass:
+            for seq, name in owed(view):
+                done, words = self._pulled(seq, name, view_of, append)
+                journaled = journaled or done
+                said += words
         return journaled, said
 
     def _pulled(
@@ -171,7 +180,13 @@ class OutsidePulls:
         if stored is None:
             # A person's clear journals before it deletes the blob, so a pull this read of the
             # journal still owes was not cleared by the time the head found no switch.
-            if name not in {n for _, n in owed(view_of())}:
+            try:
+                still = name in {n for _, n in owed(view_of())}
+            except (StoreError, Halt):
+                # A journal that cannot be read shows no clear, so the pull is made, as the
+                # module says.
+                still = True
+            if not still:
                 return False, ""
             try:
                 tag = self._store.create(key, body, sha256_of(body))
@@ -200,7 +215,12 @@ class OutsidePulls:
             # Another cause's switch stands, so the account is stopped already, and the pull
             # stays owed until it is cleared.
             return False, ""
-        return self._journal(name, stored, entry.pulls[-1].nonce, False, reason, view_of, append)
+        own = [one for one in entry.pulls if one.reason == reason]
+        if not own:
+            # Only another pull of this name stands, such as a person's by hand, whose own run
+            # journals it, and the switch already stops the account.
+            return False, ""
+        return self._journal(name, stored, own[-1].nonce, False, reason, view_of, append)
 
     def _standing(self, key: str, name: str) -> tuple[StoredBlob, SwitchEntry | None] | None:
         """The switch as it stands and its entry of the pull's name, or `None` where unread."""

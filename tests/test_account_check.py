@@ -259,20 +259,33 @@ def test_recover_halts_on_each_difference_and_holds_the_account(case: str) -> No
 ADDRESS = "0x9f3a00000000000000000000000000000000f0a"
 
 
+# A lower case withdrawal address, as bech32 writes one, which a broker could make a name of.
+LOWER = "bc1qprobe7x0000000000000000000000000000zz"
+
+
 @pytest.mark.parametrize(
     ("answer", "shown"),
     [
-        (read(whitelist=(ADDRESS,)), "the whitelist holds entry 1 of 1, whose id is not shown"),
-        (read(configuration=PINNED | {f"x_{VALUE}": True}), "the setting whose name is not shown"),
+        (read(whitelist=(ADDRESS,)), ["the whitelist holds entry 1 of 1, whose id is not shown"]),
+        (
+            read(configuration={VALUE: True, **PINNED, LOWER: True, "fractional_trading": True}),
+            [
+                "the setting 1 of 6 in the answer, whose name is not shown, is not pinned",
+                "the setting 5 of 6 in the answer, whose name is not shown, is not pinned",
+                "the setting fractional_trading is not pinned",
+            ],
+        ),
     ],
-    ids=["an address as an id", "an account number as a name"],
+    ids=["an address as an id", "an account number and an address as names"],
 )
-def test_broker_text_a_halt_shows_is_only_a_uuid_or_a_settings_word(answer, shown) -> None:
+def test_broker_text_a_halt_shows_is_only_a_uuid_or_a_documented_name(answer, shown) -> None:
+    assert settings_differences(pins(), answer, holds_settings=True) == shown
     made, stage = paper_world(answer)
     result = made.attempt(stage)
-    assert result.halt is not None and shown in result.halt.reason
+    assert result.halt is not None and "; ".join(shown) in result.halt.reason
     seen = result.halt.reason + str(made.alarms.sent) + json.dumps([r["body"] for r in made.rows()])
-    assert ADDRESS not in seen and VALUE not in seen
+    for planted in (ADDRESS, VALUE, LOWER):
+        assert planted[:6] not in seen
 
 
 def test_a_second_read_that_moved_names_no_value_in_its_page() -> None:
@@ -376,6 +389,14 @@ def unmatched(caller=lambda: ARN, **changes: object) -> tuple[RecoverWorld, obje
     return made, made.stage(brokers=doctored(made, fills=lambda since: fills))
 
 
+def own_reason(seq: int) -> str:
+    """The reason execution's pull for the unmatched entry `seq` carries."""
+    return (
+        f"execution: entry {seq} keeps an order or fill the platform did not send, so the "
+        "account is stopped and what rests at the broker is cancelled"
+    )
+
+
 def switch(made: RecoverWorld):
     return read_body(made.store.blobs[kill_switch_key(ACCOUNT)], ACCOUNT)
 
@@ -431,7 +452,7 @@ def test_a_body_that_holds_the_pull_is_journaled_rather_than_pulled_again() -> N
     (seq,) = [r["seq"] for r in made.rows() if r["body"]["kind"] == "unmatched_fill"]
     assert pulls(made) == []
     # A process that wrote the blob and died before its entry left this body standing.
-    pull = SwitchPull("execution's", close_of(DAYS[3]), "cd" * 8)
+    pull = SwitchPull(own_reason(seq), close_of(DAYS[3]), "cd" * 8)
     body = body_bytes(ACCOUNT, {pull_name(seq): SwitchEntry((pull,))})
     made.store.put(key, body)
     made.store.before = lambda number, op, at: None
@@ -537,7 +558,7 @@ def test_a_clear_that_lands_between_the_journal_read_and_the_head_is_not_pulled_
     (seq,) = [r["seq"] for r in made.rows() if r["body"]["kind"] == "unmatched_fill"]
     name = pull_name(seq)
     # A process created the switch and ended before its entry.
-    pull = SwitchPull("execution's", close_of(DAYS[3]), "cd" * 8)
+    pull = SwitchPull(own_reason(seq), close_of(DAYS[3]), "cd" * 8)
     made.store.put(key, body_bytes(ACCOUNT, {name: SwitchEntry((pull,))}))
     armed = [True]
 
@@ -553,6 +574,92 @@ def test_a_clear_that_lands_between_the_journal_read_and_the_head_is_not_pulled_
     made.store.before = clear_first
     made.attempt(stage)
     assert key not in made.store.blobs and pulls(made) == []
+
+
+def failing_after_the_head(made: RecoverWorld) -> None:
+    """Fail every list of the store once the pass has found no switch, as a journal outage."""
+    key = kill_switch_key(ACCOUNT)
+    armed = [False]
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if op == "head" and at == key:
+            armed[0] = True
+        elif armed[0] and op == "list":
+            raise StoreError(at, "503 SlowDown")
+
+    made.store.before = refuse
+
+
+def test_a_journal_that_fails_just_before_the_create_still_pulls_the_switch() -> None:
+    """A read that cannot show a clear leaves the pull owed, so the stop goes up."""
+    made, stage = unmatched()
+    failing_after_the_head(made)
+    result = made.attempt(stage)
+    assert result.halt is not None
+    assert "a kill switch pull was not made or not journaled" in result.halt.reason
+    assert kill_switch_key(ACCOUNT) in made.store.blobs
+    # A rerun of the decision journals the pull from the switch's body.
+    made.store.before = lambda n, op, at: None
+    made.attempt(stage)
+    assert len(pulls(made)) == 1 and pulls(made)[0]["created"] is False
+
+
+def test_a_lookup_whose_pull_meets_an_outage_raises_it_as_one() -> None:
+    """The pull's outage stays an outage, so recover stops settling, as any read's outage does."""
+    world = RecoverWorld(flat_prices(), caller=lambda: ARN)
+    at = close_of(DAYS[1])
+    one, _ = world.decide(at, world.orders(at, [(10, GLD), (-20, USO)]))
+    world.faults = Faults(orders={one.client_order_id: OrderFault.LOSE_ANSWER})
+    world.restart()
+    world.send(one)
+    journaled(world, ("intent", 2))
+    world.faults = Faults()
+    world.restart()
+    world.prepare(close_of(DAYS[2]))
+    answer = _other_row(world)
+    stage = world.stage(brokers=doctored(world, find_order=lambda *a: answer))
+    key = kill_switch_key(ACCOUNT)
+    # The journal fails once the switch is created, until the pull's outage pages, so only the
+    # pull meets it and every later read of the decision answers.
+    state: dict[str, object] = {"armed": False, "sent": 0}
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key:
+            state.update(armed=True, sent=len(world.alarms.sent))
+        elif state["armed"] and op == "list":
+            if len(world.alarms.sent) > state["sent"]:
+                state["armed"] = False
+                return
+            raise StoreError(at, "503 SlowDown")
+
+    world.store.before = refuse
+    result = world.attempt(stage)
+    assert result.halt is not None
+    assert "a kill switch pull was not made or not journaled" in result.halt.reason
+    assert "Nothing more is settled of the decisions at" in result.halt.reason
+    assert kill_switch_key(ACCOUNT) in world.store.blobs
+
+
+@pytest.mark.parametrize("ours", [True, False], ids=["execution's and a person's", "a person's"])
+def test_a_pass_journals_executions_own_pull_and_never_a_persons(ours: bool) -> None:
+    made, stage = unmatched()
+    key = kill_switch_key(ACCOUNT)
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key:
+            raise StoreError(key, "503 SlowDown")
+
+    made.store.before = refuse
+    made.attempt(stage)
+    (seq,) = [r["seq"] for r in made.rows() if r["body"]["kind"] == "unmatched_fill"]
+    name = pull_name(seq)
+    own = SwitchPull(own_reason(seq), close_of(DAYS[3]), "cd" * 16)
+    person = SwitchPull("pulled by hand from the page", close_of(DAYS[3]), "ab" * 16)
+    entry = SwitchEntry((own, person) if ours else (person,))
+    made.store.put(key, body_bytes(ACCOUNT, {name: entry}))
+    made.store.before = lambda n, op, at: None
+    made.attempt(stage)
+    assert [p["nonce"] for p in pulls(made)] == (["cd" * 16] if ours else [])
 
 
 def test_a_switch_that_cannot_be_read_pages_once_and_leaves_the_pull_owed() -> None:

@@ -29,7 +29,9 @@ for it, and keeps the plan's order. Its handler works in this order.
    the claim, because a halt would leave the day unchecked until the next
    recover. A later capture of `account.json` therefore means a crash, a
    holder slower than the handoff, or such an outage, and pages.
-3. The answers this process still owes the journal, and a view of it. An order
+3. The answers this process still owes the journal, the kill switch pulls an
+   earlier unmatched entry still owes, as `execution/outside_pull.py` says,
+   and a view of the journal. An order
    whose send no answer settled halts, since this read settles nothing and the
    next recover settles it.
 4. Five reads of the broker, from the time recover's next read asks from, as

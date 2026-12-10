@@ -840,8 +840,9 @@ class Shared:
         """Pull the kill switch for each unmatched order or fill that owes it: `outside_pull`.
 
         It gives the words a halt adds for each pull that did not land. A
-        journal that cannot be read or written leaves each pull owed, and
-        raises as any read or write of it does.
+        journal that cannot be read or written leaves each pull unjournaled,
+        though a switch created before the failure stands, and raises as any
+        read or write of it does.
         """
         if self.pulls is None:
             return ""
@@ -856,7 +857,9 @@ class Shared:
         try:
             _, said = self.pulls.pull_owed(view_of(), view_of, append)
         except StoreError as error:
-            raise self.outage(f"a kill switch pull was not journaled: {code_of(error)}") from None
+            raise self.outage(
+                f"a kill switch pull was not made or not journaled: {code_of(error)}"
+            ) from None
         return said
 
     def alarm(self, alarm: Alarm) -> str:

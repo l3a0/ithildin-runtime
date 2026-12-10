@@ -70,8 +70,9 @@ run "execution_may_create_the_switch_and_is_refused_a_write_over_it" {
       && can(s.NotResource)
       && !anytrue([
         for r in try(s.NotResource, []) :
-        # Each pattern read as S3 reads one, where `*` and `?` match any characters.
-        can(regex("^${replace(replace(replace(r, ".", "\\."), "*", ".*"), "?", ".")}$", "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/switch.json"))
+        # Each pattern read as S3 reads one, where `*` matches any characters and `?` one. A policy
+        # variable, which IAM fills in at request time, counts as matching the switch.
+        can(regex("\\$\\{", r)) || can(regex("^${replace(replace(replace(r, ".", "\\."), "*", ".*"), "?", ".")}$", "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/switch.json"))
       ])
     ]) == 1
     error_message = "No refusal of execution's write over the kill switch without If-None-Match stands, so a write with If-Match could drop a person's pull."
