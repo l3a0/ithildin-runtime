@@ -29,8 +29,10 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
    no live account. It reads the broker key at each build of the broker, so a
    key rotated between sessions needs no restart. A build, and so a read,
    comes at recover and at send of each decision, at the read after the
-   close, at each pass of a pulled kill switch, and at each pass of the sync
-   thread that finds its decision's send result stored, about once a minute. A
+   close, at each pass of a pulled kill switch, at each pass of the sync
+   thread that finds its decision's send result stored, about once a minute,
+   and at each breaker probe, once each 60 seconds while the broker's breaker
+   is open. A
    key that cannot be read, or that is not the JSON object of `key_id` and
    `secret_key`, halts the decision it is read for under `KEY_UNREADABLE`,
    naming the error's code alone and no part of the value. A run handed no

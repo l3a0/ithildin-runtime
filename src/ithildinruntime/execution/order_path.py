@@ -16,7 +16,8 @@ per order` gives the steps.
    sooner.
 6. The `verdict` entry, and the loss stop's firing where it read the day's loss
    past its stop.
-7. The order's last moment again, on a judged reading, and the `sending` entry.
+7. The order's last moment again, on a judged reading, then `Breakers.refusing`,
+   which makes no probe, and the `sending` entry.
 8. The private submit, which takes that entry's acknowledgement and nothing
    else. It views the journal again, refuses an order the journal does not show
    as just approved and just sending, reads the hard caps, the loss stop and

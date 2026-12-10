@@ -42,8 +42,9 @@ releases` give the rules, and this module builds them in six parts.
    releases in a session, or where the releases cannot be read, the hold
    applies whatever the caps' `holding_causes` says. A release that follows a
    hold, or that is past the count, names an earlier `clear` of the breaker's
-   own hold that no other release named, so one clear allows one release, and
-   the count halts on a release that names none.
+   own hold that no other release named, so one clear allows one release. A
+   release that breaks this holds as an unreadable count does, and refuses
+   with a plain `Refused`, since the store has just answered.
 """
 
 from __future__ import annotations
