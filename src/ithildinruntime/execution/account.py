@@ -44,6 +44,7 @@ from ithildinruntime.core import (
     SwitchUnreadable,
     caps_key,
     find_in,
+    holds,
     read_kill_switch,
 )
 from ithildinruntime.core.broker_step import site_step
@@ -414,13 +415,23 @@ class _Ledger:
     def view(self, once: bool) -> View:
         return self._tries(once)(self._shared.journal.view)
 
+    @property
+    def writer(self) -> str:
+        return self._shared.journal.writer
+
     def append(self, view: View, entry: BreakerReleaseEntry) -> None:
         shared = self._shared
         at, tries = shared.clock.now(), self._tries(False)
         tries(lambda: shared.journal.record(view, entry, at))
 
     def hold(
-        self, cause: str, at: datetime, reason: str, force: str | None, once: bool
+        self,
+        cause: str,
+        at: datetime,
+        reason: str,
+        force: str | None,
+        once: bool,
+        lost: str | None = None,
     ) -> tuple[bool, str]:
         shared = self._shared
         return held(
@@ -435,8 +446,15 @@ class _Ledger:
             reason,
             self._tries(once),
             force,
+            lost,
         )
 
     def probe_store(self) -> None:
         # One read with no retry, which a missing blob answers as well as a stored one.
         find_in(self._shared.store.get)(caps_key(self._shared.account))
+
+    def holding(self, cause: str) -> bool:
+        shared, tries = self._shared, self._tries(False)
+        return holds(
+            lambda k: tries(lambda: find_in(shared.store.get)(k)), shared.account, cause
+        ).holds

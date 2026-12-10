@@ -486,6 +486,18 @@ def test_9_a_key_that_cannot_be_read_halts_the_decision_and_pages_its_code_alone
         assert "the-test-secret-value" not in said and "123456789012" not in said
     # Raised after its handlers, so no error that holds the key is chained.
     assert halted.value.__cause__ is None and halted.value.__context__ is None
+    # A key that cannot be read is a failed call of the broker, which its breaker counts.
+    assert worker.breakers is not None
+    assert worker.breakers.broker.failures() == "the broker key's read failed"
+
+
+def test_9_the_store_breaker_counts_each_call_the_storage_makes(case: Case) -> None:
+    """The worker hands its storage the store breaker's count, once per call."""
+    worker = case.worker(Mode.SHADOW)
+    assert worker.breakers is not None
+    for _ in range(3):
+        worker.storage._count("made up")  # type: ignore[attr-defined]
+    assert worker.breakers.store.open
 
 
 def test_9_a_key_that_is_not_json_chains_no_error_that_holds_it() -> None:

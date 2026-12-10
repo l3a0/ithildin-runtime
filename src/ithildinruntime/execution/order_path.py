@@ -2942,9 +2942,6 @@ class OrderPath:
         try:
             # The verdict may have waited past it, and a `sending` on its own reads as in doubt.
             self._before(name, approved.last)
-            # A breaker that opened partway through the plan stops its later orders too.
-            if self._shared.breakers is not None:
-                self._shared.breakers.refusing()
         except ClockFault as fault:
             # The clock, not the quote, is at fault, so the account is not held.
             raise self._ended(name, fault.reason) from None
@@ -2953,6 +2950,14 @@ class OrderPath:
             if approved.last.aged:
                 reason += self._shared.hold(QUOTE_AGED, approved.decision_at, reason, self._report)
             raise self._ended(name, reason) from None
+        # A breaker that opened partway through the plan stops its later orders too. Its refusal
+        # is no aged quote, so it holds nothing here, and the next decision's check holds the
+        # account under the breaker's own cause where the caps say so.
+        if self._shared.breakers is not None:
+            try:
+                self._shared.breakers.refusing()
+            except Halt as halt:
+                raise self._ended(name, halt.reason) from None
         try:
             ack, _ = self._record(approved.view, SendingEntry(name), approved.last.at)
         except NumberTaken:

@@ -139,8 +139,14 @@ def held(
     reason: str,
     tries: Tries,
     force: str | None = None,
+    lost: str | None = None,
 ) -> tuple[bool, str]:
-    """`hold`, and whether the account is held, in S3 or in this process alone."""
+    """`hold`, and whether the account is held, in S3 or in this process alone.
+
+    `lost`, where given, replaces the step to pull the kill switch at once that
+    a hold S3 did not store pages, for a caller that knows the store is down.
+    """
+    lost_step = _lost(account) if lost is None else lost
     found = holds(lambda k: tries(lambda: find_in(store.get)(k)), account, cause)
     if not found.holds and force is not None:
         found = Holding(True, f"{force}, which holds whatever holding_causes says", False)
@@ -153,7 +159,7 @@ def held(
     if any(ref.key == key for ref in storage.unstored()):
         return True, (
             f". The account is held at {key}, which this process holds until S3 stores it"
-            f"{_lost(account)}"
+            f"{lost_step}"
         )
     blob = HoldBlob(HOLD_FORMAT, account, cause, at, storage.halt_record(Halt(reason)))
     try:
@@ -162,7 +168,7 @@ def held(
         said = error.reason if isinstance(error, Halt) else code_of(error)
         words = (
             f". The account is held at {key}, which S3 did not store, so this process holds it "
-            f"and halts each later decision until S3 stores it: {said}{_lost(account)}"
+            f"and halts each later decision until S3 stores it: {said}{lost_step}"
         )
         return True, f"{words}{_paged(alarm, firing, cause, who, words)}"
     words = f". The account is held at {key} until {who} clears it, as {found.why}"

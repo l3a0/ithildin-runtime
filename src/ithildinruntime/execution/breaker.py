@@ -165,13 +165,17 @@ class Breaker:
         self._clock = clock
         self._opened = opened
         self._lock = threading.Lock()
+        # Held from the check of whether a probe is due through its release, so two callers in
+        # one process, such as a sync pass and the send stage, make one probe and one release.
+        self.checking = threading.Lock()
         self._failures: list[str] = []
         self._since: float | None = None
         self.opened_at: datetime | None = None
         # Whether this opening has held the account, so its release names a clear.
         self.held = False
-        # The count of a release whose record's answer was lost, which a retry recognises.
-        self.pending: int | None = None
+        # The release whose record failed, which a retry recognises by every field, so an entry
+        # another instance wrote under the same count is never taken for it.
+        self.pending: BreakerReleaseEntry | None = None
 
     @property
     def open(self) -> bool:
@@ -206,10 +210,13 @@ class Breaker:
         self.opened_at = _now(self._clock)
         self._opened(self)
 
-    def reopen(self, failure: str) -> None:
-        """A probe failed, so the breaker holds again from now."""
+    def reopen(self) -> None:
+        """A probe failed, so the breaker holds again from now.
+
+        The failures that opened it stay as they were, so its refusal reads the
+        same at each decision of the opening and monitoring pages it once.
+        """
         with self._lock:
-            self._failures = [*self._failures, failure][-FAILURES:]
             self._since = self._clock.monotonic()
 
     def close(self) -> None:
@@ -237,18 +244,40 @@ class Ledger(Protocol):
         """The journal, raising `Halt` or `StoreError` where it cannot be read."""
         ...
 
+    @property
+    def writer(self) -> str:
+        """The writer this process's journal records as."""
+        ...
+
     def append(self, view: View, entry: BreakerReleaseEntry) -> None:
         """Journal `entry` on `view`, raising `NumberTaken`, `Halt` or `StoreError`."""
         ...
 
     def hold(
-        self, cause: str, at: datetime, reason: str, force: str | None, once: bool
+        self,
+        cause: str,
+        at: datetime,
+        reason: str,
+        force: str | None,
+        once: bool,
+        lost: str | None = None,
     ) -> tuple[bool, str]:
-        """Hold the account through `holds.held`: whether it is held, and the words."""
+        """Hold the account through `holds.held`: whether it is held, and the words.
+
+        `lost`, where given, is the step a hold S3 did not store pages in place
+        of pulling the kill switch at once, as with the store down.
+        """
         ...
 
     def probe_store(self) -> None:
         """One read of the store, raising where it had no answer."""
+        ...
+
+    def holding(self, cause: str) -> bool:
+        """Whether the caps hold the account on a fault of `cause`, writing nothing.
+
+        Caps that cannot be read, or are missing, hold, as `core.holds` says.
+        """
         ...
 
 
@@ -315,21 +344,24 @@ class Breakers:
         for breaker in (self.store, self.broker):
             if not breaker.open:
                 continue
-            why = None
-            if breaker.due():
-                try:
-                    if breaker is self.store:
-                        ledger.probe_store()
+            with breaker.checking:
+                # Another caller in this process may have probed and released it meanwhile.
+                if not breaker.open:
+                    continue
+                why = None
+                if breaker.due():
+                    try:
+                        if breaker is self.store:
+                            ledger.probe_store()
+                        else:
+                            probe()
+                    except Exception:
+                        breaker.reopen()
                     else:
-                        probe()
-                except Exception as error:
-                    breaker.reopen(f"its probe failed with {_named(error)}")
-                    why = "Its probe failed"
-                else:
-                    why = self._release(breaker, ledger)
-                    if why is None:
-                        continue
-            raise self._refused(breaker, at, ledger, hold=hold, why=why)
+                        why = self._release(breaker, ledger)
+                        if why is None:
+                            continue
+                raise self._refused(breaker, at, ledger, hold=hold, why=why)
 
     # The release
 
@@ -346,10 +378,21 @@ class Breakers:
             own = self._own(breaker.name, view)
             self._paged_twice(view)
             _checked(view, own)
-            if breaker.pending is not None and any(e.count == breaker.pending for _, e in own):
+            if breaker.pending is not None and any(
+                e == breaker.pending and view.breaker_writers.get(n) == ledger.writer
+                for n, e in own
+            ):
                 breaker.close()
                 return None
             used = len(own)
+            if not breaker.held and used < RELEASES and ledger.holding(CAUSES[breaker.name]):
+                # Live, and any caps that hold the cause, hold at the first opening. An opening
+                # no decision met before its hold passed has written no hold yet, so it stays
+                # open until a decision's check writes one and a person clears it.
+                return (
+                    "Its probe answered, and the caps hold the account at its opening, so it "
+                    "stays open until a decision holds the account and a person clears the hold"
+                )
             clear = None
             if breaker.held or used >= RELEASES:
                 clear = self._clear(view, CAUSES[breaker.name])
@@ -358,12 +401,15 @@ class Breakers:
                         "Its probe answered, and it waits for `ithildin halt clear` of its hold, "
                         "which allows one more release"
                     )
+            if breaker.opened_at is None:
+                # The history clock gave no time at the opening, so a retry keeps this one.
+                breaker.opened_at = self._clock.now()
             entry = BreakerReleaseEntry(
                 breaker=breaker.name,
                 deployment=self._deployment,
                 run=self._run,
                 count=used + 1,
-                opened_at=breaker.opened_at or self._clock.now(),
+                opened_at=breaker.opened_at,
                 clear=clear,
                 reason=_words(
                     f"{_DEPENDENCY[breaker.name]} failed {FAILURES} times in a row, last with "
@@ -375,7 +421,7 @@ class Breakers:
             except NumberTaken:
                 continue
             except (Halt, StoreError) as error:
-                breaker.pending = entry.count
+                breaker.pending = entry
                 return f"Its probe answered, and its release was not stored ({_named(error)})"
             breaker.close()
             return None
@@ -395,6 +441,9 @@ class Breakers:
         """Page once for each key the journal holds two releases of."""
         seen: set[tuple[str, str, str, int]] = set()
         for _, entry in sorted(view.breaker_releases.items()):
+            if entry.deployment != self._deployment or entry.run != self._run:
+                # An earlier session's pair paged in its own session.
+                continue
             key = (entry.breaker, entry.deployment, entry.run, entry.count)
             if key in seen and key not in self._twice:
                 self._twice.add(key)
@@ -437,7 +486,9 @@ class Breakers:
         """The refusal, after asking whether the account holds where `hold` says to."""
         store = breaker is self.store
         try:
-            used: int | None = len(self._own(breaker.name, ledger.view(True)))
+            # The store's breaker reads once, since its store just failed. The broker's retries
+            # as every journal read does, so one store error does not count as past the count.
+            used: int | None = len(self._own(breaker.name, ledger.view(store)))
         except (Halt, StoreError):
             used = None
         if hold and not breaker.held:
@@ -446,11 +497,15 @@ class Breakers:
                 force = f"the {breaker.name} breaker's releases this session cannot be read"
             elif used >= RELEASES:
                 force = f"the {breaker.name} breaker has used its {RELEASES} releases this session"
-            reason = self._reason(breaker, used, why)
-            breaker.held, _ = ledger.hold(CAUSES[breaker.name], at, reason, force, store)
+            # The hold stores the reason as it reads once held.
+            reason = self._reason(breaker, used, why, holding=True)
+            lost = self._store_step() if store else None
+            breaker.held, _ = ledger.hold(CAUSES[breaker.name], at, reason, force, store, lost)
         return _refusal(breaker, self._reason(breaker, used, why))
 
-    def _reason(self, breaker: Breaker, used: int | None, why: str | None) -> str:
+    def _reason(
+        self, breaker: Breaker, used: int | None, why: str | None, *, holding: bool = False
+    ) -> str:
         """The refusal's reason, the same at each decision apart from its times and numbers."""
         said = self._opening(breaker)
         if why is not None:
@@ -462,20 +517,24 @@ class Breakers:
             )
         else:
             said = f"{said}. It has used {used} of the session's {RELEASES} releases"
-        if breaker.held:
+        held = breaker.held or holding
+        if held:
             said = f"{said}, and the account is held until a person clears it"
         elif used is None or used + 1 >= RELEASES:
             said = f"{said}, and its next opening holds the account"
         else:
             said = f"{said}, and its next opening holds the account only where the caps hold it"
-        if breaker.held and breaker is self.store:
-            said = (
-                f"{said}. While the store is down no cancel can be journaled, so none is sent: "
-                f"cancel in the broker's own interface ({self._owner_step}), and pull the kill "
-                "switch once `ithildin status` can read the store again, before execution's "
-                "next decision"
-            )
+        if held and breaker is self.store:
+            said = f"{said}{self._store_step()}"
         return said
+
+    def _store_step(self) -> str:
+        """What a person does while the store is down, which no `ithildin` command can do yet."""
+        return (
+            ". While the store is down no cancel can be journaled, so none is sent: cancel in the "
+            f"broker's own interface ({self._owner_step}), and pull the kill switch once "
+            "`ithildin status` can read the store again, before execution's next decision"
+        )
 
     def _opening(self, breaker: Breaker) -> str:
         return (
