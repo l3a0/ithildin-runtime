@@ -3,7 +3,7 @@
 1. `RelayBroker`, for a case whose clock moves first. The path reads the clock
    last before its one call, so an order that arrives after its close needs the
    clock moved between the two. The relay forwards the one order it is handed,
-   once and unchanged.
+   once and unchanged, and the read of the broker's clock before it.
 2. `CheckedBroker`, for a day of orders behind the fake broker's five refusals.
    Each submit and each cancel is checked against the stored journal as
    `FakeBroker` checks it, and then reaches the simulator unchanged.
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import NoReturn
 
-from ithildinruntime.core import Ack, OrderIntent
+from ithildinruntime.core import Ack, ClockRead, OrderIntent
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from tests.support.fake_broker import FakeBroker, Refused
 
@@ -35,6 +35,9 @@ class RelayBroker:
     def alias(self) -> str:
         return self._to.alias
 
+    def clock(self) -> ClockRead:
+        return self._to.clock()
+
     def submit(self, intent: OrderIntent) -> Ack:
         if self._went:
             raise AssertionError("a relay forwards one order, once")
@@ -49,7 +52,7 @@ class CheckedBroker(FakeBroker):
 
     A submit or a cancel the checks pass reaches the simulator unchanged. A
     refusal fails the test through tests/conftest.py's fixture. The account's
-    five reads and a lookup are the simulator's. The order list, the clock and
+    five reads, a lookup and the clock are the simulator's. The order list and
     a search for an order are not forwarded, since no case here makes one. Each
     is kept as a refusal before it raises, so the fixture fails the test
     whatever catches the error.
@@ -90,8 +93,8 @@ class CheckedBroker(FakeBroker):
     def orders(self, since: datetime):
         self._unforwarded("reads the order list")
 
-    def clock(self) -> datetime:
-        self._unforwarded("reads the clock")
+    def clock(self):
+        return self._sim.clock()
 
     def find_order(self, intent: OrderIntent, since: datetime, mapped: object):
         self._unforwarded("searches for an order")

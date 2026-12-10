@@ -45,6 +45,7 @@ __all__ = [
     "BrokerState",
     "BucketObject",
     "CashRead",
+    "ClockRead",
     "ClockReading",
     "Constraints",
     "Correction",
@@ -1128,6 +1129,58 @@ class RecordsRead(_BrokerRead):
     records: tuple[BrokerRecord, ...]
     received: tuple[ReceivedPage, ...]
     whole: bool
+
+
+@dataclass(frozen=True)
+class ClockRead(_BrokerRead):
+    """The broker's time, with when the platform asked for it and how long the answer took.
+
+    `asked_at` is the platform's UTC time just before the request, and
+    `round_trip_us` the microseconds from the request to the answer on the
+    monotonic clock, which a step of the wall clock does not move. `offset_us`
+    is the broker's time less the middle of that round trip, positive where the
+    broker's clock is ahead. The adapter measures all three, so a replay judges
+    a stored read by its own fields alone, as the run did. `ClockRead.measured`
+    works the offset out, and a read whose offset is not the one its other
+    fields give raises.
+    """
+
+    at: datetime
+    asked_at: datetime
+    round_trip_us: int
+    offset_us: int
+    received: tuple[ReceivedPage, ...]
+    whole: bool
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        _received_at(self.at)
+        _received_at(self.asked_at)
+        for name in ("round_trip_us", "offset_us"):
+            if type(getattr(self, name)) is not int:
+                raise ValueError(f"a read of the broker's clock holds a {name} that is no integer")
+        if self.round_trip_us < 0:
+            raise ValueError("a read of the broker's clock took less than no time")
+        if self.offset_us != _offset_us(self.at, self.asked_at, self.round_trip_us):
+            raise ValueError("a read of the broker's clock holds an offset its times do not give")
+
+    @classmethod
+    def measured(
+        cls,
+        at: datetime,
+        asked_at: datetime,
+        round_trip_us: int,
+        received: tuple[ReceivedPage, ...],
+        whole: bool = True,
+    ) -> ClockRead:
+        """The read of the broker's time `at`, asked at `asked_at`, with its offset worked out."""
+        offset = _offset_us(at, asked_at, round_trip_us)
+        return cls(at, asked_at, round_trip_us, offset, received, whole)
+
+
+def _offset_us(at: datetime, asked_at: datetime, round_trip_us: int) -> int:
+    """The broker's time less the middle of the round trip, in whole microseconds."""
+    return (at - asked_at) // timedelta(microseconds=1) - round_trip_us // 2
 
 
 @dataclass(frozen=True)

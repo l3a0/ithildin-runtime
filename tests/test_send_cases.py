@@ -236,18 +236,17 @@ def test_a_checked_broker_reaches_a_simulated_broker_alone() -> None:
 def test_a_checked_broker_keeps_each_call_it_does_not_forward_as_a_refusal() -> None:
     # The order path turns any error a broker raises into one of its own, so the refusal kept
     # is what fails a test through tests/conftest.py's fixture, whatever caught the error. A
-    # cancel and a search refuse through the same `_unforwarded`, and the order sweep keeps any
-    # test from naming those two calls, so the order list and the clock stand for all four.
+    # search refuses through the same `_unforwarded`, and the order sweep keeps any test from
+    # naming it, so the order list stands for both. The clock is forwarded, since the order
+    # path reads it before each new order.
     made = world()
     made.ready(close_of(FULL), PAIR)
     broker = CheckedBroker(lambda: made.store.blobs, ACCOUNT, made.at, to=made.broker())
     with pytest.raises(Refused, match="reads the order list"):
         broker.orders(made.at)
-    with pytest.raises(Refused, match="reads the clock"):
-        broker.clock()
     with pytest.raises(Refused, match="reads the order list"):
         fake_broker.check()
-    assert len(broker.take_refusals()) == 2
+    assert len(broker.take_refusals()) == 1
 
 
 def test_no_order_of_a_day_reaches_the_broker_but_as_its_journal_and_plan_say() -> None:

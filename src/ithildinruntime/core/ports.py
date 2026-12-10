@@ -25,6 +25,7 @@ from .records import (
     Book,
     BucketObject,
     CashRead,
+    ClockRead,
     ClockReading,
     Constraints,
     CostSchedule,
@@ -223,7 +224,13 @@ class Broker(Protocol):
 
     def cancel(self, broker_order_id: str) -> Ack: ...
 
-    def clock(self) -> datetime: ...
+    def clock(self) -> ClockRead:
+        """The broker's time, with the platform's time just before the request and the round trip.
+
+        `ClockRead.measured` builds it, so its offset is worked out the same in
+        every adapter.
+        """
+        ...
 
 
 class AlphaModel(Protocol):

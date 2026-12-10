@@ -446,7 +446,8 @@ def test_6_a_read_names_its_bytes_apart_from_its_values() -> None:
     settled(made)
     broker, now = made.broker(), made.clock.at
     assert broker.alias == ACCOUNT
-    assert broker.clock() == now
+    clock = broker.clock()
+    assert (clock.at, clock.asked_at, clock.offset_us) == (now, now, 0)
     bodies = {
         "positions": broker.positions(),
         "open_orders": broker.open_orders(),

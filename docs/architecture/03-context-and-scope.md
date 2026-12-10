@@ -890,7 +890,7 @@ Whether a run measures its clock is `measured`, which data's handler and executi
 #### What nothing here can see
 
 1. A pause of the virtual machine that stops both of its clocks, until the next answer. That is about 17 seconds with both servers answering, about 65 with the public one alone, and up to the 300 seconds of `SYNC_BOUND` with neither.
-2. An error common to both of Amazon's servers. The comparison with the broker's clock, which [#512](https://github.com/l3a0/ithildin-runtime/issues/512) holds, is the check that is not Amazon's, and shadow has no broker.
+2. An error common to both of Amazon's servers. The comparison with the broker's clock before each new order, which [#658](https://github.com/l3a0/ithildin-runtime/issues/658) builds, is the check that is not Amazon's, and shadow's simulated broker answers with the platform's own clock, so it catches this only on paper and live.
 3. A pause of a little over a second where the paths to both servers are slow. The simulation on [#134](https://github.com/l3a0/ithildin-runtime/issues/134)'s plan, which no test holds, left one unfaulted for most of `SYNC_BOUND`, with the true error under 2 seconds.
 4. A step of the clock inside data's read that leaves it right by the end. The reading judges the clock as the read ended, and a stamp the read took before the step is wrong.
 

@@ -105,6 +105,9 @@ from typing import Protocol
 
 from ithildinruntime.core import (
     AGED_WORDS,
+    CLOCK_FORMAT,
+    CLOCK_READ_FAILED,
+    CLOCK_READ_UNSTORED,
     PORTFOLIO_STAGE,
     RECOVER_STAGE,
     REPLAY_OUTPUT,
@@ -129,6 +132,7 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.journal import (
+    AbandonedEntry,
     ClearEntry,
     DecisionEntry,
     GateAnswer,
@@ -136,6 +140,7 @@ from ithildinruntime.journal import (
     Journal,
     ReadEntry,
     Record,
+    SendingEntry,
     StopClearedEntry,
     StopFiredEntry,
     StrategyOffEntry,
@@ -176,6 +181,8 @@ ORDER_FIELDS = ("client_order_id", "strategy", "instrument", "qty", "type", "tim
 # name begins with a time, and it answers about an earlier session's order, a pull or a fill
 # between decisions rather than the decision's own.
 _LOOKUP = re.compile(r"lookup-[0-9]+\.json")
+# A read of the broker's clock the send stage stored before one of its new orders.
+_CLOCK = re.compile(r"clock-(ith-.+)-([0-9]+)\.json")
 # What a halt's words hold that differs between shadow and its replay, which `_plain` sets
 # aside: the alarm's fate, which only shadow sends, each time read, and a quote's age.
 _NOISE = (
@@ -303,6 +310,13 @@ class ReplayInputs:
     - `captures` names recover's `account.json` and then the send stage's
       `broker-read-<n>.json` its sync used, and `lookups` each stored lookup of
       the decision, as `read` entries and the two stages' results name them.
+    - `clocks` names the read of the broker's clock each order of the send
+      stage was judged on, in the order the orders were read. It is `None`
+      where that result's format is before `core.CLOCK_FORMAT`, since that
+      send stage compared no clock, and only there. A decision of a later
+      format where an order shadow journaled as sending has no read listed,
+      or was abandoned on a read that failed or was not stored, is not
+      replayed, rather than passing.
     - `caps_sha256` holds the caps blob's SHA-256 each of the decision's
       `verdict` entries names, `releases` each release blob a `clear` in
       `journal` names, and `off` each strategy the `decision` entry names as
@@ -318,6 +332,7 @@ class ReplayInputs:
     journal: tuple[JournalEntry, ...]
     captures: tuple[BlobRef, ...]
     lookups: tuple[BlobRef, ...]
+    clocks: tuple[BlobRef, ...] | None
     caps_sha256: frozenset[str]
     releases: tuple[str, ...]
     off: tuple[str, ...]
@@ -626,10 +641,13 @@ class _Comparing:
         recover = [r.ref for r in reads if r.stage == RECOVER_STAGE and not _is_lookup(r.ref)]
         sent = [r.ref for r in reads if r.stage == stage.send and not _is_lookup(r.ref)]
         lookups = [r.ref for r in reads if _is_lookup(r.ref)]
+        clocks: tuple[BlobRef, ...] | None = ()
         for name in (RECOVER_STAGE, stage.send):
             found = self._read(at, name)
             if isinstance(found, DecisionResult):
                 lookups += [ref for ref in found.outputs if _is_lookup(ref)]
+                if name == stage.send:
+                    clocks = _clocks(found, records, at)
         planned = _decided(records, at)
         verdicts = _verdicts(records, at)
         clears = [r for r in records[: len(prefix)] if isinstance(r, ClearEntry)]
@@ -638,6 +656,7 @@ class _Comparing:
             journal=tuple(prefix),
             captures=(*recover[-1:], *sent[-1:]),
             lookups=tuple(dict.fromkeys(lookups)),
+            clocks=clocks,
             caps_sha256=frozenset(v.caps_sha256 for v in verdicts),
             releases=tuple(dict.fromkeys(c.release for c in clears if c.release is not None)),
             off=planned.off if planned is not None else (),
@@ -735,6 +754,53 @@ def _through(shadow: _Shadow, at: datetime) -> int:
             break
         through = entry.seq
     return through
+
+
+def _clocks(
+    sent: DecisionResult, records: Sequence[Record], at: datetime
+) -> tuple[BlobRef, ...] | None:
+    """The read of the broker's clock each order of the send result was judged on, in order.
+
+    `None` where the result's format is before `core.CLOCK_FORMAT`, since that
+    send stage compared no clock. An order is read more than once where a stage
+    that crashed after storing its read ran again, or where a slow read made
+    its pass of checks again, and keeps its last read, which is the one the
+    order was sent or abandoned on. An order whose `abandoned` says its read
+    failed or was not stored was judged on no stored read, though an earlier
+    pass may have stored one, so it makes the decision one the replay cannot
+    read too. Every order shadow journaled
+    as `sending` at `at` reads the broker's clock before its broker call, so
+    one with no read listed, whose read failed, was not stored or never came,
+    makes the decision one the replay cannot read.
+    """
+    if sent.header.format < CLOCK_FORMAT:
+        return None
+    last: dict[str, BlobRef] = {}
+    for ref in sent.outputs:
+        if (named := _CLOCK.fullmatch(ref.key.rpartition("/")[2])) is not None:
+            last[named[1]] = ref
+    sending = {
+        r.client_order_id
+        for r in records
+        if isinstance(r, SendingEntry) and _of(r.client_order_id, at)
+    }
+    stopped = {
+        r.client_order_id
+        for r in records
+        if isinstance(r, AbandonedEntry)
+        and _of(r.client_order_id, at)
+        and any(
+            r.reason.startswith(f"the order {r.client_order_id} is not sent: {why}")
+            for why in (CLOCK_READ_FAILED, CLOCK_READ_UNSTORED)
+        )
+    }
+    if unread := sorted((sending - last.keys()) | stopped):
+        raise ReplayUnreadable(
+            f"shadow journaled {', '.join(unread)} as sending and the send result lists no read "
+            "of the broker's clock it was judged on, so the replay cannot judge the read as the "
+            "run did"
+        )
+    return tuple(last.values())
 
 
 def _is_lookup(ref: BlobRef) -> bool:
