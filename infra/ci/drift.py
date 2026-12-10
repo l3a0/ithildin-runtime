@@ -23,9 +23,10 @@ write only its own report and its two metrics. A run does five things.
    The report names each root it read, each changed resource's address with any key
    replaced by `[…]`, its action and the names of its changed attributes, any VM group or
    VM off the newest version, and any lock older than `LOCK_AGE`. No change row holds an
-   attribute's value. A run that fails, where it can write its report, also writes the last
-   40 lines of the failing tool's output or error as the tool printed them, or of the
-   traceback where a tool's answer could not be read, which can name an ARN or an account.
+   attribute's value. A `No result` line in the report is followed by the last 40 lines of
+   the failing tool's output or error as the tool printed them, or of the traceback where a
+   tool's answer could not be read, which can name an ARN or an account. A run whose report
+   or metric write fails writes no such line, and its summary says why.
 5. Only once it compared every root does it send `Ran`, which the silent alarm counts. It
    sends `Differences`, the number of differences found outside an apply of the root they
    sit in, which the found alarm pages on. It sends it before it writes the report, so a

@@ -69,7 +69,7 @@ locals {
     silent = {
       lines = [
         "${local.environment}: the drift check reported no complete run for ${local.timing.bound_hours} hours. A run that failed reports none, and a schedule that is off or that GitHub stopped running starts none.",
-        "Run first: gh workflow list --all --repo l3a0/ithildin-runtime, which shows whether drift.yml is off, then gh run list --repo l3a0/ithildin-runtime --workflow drift.yml --limit 5, and read the newest failed run's summary, or its log where it has none. ${local.first}.",
+        "Run first: gh api repos/l3a0/ithildin-runtime/actions/workflows/drift.yml --jq .state. Where it prints disabled, gh workflow enable drift.yml --repo l3a0/ithildin-runtime turns it on. Otherwise read the newest failed run's summary, or its log where it has none, from gh run list --repo l3a0/ithildin-runtime --workflow drift.yml --limit 5. ${local.first}.",
         "Runbook: docs/halts-and-drills.md, A scheduled check's result is missing past its bound",
       ]
     }
@@ -369,7 +369,8 @@ resource "aws_cloudwatch_metric_alarm" "silent" {
   alarm_actions       = [var.alarm_topic_arn]
 }
 
-# A difference in any of the latest six hours fires it, and six quiet hours return it to OK,
+# A difference in any of the latest six hours fires it, and it returns to OK up to seven hours
+# after the last report that names one,
 # so a difference every run sees pages once rather than every fifteen minutes.
 resource "aws_cloudwatch_metric_alarm" "found" {
   alarm_name          = "${local.name}-found"

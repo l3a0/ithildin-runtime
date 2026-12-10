@@ -143,8 +143,8 @@ run "each_page_says_what_to_read_and_run_in_full" {
   assert {
     condition = (
       aws_cloudwatch_metric_alarm.silent.alarm_description == join("\n", [
-        "shadow: the drift check reported no complete run for 24 hours. A run that failed reports none, and a schedule that is off or that GitHub stopped running starts none.",
-        "Run first: gh workflow list --all --repo l3a0/ithildin-runtime, which shows whether drift.yml is off, then gh run list --repo l3a0/ithildin-runtime --workflow drift.yml --limit 5, and read the newest failed run's summary, or its log where it has none. Read first: the CloudWatch log group /ithildin/shadow/drift, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with the tool's output or a traceback.",
+        "shadow: the drift check reported no complete run for ${jsondecode(file("${path.module}/../../drift.json")).bound_hours} hours. A run that failed reports none, and a schedule that is off or that GitHub stopped running starts none.",
+        "Run first: gh api repos/l3a0/ithildin-runtime/actions/workflows/drift.yml --jq .state. Where it prints disabled, gh workflow enable drift.yml --repo l3a0/ithildin-runtime turns it on. Otherwise read the newest failed run's summary, or its log where it has none, from gh run list --repo l3a0/ithildin-runtime --workflow drift.yml --limit 5. Read first: the CloudWatch log group /ithildin/shadow/drift, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with the tool's output or a traceback.",
         "Runbook: docs/halts-and-drills.md, A scheduled check's result is missing past its bound",
       ])
       && aws_cloudwatch_metric_alarm.found.alarm_description == join("\n", [
@@ -154,6 +154,24 @@ run "each_page_says_what_to_read_and_run_in_full" {
       ])
     )
     error_message = "A drift page says something other than its pinned text."
+  }
+}
+
+# The pages name the environment the module is planned for, never a fixed one.
+run "each_page_names_the_environment_it_is_planned_for" {
+  command = plan
+
+  variables {
+    environment = "paper"
+  }
+
+  assert {
+    condition = alltrue([for a in [aws_cloudwatch_metric_alarm.silent, aws_cloudwatch_metric_alarm.found] :
+      startswith(a.alarm_description, "paper: ")
+      && strcontains(a.alarm_description, "the CloudWatch log group /ithildin/paper/drift, in this account")
+      && !strcontains(a.alarm_description, "shadow")
+    ])
+    error_message = "A drift page names an environment other than the one the module is planned for."
   }
 }
 
