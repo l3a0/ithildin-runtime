@@ -714,8 +714,8 @@ def _clears_refuse(shown: Mapping[str, Any]) -> str | None:
     pin = shown["pin"]
     if pin["state"] == "none":
         return (
-            "No release is pinned, so every clear and the next session's start refuse until a "
-            "deploy on shadow, or a promotion on paper, pins one"
+            "No release is pinned, so every clear and the next session's start refuse. "
+            "Tell the owner"
         )
     if pin["state"] == "stored" and pin["digest"] is None:
         return (
