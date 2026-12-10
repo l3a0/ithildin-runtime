@@ -237,9 +237,48 @@ def test_a_resource_that_names_a_protected_bucket_anywhere_is_refused(kind, afte
     assert _run(_change(f"{kind}.x", kind, ["update"], before=after, after=after))[0] == 1
 
 
-def test_a_bucket_whose_name_only_starts_with_a_protected_one_passes() -> None:
-    other = {"bucket": f"{SHADOW}-logs"}
+@pytest.mark.parametrize("name", [f"{SHADOW}-logs", f"old-{SHADOW}", f"{SHADOW}.example"])
+def test_a_bucket_whose_name_only_holds_a_protected_one_passes(name) -> None:
+    other = {"bucket": name}
     assert _run(_change("aws_s3_bucket.x", "aws_s3_bucket", ["delete"], before=other))[0] == 0
+
+
+def test_a_change_that_names_the_bucket_by_its_domain_name_is_refused() -> None:
+    after = {"bucket": "some-source", "target": f"{SHADOW}.s3.amazonaws.com"}
+    assert (
+        _run(_change("aws_s3_bucket_logging.x", "aws_s3_bucket_logging", ["create"], after=after))[
+            0
+        ]
+        == 1
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "unknown"),
+    [
+        (
+            "aws_s3_bucket_replication_configuration",
+            {"rule": [{"destination": [{"bucket": True}]}]},
+        ),
+        ("aws_s3_bucket_logging", {"target_bucket": True}),
+        ("awscc_s3_bucket", {"bucket_name": True}),
+        ("aws_cloudcontrolapi_resource", {"desired_state": True}),
+        ("aws_s3_object", True),
+    ],
+)
+def test_a_change_whose_bucket_the_plan_does_not_know_yet_is_refused(kind, unknown) -> None:
+    after = {"bucket": "some-source"}
+    change = _change(f"{kind}.x", kind, ["create"], after=after, after_unknown=unknown)
+    assert _run(change)[0] == 1
+
+
+def test_an_unknown_value_that_names_no_bucket_passes() -> None:
+    after = {"bucket": "some-source"}
+    unknown = {"id": True, "rule": [{"id": True}]}
+    change = _change(
+        "aws_s3_object.x", "aws_s3_object", ["create"], after=after, after_unknown=unknown
+    )
+    assert _run(change)[0] == 0
 
 
 @pytest.mark.parametrize("actions", [["forget", "create"], ["read", "delete"], ["no-op", "update"]])
@@ -255,7 +294,9 @@ def test_a_plan_that_cannot_be_read_is_refused(plan) -> None:
     assert out.getvalue().startswith("::error::the plan could not be read")
 
 
-@pytest.mark.parametrize("reason", ["two\nlines", "a\rb", "x ::error::forged"])
+@pytest.mark.parametrize(
+    "reason", ["two\nlines", "a\rb", "x ::error::forged", "x%0A##[error]forged", "a\x1bb"]
+)
 def test_an_override_that_could_start_a_workflow_command_is_refused(reason) -> None:
     planted = _change("aws_s3_object.x", "aws_s3_object", ["delete"], before={"bucket": SHADOW})
     code, said = _run(planted, argv=["--override", reason])

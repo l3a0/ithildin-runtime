@@ -406,9 +406,10 @@ def test_the_owners_override_is_accepted_and_records_its_reason() -> None:
         "l3a0",
     ]
     store = Store({PLAN: _plan_blob()})
-    code, said = _main(store, "2026-12-08T16:00:00", argv=argv, bound=None)
+    code, said = _main(store, "2026-12-08T16:00:00", argv=[*argv, "--during-session"], bound=None)
     assert code == 0
     assert "::warning::the owner overrode the window between sessions on shadow" in said
+    assert "for this apply, during a session, for this reason" in said
     assert "a fix that must land before the close" in said
     assert "module.routes.aws_sqs_queue.this[…]: update" in said
     # The record says what the override overrode: the open session, and the missing bound.
@@ -419,7 +420,34 @@ def test_the_owners_override_is_accepted_and_records_its_reason() -> None:
 
 def test_the_override_with_no_actor_is_the_laptops_and_is_accepted() -> None:
     argv = [*ON_SHADOW, "--override", "incident"]
-    assert _main(Store(broken=True), "2026-12-08T16:00:00", argv=argv, bound=None)[0] == 0
+    store = Store({PLAN: _plan_blob(), STOP: b"{}"})
+    assert _main(store, "2026-12-09T02:00:00", argv=argv, bound=None)[0] == 0
+
+
+def test_an_override_lifts_the_bound_and_the_next_start_and_nothing_else() -> None:
+    argv = [*ON_SHADOW, "--override", "a grant the next session needs"]
+    # Between sessions, with no bound written and the next start within any bound: passes.
+    closed = Store({PLAN: _plan_blob(), STOP: b"{}"})
+    code, said = _main(closed, "2026-12-09T13:30:00", argv=argv, bound=BOUND)
+    assert code == 0 and "::warning::the next start" in said and "during a session" not in said
+    # An open session refuses.
+    code, said = _main(Store({PLAN: _plan_blob()}), "2026-12-08T16:00:00", argv=argv, bound=None)
+    assert code == 1 and f"::error::the session shadow {DAY} counts as open until" in said
+    # So does a session state that cannot be read.
+    code, said = _main(Store(broken=True), "2026-12-09T02:00:00", argv=argv, bound=None)
+    assert code == 1 and "::error::whether a session is open cannot be read" in said
+
+
+def test_an_override_during_a_session_lifts_an_unreadable_state_too() -> None:
+    argv = [*ON_SHADOW, "--override", "incident", "--during-session"]
+    code, said = _main(Store(broken=True), "2026-12-09T02:00:00", argv=argv, bound=None)
+    assert code == 0 and "::warning::whether a session is open cannot be read" in said
+
+
+def test_during_a_session_without_an_override_is_refused() -> None:
+    argv = [*ON_SHADOW, "--during-session"]
+    closed = Store({PLAN: _plan_blob(), STOP: b"{}"})
+    assert _main(closed, "2026-12-09T02:00:00", argv=argv, bound=BOUND)[0] == 1
 
 
 def test_an_override_from_anyone_but_the_owner_is_refused() -> None:
@@ -428,7 +456,9 @@ def test_an_override_from_anyone_but_the_owner_is_refused() -> None:
     assert code == 1 and "only the repository's owner overrides the window" in said
 
 
-@pytest.mark.parametrize("reason", ["", "  ", "two\nlines", "a\rb", "x ::error::forged"])
+@pytest.mark.parametrize(
+    "reason", ["", "  ", "two\nlines", "a\rb", "x ::error::forged", "x%0A##[error]forged", "a\x1bb"]
+)
 def test_an_override_with_no_reason_or_one_that_could_start_a_command_is_refused(reason) -> None:
     argv = [*ON_SHADOW, "--override", reason]
     assert _main(Store(), "2026-12-09T02:00:00", argv=argv)[0] == 1
@@ -553,12 +583,14 @@ def test_each_apply_job_checks_the_store_and_the_window_after_the_plan_and_again
         step = _one(steps, name)
         assert step["env"] == {
             "OVERRIDE": "${{ inputs.window_override }}",
+            "DURING": "${{ inputs.window_during_session }}",
             "ACTOR": "${{ github.triggering_actor }}",
             "OWNER": "${{ github.repository_owner }}",
         }
         run = _flat(step["run"])
         assert f"set -- --environment {environment}" in run
         assert 'set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"' in run
+        assert 'if [ "$DURING" = true ]; then set -- "$@" --during-session fi fi' in run
         assert run.endswith(f'{show} | python3 infra/ci/apply_window.py "$@"')
         assert "${{" not in step["run"]
     for name in (stores, first, second):
@@ -570,6 +602,8 @@ def test_a_manual_run_takes_the_owners_reason_for_an_override() -> None:
     assert inputs["window_override"]["type"] == "string"
     assert inputs["window_override"]["required"] is False
     assert inputs["window_override"]["default"] == ""
+    assert inputs["window_during_session"]["type"] == "boolean"
+    assert inputs["window_during_session"]["default"] is False
 
 
 # -- edges the mutation review found untested ---------------------------------------

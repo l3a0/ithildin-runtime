@@ -974,7 +974,7 @@ Execution's check of the account's lease tag before every broker call stops a wo
 1. The apply starts a refresh only inside the window between sessions that [When a refresh may run](#when-a-refresh-may-run) defines, apart from an emergency rollback the owner overrides it for. On shadow, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window, it starts the refresh right after its apply, as [How many VMs a refresh replaces at a time](#how-many-vms-a-refresh-replaces-at-a-time) says. On paper, `tofu apply (paper VM)` checks the window, and until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) writes the window's bound it refuses every change to the VM, so the owner overrides it, and approves it, only between paper's sessions, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says.
 2. A session refuses to start unless AWS reports no refresh on its group, or the latest one as succeeded or rolled back.
 3. The apply passes the new version to the refresh as its desired configuration, and never changes the group's launch template itself. The group names a specific numbered version, never `$Latest` or `$Default`, and no AMI alias from Parameter Store.
-4. An apply that finds itself outside the window changes nothing, and waits for the next window.
+4. An apply that finds itself outside the window changes nothing, and waits for the next window. Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds that wait, the check fails the job, and the owner runs it again under the override.
 
 The figure below is a C4 dynamic diagram of one refresh that passes, from the apply's check of the window to the group naming the new version. It leaves out an apply refused outside the window, a session refused while a refresh runs, when slice 1's group of one terminates its old VM, and a VM whose checks fail, which the subsections below give.
 
@@ -1025,7 +1025,7 @@ No outside status plays the part AWS's refresh status plays for a refresh. So a 
 - the queues and rules of every worker but execution;
 - shadow's VM, its network and its image build, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window for the refresh.
 
-The price is that every hand apply of a bootstrap, and every change to the VM's network or a role no worker uses, waits for the window too. Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) writes the bound, each one needs the owner's override, as [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) says.
+The price is that every hand apply of a bootstrap, and every change to paper's VM network or a role no worker uses, waits for the window too. An override lifts the bound and the next start, and an open session still refuses unless the owner says the apply runs during one. Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) writes the bound, each one needs the owner's override, as [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) says.
 
 ###### What a job reads to find the window
 

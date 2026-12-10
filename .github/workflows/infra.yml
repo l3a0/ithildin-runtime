@@ -52,6 +52,14 @@ on:
         required: false
         type: string
         default: ""
+      # The override lifts the bound and the next start. A session that is open, or whose
+      # state cannot be read, refuses as well unless the owner also ticks this, for an
+      # incident's apply that must run during a session.
+      window_during_session:
+        description: "With an override, also apply while a session is open or cannot be ruled out, for an incident"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -329,12 +337,16 @@ jobs:
       - name: Check the window between sessions
         env:
           OVERRIDE: ${{ inputs.window_override }}
+          DURING: ${{ inputs.window_during_session }}
           ACTOR: ${{ github.triggering_actor }}
           OWNER: ${{ github.repository_owner }}
         run: |
           set -- --environment shadow
           if [ -n "$OVERRIDE" ]; then
             set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"
+            if [ "$DURING" = true ]; then
+              set -- "$@" --during-session
+            fi
           fi
           tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
             | python3 infra/ci/apply_window.py "$@"
@@ -358,12 +370,16 @@ jobs:
       - name: Check the window between sessions again
         env:
           OVERRIDE: ${{ inputs.window_override }}
+          DURING: ${{ inputs.window_during_session }}
           ACTOR: ${{ github.triggering_actor }}
           OWNER: ${{ github.repository_owner }}
         run: |
           set -- --environment shadow
           if [ -n "$OVERRIDE" ]; then
             set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"
+            if [ "$DURING" = true ]; then
+              set -- "$@" --during-session
+            fi
           fi
           tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
             | python3 infra/ci/apply_window.py "$@"
@@ -550,12 +566,16 @@ jobs:
       - name: Check the window between sessions
         env:
           OVERRIDE: ${{ inputs.window_override }}
+          DURING: ${{ inputs.window_during_session }}
           ACTOR: ${{ github.triggering_actor }}
           OWNER: ${{ github.repository_owner }}
         run: |
           set -- --environment paper
           if [ -n "$OVERRIDE" ]; then
             set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"
+            if [ "$DURING" = true ]; then
+              set -- "$@" --during-session
+            fi
           fi
           tofu -chdir=infra/paper show -json "$RUNNER_TEMP/paper.tfplan" \
             | python3 infra/ci/apply_window.py "$@"
@@ -565,12 +585,16 @@ jobs:
       - name: Check the window between sessions again
         env:
           OVERRIDE: ${{ inputs.window_override }}
+          DURING: ${{ inputs.window_during_session }}
           ACTOR: ${{ github.triggering_actor }}
           OWNER: ${{ github.repository_owner }}
         run: |
           set -- --environment paper
           if [ -n "$OVERRIDE" ]; then
             set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"
+            if [ "$DURING" = true ]; then
+              set -- "$@" --during-session
+            fi
           fi
           tofu -chdir=infra/paper show -json "$RUNNER_TEMP/paper.tfplan" \
             | python3 infra/ci/apply_window.py "$@"
@@ -746,12 +770,16 @@ jobs:
       - name: Check the window between sessions
         env:
           OVERRIDE: ${{ inputs.window_override }}
+          DURING: ${{ inputs.window_during_session }}
           ACTOR: ${{ github.triggering_actor }}
           OWNER: ${{ github.repository_owner }}
         run: |
           set -- --environment paper
           if [ -n "$OVERRIDE" ]; then
             set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"
+            if [ "$DURING" = true ]; then
+              set -- "$@" --during-session
+            fi
           fi
           tofu -chdir=infra/paper/vm show -json "$RUNNER_TEMP/paper-vm.tfplan" \
             | python3 infra/ci/apply_window.py "$@"
@@ -775,12 +803,16 @@ jobs:
       - name: Check the window between sessions again
         env:
           OVERRIDE: ${{ inputs.window_override }}
+          DURING: ${{ inputs.window_during_session }}
           ACTOR: ${{ github.triggering_actor }}
           OWNER: ${{ github.repository_owner }}
         run: |
           set -- --environment paper
           if [ -n "$OVERRIDE" ]; then
             set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"
+            if [ "$DURING" = true ]; then
+              set -- "$@" --during-session
+            fi
           fi
           tofu -chdir=infra/paper/vm show -json "$RUNNER_TEMP/paper-vm.tfplan" \
             | python3 infra/ci/apply_window.py "$@"

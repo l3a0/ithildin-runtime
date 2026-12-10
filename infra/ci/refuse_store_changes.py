@@ -19,11 +19,13 @@ these to a protected bucket:
 
 It finds a protected bucket by its name or its ARN anywhere in what the change holds,
 before or after, never by its address, so it refuses the change whether or not the
-bucket's block is still in the code. A change whose `bucket` the plan does not know yet
-counts as protected, so a fresh create of a bucket and its settings together is refused
-until the owner overrides it. An access point's ARN holds no bucket name, so an object
-written through one is found only by the access point's own resource, which names the
-bucket.
+bucket's block is still in the code. A change whose bucket the plan does not know yet, at
+any depth, counts as protected, so a fresh create of a bucket and its settings together is
+refused until the owner overrides it. An access point's ARN holds no bucket name, so an
+object written through one is found only by the access point's own resource, which names
+the bucket. A plan cannot show two other writers, so the bucket's policy and the
+organization's policy hold them: a schedule whose target calls S3's API, and a
+provisioner's command.
 
 Three kinds of change pass. A `no-op` and a `read` change nothing. A `forget`, which a
 `removed` block with `destroy = false` plans, leaves the bucket and its data where they are
@@ -31,16 +33,17 @@ and takes it out of the state, which is how a rollback detaches a store, as #657
 import that changes nothing plans as `no-op`, so it passes too.
 
 The owner may override a refusal, on the laptop only, with ``--override "<reason>"``, which
-prints the refused changes and the reason and exits 0. The reason is one line with no
-``::``, so it cannot start a workflow command of its own. No workflow passes it, because no
-apply job's configuration holds a protected bucket and the apply roles cannot change one. A
-plan it cannot read refuses.
+prints the refused changes and the reason and exits 0. The reason is one printable line
+with no ``::`` or ``%``, so it can carry no workflow command of its own. No workflow passes
+it, because no apply job's configuration holds a protected bucket and the apply roles cannot
+change one. A plan it cannot read refuses.
 
 It prints each refused change's address, with any ``count`` or ``for_each`` key replaced by
 ``[…]``, and its actions, never a value, because a public repository's logs are readable by
-anyone. Standard library only, so the workflow runs it with the runner's own ``python3``.
+anyone. Standard library only, so the workflow runs it with the runner's own ``python3``, and
+the laptop runs it with ``uv run --frozen python``.
 
-Usage: ``tofu show -json plan.tfplan | python3 infra/ci/refuse_store_changes.py
+Usage: ``tofu show -json plan.tfplan | uv run --frozen python infra/ci/refuse_store_changes.py
 [--override <reason>]``
 """
 
@@ -71,12 +74,14 @@ PASSES = frozenset({"no-op", "read", "forget"})
 # generic Cloud Control resource, which can stand in for any of them.
 KINDS = ("aws_s3_", "aws_s3control_", "awscc_s3", "aws_cloudcontrolapi_resource")
 
-# A protected name as a whole token, so `arn:aws:s3:::ithildin-runtime-shadow/journal/x` and a
-# JSON document's `"ithildin-runtime-shadow"` match and `ithildin-runtime-shadow-logs` does not.
+# A protected name as a whole token, so `arn:aws:s3:::ithildin-runtime-shadow/journal/x`, a
+# JSON document's `"ithildin-runtime-shadow"` and the bucket's domain name
+# `ithildin-runtime-shadow.s3.amazonaws.com` match, and `ithildin-runtime-shadow-logs` and
+# `old-ithildin-runtime-shadow` do not.
 _TOKEN = re.compile(
     r"(?<![A-Za-z0-9.-])("
     + "|".join(re.escape(n) for n in sorted(PROTECTED))
-    + r")(?![A-Za-z0-9.-])"
+    + r")(?![A-Za-z0-9-])(?!\.(?!s3[.-]))"
 )
 
 
@@ -100,7 +105,19 @@ def _protected(change: Mapping[str, Any]) -> bool:
         if any(_TOKEN.search(text) for text in _strings(detail.get(side))):
             return True
     unknown = detail.get("after_unknown")
-    return unknown is True or (isinstance(unknown, Mapping) and unknown.get("bucket") is True)
+    return unknown is True or _unknown_bucket(unknown)
+
+
+def _unknown_bucket(unknown: Any, key: str = "") -> bool:
+    """Whether a value the plan does not know yet sits under a key that names a bucket, at any
+    depth, or is a Cloud Control resource's whole desired state."""
+    if unknown is True:
+        return "bucket" in key or key == "desired_state"
+    if isinstance(unknown, Mapping):
+        return any(_unknown_bucket(value, str(name)) for name, value in unknown.items())
+    if isinstance(unknown, list):
+        return any(_unknown_bucket(value, key) for value in unknown)
+    return False
 
 
 def refused(plan: Mapping[str, Any]) -> list[str]:
@@ -118,9 +135,10 @@ def refused(plan: Mapping[str, Any]) -> list[str]:
 
 
 def plain(reason: str) -> str | None:
-    """The reason, stripped, where it is one line that cannot start a workflow command."""
+    """The reason, stripped, where it is one printable line that can neither start a workflow
+    command nor carry one the runner decodes, such as `%0A`."""
     reason = reason.strip()
-    if not reason or "\n" in reason or "\r" in reason or "::" in reason:
+    if not reason or not reason.isprintable() or "::" in reason or "%" in reason:
         return None
     return reason
 
@@ -133,7 +151,10 @@ def main(
     override = parser.parse_args(argv).override
     reason = None if override is None else plain(override)
     if override is not None and reason is None:
-        print("::error::an override names its reason, on one line with no ::", file=stdout)
+        print(
+            "::error::an override names its reason, on one printable line with no :: or %",
+            file=stdout,
+        )
         return 1
     try:
         lines = refused(json.load(stdin))

@@ -313,9 +313,9 @@ locals {
 
   # The window between sessions, which infra/ci/apply_window.py checks before an apply that
   # touches execution, its roles, its queue, the host or the stores: whether each run's plan
-  # and stop exist, and each plan's ping-only entries. It lists only runs/<deployment>/, and
-  # learns that a key exists by listing its name, so it never reads a missing key and reads
-  # no blob but a plan. The apply role and the VM change role hold it, as 07-deployment.md's
+  # and stop exist, and each plan's ping-only entries. It lists only each day's plan.json and
+  # stop.json under runs/<deployment>/, learning that a key exists by listing its name, so it
+  # never reads a missing key and reads no blob but a plan. The apply role and the VM change role hold it, as 07-deployment.md's
   # table under "Rule 5: the runtime's credential does only what the rules need" says.
   reads_the_window = [
     {

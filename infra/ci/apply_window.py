@@ -41,12 +41,15 @@ any other failure counts as outside the window too, and each refusal names what 
 A refusal fails the job, and the owner learns of it as of any failed apply job, from
 GitHub's notice of a failed run. The page for an apply that runs past the bound is #11's.
 
-The owner's override for an incident is ``--override "<reason>"``, one line with no ``::``.
-The workflow passes it from the reason the owner gives a manual run, with ``--actor`` and
-``--owner``, and refuses it from any actor but the repository's owner. Agent sessions run on
-the owner's login too, so that check stops other logins and not an agent, and no agent
-passes it. It still reads the window, and prints the reason, each reason the window gave
-for refusing, and what the plan touches, as warnings in the run's public log, and exits 0.
+The owner's override is ``--override "<reason>"``, one printable line with no ``::`` or
+``%``. It lifts the missing bound and the next start, and nothing else: a session that is
+open, or whose state cannot be worked out, still refuses unless ``--during-session`` is given
+too, for an incident's apply that must run during a session. The workflow passes both from
+the inputs the owner gives a manual run, with ``--actor`` and ``--owner``, and refuses them
+from any actor but the repository's owner. Agent sessions run on the owner's login too, so
+that check stops other logins and not an agent, and no agent passes it. An accepted override
+prints the reason, each reason the window gave for refusing, and what the plan touches, as
+warnings in the run's public log, and exits 0. The reason is checked before the plan is read.
 It does not pull the kill switch, which an emergency rollback of a VM image does first,
 under #11.
 
@@ -56,8 +59,8 @@ names an account or a value, only addresses with their keys hidden, deployments,
 and UTC times. Standard library only, so the workflow runs it with the runner's own
 ``python3``.
 
-Usage: ``tofu show -json plan.tfplan | python3 infra/ci/apply_window.py --environment <e>
-[--override <reason> --actor <login> --owner <login>]``
+Usage: ``tofu show -json plan.tfplan | uv run --frozen python infra/ci/apply_window.py
+--environment <e> [--override <reason> [--during-session] --actor <login> --owner <login>]``
 """
 
 from __future__ import annotations
@@ -116,6 +119,8 @@ ROUTES = frozenset(
         "aws_sqs_queue_redrive_allow_policy",
     }
 )
+# The reasons an override lifts on its own: the bound and the next start.
+WAIVED = ("no bound is written", "the next start")
 # The changes that change nothing.
 UNCHANGED = frozenset({"no-op", "read"})
 # The addresses each environment's VM refresh may change during a session, until #11 builds
@@ -175,8 +180,9 @@ class Store(Protocol):
 class AwsStore:
     """The bucket through the `aws` command, under the job's or the person's credentials.
 
-    It lists a key's own name to learn whether it exists, so the role needs a list of
-    `runs/<deployment>/` and a read of each plan, and no read of a missing key.
+    It lists a key's own name to learn whether it exists, so the role needs a list of each
+    day's `plan.json` and `stop.json` under `runs/<deployment>/`, a read of each plan, and no
+    read of a missing key.
     """
 
     def __init__(
@@ -359,7 +365,23 @@ def main(
     parser.add_argument("--override", metavar="REASON")
     parser.add_argument("--actor")
     parser.add_argument("--owner")
+    parser.add_argument("--during-session", action="store_true")
     args = parser.parse_args(argv)
+    reason = None
+    if args.override is not None:
+        reason = plain(args.override)
+        if reason is None:
+            print(
+                "::error::an override names its reason, on one printable line with no :: or %",
+                file=stdout,
+            )
+            return 1
+        if args.actor is not None and args.actor != args.owner:
+            print("::error::only the repository's owner overrides the window", file=stdout)
+            return 1
+    elif args.during_session:
+        print("::error::--during-session goes with an override and its reason", file=stdout)
+        return 1
     try:
         lines = touched(json.load(stdin), args.environment)
     except Exception as error:  # noqa: BLE001 - any failure refuses, in words of its own
@@ -368,14 +390,6 @@ def main(
     if not lines:
         print("the plan touches nothing that waits for the window between sessions", file=stdout)
         return 0
-    if args.override is not None:
-        reason = plain(args.override)
-        if reason is None:
-            print("::error::an override names its reason, on one line with no ::", file=stdout)
-            return 1
-        if args.actor is not None and args.actor != args.owner:
-            print("::error::only the repository's owner overrides the window", file=stdout)
-            return 1
     bucket, deployments = ENVIRONMENTS[args.environment]
     try:
         reasons = outside(
@@ -391,10 +405,26 @@ def main(
         )
     except Exception as error:  # noqa: BLE001 - any failure counts as outside the window
         reasons = [f"the window could not be worked out: {type(error).__name__}"]
-    if args.override is not None:
+    if reason is not None:
+        # An override lifts the bound and the next start. A session that is open, or whose
+        # state cannot be worked out, still refuses unless the owner also says the apply runs
+        # during a session, as an incident's may.
+        held = [r for r in reasons if not r.startswith(WAIVED)]
+        if held and not args.during_session:
+            print(
+                f"::error::the owner's override on {args.environment} lifts the bound and the "
+                "next start, and a session is open or cannot be ruled out, which only an "
+                "override for an apply during a session lifts",
+                file=stdout,
+            )
+            for found in held:
+                print(f"::error::{found}", file=stdout)
+            for line in lines:
+                print(line, file=stdout)
+            return 1
         print(
             f"::warning::the owner overrode the window between sessions on {args.environment} "
-            f"for this apply, for this reason: {reason}",
+            f"for this apply{', during a session' if held else ''}, for this reason: {reason}",
             file=stdout,
         )
         for found in reasons:
@@ -423,9 +453,10 @@ def main(
 
 
 def plain(reason: str) -> str | None:
-    """The reason, stripped, where it is one line that cannot start a workflow command."""
+    """The reason, stripped, where it is one printable line that can neither start a workflow
+    command nor carry one the runner decodes, such as `%0A`."""
     reason = reason.strip()
-    if not reason or "\n" in reason or "\r" in reason or "::" in reason:
+    if not reason or not reason.isprintable() or "::" in reason or "%" in reason:
         return None
     return reason
 
