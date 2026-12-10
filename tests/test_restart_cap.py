@@ -168,8 +168,11 @@ def test_a_units_restarts_count_the_one_it_waits_on_and_stop_at_its_own_limit(
         # An exit on a code the unit does not restart keeps its own outcome.
         (KEPT.format(n=6), False),
         (KEPT.format(n=2), False),
-        # A clean end, or a stop by the timer or a person, leaves the unit inactive.
+        # A clean end, or a stop by the timer or a person, leaves the unit inactive, except the
+        # supervisor's: a person's stop of it mid-session ends on 7, which its unit restarts after
+        # a SIGTERM from outside systemd.
         (ENDED.format(n=1), False),
+        (KEPT.format(n=7), True),
         (RUNS.format(n=1), False),
         (WAITS.format(n=1), False),
         # A state systemd would not give shows nothing running.
@@ -291,6 +294,19 @@ def test_every_instance_of_the_supervisor_down_halts_trading(tmp_path: Path) -> 
     systemd = Systemd({"ithildin-supervisor.service": CRASHED.format(n=0)})
     assert files.check("ithildin-supervisor.service", systemd) == 0
     assert decode(files.record("supervisor").read_bytes(), CapReached).running == 0
+    assert files.halt().exists()
+    assert "No instance of it runs" in files.pages[0][1]
+
+
+def test_a_persons_stop_of_the_supervisor_halts_trading(tmp_path: Path) -> None:
+    # A `systemctl stop` before the run's stop is stored ends the supervisor on 7, which its
+    # unit restarts after a SIGTERM from outside systemd, so it reads as down.
+    files = Host(tmp_path)
+    systemd = Systemd({"ithildin-supervisor.service": KEPT.format(n=7)})
+    assert files.check("ithildin-supervisor.service", systemd) == 0
+    record = decode(files.record("supervisor").read_bytes(), CapReached)
+    assert record.running == 0
+    assert record.last_exit.endswith("status 7")
     assert files.halt().exists()
     assert "No instance of it runs" in files.pages[0][1]
 
