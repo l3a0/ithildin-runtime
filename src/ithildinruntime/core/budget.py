@@ -22,7 +22,7 @@ module builds it in six parts.
 3. **The bucket follows the caller.** A thread sets the reserve with
    `reserved` for the calls of a cancel or a stop, and every other request
    draws on orders. `reserving` marks a method that runs under it. Only a
-   submit or a cancel waits on the reserve. A read there takes a token the
+   cancel waits on the reserve, since no such method submits. A read there takes a token the
    reserve holds now, or else draws on orders, so no lookup queues ahead of a
    cancel. Every cancel takes the account's lease, so one cancel at most waits
    on the reserve at a time, and it waits at most one token's refill, which
@@ -161,8 +161,8 @@ def reserved() -> Iterator[None]:
     """Draw every request this thread makes inside on the reserve.
 
     A read inside takes a reserve token only where the reserve holds one at
-    that moment, and otherwise draws on orders, so only a submit or a cancel
-    waits on the reserve.
+    that moment, and otherwise draws on orders, so only a request that moves
+    the account, which here is a cancel, waits on the reserve.
     """
     _local.depth += 1
     try:

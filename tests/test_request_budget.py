@@ -14,6 +14,7 @@ import importlib
 import re
 import threading
 from contextlib import suppress
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -744,19 +745,25 @@ def test_10_a_real_pass_from_empty_buckets_holds_back_nothing_and_waits_one_refi
     assert clock.elapsed < CANCEL_LIMIT.total_seconds()
 
 
+@pytest.mark.parametrize("landed", [False, True])
 @pytest.mark.parametrize("held_back", [False, True])
 def test_10_a_lost_cancel_whose_lookup_the_budget_holds_back_is_sent_no_more(
-    monkeypatch, held_back: bool
+    monkeypatch, held_back: bool, landed: bool
 ) -> None:
     """The broker loses the first leg's first cancel, and the lookup after it may be held back.
 
     Answered, the lookup leads to the cancel sent again and the pass done. Held back, the
-    cancel stays pending and no pass sends it again, as the pass section's price says.
+    cancel is sent no more, as for any failed lookup, which is the order path's rule today and
+    the price the pass section quotes. Where the cancel reached the broker, a later read finds
+    the order gone and its lookup settles it. Where it did not, the order stays pending until
+    its deadline halts the run.
     """
+    from ithildinruntime.core import Overdue
     from ithildinruntime.execution.brokers.faults import CancelFault
     from tests.test_kill_switch import faulted, passed, pull, switch
 
-    made = faulted(CancelFault.LOSE_REQUEST)
+    lose = CancelFault.LOSE_ANSWER if landed else CancelFault.LOSE_REQUEST
+    made = faulted(lose)
     pull(made)
     shared = budget(Clock(AT), instance_share(3))
     take = shared.take
@@ -776,7 +783,7 @@ def test_10_a_lost_cancel_whose_lookup_the_budget_holds_back_is_sent_no_more(
 
     def once(self: simulated.SimulatedBroker, order: object, now: object) -> object:
         found = fault(self, order, now)  # type: ignore[arg-type]
-        if found is CancelFault.LOSE_REQUEST:
+        if found is lose:
             lost.append(found)
             return found if len(lost) == 1 else None
         return found
@@ -789,13 +796,26 @@ def test_10_a_lost_cancel_whose_lookup_the_budget_holds_back_is_sent_no_more(
         return broker
 
     stage = switch(made, brokers=brokers)
-    results = [passed(stage) for _ in range(3)]
-    if held_back:
+    if held_back and landed:
+        # The other leg's cancel, then the read that no longer lists the first, whose lookup
+        # settles it, with no cancel sent again.
+        assert passed(stage) is True
+        assert list(made.states().values()) == ["Cancelled", "Cancelled"]
+        assert sent == ["cancel_order", "held", "cancel_order"]
+    elif held_back:
+        results = [passed(stage) for _ in range(3)]
         assert results == [False, False, False]
         assert sorted(made.states().values()) == ["CancelSent", "Cancelled"]
         # The leg's one cancel, then the other leg's, and none sent again after the lookup.
         assert sent == ["cancel_order", "held", "cancel_order"]
+        (first,) = (n for n, state in made.states().items() if state == "CancelSent")
+        made.clock.at = made.view().orders[first].cancel_at + CANCEL_LIMIT + timedelta(seconds=1)
+        with pytest.raises(Overdue) as late:
+            stage(lambda: None)
+        ((name, _),) = late.value.late
+        assert name == first
     else:
+        results = [passed(stage) for _ in range(3)]
         assert results[0] is True
         assert list(made.states().values()) == ["Cancelled", "Cancelled"]
     text = BUILDING_BLOCKS.read_text()
