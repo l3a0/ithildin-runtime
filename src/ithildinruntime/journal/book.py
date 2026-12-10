@@ -361,8 +361,9 @@ class View:
         """Each `breaker_release` entry, by its number, a second entry of one key included.
 
         Each one is here, so the send's check for another writer can let every
-        one through, since none moves a book. #511's breakers say how a
-        session's count reads them.
+        one through, since none moves a book. Every one counts as a release,
+        and a second entry of one key pages once, as `execution/breaker.py`
+        says.
         """
         return _Upto(self._shared.breakers, self.through.seq)
 

@@ -795,11 +795,14 @@ class BreakerReleaseEntry:
     - `reason` names the failures that opened the breaker and the read that
       closed it.
 
-    A retry recognises its entry by `(breaker, deployment, run, count)`. The
-    journal takes an entry only right after the view it was decided on, so a
-    writer that decides each release on its own view leaves no second entry
-    of one key. The view keeps every entry, a second of one key included, and
-    #511 says how the breakers count and report one.
+    A retry after a record that failed takes as its own only an entry equal
+    to it in every field and written by its own journal's writer, so another
+    instance's entry of the same count is never taken for it. The journal
+    takes an entry only right after the view it was decided on, so a writer
+    that decides each release on its own view leaves no second entry of one
+    key, `(breaker, deployment, run, count)`. The view keeps every entry, a
+    second of one key included. Every entry counts as a release, and a second
+    entry of one key pages once, as `execution/breaker.py` says.
     """
 
     breaker: str

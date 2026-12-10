@@ -94,7 +94,6 @@ MOVED_BY_ANOTHER = Kind(
     EXPLAIN,
     Clears.BY_MODE,
 )
-# Raised where paper's broker is built for a decision, from the key's read, before any call.
 BREAKER_OPEN = Kind(
     "execution.breaker-open",
     _ORDER,
@@ -109,6 +108,7 @@ BREAKER_TWICE = Kind(
     STATUS,
     Clears.BY_MODE,
 )
+# Raised where paper's broker is built for a decision, from the key's read, before any call.
 KEY_UNREADABLE = Kind(
     "execution.key-unreadable", _ORDER, "The broker key cannot be read", STATUS, Clears.BY_MODE
 )

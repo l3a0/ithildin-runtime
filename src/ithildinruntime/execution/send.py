@@ -57,7 +57,10 @@ this order. docs/architecture/06-runtime.md's
 2. Each input's result in the row's order, each halt passed on, and then the
    snapshot, the constraints, the targets, and recover's book, valuation and
    caps, all read before any file of this stage's is stored.
-3. **The sync**: the five reads of the broker, stored afresh at
+3. **The sync**: first the answers this process still owes the journal, and
+   the breakers' check, `Breakers.check`, where an open breaker refuses the
+   decision and asks whether the account holds, or makes its one probe once
+   the 60-second hold has passed. Then the five reads of the broker, stored afresh at
    `broker-read-<n>.json`, a `read` entry, an entry for each new record, fill
    and open order as `execution/outside.py` sorts them, a halt on anything kept
    as unmatched, and `core.reconcile`. An order in doubt, a difference, and an entry past

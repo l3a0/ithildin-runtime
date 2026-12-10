@@ -278,6 +278,7 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
         ("A cancel left `CancelSent` past its deadline", ["switch-cancel-late", "stored-halt"]),
         ("Execution's start met a fault looking up", ["switch-cancel-late"]),
         ("A breaker opened on the broker or the store", ["switch-cancel-late", "stored-halt"]),
+        ("A breaker's release journaled twice under one count", ["switch-cancel-late"]),
         ("A takeover of a dead runner's send stage waits", ["switch-cancel-late"]),
         ("Load nears the 1x limit", []),
         ("The comparison with the replay passes half the time", ["stored-halt"]),

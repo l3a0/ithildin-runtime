@@ -1167,8 +1167,8 @@ def _committed() -> list[tuple[Record, datetime]]:
         ),
         SuiteEndEntry(83, False, "the run sent nothing"),
         # A breaker on the store released the halt it stored, the session's first release,
-        # appended after entry 84 so no earlier entry is written again. #511's breakers write
-        # it, and this release reads it first. It moves no order or the book.
+        # appended after entry 84 so no earlier entry is written again. `execution/breaker.py`
+        # writes it. It moves no order or the book.
         BreakerReleaseEntry(
             "store",
             "fixture",
