@@ -32,7 +32,9 @@ writes, so the timers, the restart caps and the mounts have one source.
    the file under `/run/ithildin/host` the provisioning step writes and only
    root reads, the container's name, systemd's `INVOCATION_ID` passed through
    by name, and the unit's count of restarts. A fact that fails its check is
-   handed in empty, and the claim then names no runner.
+   handed in empty, and the claim then names no runner. It also hands in the
+   time the unit started it, after the restart's delay, which the start's
+   record measures its time to serve the kill switch from.
 5. **Which image.** The supervisor's and the forwarder's units run the digest
    in the pin file. Each worker's runs the digest on the first line of the local
    release file, which the supervisor writes once its hold check is done. Root
@@ -42,9 +44,11 @@ writes, so the timers, the restart caps and the mounts have one source.
    exit by a signal, since `docker run` then ends with 128 and the signal's
    number. `RESTARTS` holds each cap N, and `StartLimitBurst` is N + 1, because
    the burst counts the first start. Execution's units have no start limit,
-   restart on any exit, and back off from 5 seconds to 5 minutes, so a crash
-   loop restarts about 12 times an hour, which the handler pages once an hour
-   while each read of its state gets the same answer.
+   restart on any exit, and back off from 5 seconds to `EXECUTION_MAX_DELAY`,
+   30 seconds, so a crash loop restarts at most about 120 times an hour, which
+   the handler pages once an hour while each read of its state gets the same
+   answer. The start after its count passes `EXECUTION_HALTED_PAST` comes up
+   halted, as `runtime/restarts.py` says, and still restarts.
 7. **The handlers.** Every unit and `docker.service` start
    `ithildin-alarm@<unit>.service` on each failure, a restarted one included,
    and each container's unit records why it stopped through its
@@ -53,7 +57,9 @@ writes, so the timers, the restart caps and the mounts have one source.
    instances, from `caps.toml`, which this module writes beside the units:
    each capped component's N, its class in `CLASSES`, its units, the exit
    codes its unit does not restart, the environment's accounts, which a page
-   names to pull, and where the run's halt is stored.
+   names to pull, and where the run's halt is stored. It also holds execution's
+   `EXECUTION_HALTED_PAST` and the step at the broker's interface that an
+   execution unit's page names where that instance serves nothing.
 8. **The timers and the boot.** The start timer runs at `timer_calendar()`,
    the stop timer at `stop_calendar()`, and a boot inside that window on a
    weekday starts the run's units.
@@ -77,6 +83,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ithildinruntime.core import ACCOUNTS
+from ithildinruntime.core.broker_step import CONSOLE_STEP, site_step
 
 from .deployment import (
     ENVIRONMENTS,
@@ -94,6 +101,8 @@ __all__ = [
     "CLASSES",
     "CONTAINER_PATHS",
     "CREDENTIAL_INTERVAL",
+    "EXECUTION_HALTED_PAST",
+    "EXECUTION_MAX_DELAY",
     "HOST_SCRIPT",
     "INSTANCES",
     "INSTANCE_FILE",
@@ -146,6 +155,15 @@ RESTARTS: Mapping[str, int] = {
     "forwarder": 3,
     "watchdog": 3,
 }
+
+# The restarts in a session after which execution's next start comes up halted: restart 3 trades,
+# and the start after a fourth comes up halted. It is a limit, which the owner approves with
+# every other. The cap of every other component the order path depends on is 3 too, so a crash
+# loop in execution's trading path sends at most three fresh sets of orders a session.
+EXECUTION_HALTED_PAST = 3
+# The longest delay before execution restarts, in seconds. Monitoring's kill switch deadline is 2
+# minutes from the pull, so a start has the other 90 seconds to serve a cancel.
+EXECUTION_MAX_DELAY = 30
 
 # Each capped component's class under design.md's `#### Automatic restarts: what reaching
 # the cap does`. A component counts as one the order path depends on when trading reads its
@@ -405,13 +423,26 @@ def _digest_check(path: str, command: str = "", bound: str = "/usr/bin/timeout 1
     return [f'd=$({limit}{command or _COMMAND} digest {path}) || {{ echo "{said}" >&2; exit 2; }};']
 
 
+def _start_time() -> list[str]:
+    """Shell that reads `t`, the time the unit started this start, in seconds since the epoch.
+
+    It comes first in the start's command, so execution's record of the start
+    times it from before the digest's read. A value of other characters is
+    emptied. systemd reads `%%` as one `%`, so `date` sees its own format.
+    """
+    return [
+        "t=$(/usr/bin/date +%%s.%%N 2>/dev/null);",
+        'case "$t" in *[!0-9.]*|"") t=;; esac;',
+    ]
+
+
 def _runner_facts() -> list[str]:
     """Shell that reads execution's runner facts, each emptied where it fails its pattern.
 
-    `v` is the VM's instance id, `n` the unit's count of restarts, and a malformed
-    `INVOCATION_ID` is unset, so `--env INVOCATION_ID` hands in none. The send
-    stage checks each fact's whole pattern again, so this check keeps only a
-    value of the right characters out of the container's environment.
+    `v` is the VM's instance id, `n` the unit's count of restarts, and a
+    malformed `INVOCATION_ID` is unset, so `--env INVOCATION_ID` hands in none.
+    The send stage checks each fact's whole pattern again, so this check keeps
+    only a value of the right characters out of the container's environment.
     """
     return [
         f"v=$(/usr/bin/cat {INSTANCE_FILE} 2>/dev/null);",
@@ -431,11 +462,13 @@ def _docker_run(place: Environment, box: _Container) -> str:
             f'--env "ITHILDIN_CONTAINER={box.container}"',
             "--env INVOCATION_ID",
             '--env "ITHILDIN_RESTARTS=$n"',
+            '--env "ITHILDIN_STARTED=$t"',
         ]
         if box.runner
         else []
     )
     words = [
+        *(_start_time() if box.runner else []),
         *_digest_check(box.image_file),
         *(_runner_facts() if box.runner else []),
         "exec",
@@ -474,7 +507,7 @@ def _restart(component: str) -> tuple[list[str], list[str]]:
                 "Restart=always",
                 "RestartSec=5s",
                 "RestartSteps=6",
-                "RestartMaxDelaySec=5min",
+                f"RestartMaxDelaySec={EXECUTION_MAX_DELAY}s",
             ],
         )
     service = ["Restart=on-failure", "RestartSec=15s"]
@@ -894,13 +927,22 @@ def _caps(place: Environment) -> str:
     in each unit, as its start limit and the codes it does not restart, from the
     same tables here, and the file states them again so the handler reads the
     class, the cap and the units together from one file.
+
+    Execution has no cap, so no table of its own, which the handler would count.
+    Two lines say what an execution unit's page adds where that instance serves
+    nothing, as design.md's `#### Automatic restarts: which release a restart
+    starts` asks: the restarts past which a start comes up halted, and the
+    step at the broker's interface, which on shadow says no broker has one.
     """
     accounts = sorted(name for name, row in ACCOUNTS.items() if row.environment == place.name)
+    console = site_step(place.mode, CONSOLE_STEP)
     lines = [
         "# Each capped component's restart cap, which host/ithildin_host.py's failure handler",
         "# reads, from runtime/units.py.",
         f'deployment = "{place.deployment.name}"',
         f"accounts = [{', '.join(f'"{name}"' for name in accounts)}]",
+        f"execution_halted_past = {EXECUTION_HALTED_PAST}",
+        f'console = "{console}"',
     ]
     if place.machine is None:
         lines += [f'bucket = "{place.bucket}"', f'region = "{place.region}"']
