@@ -1750,7 +1750,7 @@ The kill switch's pass gives two guarantees, whatever the number of open orders.
 1. The budget never holds back a cancel of the pass.
 2. Each cancel waits at most one refill of the reserve, 3.75 seconds at three instances, from an empty reserve too. A pull often follows a restart, and the buckets are empty at a process's first request.
 
-The two guarantees stand in place of a count of the pass's requests, as [How long a pass takes](#how-long-a-pass-takes) explains, and [design.md](../design.md#decisions)'s `## Decisions` records the ruling for 2026-12-10.
+The two guarantees stand in place of a count of the pass's requests, as [How long a pass takes](#how-long-a-pass-takes) explains and design.md's `## Decisions` records for [2026-12-10](../design.md#2026-12-10).
 
 Two rules of the code make both true.
 
