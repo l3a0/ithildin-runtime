@@ -30,6 +30,20 @@ How a worker runs, in order.
 3. **It runs the loop to the run's stop.** SIGTERM asks the loop to stop, and
    the process exits once the loop has drained.
 
+Where a strategy file the deployment names does not load, no stage table
+builds, and design.md's `### Strategies, schedules and decisions` says what
+follows, as #307 builds it. Every worker but execution, and the supervisor,
+alarm under `STRATEGY_UNLOADED`, naming the strategy and the file, and end
+with 6, so the unit does not restart into the same file. Execution alarms the
+same way and serves the account's kill switch alone, through `run_switch`: a
+loop with no stage that keeps the switch's pass, built from the plan the
+deployment's schedules give the run, which it stores nowhere. The process waits
+for neither a stored plan nor the local release file, and it sends nothing. On a
+host the unit waits for that file all the same, since it runs the image the file
+names, and the supervisor writes none on such a release. So there no worker
+starts on it, while workers released earlier in the session run on, and the
+supervisor's alarm says to pull the kill switch at once and gives the broker's step.
+
 Each command ends with one of these codes, which #202's units read.
 
 - 0: the run's stop is stored, or SIGTERM ended a worker, or a weekend, a day the
@@ -61,7 +75,8 @@ Each command ends with one of these codes, which #202's units read.
 - 6: the supervisor could not store its run's plan or write the local release
   file, or a worker found a plan it cannot read or one of another mode, or,
   for execution, a run's day the session table cannot place or a run that names
-  no date. Each alarms.
+  no date, or a worker but execution, or the supervisor, found a strategy file
+  that does not load. Each alarms.
 - 7: SIGTERM ended the supervisor before the run's stop was stored, so nothing
   watches the rest of the session. It alarms.
 
@@ -72,7 +87,8 @@ read. Its unit restarts it from its saved cursor, as `runtime/forwarder.py` says
 #202's units restart a process that ends with 1 or 7 or by a signal. The
 supervisor's unit carries `RestartPreventExitStatus=2 3 4 5 6` and each worker's
 but execution's `RestartPreventExitStatus=2 6`, because a restart into the same
-setting, halt, stall, failed hold or plan raises the same alarm again and spends
+setting, halt, stall, failed hold, plan or strategy file that does not load
+raises the same alarm again and spends
 the day's restarts. Execution's units have no start limit and restart on any
 exit while a session is open, so a cancel and the kill switch are served again as
 soon as the cause of an exit is fixed, as design.md's `#### Automatic restarts:
@@ -141,8 +157,10 @@ from ithildinruntime.core import (
     Plan,
     Queue,
     Retry,
+    ScheduleTime,
     Storage,
     Timer,
+    build_plan,
     decode,
     load_sessions,
     plan_key,
@@ -150,18 +168,25 @@ from ithildinruntime.core import (
     run_stop_key,
 )
 from ithildinruntime.core.broker_step import NO_SITE, site_step
+from ithildinruntime.core.switch import clear_step, pull_step
 from ithildinruntime.data.reference import QuoteKinds
 from ithildinruntime.data.splits import SplitRecord
 from ithildinruntime.execution.retrying import STOP_TIMEOUT
 from ithildinruntime.execution.runner import Runner
 from ithildinruntime.monitoring import LoadFinding
 
-from .alarms import PLAN_UNRUN, SETTING
+from .alarms import PLAN_UNRUN, SETTING, STRATEGY_UNLOADED
 from .alpha_worker import alpha_handlers
 from .cost_worker import cost_handlers
 from .data_worker import DataBuckets, data_buckets, data_handler
-from .deployment import deployment_table, key_name, release_load
-from .execution_worker import ExecutionWorker
+from .deployment import (
+    deployment_table,
+    key_name,
+    release_load,
+    strategy_hashes,
+    switch_table,
+)
+from .execution_worker import ExecutionWorker, SwitchWorker
 from .forwarder import FileDayCount, Forwarder, ForwarderState, Journalctl
 from .loop import Beside, Handler, Kept, ReceiveLoop, Table, routes
 from .monitoring_worker import MonitoringWorker
@@ -214,6 +239,7 @@ __all__ = [
     "run_monitoring",
     "run_portfolio",
     "run_risk",
+    "run_switch",
     "serve",
     "supervise",
     "supervisor_for",
@@ -223,6 +249,10 @@ __all__ = [
 
 EXIT_SETTING = 2
 EXIT_PLAN = 6
+
+# The kill switch entry the supervisor's alarm asks for where a strategy file does not
+# load, so its clear ends this cause's pull and no other.
+STRATEGY_UNLOADED_ENTRY = "strategy-unloaded"
 PLAN_EVERY = 5.0
 # Below the loop's 30-second heartbeat limit, since `core.Storage` reports
 # nothing while it tries a read again, as runtime/execution_worker.py says.
@@ -382,6 +412,16 @@ def _serve(
         kept=None if kept_for is None else kept_for(),
         beside=None if beside_for is None else beside_for(),
     )
+    return _run_loop(worker, component, loop, run)
+
+
+def _run_loop(
+    worker: Worker,
+    component: str,
+    loop: ReceiveLoop,
+    run: Callable[[ReceiveLoop], None] | None = None,
+) -> int:
+    """Run `loop` to its end, which SIGTERM's `stop` asks for too, and return 0."""
     done = threading.Event()
 
     def watch() -> None:
@@ -560,7 +600,119 @@ def run_execution(
     )
 
 
-def one_storage(execution: ExecutionWorker, loop: ReceiveLoop) -> None:
+def run_switch(
+    worker: Worker,
+    *,
+    unloaded: Halt,
+    schedules: Mapping[str, Sequence[ScheduleTime]],
+    release: str,
+    hashes: Mapping[str, str],
+    clock: Clock,
+    measured: bool,
+    servers: TimeServers | None,
+    key: Callable[[], str] | None = None,
+    runner: Runner | None = None,
+) -> int:
+    """Execution where the deployment's strategy files do not load: the kill switch alone.
+
+    `unloaded` is `core.load_strategies`' refusal, which names the strategy and
+    the file, and the alarm that opens this names it too. `worker.table` is
+    `deployment.switch_table`, which holds no stage. The plan comes from
+    `schedules` and the session table for the run's day, through the same
+    `core.build_plan` the supervisor stores, and is stored nowhere. Its decision
+    times and whether the day holds a session are what the switch's pass builds
+    its broker for. `release` is the pin's, and `hashes` the files' own, as
+    `deployment.strategy_hashes` gives them. A day the session table cannot
+    place pages and ends with `EXIT_PLAN`, as `run_execution` does.
+
+    The process waits for neither the stored plan nor the local release file,
+    because the supervisor builds the same table, stops, and writes neither, and
+    the hold check that file waits on guards sends, while this sends nothing. A
+    host's unit still waits for that file, since it runs the image the file
+    names, so this runs on a host only where execution's own read of the files
+    fails and the supervisor's did not.
+    """
+    scope = f"execution@{worker.deployment}"
+    worker.alerts.alarm(
+        STRATEGY_UNLOADED(
+            f"{scope}: {unloaded.reason}, so no stage table builds. Execution sends no new "
+            "order, and serves cancels and the kill switch alone. On a host the supervisor "
+            "read these files from the same release, so the fault is outside the files, and a "
+            "restart of execution's unit reads them again in this session. A pin moved now "
+            f"takes the next session. Meanwhile, {owner_step(worker.mode)}",
+            scope=scope,
+        )
+    )
+    day = trading_day(worker.timer.now())
+    try:
+        plan = build_plan(
+            deployment=worker.deployment,
+            mode=worker.mode,
+            release=release,
+            schedules=schedules,
+            first=day,
+            last=day,
+        ).plan
+        closed = closed_day(plan)
+    except Halt as halt:
+        worker.alerts.alarm(
+            PLAN_UNRUN(
+                f"{scope}: {halt.reason}, so it runs nothing. Correct the plan or the settings' "
+                "environment, then start the unit again"
+                + _serves_no_cancel("execution", worker.mode),
+                scope=scope,
+            )
+        )
+        return EXIT_PLAN
+    made = SwitchWorker(
+        mode=worker.mode,
+        store=worker.store,
+        storage=worker.storage,
+        account=worker.account,
+        clock=clock,
+        alerts=worker.alerts,
+        retry=RETRY,
+        pause=worker.pause,
+        deployment=worker.deployment,
+        run=plan.run,
+        release=release,
+        hashes=hashes,
+        stress_moves=worker.stress_moves,
+        measured=measured,
+        decisions=tuple(decision.at for decision in plan.decisions),
+        closed=closed,
+        key=key,
+        runner=runner,
+    )
+
+    def serve_switch() -> int:
+        loop = ReceiveLoop(
+            worker=scope,
+            component="execution",
+            table=worker.table,
+            plan=plan,
+            queue=worker.queue,
+            storage=worker.storage,
+            bucket=worker.bucket,
+            handlers={},
+            alerts=worker.alerts,
+            timer=worker.timer,
+            beat=worker.beat,
+            pool_size=worker.pool_size,
+            stop_key=run_stop_key(worker.deployment, plan.run),
+            kept=made.kept,
+        )
+
+        def run(built: ReceiveLoop) -> None:
+            one_storage(made, built)
+            made.run(built)
+
+        return _run_loop(worker, "execution", loop, run)
+
+    return _with_servers(servers, serve_switch, wait=False)
+
+
+def one_storage(execution: ExecutionWorker | SwitchWorker, loop: ReceiveLoop) -> None:
     """Refuse an execution worker whose account and loop hold blobs through two `Storage`s.
 
     A fired loss stop's blob S3 has not stored is held by the account's
@@ -786,6 +938,9 @@ class Parts:
     # of each execution instance's stop records.
     runner: Runner | None = None
     stops: Path | None = None
+    # `core.load_strategies`' refusal of the deployment's strategy files, where no stage table
+    # builds. `worker.table` is then `deployment.switch_table`, which holds no stage.
+    unloaded: Halt | None = None
 
 
 # The workers whose clock is the machine's, judged against the time servers.
@@ -809,7 +964,12 @@ def parts_for(
     place = settings.environment
     timer = timer or SystemTimer()
     alerts = alerts or LogAlerts(component)
-    table = deployment_table(place.deployment)
+    unloaded: Halt | None = None
+    try:
+        table = deployment_table(place.deployment)
+    except Halt as halt:
+        # Execution serves the kill switch over a table of no stage, and `serve` stops the rest.
+        table, unloaded = switch_table(), halt
     queue: Queue
     if place.machine is not None:
         store: BlobStore = _folder(settings, table)
@@ -881,6 +1041,7 @@ def parts_for(
         key,
         runner,
         stops,
+        unloaded,
     )
 
 
@@ -889,12 +1050,17 @@ def supervisor_for(
     stop: threading.Event,
     clients: AwsClients | None = None,
     timer: Timer | None = None,
+    table: Table | None = None,
 ) -> Supervisor:
-    """The supervisor of the environment `settings` names, reading its release from the pin."""
+    """The supervisor of the environment `settings` names, reading its release from the pin.
+
+    `table` is the deployment's stage table where the caller has built it already, as
+    `supervise` does so that only the strategy files' refusal reads as one.
+    """
     place = settings.environment
     timer = timer or SystemTimer()
     alerts = LogAlerts("supervisor")
-    table = deployment_table(place.deployment)
+    table = table if table is not None else deployment_table(place.deployment)
     ready: Callable[[], None]
     if place.machine is not None:
         # The session-ready check is a CloudWatch alarm, which one machine with no AWS has none of.
@@ -965,6 +1131,8 @@ def serve(
     """Run `component`'s worker in the environment `settings` names, and return its exit code."""
     parts = parts_for(settings, component, stop, clients, timer, alerts)
     worker = parts.worker
+    if parts.unloaded is not None:
+        return _unloaded(settings, component, parts, parts.unloaded)
     if component == "monitoring":
         return run_monitoring(
             worker,
@@ -1001,6 +1169,52 @@ def serve(
     return cores[component](worker)
 
 
+def _unloaded(settings: Settings, component: str, parts: Parts, unloaded: Halt) -> int:
+    """Serve `component` where the deployment's strategy files do not load, as #307 asks.
+
+    Execution serves the kill switch alone, through `run_switch`. Every other
+    worker alarms naming the file and ends with `EXIT_PLAN`, which its unit does
+    not restart into.
+    """
+    worker = parts.worker
+    if component == "execution":
+        if parts.clock is None:
+            raise RuntimeError("execution's parts hold no clock")
+        place = settings.environment
+        try:
+            # The release the plan names, which the supervisor reads from the same pin.
+            release = settings.release()
+        except SettingError as error:
+            _refuse(component, error)
+        return run_switch(
+            worker,
+            unloaded=unloaded,
+            schedules=place.deployment.schedules,
+            release=release,
+            hashes=strategy_hashes(place.deployment),
+            clock=parts.clock,
+            measured=parts.measured,
+            servers=parts.servers,
+            key=parts.key,
+            runner=parts.runner,
+        )
+    scope = f"{component}@{worker.deployment}"
+    worker.alerts.alarm(
+        STRATEGY_UNLOADED(
+            f"{scope}: {unloaded.reason}, so no stage table builds and {component} runs no "
+            "stage. Execution serves cancels and the kill switch "
+            "only where it started on these files. Where it did not, nothing serves them. "
+            f"Meanwhile, {owner_step(worker.mode)}. A release whose strategy files load ends "
+            "this, and a pin moved now takes the next session. On a host, where the supervisor "
+            "did not raise this alarm too, the fault is outside the files, and a start of this "
+            "unit reads them again. The unit does not restart in this session until a person "
+            "starts it",
+            scope=scope,
+        )
+    )
+    return EXIT_PLAN
+
+
 def supervise(
     settings: Settings,
     stop: threading.Event,
@@ -1009,7 +1223,33 @@ def supervise(
 ) -> Outcome:
     """Run the supervisor of the environment `settings` names, for today's run."""
     timer = timer or SystemTimer()
-    supervisor = supervisor_for(settings, stop, clients, timer)
+    place = settings.environment
+    try:
+        table = deployment_table(place.deployment)
+    except Halt as halt:
+        scope = f"supervisor@{place.deployment.name}"
+        account = place.deployment.account
+        LogAlerts("supervisor").alarm(
+            STRATEGY_UNLOADED(
+                f"{scope}: {halt.reason}, so no stage table builds, and the supervisor writes "
+                "no plan and no local release file. The host starts no worker without that "
+                "file, but workers this machine released earlier in the session run on with no "
+                "supervisor and may send orders. So pull the kill switch at once with "
+                f"{pull_step(account, STRATEGY_UNLOADED_ENTRY)} and a reason saying it ends "
+                "once a start of the supervisor's unit writes the local release file again, "
+                "which a start that fails leaves as it was, and clear it then with "
+                f"{clear_step(account, STRATEGY_UNLOADED_ENTRY)}. The pull's output says "
+                f"whether anything served it, and meanwhile, {owner_step(place.mode)}. A "
+                "release whose strategy files load ends this, and a pin moved now takes the "
+                "next session, because the supervisor's unit reads the pin the session's "
+                "start resolved. So a start of this unit alone in this session reads the "
+                "same release again, which clears only a fault outside the files. The unit "
+                "does not restart on its own",
+                scope=scope,
+            )
+        )
+        return Outcome(EXIT_PLAN, halt.reason)
+    supervisor = supervisor_for(settings, stop, clients, timer, table=table)
     return supervisor.run(trading_day(timer.now()))
 
 

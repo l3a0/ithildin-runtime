@@ -2142,13 +2142,50 @@ takes a two-part name whose second part is a declared strategy, so a strategy
 cannot be named `send` beside the shared stage `execution/send`.
 
 Every worker loads every strategy its deployment names, so a strategy file
-that fails to load stops every worker's stages at the start. Like a configuration key
-outside the committed list, it names the strategy and the file where the
-halt-state monitor reads it, waits for the owner, and halts new orders only.
-Execution still serves cancels and the kill switch as
+that fails to load stops every worker's stages at the start. It stops every
+process that fails to load from sending a new order, and execution's process still serves cancels and the kill switch, as
 [Every change can be undone or switched off](#every-change-can-be-undone-or-switched-off)
-says, so [#10](https://github.com/l3a0/ithildin-runtime/issues/10) builds
-execution's entry point to serve them when no strategy table can be built.
+says. On a host that process does not start on such a release, as item 2 says.
+What each process does follows.
+
+1. **Every worker but execution, and the supervisor, stop at their start.** Each
+   alarms under `A strategy file that does not load`, naming the strategy and
+   the file, and ends with 6, which its unit does not restart into. So the
+   supervisor writes no plan, and on a host no new worker starts on that release,
+   as item 2 says.
+2. **Execution's process serves the kill switch alone.** It alarms the same
+   way, then runs a receive loop with no stage that keeps the switch's pass.
+   The pass builds its broker for the plan the deployment's schedules and the
+   session table give the day, the one the supervisor would store, which
+   execution stores nowhere. The process waits for neither a stored plan nor
+   the local release file, and it sends nothing. On a host its unit still
+   waits for that file, because the unit runs the image the file names, and
+   the supervisor writes no such file on this release. So on a host no worker
+   starts on it. Workers the machine released earlier in the session run on
+   with no supervisor and may send orders, so the supervisor's alarm says to
+   pull the kill switch at once and clear it once a start of the supervisor's
+   unit writes the local release file again, which a start that fails leaves
+   as it was. The pull's output says whether
+   anything served it, and the alarm gives the owner's step. The process
+   serves the switch on a host only where its own read of the files fails and the
+   supervisor's did not. [#661](https://github.com/l3a0/ithildin-runtime/issues/661)
+   holds starting execution on such a release.
+3. **The switch's blobs name each file's own hash.** Each header names, for each
+   strategy the deployment names, the SHA-256 of its file's bytes, which is the
+   strategy's configuration hash where the file loads, and the SHA-256 of no
+   bytes where the file cannot be read.
+
+A release whose strategy files load ends it, and the halt's row in
+[Halts and drills](halts-and-drills.md#alarms-of-the-supervisor-and-the-commands)
+says when that takes effect. CI loads every tracked strategy
+file and builds every environment's table for every worker and the supervisor,
+so such a file reaches a machine only where CI was bypassed, and the drill runs
+in CI alone, as [Alarms of the supervisor and the
+commands](halts-and-drills.md#alarms-of-the-supervisor-and-the-commands) says.
+The price is that the start's
+lookups of what an earlier session left do not run either, because they are the
+supervisor's to page on and the supervisor is down too, so the kill switch's own
+lookup of an order in doubt is the one that runs.
 
 A file that loads can still hold a section its module refuses. That section
 halts the module's stage at each decision, with the reason stored as the

@@ -14,6 +14,7 @@ __all__ = [
     "FORWARDER_UNREAD",
     "PLAN_UNRUN",
     "SETTING",
+    "STRATEGY_UNLOADED",
 ]
 
 _SUPERVISOR = "Alarms of the supervisor and the commands"
@@ -25,6 +26,10 @@ SETTING = Kind(
     "command.setting",
     _SUPERVISOR,
     "A setting, a credential file or a pin file a command cannot use",
+)
+# A deployment's strategy file that `core.load_strategies` refuses, so no stage table builds.
+STRATEGY_UNLOADED = Kind(
+    "command.strategy-unloaded", _SUPERVISOR, "A strategy file that does not load"
 )
 
 # The forwarder's own. `adapters.ntfy` holds the alarm on the channel's load

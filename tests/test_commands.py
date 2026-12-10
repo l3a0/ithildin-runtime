@@ -809,6 +809,54 @@ def test_the_supervisors_command_wires_its_environment(tmp_path: Path, boot: Pat
     assert made._ready._deployment == "shadow"
 
 
+def _settings_in(tmp_path: Path, boot: Path, name: str):
+    """Settings for the release table's environment `name`, on AWS or on one machine."""
+    import dataclasses
+
+    place = ENVIRONMENTS[name]
+    if place.machine is None:
+        return dataclasses.replace(_settings_of(tmp_path, boot), environment=place)
+    pin = tmp_path / "pin"
+    pin.write_text("sha256:pinned\n")
+    values = ON_ONE_MACHINE | {
+        "environment": name,
+        "pin": str(pin),
+        "store": str(tmp_path / "store"),
+        "pipes": str(tmp_path / "pipes"),
+        "lake": str(tmp_path / "lake"),
+    }
+    return read_settings(_write(tmp_path, values), boot)
+
+
+@pytest.mark.parametrize("component", (*WORKERS, "supervisor"))
+@pytest.mark.parametrize("name", sorted(ENVIRONMENTS))
+def test_every_environments_real_table_builds_for_every_worker_and_the_supervisor(
+    tmp_path: Path, boot: Path, name: str, component: str
+) -> None:
+    """#307 item 1: a deployment naming a strategy whose file does not load fails here, in CI.
+
+    An image carries only the strategy files CI loads, so this is where a strategy with no
+    file, or one that does not parse, is caught before any VM starts on it.
+    """
+    import threading
+    from datetime import UTC, datetime
+
+    place = ENVIRONMENTS[name]
+    settings = _settings_in(tmp_path, boot, name)
+    clients = StandInClients() if place.machine is None else None
+    timer = FixedTimer(datetime(2026, 12, 9, 15, 0, tzinfo=UTC))
+    if component == "supervisor":
+        table = entry.supervisor_for(settings, threading.Event(), clients, timer)._table
+    else:
+        parts = entry.parts_for(settings, component, threading.Event(), clients, timer)
+        assert parts.unloaded is None
+        table = parts.worker.table
+        if place.machine is not None:
+            parts.worker.queue.close()
+    assert [s.name for s in table.strategies] == list(place.deployment.strategies)
+    assert table.stages_of("execution")
+
+
 ON_ONE_MACHINE = {
     "environment": "ci",
     "mirror": "/m/mirror",

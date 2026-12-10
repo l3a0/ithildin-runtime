@@ -23,6 +23,10 @@ an alert channel and never the environment's name.
    the run's stop for each worker and one of the account's kill switch for
    execution. Every worker builds its table here, and #202 generates a
    deployment's routes file from the same one, so no second table drifts.
+   Where the deployment's strategy files do not load, execution builds
+   `switch_table` instead, which holds no stage and hears only execution's two
+   control blobs, from the same `Hears` rows, so it serves the kill switch
+   alone, as #307 asks.
 3. **The load the release allows lives here.** `release_load` judges the day's
    decisions, the portfolios in an environment and the deployments on a VM
    group against the limits below, which move only by a merge, and monitoring's
@@ -80,6 +84,7 @@ from ithildinruntime.core import (
     Session,
     SessionTable,
     StrategyConfig,
+    file_hashes,
     load_sessions,
     load_strategies,
 )
@@ -117,6 +122,8 @@ __all__ = [
     "release_load",
     "stage_table",
     "stop_calendar",
+    "strategy_hashes",
+    "switch_table",
     "timer_calendar",
 ]
 
@@ -378,15 +385,47 @@ def stage_table(strategies: Iterable[StrategyConfig]) -> Table:
     # the daily report after the close, which it reads, and the comparison with the replay last,
     # which monitoring's row reads none of either.
     rows = (*rows, monitoring_row(rows), CLOSE_ROW, REPORT_ROW, REPLAY_ROW)
-    hears = tuple(Hears(component, EventKind.CREATED, STOP_ROUTE) for component in WORKERS)
-    # Execution hears its account's kill switch, whose pass the loop's kept handler runs.
-    hears += (Hears("execution", EventKind.CREATED, SWITCH_ROUTE),)
-    return Table(stages=rows, hears=hears, strategies=strategies)
+    return Table(stages=rows, hears=_hears(WORKERS), strategies=strategies)
 
 
-def deployment_table(deployment: Deployment, folder: Path = STRATEGIES) -> Table:
-    """The stage table of `deployment`, over the strategy files in `folder`."""
-    return stage_table(load_strategies(folder, list(deployment.strategies)))
+def _hears(components: Iterable[str]) -> tuple[Hears, ...]:
+    """The run's stop for each of `components`, and the account's kill switch for execution."""
+    components = tuple(components)
+    hears = tuple(Hears(component, EventKind.CREATED, STOP_ROUTE) for component in components)
+    if "execution" in components:
+        # Execution hears its account's kill switch, whose pass the loop's kept handler runs.
+        hears += (Hears("execution", EventKind.CREATED, SWITCH_ROUTE),)
+    return hears
+
+
+def switch_table() -> Table:
+    """Execution's table where the deployment's strategy files do not load: no stage at all.
+
+    It hears the run's stop and the account's kill switch, the same two rows
+    `stage_table` gives execution, so the loop that keeps the switch's pass
+    hears both and runs nothing else. It declares no strategy, so nothing it
+    runs names a stage's hashes, and the switch's own blobs name
+    `strategy_hashes` instead.
+    """
+    return Table(stages=(), hears=_hears(("execution",)))
+
+
+def deployment_table(deployment: Deployment, folder: Path | None = None) -> Table:
+    """The stage table of `deployment`, over the strategy files in `folder`.
+
+    `folder` defaults to `core.STRATEGIES`, read when this is called, as
+    `strategy_hashes` reads it, so both read one folder.
+    """
+    return stage_table(load_strategies(folder or STRATEGIES, list(deployment.strategies)))
+
+
+def strategy_hashes(deployment: Deployment, folder: Path | None = None) -> dict[str, str]:
+    """The SHA-256 of each file `deployment` names, as `core.file_hashes` gives it.
+
+    It is what the kill switch's blobs name when `deployment_table` refuses the
+    files: a file's own hash, or the hash of no bytes where it cannot be read.
+    """
+    return file_hashes(folder or STRATEGIES, deployment.strategies)
 
 
 def release_load(

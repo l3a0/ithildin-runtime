@@ -113,7 +113,14 @@ from .sessions import (
 from .stages import StageDecision, StageRun, stand_by
 from .storage import *  # noqa: F403
 from .storage import __all__ as _storage
-from .strategy import STRATEGIES, StrategyConfig, load_strategies, parse_strategy
+from .strategy import (
+    NO_BYTES,
+    STRATEGIES,
+    StrategyConfig,
+    file_hashes,
+    load_strategies,
+    parse_strategy,
+)
 from .stress import *  # noqa: F403
 from .stress import __all__ as _stress
 from .switch import (
@@ -183,6 +190,7 @@ __all__ = [
     "ScheduleTime",
     "Session",
     "STRATEGIES",
+    "NO_BYTES",
     "SessionTable",
     "StageDecision",
     "StageRun",
@@ -215,6 +223,7 @@ __all__ = [
     "is_sha256",
     "load_sessions",
     "load_strategies",
+    "file_hashes",
     "ping_times",
     "parse_sessions",
     "parse_strategy",
