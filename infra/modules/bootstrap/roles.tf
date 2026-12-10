@@ -311,6 +311,35 @@ locals {
     Resource = ["${local.runs}/*/monitoring/pages/*"]
   }
 
+  # The window between sessions, which infra/ci/apply_window.py checks before an apply that
+  # touches execution, its roles, its queue, the host or the stores: whether each run's plan
+  # and stop exist, and each plan's ping-only entries. It lists only each day's plan.json and
+  # stop.json under runs/<deployment>/, learning that a key exists by listing its name, so it
+  # never reads a missing key and reads no blob but a plan. The apply role and the VM change role hold it, as 07-deployment.md's
+  # table under "Rule 5: the runtime's credential does only what the rules need" says.
+  reads_the_window = [
+    {
+      Sid      = "ListTheRunsForTheWindow"
+      Effect   = "Allow"
+      Action   = ["s3:ListBucket"]
+      Resource = [local.bucket]
+      Condition = {
+        StringLike = {
+          "s3:prefix" = [
+            "runs/${local.deployment}/????-??-??/plan.json",
+            "runs/${local.deployment}/????-??-??/stop.json",
+          ]
+        }
+      }
+    },
+    {
+      Sid      = "ReadEachRunsPlanForTheWindow"
+      Effect   = "Allow"
+      Action   = ["s3:GetObject"]
+      Resource = ["${local.runs}/????-??-??/plan.json"]
+    },
+  ]
+
   # Each worker reads the run's plan, its stop and the results and outputs of the stages it
   # reads, which runs/ holds. Every create is a PutObject the bucket refuses without
   # If-None-Match, and the store reads the key back after a refused create, so a writer
@@ -600,8 +629,8 @@ resource "aws_iam_role" "apply" {
 }
 
 # It carries the plan credential's limits, as test's does: no ReadOnlyAccess and no
-# ssm:Get*, with every read listed. It holds no grant on the environment's bucket, whose
-# settings and objects are the owner's and the runtime's. It creates, reads and changes the
+# ssm:Get*, with every read listed. On the environment's bucket, whose settings and objects
+# are the owner's and the runtime's, it holds only reads_the_window. It creates, reads and changes the
 # session-ready check, and, where apply_changes_vm is set, the VM's group, its network, its
 # launch template and its refresh, through aws_iam_policy.apply_vm below, each named by the
 # environment's own names, or tagged at creation with its tag where EC2 gives the name only
@@ -638,6 +667,7 @@ resource "aws_iam_role_policy" "apply" {
         Action   = ["s3:DeleteObject"]
         Resource = ["arn:aws:s3:::${var.state_bucket}/${local.environment}/terraform.tfstate.tflock"]
       },
+      ], local.reads_the_window, [
       {
         Sid    = "ManageThe${local.titled}Queues"
         Effect = "Allow"
@@ -1080,6 +1110,7 @@ resource "aws_iam_role_policy" "vm_change" {
         Action   = ["s3:DeleteObject"]
         Resource = ["arn:aws:s3:::${var.state_bucket}/${local.environment}-vm/terraform.tfstate.tflock"]
       },
+      ], local.reads_the_window, [
       {
         Sid         = "RefusePassingAnyOtherRole"
         Effect      = "Deny"

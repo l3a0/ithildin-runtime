@@ -267,6 +267,9 @@ class _Shared:
         # Each `breaker_release` entry, by its number, a second entry of one key included, which
         # the breakers' count of a session's releases reads.
         self.breakers: _Kept[int, BreakerReleaseEntry] = _Kept()
+        # The writer of each `breaker_release` entry, by its number, so a breaker whose record
+        # failed tells its own entry from another instance's of the same count.
+        self.breaker_writers: _Kept[int, str] = _Kept()
 
 
 @dataclass(frozen=True, eq=False)
@@ -358,10 +361,16 @@ class View:
         """Each `breaker_release` entry, by its number, a second entry of one key included.
 
         Each one is here, so the send's check for another writer can let every
-        one through, since none moves a book. #511's breakers say how a
-        session's count reads them.
+        one through, since none moves a book. Every one counts as a release,
+        and a second entry of one key pages once, as `execution/breaker.py`
+        says.
         """
         return _Upto(self._shared.breakers, self.through.seq)
+
+    @property
+    def breaker_writers(self) -> Mapping[int, str]:
+        """The writer of each `breaker_release` entry, by its number."""
+        return _Upto(self._shared.breaker_writers, self.through.seq)
 
     def planned_at(self, seq: int) -> datetime:
         """The time of the plan entry `seq` is: a decision's time, or a suite run's start.
@@ -887,11 +896,12 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             # them, and this release reads them first.
             pass
         case BreakerReleaseEntry():
-            # It moves no order or the book. The breaker's own stored halt, once #511 builds it,
-            # is what stops new work, and the breakers count a session's releases from these.
-            # #511's breakers write them, and this release reads them first. Every one is kept
-            # under its own number.
+            # It moves no order or the book. The breaker's own stored halt is what stops new
+            # work, and the breakers count a session's releases from these. `execution/breaker.py`
+            # writes them, and the release before it read them first. Every one is kept under its
+            # own number.
             step.add(view._shared.breakers, seq, record)
+            step.add(view._shared.breaker_writers, seq, step.writer)
         case HoldEntry():
             # It moves no order. The blob in the account's halts folder is what holds, and a
             # second entry of one firing is kept by its first number and changes nothing.

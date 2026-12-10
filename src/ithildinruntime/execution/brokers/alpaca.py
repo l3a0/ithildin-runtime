@@ -109,6 +109,7 @@ from ithildinruntime.core import (
     RecordKind,
     RecordsRead,
     TimeInForce,
+    error_name,
     exceeds_places,
     from_received,
     places,
@@ -565,6 +566,7 @@ class AlpacaBroker:
         self._clock = clock
         # No call has begun, so a request made outside one finds its deadline passed.
         self._until = float("-inf")
+        self._failure: str | None = None
         self._client = _Client(
             key_id, secret, base_url, transport or RequestsTransport(), self._left
         )
@@ -598,10 +600,11 @@ class AlpacaBroker:
             try:
                 copy = _order(_json(reply.body))
             except Unreadable:
-                return Ack(Outcome.UNKNOWN, None, None, reply.body, now)
+                return self._unreadable("send_order", reply.body, now)
             return Ack(Outcome.ACCEPTED, copy.broker_order_id, copy, reply.body, now)
         if reply.status in _REFUSALS and not _names_the_id(reply.body):
             return Ack(Outcome.REJECTED, None, None, reply.body, now)
+        self._status("send_order", reply.status)
         return Ack(Outcome.UNKNOWN, None, None, reply.body, now)
 
     def cancel(self, broker_order_id: str) -> Ack:
@@ -618,12 +621,13 @@ class AlpacaBroker:
             try:
                 copy = _order(_json(reply.body))
             except Unreadable:
-                return Ack(Outcome.UNKNOWN, None, None, reply.body, now)
+                return self._unreadable("cancel_order", reply.body, now)
             return Ack(Outcome.ACCEPTED, copy.broker_order_id, copy, reply.body, now)
         if reply.status == 404:
             return Ack(Outcome.NOT_FOUND, None, None, reply.body, now)
         if reply.status in _REFUSALS:
             return Ack(Outcome.REJECTED, None, None, reply.body, now)
+        self._status("cancel_order", reply.status)
         return Ack(Outcome.UNKNOWN, None, None, reply.body, now)
 
     # The reads
@@ -643,7 +647,7 @@ class AlpacaBroker:
             try:
                 copy = _order(_json(reply.body))
             except Unreadable:
-                return Ack(Outcome.UNKNOWN, None, None, reply.body, now)
+                return self._unreadable("lookup", reply.body, now)
             return Ack(Outcome.ACCEPTED, copy.broker_order_id, copy, reply.body, now)
         if reply.status == 404:
             return Ack(Outcome.NOT_FOUND, None, None, reply.body, now)
@@ -776,8 +780,31 @@ class AlpacaBroker:
         return self._clock.now()
 
     def _start(self) -> None:
-        """Sets the deadline of a public call that has just begun."""
+        """Sets the deadline of a public call that has just begun, and forgets the last failure."""
         self._until = self._clock.monotonic() + CALL_DEADLINE
+        self._failure = None
+
+    def failure(self) -> str | None:
+        """Why the last call that returned an `Ack` had no usable answer from Alpaca, or `None`.
+
+        #511's broker breaker reads it after each `submit`, `cancel` and
+        `lookup` that returns, since an `Ack` carries no status. A request that
+        did not reach Alpaca or had no answer by its deadline, a 429, a 5xx and
+        an answer that cannot be read count. A refusal, a 404, a 400, a 401 and
+        a redirect are answers that refuse the request, and count nowhere. A
+        call that raises is counted from its error, as `breaker.failed` says.
+        """
+        return self._failure
+
+    def _status(self, name: str, status: int) -> None:
+        """Note a status that counts toward the breaker: a 429 or a 5xx."""
+        if status == 429 or status >= 500:
+            self._failure = f"the broker's {name} was answered {status}"
+
+    def _unreadable(self, name: str, body: bytes, now: datetime) -> Ack:
+        """The `unknown` of an answer the adapter cannot read, noted as a failure."""
+        self._failure = f"the broker's {name} answered what the adapter cannot read"
+        return Ack(Outcome.UNKNOWN, None, None, body, now)
 
     def _left(self) -> float:
         """The seconds the call under way has left, read from the clock's monotonic timer."""
@@ -793,6 +820,7 @@ class AlpacaBroker:
             return call()
         except Exception as error:
             failed = error
+        self._failure = f"the broker's {name} failed with {error_name(failed)}"
         if _never_left(failed):
             return None
         raise BrokerUnavailable(name, failed)

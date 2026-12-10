@@ -1,0 +1,403 @@
+"""The plan check refuses any change to a protected store or a resource attached to one."""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+from pathlib import Path
+from types import ModuleType
+
+import pytest
+
+from ithildinruntime.core import ACCOUNTS
+
+SCRIPT = Path(__file__).parents[1] / "infra" / "ci" / "refuse_store_changes.py"
+RUNBOOK = Path(__file__).parents[1] / "docs" / "what-a-person-runs.md"
+
+
+def _load() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("refuse_store_changes", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+check = _load()
+SHADOW = "ithildin-runtime-shadow"
+
+
+def _change(address: str, kind: str, actions: list[str], **sides) -> dict:
+    return {"address": address, "type": kind, "change": {"actions": actions, **sides}}
+
+
+def _run(*changes: dict, argv: list[str] | None = None) -> tuple[int, str]:
+    out = io.StringIO()
+    code = check.main(io.StringIO(json.dumps({"resource_changes": list(changes)})), out, argv or [])
+    return code, out.getvalue()
+
+
+def test_the_protected_buckets_are_each_bucket_the_account_table_names() -> None:
+    assert check.PROTECTED == {account.bucket for account in ACCOUNTS.values()}
+
+
+@pytest.mark.parametrize("actions", [["delete"], ["delete", "create"], ["create", "delete"]])
+def test_a_planted_delete_of_a_protected_store_whose_block_is_gone_is_refused(actions) -> None:
+    # The block is gone from the code, so only the state's address and its stored name say
+    # which bucket it is.
+    gone = _change(
+        'module.old["x"].aws_s3_bucket.this',
+        "aws_s3_bucket",
+        actions,
+        before={"bucket": SHADOW, "force_destroy": True},
+        after=None,
+    )
+    code, said = _run(gone)
+    assert code == 1
+    assert f"module.old[…].aws_s3_bucket.this: {'/'.join(actions)}" in said
+    # The key, which can carry a value, and the bucket's name are never printed.
+    assert '"x"' not in said and SHADOW not in said
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "aws_s3_bucket_lifecycle_configuration",
+        "aws_s3_bucket_policy",
+        "aws_s3_bucket_versioning",
+        "aws_s3_bucket_object_lock_configuration",
+        "aws_s3_bucket_notification",
+        "aws_s3_bucket_replication_configuration",
+        "aws_s3_object",
+    ],
+)
+@pytest.mark.parametrize("actions", [["create"], ["update"], ["delete"], ["delete", "create"]])
+def test_a_planted_change_to_a_resource_attached_to_a_protected_store_is_refused(
+    kind, actions
+) -> None:
+    # A lifecycle rule planted in a new block, with the store's own block gone from the code,
+    # would expire the journal, so the check reads the bucket's name from the change itself.
+    sides = (
+        {"before": None, "after": {"bucket": SHADOW}}
+        if actions == ["create"]
+        else {
+            "before": {"bucket": SHADOW},
+            "after": None if actions == ["delete"] else {"bucket": SHADOW},
+        }
+    )
+    code, said = _run(_change(f"{kind}.planted", kind, actions, **sides))
+    assert code == 1
+    assert f"{kind}.planted: {'/'.join(actions)}" in said
+
+
+def test_an_update_of_the_bucket_itself_is_refused() -> None:
+    code, _ = _run(
+        _change(
+            "module.bucket.aws_s3_bucket.this",
+            "aws_s3_bucket",
+            ["update"],
+            before={"bucket": SHADOW, "force_destroy": False},
+            after={"bucket": SHADOW, "force_destroy": True},
+        )
+    )
+    assert code == 1
+
+
+def test_a_second_create_of_a_protected_store_is_refused() -> None:
+    code, _ = _run(
+        _change(
+            "module.bucket.aws_s3_bucket.this",
+            "aws_s3_bucket",
+            ["create"],
+            after={"bucket": SHADOW},
+        )
+    )
+    assert code == 1
+
+
+def test_a_setting_whose_bucket_the_plan_does_not_know_yet_counts_as_protected() -> None:
+    code, _ = _run(
+        _change(
+            "aws_s3_bucket_lifecycle_configuration.new",
+            "aws_s3_bucket_lifecycle_configuration",
+            ["create"],
+            after={},
+            after_unknown={"bucket": True},
+        )
+    )
+    assert code == 1
+
+
+@pytest.mark.parametrize("actions", [["forget"], ["no-op"], ["read"]])
+def test_a_forget_a_no_op_and_a_read_of_a_protected_store_pass(actions) -> None:
+    # A `removed` block with `destroy = false` plans a forget, which leaves the data where it is.
+    code, said = _run(
+        _change(
+            "module.bucket.aws_s3_bucket.this", "aws_s3_bucket", actions, before={"bucket": SHADOW}
+        ),
+        _change(
+            "module.bucket.aws_s3_bucket_policy.this",
+            "aws_s3_bucket_policy",
+            actions,
+            before={"bucket": SHADOW},
+        ),
+    )
+    assert (code, said) == (0, "the plan changes no protected store and nothing attached to one\n")
+
+
+def test_an_import_that_changes_nothing_passes() -> None:
+    imported = _change(
+        "module.bucket.aws_s3_bucket.this",
+        "aws_s3_bucket",
+        ["no-op"],
+        before={"bucket": SHADOW},
+        after={"bucket": SHADOW},
+        importing={"id": SHADOW},
+    )
+    assert _run(imported)[0] == 0
+
+
+def test_a_change_to_another_bucket_or_another_kind_passes() -> None:
+    code, _ = _run(
+        _change(
+            "aws_s3_bucket_versioning.state",
+            "aws_s3_bucket_versioning",
+            ["update"],
+            before={"bucket": "some-state-bucket"},
+            after={"bucket": "some-state-bucket"},
+        ),
+        _change("aws_sqs_queue.x", "aws_sqs_queue", ["delete"], before={"bucket": SHADOW}),
+    )
+    assert code == 0
+
+
+def test_the_owners_override_accepts_the_refused_plan_and_records_its_reason() -> None:
+    planted = _change(
+        "aws_s3_bucket_lifecycle_configuration.planted",
+        "aws_s3_bucket_lifecycle_configuration",
+        ["create"],
+        after={"bucket": SHADOW},
+    )
+    code, said = _run(planted, argv=["--override", "first create of live's bucket"])
+    assert code == 0
+    assert "first create of live's bucket" in said
+    assert "aws_s3_bucket_lifecycle_configuration.planted: create" in said
+
+
+@pytest.mark.parametrize("reason", ["", "   "])
+def test_an_override_with_no_reason_is_refused(reason) -> None:
+    planted = _change("aws_s3_object.x", "aws_s3_object", ["delete"], before={"bucket": SHADOW})
+    assert _run(planted, argv=["--override", reason])[0] == 1
+
+
+def test_a_refusal_names_the_runbook_section_that_gives_the_override() -> None:
+    planted = _change("aws_s3_object.x", "aws_s3_object", ["delete"], before={"bucket": SHADOW})
+    said = _run(planted)[1].splitlines()[0]
+    section = "Check a plan before an apply"
+    assert f'"{section}" says.' in said
+    assert f"#### {section}\n" in RUNBOOK.read_text()
+
+
+def test_an_empty_plan_passes() -> None:
+    assert check.main(io.StringIO("{}"), io.StringIO(), []) == 0
+
+
+@pytest.mark.parametrize(
+    ("kind", "after"),
+    [
+        (
+            "aws_s3_bucket_replication_configuration",
+            {
+                "bucket": "some-source",
+                "rule": [{"destination": [{"bucket": f"arn:aws:s3:::{SHADOW}"}]}],
+            },
+        ),
+        ("aws_s3_bucket_logging", {"bucket": "some-source", "target_bucket": SHADOW}),
+        (
+            "aws_s3_bucket_inventory",
+            {
+                "bucket": "some-source",
+                "destination": [{"bucket": [{"bucket_arn": f"arn:aws:s3:::{SHADOW}"}]}],
+            },
+        ),
+        ("aws_s3_object", {"bucket": f"arn:aws:s3:::{SHADOW}", "key": "journal/x"}),
+        ("awscc_s3_bucket", {"bucket_name": SHADOW}),
+        (
+            "aws_cloudcontrolapi_resource",
+            {"type_name": "AWS::S3::Bucket", "desired_state": json.dumps({"BucketName": SHADOW})},
+        ),
+        (
+            "aws_s3control_bucket_lifecycle_configuration",
+            {"bucket": f"arn:aws:s3:::{SHADOW}"},
+        ),
+    ],
+)
+def test_a_resource_that_names_a_protected_bucket_anywhere_is_refused(kind, after) -> None:
+    assert _run(_change(f"{kind}.x", kind, ["update"], before=after, after=after))[0] == 1
+
+
+@pytest.mark.parametrize("name", [f"{SHADOW}-logs", f"old-{SHADOW}", f"{SHADOW}.example"])
+def test_a_bucket_whose_name_only_holds_a_protected_one_passes(name) -> None:
+    other = {"bucket": name}
+    assert _run(_change("aws_s3_bucket.x", "aws_s3_bucket", ["delete"], before=other))[0] == 0
+
+
+def test_a_change_that_names_the_bucket_by_its_domain_name_is_refused() -> None:
+    after = {"bucket": "some-source", "target": f"{SHADOW}.s3.amazonaws.com"}
+    assert (
+        _run(_change("aws_s3_bucket_logging.x", "aws_s3_bucket_logging", ["create"], after=after))[
+            0
+        ]
+        == 1
+    )
+
+
+@pytest.mark.parametrize(
+    ("kind", "unknown"),
+    [
+        (
+            "aws_s3_bucket_replication_configuration",
+            {"rule": [{"destination": [{"bucket": True}]}]},
+        ),
+        ("aws_s3_bucket_logging", {"target_bucket": True}),
+        ("awscc_s3_bucket", {"bucket_name": True}),
+        ("aws_cloudcontrolapi_resource", {"desired_state": True}),
+        ("awscc_s3_bucket", {"logging_configuration": {"destination_bucket_name": True}}),
+        (
+            "aws_s3_bucket_analytics_configuration",
+            {
+                "storage_class_analysis": [
+                    {"data_export": [{"destination": [{"s3_bucket_destination": True}]}]}
+                ]
+            },
+        ),
+        (
+            "aws_s3control_storage_lens_configuration",
+            {
+                "storage_lens_configuration": [
+                    {"data_export": [{"s3_bucket_destination": [{"arn": True}]}]}
+                ]
+            },
+        ),
+        ("aws_s3_bucket_inventory", {"destination": True}),
+        ("aws_s3_object", True),
+    ],
+)
+def test_a_change_whose_bucket_the_plan_does_not_know_yet_is_refused(kind, unknown) -> None:
+    after = {"bucket": "some-source"}
+    change = _change(f"{kind}.x", kind, ["create"], after=after, after_unknown=unknown)
+    assert _run(change)[0] == 1
+
+
+# What OpenTofu 1.13.1 with the aws provider 6.73.0 leaves unknown on a create of another bucket
+# and of an object in one, copied from a real plan's `tofu show -json`.
+REAL_UNKNOWN = {
+    "aws_s3_bucket": {
+        "acceleration_status": True,
+        "acl": True,
+        "arn": True,
+        "bucket_domain_name": True,
+        "bucket_namespace": True,
+        "bucket_prefix": True,
+        "bucket_region": True,
+        "bucket_regional_domain_name": True,
+        "cors_rule": True,
+        "grant": True,
+        "hosted_zone_id": True,
+        "id": True,
+        "lifecycle_rule": True,
+        "logging": True,
+        "object_lock_configuration": True,
+        "object_lock_enabled": True,
+        "policy": True,
+        "replication_configuration": True,
+        "request_payer": True,
+        "server_side_encryption_configuration": True,
+        "tags_all": True,
+        "versioning": True,
+        "website": True,
+        "website_domain": True,
+        "website_endpoint": True,
+    },
+    "aws_s3_object": {
+        "acl": True,
+        "arn": True,
+        "bucket_key_enabled": True,
+        "checksum_crc32": True,
+        "checksum_crc32c": True,
+        "checksum_crc64nvme": True,
+        "checksum_sha1": True,
+        "checksum_sha256": True,
+        "content_type": True,
+        "etag": True,
+        "id": True,
+        "kms_key_id": True,
+        "override_provider": [],
+        "server_side_encryption": True,
+        "storage_class": True,
+        "tags_all": True,
+        "version_id": True,
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "unknown"),
+    [
+        ("aws_s3_bucket_lifecycle_configuration", {"expected_bucket_owner": True, "id": True}),
+        ("aws_s3_access_point", {"bucket_account_id": True, "arn": True, "id": True}),
+    ],
+)
+def test_an_unknown_account_that_owns_another_bucket_passes(kind, unknown) -> None:
+    change = _change(
+        f"{kind}.x", kind, ["create"], after={"bucket": "other"}, after_unknown=unknown
+    )
+    assert _run(change)[0] == 0
+
+
+@pytest.mark.parametrize("kind", sorted(REAL_UNKNOWN))
+def test_a_create_of_another_bucket_or_its_object_passes(kind) -> None:
+    after = {"bucket": "some-other-bucket"}
+    change = _change(f"{kind}.x", kind, ["create"], after=after, after_unknown=REAL_UNKNOWN[kind])
+    assert _run(change)[0] == 0
+
+
+def test_an_inventory_whose_destination_bucket_is_unknown_is_refused() -> None:
+    unknown = {"destination": [{"bucket": [{"bucket_arn": True}]}]}
+    kind = "aws_s3_bucket_inventory"
+    change = _change(f"{kind}.x", kind, ["create"], after={"bucket": "src"}, after_unknown=unknown)
+    assert _run(change)[0] == 1
+
+
+@pytest.mark.parametrize("actions", [["forget", "create"], ["read", "delete"], ["no-op", "update"]])
+def test_actions_that_mix_a_passing_one_with_a_change_are_refused(actions) -> None:
+    sides = {"before": {"bucket": SHADOW}, "after": {"bucket": SHADOW}}
+    assert _run(_change("aws_s3_bucket.this", "aws_s3_bucket", actions, **sides))[0] == 1
+
+
+@pytest.mark.parametrize("plan", ["", "not json", "[]"])
+def test_a_plan_that_cannot_be_read_is_refused(plan) -> None:
+    out = io.StringIO()
+    assert check.main(io.StringIO(plan), out, []) == 1
+    assert out.getvalue().startswith("::error::the plan could not be read")
+
+
+@pytest.mark.parametrize(
+    "reason", ["two\nlines", "a\rb", "x ::error::forged", "x%0A##[error]forged", "a\x1bb"]
+)
+def test_an_override_that_could_start_a_workflow_command_is_refused(reason) -> None:
+    planted = _change("aws_s3_object.x", "aws_s3_object", ["delete"], before={"bucket": SHADOW})
+    code, said = _run(planted, argv=["--override", reason])
+    assert code == 1 and "forged" not in said
+
+
+def test_the_refused_changes_are_listed_sorted() -> None:
+    plan = {
+        "resource_changes": [
+            _change("aws_s3_object.z", "aws_s3_object", ["delete"], before={"bucket": SHADOW}),
+            _change("aws_s3_bucket.a", "aws_s3_bucket", ["delete"], before={"bucket": SHADOW}),
+        ]
+    }
+    lines = check.refused(plan)
+    assert lines == sorted(lines) and len(lines) == 2

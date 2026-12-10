@@ -43,6 +43,24 @@ on:
   # apply job runs only on main, and the apply role trusts this file on main in the test
   # environment, whatever the event.
   workflow_dispatch:
+    inputs:
+      # The owner's override of the window between sessions, given as its
+      # reason. infra/ci/apply_window.py refuses it from any actor but the repository's owner,
+      # and prints the reason in the run's log.
+      window_override:
+        description: "Override the window between sessions for this run, for this reason: the owner's alone, never an agent's, one printable line with no :: or %, naming no account or figure, since the log is public"
+        required: false
+        type: string
+        default: ""
+      # The override lifts the unwritten bound only. A next start within four hours while no
+      # bound is written, or a session that is open or whose state cannot be read, refuses as
+      # well unless the owner also ticks this, for an incident's apply that must run during a
+      # session.
+      window_during_session:
+        description: "With an override, also apply during a session, within four hours of the next start while no bound is written, or while either cannot be ruled out, for an incident. It reaches every apply job of the run, paper's included"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -307,6 +325,33 @@ jobs:
           tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
             | python3 infra/ci/refuse_route_deletes.py --environment shadow
 
+      # No apply deletes, recreates or changes a protected store or what is attached to it,
+      # whether or not the store's block is still in the code. Only the owner overrides
+      # that, by hand.
+      - name: Refuse a plan that changes a protected store
+        run: |
+          tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
+            | python3 infra/ci/refuse_store_changes.py
+
+      # A plan that touches execution, its roles, its queue, the host or the stores waits
+      # for the window between sessions, checked here and again just before the apply.
+      - name: Check the window between sessions
+        env:
+          OVERRIDE: ${{ inputs.window_override }}
+          DURING: ${{ inputs.window_during_session }}
+          ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -- --environment shadow
+          if [ -n "$OVERRIDE" ]; then
+            set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"
+            if [ "$DURING" = true ]; then
+              set -- "$@" --during-session
+            fi
+          fi
+          tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
+            | python3 infra/ci/apply_window.py "$@"
+
       # Read from the saved plan before the apply, so a refresh starts only for the template
       # version this apply makes, never for the newest version a rolled-back refresh left.
       - name: Read what the plan does to the VM
@@ -320,6 +365,25 @@ jobs:
           echo "rollout=$rollout" >> "$GITHUB_OUTPUT"
           echo "before=$before" >> "$GITHUB_OUTPUT"
           echo "The VM's rollout: $rollout" >> "$GITHUB_STEP_SUMMARY"
+
+      # The last step before the apply, so a session that opened since the first check
+      # stops it.
+      - name: Check the window between sessions again
+        env:
+          OVERRIDE: ${{ inputs.window_override }}
+          DURING: ${{ inputs.window_during_session }}
+          ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -- --environment shadow
+          if [ -n "$OVERRIDE" ]; then
+            set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"
+            if [ "$DURING" = true ]; then
+              set -- "$@" --during-session
+            fi
+          fi
+          tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
+            | python3 infra/ci/apply_window.py "$@"
 
       - name: Apply
         run: |
@@ -490,6 +554,52 @@ jobs:
           tofu -chdir=infra/paper show -json "$RUNNER_TEMP/paper.tfplan" \
             | python3 infra/ci/refuse_route_deletes.py --environment paper
 
+      # No apply deletes, recreates or changes a protected store or what is attached to it,
+      # whether or not the store's block is still in the code. Only the owner overrides
+      # that, by hand.
+      - name: Refuse a plan that changes a protected store
+        run: |
+          tofu -chdir=infra/paper show -json "$RUNNER_TEMP/paper.tfplan" \
+            | python3 infra/ci/refuse_store_changes.py
+
+      # A plan that touches execution, its roles, its queue, the host or the stores waits
+      # for the window between sessions, checked here and again just before the apply.
+      - name: Check the window between sessions
+        env:
+          OVERRIDE: ${{ inputs.window_override }}
+          DURING: ${{ inputs.window_during_session }}
+          ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -- --environment paper
+          if [ -n "$OVERRIDE" ]; then
+            set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"
+            if [ "$DURING" = true ]; then
+              set -- "$@" --during-session
+            fi
+          fi
+          tofu -chdir=infra/paper show -json "$RUNNER_TEMP/paper.tfplan" \
+            | python3 infra/ci/apply_window.py "$@"
+
+      # The last step before the apply, so a session that opened since the first check
+      # stops it.
+      - name: Check the window between sessions again
+        env:
+          OVERRIDE: ${{ inputs.window_override }}
+          DURING: ${{ inputs.window_during_session }}
+          ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -- --environment paper
+          if [ -n "$OVERRIDE" ]; then
+            set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"
+            if [ "$DURING" = true ]; then
+              set -- "$@" --during-session
+            fi
+          fi
+          tofu -chdir=infra/paper show -json "$RUNNER_TEMP/paper.tfplan" \
+            | python3 infra/ci/apply_window.py "$@"
+
       - name: Apply
         run: |
           tofu -chdir=infra/paper apply -input=false -lock-timeout=5m \
@@ -648,6 +758,33 @@ jobs:
           tofu -chdir=infra/paper/vm show -json "$RUNNER_TEMP/paper-vm.tfplan" \
             | python3 infra/ci/plan_summary.py "Plan this run applies to infra/paper/vm" >> "$GITHUB_STEP_SUMMARY"
 
+      # No apply deletes, recreates or changes a protected store or what is attached to it,
+      # whether or not the store's block is still in the code. Only the owner overrides
+      # that, by hand.
+      - name: Refuse a plan that changes a protected store
+        run: |
+          tofu -chdir=infra/paper/vm show -json "$RUNNER_TEMP/paper-vm.tfplan" \
+            | python3 infra/ci/refuse_store_changes.py
+
+      # A plan that touches execution, its roles, its queue, the host or the stores waits
+      # for the window between sessions, checked here and again just before the apply.
+      - name: Check the window between sessions
+        env:
+          OVERRIDE: ${{ inputs.window_override }}
+          DURING: ${{ inputs.window_during_session }}
+          ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -- --environment paper
+          if [ -n "$OVERRIDE" ]; then
+            set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"
+            if [ "$DURING" = true ]; then
+              set -- "$@" --during-session
+            fi
+          fi
+          tofu -chdir=infra/paper/vm show -json "$RUNNER_TEMP/paper-vm.tfplan" \
+            | python3 infra/ci/apply_window.py "$@"
+
       # Read from the saved plan before the apply, so a refresh starts only for the template
       # version this apply makes, never for the newest version a rolled-back refresh left.
       - name: Read what the plan does to the VM
@@ -661,6 +798,25 @@ jobs:
           echo "rollout=$rollout" >> "$GITHUB_OUTPUT"
           echo "before=$before" >> "$GITHUB_OUTPUT"
           echo "The VM's rollout: $rollout" >> "$GITHUB_STEP_SUMMARY"
+
+      # The last step before the apply, so a session that opened since the first check
+      # stops it.
+      - name: Check the window between sessions again
+        env:
+          OVERRIDE: ${{ inputs.window_override }}
+          DURING: ${{ inputs.window_during_session }}
+          ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -- --environment paper
+          if [ -n "$OVERRIDE" ]; then
+            set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"
+            if [ "$DURING" = true ]; then
+              set -- "$@" --during-session
+            fi
+          fi
+          tofu -chdir=infra/paper/vm show -json "$RUNNER_TEMP/paper-vm.tfplan" \
+            | python3 infra/ci/apply_window.py "$@"
 
       - name: Apply
         run: |

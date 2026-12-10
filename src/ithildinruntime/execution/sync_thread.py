@@ -15,9 +15,11 @@ One pass goes in these steps, and a pass that finds nothing new writes nothing.
    the next decision, or before the session's close after its last. Before the
    session's first send result, and from the close until the run ends, it
    skips. Each bound has a reader that would halt on an entry written across
-   it: the send stage halts on any entry but a read between recover's book and
-   its own read, the replay copies the journal only up to the decision's time,
-   and the read after the close reconciles.
+   it: the send stage halts on an entry between recover's book and its own
+   read unless it is a `read`, an entry of the loss stop or of a person, a
+   contract-suite run's `suite_end`, or a `breaker_release`, the replay
+   copies the journal only up to the decision's time, and the read after the
+   close reconciles.
 2. **It never crosses the next decision.** It starts only where one pass at
    its limits, `PASS_LIMIT`, ends before the next decision, and no write or
    lookup starts within `NEAR` of it. No write starts where it could end past
@@ -25,22 +27,33 @@ One pass goes in these steps, and a pass that finds nothing new writes nothing.
    journaled and takes up to `LOOKUP_LIMIT`, so it starts only where that much
    remains before the next decision, and `PASS_LIMIT` does not bound it. A
    pass that looks up orders on a slow broker can run long enough to page. So
-   every write but a lookup's own two entries starts and ends before the next
-   decision, a write retried to its limit included. A lookup's
-   own two entries, its `read` and its end, try again with no check when
-   another writer takes their number, so one may land just after the next
-   decision. Each append still claims its number, so the journal holds each
-   entry once. A pass that meets the next decision stops, and the next reader
-   reads the rest.
-3. **It skips while an order is `Sending` or `InDoubt`**, which `journal_read`
+   every write but two starts and ends before the next decision, a write
+   retried to its limit included.
+   1. A lookup's own two entries, its `read` and its end, try again with no
+      check when another writer takes their number, so one may land just
+      after the next decision. Each append still claims its number, so the
+      journal holds each entry once.
+   2. A breaker's `breaker_release` entry, which step 3's probe writes, tries
+      again the same way, so a release can land late too. It moves no book,
+      and the send stage's check for another writer's entries lets it
+      through.
+
+   A pass that meets the next decision stops, and the next reader reads the
+   rest.
+3. **It meets the breakers next**, before it reads the send result, through
+   `Breakers.check` with no hold. An open breaker refuses the pass, or makes
+   its one probe once the 60-second hold has passed, which on paper builds a
+   broker and so reads the broker key. A refused pass writes nothing more and
+   has finished.
+4. **It skips while an order is `Sending` or `InDoubt`**, which `journal_read`
    could neither map a broker row to nor keep as unmatched.
-4. **It builds its own path**, from the lenient brokers the kill switch uses,
+5. **It builds its own path**, from the lenient brokers the kill switch uses,
    so a drill's faults blob shadow refuses does not also stop it. On paper
    that reads the broker key once a pass.
-5. **It reads the broker with `read_broker`** from the time `fills_since`
+6. **It reads the broker with `read_broker`** from the time `fills_since`
    gives, and takes the journal's view after that read, so a cancel journaled
    between the two does not halt it.
-6. **It journals nothing where the read changes nothing**, as `sync.changes`
+7. **It journals nothing where the read changes nothing**, as `sync.changes`
    says. It looks up no `CancelSent` order and no cancel by the broker's id,
    which keep their own deadline and which recover, the kill switch's pass and
    execution's start look up. Otherwise it stores the read under `SYNC_STAGE` at the pass's own
@@ -49,23 +62,24 @@ One pass goes in these steps, and a pass that finds nothing new writes nothing.
    in it changes the journal. Its lookups are stored the same way, so the
    replay counts none of them as a decision's own. It compares no holdings.
 
-A pass that skips, finds nothing new, or stops near the next decision has
-finished. So has one whose only halt is a hold the journal already holds, such
-as an unmatched entry. The thread sends no page for it, and the next recover or
-the read after the close meets the hold, halts and pages. Any other halt has
-not finished. A fill in dispute is journaled as a `disputed_fill`, which halts
-every reader of the book until a person settles it. A broker or a store that
-did not answer leaves nothing stored or journaled past what the pass had
-written, and the next pass reads again. A lookup whose own stored answer halts
-it, as `sync.Answered` marks, ends the thread's writes until the next decision.
-Each later pass of that span halts on it and writes nothing, so the journal
-does not gain the same lookup each minute, and the next recover reads it. An
-answer that shows more shares filled than the journal holds, on the order's
-side and within its size, may only be ahead of the broker's fills, so the first
-such halt at a decision leaves the next pass free to read again, and a second
-ends the writes the same way. Any other ends them at once. The thread keeps
-this in memory, so an instance started again looks the order up once more
-before its writes stop, or twice more where the answer is ahead.
+A pass that skips, finds nothing new, stops near the next decision, or is
+refused by a breaker has finished. So has one whose only halt is a hold the
+journal already holds, such as an unmatched entry. The thread sends no page for
+it, and the next recover or the read after the close meets the hold, halts and
+pages. Any other halt has not finished. A fill in dispute is journaled as a
+`disputed_fill`, which halts every reader of the book until a person settles
+it. A broker or a store that did not answer leaves nothing stored or journaled
+past what the pass had written, and the next pass reads again. A lookup whose
+own stored answer halts it, as `sync.Answered` marks, ends the thread's writes
+until the next decision. Each later pass of that span halts on it and writes
+nothing, so the journal does not gain the same lookup each minute, and the next
+recover reads it. An answer that shows more shares filled than the journal
+holds, on the order's side and within its size, may only be ahead of the
+broker's fills, so the first such halt at a decision leaves the next pass free
+to read again, and a second ends the writes the same way. Any other ends them
+at once. The thread keeps this in memory, so an instance started again looks
+the order up once more before its writes stop, or twice more where the answer
+is ahead.
 `SyncWatch` pages once no pass has finished for `ALARM_AFTER` seconds, on the
 receive loop's ticker. The page names a pass still running, with how long it
 has run, once it has run `PASS_LIMIT` or where no pass halted before it.
@@ -94,6 +108,7 @@ from ithildinruntime.core import (
     SYNC_STAGE,
     AccountRead,
     Alarm,
+    BlobRef,
     Broker,
     Clock,
     Halt,
@@ -109,6 +124,7 @@ from ithildinruntime.journal import DOUBTFUL, View
 
 from .account import Account, broker_at
 from .alarms import SYNC_LATE
+from .breaker import Refused
 from .recover import fills_since
 from .sync import (
     LOOKUP_LIMIT,
@@ -272,8 +288,15 @@ class SyncPass:
                 f"before {bound.isoformat()}, and the next recover reads it: {self._stuck[1]}"
             )
         guard = _Guard(self._clock, bound, ending)
-        account, report = self._account, _quiet
+        account, report, brokers = self._account, _quiet, self._brokers
         guard(WRITE_LIMIT)
+        try:
+            account.breakers(
+                at, lambda: broker_at(brokers, at, _unnamed).account(), report, hold=False
+            )
+        except Refused as refused:
+            # A refusal finishes the pass, so `SyncWatch` adds no page beside the breaker's own.
+            return f"refused: {refused.reason}"
         key = result_key(self._deployment, self._run_name, at, SEND_STAGE)
         if self._storage.read_result(key, at) is None:
             return f"skipped: {key} is not stored"
@@ -373,6 +396,10 @@ def _held_only(account: Account, halt: Halt) -> bool:
 
 def _quiet() -> None:
     """The thread runs on no handler's thread, so nothing reads its progress."""
+
+
+def _unnamed(ref: BlobRef) -> None:
+    """A probe's broker names no faults blob, since the pass names its own later."""
 
 
 # A restart while this instance sends would hand its send to the other instance, and one after
