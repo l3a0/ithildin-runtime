@@ -16,7 +16,8 @@ per order` gives the steps.
    sooner.
 6. The `verdict` entry, and the loss stop's firing where it read the day's loss
    past its stop.
-7. The order's last moment again, on a judged reading, and the `sending` entry.
+7. The order's last moment again, on a judged reading, then `Breakers.refusing`,
+   which makes no probe, and the `sending` entry.
 8. The private submit, which takes that entry's acknowledgement and nothing
    else. It views the journal again, refuses an order the journal does not show
    as just approved and just sending, reads the hard caps, the loss stop and
@@ -221,6 +222,7 @@ from .alarms import (
     TAKEOVER_FAILED,
     UNJOURNALED,
 )
+from .breaker import Breakers
 from .controls import Controls, Stopping, Where
 from .holds import hold
 from .inputs import Inputs, read_held_to_caps, read_inputs, read_measured
@@ -821,6 +823,8 @@ class Shared:
     # Each `sending` entry whose order the broker was called with, by its number.
     called: set[int] = field(default_factory=set)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # The process's breakers, whose open one refuses each `sending` entry, or `None` for none.
+    breakers: Breakers | None = None
 
     def alarm(self, alarm: Alarm) -> str:
         """Send one alarm, and say what a halt adds where it could not be sent."""
@@ -2947,6 +2951,14 @@ class OrderPath:
             if approved.last.aged:
                 reason += self._shared.hold(QUOTE_AGED, approved.decision_at, reason, self._report)
             raise self._ended(name, reason) from None
+        # A breaker that opened partway through the plan stops its later orders too. Its refusal
+        # is no aged quote, so it holds nothing here, and the next decision's check holds the
+        # account under the breaker's own cause where the caps say so.
+        if self._shared.breakers is not None:
+            try:
+                self._shared.breakers.refusing()
+            except Halt as halt:
+                raise self._ended(name, halt.reason) from None
         try:
             ack, _ = self._record(approved.view, SendingEntry(name), approved.last.at)
         except NumberTaken:

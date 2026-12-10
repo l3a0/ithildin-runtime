@@ -405,6 +405,11 @@ unstated kind or a quote that cannot be read, and the gate's check of the plan h
 on a quote fault. At an order's own check, after the plan's, a fault only the quote's age
 explains holds under `quote_aged`, only where every cause holds, as
 [Rule 7: a halt is final for its decision](../design.md#rule-7-a-halt-is-final-for-its-decision) says.
+Execution's two breakers add two more causes, `broker_breaker` and `store_breaker`.
+Each holds wherever the caps' `holding_causes` lists it, and on live, whose caps set
+`release_needs_blob`, at the first decision a breaker refuses. Past the breaker's count
+of releases, where its releases cannot be read, or where a release the journal holds
+breaks the count, the hold applies whatever the list says.
 
 A reason says what the bucket held, and not why it held no more. marketlake's own
 capture host says why.

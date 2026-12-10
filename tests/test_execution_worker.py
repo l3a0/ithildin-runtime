@@ -55,7 +55,8 @@ from ithildinruntime.core import (
     result_key,
     sha256_of,
 )
-from ithildinruntime.core.broker_step import NO_SITE
+from ithildinruntime.core.broker_step import NO_SITE, site_step
+from ithildinruntime.execution.breaker import CANCEL_STEP
 from ithildinruntime.execution.brokers.faults import EditCash, Faults
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.journal import Journal, OpeningEntry, StopFiredEntry, record_of
@@ -486,6 +487,72 @@ def test_9_a_key_that_cannot_be_read_halts_the_decision_and_pages_its_code_alone
         assert "the-test-secret-value" not in said and "123456789012" not in said
     # Raised after its handlers, so no error that holds the key is chained.
     assert halted.value.__cause__ is None and halted.value.__context__ is None
+    # A key that cannot be read is a failed call of the broker, which its breaker counts.
+    assert worker.breakers is not None
+    assert worker.breakers.broker.failures() == "the broker key's read failed"
+
+
+def test_9_the_workers_storage_counts_into_its_store_breaker(case: Case) -> None:
+    """The worker hands its storage the store breaker's count."""
+    worker = case.worker(Mode.SHADOW)
+    assert worker.breakers is not None
+    for _ in range(3):
+        worker.storage._count("made up")  # type: ignore[attr-defined]
+    assert worker.breakers.store.open
+
+
+def test_9_a_replays_worker_builds_no_breakers(case: Case) -> None:
+    """A replay hands in stored answers, so its worker builds no breaker and counts nothing."""
+    from ithildinruntime.execution.breaker import _Counted
+    from ithildinruntime.runtime.execution_worker import StoredAnswers, StoredBrokers
+
+    stored = StoredBrokers(StoredAnswers(ACCOUNT, (), ()), HistoryClock(readings=None))
+    worker = case.worker(Mode.SHADOW, brokers=stored)
+    assert worker.breakers is None
+    assert worker.storage._count is None  # type: ignore[attr-defined]
+    # Nor does a breaker reach its account's store calls, its stages' broker or its switch's.
+    assert worker.account._held().breakers is None
+    assert not isinstance(worker._brokers, _Counted)
+    assert not isinstance(worker.switch._brokers, _Counted)
+
+
+@pytest.mark.parametrize("which", ["broker", "store"])
+def test_9_the_workers_account_refuses_a_decision_while_its_breaker_is_open(
+    case: Case, which: str
+) -> None:
+    """The worker hands its account its own breakers, so recover refuses through them."""
+    case.opened()
+    worker = case.worker(Mode.SHADOW)
+    assert worker.breakers is not None
+    case.data(0, case.silent)
+    breaker = getattr(worker.breakers, which)
+    for n in range(3):
+        breaker.record(f"made-up failure {n}")
+    result = worker.recover(Item(AT[0], RECOVER_STAGE), _Quiet())
+    assert result.halt is not None and f"the {which} breaker is open" in result.halt.reason
+
+
+@pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.PAPER])
+def test_9_the_workers_breakers_page_the_modes_own_steps(case: Case, mode: Mode) -> None:
+    """Each page gives the storage's owner step, and the unstored hold's the cancel the mode has."""
+    worker = case.worker(mode, key=lambda: KEY)
+    assert worker.breakers is not None
+    for breaker in (worker.breakers.broker, worker.breakers.store):
+        for n in range(3):
+            breaker.record(f"made-up failure {n}")
+    pages = {a.cause: a.reason for a in case.alarms.alarms if "breaker is open" in a.reason}
+    assert len(pages) == 2, pages
+    (broker,) = [r for r in pages.values() if "the broker breaker is open" in r]
+    (store,) = [r for r in pages.values() if "the store breaker is open" in r]
+    for page in (broker, store):
+        assert page.endswith(f"The owner's step: {worker.storage.owner_step}")
+    # The cancel the mode has reaches the step of a hold S3 did not store, and on shadow, whose
+    # broker has no site, no cancel at a broker does.
+    step = worker.breakers._store_step()
+    if mode is Mode.SHADOW:
+        assert NO_SITE not in step and "so none is sent. Once" in step
+    else:
+        assert f"so none is sent: {site_step(mode, CANCEL_STEP)}. " in step
 
 
 def test_9_a_key_that_is_not_json_chains_no_error_that_holds_it() -> None:
@@ -561,7 +628,7 @@ def test_9_two_starts_of_one_run_draw_two_writers(case: Case) -> None:
     for _ in range(2):
         worker = case.worker()
         journals = worker.account._shared.journal._writer
-        log = worker._brokers(AT[0])._log  # type: ignore[operator]
+        log = worker._brokers(AT[0]).inner._log  # type: ignore[operator]
         writers += [journals, log.writer]
     assert len(set(writers)) == 4
     for writer in writers:
@@ -627,10 +694,12 @@ def test_the_shadow_worker_hands_only_its_kill_switch_a_builder_no_drill_blob_ha
     worker = case.worker(Mode.SHADOW)
     assert worker.close is not None
     # This table's send row is a stand-in, so the worker hands send its halt here.
+    # Each builder is counted by the broker's breaker, #511's, around shadow's own.
     for stage in (worker.recover, worker.close):
-        assert isinstance(stage._brokers, execution_worker._Shadow) and stage._brokers._strict
+        inner = stage._brokers.inner
+        assert isinstance(inner, execution_worker._Shadow) and inner._strict
     built = worker.switch._brokers
-    assert isinstance(built, execution_worker._Shadow) and not built._strict
+    assert isinstance(built.inner, execution_worker._Shadow) and not built.inner._strict
     # The sync thread reads with the kill switch's builder, so a bad blob halts none of its passes.
     assert worker.sync._brokers is built
     key = drill_faults_key(DEPLOYMENT, RUN)
@@ -638,7 +707,7 @@ def test_the_shadow_worker_hands_only_its_kill_switch_a_builder_no_drill_blob_ha
     with pytest.raises(Halt, match=f"^{key} holds no drill"):
         worker.recover._brokers.drilled(AT[0])
     broker, ref = built.drilled(AT[0])
-    assert ref is None and broker._faults == Faults()
+    assert ref is None and broker.inner._faults == Faults()
 
 
 def test_recover_and_the_read_after_the_close_name_a_drill_blob_in_their_results(

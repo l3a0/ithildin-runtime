@@ -866,11 +866,14 @@ READERS = {
 # Each function that builds a halt's own key to write it, and whether it reuses a firing only
 # where `ReleaseTest.proves_held` says so. The absent lease's halt counts by the journal's entry
 # number, which a clear moves on, so it keeps its own key. The account's hold names its decision,
-# which halts whatever the blob says, so a clear of it releases nothing later.
+# which halts whatever the blob says, so a clear of it releases nothing later. `held` is the hold
+# `hold` returns the words of. A breaker builds the key of each hold it could write in a run only
+# to name the firings a clear of its own hold carries, and writes nothing there.
 RAISERS = {
     ("runtime/supervisor/hold.py", "_hold_one"): True,
     ("execution/order_path.py", "OrderPath._absent"): False,
-    ("execution/holds.py", "hold"): False,
+    ("execution/holds.py", "held"): False,
+    ("execution/breaker.py", "Breakers._firings"): False,
 }
 FOLDERS = {"account_halts_prefix", "strategy_halts_prefix"}
 KEYS = {"account_halt_key", "strategy_halt_key"}

@@ -573,6 +573,8 @@ A fault of a holding cause writes a halt in the account's halts folder, and ever
 3. Read it back with the same `aws s3 cp` as above, and run the check in step 7 of [Set up the shadow environment](#set-up-the-shadow-environment) on it, which compares the list with the six words. A list that holds anything but cause words, such as a word with a `-` in it, reads as every cause holding, which fails closed and holds on more than the drafts mean to. A misspelt cause word is kept and holds nothing, so the cause it meant does not hold, which fails open.
 4. Narrowing the set later frees no halt already written. Clear each one with `ithildin halt clear`.
 
+Two more cause words, `broker_breaker` and `store_breaker`, are the holds of execution's two breakers, which `execution/breaker.py`'s `CAUSES` names. The drafts leave both out. Each holds wherever `holding_causes` lists it, and on live, whose caps set `release_needs_blob`, at the first decision a breaker refuses. Past a breaker's count of 2 releases a session, where its releases cannot be read, or where a release the journal holds breaks the count, the hold applies whatever the list says. [How a breaker closes and its halt releases](design.md#timeouts-and-breakers-how-a-breaker-closes-and-its-halt-releases) gives the rule.
+
 ### Measure a stress move
 
 The risk gate's net cap follows the stress move, m, and every order halts until the hard caps name a record of it. [How the stress move is measured](architecture/05-building-blocks.md#how-the-stress-move-is-measured) says what the command reads and why, and [The stress move's record](architecture/08-crosscutting-concepts.md#the-stress-moves-record) what each key holds.

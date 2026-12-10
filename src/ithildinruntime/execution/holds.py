@@ -39,6 +39,7 @@ from ithildinruntime.core import (
     Clock,
     Halt,
     HaltRecord,
+    Holding,
     Storage,
     StoreError,
     account_halt_key,
@@ -54,7 +55,15 @@ from ithildinruntime.journal import HoldEntry, Journal, NumberTaken, View
 from .alarms import HELD
 from .patience import Tries, code_of
 
-__all__ = ["COMPONENT", "HOLD_FORMAT", "HoldBlob", "hold", "holding_keys", "journal_holds"]
+__all__ = [
+    "COMPONENT",
+    "HOLD_FORMAT",
+    "HoldBlob",
+    "held",
+    "hold",
+    "holding_keys",
+    "journal_holds",
+]
 
 # The component a hold's key names.
 COMPONENT = "execution"
@@ -102,6 +111,7 @@ def hold(
     at: datetime,
     reason: str,
     tries: Tries,
+    force: str | None = None,
 ) -> str:
     """Hold `account` on a fault of `cause` at the decision `at`, and say what the halt adds.
 
@@ -109,33 +119,64 @@ def hold(
     halt is what its caller raises: a step that fails says so in the words. A
     hold written pages once, through `alarm`, naming its firing, its cause and
     who may clear it, which the caps decide.
+
+    `force`, where given, says why the account holds whatever the caps'
+    `holding_causes` says, as a breaker past its count of releases, or with
+    its releases unreadable or broken, does under #511. The caps still say who may clear it.
     """
+    return held(store, storage, journal, clock, alarm, account, cause, at, reason, tries, force)[1]
+
+
+def held(
+    store: BlobStore,
+    storage: Storage,
+    journal: Journal,
+    clock: Clock,
+    alarm: Callable[[Alarm], str],
+    account: str,
+    cause: str,
+    at: datetime,
+    reason: str,
+    tries: Tries,
+    force: str | None = None,
+    lost: str | None = None,
+) -> tuple[bool, str]:
+    """`hold`, and whether the account is held, in S3 or in this process alone.
+
+    `lost`, where given, replaces the step to pull the kill switch at once that
+    a hold S3 did not store pages, for a caller that knows the store is down.
+    """
+    lost_step = _lost(account) if lost is None else lost
     found = holds(lambda k: tries(lambda: find_in(store.get)(k)), account, cause)
+    if not found.holds and force is not None:
+        found = Holding(True, f"{force}, which holds whatever holding_causes says", False)
     if not found.holds:
-        return f". {found.why}, so this halts its decision alone"
+        return False, f". {found.why}, so this halts its decision alone"
     key = account_halt_key(account, COMPONENT, cause, at, 1)
     firing = firing_of(key, account)
     assert firing is not None
     who = Clears.OWNER if found.owner_only else Clears.OPERATOR
     if any(ref.key == key for ref in storage.unstored()):
-        return (
+        return True, (
             f". The account is held at {key}, which this process holds until S3 stores it"
-            f"{_lost(account)}"
+            f"{lost_step}"
         )
     blob = HoldBlob(HOLD_FORMAT, account, cause, at, storage.halt_record(Halt(reason)))
     try:
         storage.hold_create(key, encode(blob))
     except Exception as error:
         said = error.reason if isinstance(error, Halt) else code_of(error)
-        held = (
+        words = (
             f". The account is held at {key}, which S3 did not store, so this process holds it "
-            f"and halts each later decision until S3 stores it: {said}{_lost(account)}"
+            f"and halts each later decision until S3 stores it: {said}{lost_step}"
         )
-        return f"{held}{_paged(alarm, firing, cause, who, held)}"
-    held = f". The account is held at {key} until {who} clears it, as {found.why}"
+        return True, f"{words}{_paged(alarm, firing, cause, who, words)}"
+    words = f". The account is held at {key} until {who} clears it, as {found.why}"
     if (failed := _journal(journal, clock, firing, reason, tries)) is not None:
-        held = f"{held}. Its hold entry was not journaled ({failed}), and the next recover does it"
-    return f"{held}{_paged(alarm, firing, cause, who, held)}"
+        words = (
+            f"{words}. Its hold entry was not journaled ({failed}), and the next recover does it"
+        )
+    return True, f"{words}{_paged(alarm, firing, cause, who, words)}"
 
 
 def _paged(alarm: Callable[[Alarm], str], firing: str, cause: str, who: Clears, held: str) -> str:

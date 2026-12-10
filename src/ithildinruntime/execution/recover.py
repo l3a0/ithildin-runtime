@@ -14,8 +14,11 @@ step` says why each comes where it does.
    own check refused, the
    account is held as `execution/holds.py` says, since data does not know the
    account.
-2. The answers this process still owes the journal, a view of the journal, a
-   `hold` entry for each halt in the account's halts folder that no entry
+2. The answers this process still owes the journal, then the breakers'
+   check, `Breakers.check`, before the first call of the broker or the
+   journal: an open breaker refuses the decision and asks whether the account
+   holds, or makes its one probe once the 60-second hold has passed. Then a
+   view of the journal, a `hold` entry for each halt in the account's halts folder that no entry
    names, and each plan a send stage left unfinished, settled by
    `OrderPath.settle`, which sends none of its orders. An order that stays
    unsettled halts here with an alarm.
@@ -192,7 +195,13 @@ class RecoverStage:
             raise decision.joined(halt, f"{halt.reason}{held}") from None
         snapshot = decision.snapshot(self._data_stage)
 
+        # Answers held only in memory are stored first. Then an open breaker refuses the decision
+        # before recover's first call of the broker or the journal, or probes once it is due. Data's
+        # result is read before, so the halt names the decision's inputs as every halt does.
         account.settle(report)
+        account.breakers(
+            at, lambda: broker_at(brokers, at, decision.names).account(), report, hold=True
+        )
         view = account.view(report)
         if view.opened_at is None:
             # A journal with no entry has no book, whose own halt says so.

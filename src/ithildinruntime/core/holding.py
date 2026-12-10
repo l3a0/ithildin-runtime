@@ -24,6 +24,8 @@ after the owner narrows the set, until a person clears it.
 `QUOTE_AGED` is the word of the two cases the 2026-11-26 ruling on #206 leaves
 out of the hold off live, which no draft lists, so it holds only where rule 2
 or an earlier one does.
+`execution/breaker.py`'s `CAUSES` holds two more, `broker_breaker` and
+`store_breaker`, which no draft lists either.
 """
 
 from __future__ import annotations
