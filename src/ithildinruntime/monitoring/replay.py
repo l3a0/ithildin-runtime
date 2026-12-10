@@ -314,8 +314,9 @@ class ReplayInputs:
       stage was judged on, in the order the orders were read. It is `None`
       where that result's format is before `core.CLOCK_FORMAT`, since that
       send stage compared no clock, and only there. A decision of a later
-      format where an order shadow sent has no read listed is not replayed,
-      rather than passing.
+      format where an order shadow journaled as sending has no read listed,
+      or was abandoned on a read that failed or was not stored, is not
+      replayed, rather than passing.
     - `caps_sha256` holds the caps blob's SHA-256 each of the decision's
       `verdict` entries names, `releases` each release blob a `clear` in
       `journal` names, and `off` each strategy the `decision` entry names as

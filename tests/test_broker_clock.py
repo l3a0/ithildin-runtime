@@ -46,6 +46,7 @@ from ithildinruntime.core import (
     CodecError,
     DecisionResult,
     Halt,
+    OrderIntent,
     OrderState,
     Outage,
     ReceivedPage,
@@ -72,6 +73,7 @@ from ithildinruntime.journal import AbandonedEntry, CancelRefusedEntry, SendingE
 from ithildinruntime.monitoring import Compared
 from ithildinruntime.monitoring.replay import ReplayUnreadable, _clocks
 from ithildinruntime.runtime.execution_worker import StoredAnswers, StoredBrokers
+from tests.support.fake_broker import accepted
 from tests.support.order_world import ACCOUNT as WORLD_ACCOUNT
 from tests.support.order_world import AT, NOW, World, order
 from tests.support.replaying import Replaying
@@ -240,18 +242,23 @@ def test_the_read_follows_the_leases_renewal_so_only_its_own_storing_comes_befor
         seen.append("clock")
         return real_clock()
 
+    def answer(intent: OrderIntent, n: int) -> object:
+        seen.append("submit")
+        return accepted(intent, n, world.broker.at)
+
     def keep(name: str, read: ClockRead) -> BlobRef:
         seen.append("keep")
         return real_keep(name, read)
 
     world.broker.clock = clock  # type: ignore[method-assign]
     world.clocks = keep  # type: ignore[assignment]
+    world.broker.answer = answer
     assert world.send() is OrderState.ACKNOWLEDGED
     after = seen[seen.index("clock") :]
     # The renewal is a write to the lease just before the read, and nothing but the read's own
-    # storing comes between the read and the broker's call, which writes the journal's answer.
+    # storing comes between the read and the broker's call.
     assert seen[: seen.index("clock")][-1] == "lease"
-    assert after[:2] == ["clock", "keep"]
+    assert after[:3] == ["clock", "keep", "submit"]
 
 
 def test_each_new_order_reads_the_clock_once_after_its_sending_entry() -> None:
@@ -302,6 +309,10 @@ def test_a_read_that_fails_abandons_the_order_and_halts_as_no_clock_fault() -> N
     assert "the read of the broker's clock failed" in halted.value.reason
     assert world.submits == 0 and world.clocks.reads == []
     assert world.state() is OrderState.ABANDONED
+    # The replay finds an order stopped this way by the start of its `abandoned` reason.
+    (abandoned,) = [e for e in world.entries() if isinstance(e, AbandonedEntry)]
+    name = world.orders[0].client_order_id
+    assert abandoned.reason.startswith(f"the order {name} is not sent: {CLOCK_READ_FAILED}: ")
 
 
 @pytest.mark.parametrize(
@@ -325,8 +336,16 @@ def test_a_read_the_store_refuses_is_never_judged_and_sends_nothing(
     # A store that stopped answering still leaves the order `abandoned`, which a pair needs.
     assert type(halted.value) is Halt
     assert f"the read of the broker's clock was not stored: {said}" in halted.value.reason
+    # Only an outage takes the path that tries the `abandoned` once with no page, which says
+    # what the journal shows. A refusal or an error is journaled and paged as any halt is.
+    shows = "The journal shows"
+    assert (shows in halted.value.reason) is isinstance(refusal, Outage)
     assert world.submits == 0
     assert world.state() is OrderState.ABANDONED
+    # The replay finds an order stopped this way by the start of its `abandoned` reason.
+    (abandoned,) = [e for e in world.entries() if isinstance(e, AbandonedEntry)]
+    name = world.orders[0].client_order_id
+    assert abandoned.reason.startswith(f"the order {name} is not sent: {CLOCK_READ_UNSTORED}: ")
 
 
 def test_a_path_with_nothing_to_store_the_read_sends_nothing() -> None:
@@ -504,18 +523,30 @@ def test_a_store_down_for_the_read_and_the_journal_pages_once_more_and_writes_no
     assert len(made.alarms.sent) == 2
 
 
-def test_a_slow_read_of_the_brokers_clock_is_named_in_the_halt_on_slow_passes() -> None:
+@pytest.mark.parametrize(("broker", "store"), [(8, 0), (0, 6)], ids=["slow broker", "slow store"])
+def test_a_slow_read_of_the_brokers_clock_is_named_in_the_halt_on_slow_passes(
+    broker: int, store: int
+) -> None:
+    """The halt names the broker's time and the storing's time apart, so neither is blamed."""
     world = World()
-    real = world.broker.clock
+    real_clock, real_keep = world.broker.clock, world.clocks
 
-    def slow() -> ClockRead:
-        world.clock.elapsed += 8
-        return real()
+    def clock() -> ClockRead:
+        world.clock.elapsed += broker
+        return real_clock()
 
-    world.broker.clock = slow  # type: ignore[method-assign]
+    def keep(name: str, read: ClockRead) -> BlobRef:
+        world.clock.elapsed += store
+        return real_keep(name, read)
+
+    world.broker.clock = clock  # type: ignore[method-assign]
+    world.clocks = keep  # type: ignore[assignment]
     with pytest.raises(Halt, match="were not all read in one pass") as halted:
         world.send()
-    assert "The broker's clock, read and stored, took up to 8.0 seconds" in halted.value.reason
+    assert (
+        f"The broker took up to {broker:.1f} seconds to answer its clock, and its read took up "
+        f"to {store:.1f} seconds to store"
+    ) in halted.value.reason
     assert world.submits == 0
 
 
@@ -593,9 +624,16 @@ def test_an_order_whose_last_read_failed_after_a_stored_one_is_not_replayed(why:
     ]
     with pytest.raises(ReplayUnreadable, match=f"shadow journaled {FIRST} as sending"):
         _clocks(_sent((_ref(FIRST, 1),)), records, DECIDED)
-    # An order abandoned for another reason replays on its stored read.
-    other = [SendingEntry(FIRST), AbandonedEntry(FIRST, f"the order {FIRST} is not sent: {FAULT}")]
-    assert _clocks(_sent((_ref(FIRST, 1),)), other, DECIDED) == (_ref(FIRST, 1),)
+    # An order abandoned for another reason replays on its stored read, and so does one whose
+    # reason only quotes the words, or one of another decision whose read failed.
+    earlier = order_id(CHAN, DECIDED - timedelta(days=1), 1)
+    for kept in (
+        AbandonedEntry(FIRST, f"the order {FIRST} is not sent: {FAULT}"),
+        AbandonedEntry(FIRST, f"the order {FIRST} is not sent: {FAULT}, not {why}"),
+        AbandonedEntry(earlier, f"the order {earlier} is not sent: {why}: x"),
+    ):
+        records = [SendingEntry(FIRST), kept]
+        assert _clocks(_sent((_ref(FIRST, 1),)), records, DECIDED) == (_ref(FIRST, 1),)
 
 
 def test_a_replay_reads_a_dotted_strategys_reads_and_no_other_output_named_clock() -> None:

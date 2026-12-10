@@ -1231,7 +1231,7 @@ classDiagram
         +account() CashRead
         +activities(since) RecordsRead
         +cancel(broker_order_id) Ack
-        +clock() datetime
+        +clock() ClockRead
     }
     class AlphaModel {
         <<Protocol>>

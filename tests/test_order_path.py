@@ -2075,8 +2075,12 @@ def test_7_checks_that_are_always_slow_end_by_their_deadline() -> None:
             world.clock.elapsed += 6
 
     world.store.after = after
-    halted(world, "in every pass a read was tried again, or the pass took longer than 5 seconds")
+    reason = halted(
+        world, "in every pass a read was tried again, or the pass took longer than 5 seconds"
+    )
     assert world.state() is OrderState.ABANDONED
+    # No pass reached the broker's clock, so the reason names no time of it.
+    assert "to answer its clock" not in reason
 
 
 @pytest.mark.parametrize("at", range(1, CALLS + 1))
