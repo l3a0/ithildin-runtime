@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Ithildin Environment Health</title>
+<link rel="stylesheet" href="app.css?t={token}">
+<script src="app.js?t={token}" defer></script>
+</head>
+<body>
+<header class="wrap">
+  <div class="top">
+    <h1>Ithildin Environment Health</h1>
+    <p class="sample" id="stamp">Reading the stores…</p>
+  </div>
+  <nav id="tabs" aria-label="Environments"></nav>
+</header>
+<main class="wrap" id="view" aria-live="polite"></main>
+<footer class="wrap">The store keeps every time in UTC, and the page shows each in your own time zone. Hover or focus a time to see it in UTC. A dashed "not stored yet" tag marks what no process writes today, and a dotted "outside the tool's reach" tag what is stored where this page's session cannot read. The page only reads: every action is an <code>ithildin</code> command to copy and run.</footer>
+<div class="tip" id="tip" role="tooltip"></div>
+</body>
+</html>

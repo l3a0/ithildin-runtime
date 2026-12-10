@@ -1,0 +1,244 @@
+// The page `ithildin dashboard` serves: it draws what health.json read, and works nothing out
+// a stage stores. What needs a person, and which orders the broker still owes, come from
+// health.py, where tests hold them. Every stored string is escaped before it reaches the page,
+// and no element carries an inline style or script, so the server's Content-Security-Policy
+// holds.
+'use strict';
+
+const TOKEN = new URLSearchParams(location.search).get('t') || '';
+const ICON = {ok: '✓', halt: '■', warn: '▲', wait: '…', unread: '?'};
+const WORD = {ok: 'Healthy', warn: 'Needs a look', halt: 'Halted', off: 'No account'};
+// How long a refresh may take before it is given up, and after how many missed refreshes the
+// reading on screen is marked stale.
+const TIMEOUT = 50 * 1000;
+const STALE = 2;
+let DATA = null;
+// Set while the reading on screen is older than STALE refreshes, so no verdict reads as current.
+let OLD = false;
+let NOW = new Date();
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+const utc = iso => iso.replace('T', ' ').replace('Z', ' UTC');
+function local(iso) {
+  const d = new Date(iso);
+  const o = {hour: 'numeric', minute: '2-digit', second: '2-digit'};
+  if (d.toDateString() !== NOW.toDateString()) { o.month = 'short'; o.day = 'numeric'; }
+  return d.toLocaleString(undefined, o);
+}
+function ago(iso) {
+  const s = Math.round((NOW - new Date(iso)) / 1000);
+  if (s < 60) return 'under a minute ago';
+  const m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  return d ? `${d} d ${h % 24} h ago` : h ? `${h} h ${m % 60} min ago` : `${m} min ago`;
+}
+const time = iso => iso ? `<time datetime="${esc(iso)}" data-tip="${esc(utc(iso))}" tabindex="0">${esc(local(iso))}</time>` : '<span class="empty">unknown</span>';
+const state = (s, t) => `<span class="state ${esc(s)}"><span class="dot ${esc(s)}"></span>${esc(ICON[s] || '')} ${esc(t)}</span>`;
+const gap = '<span class="gap">not stored yet</span>';
+const outside = '<span class="outside">outside the tool\'s reach</span>';
+const copy = cmd => `<div class="cmd"><code>${esc(cmd)}</code><button type="button" data-copy="${esc(cmd)}">Copy</button></div>`;
+const table = (heads, rows) => `<div class="scroll"><table class="stack"><thead><tr>${heads.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td data-l="${esc(heads[i])}">${c}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`;
+
+// The verdict as the page shows it. A stale reading keeps a halt as a halt and turns any other
+// state into a warning, so an old "Healthy" never reads as current.
+function shown(a) {
+  if (!OLD) return a.verdict;
+  const words = `${a.verdict.words}, as read at ${a.read_at}. Nothing has been read since`;
+  return {state: a.verdict.state === 'halt' ? 'halt' : 'warn', words};
+}
+function tabs(current) {
+  document.getElementById('tabs').innerHTML = DATA.environments.map(e => {
+    const s = e.accounts.map(a => a.verdict ? shown(a).state : a.unopened ? 'warn' : 'off');
+    const worst = s.includes('halt') ? 'halt' : s.includes('warn') ? 'warn' : s.includes('ok') ? 'ok' : 'off';
+    return `<a href="#${esc(e.environment)}" class="${worst}"${e.environment === current ? ' aria-current="page"' : ''}><span class="dot"></span>${esc(e.environment)}</a>`;
+  }).join('');
+}
+
+function verdict(a) {
+  const run = a.run;
+  const v = shown(a);
+  const pin = a.pin.digest;
+  const pinned = !run || run.on_pin === null ? 'not known' : run.on_pin ? 'matches the pin' : 'differs from the pin';
+  const meta = [
+    ['Account', esc(a.account)],
+    ['Deployment', esc(a.deployment)],
+    ['Newest run', run ? `${esc(run.name)}, ${esc(run.ended)}` : 'none in the last 7 days'],
+    ['Release', run && run.releases.length ? `<code>${esc(run.releases.join(', '))}</code>, ${pinned}` : 'not known'],
+    ['Pin', a.pin.state === 'stored' ? (pin ? `<code>${esc(pin)}</code>` : 'stored, and names no digest') : a.pin.state === 'unread' ? 'not read' : 'none stored'],
+    ['Journal', a.journal == null ? 'not read' : `through entry ${esc(a.journal)}`],
+    ['Read', time(a.read_at)],
+  ];
+  return `<section class="verdict ${esc(v.state)}" aria-label="Verdict"><div>${state(v.state, WORD[v.state])}<p class="big">${esc(v.words)}</p><p class="lead">${esc(a.account)} in ${esc(a.environment)}, bucket <code>${esc(a.bucket)}</code></p></div><dl class="meta">${meta.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${v}</dd>`).join('')}</dl></section>`;
+}
+
+function needs(a) {
+  const items = a.needs;
+  const body = items.length ? items.map(x => `<div class="need"><span class="sev ${esc(x.sev)}">${ICON[x.sev]} ${x.sev === 'halt' ? 'Halted' : 'Look'}</span><div><div>${esc(x.what)}</div>${x.at ? `<div class="src">${time(x.at)}, ${esc(ago(x.at))}</div>` : ''}</div>${x.command ? copy(x.command) : ''}</div>`).join('') : `<p class="empty">Nothing needs you: ${esc(shown(a).words)}.</p>`;
+  return `<div class="panel"><h2>Needs you${items.length ? ` (${items.length})` : ''}</h2>${body}<p class="src">From the kill switch, the loss stop and each strategy's off switch, each read as pulled, fired or halting where it could not be read, the open halts and the run's halt, the newest decision, the supervisor's heartbeat and monitoring's ping, the release pin, the newest run's orders and every read that failed, worst first. Each command only reads, and none is a clear, because each clear checks what this page cannot see. <code>ithildin status</code> names a fired stop's clear and each entry of a pulled switch.</p></div>`;
+}
+
+function tiles(a) {
+  const drills = a.drills.items;
+  const held = a.tiles.drills_held;
+  const halts = a.tiles.halts;
+  const stop = a.stop.state === 'not fired' && !a.stop.known ? 'not known, the journal was not read' : 'the day\'s loss itself is not stored before the close';
+  const t = [
+    {l: 'Orders in the newest run', v: a.orders.known ? a.orders.items.length : '?', s: a.orders.known ? `${a.tiles.working} waiting on the broker` : 'journal not read'},
+    {l: 'Open halts', v: halts, sev: halts ? 'halt' : 'ok', s: a.halts.missed.length ? 'a halts folder was not listed' : halts ? 'see Needs you' : 'none stand'},
+    {l: 'Loss stop', v: a.stop.state === 'fired' ? 'Fired' : a.stop.state === 'unread' ? 'Read as fired' : 'Not fired', sev: a.tiles.stop, s: stop},
+    {l: 'Drills held on the pin', v: a.drills.known && held !== null ? `${held} of ${drills.length}` : '?', s: held !== null ? 'each drill\'s newest record' : a.pin.state === 'unread' ? 'the pin was not read' : a.pin.state === 'none' ? 'no pin is stored' : 'the pin names no digest'},
+  ];
+  return `<div class="panel"><h2>Key figures</h2><div class="tiles">${t.map(x => `<div class="tile"><div class="l">${esc(x.l)}</div><div class="fig-n">${esc(x.v)}</div><div class="s">${x.sev ? `<span class="sev ${x.sev}">${ICON[x.sev]}</span> ` : ''}${esc(x.s)}</div></div>`).join('')}</div></div>`;
+}
+
+function grid(a) {
+  const run = a.run;
+  if (!run) return '<div class="panel"><h2>The newest run</h2><p class="empty">No run of this deployment in the last 7 days.</p></div>';
+  const cols = run.decisions.length;
+  let h = `<div class="grid" data-cols="${cols}"><div></div>${run.decisions.map(d => `<div class="h" data-tip="${esc(utc(d.at))}" tabindex="0">${esc(local(d.at))}</div>`).join('')}`;
+  for (const stage of run.stages) {
+    h += `<div class="status-row">${esc(stage)}</div>`;
+    for (const d of run.decisions) {
+      const c = d.cells[stage];
+      const s = !c ? 'wait' : c.state;
+      const tip = !c ? 'No result stored' : c.state === 'ok' ? 'Stored, no halt' : c.state === 'halt' ? `Halted: ${c.reason}. ${c.command}` : 'Its result could not be read';
+      h += `<div class="cell c-${esc(s)}" data-tip="${esc(tip)}" tabindex="0">${esc(ICON[s] || '')}</div>`;
+    }
+  }
+  h += '<div class="status-row">monitoring status</div>';
+  for (const d of run.decisions) {
+    const s = d.status.state === 'none' ? 'wait' : d.status.state;
+    const tip = d.status.state === 'none' ? 'Monitoring has stored no status yet' : d.status.state === 'ok' ? 'Succeeded' : d.status.state === 'halt' ? `Halted at ${d.status.halted.join(', ')}` : 'Its status could not be read';
+    h += `<div class="cell c-${esc(s)}" data-tip="${esc(tip)}" tabindex="0">${esc(ICON[s] || '')}</div>`;
+  }
+  h += '</div>';
+  const plan = run.plan ? 'its plan is stored' : 'no plan is stored';
+  return `<div class="panel"><h2>Run ${esc(run.name)}, decision by stage</h2>${h}<div class="key"><span>${state('ok', 'Stored')}</span><span>${state('halt', 'Halted')}</span><span>${state('wait', 'Not yet')}</span><span>${state('unread', 'Not read')}</span></div><p class="src">Each cell is the stage's stored result for that decision, and the last row monitoring's stored status of it. The run ${esc(run.ended)}, and ${plan}.</p></div>`;
+}
+
+function checks(a) {
+  const b = a.beats;
+  const ping = !b.ping ? 'none in the last 24 hours' : b.ping.unread ? 'not read' : `${b.ping.at ? `${time(b.ping.at)}, ${esc(ago(b.ping.at))}` : esc(`at ${b.ping.as_stored}, which names no zone`)}${b.ping.withheld ? ', ping withheld' : ''}`;
+  const load = !a.load.known ? 'not listed' : a.load.items.length ? esc(a.load.items.map(c => `${c.parameter} reached its ${c.level} level`).join('; ')) : 'no level claimed';
+  const rows = [
+    ['Supervisor\'s last heartbeat', !b.supervisor ? 'none in the last 24 hours' : b.supervisor.unread ? 'not read' : `${time(b.supervisor.at)}, ${esc(ago(b.supervisor.at))}`],
+    ['Monitoring\'s newest ping record', ping],
+    ['The newest run\'s plan', a.run ? (a.run.plan ? 'stored' : 'not stored') : 'no run'],
+    ['Load levels monitoring claimed', load],
+  ];
+  const out = a.outside.map(o => `<li>${esc(o)} ${outside}</li>`).join('');
+  return `<div class="panel"><h2>Health checks</h2><div class="list">${rows.map(([k, v]) => `<span>${esc(k)}</span><span class="v">${v}</span>`).join('')}</div><details><summary>What this page cannot read</summary><ul>${out}</ul></details><p class="src">From the heartbeats folder and the run's plan. The owner's confirmations of the push and the email are in the drills panel.</p></div>`;
+}
+
+function notes(a) {
+  const p = a.pages;
+  const rows = p.items.map(n => [time(n.claimed_at), esc(n.reason), esc(n.section), state(n.sent ? 'ok' : 'warn', n.sent ? 'Sent' : 'Claimed, no sent record')]);
+  const body = !p.known ? '<p class="empty">The page claims could not be listed.</p>' : rows.length ? table(['Claimed', 'What it said', 'Section', 'Sent'], rows) : '<p class="empty">Monitoring claimed no page in the newest run.</p>';
+  return `<div class="panel"><h2>Notifications sent</h2>${body}<p class="src">Monitoring's page claims in the newest run. Every other process's alarm goes through the forwarder on the host and leaves nothing in the store ${outside}. Whether a page was delivered or opened ${gap}</p></div>`;
+}
+
+function orders(a) {
+  const o = a.orders;
+  if (!o.known) return '<div class="panel"><h2>Orders in the newest run</h2><p class="empty">The journal could not be read.</p></div>';
+  const rows = o.items.map(x => [time(x.sent_at), esc(x.strategy), esc(x.instrument), `<span class="nowrap">${esc(x.qty)}</span>`, esc(`${x.type} ${x.time_in_force}`), state(x.state === 'Filled' ? 'ok' : x.working ? 'warn' : x.state === 'Intended' || x.state === 'Approved' ? 'wait' : 'off', x.state), esc(x.filled)]);
+  const by = a.tiles.by_state.map(([k, n]) => `${n} ${k}`).join(', ');
+  return `<div class="panel"><h2>Orders in the newest run</h2>${rows.length ? `<p>${esc(by)}</p>` + table(['Sent', 'Strategy', 'Instrument', 'Qty', 'Type', 'State', 'Filled'], rows) : '<p class="empty">No order in the newest run.</p>'}<p class="src">From the journal, in the order their intents were journaled. Slippage against the decision's quote ${gap}</p></div>`;
+}
+
+function stops(a) {
+  const s = a.switch, st = a.stop, l = a.lease;
+  const rows = [
+    ['Kill switch', s.state === 'pulled' ? state('halt', 'Pulled') : s.state === 'unread' ? state('unread', 'Not read, read as pulled') : state('ok', 'Not pulled')],
+    ...a.strategies.map(x => [`Strategy ${x.strategy}`, x.state === 'on' ? state('ok', 'On') : x.state === 'off' ? state('halt', 'Switched off') : state('unread', 'Not read, read as halting')]),
+    ['Loss stop', st.state === 'fired' ? state('halt', 'Fired') : st.state === 'unread' ? state('unread', 'Not read, read as fired') : st.known ? state('ok', 'Not fired') : state('warn', 'No blob stored, and whether a firing stands is not known')],
+    ['Lease', l.state === 'held' ? esc(`held, run ${l.run}, restart count ${l.restart_count}`) : l.state === 'unread' ? state('unread', 'Not read') : esc(l.state)],
+  ];
+  const open = a.halts.open.length ? table(['Id', 'Kind', 'Why', 'Stored'], a.halts.open.map(h => [`<code>${esc(h.id)}</code>`, esc(h.kind), esc(h.reason), time(h.at)])) : '<p class="empty">None open.</p>';
+  return `<div class="panel"><h2>Halts, stops and switches</h2><div class="list">${rows.map(([k, v]) => `<span>${esc(k)}</span><span class="v">${v}</span>`).join('')}</div><h2 class="next">Open halts</h2>${open}<p class="src">From the kill switch's entries, each strategy's off switch, the loss stop, the lease and the halts folders, read as execution reads them. The last sort's outcome for a strategy switched off ${gap}</p></div>`;
+}
+
+function drills(a) {
+  const d = a.drills;
+  if (!d.known) return '<div class="panel"><h2>Drills</h2><p class="empty">The drill records could not be listed.</p></div>';
+  const yn = v => v === true ? 'arrived' : v === false ? 'missing' : 'none sent';
+  const rows = d.items.map(x => [esc(x.row), esc(x.gate), esc(x.session), state(x.held ? 'ok' : 'halt', x.held ? 'Held' : 'Failed'), x.on_pin === null ? 'not known' : x.on_pin ? 'the pin\'s' : 'another', esc(yn(x.push)), esc(yn(x.email)), `${time(x.at)}, ${esc(ago(x.at))}`]);
+  return `<div class="panel"><h2>Drills</h2>${rows.length ? table(['Drill', 'Gate', 'Session', 'Outcome', 'Digest', 'Push', 'Email', 'Recorded'], rows) : '<p class="empty">No drill record of this deployment.</p>'}<p class="src">Each drill's newest record. Whether a record counts toward a gate is the gate's rule, which no code reads yet, so the page shows the record's age and marks none expired. The next gate's rows with no passing record ${gap}</p></div>`;
+}
+
+function render() {
+  if (!DATA) return;
+  const names = DATA.environments.map(e => e.environment);
+  const k = names.includes(location.hash.slice(1)) ? location.hash.slice(1) : names[0];
+  tabs(k);
+  const env = DATA.environments.find(e => e.environment === k);
+  let h = '';
+  for (const a of env.accounts) {
+    if (a.account === null) {
+      h += `<section class="verdict off" aria-label="Verdict"><div>${state('off', 'No account')}<p class="big">No ${esc(env.environment)} account</p><p class="lead">The tool's table of accounts names none here, so nothing reaches it.</p></div></section>`;
+    } else if (a.unopened) {
+      h += `<section class="verdict warn" aria-label="Verdict"><div>${state('warn', 'Not reached')}<p class="big">${esc(a.account)} was not read</p><p class="lead">${esc(a.unopened)}</p></div></section>`;
+    } else {
+      h += verdict(a) + `<div class="row2">${needs(a)}${tiles(a)}</div>` + grid(a) + `<div class="row2">${checks(a)}${notes(a)}</div>` + orders(a) + `<div class="row2">${stops(a)}${drills(a)}</div><div class="panel"><h2>Not stored yet</h2><p>${esc(a.not_stored)} ${gap}</p></div>`;
+    }
+  }
+  const view = document.getElementById('view');
+  view.innerHTML = h;
+  // Column widths are set through the DOM, which the content policy allows where an inline
+  // style attribute is refused.
+  for (const g of view.querySelectorAll('.grid')) g.style.gridTemplateColumns = `max-content repeat(${g.dataset.cols}, minmax(44px, 1fr))`;
+}
+
+// Whether the reading on screen is older than STALE refreshes, marking the page so if it is.
+function age() {
+  const old = Boolean(DATA) && Date.now() - new Date(DATA.read_at) > STALE * (DATA.refresh || 60) * 1000;
+  document.body.classList.toggle('stale', old);
+  if (old !== OLD) {
+    OLD = old;
+    render();
+  }
+  return old;
+}
+setInterval(age, 5000);
+
+async function refresh() {
+  const stop = new AbortController();
+  const late = setTimeout(() => stop.abort(), TIMEOUT);
+  try {
+    const answer = await fetch(`health.json?t=${encodeURIComponent(TOKEN)}`, {cache: 'no-store', signal: stop.signal});
+    if (!answer.ok) throw new Error(`the server answered ${answer.status}`);
+    DATA = await answer.json();
+    NOW = new Date();
+    document.getElementById('stamp').innerHTML = `Read ${time(DATA.read_at)}, again every ${esc(DATA.refresh)} seconds. Times in ${esc(Intl.DateTimeFormat().resolvedOptions().timeZone)}.`;
+    // A fresh reading clears the stale mark, and one older than the bound keeps it.
+    age();
+    render();
+  } catch (error) {
+    const why = error.name === 'AbortError' ? `no answer in ${TIMEOUT / 1000} seconds` : error.message;
+    const old = age();
+    document.getElementById('stamp').textContent = DATA ? `The last refresh failed: ${why}. The page shows the reading of ${DATA.read_at}${old ? ', which is stale' : ''}.` : `The first refresh failed: ${why}.`;
+  } finally {
+    clearTimeout(late);
+    setTimeout(refresh, ((DATA && DATA.refresh) || 60) * 1000);
+  }
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('button[data-copy]');
+  if (!b) return;
+  navigator.clipboard.writeText(b.dataset.copy).then(() => { b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy'; }, 1500); });
+});
+const tip = () => document.getElementById('tip');
+function show(e) {
+  const el = e.target.closest('[data-tip]');
+  if (!el) return;
+  const t = tip(); const r = el.getBoundingClientRect();
+  t.textContent = el.dataset.tip; t.style.display = 'block';
+  t.style.left = `${Math.min(r.left, innerWidth - 290)}px`; t.style.top = `${r.bottom + 6}px`;
+}
+const hide = () => { tip().style.display = 'none'; };
+document.addEventListener('mouseover', show);
+document.addEventListener('focusin', show);
+document.addEventListener('mouseout', hide);
+document.addEventListener('focusout', hide);
+addEventListener('scroll', hide, {passive: true});
+addEventListener('hashchange', render);
+document.addEventListener('DOMContentLoaded', refresh);
