@@ -1428,6 +1428,14 @@ def test_a_list_that_fills_one_page_exactly_measures_nothing(
     )
 
 
+@pytest.mark.parametrize("name", ["orders", "activities"])
+def test_a_read_in_pages_that_takes_two_pages_measures_the_list(monkeypatch, name) -> None:
+    """A read in pages that holds more rows than one page paged, though the whole read fits."""
+    code, found = _paging(monkeypatch, name, (["a", "b", "c", "d"], True), SAME, page=3)
+    assert code == 1 and (found["same"], found["measured"]) == (False, True)
+    assert found["said"] == "4 rows in pages of 3 and 3 read whole, not the same"
+
+
 MANY = [str(n) for n in range(250)]
 
 

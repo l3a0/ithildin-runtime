@@ -764,7 +764,7 @@ def _compared(
        requests than `page` did. Where the whole read was cut short, the list's length
        is unknown, so it names none, and a list of one row or none fits in one page of
        any size, so it names none either.
-    4. Otherwise the two are compared, and a list that fits in one page measures nothing.
+    4. Otherwise the two are compared, and two reads that each fit in one page measure nothing.
     """
     said = f"{len(rows)} rows in pages of {page} and {len(all_rows)} read whole"
     paged_twice, whole_twice = _twice(rows), _twice(all_rows)
@@ -824,7 +824,7 @@ def _compared(
             False,
         )
     same = rows == all_rows
-    measured = len(all_rows) > page
+    measured = max(len(rows), len(all_rows)) > page
     said += f", {'the same' if same else 'not the same'}"
     if not measured:
         said += f", and {page} rows a page reads them in one page, which measures nothing"

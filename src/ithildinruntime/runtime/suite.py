@@ -28,7 +28,7 @@ stops it nor loses what it found:
 3. **`pages`**, after the session's read after the close, reads the
    account's orders and activities with pages of `--page` rows, 1 unless
    given, and once with whole pages, and compares the rows. A list counts only
-   where both its reads are whole and the account holds more rows than one
+   where both its reads are whole and either read holds more rows than one
    small page, or where its rows already show a difference. A difference holds
    whatever else the read says: an id that either read holds twice, or rows a
    read cut short kept that are not the first rows of the other read. The
