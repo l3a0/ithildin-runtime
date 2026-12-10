@@ -377,6 +377,7 @@ def test_on_shadow_a_promotion_record_admits_a_release_as_the_vms_start_check_do
 
 CURE = "Tell the owner, and write no record by hand, because the VM's start check would accept it"
 PROMOTION = f"release/promotions/{DIGEST}.json"
+DEPLOY = deploy_record_key(DIGEST)
 
 
 @pytest.mark.parametrize(
@@ -425,19 +426,36 @@ def test_a_deploy_record_naming_no_commit_refuses_beside_a_good_promotion_record
     store = Memory()
     promoted(store)
     put(store, deploy_record_key(DIGEST), json.dumps({"digest": DIGEST}).encode())
-    with pytest.raises(
-        Refused, match="the deploy record of the pin at release/deploys/.* names no"
-    ):
+    with pytest.raises(Refused) as refused:
         check(store, PAPER, ["clear"], Hub(), NOW)
+    assert str(refused.value) == f"the deploy record of the pin at {DEPLOY} names no commit. {CURE}"
 
 
-def test_a_deploy_record_naming_another_digest_refuses_beside_a_good_promotion_record() -> None:
+@pytest.mark.parametrize(
+    ("record", "wrong"),
+    [
+        ({"digest": OLD, "commit": COMMIT}, "names another digest or none"),
+        ([COMMIT], "is not a JSON object"),
+    ],
+)
+def test_a_wrong_deploy_record_refuses_beside_a_good_promotion_record(
+    record: object, wrong: str
+) -> None:
     store = Memory()
     promoted(store)
-    other = {"digest": OLD, "commit": COMMIT}
-    put(store, deploy_record_key(DIGEST), json.dumps(other).encode())
-    with pytest.raises(Refused, match="the deploy record of the pin at .* names another digest"):
+    put(store, deploy_record_key(DIGEST), json.dumps(record).encode())
+    with pytest.raises(Refused) as refused:
         check(store, PAPER, ["clear"], Hub(), NOW)
+    assert str(refused.value) == f"the deploy record of the pin at {DEPLOY} {wrong}. {CURE}"
+
+
+def test_the_pins_own_refusal_names_no_record_cure() -> None:
+    store = Memory()
+    promoted(store)
+    put(store, release_pin_key(), b"[1]")
+    with pytest.raises(Refused) as refused:
+        check(store, PAPER, ["clear"], Hub(), NOW)
+    assert str(refused.value) == f"the pin at {release_pin_key()} is not a JSON object"
 
 
 @pytest.mark.parametrize(

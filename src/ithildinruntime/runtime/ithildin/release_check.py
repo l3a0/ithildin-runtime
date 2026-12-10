@@ -21,8 +21,9 @@ and refuses unless each passes.
    promotion record second, in the order the VM's start check in
    `host/ithildin_provision.py` reads them, so it never asks which environment an
    account is in, and the commit it compares is the one the record that let the
-   digest run names. A digest with neither record, or whose record names another
-   digest or no commit, is refused, as the start check refuses the first two.
+   digest run names. A digest with neither record, or whose record is not a JSON
+   object or names another digest, no digest or no commit, is refused, as the
+   start check refuses all but the last.
    The host's script imports nothing from this package, so it keeps its own copy
    of this order, as it does of the digest's pattern.
 3. **The commit that first reads the kind.** `core.READERS` names the pull
