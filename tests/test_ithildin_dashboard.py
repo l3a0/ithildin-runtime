@@ -510,7 +510,7 @@ def test_the_heartbeat_and_ping_lines_read_exactly_the_last_24_hours() -> None:
     assert got["beats"]["ping"]["at"] == iso(new)
 
 
-def test_a_pin_or_start_that_names_no_digest_needs_a_look_since_every_clear_refuses() -> None:
+def test_a_pin_that_names_no_digest_needs_a_look_since_every_clear_refuses() -> None:
     store, _ = base()
     put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
     beat = NOW - timedelta(seconds=30)
@@ -526,7 +526,7 @@ def test_a_pin_or_start_that_names_no_digest_needs_a_look_since_every_clear_refu
         (
             None,
             "No release is pinned, so every clear and the next session's start refuse until a "
-            "deploy pins one",
+            "deploy or a promotion pins one",
         ),
     )
     for pin, words in cases:
@@ -544,17 +544,6 @@ def test_a_pin_or_start_that_names_no_digest_needs_a_look_since_every_clear_refu
     )
     assert got["verdict"] == {"state": "warn", "words": "Some reads failed"}
     assert not [n for n in got["needs"] if "pinned" in n["what"] or "pin names" in n["what"]]
-    # A start of the open run that names no digest refuses every clear too.
-    odd = SupervisorStart(1, "shadow", RUN, "boot1", 1, "latest", NOW)
-    put(store, supervisor_start_key("shadow", RUN, "boot1", 1), encode(odd))
-    words = (
-        f"A supervisor start of run {RUN} names no release digest, so every clear refuses. "
-        "Only a hand write leaves a start so, so tell the owner"
-    )
-    assert shown(store)["verdict"] == {"state": "warn", "words": words}
-    # Once the run stopped cleanly, a clear no longer reads its starts.
-    put(store, f"runs/shadow/{RUN}/stop.json", b"{}")
-    assert shown(store)["verdict"] == {"state": "ok", "words": "Session ended"}
 
 
 def test_a_run_that_stopped_cleanly_reads_as_ended() -> None:
@@ -614,8 +603,6 @@ def test_the_verdict_names_the_worst_of_two(worse: str, better: str) -> None:
                 "ended": "open",
                 "decisions": [],
                 "caps": [],
-                "releases": [],
-                "explained": True,
             },
             "silent": None,
         }

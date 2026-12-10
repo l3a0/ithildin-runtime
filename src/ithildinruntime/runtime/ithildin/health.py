@@ -682,8 +682,8 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
         warn.append(_need(shown["silent"], status))
     refused = _clears_refuse(shown)
     if refused is not None:
-        # `status` only repeats the value, and the runbook's row for a pin with no digest says
-        # what to do, so this copies nothing.
+        # `status` only repeats the value, and the warning's own words say what to do, so this
+        # copies nothing.
         warn.append(_need(refused))
     for s in shown["strategies"]:
         if s["state"] == "off":
@@ -703,35 +703,24 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
 
 
 def _clears_refuse(shown: Mapping[str, Any]) -> str | None:
-    """Why every clear refuses on the release, or `None` where nothing the page read says so.
+    """Why every clear refuses on the pin, or `None` where the pin names a digest or was not read.
 
-    Every clear first checks the pin, and each supervisor start of a run from
-    yesterday on that stored no clean stop, and refuses one that names no
-    digest. The host refuses such a pin at the next session's start too. A pin
-    that was not read is among the failed reads already. A start's record that
-    names no digest is read only on the newest run.
+    Every clear first checks the pin and refuses one that is missing or names
+    no digest, and the host refuses it at the next session's start too. A pin
+    that was not read is among the failed reads already. A clear also refuses
+    on a supervisor start that names no digest, and names that start itself,
+    so the page leaves that to the clear rather than copy which runs it reads.
     """
     pin = shown["pin"]
     if pin["state"] == "none":
         return (
             "No release is pinned, so every clear and the next session's start refuse until a "
-            "deploy pins one"
+            "deploy or a promotion pins one"
         )
     if pin["state"] == "stored" and pin["digest"] is None:
         return (
             "The pin names no release digest, so every clear and the next session's start "
             "refuse. Only a hand write leaves a pin so, so tell the owner"
-        )
-    run = shown["run"]
-    if (
-        run is not None
-        and run["explained"]
-        and run["ended"] != "stopped cleanly"
-        and not all(is_digest(r) for r in run["releases"])
-    ):
-        return (
-            f"A supervisor start of run {run['name']} names no release digest, so every clear "
-            "refuses. Only a hand write leaves a start so, so tell the owner"
         )
     return None
 
