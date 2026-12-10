@@ -3109,7 +3109,7 @@ class OrderPath:
         shared, name = self._shared, cleared.name
         tries = shared.patience.tries(self._report, cleared.last.at)
         # The longest the broker took to answer its clock, and the longest its read took to
-        # store, on any pass, which a halt on passes too slow names apart.
+        # store, on any pass that read the clock, which a halt on passes too slow names apart.
         answer = store = None
         while True:
             tries.waited, began = False, shared.clock.monotonic()

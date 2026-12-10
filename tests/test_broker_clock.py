@@ -536,14 +536,15 @@ def test_a_store_down_for_the_read_and_the_journal_pages_once_more_and_writes_no
 def test_a_slow_read_of_the_brokers_clock_is_named_in_the_halt_on_slow_passes(
     broker: tuple[int, ...], store: tuple[int, ...]
 ) -> None:
-    """The halt names the longest broker's time and storing's time apart, over every pass.
+    """The halt names the longest broker's and storing's times apart, on any pass that read it.
 
-    The lease's renewal takes a second on each pass, which neither figure counts.
+    The lease's renewal takes half a second on each pass, and so does the first check the pass reads
+    before it. Neither figure counts them.
     """
     world = World()
     lease = account_lease_key(WORLD_ACCOUNT)
     real_clock, real_keep = world.broker.clock, world.clocks
-    passes = {"clock": 0, "keep": 0}
+    passes = {"clock": 0, "keep": 0, "checked": 0}
 
     def took(seconds: tuple[int, ...], what: str) -> None:
         world.clock.elapsed += seconds[min(passes[what], len(seconds) - 1)]
@@ -561,8 +562,10 @@ def test_a_slow_read_of_the_brokers_clock_is_named_in_the_halt_on_slow_passes(
     world.clocks = keep  # type: ignore[assignment]
 
     def renewing(n: int, op: str, key: str) -> None:
-        if key == lease:
-            world.clock.elapsed += 1
+        if key == lease or passes["checked"] == passes["clock"]:
+            world.clock.elapsed += 0.5
+        if key != lease and passes["checked"] == passes["clock"]:
+            passes["checked"] += 1
 
     world.store.before = renewing
     with pytest.raises(Halt, match="were not all read in one pass") as halted:
