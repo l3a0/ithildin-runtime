@@ -36,10 +36,12 @@ under each prefix of the runtime's bucket" does not name for it, one class of ch
 8. `RefuseAccessPoints`: creating an access point in the account. A request through one names
    the access point rather than the bucket, so it would pass every statement above.
 9. `RefuseChangingTheJournalsWriters`: changing the monitoring or supervisor role, whose
-   trust policy, rewritten, would hand someone the journal's write. Every refusal here holds
-   only while the broker key's policy stays attached too, because it alone guards some of the
-   principals these refusals spare, the owner's role among them, and the roles others act
-   through. `test_every_spared_writer_is_guarded_against_iam_changes` names each one.
+   trust policy, rewritten, would hand someone the journal's write. Every refusal in this
+   policy holds only while the broker key's policy stays attached too, because it alone guards
+   some of the principals these refusals spare, the owner's role among them, and the roles
+   others act through. `test_every_spared_writer_is_guarded_against_iam_changes` names each
+   principal these refusals spare, and tests/test_service_control_policies.py holds the VM's
+   role that every component role trusts.
 
 Once #647 builds the operator's principal, it joins the journal's writers and the override's
 statement. Before it is spared the deletes of the switch, the loss stop and an off switch,
@@ -199,6 +201,7 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
         key(environment, f"accounts/{account}/releases/{SHA}.json"),
         key(environment, f"accounts/{account}/releases/x"),
         key(environment, "accounts/other/caps.json"),
+        key(environment, f"accounts/other/releases/{SHA}.json"),
     ]
     overrides = [
         key(environment, f"accounts/{account}/overrides/{SHA}.json"),

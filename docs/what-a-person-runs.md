@@ -1678,7 +1678,7 @@ Every attach, change and re-attach below runs these five steps, so one procedure
 Each account on shadow and paper is to hold two of these policies, and test the first alone.
 
 1. `broker-key`, from `infra/organization/<e>.json`, refuses the broker key to all but the environment's execution role.
-2. `protected-stores`, from `infra/organization/protected-stores/<e>.json`, refuses changes to the runtime bucket's journal, controls and settings to every principal of the account but the journal's writers and the owner. One that refuses too much refuses execution or the supervisor a journal write, and the account halts.
+2. `protected-stores`, from `infra/organization/protected-stores/<e>.json`, refuses changes to the runtime bucket's journal, controls and settings to every principal of the account but the owner, and spares the journal's writers only their journal writes. One that refuses too much refuses execution or the supervisor a journal write, and the account halts.
 
 The drills and holds in [Attach each account's service control policy](#attach-each-accounts-service-control-policy) and [Change an account's service control policy](#change-an-accounts-service-control-policy), and the steps in [Detach a policy that refuses too much](#detach-a-policy-that-refuses-too-much), cover `broker-key` alone. So no account takes `protected-stores` yet, and step 1 stops on it. [#656](https://github.com/l3a0/ithildin-runtime/issues/656) holds the rest: a drill that shows each writer still writes its keys, and the change and detach steps for this policy.
 

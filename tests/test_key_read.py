@@ -1767,7 +1767,7 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert 'protected-stores) file="protected-stores-$e.json";' in lines[1]
     # The policy binds only its own account's principals, so the page and the policy's
     # description say so.
-    assert "to every principal of the account but the journal's writers and the owner" in put
+    assert "to every principal of the account but the owner, and spares the journal's" in put
     assert "to all in the account but their writers" in lines[1]
     assert (
         'curl -fsSL "https://raw.githubusercontent.com/l3a0/ithildin-runtime/$(cat "$HOME/commit")'
