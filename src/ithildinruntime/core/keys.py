@@ -86,6 +86,8 @@ __all__ = [
     "suite_record_key",
     "restart_key",
     "result_key",
+    "run_cap_key",
+    "run_caps_prefix",
     "run_halt_key",
     "run_part",
     "run_stop_key",
@@ -101,6 +103,7 @@ __all__ = [
     "timestamp_part",
     "utc_time_part",
     "valuation_key",
+    "wait_halt_key",
 ]
 
 # A part that sits beside another inside one segment, joined by `-`, holds no
@@ -299,6 +302,16 @@ def run_halt_key(deployment: str, run: str) -> str:
     return f"{_run_prefix(deployment, run)}/halt.json"
 
 
+def run_caps_prefix(deployment: str, run: str) -> str:
+    """The folder of a run's restart cap records, which the host writes and a reader lists."""
+    return f"{_run_prefix(deployment, run)}/caps/"
+
+
+def run_cap_key(deployment: str, run: str, component: str) -> str:
+    """One component's restart cap record in a run, which host/ithildin_host.py writes once."""
+    return f"{run_caps_prefix(deployment, run)}{_word(component, 'component')}.json"
+
+
 def drill_faults_key(deployment: str, run: str) -> str:
     """The faults a drill hands shadow's simulated broker for one run, which the owner writes."""
     return f"{_run_prefix(deployment, run)}/drills/faults.json"
@@ -457,6 +470,16 @@ def takeover_key(deployment: str, run: str, at: datetime, attempt: int = 1) -> s
 
 def claim_key(deployment: str, run: str, decision_at: datetime) -> str:
     return capture_claim_key(deployment, run, decision_at, SEND_STAGE)
+
+
+def wait_halt_key(deployment: str, run: str, decision_at: datetime) -> str:
+    """The halt an execution instance stores while it waits on another's claim on a send.
+
+    It sits beside the send stage's result, and holds a decision result whose
+    halt names each blob the waiting process holds that S3 has not stored, such
+    as a fired loss stop's. The supervisor's stop waits for each of them.
+    """
+    return f"{_stage_prefix(deployment, run, decision_at, SEND_STAGE)}/wait-halt.json"
 
 
 def capture_claim_key(

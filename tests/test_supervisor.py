@@ -78,6 +78,7 @@ from ithildinruntime.core import (
     supervisor_start_key,
     to_utc,
     utc_time_part,
+    wait_halt_key,
 )
 from ithildinruntime.core.broker_step import NO_SITE, pair_step
 from ithildinruntime.core.strategy import STRATEGIES
@@ -114,6 +115,7 @@ from ithildinruntime.runtime.supervisor.deadline import (
     past_deadline,
 )
 from ithildinruntime.runtime.supervisor.hold import CAUSE, COMPONENT
+from ithildinruntime.runtime.supervisor.marks import Marks
 from tests.support.journals import (
     ACCOUNT,
     AT,
@@ -424,7 +426,33 @@ class _RefusesTheStop(FolderStore):
 
 
 def _fired_unstored(world: World) -> tuple[str, bytes]:
-    """A loss stop whose firing S3 refuses, and the send stage's halt that names it.
+    """A loss stop whose firing S3 refuses, and the send stage's halt that names it."""
+    key, firing, halt = _unstored_firing(world)
+    world.results(stages=BUT_SEND)
+    world.result(TODAY.isoformat(), DECIDED[TODAY], "execution/send", halt)
+    return key, firing
+
+
+def _waited(world: World, halt: HaltRecord, at: datetime = DECIDED[TODAY]) -> str:
+    """Store the halt an instance waiting on today's send at `at` stored beside its result."""
+    key = wait_halt_key(DEPLOYMENT, TODAY.isoformat(), at)
+    header = BlobHeader(
+        format=1,
+        deployment=DEPLOYMENT,
+        run=TODAY.isoformat(),
+        stage="execution/send",
+        kind="capturing",
+        decision_at=at,
+        inputs={},
+        release=RELEASE,
+        config_hashes={CHAN: "0" * 64},
+    )
+    world.put(key, encode(DecisionResult(header, (), halt)))
+    return key
+
+
+def _unstored_firing(world: World) -> tuple[str, bytes, HaltRecord]:
+    """A loss stop whose firing S3 refuses, and a halt that names it.
 
     The firing is written as the latch writes it, through `hold_create`, so the
     halt names it as `Storage.halt_record` does for every halt after it.
@@ -449,9 +477,7 @@ def _fired_unstored(world: World) -> tuple[str, bytes]:
     assert halt.unstored == (BlobRef(loss_stop_key(ACCOUNT), sha256_of(firing)),)
     world.lines.truncate(0)
     world.lines.seek(0)
-    world.results(stages=BUT_SEND)
-    world.result(TODAY.isoformat(), DECIDED[TODAY], "execution/send", halt)
-    return loss_stop_key(ACCOUNT), firing
+    return loss_stop_key(ACCOUNT), firing, halt
 
 
 def test_the_stop_waits_for_a_loss_stop_a_halt_names_until_storage_holds_it(world: World) -> None:
@@ -561,6 +587,226 @@ def test_a_result_that_cannot_be_read_on_one_tick_and_reads_on_the_next_lets_the
     outcome = world.supervisor().run(TODAY)
     assert outcome.code == EXIT_STOPPED, outcome.line
     assert len(gets) > 1 and world.ticks == 1 and _stop_of(world) is not None
+
+
+def test_the_stop_waits_for_a_firing_a_waiting_instances_halt_names_until_storage_holds_it(
+    world: World,
+) -> None:
+    """The runner's send result stands clean, and the instance that waited holds the firing."""
+    world.opened()
+    world.ran()
+    key, firing, halt = _unstored_firing(world)
+    world.results()
+    _waited(world, halt)
+    world.timer.at = CLOSE
+    landed = []
+
+    def tick(w: World) -> None:
+        # The waiting process stores the firing forty minutes past the close, after the thirty
+        # the outcome match makes the stop wait anyway.
+        if w.timer.at >= CLOSE + timedelta(minutes=40) and not landed:
+            assert _stop_of(w) is None
+            w.put(key, firing)
+            landed.append(w.timer.at)
+
+    world.on_tick = tick
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert landed, "the stop was stored before the firing landed"
+    stop = _stop_of(world)
+    assert stop is not None and stop.stopped_at >= landed[0]
+    assert world.alarms() == []
+
+
+def test_a_waiting_instances_halt_that_lands_after_its_send_result_was_read_still_holds_the_stop(
+    world: World,
+) -> None:
+    """It is written while the runner sends, so it can land after the runner's result."""
+    world.opened()
+    world.ran()
+    key, firing, halt = _unstored_firing(world)
+    world.results()
+    world.timer.at = CLOSE - timedelta(minutes=30)
+    waited = []
+
+    def tick(w: World) -> None:
+        # Every result was read on the first tick, and the halt lands at the close.
+        if w.timer.at >= CLOSE and not waited:
+            waited.append(_waited(w, halt))
+
+    world.on_tick = tick
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    assert waited and _stop_of(world) is None
+    (alarm,) = world.alarms()
+    assert f"{key} with SHA-256 {sha256_of(firing)}" in alarm
+    assert (
+        "which the halt the instance waiting on execution/send at 2026-10-02T19:40Z stored" in alarm
+    )
+    assert "has no result for" not in alarm
+
+
+def test_a_waiting_instances_halt_that_cannot_be_read_is_read_again_on_every_tick(
+    world: World,
+) -> None:
+    """Its unread state keeps the stop out, so a read made only once nothing else does would
+    never come again."""
+    world.opened()
+    world.ran()
+    world.results()
+    key = wait_halt_key(DEPLOYMENT, TODAY.isoformat(), DECIDED[TODAY])
+    world.put(key, b"{}")
+    world.timer.at = CLOSE
+    fixed = []
+
+    def tick(w: World) -> None:
+        if w.timer.at >= CLOSE + timedelta(minutes=40) and not fixed:
+            assert _stop_of(w) is None
+            _waited(w, HaltRecord("a test", None, (), (), ()))
+            fixed.append(w.timer.at)
+
+    world.on_tick = tick
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    stop = _stop_of(world)
+    assert fixed and stop is not None and stop.stopped_at >= fixed[0]
+
+
+def test_a_waiting_instances_halt_that_never_reads_stalls_naming_it(world: World) -> None:
+    world.opened()
+    world.ran()
+    world.results()
+    world.put(wait_halt_key(DEPLOYMENT, TODAY.isoformat(), DECIDED[TODAY]), b"{}")
+    world.timer.at = CLOSE
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    (alarm,) = world.alarms()
+    key = wait_halt_key(DEPLOYMENT, TODAY.isoformat(), DECIDED[TODAY])
+    assert (
+        f"{key}, where the instance waiting on execution/send at 2026-10-02T19:40Z may have "
+        f"stored a halt, which cannot be read: {key} holds no decision result the codec reads"
+        in alarm
+    ), alarm
+
+
+def test_a_restart_stalls_on_an_unreadable_waiting_halt_and_stores_the_stop_once_it_is_gone(
+    world: World,
+) -> None:
+    """A waiting halt the codec refuses stalls every restart, and once its key reads as missing a
+    restart stores the stop, as the stall row in halts-and-drills.md tells a person."""
+    from zoneinfo import ZoneInfo
+
+    from ithildinruntime.runtime.entry import trading_day
+
+    new_york = ZoneInfo("America/New_York")
+    world.opened()
+    world.ran()
+    world.results()
+    key = wait_halt_key(DEPLOYMENT, TODAY.isoformat(), DECIDED[TODAY])
+    world.put(key, b"{}")
+    world.timer.at = CLOSE
+    assert world.supervisor().run(TODAY).code == EXIT_STALLED
+    world.timer.at = datetime(2026, 10, 2, 22, 0, tzinfo=new_york).astimezone(UTC)
+    world.ticks = 0
+    outcome = world.supervisor().run(trading_day(world.timer.now()))
+    assert outcome.code == EXIT_STALLED, outcome.line
+    assert _stop_of(world) is None
+    (world.root / key).unlink()
+    world.timer.at = datetime(2026, 10, 2, 23, 0, tzinfo=new_york).astimezone(UTC)
+    world.ticks = 0
+    outcome = world.supervisor().run(trading_day(world.timer.now()))
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert _stop_of(world) is not None
+
+
+def test_a_waiting_instances_halt_not_found_is_read_again_while_another_ones_blob_holds_the_stop(
+    world: World,
+) -> None:
+    """A day of two send decisions: close−40's waiting halt is found at the first tick the stop
+    could be stored, and close−20's lands only after it, so only a read again finds it."""
+    early = to_utc(TODAY, BeforeClose(40), SESSIONS)
+    schedules = {CHAN: (BeforeClose(40), BeforeClose(20))}
+    table = deployment_table(Deployment(DEPLOYMENT, ACCOUNT, schedules))
+    world.opened()
+    world.ran()
+    key, firing, halt = _unstored_firing(world)
+    for at in (early, DECIDED[TODAY]):
+        for stage in STAGES:
+            world.result(TODAY.isoformat(), at, stage)
+    _waited(world, halt, early)
+    other = BlobRef("accounts/paper-1/hold.json", sha256_of(b'{"hold": "a test"}'))
+    world.timer.at = CLOSE
+    late = []
+
+    def tick(w: World) -> None:
+        # Close−20's halt lands thirty-five minutes past the close, after the stop's first chance,
+        # and close−40's firing lands five minutes later.
+        if w.timer.at >= CLOSE + timedelta(minutes=35) and not late:
+            assert _stop_of(w) is None
+            late.append(_waited(w, HaltRecord("a test", None, (), (), (other,)), DECIDED[TODAY]))
+        if w.timer.at >= CLOSE + timedelta(minutes=40) and w.blob(key) is None:
+            w.put(key, firing)
+
+    world.on_tick = tick
+    outcome = world.supervisor(table=table, schedules=schedules).run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    assert late and _stop_of(world) is None
+    (alarm,) = world.alarms()
+    assert f"{other.key} with SHA-256 {other.sha256}" in alarm
+    assert key not in alarm
+
+
+def test_a_stall_for_a_missing_result_names_a_blob_a_waiting_instances_halt_names(
+    world: World,
+) -> None:
+    """The waiting instance's halt is read only once nothing else keeps the stop out, so the
+    stall reads it, and a person learns of its blob before the first restart."""
+    world.opened()
+    world.ran()
+    key, firing, halt = _unstored_firing(world)
+    world.results(stages=[stage for stage in STAGES if stage != STAGES[0]])
+    _waited(world, halt)
+    world.timer.at = CLOSE
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    (alarm,) = world.alarms()
+    assert f"has no result for {STAGES[0]}" in alarm
+    assert f"{key} with SHA-256 {sha256_of(firing)}" in alarm
+    assert "which the halt the instance waiting on execution/send" in alarm
+
+
+def test_a_stall_names_the_blobs_of_a_stored_halt_and_a_waiting_instances_halt_together(
+    world: World,
+) -> None:
+    """Where a stored halt keeps the stop out, the stall still reads the waiting instance's halt,
+    so its alarm names each one's blob."""
+    world.opened()
+    world.ran()
+    key, firing = _fired_unstored(world)
+    other = BlobRef("accounts/paper-1/hold.json", sha256_of(b'{"hold": "a test"}'))
+    _waited(world, HaltRecord("a test", None, (), (), (other,)))
+    world.timer.at = CLOSE
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    (alarm,) = world.alarms()
+    assert f"{key} with SHA-256 {sha256_of(firing)}" in alarm
+    assert f"{other.key} with SHA-256 {other.sha256}" in alarm
+
+
+def test_a_stall_whose_named_blobs_landed_since_its_first_read_still_names_them(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A blob can land between the read that stalls and the stall's read of the waiting halts.
+    The alarm then names what the first read found, so its reason is never empty."""
+    world.opened()
+    world.ran()
+    key, firing = _fired_unstored(world)
+    world.timer.at = CLOSE
+    monkeypatch.setattr(Marks, "waits", lambda self, stored: [])
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    (alarm,) = world.alarms()
+    assert f"{key} with SHA-256 {sha256_of(firing)}" in alarm
 
 
 def test_a_backtest_waits_for_no_blob_and_no_unreadable_result(world: World) -> None:
@@ -3752,3 +3998,38 @@ def test_an_answered_cancel_by_the_brokers_id_halts_nothing_past_its_deadline(
     world.most_ticks = 1
     outcome_ = world.supervisor().run(TODAY)
     assert world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())) is None, outcome_.line
+
+
+def test_an_early_closes_waiting_halts_are_read_only_on_the_tick_that_stores_the_stop(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On an early close the run is past its stall time an hour before its stop is due. A
+    waiting instance's halt is read only on a tick where nothing else keeps the stop out, or
+    that stalls, so a run that ends clean reads it once, at the stop."""
+    world.timer.at = SESSIONS.session(HALF).open
+    _records_pings(world, HALF.isoformat())
+    decided = to_utc(HALF, BeforeClose(20), SESSIONS)
+    DECIDED[HALF] = decided
+    records = world.on_tick
+    reads: list[datetime] = []
+    read_result = world.storage.read_result
+
+    def counted(key: str, at: datetime) -> object:
+        if key.endswith("/execution/send/wait-halt.json"):
+            reads.append(world.timer.at)
+        return read_result(key, at)
+
+    monkeypatch.setattr(world.storage, "read_result", counted)
+
+    def tick(world: World) -> None:
+        records(world)
+        if world.timer.at >= decided:
+            world.results(day=HALF)
+
+    try:
+        world.on_tick = tick
+        outcome = world.supervisor().run(HALF)
+    finally:
+        del DECIDED[HALF]
+    assert outcome.code == 0, outcome.line
+    assert len(reads) == 1, reads

@@ -21,6 +21,7 @@ from ithildinruntime.core import (
     BlobHeader,
     BlobMissing,
     BlobRef,
+    CapReached,
     DecisionResult,
     HaltRecord,
     Heartbeat,
@@ -45,6 +46,7 @@ from ithildinruntime.core import (
     release_key,
     release_pin_key,
     result_key,
+    run_cap_key,
     run_halt_key,
     sha256_of,
     supervisor_start_key,
@@ -655,6 +657,24 @@ def test_bare_halt_explain_lists_a_runs_halt_which_stops_each_new_order_of_the_r
         "still go out",
         END,
     ]
+
+
+def test_bare_halt_explain_names_each_restart_cap_beside_the_runs_halt() -> None:
+    store, _ = base()
+    put(store, run_halt_key("shadow", RUN), encode(RunHalt(1, "shadow", RUN, "a fault", NOW)))
+    record = CapReached(1, "shadow", RUN, "alpha", 4, 3, 0, 2, "it ended with status 1", NOW)
+    put(store, run_cap_key("shadow", RUN, "alpha"), encode(record))
+    put(store, run_cap_key("shadow", RUN, "risk"), b"not a record")
+    code, out, _ = run(store, "halt", "explain")
+    # A record this checkout cannot read is said, and refuses as any such blob does.
+    assert code == ithildin.REFUSED
+    assert out[2] == (
+        f"{NAME} run {RUN} restart cap: alpha ran 4 restarts under its cap of 3, and none of its "
+        "2 instances ran. Its last exit: it ended with status 1. Stored 2026-12-01T20:00:00Z, "
+        f"under a minute ago, at {run_cap_key('shadow', RUN, 'alpha')}. It halted the run, and "
+        "`ithildin halt clear` refuses until the next session's start has run"
+    )
+    assert out[3].startswith(f"{NAME} run {RUN}'s restart cap record risk.json is not one")
 
 
 @pytest.mark.parametrize("key", [release_key, caps_key])

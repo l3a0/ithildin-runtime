@@ -53,6 +53,7 @@ from .entries import (
     PERSON_KINDS,
     AbandonedEntry,
     AckEntry,
+    BreakerReleaseEntry,
     CancelAnswerEntry,
     CancelEntry,
     CancelledEntry,
@@ -263,6 +264,9 @@ class _Shared:
         self.suites: _Kept[int, SuiteEntry] = _Kept()
         self.suite_started: _Kept[datetime, int] = _Kept()
         self.suite_ends: _Kept[int, int] = _Kept()
+        # Each `breaker_release` entry, by its number, a second entry of one key included, which
+        # the breakers' count of a session's releases reads.
+        self.breakers: _Kept[int, BreakerReleaseEntry] = _Kept()
 
 
 @dataclass(frozen=True, eq=False)
@@ -296,6 +300,8 @@ class View:
       ended or been answered, by its client order id, with that entry's number.
     - `suites` holds each contract-suite run's `suite` entry by its number, and
       `suite_ends` the number of each run's first `suite_end` by the run's.
+    - `breaker_releases` holds each `breaker_release` entry by its number, a
+      second entry of one key included.
 
     A suite run's orders, fills and cash stay out of `book`, which recover
     stores and every strategy's stage reads, and `account_book` adds them.
@@ -346,6 +352,16 @@ class View:
     def suite_ends(self) -> Mapping[int, int]:
         """The number of each suite run's first `suite_end`, by the run's own number."""
         return _Upto(self._shared.suite_ends, self.through.seq)
+
+    @property
+    def breaker_releases(self) -> Mapping[int, BreakerReleaseEntry]:
+        """Each `breaker_release` entry, by its number, a second entry of one key included.
+
+        Each one is here, so the send's check for another writer can let every
+        one through, since none moves a book. #511's breakers say how a
+        session's count reads them.
+        """
+        return _Upto(self._shared.breakers, self.through.seq)
 
     def planned_at(self, seq: int) -> datetime:
         """The time of the plan entry `seq` is: a decision's time, or a suite run's start.
@@ -870,6 +886,12 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             # reads them from `persons` to say which of the switch's entries stand. #533 writes
             # them, and this release reads them first.
             pass
+        case BreakerReleaseEntry():
+            # It moves no order or the book. The breaker's own stored halt, once #511 builds it,
+            # is what stops new work, and the breakers count a session's releases from these.
+            # #511's breakers write them, and this release reads them first. Every one is kept
+            # under its own number.
+            step.add(view._shared.breakers, seq, record)
         case HoldEntry():
             # It moves no order. The blob in the account's halts folder is what holds, and a
             # second entry of one firing is kept by its first number and changes nothing.
