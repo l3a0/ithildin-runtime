@@ -58,8 +58,8 @@ module "bucket" {
 
   # Environment rule 5: that environment's own runtime, VM change, promotion and apply roles,
   # and the owner's. Paper has no deploy role, since only the promotion job writes its pin.
-  # The apply role holds no grant on the bucket today, and Rule 5 gives it the reads of the
-  # window between sessions, which #11 builds.
+  # The apply and VM change roles hold only the reads of the window between sessions: a list
+  # of their own runs' plan and stop keys, and a read of each run's plan.
   allowed_principal_arns = concat(
     local.runtime_roles,
     [local.vm_role, local.apply_role, local.vm_change_role, local.promotion_role, local.owner_role],

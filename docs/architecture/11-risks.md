@@ -51,6 +51,8 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [What the containers cost](07-deployment.md#what-the-containers-cost)
 - [Where the VM's image comes from](07-deployment.md#where-the-vms-image-comes-from)
 - [Where the host's files come from](07-deployment.md#where-the-hosts-files-come-from)
+- [Which other applies wait for the window](07-deployment.md#which-other-applies-wait-for-the-window)
+- [When a session counts as open](07-deployment.md#when-a-session-counts-as-open)
 - [How many VMs a refresh replaces at a time](07-deployment.md#how-many-vms-a-refresh-replaces-at-a-time)
 - [The rules that keep the environments apart](07-deployment.md#the-rules-that-keep-the-environments-apart)
 - [What rolls back a VM image that fails after its refresh](07-deployment.md#what-rolls-back-a-vm-image-that-fails-after-its-refresh)

@@ -34,6 +34,34 @@
     },
     {
       "Action": [
+        "s3:ListBucket"
+      ],
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "runs/paper/????-??-??/plan.json",
+            "runs/paper/????-??-??/stop.json"
+          ]
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper"
+      ],
+      "Sid": "ListTheRunsForTheWindow"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/runs/paper/????-??-??/plan.json"
+      ],
+      "Sid": "ReadEachRunsPlanForTheWindow"
+    },
+    {
+      "Action": [
         "sqs:CreateQueue",
         "sqs:SetQueueAttributes",
         "sqs:GetQueueAttributes",
