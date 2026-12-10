@@ -56,24 +56,25 @@ class Outage(Halt):
     controls. A caller that meets one stops its other writes, since each would
     alarm on the same outage again. The order path still tries four writes after
     one. It tries the `abandoned` of an order whose `sending` stands once, with no
-    page. A cancel that keeps a pair whole still tries its own `cancel` entry after
-    a takeover's outage, or after the send stage's lookup of an order in doubt
-    could not store its answer, because a leg left alone is worth a second page,
-    and that page names the cancel as not sent. The send stage's abandons of the
-    orders still to go are tried after that lookup's outage too. It fires the loss
-    stop with no reading on the claim's halt of a decision with no plan, since the
-    call that claimed may have read the loss past its stop and died, and the latch
-    holds a firing whose writes fail. It tries to release the account's lease,
-    which is its own key. A release that fails then pages only where another
-    handler refused it or the lease is gone, and one the store does not answer adds
-    its words to the halt.
-    A halt on an entry the journal did not take after a broker's answer, while
-    that answer is held only in memory, is not one, because only the process
-    that got it holds it. Data's stage and the read after the close read their
-    capture after one on their claim or on a standby's read of the result, in
-    `stand_by`, and store it or hold it unstored, because a snapshot not taken
-    at the decision cannot be taken later, and the close's day would otherwise
-    go unchecked until the next recover.
+    page, and where the outage was of the store that holds a read of the broker's
+    clock and the journal took that `abandoned`, it halts plainly, so the send
+    stage cancels a pair's other leg. A cancel that keeps a pair whole still tries
+    its own `cancel` entry after a takeover's outage, or after the send stage's
+    lookup of an order in doubt could not store its answer, because a leg left
+    alone is worth a second page, and that page names the cancel as not sent. The
+    send stage's abandons of the orders still to go are tried after that lookup's
+    outage too. It fires the loss stop with no reading on the claim's halt of a
+    decision with no plan, since the call that claimed may have read the loss past
+    its stop and died, and the latch holds a firing whose writes fail. It tries to
+    release the account's lease, which is its own key. A release that fails then
+    pages only where another handler refused it or the lease is gone, and one the
+    store does not answer adds its words to the halt. A halt on an entry the
+    journal did not take after a broker's answer, while that answer is held only in
+    memory, is not one, because only the process that got it holds it. Data's stage
+    and the read after the close read their capture after one on their claim or on
+    a standby's read of the result, in `stand_by`, and store it or hold it
+    unstored, because a snapshot not taken at the decision cannot be taken later,
+    and the close's day would otherwise go unchecked until the next recover.
 
     `after_call` is set on one raised after a broker's call went out, as a
     cancel's lookup raises when the store refuses its capture, so a page can say

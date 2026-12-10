@@ -233,6 +233,20 @@ def test_a_name_that_would_spell_another_rows_key_is_refused(build) -> None:
         build()
 
 
+def test_an_output_named_as_a_read_of_the_brokers_clock_is_refused() -> None:
+    order = core.order_id("chan", AT, 1)
+    with pytest.raises(ValueError, match="cannot be part of a key"):
+        core.output_key("paper", RUN, AT, "execution/send", f"clock-{order}-1")
+    # A name no read of the clock can take stays free.
+    core.output_key("paper", RUN, AT, "execution/send", "clock-near-1")
+
+
+def test_a_strategy_whose_name_holds_a_dot_has_a_key_for_its_read_of_the_clock() -> None:
+    order = core.order_id("pairs.v2", AT, 1)
+    key = core.clock_key("paper", RUN, AT, "execution/send", order, 1)
+    assert key.endswith(f"/execution/send/clock-{order}-1.json")
+
+
 def test_an_output_name_may_hold_a_dash() -> None:
     key = core.output_key("paper", RUN, AT, "alpha/bollinger", "signal-records")
     assert key == "runs/paper/2026-11-02/20261102T204000Z/alpha/bollinger/signal-records.json"

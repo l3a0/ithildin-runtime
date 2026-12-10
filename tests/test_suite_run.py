@@ -24,6 +24,7 @@ from ithildinruntime.core import (
     SUITE,
     BeforeClose,
     BrokerUnavailable,
+    ClockRead,
     Halt,
     Mode,
     OrderIntent,
@@ -32,6 +33,7 @@ from ithildinruntime.core import (
     TimeInForce,
     build_plan,
     cancel_deadline,
+    decode,
     off_switch_key,
     order_id,
     parse_strategy,
@@ -154,7 +156,7 @@ def records(made: SendWorld, started: datetime = STARTED) -> list[dict]:
     return [
         json.loads(data)
         for key, data in sorted(made.store.blobs.items())
-        if key.startswith(prefix) and not key.rpartition("/")[2].startswith("lookup-")
+        if key.startswith(prefix) and not key.rpartition("/")[2].startswith(("lookup-", "clock-"))
     ]
 
 
@@ -182,6 +184,10 @@ def test_1_a_buy_goes_through_the_order_path_and_is_cancelled_at_close_13() -> N
     ]
     steps = [r["step"] for r in records(made)]
     assert steps == ["start", "send", "listed", "lookup", "cancel", "settled", "lists", "end"]
+    # The read of the broker's clock before the send is stored beside the run's own records.
+    prefix = suite_record_key(DEPLOYMENT, made.run, STARTED, 1, "x").rpartition("/")[0]
+    clock = decode(made.store.blobs[f"{prefix}/clock-{ID}-1.json"], ClockRead)
+    assert clock.offset_us == 0
     cancel = records(made)[4]
     assert datetime.fromisoformat(cancel["at"]) >= close_of(FULL) - timedelta(minutes=13)
 

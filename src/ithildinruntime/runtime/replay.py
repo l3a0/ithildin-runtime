@@ -85,6 +85,7 @@ from ithildinruntime.core import (
     Alarm,
     BlobMissing,
     BlobRef,
+    ClockRead,
     CodecError,
     DecisionResult,
     Halt,
@@ -339,7 +340,9 @@ class Replayer:
         report()
         lookups = tuple(self._file(ref, OrderLookup) for ref in inputs.lookups)
         report()
-        return StoredAnswers(self._account, reads, lookups)
+        clocks = tuple(self._file(ref, ClockRead) for ref in inputs.clocks or ())
+        report()
+        return StoredAnswers(self._account, reads, lookups, clocks)
 
     def _file[T](self, ref: BlobRef, kind: type[T]) -> T:
         data = self._read(ref.key)

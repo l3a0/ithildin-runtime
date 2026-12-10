@@ -94,7 +94,7 @@ def at_before(made: SendWorld, call: int, then: Callable[[object], None]) -> lis
     The first check is the gate's, the second the one before the `sending`
     entry, and the third the last before the broker call.
     """
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     real, seen = path._before, []
 
     def before(name, last):
@@ -104,7 +104,7 @@ def at_before(made: SendWorld, call: int, then: Callable[[object], None]) -> lis
         return real(name, last)
 
     path._before = before  # type: ignore[method-assign]
-    made.account.path = lambda *a: path  # type: ignore[method-assign]
+    made.account.path = lambda *a, **k: path  # type: ignore[method-assign]
     return seen
 
 
@@ -246,7 +246,7 @@ def test_a_deadline_past_a_quotes_moment_holds_only_on_a_good_clock(aged: bool) 
     at = early(DAYS[1])
     made.ready(at, ONE)
     made.clock.at = at
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     real = path._renew
 
     def renew(tries):
@@ -258,7 +258,7 @@ def test_a_deadline_past_a_quotes_moment_holds_only_on_a_good_clock(aged: bool) 
         return found
 
     path._renew = renew  # type: ignore[method-assign]
-    made.account.path = lambda *a: path  # type: ignore[method-assign]
+    made.account.path = lambda *a, **k: path  # type: ignore[method-assign]
     result = made.send_attempt()
     assert result.halt is not None
     assert "were not all read in one pass by the deadline" in result.halt.reason
@@ -274,7 +274,7 @@ def test_a_fault_at_the_gates_ask_sends_nothing_and_holds_nothing() -> None:
     at = early(DAYS[1])
     made.ready(at, PAIR)
     made.clock.at = at
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     real = path.ask
 
     def ask(names):
@@ -285,7 +285,7 @@ def test_a_fault_at_the_gates_ask_sends_nothing_and_holds_nothing() -> None:
             made.clock.read = good
 
     path.ask = ask  # type: ignore[method-assign]
-    made.account.path = lambda *a: path  # type: ignore[method-assign]
+    made.account.path = lambda *a, **k: path  # type: ignore[method-assign]
     result = made.send_attempt()
     assert result.halt is not None and "nothing is sent" in result.halt.reason
     assert FAULT in result.halt.reason
@@ -331,7 +331,7 @@ def test_the_gate_is_handed_the_time_of_the_one_reading_it_judged() -> None:
     made.clock.at = at
     count = iter(range(1, 10**6))
     made.clock.read = lambda now: good(now + timedelta(milliseconds=next(count)))
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     real, judged_at = path._before, []
 
     def before(name, last):
@@ -340,7 +340,7 @@ def test_the_gate_is_handed_the_time_of_the_one_reading_it_judged() -> None:
         return found
 
     path._before = before  # type: ignore[method-assign]
-    made.account.path = lambda *a: path  # type: ignore[method-assign]
+    made.account.path = lambda *a, **k: path  # type: ignore[method-assign]
     result = made.send_attempt()
     assert result.halt is None, result.halt.reason
     assert len(judged_at) == 3
@@ -373,7 +373,7 @@ def test_a_fault_at_the_loss_read_halts_a_decision_before_its_plan() -> None:
     at = early(DAYS[1])
     made.ready(at, ONE)
     made.clock.at = at
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     real = path.loss
 
     def loss(*args):
@@ -381,7 +381,7 @@ def test_a_fault_at_the_loss_read_halts_a_decision_before_its_plan() -> None:
         return real(*args)
 
     path.loss = loss  # type: ignore[method-assign]
-    made.account.path = lambda *a: path  # type: ignore[method-assign]
+    made.account.path = lambda *a, **k: path  # type: ignore[method-assign]
     result = made.send_attempt()
     assert result.halt is not None and result.halt.reason.startswith(FAULT)
     assert "decision" not in made.kinds()[-1:] and made.states() == {}

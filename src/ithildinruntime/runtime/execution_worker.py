@@ -88,6 +88,7 @@ from ithildinruntime.core import (
     BrokerUnavailable,
     CashRead,
     Clock,
+    ClockRead,
     FillsRead,
     FoundOrder,
     Halt,
@@ -97,6 +98,7 @@ from ithildinruntime.core import (
     OrdersRead,
     Outcome,
     PositionsRead,
+    ReceivedPage,
     RecordsRead,
     Retry,
     StageKind,
@@ -1135,11 +1137,16 @@ class StoredAnswers:
       name begins with the time of the start or the pass, as
       `core.start_lookup_key`, `core.switch_capture_key` and
       `core.sync_capture_key` build it.
+    - `clocks` holds the read of the broker's clock each new order of the
+      send stage was judged on, in the order the orders were read. It is empty
+      for a decision whose send stage stored its files under a format before
+      `core.CLOCK_FORMAT`, which compared no clock.
     """
 
     account: str
     reads: tuple[AccountRead, ...]
     lookups: tuple[OrderLookup, ...]
+    clocks: tuple[ClockRead, ...] = ()
 
 
 class StoredBrokers:
@@ -1153,7 +1160,13 @@ class StoredBrokers:
     A lookup by the broker's id answers from the stored lookup that names that
     id, and else from the first unused one that names no id, in the order they
     were stored. A search for an order answers from the newest stored search
-    for its id from the same time.
+    for its id from the same time. A read of the clock answers from the first
+    stored read not yet used, in the order the orders were read, which is the
+    order of the plan's sends. Past the last, it answers the replay's own
+    clock: monitoring replays a decision only where every order shadow sent
+    has its read, so a later read is for an order shadow never sent, which the
+    comparison already reads as a difference. For a decision whose send stage
+    compared no clock, it answers the replay's own clock throughout.
 
     Each order sent is acknowledged as working under a replay id, and nothing
     fills it. A call with no stored answer fails as an unanswered call,
@@ -1167,6 +1180,7 @@ class StoredBrokers:
         self._clock = clock
         self._read = -1
         self._used: set[int] = set()
+        self._clocks = 0
         self.missing: list[str] = []
         self.sent: list[OrderIntent] = []
 
@@ -1244,8 +1258,13 @@ class StoredBrokers:
     def cancel(self, broker_order_id: str) -> Ack:
         raise self._missed("a cancel")
 
-    def clock(self) -> datetime:
-        return self._clock.now()
+    def clock(self) -> ClockRead:
+        clocks = self._answers.clocks
+        self._clocks += 1
+        if self._clocks <= len(clocks):
+            return clocks[self._clocks - 1]
+        now = self._clock.now()
+        return ClockRead.measured(now, now, 0, (ReceivedPage(now.isoformat().encode(), now),))
 
     def _stored(self, call: str, since: datetime | None = None) -> AccountRead:
         reads = self._answers.reads

@@ -89,7 +89,9 @@ this order. docs/architecture/06-runtime.md's
    the next recover. A store that stops answering at the ask pages once, and nothing more
    is asked or journaled. A plan none of whose orders has an entry stays so,
    with nothing sent.
-8. `OrderPath.send` for each order in the plan's order. An order the
+8. `OrderPath.send` for each order in the plan's order, each reading the
+   broker's clock just before its broker call, which `sync.clock_keeper`
+   stores under the decision and lists in the result. An order the
    journal shows `Sending` or `InDoubt` after its send is looked up every
    `retrying.INTERVAL` for at most `retrying.WINDOW` from the first `sending`
    the stage looks up, and never sent again. One that settles `Acknowledged`
@@ -234,13 +236,14 @@ from .recover import fills_since
 from .retrying import BOUND, INTERVAL, PAUSE, TRIES, window_end
 from .retrying import MARGIN as RETRY_MARGIN
 from .runner import Claim, Runner, claim_of, gone, read_claim
-from .sync import Keep, journal_read, keeper, read_broker, recorded
+from .sync import Keep, clock_keeper, journal_read, keeper, read_broker, recorded
 
 __all__ = ["MARGIN", "OUTCOME_OUTPUT", "POLL", "WAITED_LONG", "SendStage", "take_over"]
 
 # The format of the stage's outcome file, its broker read and its result header. Format 2's
-# broker read holds the records read, which format 1's does not.
-_FORMAT = 2
+# broker read holds the records read, which format 1's does not. Format 3, `core.CLOCK_FORMAT`,
+# stores a read of the broker's clock before each new order, which a replay judges as the run did.
+_FORMAT = 3
 OUTCOME_OUTPUT = "outcome"
 # How long past `now` each quote the gate will mark must last, for each order of a plan. Each
 # leg's gate check comes after every earlier leg's send, and this is the order path's own bound
@@ -444,7 +447,8 @@ class SendStage:
         account.breakers(
             at, lambda: broker_at(brokers, at, decision.names).account(), report, hold=True
         )
-        path = account.path(broker_at(brokers, at, decision.names), report)
+        clocks = clock_keeper(decision, self._deployment, self._run.run, self._run.stage, at)
+        path = account.path(broker_at(brokers, at, decision.names), report, clocks=clocks)
         view = account.view(report)
         made = read_broker(path, fills_since(view))
         capture = decision.fresh(

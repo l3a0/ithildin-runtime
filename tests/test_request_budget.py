@@ -176,13 +176,16 @@ def test_2_every_share_and_token_adds_to_at_most_75_percent_of_the_limit_at_two_
 def test_7_drill_rests_busiest_minute_fits_an_instances_share_and_pages_at_three() -> None:
     """05-building-blocks.md quotes this minute: recover, the send stage and one sync pass."""
     account_read = 5
-    busiest = account_read + account_read + 2 + account_read
-    assert busiest == 17 <= instance_share(3).orders == 20
+    # Each of the two new orders reads the broker's clock before its submit.
+    orders = 2 * (1 + 1)
+    busiest = account_read + account_read + orders + account_read
+    assert busiest == 19 <= instance_share(3).orders == 20
     # That minute passes 75% of the orders bucket at three instances, and not at two.
     assert NEAR_SHARE * instance_share(3).orders == 15 < busiest
     assert NEAR_SHARE * instance_share(2).orders == 22.5 > busiest
     text = BUILDING_BLOCKS.read_text()
-    assert "which is 17 requests against its 20 a minute at three instances" in text
+    assert "which is 19 requests against its 20 a minute at three instances" in text
+    assert "above that minute's 19, so no page fires" in text
     assert "That minute passes 15, 75% of the orders bucket's 20" in text
     assert "the orders bucket's 30 puts the page at 22.5" in text
     assert "A fourth instance would bring the sum to 156" in text
@@ -591,6 +594,23 @@ def test_8_3_a_submit_the_budget_held_back_is_journaled_abandoned_with_that_reas
     with pytest.raises(Exception, match=f"could not be sent to the broker: {HELD_BACK}"):
         world.send()
     assert last(world) == AbandonedEntry(last(world).client_order_id, HELD_BACK)
+
+
+def test_8_3_a_clock_read_the_budget_held_back_abandons_its_order_naming_the_budget() -> None:
+    """Each new order reads the broker's clock first, and that read draws on the budget too."""
+    world = World()
+
+    def held() -> object:
+        raise BrokerUnavailable("clock", HeldBack)
+
+    world.broker.reads["clock"] = held
+    with pytest.raises(Halt) as halted:
+        world.send()
+    budget_said = "the request budget held back the broker's clock, so nothing was sent"
+    assert budget_said in halted.value.reason
+    assert world.submits == 0
+    (abandoned,) = [e for e in world.entries() if isinstance(e, AbandonedEntry)]
+    assert budget_said in abandoned.reason
 
 
 def test_8_3_a_submit_not_sent_for_another_reason_keeps_the_adapters_words() -> None:

@@ -1238,7 +1238,7 @@ def test_4_a_price_that_is_slow_holds_no_cancel(what: str) -> None:
             return stored(made.broker()._prices, instrument, session)
 
     broker._prices = Slow()  # type: ignore[assignment]
-    path = made.account.path(broker, lambda: None)
+    path = made.path(broker)
 
     def work() -> None:
         path.positions() if what == "read" else path.send(intent.client_order_id)
