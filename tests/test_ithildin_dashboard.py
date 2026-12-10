@@ -526,7 +526,7 @@ def test_a_pin_that_names_no_digest_needs_a_look_since_every_clear_refuses() -> 
         (
             None,
             "No release is pinned, so every clear and the next session's start refuse until a "
-            "deploy or a promotion pins one",
+            "deploy on shadow, or a promotion on paper, pins one",
         ),
     )
     for pin, words in cases:
