@@ -354,6 +354,9 @@ def journal_read(
     them up.
     """
 
+    # Whether `guard` stopped the writes, which leaves an owed pull to the next reader.
+    stopped = [False]
+
     def guarded(
         decide: Callable[[View], StageRecord | None],
     ) -> Callable[[View], StageRecord | None]:
@@ -361,7 +364,11 @@ def journal_read(
         def decided(v: View) -> StageRecord | None:
             made = decide(v)
             if made is not None:
-                guard(WRITE_LIMIT)
+                try:
+                    guard(WRITE_LIMIT)
+                except BaseException:
+                    stopped[0] = True
+                    raise
             return made
 
         return decided
@@ -385,7 +392,14 @@ def journal_read(
             view = recorded(account, view, made, report)
     except Exception:
         # A write that fails after an unmatched entry landed still owes that entry its pull, made
-        # first, as `outside_pull` says. A pull that fails pages on its own, and this stop goes on.
+        # first, as `outside_pull` says. A new view holds a write that landed with its answer
+        # lost, and the last one stands where none can be read. A pull that fails pages on its
+        # own, and this stop goes on. A stop `guard` made writes nothing more, and the next
+        # decision's recover pulls.
+        if stopped[0]:
+            raise
+        with suppress(Exception):
+            view = account.view(report)
         if view.unmatched:
             with suppress(Outage, Halt):
                 account.pull_owed(view, report)

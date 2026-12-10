@@ -306,9 +306,14 @@ def test_no_value_of_the_accounts_reaches_a_halt_or_a_page() -> None:
     assert VALUE not in result.halt.reason + str(made.alarms.sent)
 
 
-def resumed(later: AccountSettings, at: str = "/caps.json") -> tuple[RecoverWorld, object]:
-    """Decision 3's recover killed once the file `at` landed, then a new process reading `later`."""
-    answers = [read()]
+def resumed(
+    later: AccountSettings, at: str = "/caps.json", first: AccountSettings | None = None
+) -> tuple[RecoverWorld, object]:
+    """Decision 3's recover killed once the file `at` landed, then a new process reading `later`.
+
+    The killed process read `first`, which matches the pins unless it says other.
+    """
+    answers = [read() if first is None else first]
     made = pinned(ready())
     brokers = doctored(made, settings=lambda cash: answers[0])
     stage = made.stage(brokers=brokers, holds_settings=True)
@@ -342,6 +347,7 @@ def test_a_resumed_recover_whose_settings_moved_halts_and_holds() -> None:
     assert result.halt is not None
     assert "settings changed between two attempts at one decision" in result.halt.reason
     assert f"as {made.key(SETTINGS_OUTPUT)} holds it" in result.halt.reason
+    assert "settings.attempt-2.json holds the later" in result.halt.reason
     assert "hold" in made.kinds(made.before)
     assert ACCOUNT_SETTINGS in json.dumps([r["body"] for r in made.rows()])
 
@@ -354,6 +360,22 @@ def test_a_rerun_before_the_caps_file_judges_a_second_read_that_differs() -> Non
     assert f"in a later read, the whitelist holds the entry {ENTRY}" in result.halt.reason
     assert "settings.attempt-2.json holds it:" in result.halt.reason
     assert "hold" in made.kinds(made.before)
+
+
+def test_a_later_read_that_adds_no_difference_names_only_the_first() -> None:
+    """Both reads differ from the same pin, so the halt sends a person to the first alone."""
+    moved = {**PINNED, "no_shorting": False}
+    made, stage = resumed(
+        read(configuration={**PINNED, "no_shorting": "no"}),
+        at="/settings.json",
+        first=read(configuration=moved),
+    )
+    result = made.attempt(stage)
+    assert result.halt is not None
+    assert "the setting no_shorting differs from its pin" in result.halt.reason
+    assert "in a later read" not in result.halt.reason
+    assert "settings.attempt-2.json" not in result.halt.reason
+    assert f"as {made.key(SETTINGS_OUTPUT)} holds them: " in result.halt.reason
 
 
 def test_a_settings_read_that_fails_halts_the_decision() -> None:
@@ -599,7 +621,8 @@ def test_a_journal_that_fails_just_before_the_create_still_pulls_the_switch() ->
     failing_after_the_head(made)
     result = made.attempt(stage)
     assert result.halt is not None
-    assert "a kill switch pull was not made or not journaled" in result.halt.reason
+    assert "a kill switch pull was not journaled: StoreError" in result.halt.reason
+    assert "It needs no pull by hand" in result.halt.reason
     assert kill_switch_key(ACCOUNT) in made.store.blobs
     # A rerun of the decision journals the pull from the switch's body.
     made.store.before = lambda n, op, at: None
@@ -646,8 +669,13 @@ def test_a_journal_that_fails_once_the_entry_lands_still_pulls_the_switch() -> N
     assert kill_switch_key(ACCOUNT) in made.store.blobs
 
 
-def refusing_once_one_lands(made: RecoverWorld, kind: bytes, op_failed: str = "create") -> None:
-    """Fail each journal `op_failed` once an entry of `kind` landed, the switch's create apart."""
+def refusing_once_one_lands(
+    made: RecoverWorld, kind: bytes, op_failed: str = "create", halt: bool = False
+) -> None:
+    """Fail each journal `op_failed` once an entry of `kind` landed, the switch's create apart.
+
+    It fails as a store that does not answer, or as a halt where `halt` says so.
+    """
     key = kill_switch_key(ACCOUNT)
     armed = [False]
 
@@ -657,6 +685,9 @@ def refusing_once_one_lands(made: RecoverWorld, kind: bytes, op_failed: str = "c
 
     def refuse(number: int, op: str, at: str) -> None:
         if armed[0] and op == op_failed and at != key:
+            if halt:
+                armed[0] = False
+                raise Halt("entry 21 cannot be written")
             raise StoreError(at, "503 SlowDown")
 
     made.store.after = landed
@@ -675,6 +706,73 @@ def test_a_read_whose_later_write_fails_still_pulls_for_the_entry_that_landed() 
     assert result.halt is not None
     assert len([r for r in made.rows() if r["body"]["kind"] == "unmatched_fill"]) == 1
     assert kill_switch_key(ACCOUNT) in made.store.blobs
+    # The pull's own journal failed too, and its outage does not take the write's place.
+    assert result.halt.reason.startswith("a unmatched_fill was not stored in the journal")
+
+
+def test_a_read_whose_later_write_halts_still_pulls_for_the_entry_that_landed() -> None:
+    """A halt after the entry, which ordinary broker data can raise too, still pulls first."""
+    made = ready(caller=lambda: ARN)
+    odd = broker_fill(made, broker_order_id="b-unknown")
+    other = broker_fill(made, broker_order_id="b-unknown-2")
+    fills = FillsRead((odd, other), page(), True)
+    stage = made.stage(brokers=doctored(made, fills=lambda since: fills))
+    refusing_once_one_lands(made, b"unmatched_fill", halt=True)
+    result = made.attempt(stage)
+    assert result.halt is not None and "entry 21 cannot be written" in result.halt.reason
+    assert kill_switch_key(ACCOUNT) in made.store.blobs
+
+
+def losing_the_answer(made: RecoverWorld, kind: bytes, lasting: bool = False) -> None:
+    """Lose the answer to the create that lands the first entry of `kind`.
+
+    Where `lasting`, the journal then answers no create or list, the switch's
+    own key apart.
+    """
+    key = kill_switch_key(ACCOUNT)
+    lost = [False]
+
+    def lose(number: int, op: str, at: str) -> None:
+        if not lost[0] and op == "create" and b'"' + kind + b'"' in made.store.blobs.get(at, b""):
+            lost[0] = True
+            raise StoreError(at, "503 SlowDown")
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if lasting and lost[0] and op in {"create", "list"} and at != key:
+            raise StoreError(at, "503 SlowDown")
+
+    made.store.after = lose
+    made.store.before = refuse
+
+
+def outside_fill() -> tuple[RecoverWorld, object]:
+    """A read that holds one fill the platform did not send."""
+    made = ready(caller=lambda: ARN)
+    fills = FillsRead((broker_fill(made, broker_order_id="b-unknown"),), page(), True)
+    return made, made.stage(brokers=doctored(made, fills=lambda since: fills))
+
+
+def test_a_read_whose_entry_lands_with_its_answer_lost_still_pulls_the_switch() -> None:
+    """The pull reads the journal again, so it finds the entry whose answer was lost."""
+    made, stage = outside_fill()
+    losing_the_answer(made, b"unmatched_fill")
+    result = made.attempt(stage)
+    assert result.halt is not None
+    assert [r["body"]["kind"] for r in made.rows()].count("unmatched_fill") == 1
+    assert kill_switch_key(ACCOUNT) in made.store.blobs
+
+
+def test_a_lost_answer_on_a_journal_that_stays_down_gives_the_pull_by_hand() -> None:
+    """No view can hold the entry, so the halt names the pull it may owe and its command."""
+    made, stage = outside_fill()
+    losing_the_answer(made, b"unmatched_fill", lasting=True)
+    result = made.attempt(stage)
+    assert result.halt is not None
+    assert kill_switch_key(ACCOUNT) not in made.store.blobs
+    (row,) = [r for r in made.rows() if r["body"]["kind"] == "unmatched_fill"]
+    name = f"outside-{row['seq']}"
+    assert "It may have landed with its answer lost" in result.halt.reason
+    assert f"ithildin switch pull --account {ACCOUNT} --name {name}" in result.halt.reason
 
 
 def lookup_of(rows: int) -> tuple[RecoverWorld, object]:
@@ -704,6 +802,9 @@ def test_a_lookup_whose_second_row_fails_still_pulls_for_the_first() -> None:
     assert result.halt is not None
     assert len([r for r in world.rows() if r["body"]["kind"] == "unmatched_order"]) == 1
     assert kill_switch_key(ACCOUNT) in world.store.blobs
+    # The pull's own journal failed too, and its outage does not take the write's place.
+    assert "the unmatched_order of " in result.halt.reason
+    assert "a kill switch pull was not journaled" not in result.halt.reason
 
 
 def test_a_lookup_whose_journal_fails_once_its_row_lands_still_pulls_the_switch() -> None:
@@ -712,6 +813,16 @@ def test_a_lookup_whose_journal_fails_once_its_row_lands_still_pulls_the_switch(
     refusing_once_one_lands(world, b"unmatched_order", "list")
     result = world.attempt(stage)
     assert result.halt is not None
+    assert kill_switch_key(ACCOUNT) in world.store.blobs
+
+
+def test_a_lookup_whose_row_lands_with_its_answer_lost_still_pulls_the_switch() -> None:
+    """The lookup reads the journal again after a write fails, so it finds the lost row."""
+    world, stage = lookup_of(1)
+    losing_the_answer(world, b"unmatched_order")
+    result = world.attempt(stage)
+    assert result.halt is not None
+    assert [r["body"]["kind"] for r in world.rows()].count("unmatched_order") == 1
     assert kill_switch_key(ACCOUNT) in world.store.blobs
 
 
@@ -782,7 +893,8 @@ def test_a_lookup_whose_pull_meets_an_outage_raises_it_as_one() -> None:
     world.store.before = refuse
     result = world.attempt(stage)
     assert result.halt is not None
-    assert "a kill switch pull was not made or not journaled" in result.halt.reason
+    assert "a kill switch pull was not journaled: StoreError" in result.halt.reason
+    assert "It needs no pull by hand" in result.halt.reason
     assert "Nothing more is settled of the decisions at" in result.halt.reason
     assert kill_switch_key(ACCOUNT) in world.store.blobs
 

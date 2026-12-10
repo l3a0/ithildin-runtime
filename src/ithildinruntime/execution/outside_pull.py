@@ -72,6 +72,7 @@ from ithildinruntime.journal import (
     SwitchClearNamedEntry,
     SwitchPullNamedEntry,
     View,
+    kind_of,
 )
 
 from .alarms import OUTSIDE_PULL
@@ -89,6 +90,22 @@ _VIEWS = 4
 def pull_name(seq: int) -> str:
     """The name the pull of the unmatched entry `seq` stands under."""
     return f"{OUTSIDE}-{seq}"
+
+
+def lost_entry_step(record: Record, view: View, account: str) -> str:
+    """What an outage on an unmatched order or fill's own write adds, and `""` for any other.
+
+    The write may have landed with its answer lost, and then it owes a pull no
+    view of this pass holds, so the words give the pull by hand.
+    """
+    if kind_of(record) not in {f"unmatched_{kind}" for kind in _KINDS}:
+        return ""
+    name = pull_name(view.through.seq + 1)
+    return (
+        f". It may have landed with its answer lost, and then it owes a pull of the kill switch "
+        f"under {name}, so where `ithildin status` shows no switch, pull it by hand with "
+        f"{pull_step(account, name)}"
+    )
 
 
 def owed(view: View) -> list[tuple[int, str]]:
@@ -136,20 +153,31 @@ class OutsidePulls:
         view: View,
         view_of: Callable[[], View],
         append: Callable[[View, Record], View],
-    ) -> tuple[bool, str]:
+    ) -> tuple[bool, str, StoreError | None]:
         """Pull the switch for each entry `view` owes a pull, as the module says.
 
         `view_of` reads the journal again, and `append` adds one entry on a
         view or raises `NumberTaken`. It says whether it journaled anything,
         so the caller views the journal again, and the words a halt adds for
-        each pull that did not land.
+        each pull that did not land or was not journaled. A journal that fails
+        once a switch stands leaves that pull for the next read to journal, and
+        the next owed pull is still made, so it also gives the first such
+        failure, for the caller to raise once every pull was tried.
         """
-        journaled, said = False, ""
+        journaled, said, failed = False, "", None
         for seq, name in owed(view):
-            done, words = self._pulled(seq, name, view_of, append)
+            try:
+                done, words = self._pulled(seq, name, view_of, append)
+            except StoreError as error:
+                failed = failed or error
+                done = False
+                words = (
+                    f". The kill switch stands under {name}, but its pull was not journaled "
+                    f"({code_of(error)}), so the next read journals it. It needs no pull by hand"
+                )
             journaled = journaled or done
             said += words
-        return journaled, said
+        return journaled, said, failed
 
     def _pulled(
         self,

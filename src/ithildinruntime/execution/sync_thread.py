@@ -8,7 +8,8 @@ order within minutes of its decision, so the fill has to reach the journal
 sooner. `OrderPath` is the only holder of a broker, so the thread lives in
 execution, beside the receive loop, as execution's start does.
 
-One pass goes in these steps, and a pass that finds nothing new writes nothing.
+One pass goes in these steps, and a pass that finds nothing new writes nothing
+but a pull of the kill switch still owed, as `outside_pull` says.
 
 1. **It finds its span.** It reads the newest decision whose time has passed,
    and runs only once that decision's send result is stored, and only before
@@ -54,7 +55,8 @@ One pass goes in these steps, and a pass that finds nothing new writes nothing.
    gives, and takes the journal's view after that read, so a cancel journaled
    between the two does not halt it.
 7. **It journals nothing where the read changes nothing**, as `sync.changes`
-   says. It looks up no `CancelSent` order and no cancel by the broker's id,
+   says, beyond a pull still owed, made with the same limit as a write. It
+   looks up no `CancelSent` order and no cancel by the broker's id,
    which keep their own deadline and which recover, the kill switch's pass and
    execution's start look up. Otherwise it stores the read under `SYNC_STAGE` at the pass's own
    time, as `core.sync_capture_key` builds the key, and journals it through
@@ -127,6 +129,7 @@ from ithildinruntime.journal import DOUBTFUL, View
 from .account import Account, broker_at
 from .alarms import SYNC_LATE
 from .breaker import Refused
+from .outside_pull import owed
 from .recover import fills_since
 from .sync import (
     LOOKUP_LIMIT,
@@ -322,6 +325,12 @@ class SyncPass:
             # A fill in dispute halts every reader of the book, and no pass finishes past it.
             _ = view.book
         if not changes(view, read):
+            # A pull still owed, such as one whose entry landed with its answer lost, is made on
+            # every pass until the journal names it, as `outside_pull` says. With none owed it
+            # makes no call.
+            if owed(view):
+                guard(2 * WRITE_LIMIT)
+                account.pull_owed(view, report)
             return "quiet"
         guard(2 * WRITE_LIMIT)
 

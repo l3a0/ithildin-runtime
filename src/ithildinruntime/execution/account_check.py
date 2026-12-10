@@ -91,10 +91,11 @@ def checked_settings(
     if judged:
         if _same(capture.entry, made):
             return None
+        later = "" if capture.later is None else f", and {capture.later.key} holds the later"
         return (
             f"the broker account {account}'s settings changed between two attempts at one "
             f"decision, after the caps that judged the first, as {capture.ref.key} holds it, "
-            "were stored"
+            f"were stored{later}"
         )
     pins = parse_account_pins(decision.blob(caps_key(account)), account)
     found = settings_differences(pins, capture.entry, holds_settings=holds_settings)

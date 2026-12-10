@@ -243,7 +243,7 @@ from .lease import (
     Taken,
     TakeoverRead,
 )
-from .outside_pull import OutsidePulls
+from .outside_pull import OutsidePulls, lost_entry_step
 from .patience import Patience, Tries, code_of
 
 __all__ = [
@@ -842,10 +842,9 @@ class Shared:
 
         `view` is the caller's own, read or written just before, so no read of the
         journal whose failure stops the pull comes before the first create. It gives the words
-        a halt adds for each pull that did not land. A
-        journal that cannot be read or written leaves each pull unjournaled,
-        though a switch created before the failure stands, and raises as any
-        read or write of it does.
+        a halt adds for each pull that did not land. A journal that cannot be written once a
+        switch stands leaves that pull for the next read to journal, and once every owed pull
+        was tried it raises as any write of the journal does, naming each switch that stands.
         """
         if self.pulls is None:
             return ""
@@ -857,12 +856,9 @@ class Shared:
             _, after = tries(lambda: self.journal.record(view, record, now()))
             return after
 
-        try:
-            _, said = self.pulls.pull_owed(view, view_of, append)
-        except StoreError as error:
-            raise self.outage(
-                f"a kill switch pull was not made or not journaled: {code_of(error)}"
-            ) from None
+        _, said, failed = self.pulls.pull_owed(view, view_of, append)
+        if failed is not None:
+            raise self.outage(f"a kill switch pull was not journaled: {code_of(failed)}{said}")
         return said
 
     def alarm(self, alarm: Alarm) -> str:
@@ -1584,7 +1580,8 @@ class OrderPath:
                 continue
             except StoreError as error:
                 what = f"the {kind_of(record)} of {name} was not stored in the journal"
-                raise self._outage(f"{what}: {code_of(error)}") from None
+                step = lost_entry_step(record, view, self._shared.account)
+                raise self._outage(f"{what}: {code_of(error)}{step}") from None
             return view
         raise Halt(f"other writers took {_NUMBERS} numbers in a row")
 
@@ -1614,7 +1611,10 @@ class OrderPath:
                 after = self._appended(row.broker_order_id, made)
             except Outage as outage:
                 # It paged already, and the halt still says why the row was kept. A row kept
-                # before it still owes its pull, made first, whose own failure pages too.
+                # before it, or this one where it landed with its answer lost, still owes its
+                # pull, made first, whose own failure pages too. A new view holds the second.
+                with suppress(Exception):
+                    after = self._view()
                 if after is not None:
                     with suppress(Outage, Halt):
                         self._shared.pull_owed(after, self._report)

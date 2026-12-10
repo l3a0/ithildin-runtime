@@ -31,6 +31,7 @@ from ithildinruntime.core import (
     ReceivedPage,
     RecordKind,
     RecordsRead,
+    StoreError,
     kill_switch_key,
     lookup_key,
     order_id,
@@ -1205,3 +1206,68 @@ def test_beside_carries_the_ticker_and_the_word_on_a_result() -> None:
     beside.tick(1.5)
     beside.stored(SEND_STAGE, DECIDED)
     assert ticks == [1.5] and stored == [(SEND_STAGE, DECIDED)]
+
+
+# An order or fill the platform did not send
+
+PULLER = "arn:aws:iam::000000000000:role/ithildin-paper-execution"
+
+
+def strangers(made: SendWorld, count: int) -> Callable[[datetime], object]:
+    """The broker as it stands, its fills joined by `count` the platform did not send."""
+    made.caller = lambda: PULLER
+    made.restart()
+    made.clock.at = DECIDED + timedelta(seconds=60)
+    assert sync(made)().startswith("journaled ")
+    fills = made.broker().fills(DECIDED).fills
+    odd = [
+        replace(fills[-1], broker_order_id=f"b-unknown-{n}", fill_id=f"sim-f-{9 + n}")
+        for n in range(count)
+    ]
+    return doctored(made, fills=lambda since: FillsRead((*fills, *odd), page(), True))
+
+
+def test_a_quiet_pass_makes_a_pull_still_owed() -> None:
+    """A pull whose create failed stays owed, and the next pass finds nothing new yet makes it."""
+    made = world()
+    brokers = strangers(made, 1)
+    key = kill_switch_key(ACCOUNT)
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key:
+            raise StoreError(key, "503 SlowDown")
+
+    made.store.before = refuse
+    made.clock.at += timedelta(seconds=60)
+    with pytest.raises(Halt, match="the pull under outside-"):
+        sync(made, brokers=brokers)()
+    assert key not in made.store.blobs
+    made.store.before = lambda n, op, at: None
+    made.clock.at += timedelta(seconds=60)
+    assert sync(made, brokers=brokers)() == "quiet"
+    assert key in made.store.blobs
+    assert made.kinds()[-1] == "switch_pull_named"
+
+
+def test_a_pass_the_guard_stops_leaves_the_pull_to_the_next_reader() -> None:
+    """No write starts near the next decision, the pull included, so recover makes it."""
+    made = world()
+    base = strangers(made, 2)
+    later = DECIDED + timedelta(minutes=6)
+    made.clock.at = later - PASS_LIMIT
+    rows = len(made.rows())
+
+    def slow(at: datetime) -> object:
+        made.clock.at = later - timedelta(seconds=100)
+        return base(at)
+
+    def write(number: int, op: str, key: str) -> None:
+        if op == "create" and key.startswith("journal/"):
+            made.clock.at += WRITE_LIMIT
+
+    made.store.before = write
+    told = sync(made, (DECIDED, later), brokers=slow)()
+    made.store.before = lambda n, op, key: None
+    assert told.startswith("stopped: the sync thread stopped within 60 seconds of "), told
+    assert made.kinds(rows) == ["read", "unmatched_fill"]
+    assert kill_switch_key(ACCOUNT) not in made.store.blobs
