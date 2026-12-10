@@ -156,6 +156,11 @@ def test_the_schedule_and_the_bound_are_infra_drift_jsons() -> None:
     # A bound of at least four hours spans 16 slots, so GitHub would have to drop 16 runs in
     # a row before the silent alarm paged a healthy check.
     assert TIMING["bound_hours"] * 4 >= 16
+    # The tests move with the bound, and only the drill for a missing result shows when
+    # CloudWatch really pages. So a new bound changes this pin too, and once it is applied to
+    # each account the drift part of docs/halts-and-drills.md's row "A scheduled check's
+    # result is missing past its bound" runs again and posts its times on #643.
+    assert TIMING["bound_hours"] == 24
 
 
 def test_each_job_runs_its_environment_with_that_environments_role_and_secrets() -> None:

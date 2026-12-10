@@ -71,6 +71,9 @@ run "a_missing_result_pages_once_the_bound_infra_drift_json_sets_passes" {
       && aws_cloudwatch_metric_alarm.silent.threshold == 1
       && aws_cloudwatch_metric_alarm.silent.comparison_operator == "LessThanThreshold"
       && aws_cloudwatch_metric_alarm.silent.treat_missing_data == "breaching"
+      && aws_cloudwatch_metric_alarm.silent.actions_enabled == true
+      && aws_cloudwatch_metric_alarm.silent.dimensions == null
+      && aws_cloudwatch_metric_alarm.silent.unit == null
       && aws_cloudwatch_metric_alarm.silent.alarm_actions == toset(["arn:aws:sns:us-east-1:000000000000:ithildin-shadow-alarms"])
     )
     error_message = "The silence alarm does not page once no complete run has reported within the bound infra/drift.json sets."

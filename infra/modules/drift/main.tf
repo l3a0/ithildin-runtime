@@ -39,8 +39,11 @@ locals {
 
   # The schedule and the bound are written once, in infra/drift.json. The drift workflow's
   # cron and tests/test_drift.py read the same file, so the alarm and the schedule cannot
-  # disagree. tests/drift.tftest.hcl pins the alarm's settings, and the drill for a missing
-  # result records when the real page arrives against the last Ran.
+  # disagree. tests/drift.tftest.hcl holds the silent alarm's period to the bound and pins its
+  # other settings, and tests/test_drift.py pins the bound itself. Only the drill for a missing
+  # result shows when CloudWatch really pages, so after a change to the bound or to the silent
+  # alarm is applied to each account, run its drift part again and post the times on #643, as
+  # docs/halts-and-drills.md's row "A scheduled check's result is missing past its bound" says.
   timing       = jsondecode(file("${path.module}/../../drift.json"))
   bound_second = local.timing.bound_hours * 3600
 
@@ -366,6 +369,7 @@ resource "aws_cloudwatch_metric_alarm" "silent" {
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
+  actions_enabled     = true
   alarm_actions       = [var.alarm_topic_arn]
 }
 
