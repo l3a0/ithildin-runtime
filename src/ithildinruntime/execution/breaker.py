@@ -223,7 +223,7 @@ class Breaker:
         self._opened(self)
 
     def reopen(self) -> None:
-        """A probe failed, so the breaker holds again from now.
+        """A probe failed, or answered with the breaker still open, so it holds again from now.
 
         The failures that opened it stay as they were, so its refusal reads the
         same at each decision of the opening and monitoring pages it once.
@@ -377,11 +377,15 @@ class Breakers:
                         try:
                             why = self._release(breaker, ledger)
                         except _BrokenCount as broken:
+                            # The probe answered and the breaker stays open, so it holds
+                            # again before its next probe.
+                            breaker.reopen()
                             raise self._refused(
                                 breaker, at, ledger, hold=hold, why=broken.reason, broken=True
                             ) from None
                         if why is None:
                             continue
+                        breaker.reopen()
                 raise self._refused(breaker, at, ledger, hold=hold, why=why)
 
     # The release
@@ -534,7 +538,7 @@ class Breakers:
             if broken:
                 force = (
                     f"a release the journal holds breaks the {breaker.name} breaker's count, so no "
-                    "clear lifts that breaker before the session ends"
+                    "clear lifts that breaker in this process"
                 )
             elif used is None:
                 force = f"the {breaker.name} breaker's releases this session cannot be read"
@@ -579,10 +583,9 @@ class Breakers:
             said = f"{said}. It has used {used} of the session's {RELEASES} releases"
         if broken:
             said = (
-                f"{said}, and the account is held. No clear releases the breaker this session, "
-                "since that release stays in the journal, so it refuses new work until the "
-                "session ends. The person's step: file the fault of the writer that journaled "
-                "the release"
+                f"{said}{', and the account is held' if held else ''}. No clear releases this "
+                "process's breaker while that release stays in the journal. The person's step: "
+                "file the fault of the writer that journaled the release"
             )
         elif held:
             said = f"{said}, and the account is held until a person clears it"
@@ -599,7 +602,7 @@ class Breakers:
         the owner's step. A pull is a write to the store, so it waits until the
         store reads again.
         """
-        # Shadow's cancel step is the no-site words the store's own error already gives.
+        # Shadow's cancel step is the no-site words the store's deadline error already gives.
         cancel = "" if self._cancel_step == NO_SITE else f": {self._cancel_step}"
         return (
             f". While the store is down no cancel can be journaled, so none is sent{cancel}. "

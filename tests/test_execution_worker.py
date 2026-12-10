@@ -535,7 +535,7 @@ def test_9_the_workers_breakers_page_the_modes_own_steps(case: Case, mode: Mode)
     # broker has no site, no cancel at a broker does.
     step = worker.breakers._store_step()
     if mode is Mode.SHADOW:
-        assert "cancel in" not in step
+        assert NO_SITE not in step and "so none is sent. Once" in step
     else:
         assert f"so none is sent: {site_step(mode, CANCEL_STEP)}. " in step
 
