@@ -48,6 +48,7 @@ from ithildinruntime.core import (
     BlobMissing,
     BlobStore,
     BodyUnreadable,
+    CapReached,
     CodecError,
     DecisionResult,
     Halt,
@@ -78,6 +79,7 @@ from ithildinruntime.core import (
     read_result_key,
     release_pin_key,
     result_key,
+    run_caps_prefix,
     run_halt_key,
     run_stop_key,
     sha256_of,
@@ -285,6 +287,7 @@ def halt_explain(
         if not isinstance(runs, _Unread):
             for run, keys in sorted(runs.items()):
                 _run_halt(read, account, run, keys, now)
+                _run_caps(read, account, run, keys, now)
         read.say(
             "a decision's own halt is not listed, because it ends with its decision. "
             f"`ithildin status --account {account.name}` names each stage's latest result in each "
@@ -674,6 +677,32 @@ def _run_halt(
             "It stops every new order of the run, and its cancels still go out"
         )
     return f"halted: {halted.reason}"
+
+
+def _run_caps(read: _Reader, account: Account, run: str, keys: list[str], now: datetime) -> None:
+    """Say each restart cap the run's components reached, which the host stores beside its halt."""
+    prefix = run_caps_prefix(account.deployment, run)
+    for key in sorted(k for k in keys if k.startswith(prefix)):
+        what = f"run {run}'s restart cap record {key.removeprefix(prefix)}"
+        data = read.get(key, what)
+        if not isinstance(data, bytes):
+            continue
+        try:
+            record = decode(data, CapReached)
+        except CodecError as error:
+            read.failed(what, error)
+            continue
+        live = (
+            f"{record.running} of its {record.instances} instances still ran"
+            if record.running
+            else f"none of its {record.instances} instances ran"
+        )
+        read.say(
+            f"run {run} restart cap: {record.component} ran {record.count} restarts under its cap "
+            f"of {record.cap}, and {live}. Its last exit: {record.last_exit}. Stored "
+            f"{_when(record.reached_at, now)}, at {key}. It halted the run, and `ithildin halt "
+            "clear` refuses until the next session's start has run"
+        )
 
 
 def _run(

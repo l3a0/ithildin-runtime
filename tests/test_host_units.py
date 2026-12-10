@@ -502,6 +502,18 @@ def test_ci_differs_from_shadow_only_in_its_folders_registry_and_provisioning() 
                 SHADOW[name].splitlines()
             )
             continue
+        if name == "caps.toml":
+            # CI keeps its store in a folder where AWS names its bucket, and holds no account.
+            lines = (
+                SHADOW[name]
+                .replace('deployment = "shadow"', 'deployment = "ci"')
+                .replace('accounts = ["shadow1"]', "accounts = []")
+                .splitlines()
+            )
+            at = lines.index('bucket = "ithildin-runtime-shadow"')
+            lines[at : at + 2] = [f'folder = "{CONTAINER_PATHS["store"]}"']
+            assert text.splitlines() == lines
+            continue
         plain = re.sub(r" --mount type=bind,source=/srv/ithildin/[a-z-]+,target=[^ ]+", "", text)
         plain = plain.replace("localhost:5000/ithildin-runtime@", "ghcr.io/l3a0/ithildin-runtime@")
         shadow = SHADOW[name]

@@ -55,7 +55,8 @@ SHA-256, and installs them with item 6.
    complete, which passes.
 
 6. `install <host> <environment>`, run once by the start-up data after it has checked each
-   file, installs the environment's units, users, directories and the two scripts. CI's
+   file, installs the environment's units, users, directories, the two scripts,
+   `machine.toml` on AWS and `caps.toml`, which the failure handler reads. CI's
    units check runs the same function on host/ci. No unit runs it, so its failure ends the
    start-up data, which abandons the launch hook through item 8, rather than paging.
 7. `clock` makes Amazon Time Sync, at 169.254.169.123, chrony's one source, then waits
@@ -1022,9 +1023,11 @@ def install(host: Path, environment: str, root: Path = Path("/"), runner: Run = 
     for script in ("ithildin_host.py", "ithildin_provision.py"):
         shutil.copyfile(host / script, lib / script)
         (lib / script).chmod(0o755)
-    if (units / "machine.toml").exists():
-        shutil.copyfile(units / "machine.toml", lib / "machine.toml")
-        (lib / "machine.toml").chmod(0o644)
+    # machine.toml is AWS's alone, and caps.toml, which the failure handler reads, every one's.
+    for name in ("machine.toml", "caps.toml"):
+        if (units / name).exists():
+            shutil.copyfile(units / name, lib / name)
+            (lib / name).chmod(0o644)
     steps = [
         ["systemd-sysusers", str(root / "etc/sysusers.d/ithildin.conf")],
         ["systemd-tmpfiles", "--create", str(root / "etc/tmpfiles.d/ithildin.conf")],
