@@ -149,7 +149,12 @@ How the loop runs, in order.
     stop names another key, so it ends nothing. A loop already stopping once
     its first check is done starts no receiver.
 13. **One handler may be kept for a control blob's key**, `Kept`, which #237
-    builds for execution's kill switch with #150. It runs in a thread of its
+    builds for execution's kill switch with #150. A loop that keeps one may
+    run no stage at all, which is how execution serves its kill switch when
+    its deployment's strategy files do not load, as #307 asks. Such a loop
+    checks nothing, writes no result, reads the stop on the stop key's event,
+    and deletes every event, the kept key's once its run is done. It runs in a
+    thread of its
     own, so the stages have one handler fewer and it never waits for one, and
     a receive always asks for one more event than the stages' free handlers,
     so the blob's event is heard while every other handler is busy. Any other
@@ -469,7 +474,7 @@ class ReceiveLoop:
         beside: Beside | None = None,
     ) -> None:
         stages = table.stages_of(component)
-        if not stages:
+        if not stages and kept is None:
             raise ValueError(f"{component} runs no stage in the table")
         names = {s.name for s in stages}
         if set(handlers) != names:
@@ -478,7 +483,8 @@ class ReceiveLoop:
             raise ValueError("a pool holds at least one handler")
         if kept is not None and pool_size < 2:
             raise ValueError("a pool that keeps a handler holds at least one more for the stages")
-        if not table.strategies:
+        if stages and not table.strategies:
+            # A loop with no stage writes no result, so it names no strategy's hash.
             raise ValueError("the table declares no strategy, so no blob could name its hash")
         self._worker = worker
         self._component = component

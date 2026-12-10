@@ -498,7 +498,7 @@ Each unit carries four of systemd's restart settings.
 3. A `StartLimitIntervalSec` of a whole day, since systemd's default of ten seconds would never reach the limit for a process that crashes once a minute.
 4. A `RestartSec` of 15 seconds, long enough to ride out a short restart of the Docker daemon rather than spending the whole burst in a second.
 
-The supervisor's unit also carries `RestartPreventExitStatus=2 3 4 5 6`, each worker's but execution's `RestartPreventExitStatus=2 6`, and the forwarder's `RestartPreventExitStatus=2`, because a restart into the same setting, halt, stall, failed hold or plan raises the same alarm again and spends the day's restarts. The forwarder's unit carries `Restart=always` in place of the first setting, so a SIGTERM systemd did not send, such as `docker stop`, which its 143 counts as a clean end, still restarts it, with no page, and spends one of its restarts. systemd restarts no unit it stopped itself, so the evening's stop leaves it down.
+The supervisor's unit also carries `RestartPreventExitStatus=2 3 4 5 6`, each worker's but execution's `RestartPreventExitStatus=2 6`, and the forwarder's `RestartPreventExitStatus=2`, because a restart into the same setting, halt, stall, failed hold, plan or strategy file that does not load raises the same alarm again and spends the day's restarts. The forwarder's unit carries `Restart=always` in place of the first setting, so a SIGTERM systemd did not send, such as `docker stop`, which its 143 counts as a clean end, still restarts it, with no page, and spends one of its restarts. systemd restarts no unit it stopped itself, so the evening's stop leaves it down.
 
 **Table:** Each unit's cap of restarts a day
 
