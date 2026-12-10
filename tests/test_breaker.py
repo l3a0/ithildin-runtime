@@ -24,6 +24,7 @@ from ithildinruntime.core import (
     Conflict,
     Halt,
     KeyExists,
+    Mode,
     Outage,
     Retry,
     StaleTag,
@@ -53,6 +54,7 @@ from ithildinruntime.execution.lease import Holder
 from ithildinruntime.execution.patience import Patience
 from ithildinruntime.journal import BreakerReleaseEntry, ClearEntry, Journal
 from ithildinruntime.monitoring import Compared
+from ithildinruntime.runtime.entry import owner_step
 from tests.support.order_world import SHADOW_TOP, Clock
 from tests.support.send_world import SendWorld
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT
@@ -65,7 +67,11 @@ LATER = DECIDED + timedelta(minutes=5)
 LIVE_TOP = {"release_needs_blob": True, "holding_causes": list(SHADOW_TOP["holding_causes"])}  # type: ignore[call-overload]
 
 
-def breakered(made: SendWorld, decisions: tuple[datetime, ...] = (DECIDED, LATER)) -> Breakers:
+def breakered(
+    made: SendWorld,
+    decisions: tuple[datetime, ...] = (DECIDED, LATER),
+    owner_step: str = "the broker's site",
+) -> Breakers:
     """Give `made` an account as an execution process builds it, with its breakers."""
     built = Breakers(
         made.clock,  # type: ignore[arg-type]
@@ -74,7 +80,7 @@ def breakered(made: SendWorld, decisions: tuple[datetime, ...] = (DECIDED, LATER
         run=made.run,
         decisions=decisions,
         alarm=made.alarms.alarm,
-        owner_step="the broker's site",
+        owner_step=owner_step,
     )
     made.account = Account(
         store=made.store,  # type: ignore[arg-type]
@@ -394,8 +400,14 @@ def test_the_storages_own_retries_count_once_and_a_conflict_counts_nowhere() -> 
 # Item 13 and fault 17: the store down
 
 
-def test_on_shadow_a_store_outage_opens_both_breakers_and_the_page_names_the_brokers_site() -> None:
-    made, built = prepared()
+@pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.PAPER])
+def test_a_store_outage_opens_both_breakers_and_the_page_gives_the_modes_own_step(
+    mode: Mode,
+) -> None:
+    """A store outage on shadow opens both, and the store's page offers no cancel at a broker."""
+    made = SendWorld(CLOSES, caps_top=SHADOW_TOP)
+    made.prepare(DECIDED)
+    built = breakered(made, owner_step=owner_step(mode))
     brokers = built.counted(lambda at: made.broker())
     made.store.refuse(("*", ""))
     for _ in range(FAILURES):
@@ -404,18 +416,22 @@ def test_on_shadow_a_store_outage_opens_both_breakers_and_the_page_names_the_bro
         with pytest.raises(BrokerUnavailable):
             brokers(DECIDED).account()  # type: ignore[operator]
     assert built.store.open and built.broker.open
-    store, broker_page = sorted(pages(made, BREAKER_OPEN))
-    assert "the broker breaker is open" in store or "the broker breaker is open" in broker_page
-    (said,) = [p for p in (store, broker_page) if "the store breaker is open" in p]
+    alarms = [a for a in made.alarms.alarms if a.row == BREAKER_OPEN.row]
+    # Each breaker pages under its own cause, so a pager holds neither as the other's repeat.
+    assert len({a.cause for a in alarms}) == 2
+    (said,) = [a.reason for a in alarms if "the store breaker is open" in a.reason]
     assert "no cancel can be journaled, so none is sent" in said
-    assert "cancel in the broker's own interface" in said
-    assert said.endswith("The owner's step: the broker's site")
+    assert "cancel in the broker's own interface" not in said
+    assert said.endswith(f"The owner's step: {owner_step(mode)}")
 
 
-def test_fault_17_a_refusal_with_the_store_down_holds_in_process_and_names_the_brokers_site() -> (
-    None
-):
-    made, built = prepared()
+@pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.PAPER])
+def test_fault_17_a_refusal_with_the_store_down_holds_in_process_and_gives_the_modes_step(
+    mode: Mode,
+) -> None:
+    made = SendWorld(CLOSES, caps_top=SHADOW_TOP)
+    made.prepare(DECIDED)
+    built = breakered(made, owner_step=owner_step(mode))
     opened(built.store)
     made.store.refuse(("*", ""))
     with pytest.raises(StoreRefused) as refused:
@@ -425,15 +441,18 @@ def test_fault_17_a_refusal_with_the_store_down_holds_in_process_and_names_the_b
     # Its releases cannot be read, which counts as past the count, so the account is held.
     assert "cannot be read, which counts as past its count of 2" in reason
     assert "the account is held until a person clears it" in reason
-    assert "cancel in the broker's own interface (the broker's site)" in reason
-    assert "pull the kill switch once `ithildin status` can read the store again" in reason
     assert built.store.held
-    # The page that leaves says the same, not to pull the kill switch at once, which the store
-    # that is down would refuse.
+    step = (
+        f"The owner's step: {owner_step(mode)}. Once `ithildin status` can read the store "
+        "again, before execution's next decision, pull the account's kill switch with "
+        f"`ithildin switch pull --account {ACCOUNT} --name hold-unstored`"
+    )
+    assert step in reason
+    # The page that leaves says the same once, and never to pull at once, which the store that
+    # is down would refuse.
     (page,) = pages(made, HELD)
-    assert "cancel in the broker's own interface (the broker's site)" in page
-    assert "pull the kill switch once `ithildin status` can read the store again" in page
-    assert "at once" not in page
+    assert page.count(step) == 1
+    assert "at once" not in page and "cancel in the broker's own interface" not in page
 
 
 def test_one_store_error_at_a_broker_refusal_below_the_count_holds_nothing() -> None:

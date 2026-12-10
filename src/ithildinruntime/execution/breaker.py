@@ -28,12 +28,16 @@ releases` give the rules, and this module builds them in six parts.
 5. **A release recorded before the work goes on.** A release is a
    `breaker_release` journal entry whose `count` is worked out from the view it
    lands on, viewed and decided again after another writer takes its number. A
-   retry after a lost answer recognises its own entry by `(breaker,
-   deployment, run, count)` first. Every entry counts, a second entry of one
+   retry after a record that failed closes only on an entry equal to its
+   own in every field and written by its own journal's writer, so another
+   instance's entry of the same count is never taken for it. Every entry counts, a second entry of one
    key included, which pages once. A record that fails leaves the breaker open.
 6. **A hold past the count.** Each refused decision of recover or the send
    stage asks `core.holds` about the breaker's own cause, so live, whose caps
-   set `release_needs_blob`, holds at its first opening. Past `RELEASES`
+   set `release_needs_blob`, holds an opening at the first decision it
+   refuses. An opening no such decision meets holds nothing: one met only by
+   a later order of a plan, a sync pass, a cancel, the kill switch or the read
+   after the close, or one whose process ends first. Past `RELEASES`
    releases in a session, or where the releases cannot be read, the hold
    applies whatever the caps' `holding_causes` says. A release that follows a
    hold, or that is past the count, names an earlier `clear` of the breaker's
@@ -70,6 +74,7 @@ from ithildinruntime.core import (
     error_name,
     firing_of,
 )
+from ithildinruntime.core.switch import pull_step
 from ithildinruntime.journal import (
     BREAKERS,
     BreakerReleaseEntry,
@@ -79,7 +84,7 @@ from ithildinruntime.journal import (
 )
 
 from .alarms import BREAKER_OPEN, BREAKER_TWICE
-from .holds import COMPONENT
+from .holds import COMPONENT, LOST_ENTRY
 
 __all__ = [
     "CAUSES",
@@ -377,7 +382,11 @@ class Breakers:
                 )
             own = self._own(breaker.name, view)
             self._paged_twice(view)
-            _checked(view, own)
+            try:
+                _checked(view, own)
+            except Halt as halt:
+                # A refusal like any other, so a sync pass counts it as finished and pages nothing.
+                raise _refusal(breaker, halt.reason) from None
             if breaker.pending is not None and any(
                 e == breaker.pending and view.breaker_writers.get(n) == ledger.writer
                 for n, e in own
@@ -499,6 +508,7 @@ class Breakers:
                 force = f"the {breaker.name} breaker has used its {RELEASES} releases this session"
             # The hold stores the reason as it reads once held.
             reason = self._reason(breaker, used, why, holding=True)
+            # The page of a hold S3 did not store gives this step in place of a pull at once.
             lost = self._store_step() if store else None
             breaker.held, _ = ledger.hold(CAUSES[breaker.name], at, reason, force, store, lost)
         return _refusal(breaker, self._reason(breaker, used, why))
@@ -529,11 +539,16 @@ class Breakers:
         return said
 
     def _store_step(self) -> str:
-        """What a person does while the store is down, which no `ithildin` command can do yet."""
+        """What a person does while the store is down, which no `ithildin` command can do yet.
+
+        A pull is a write to the store, so it waits until the store reads again.
+        """
         return (
-            ". While the store is down no cancel can be journaled, so none is sent: cancel in the "
-            f"broker's own interface ({self._owner_step}), and pull the kill switch once "
-            "`ithildin status` can read the store again, before execution's next decision"
+            ". While the store is down no cancel can be journaled, so none is sent. The owner's "
+            f"step: {self._owner_step}. Once `ithildin status` can read the store again, before "
+            f"execution's next decision, pull the account's kill switch with "
+            f"{pull_step(self._account, LOST_ENTRY)}, and clear that entry once `ithildin status` "
+            "shows the hold stored"
         )
 
     def _opening(self, breaker: Breaker) -> str:
@@ -550,8 +565,7 @@ class Breakers:
         )
         if breaker is self.store:
             reason = (
-                f"{reason}. While the store is down no cancel can be journaled, so none is sent: "
-                "cancel in the broker's own interface"
+                f"{reason}. While the store is down no cancel can be journaled, so none is sent"
             )
         self._alarm(
             BREAKER_OPEN(f"{reason}. The owner's step: {self._owner_step}", scope=breaker.name)
