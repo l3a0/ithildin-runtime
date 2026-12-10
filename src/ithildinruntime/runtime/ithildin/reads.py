@@ -678,7 +678,7 @@ def _runs(read: _Reader, account: Account, now: datetime) -> _Stages | None:
     Returns each stage's results across those runs, oldest first, or `None` where the runs
     could not be listed.
     """
-    pin = read.object(release_pin_key(), "pin")
+    pin = _pin(read)
     if pin is None:
         read.say(f"pin: none stored at {release_pin_key()}")
     elif not isinstance(pin, _Unread):
@@ -698,14 +698,22 @@ def _runs(read: _Reader, account: Account, now: datetime) -> _Stages | None:
     return stages
 
 
-def _recent_runs(read: _Reader, account: Account, now: datetime) -> dict[str, list[str]] | _Unread:
-    """Every key of each run from yesterday on in UTC, by run, as `release_check.running` lists.
+def _pin(read: _Reader) -> Mapping[str, object] | None | _Unread:
+    """The release pin as stored, `None` where none is, or `UNREAD`."""
+    return read.object(release_pin_key(), "pin")
+
+
+def _recent_runs(
+    read: _Reader, account: Account, now: datetime, window: timedelta = _WINDOW
+) -> dict[str, list[str]] | _Unread:
+    """Every key of each run from `window` ago on in UTC, by run, as `release_check.running`
+    lists.
 
     `running` stops at its first fault, which a reading command must not, so
     this lists the same prefix with the same bound and reads nothing more.
     """
     prefix = f"runs/{account.deployment}/"
-    since = (now - _WINDOW).date().isoformat()
+    since = (now - window).date().isoformat()
     keys = read.list(prefix, f"{prefix}{since}", f"runs since {since}")
     if isinstance(keys, _Unread):
         return keys
@@ -740,18 +748,37 @@ def _run_halt(
     return f"halted: {halted.reason}"
 
 
+def _caps(
+    read: _Reader, account: Account, run: str, keys: list[str]
+) -> list[tuple[str, CapReached]]:
+    """Each restart cap the run's components reached, by its key, as the host stores it."""
+    found = [(key, _cap(read, run, key, prefix)) for key, prefix in _cap_keys(account, run, keys)]
+    return [(key, cap) for key, cap in found if cap is not None]
+
+
+def _cap_keys(account: Account, run: str, keys: list[str]) -> list[tuple[str, str]]:
+    prefix = run_caps_prefix(account.deployment, run)
+    return [(k, prefix) for k in sorted(keys) if k.startswith(prefix)]
+
+
+def _cap(read: _Reader, run: str, key: str, prefix: str) -> CapReached | None:
+    """The restart cap record at `key`, or `None` where it could not be read, said once."""
+    what = f"run {run}'s restart cap record {key.removeprefix(prefix)}"
+    data = read.get(key, what)
+    if not isinstance(data, bytes):
+        return None
+    try:
+        return decode(data, CapReached)
+    except CodecError as error:
+        read.failed(what, error)
+        return None
+
+
 def _run_caps(read: _Reader, account: Account, run: str, keys: list[str], now: datetime) -> None:
     """Say each restart cap the run's components reached, which the host stores beside its halt."""
-    prefix = run_caps_prefix(account.deployment, run)
-    for key in sorted(k for k in keys if k.startswith(prefix)):
-        what = f"run {run}'s restart cap record {key.removeprefix(prefix)}"
-        data = read.get(key, what)
-        if not isinstance(data, bytes):
-            continue
-        try:
-            record = decode(data, CapReached)
-        except CodecError as error:
-            read.failed(what, error)
+    for key, prefix in _cap_keys(account, run, keys):
+        record = _cap(read, run, key, prefix)
+        if record is None:
             continue
         live = (
             f"{record.running} of its {record.instances} instances still ran"
@@ -856,8 +883,16 @@ def _outcome(result: DecisionResult, account: Account, run: str, decision: str, 
     if result.halt is None:
         return "succeeded"
     return (
-        f"which halted: {result.halt.reason}. Read it with `ithildin halt explain --account "
-        f"{account.name} {account.deployment}/{run}/{decision}/{stage}`"
+        f"which halted: {result.halt.reason}. Read it with "
+        f"`{_explain_result(account, run, decision, stage)}`"
+    )
+
+
+def _explain_result(account: Account, run: str, decision: str, stage: str) -> str:
+    """The command that shows a stage's halted result of a decision."""
+    return (
+        f"ithildin halt explain --account {account.name} "
+        f"{account.deployment}/{run}/{decision}/{stage}"
     )
 
 
@@ -1032,22 +1067,34 @@ def _beats(read: _Reader, account: Account, now: datetime) -> None:
         if not isinstance(key, str):
             continue
         if writer == _SUPERVISOR:
-            data = read.get(key, what)
-            if not isinstance(data, bytes):
-                continue
-            try:
-                beat = decode(data, Heartbeat)
-            except CodecError as error:
-                read.failed(what, error)
-                continue
-            read.say(f"{what}: {_when(beat.at, now)}, from {beat.writer}")
+            beat = _supervisor_beat(read, key, what)
+            if beat is not None:
+                read.say(f"{what}: {_when(beat.at, now)}, from {beat.writer}")
             continue
-        body = read.object(key, what)
-        if isinstance(body, dict):
+        body = _ping(read, key, what)
+        if body is not None:
             withheld = "the ping was withheld" if body.get("withheld") else "not withheld"
             at = _time(body.get("at"))
             when = _when(at, now) if at is not None else f"at {body.get('at')}"
             read.say(f"{what}: {when}, from {body.get('writer')}, {withheld}")
+
+
+def _supervisor_beat(read: _Reader, key: str, what: str) -> Heartbeat | None:
+    """The supervisor's heartbeat at `key`, or `None` where it could not be read."""
+    data = read.get(key, what)
+    if not isinstance(data, bytes):
+        return None
+    try:
+        return decode(data, Heartbeat)
+    except CodecError as error:
+        read.failed(what, error)
+        return None
+
+
+def _ping(read: _Reader, key: str, what: str) -> Mapping[str, object] | None:
+    """Monitoring's ping record at `key`, read as JSON, or `None` where it could not be read."""
+    body = read.object(key, what)
+    return body if isinstance(body, dict) else None
 
 
 def _newest_beat(
@@ -1063,19 +1110,28 @@ def _newest_beat(
 
 
 def _load(read: _Reader) -> None:
-    keys = read.list(load_prefix(), None, "load claims")
-    if keys is UNREAD:
+    claims = _load_claims(read)
+    if claims is None:
         return
-    claims = [k for k in keys if k.endswith("/claim.json")]
     if not claims:
         read.say("load: no level claimed")
-    for key in claims:
+    for parameter, level, stored in claims:
+        when = f"on {stored:%Y-%m-%d}" if stored is not None else "at a time unread"
+        read.say(f"load: {parameter} reached its {level} level {when}, no issue filed")
+
+
+def _load_claims(read: _Reader) -> list[tuple[str, str, datetime | None]] | None:
+    """Each load level monitoring claimed, as (parameter, level, when it was stored), or `None`
+    where the claims could not be listed."""
+    keys = read.list(load_prefix(), None, "load claims")
+    if isinstance(keys, _Unread):
+        return None
+    claims = []
+    for key in (k for k in keys if k.endswith("/claim.json")):
         parameter, _, level = key.removeprefix(load_prefix()).split("/")[0].partition("-")
         blob = read.head(key, f"load claim {key}")
-        when = (
-            f"on {blob.stored_at:%Y-%m-%d}" if isinstance(blob, StoredBlob) else "at a time unread"
-        )
-        read.say(f"load: {parameter} reached its {level} level {when}, no issue filed")
+        claims.append((parameter, level, blob.stored_at if isinstance(blob, StoredBlob) else None))
+    return claims
 
 
 # What halt explain reads, by the kind of halt the id names.

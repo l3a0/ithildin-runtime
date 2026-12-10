@@ -15,33 +15,49 @@ import json
 import threading
 from collections.abc import Iterator
 from datetime import datetime, timedelta
+from decimal import Decimal
 
 import pytest
 
 from ithildinruntime.core import (
+    MONITORING_STAGE,
     BlobHeader,
+    BlobRef,
+    CapReached,
+    DecisionResult,
     DrillRecord,
+    HaltRecord,
     Heartbeat,
+    Lease,
+    LossReading,
     OutputFile,
     RunHalt,
+    StopBlob,
     account,
+    account_lease_key,
     drill_record_key,
     encode,
     encode_output,
     heartbeat_key,
     kill_switch_key,
+    load_prefix,
+    loss_stop_key,
+    off_switch_key,
     output_key,
     pages_prefix,
     plan_key,
     result_key,
+    run_cap_key,
     run_halt_key,
+    sha256_of,
 )
-from ithildinruntime.journal import Journal
+from ithildinruntime.journal import Journal, StopFiredEntry, StopStoredEntry
+from ithildinruntime.monitoring import watch
 from ithildinruntime.monitoring.pages import PageClaim, PageSent
 from ithildinruntime.monitoring.ping import PingRecord
-from ithildinruntime.monitoring.stage import MonitoringStatus
+from ithildinruntime.monitoring.stage import STATUS_OUTPUT, MonitoringStatus
 from ithildinruntime.runtime import ithildin
-from ithildinruntime.runtime.ithildin import dashboard
+from ithildinruntime.runtime.ithildin import dashboard, health
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.dashboard import Board
 from ithildinruntime.runtime.ithildin.health import account_health
@@ -55,6 +71,7 @@ from tests.test_ithildin_reads import (
     RUN,
     SHADOW,
     WRITER,
+    Failing,
     NoGitHub,
     ReadOnly,
     base,
@@ -67,8 +84,17 @@ from tests.test_ithildin_reads import (
 
 PAPER = account("paper1")
 HEADER = BlobHeader(
-    1, "shadow", RUN, "monitoring", "status", DECISION, {}, DIGEST, {"drill_rest": "c" * 64}
+    1,
+    "shadow",
+    RUN,
+    MONITORING_STAGE,
+    STATUS_OUTPUT,
+    DECISION,
+    {},
+    DIGEST,
+    {"drill_rest": "c" * 64},
 )
+STATUS = output_key("shadow", RUN, DECISION, MONITORING_STAGE, STATUS_OUTPUT)
 
 
 def shown(store: Memory, now: datetime = NOW, **kept: object) -> dict:
@@ -77,17 +103,33 @@ def shown(store: Memory, now: datetime = NOW, **kept: object) -> dict:
     return account_health(frozen, SHADOW, now, **kept)  # type: ignore[arg-type]
 
 
+def monitored(
+    store: Memory,
+    status: MonitoringStatus,
+    halt: HaltRecord | None = None,
+    listed: bytes | None = None,
+) -> None:
+    """Monitoring's status of `DECISION`, and its result listing it, as monitoring stores both.
+
+    `listed` names other bytes for the result to list, as a status left by an
+    attempt whose result then listed another.
+    """
+    data = encode_output(MonitoringStatus, OutputFile(HEADER, (status,), False))
+    put(store, STATUS, data)
+    made = DecisionResult(
+        dataclasses.replace(HEADER, kind="result"),
+        (BlobRef(STATUS, sha256_of(listed or data)),) if halt is None else (),
+        halt,
+    )
+    put(store, result_key("shadow", RUN, DECISION, MONITORING_STAGE), encode(made))
+
+
 def a_run(store: Memory) -> None:
     """A run with two stages of one decision, monitoring's status of it, a page and a drill."""
     put(store, plan_key("shadow", RUN), b"{}")
     put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
     put(store, result_key("shadow", RUN, DECISION, "risk"), result("risk", record("too large")))
-    status = MonitoringStatus(DECISION, False, None, ("risk",))
-    put(
-        store,
-        output_key("shadow", RUN, DECISION, "monitoring", "status"),
-        encode_output(MonitoringStatus, OutputFile(HEADER, (status,), False)),
-    )
+    monitored(store, MonitoringStatus(DECISION, False, None, ("risk",)))
     claim = PageClaim(
         1, "mon-1", NOW, "a1", "c1", "risk halted", "Halts", "row 3", "first", "clears"
     )
@@ -117,9 +159,12 @@ def test_a_quiet_account_shows_every_panel_with_nothing_read_failed() -> None:
     assert got["strategies"] == [{"strategy": "drill_rest", "state": "on"}]
     assert got["stop"] == {"state": "not fired", "known": True}
     assert got["halts"] == {"open": [], "missed": [], "counted_clears": True}
-    assert got["pin"] == DIGEST
+    assert got["pin"] == {"state": "stored", "digest": DIGEST}
     assert got["run"] is None
-    assert got["verdict"] == {"state": "warn", "words": "No run since yesterday"}
+    assert got["load"] == {"known": True, "items": []}
+    assert got["silent"] is None
+    assert got["needs"] == []
+    assert got["verdict"] == {"state": "warn", "words": "No run in the last 7 days"}
     assert got["read_at"] == "2026-12-01T20:00:00Z"
     json.dumps(got)
 
@@ -128,8 +173,8 @@ def test_the_newest_run_shows_each_stage_and_monitorings_status_of_each_decision
     store, _ = base()
     a_run(store)
     run = shown(store)["run"]
-    assert (run["name"], run["ended"], run["plan"]) == (RUN, "open", True)
-    assert run["stages"] == ["data", "risk"]
+    assert (run["name"], run["ended"], run["plan"], run["caps"]) == (RUN, "open", True, [])
+    assert run["stages"] == ["data", "monitoring", "risk"]
     (one,) = run["decisions"]
     assert one["at"] == "2026-12-01T19:40:00Z"
     assert one["cells"]["data"] == {"state": "ok"}
@@ -153,7 +198,7 @@ def test_the_pages_show_each_claim_and_whether_its_sent_record_is_stored() -> No
     assert pages["items"][0]["claimed_at"] == "2026-12-01T20:00:00Z"
 
 
-def test_the_newest_run_of_the_last_day_shows_with_its_own_date() -> None:
+def test_the_newest_run_of_the_last_week_shows_with_its_own_date() -> None:
     store, _ = base()
     a_run(store)
     older = "2026-11-30"
@@ -163,15 +208,25 @@ def test_the_newest_run_of_the_last_day_shows_with_its_own_date() -> None:
         result("data", None),
     )
     assert shown(store)["run"]["name"] == RUN
-    # An evening after 00:00 UTC still shows the session that just ended, by its own date.
+    # An evening after 00:00 UTC still shows the session that just ended, by its own date, and
+    # so do a weekend and a holiday after it.
     assert shown(store, NOW + timedelta(hours=5))["run"]["name"] == RUN
+    assert shown(store, NOW + timedelta(days=4))["run"]["name"] == RUN
+    assert shown(store, NOW + timedelta(days=9))["run"] is None
 
 
 def test_a_halted_run_or_an_open_halt_reads_as_halted() -> None:
     store, _ = base()
     a_run(store)
     put(store, run_halt_key("shadow", RUN), encode(RunHalt(1, "shadow", RUN, "a fault", NOW)))
-    assert shown(store)["verdict"] == {"state": "halt", "words": "Halted"}
+    got = shown(store)
+    assert got["verdict"] == {"state": "halt", "words": "Run halted: a fault"}
+    assert got["needs"][0] == {
+        "sev": "halt",
+        "what": f"Run {RUN} halted: a fault",
+        "command": f"ithildin halt explain --account {NAME}",
+        "at": None,
+    }
     quiet, _ = base()
     hold(quiet)
     got = shown(quiet)
@@ -198,8 +253,16 @@ def test_a_read_that_fails_shows_its_line_and_hides_nothing_else() -> None:
     assert len(got["unread"]) == 1
     assert "data" in got["unread"][0]
     assert got["code"] != ithildin.DONE
-    assert got["verdict"] == {"state": "warn", "words": "Some reads failed"}
+    assert got["needs"][-1] == {
+        "sev": "warn",
+        "what": got["unread"][0],
+        "command": None,
+        "at": None,
+    }
     assert got["pages"]["items"]
+    quiet, _ = base()
+    put(quiet, drill_record_key("stored-halt", NOW), b"not json")
+    assert shown(quiet)["verdict"] == {"state": "warn", "words": "Some reads failed"}
 
 
 def test_the_orders_are_the_newest_runs_from_the_journal() -> None:
@@ -245,7 +308,11 @@ def test_the_heartbeats_show_the_supervisors_and_the_newest_ping() -> None:
     beats = shown(store)["beats"]
     assert beats == {
         "supervisor": {"at": "2026-12-01T19:58:00Z"},
-        "ping": {"at": "2026-12-01T19:59:00Z", "withheld": True},
+        "ping": {
+            "at": "2026-12-01T19:59:00Z",
+            "as_stored": "2026-12-01T19:59:00.000000Z",
+            "withheld": True,
+        },
     }
 
 
@@ -269,13 +336,289 @@ def test_kept_results_are_not_read_again() -> None:
     frozen = ReadOnly(store.blobs)
     results: dict = {}
     account_health(frozen, SHADOW, NOW, None, results)
-    assert len(results) == 2
+    assert len(results) == 3
     before = frozen.gets
     account_health(frozen, SHADOW, NOW, None, results)
     kept = frozen.gets - before
     before = frozen.gets
     account_health(frozen, SHADOW, NOW, None, {})
-    assert frozen.gets - before == kept + 2
+    assert frozen.gets - before == kept + 3
+
+
+def test_monitorings_names_and_bound_are_the_ones_monitoring_uses() -> None:
+    # The tool may not import monitoring, so these copies are held to monitoring's own.
+    assert health._STATUS == STATUS_OUTPUT
+    assert health.SUPERVISOR_LIMIT == watch.SUPERVISOR_LIMIT
+
+
+def test_monitorings_status_shows_where_its_result_lists_it_with_the_same_hash() -> None:
+    store, _ = base()
+    put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
+    monitored(store, MonitoringStatus(DECISION, True, DECISION, ()))
+    got = shown(store)
+    assert got["run"]["decisions"][0]["status"] == {"state": "ok", "halted": []}
+    assert got["verdict"] == {"state": "warn", "words": got["silent"]}
+    # A status left by an attempt whose result then halted is not the decision's.
+    monitored(store, MonitoringStatus(DECISION, True, DECISION, ()), record("S3 did not answer"))
+    got = shown(store)
+    assert got["run"]["decisions"][0]["status"] == {"state": "none"}
+    assert got["run"]["decisions"][0]["cells"]["monitoring"]["state"] == "halt"
+    # Bytes the result does not list are read as failed, never as the decision's status.
+    monitored(store, MonitoringStatus(DECISION, True, DECISION, ()), listed=b"other")
+    got = shown(store)
+    assert got["run"]["decisions"][0]["status"] == {"state": "unread"}
+    assert any("monitoring status" in line and "SHA-256" in line for line in got["unread"])
+
+
+def a_fired_stop(store: Memory, journal: Journal) -> int:
+    reading = LossReading(Decimal("101"), Decimal("100"), True, NOW.date())
+    entry = StopFiredEntry("a" * 32, None, None, None, reading, "the day's loss read past it")
+    seq = add(journal, entry)
+    data = encode(StopBlob(entry.firing, NAME, None, None, None, reading, entry.reason, seq))
+    tag = store.create(loss_stop_key(NAME), data, sha256_of(data))
+    add(journal, StopStoredEntry(seq, tag))
+    return seq
+
+
+def test_a_fired_stop_reads_as_halted_with_the_command_that_clears_it() -> None:
+    store, journal = base()
+    seq = a_fired_stop(store, journal)
+    got = shown(store)
+    command = f"ithildin stop clear --account {NAME} --fired {seq} --reason <why>"
+    assert got["stop"]["command"] == command
+    assert got["verdict"] == {"state": "halt", "words": "Loss stop fired"}
+    assert got["needs"][0]["command"] == command
+
+
+def test_a_fired_stop_with_its_journal_unread_names_no_entry_to_clear() -> None:
+    store, journal = base()
+    a_fired_stop(store, journal)
+    failing = Failing(store.blobs, "503 SlowDown", lists={f"journal/{NAME}/"})
+    got = account_health(failing, SHADOW, NOW)
+    assert got["stop"]["state"] == "fired"
+    assert got["stop"]["command"] == f"ithildin status --account {NAME}"
+
+
+@pytest.mark.parametrize(
+    ("failed", "words"),
+    [
+        (kill_switch_key, "Kill switch not read, so execution reads it as pulled"),
+        (loss_stop_key, "Loss stop not read, so execution reads it as fired"),
+    ],
+)
+def test_a_switch_or_stop_not_read_reads_as_execution_reads_it(failed, words: str) -> None:
+    store, _ = base()
+    key = failed(NAME)
+    failing = Failing(store.blobs, "503 SlowDown", gets={key}, heads={key})
+    got = account_health(failing, SHADOW, NOW)
+    assert got["verdict"] == {"state": "halt", "words": words}
+    assert got["needs"][0] == {
+        "sev": "halt",
+        "what": words,
+        "command": f"ithildin status --account {NAME}",
+        "at": None,
+    }
+
+
+def test_a_strategys_off_switch_reads_as_off_or_not_read() -> None:
+    store, _ = base()
+    put(store, off_switch_key(NAME, "drill_rest"), b"")
+    got = shown(store)
+    assert got["strategies"] == [{"strategy": "drill_rest", "state": "off"}]
+    assert got["verdict"] == {"state": "warn", "words": "A strategy is switched off"}
+    quiet, _ = base()
+    key = off_switch_key(NAME, "drill_rest")
+    got = account_health(Failing(quiet.blobs, "503 SlowDown", gets={key}), SHADOW, NOW)
+    assert got["strategies"] == [{"strategy": "drill_rest", "state": "unread"}]
+    assert got["verdict"] == {
+        "state": "warn",
+        "words": "A strategy's off switch was not read, so it halts",
+    }
+
+
+def test_a_pulled_switch_copies_status_and_never_a_clear() -> None:
+    store, _ = base()
+    put(store, kill_switch_key(NAME), b"")
+    got = shown(store)
+    assert got["needs"]
+    for need in got["needs"]:
+        assert "switch clear" not in (need["command"] or "")
+    assert got["needs"][0]["command"] == f"ithildin status --account {NAME}"
+
+
+def test_the_newest_decision_halted_reads_as_needing_a_look() -> None:
+    store, _ = base()
+    a_run(store)
+    got = shown(store)
+    assert got["verdict"] == {"state": "warn", "words": "The newest decision halted at risk"}
+    assert got["needs"][0] == {
+        "sev": "warn",
+        "what": "The newest decision halted at risk: too large",
+        "command": f"ithildin halt explain --account {NAME} shadow/{RUN}/20261201T194000Z/risk",
+        "at": "2026-12-01T19:40:00Z",
+    }
+
+
+def test_an_open_run_with_no_live_supervisor_needs_a_look() -> None:
+    store, _ = base()
+    put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
+    got = shown(store)
+    words = "No supervisor heartbeat is stored since yesterday in an open run"
+    assert got["verdict"] == {"state": "warn", "words": words}
+    beat = NOW - timedelta(seconds=61)
+    put(store, heartbeat_key("shadow", "supervisor", beat), encode(Heartbeat(1, "sup-1", beat)))
+    words = "The supervisor's newest heartbeat is of 2026-12-01T19:58:59Z, in an open run"
+    assert shown(store)["verdict"] == {"state": "warn", "words": words}
+    beat = NOW - timedelta(seconds=30)
+    put(store, heartbeat_key("shadow", "supervisor", beat), encode(Heartbeat(1, "sup-1", beat)))
+    assert shown(store)["verdict"] == {"state": "ok", "words": "Trading"}
+    ping = NOW - timedelta(seconds=10)
+    put(store, heartbeat_key("shadow", "monitoring", ping), encode(PingRecord(1, "m", ping, True)))
+    words = "Monitoring withheld its newest dead-man ping"
+    assert shown(store)["verdict"] == {"state": "warn", "words": words}
+
+
+def test_a_run_that_stopped_cleanly_reads_as_ended() -> None:
+    store, _ = base()
+    put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
+    put(store, f"runs/shadow/{RUN}/stop.json", b"{}")
+    got = shown(store)
+    assert got["run"]["ended"] == "stopped cleanly"
+    assert got["verdict"] == {"state": "ok", "words": "Session ended"}
+
+
+def test_a_run_halt_names_each_restart_cap_it_reached() -> None:
+    store, _ = base()
+    put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
+    put(store, run_halt_key("shadow", RUN), encode(RunHalt(1, "shadow", RUN, "a cap", NOW)))
+    cap = CapReached(1, "shadow", RUN, "alpha", 4, 3, 0, 2, "it ended with status 1", NOW)
+    put(store, run_cap_key("shadow", RUN, "alpha"), encode(cap))
+    got = shown(store)
+    assert got["run"]["caps"] == [
+        {
+            "component": "alpha",
+            "count": 4,
+            "cap": 3,
+            "running": 0,
+            "instances": 2,
+            "last_exit": "it ended with status 1",
+            "at": "2026-12-01T20:00:00Z",
+        }
+    ]
+    assert [n["command"] for n in got["needs"]] == [f"ithildin halt explain --account {NAME}"] * 2
+
+
+@pytest.mark.parametrize(
+    ("worse", "better"),
+    [
+        ("switch", "stop"),
+        ("stop", "halt"),
+        ("halt", "run halt"),
+        ("run halt", "decision"),
+        ("decision", "silent"),
+        ("silent", "strategy"),
+        ("strategy", "unread"),
+    ],
+)
+def test_the_verdict_names_the_worst_of_two(worse: str, better: str) -> None:
+    def verdict_of(*cases: str) -> dict:
+        quiet = shown(base()[0])
+        state = {
+            **quiet,
+            "run": {"name": RUN, "ended": "open", "decisions": [], "caps": []},
+            "silent": None,
+        }
+        for case in cases:
+            if case == "switch":
+                state["switch"] = {"state": "pulled", "stored_at": "x", "entries": []}
+            elif case == "stop":
+                state["stop"] = {"state": "fired", "why": "w", "command": "c"}
+            elif case == "halt":
+                state["halts"] = {"open": [{"id": "h"}], "missed": [], "counted_clears": True}
+            elif case == "run halt":
+                state["run"] = {**state["run"], "ended": "halted: a fault"}
+            elif case == "decision":
+                cell = {"state": "halt", "reason": "r", "command": "c"}
+                newest = {"at": "x", "cells": {"risk": cell}, "status": {"state": "none"}}
+                state["run"] = {**state["run"], "decisions": [newest]}
+            elif case == "silent":
+                state["silent"] = "silent"
+            elif case == "strategy":
+                state["strategies"] = [{"strategy": "drill_rest", "state": "off"}]
+            elif case == "unread":
+                state["unread"] = ["a line"]
+        return health._verdict(state)
+
+    assert verdict_of(worse, better) == verdict_of(worse)
+    assert verdict_of(worse) != verdict_of(better)
+
+
+def test_an_order_whose_cancel_was_sent_still_waits_on_the_broker() -> None:
+    store, journal = base()
+    a_run(store)
+    one = planned(1, 4, at=DECISION)
+    ours = dataclasses.replace(decision(one, at=DECISION), deployment="shadow")
+    for made in (read(), ours, *route("CancelSent", one)):
+        add(journal, made)
+    got = shown(store)
+    (order,) = got["orders"]["items"]
+    assert (order["state"], order["working"]) == ("CancelSent", True)
+    assert any(n["what"].startswith(f"Order {one.client_order_id}") for n in got["needs"])
+
+
+def test_an_order_of_an_older_run_is_not_the_newest_runs() -> None:
+    store, journal = base()
+    a_run(store)
+    older = DECISION - timedelta(days=1)
+    one = planned(1, 4, at=older)
+    theirs = dataclasses.replace(decision(one, at=older), deployment="shadow", run="2026-11-30")
+    for made in (read(), theirs, *route("Acknowledged", one)):
+        add(journal, made)
+    assert shown(store)["orders"] == {"known": True, "items": []}
+
+
+def test_the_halts_name_their_kind() -> None:
+    store, _ = base()
+    hold(store)
+    (halt,) = shown(store)["halts"]["open"]
+    assert halt["kind"] == "account halt"
+
+
+def test_the_lease_shows_its_holder() -> None:
+    store, _ = base()
+    expires = NOW + timedelta(seconds=30)
+    held = Lease(
+        1, "vm1", "boot1", "execution", 2, "h1", DIGEST, RUN, NOW, expires, None, 4, True, "h0", NOW
+    )
+    put(store, account_lease_key(NAME), encode(held))
+    assert shown(store)["lease"] == {
+        "state": "held",
+        "run": RUN,
+        "release": DIGEST,
+        "restart_count": 2,
+        "expires": "2026-12-01T20:00:30Z",
+        "owed": True,
+    }
+    put(store, account_lease_key(NAME), b"{}")
+    got = shown(store)
+    assert got["lease"] == {"state": "unread"}
+    assert got["unread"]
+
+
+def test_page_claims_that_cannot_be_listed_read_as_not_known() -> None:
+    store, _ = base()
+    a_run(store)
+    failing = Failing(store.blobs, "503 SlowDown", lists={pages_prefix("shadow", RUN)})
+    got = account_health(failing, SHADOW, NOW)
+    assert got["pages"] == {"known": False, "items": []}
+    assert got["unread"]
+
+
+def test_the_load_levels_monitoring_claimed_show_as_status_reads_them() -> None:
+    store, _ = base()
+    put(store, f"{load_prefix()}decisions-near/claim.json", b"{}")
+    (claim,) = shown(store)["load"]["items"]
+    assert (claim["parameter"], claim["level"]) == ("decisions", "near")
 
 
 # One board of every environment
@@ -381,15 +724,28 @@ def test_the_server_answers_only_its_own_host_with_the_token(served: tuple[int, 
     assert f"app.js?t={token}" in body and "{token}" not in body
 
 
+def test_a_token_outside_ascii_is_refused(served: tuple[int, str]) -> None:
+    port, _ = served
+    assert ask(port, "/?t=%C3%A9").status == 403
+
+
 def test_every_answer_carries_the_content_policy(served: tuple[int, str]) -> None:
     port, token = served
+    policy = "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    want = {
+        "Content-Security-Policy": policy,
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Cache-Control": "no-store",
+    }
     for path in ("/", "/app.js", "/app.css", "/health.json", "/nothing"):
         answer = ask(port, f"{path}?t={token}")
-        assert answer.getheader("Content-Security-Policy", "").startswith("default-src 'self'")
-        assert answer.getheader("X-Content-Type-Options") == "nosniff"
-        assert answer.getheader("Cache-Control") == "no-store"
+        assert {name: answer.getheader(name) for name in want} == want
     refused = ask(port, "/")
-    assert refused.getheader("Content-Security-Policy", "").startswith("default-src 'self'")
+    assert {name: refused.getheader(name) for name in want} == want
+    # The token sits in the page's address, so the page sends no referrer either.
+    page = dashboard._PAGE.joinpath("index.html").read_text()
+    assert '<meta name="referrer" content="no-referrer">' in page
 
 
 def test_the_health_answer_is_the_boards_reading(served: tuple[int, str]) -> None:
@@ -412,20 +768,97 @@ def test_the_page_loads_nothing_from_another_address() -> None:
 # The command
 
 
-def test_the_command_serves_the_board_on_the_port_given() -> None:
+@pytest.mark.parametrize("port", ["8123", "0", "65535"])
+def test_the_command_serves_the_board_on_the_port_given(port: str) -> None:
     seen: list[int] = []
 
     def serving(board: Board, port: int, say: object) -> None:
         seen.append(port)
 
     out, err = io.StringIO(), io.StringIO()
-    code = ithildin.main(["dashboard", "--port", "8123"], serving=serving, out=out, err=err)
-    assert (code, seen) == (ithildin.DONE, [8123])
+    code = ithildin.main(["dashboard", "--port", port], serving=serving, out=out, err=err)
+    assert (code, seen) == (ithildin.DONE, [int(port)])
+
+
+def test_serve_binds_to_this_machine_alone_and_says_its_address_with_a_long_token(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shadow, _ = base()
+    board = Board(Counted({NAME: shadow}), lambda: NOW, (SHADOW,))
+    bound: list[tuple[str, int]] = []
+
+    def once(self: dashboard._Server) -> None:
+        bound.append(self.server_address[:2])
+        self.handle_request()
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(dashboard._Server, "serve_forever", once)
+    said: list[str] = []
+    opened = threading.Event()
+
+    def say(line: str) -> None:
+        said.append(line)
+        opened.set()
+
+    thread = threading.Thread(target=dashboard.serve, args=(board, 0, say))
+    thread.start()
+    assert opened.wait(10)
+    address = said[0].split()[2]
+    port = int(address.split(":")[2].split("/")[0])
+    token = address.split("?t=")[1]
+    assert len(token) >= 32
+    assert ask(port, f"/?t={token}").status == 200
+    thread.join(10)
+    assert bound == [("127.0.0.1", port)]
+    assert said == [
+        f"dashboard: open http://127.0.0.1:{port}/?t={token} and stop it with Ctrl-C",
+        "dashboard: stopped",
+    ]
+    # Nothing is logged, since each request's address carries the token.
+    assert capsys.readouterr().err == ""
+
+
+def test_serve_refuses_a_port_that_is_taken() -> None:
+    board = Board(Counted({}), lambda: NOW, ())
+    taken = dashboard._Server(("127.0.0.1", 0), dashboard._handler(board, "t"))
+    try:
+        with pytest.raises(dashboard.Unservable):
+            dashboard.serve(board, taken.server_address[1], print)
+    finally:
+        taken.server_close()
+
+
+def test_the_command_reads_with_the_sessions_that_can_only_read() -> None:
+    boards: list[Board] = []
+
+    def serving(board: Board, port: int, say: object) -> None:
+        boards.append(board)
+
+    code = ithildin.main(["dashboard"], serving=serving, out=io.StringIO(), err=io.StringIO())
+    assert code == ithildin.DONE
+    (board,) = boards
+    assert board.readers is ithildin._readers
+
+
+def test_the_readers_open_each_session_under_the_reading_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    policies: list[str] = []
+
+    def of_profile(profile: str, region: str, policy: str, session: str) -> object:
+        policies.append(policy)
+        raise ithildin.NoProfile(profile)
+
+    monkeypatch.setattr(ithildin, "profile_source", lambda profile: None)
+    monkeypatch.setattr(ithildin, "of_profile", of_profile)
+    with pytest.raises(Unreachable):
+        ithildin._readers(SHADOW)
+    assert policies == [ithildin._read_policy(SHADOW.bucket)]
 
 
 def test_a_port_that_cannot_be_served_refuses_in_one_line() -> None:
     def serving(board: Board, port: int, say: object) -> None:
-        raise OSError(48, "Address already in use")
+        raise dashboard.Unservable("OSError: Address already in use")
 
     out, err = io.StringIO(), io.StringIO()
     code = ithildin.main(["dashboard", "--port", "8123"], serving=serving, out=out, err=err)
@@ -448,4 +881,6 @@ def test_the_dashboards_session_can_only_read_and_list_its_bucket() -> None:
     assert sorted(a for s in allowed for a in s["Action"]) == ["s3:GetObject", "s3:ListBucket"]
     assert {s["Resource"] for s in allowed} == {"arn:aws:s3:::b/*", "arn:aws:s3:::b"}
     (deny,) = [s for s in policy["Statement"] if s["Effect"] == "Deny"]
-    assert deny["Action"] == ["kms:*", "ssm:*", "sts:*"]
+    assert deny["Resource"] == "*"
+    assert {"kms:*", "ssm:*", "sts:*", "s3:PutObject", "s3:DeleteObject"} <= set(deny["Action"])
+    assert "s3:DeleteObjectVersion" in deny["Action"]

@@ -75,3 +75,4 @@ details{margin-top:8px}summary{cursor:pointer;min-height:36px}
 .outside{display:inline-block;font-size:12px;border:1px dotted var(--mute);color:var(--mute);border-radius:4px;padding:0 6px}
 .nowrap{white-space:nowrap}
 .dot.unread,.dot.wait{background:var(--warn)}.dot.wait{background:var(--mute)}.verdict.off{border-style:dashed}
+body.stale #stamp{color:var(--crit);font-weight:600}

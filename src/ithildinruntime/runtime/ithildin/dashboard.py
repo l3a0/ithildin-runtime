@@ -40,7 +40,7 @@ import secrets
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -50,10 +50,10 @@ from ithildinruntime.core import ACCOUNTS, Account, DecisionResult
 from ithildinruntime.journal import Journal
 
 from .clears import Tools
-from .health import account_health, no_account
+from .health import account_health, iso, no_account
 from .release_check import Refused, Unreachable
 
-__all__ = ["ENVIRONMENTS", "REFRESH", "Board", "serve"]
+__all__ = ["ENVIRONMENTS", "REFRESH", "Board", "Unservable", "serve"]
 
 # The tabs, in the order a release moves through them. Test's tab, which reads GitHub, is
 # #676's remainder.
@@ -81,6 +81,10 @@ _HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
 }
+
+
+class Unservable(Exception):
+    """The port could not be bound, which the command says in one line and refuses at start."""
 
 
 class _Server(ThreadingHTTPServer):
@@ -119,7 +123,7 @@ class Board:
                 tabs.append(
                     {"environment": environment, "accounts": shown or [no_account(environment)]}
                 )
-            return {"read_at": _iso(self.clock()), "refresh": REFRESH, "environments": tabs}
+            return {"read_at": iso(self.clock()), "refresh": REFRESH, "environments": tabs}
 
     def _account(self, place: Account) -> dict[str, Any]:
         session = self._sessions.get(place.name)
@@ -158,10 +162,15 @@ def _unopened(place: Account, line: str) -> dict[str, Any]:
 def serve(board: Board, port: int, say: Callable[[str], None]) -> None:
     """Serve the page until interrupted, having said its address with the token in it.
 
-    Raises `OSError` where the port cannot be bound, which the caller says in one line.
+    Raises `Unservable` where the port cannot be bound, which the caller says in one
+    line. Only the bind raises it, so a fault later, such as a closed output, is
+    never said as a port that is taken.
     """
     token = secrets.token_urlsafe(24)
-    server = _Server(("127.0.0.1", port), _handler(board, token))
+    try:
+        server = _Server(("127.0.0.1", port), _handler(board, token))
+    except OSError as error:
+        raise Unservable(f"{type(error).__name__}: {error.strerror or error}") from None
     bound = server.server_address[1]
     server.allowed_host = f"127.0.0.1:{bound}"
     say(f"dashboard: open http://127.0.0.1:{bound}/?t={token} and stop it with Ctrl-C")
@@ -179,7 +188,11 @@ def _handler(board: Board, token: str) -> type[BaseHTTPRequestHandler]:
             parts = urlsplit(self.path)
             given = parse_qs(parts.query).get("t", [""])[0]
             allowed = self.server.allowed_host if isinstance(self.server, _Server) else ""
-            if self.headers.get("Host") != allowed or not hmac.compare_digest(given, token):
+            # Compared as bytes, since `compare_digest` refuses a string holding a character
+            # outside ASCII, which any page in the browser can send.
+            if self.headers.get("Host") != allowed or not hmac.compare_digest(
+                given.encode(), token.encode()
+            ):
                 self._send(403, "text/plain; charset=utf-8", b"refused\n")
                 return
             if parts.path == "/health.json":
@@ -209,7 +222,3 @@ def _handler(board: Board, token: str) -> type[BaseHTTPRequestHandler]:
             return
 
     return Handler
-
-
-def _iso(when: datetime) -> str:
-    return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")

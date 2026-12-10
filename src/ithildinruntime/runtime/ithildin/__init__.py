@@ -40,7 +40,10 @@ waits on no caller lookup, GitHub or the journal.
    role is assumed under a session policy, `_policy`, that allows the four S3
    actions `adapters.S3Store` needs on the account's own bucket and denies every
    `ssm:`, `kms:` and `sts:` action, so a fault in the tool cannot read the
-   broker key, write a parameter or reach IAM. The profile itself stays the
+   broker key, write a parameter or reach IAM. `ithildin dashboard` assumes it
+   under `_read_policy`, which allows only getting and listing and denies the
+   bucket's writes and deletes as well, because its page stays open for hours.
+   The profile itself stays the
    role's, so code in the tool's process can still open a session of its own. It
    may import only `core`, `adapters`, `journal` and `runtime.opening`, the
    opening a backtest calls too, so a backtest and shadow open an account the
@@ -92,7 +95,7 @@ from ithildinruntime.core import ACCOUNTS, Account, StoreError, account
 
 from .accounts import account_open
 from .clears import Tools, halt_clear, stop_clear
-from .dashboard import Board, serve
+from .dashboard import Board, Unservable, serve
 from .drills import drill_record
 from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
@@ -255,7 +258,9 @@ def _read_policy(bucket: str) -> str:
 
     The dashboard stays open for hours, so its session cannot write or delete,
     which `_policy` allows the writing commands. It denies the same `ssm:`,
-    `kms:` and `sts:` actions.
+    `kms:` and `sts:` actions, and denies each write in `_WRITES` outright, because
+    a session policy narrows only what the role's own policy grants, and a
+    bucket's policy that names the session could still grant a write.
     """
     objects = {
         "Effect": "Allow",
@@ -263,8 +268,20 @@ def _read_policy(bucket: str) -> str:
         "Resource": f"arn:aws:s3:::{bucket}/*",
     }
     listing = {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": f"arn:aws:s3:::{bucket}"}
-    deny = {"Effect": "Deny", "Action": ["kms:*", "ssm:*", "sts:*"], "Resource": "*"}
+    deny = {"Effect": "Deny", "Action": ["kms:*", "ssm:*", "sts:*", *_WRITES], "Resource": "*"}
     return json.dumps({"Version": "2012-10-17", "Statement": [objects, listing, deny]})
+
+
+# What the dashboard's session denies itself beyond what `_policy` denies, so that it cannot
+# write or delete even where a bucket's own policy came to allow it.
+_WRITES = (
+    "s3:PutObject",
+    "s3:DeleteObject",
+    "s3:DeleteObjectVersion",
+    "s3:PutObjectRetention",
+    "s3:PutObjectLegalHold",
+    "s3:BypassGovernanceRetention",
+)
 
 
 def _readers(place: Account) -> Tools:
@@ -337,8 +354,7 @@ def main(
     out, err = out or sys.stdout, err or sys.stderr
 
     def say(line: str) -> None:
-        # Flushed, so the dashboard's address reaches a person whose output is a pipe or a file.
-        print(_one_line(line), file=out, flush=True)
+        print(_one_line(line), file=out)
 
     try:
         given = _parser().parse_args(argv)
@@ -348,12 +364,19 @@ def main(
                 places, tools, lambda made, place: status(made.store, place, made.now(), say), err
             )
         if given.group == "dashboard":
+
+            def shown(line: str) -> None:
+                # Flushed, so the page's address reaches a person whose output is a pipe or a
+                # file while the server runs.
+                say(line)
+                out.flush()
+
             try:
-                serving(Board(readers, SystemTimer().now), given.port, say)
-            except OSError as error:
+                serving(Board(readers, SystemTimer().now), given.port, shown)
+            except Unservable as error:
                 raise Refused(
-                    f"the page could not be served on 127.0.0.1 port {given.port} "
-                    f"({type(error).__name__}: {error.strerror or error}). Give another with --port"
+                    f"the page could not be served on 127.0.0.1 port {given.port} ({error}). "
+                    "Give another with --port"
                 ) from None
             return DONE
         if given.group == "halt" and given.command == "explain":
