@@ -142,7 +142,7 @@ The operator approves no apply to any environment.
 
 The tool runs on a laptop from a checkout of this repository, under the person's own AWS login, and never on the VM.
 
-1. Sign in to AWS with `aws login --profile ithildin-owner`, and to GitHub with `gh auth login`. The two commands that read need only the AWS login.
+1. Sign in to AWS with `aws login --profile ithildin-owner`, and to GitHub with `gh auth login`. The three commands that read need only the AWS login.
 
    The tool reaches each account through the AWS profile named for its environment, `ithildin-<environment>`, so `shadow1` through `ithildin-shadow` and `paper1` through `ithildin-paper`. Each assumes its account's role from `ithildin-owner`, and step 2 of [Reach the shadow account](#reach-the-shadow-account) and of [Reach the paper account](#reach-the-paper-account) adds it. The tool assumes that role afresh, under a session policy that allows only reading, writing, deleting and listing the account's own bucket, `ithildin-runtime-<environment>`, and denies every `ssm:`, `kms:` and `sts:` action, so a fault in the tool cannot read the broker key, write a parameter or reach IAM. The profile itself keeps the whole role, because OpenTofu and the AWS CLI use it too, so the session policy does not guard against other code running in the tool's process. A profile that names no role, or no `source_profile` to assume it from, cannot be narrowed, so the command ends for that account in one line that names this step. A profile the laptop lacks ends the command for that account in one line that names it, and `ithildin status` or `ithildin halt explain` with no `--account` still prints every other account. The named profile wins over keys a runbook step exported into the shell, so a tab holding one account's keys still reaches each account with its own role.
 2. Run a command as `uv run --locked --extra ithildin ithildin <command>`, such as `uv run --locked --extra ithildin ithildin stop clear --account shadow1 --fired <entry> --reason "<why>"`. The `ithildin` extra adds what botocore needs to read a login made with `aws login`.
@@ -164,7 +164,7 @@ The tool has exit codes of its own, apart from the workers' in [What each exit c
 
 #### The commands that read
 
-Reading commands change nothing. They write no blob and no journal entry. They ask GitHub nothing, and STS nothing past opening the account's session. Each prints one line an item, and an item it cannot read gets a line naming its key and the store's answer while the rest still prints.
+Reading commands change nothing. They write no blob and no journal entry. They ask GitHub nothing, and STS nothing past opening the account's session. `ithildin status` and `ithildin halt explain` print one line an item, and an item they cannot read gets a line naming its key and the store's answer while the rest still prints. `ithildin dashboard` shows the same items on a page in place of lines, and shows each item it cannot read in its panel with the same line.
 
 A halt's id takes one of three forms, because there are three kinds of halt and each id is where its halt is stored. So the tool goes straight to a halt without searching for it.
 
@@ -201,6 +201,19 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
    - for a halt held in a folder, each field its blob holds, its reason, the halt it passed on, each capture not yet stored, and whether a clear released it and whose
    - for an unmatched entry or a fill in dispute, when it was journaled, why it was kept, and its content
    - for a restart, the exit status and the end of the error output, or that no restart record exists, since no code writes one yet
+
+3. **`ithildin dashboard [--port <p>]`** serves a page on the person's own laptop, at `127.0.0.1`, with a tab for each environment that holds an account: shadow, paper and live. It prints the page's address, with a random token in it, and serves until Ctrl-C. `--port` names the port, and with none the system picks a free one. The page reads each account again every 60 seconds, and each tab shows:
+
+   - one verdict, worst first: the kill switch pulled, the loss stop fired, halted, a strategy switched off, some reads failed, no run since yesterday, or trading
+   - what needs the person, with the `ithildin` command to copy for each: each entry of a pulled kill switch, a fired loss stop, each open halt, each order of the newest run that waits on the broker, and each read that failed
+   - the newest run of the last day in UTC, labelled with its own date, as a grid of each decision by stage, each cell the stage's stored result, and a row of monitoring's stored status of each decision
+   - the supervisor's last heartbeat, monitoring's newest ping record and whether the run's plan is stored, and a list of what is stored where the page cannot read, such as the CloudWatch alarms and the dead-man check
+   - each page monitoring claimed in the newest run, and whether its sent record is stored
+   - the newest run's orders from the journal, with each order's state and what has filled
+   - the kill switch, each strategy's off switch, the loss stop, the lease and the open halts
+   - each drill's newest record of the account's deployment, with whether it held and whether its digest is the pin's
+
+   The page only reads. Every step it names is an `ithildin` command to copy and run, so a person still acts only through the tool. Its session can only read and list the account's bucket, because the page stays open for hours. Only the person who started it reads it: the server answers only a request whose `Host` header names `127.0.0.1` and its port and that carries the token, and every answer carries a `Content-Security-Policy` of `default-src 'self'`, so the page loads nothing from any other address. An account whose profile is missing or not signed in shows "not reached" in its own tab while the other tabs still show, and the next refresh opens its session again. The command refuses at start, with exit code 1 and one line, only where it cannot serve, such as a port already taken. A tab for test, which reads GitHub, and panels for risk at the last close and for reconciliation are [#676](https://github.com/l3a0/ithildin-runtime/issues/676)'s remainder.
 
 #### The commands that write
 
