@@ -28,7 +28,7 @@ before it builds anything that sends.
 4. **It halts on an absent count, and on a count past the written number.**
    The count is systemd's `NRestarts`, which a clean exit raises as a crash
    does, so a loop of clean exits halts too. `EXECUTION_HALTED_PAST` is that
-   number, so the start after its fourth restart in a session comes up halted.
+   number, so an instance's fourth restart in a session comes up halted.
    A start handed no container's name comes up halted too, since its count
    cannot be told from another instance's.
 

@@ -155,11 +155,11 @@ RESTARTS: Mapping[str, int] = {
     "watchdog": 3,
 }
 
-# The restarts in a session after which execution's next start comes up halted: restart 3 trades,
-# and the start after a fourth comes up halted. It is a limit, and design.md's `## Decisions`
-# records the owner's approval of 3. The cap of every other component the order path depends
-# on is 3 too, so a crash loop in execution's trading path sends at most three fresh sets of
-# orders a session.
+# The restarts in a session past which an execution instance's next start comes up halted. Each
+# instance counts its own: its first start and restarts 1 to 3 trade, and restart 4 comes up
+# halted. So a crash loop in one instance's trading path restarts into trading at most three
+# times a session, the cap every other component on the order path carries. It is a limit, and
+# design.md's `## Decisions` records the owner's approval of 3.
 EXECUTION_HALTED_PAST = 3
 # The longest delay before execution restarts, in seconds. Monitoring's kill switch deadline is 2
 # minutes from the pull, so a start has the other 90 seconds to serve a cancel.
