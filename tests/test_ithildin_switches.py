@@ -3079,14 +3079,19 @@ def _stop(store: Memory) -> tuple[str, ...]:
 
 
 def _switch(store: Memory) -> tuple[str, ...]:
-    run(store, "switch", "pull", "--account", PAPER1, "--name", "drill-a", "--reason", "drill")
-    assert store.head(kill_switch_key(PAPER1))
+    pull = ("switch", "pull", "--account", PAPER1, "--name", "drill-a", "--reason", "drill")
+    code, _, err = run(store, *pull, hub=Hub(holds={COMMIT: False, PROMOTED: True}))
+    # The `no_wait` fixture runs paper as if it built no broker, so the pull owes no wait.
+    assert (code, err) == (ithildin.DONE, "")
+    assert type(persons(store, PAPER1)[-1]) is SwitchPullNamedEntry
     return ("switch", "clear", "--account", PAPER1, "--name", "drill-a", "--reason", "over")
 
 
 def _on(store: Memory) -> tuple[str, ...]:
-    run(store, "strategy", "off", "--account", PAPER1, "--strategy", CHAN)
-    assert store.head(off_switch_key(PAPER1, CHAN))
+    off = ("strategy", "off", "--account", PAPER1, "--strategy", CHAN)
+    code, _, err = run(store, *off, hub=Hub(holds={COMMIT: False, PROMOTED: True}))
+    assert (code, err) == (ithildin.DONE, "")
+    assert type(persons(store, PAPER1)[-1]) is StrategyOffEntry
     return ("strategy", "on", "--account", PAPER1, "--strategy", CHAN, "--reason", "checked")
 
 

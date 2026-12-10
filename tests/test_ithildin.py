@@ -294,7 +294,7 @@ def test_the_check_passes_when_the_pin_and_each_open_run_read_the_kind() -> None
     released(store)
     started = SupervisorStart(1, "shadow", "2026-12-01", "boot1", 1, OLD, NOW)
     put(store, supervisor_start_key("shadow", "2026-12-01", "boot1", 1), encode(started))
-    put(store, deploy_record_key(OLD), json.dumps({"commit": OLDER}).encode())
+    put(store, deploy_record_key(OLD), json.dumps({"digest": OLD, "commit": OLDER}).encode())
     check(store, SHADOW, ["clear"], hub, NOW)
     assert hub.asked == [f"pull {READERS['clear']}", "compare cccc", "compare dddd"]
 
@@ -304,7 +304,7 @@ def test_the_check_refuses_an_open_run_whose_release_does_not_read_the_kind() ->
     released(store)
     started = SupervisorStart(1, "shadow", "2026-12-01", "boot1", 1, OLD, NOW)
     put(store, supervisor_start_key("shadow", "2026-12-01", "boot1", 1), encode(started))
-    put(store, deploy_record_key(OLD), json.dumps({"commit": OLDER}).encode())
+    put(store, deploy_record_key(OLD), json.dumps({"digest": OLD, "commit": OLDER}).encode())
     with pytest.raises(Refused, match="run 2026-12-01 runs sha256:b+ at commit dddddddddddd"):
         check(store, SHADOW, ["clear"], Hub(), NOW)
 
@@ -362,9 +362,21 @@ def test_on_paper_the_check_refuses_a_release_its_promotion_record_says_does_not
 def test_a_deploy_record_is_read_before_a_promotion_record_as_the_vms_start_check_does() -> None:
     store, hub = Memory(), Hub(holds={PROMOTED: False})
     released(store)
-    put(store, promotion_record_key(DIGEST), json.dumps({"commit": PROMOTED}).encode())
+    promoted_too = {"digest": DIGEST, "commit": PROMOTED}
+    put(store, promotion_record_key(DIGEST), json.dumps(promoted_too).encode())
     check(store, SHADOW, ["clear"], hub, NOW)
     assert hub.asked == [f"pull {READERS['clear']}", "compare cccc"]
+
+
+def test_on_shadow_a_promotion_record_admits_a_release_as_the_vms_start_check_does() -> None:
+    store, hub = Memory(), Hub(holds={PROMOTED: True})
+    promoted(store)
+    check(store, SHADOW, ["clear"], hub, NOW)
+    assert hub.asked == [f"pull {READERS['clear']}", "compare 1111"]
+
+
+CURE = "Tell the owner, and write no record by hand, because the VM's start check would accept it"
+PROMOTION = f"release/promotions/{DIGEST}.json"
 
 
 @pytest.mark.parametrize(
@@ -373,12 +385,19 @@ def test_a_deploy_record_is_read_before_a_promotion_record_as_the_vms_start_chec
         (
             None,
             "neither a deploy record nor a promotion record of the pin is stored, at "
-            f"release/deploys/{DIGEST}.json or release/promotions/{DIGEST}.json",
+            f"release/deploys/{DIGEST}.json or {PROMOTION}. {CURE}",
         ),
-        ({"format": 1, "digest": DIGEST}, f"the promotion record of the pin, {DIGEST}, names no"),
-        ({"commit": "c" * 39}, "the promotion record of the pin, .*, names no commit"),
-        ({"commit": None}, "the promotion record of the pin, .*, names no commit"),
-        ([PROMOTED], f"the promotion record of the pin at release/promotions/{DIGEST}.json is not"),
+        (
+            {"format": 1, "digest": DIGEST},
+            f"the promotion record of the pin at {PROMOTION} names no",
+        ),
+        ({"digest": DIGEST, "commit": "c" * 39}, "names no commit"),
+        ({"digest": DIGEST, "commit": PROMOTED + "/x"}, "names no commit"),
+        ({"digest": DIGEST, "commit": None}, "names no commit"),
+        ({"digest": DIGEST, "commit": int(PROMOTED)}, f"names no commit. {CURE}"),
+        ({"digest": OLD, "commit": PROMOTED}, f"at {PROMOTION} names another digest. {CURE}"),
+        ({"commit": PROMOTED}, f"at {PROMOTION} names another digest"),
+        ([PROMOTED], f"the promotion record of the pin at {PROMOTION} is not a JSON object"),
     ],
 )
 def test_on_paper_a_promotion_record_missing_or_naming_no_commit_refuses(record, said) -> None:
@@ -390,8 +409,9 @@ def test_on_paper_a_promotion_record_missing_or_naming_no_commit_refuses(record,
         store.blobs[promotion_record_key(DIGEST)] = json.dumps(record).encode()
     store._keys = sorted(store.blobs)
     hub = Hub()
-    with pytest.raises(Refused, match=said):
+    with pytest.raises(Refused) as refused:
         check(store, PAPER, ["clear"], hub, NOW)
+    assert said in str(refused.value)
     assert hub.asked == []
 
 
@@ -399,8 +419,42 @@ def test_a_deploy_record_naming_no_commit_refuses_beside_a_good_promotion_record
     store = Memory()
     promoted(store)
     put(store, deploy_record_key(DIGEST), json.dumps({"digest": DIGEST}).encode())
-    with pytest.raises(Refused, match="the deploy record of the pin, .*, names no commit"):
+    with pytest.raises(
+        Refused, match="the deploy record of the pin at release/deploys/.* names no"
+    ):
         check(store, PAPER, ["clear"], Hub(), NOW)
+
+
+@pytest.mark.parametrize(
+    ("key", "what"),
+    [(deploy_record_key(DIGEST), "deploy"), (promotion_record_key(DIGEST), "promotion")],
+)
+def test_a_record_the_store_does_not_answer_for_stops_the_check(key: str, what: str) -> None:
+    store, hub = Memory(), Hub(holds={PROMOTED: True})
+    promoted(store)
+    kept = store.get
+
+    def get(asked: str) -> bytes:
+        if asked == key:
+            raise StoreUnavailable(asked, "503 SlowDown")
+        return kept(asked)
+
+    store.get = get  # type: ignore[method-assign]
+    with pytest.raises(Unreachable) as unreached:
+        check(store, PAPER, ["clear"], hub, NOW)
+    assert str(unreached.value) == (
+        f"the {what} record of the pin at {key} could not be read: 503 SlowDown"
+    )
+    assert hub.asked == []
+
+
+def test_an_open_runs_release_with_no_record_refuses_and_names_the_run() -> None:
+    store = Memory()
+    promoted(store)
+    started = SupervisorStart(1, "paper", "2026-12-01", "boot1", 1, OLD, NOW)
+    put(store, supervisor_start_key("paper", "2026-12-01", "boot1", 1), encode(started))
+    with pytest.raises(Refused, match="neither a deploy record nor a promotion record of run "):
+        check(store, PAPER, ["clear"], Hub(holds={PROMOTED: True}), NOW)
 
 
 def test_the_check_refuses_a_reader_that_has_not_merged() -> None:
@@ -1115,7 +1169,7 @@ def test_an_open_run_from_today_or_yesterday_must_read_the_kind(run_date: str) -
     released(store)
     started = SupervisorStart(1, "shadow", run_date, "boot1", 1, OLD, NOW)
     put(store, supervisor_start_key("shadow", run_date, "boot1", 1), encode(started))
-    put(store, deploy_record_key(OLD), json.dumps({"commit": OLDER}).encode())
+    put(store, deploy_record_key(OLD), json.dumps({"digest": OLD, "commit": OLDER}).encode())
     with pytest.raises(Refused, match=f"run {run_date} runs sha256:b+"):
         check(store, SHADOW, ["clear"], Hub(), NOW)
 

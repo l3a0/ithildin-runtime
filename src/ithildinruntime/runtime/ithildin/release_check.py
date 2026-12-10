@@ -21,8 +21,10 @@ and refuses unless each passes.
    promotion record second, in the order the VM's start check in
    `host/ithildin_provision.py` reads them, so it never asks which environment an
    account is in, and the commit it compares is the one the record that let the
-   digest run names. A digest with neither record, or whose record names no
-   commit, is refused.
+   digest run names. A digest with neither record, or whose record names another
+   digest or no commit, is refused, as the start check refuses the first two.
+   The host's script imports nothing from this package, so it keeps its own copy
+   of this order, as it does of the digest's pattern.
 3. **The commit that first reads the kind.** `core.READERS` names the pull
    request, because this repository squash-merges and a pull request cannot
    name its own merge commit. GitHub gives that pull request's merge commit, and
@@ -243,6 +245,8 @@ def _commit(store: BlobStore, digest: str, where: str) -> str:
     Shadow's deploy job writes a deploy record and paper's promotion job a promotion record,
     each in its own environment's bucket, so the account's own store holds whichever admitted
     the digest there. Both are read from that store, and neither from another environment's.
+    A record that cannot be read stops the check as `Unreachable` rather than reading as
+    missing, so a fault on the deploy record never falls through to the promotion record.
     """
     for key, what in (
         (deploy_record_key(digest), "deploy record"),
@@ -251,14 +255,23 @@ def _commit(store: BlobStore, digest: str, where: str) -> str:
         record = _stored(store, key, f"the {what} of {where}")
         if record is None:
             continue
+        if record.get("digest") != digest:
+            raise Refused(f"the {what} of {where} at {key} names another digest. {_BY_HAND}")
         commit = record.get("commit")
         if not isinstance(commit, str) or _COMMIT.fullmatch(commit) is None:
-            raise Refused(f"the {what} of {where}, {digest}, names no commit")
+            raise Refused(f"the {what} of {where} at {key} names no commit. {_BY_HAND}")
         return commit
     raise Refused(
         f"neither a deploy record nor a promotion record of {where} is stored, at "
-        f"{deploy_record_key(digest)} or {promotion_record_key(digest)}"
+        f"{deploy_record_key(digest)} or {promotion_record_key(digest)}. {_BY_HAND}"
     )
+
+
+# What a person does about a release record that is missing or wrong, which only a hand write
+# or a hand delete leaves. A record written by hand would also pass the VM's start check.
+_BY_HAND = (
+    "Tell the owner, and write no record by hand, because the VM's start check would accept it"
+)
 
 
 def _json(store: BlobStore, key: str, what: str) -> Mapping[str, object]:
