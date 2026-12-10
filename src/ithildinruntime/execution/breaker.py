@@ -396,9 +396,9 @@ class Breakers:
                 return None
             used = len(own)
             if not breaker.held and used < RELEASES and ledger.holding(CAUSES[breaker.name]):
-                # Live, and any caps that hold the cause, hold at the first opening. An opening
-                # no decision met before its hold passed has written no hold yet, so it stays
-                # open until a decision's check writes one and a person clears it.
+                # Live, and any caps that hold the cause, hold at the first decision refused.
+                # An opening no decision met before its hold passed has written no hold yet, so
+                # it stays open until a decision's check writes one and a person clears it.
                 return (
                     "Its probe answered, and the caps hold the account at its opening, so it "
                     "stays open until a decision holds the account and a person clears the hold"
