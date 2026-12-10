@@ -67,6 +67,8 @@ from plan_summary import address_without_keys  # noqa: E402
 PROTECTED = frozenset({"ithildin-runtime-shadow", "ithildin-runtime-paper"})
 
 # What a plan may do to a protected store or a resource attached to one.
+# The keys whose value names a bucket, besides any key ending in `_bucket`.
+BUCKET_KEYS = frozenset({"bucket", "bucket_name", "bucket_arn", "desired_state"})
 PASSES = frozenset({"no-op", "read", "forget"})
 
 # The resource types that can change a bucket or what it holds: the AWS provider's S3 and S3
@@ -109,10 +111,12 @@ def _protected(change: Mapping[str, Any]) -> bool:
 
 
 def _unknown_bucket(unknown: Any, key: str = "") -> bool:
-    """Whether a value the plan does not know yet sits under a key that names a bucket, at any
-    depth, or is a Cloud Control resource's whole desired state."""
+    """Whether a value the plan does not know yet sits, at any depth, under a key that holds a
+    bucket's name or ARN, or is a Cloud Control resource's whole desired state. Keys such as
+    `bucket_domain_name` or `bucket_key_enabled`, which every create leaves unknown, do not
+    count."""
     if unknown is True:
-        return "bucket" in key or key == "desired_state"
+        return key in BUCKET_KEYS or key.endswith("_bucket")
     if isinstance(unknown, Mapping):
         return any(_unknown_bucket(value, str(name)) for name, value in unknown.items())
     if isinstance(unknown, list):

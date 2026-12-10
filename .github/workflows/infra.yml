@@ -44,11 +44,11 @@ on:
   # environment, whatever the event.
   workflow_dispatch:
     inputs:
-      # The owner's override of the window between sessions for an incident, given as its
+      # The owner's override of the window between sessions, given as its
       # reason. infra/ci/apply_window.py refuses it from any actor but the repository's owner,
       # and prints the reason in the run's log.
       window_override:
-        description: "Override the window between sessions for this run, for this reason: the owner's alone, never an agent's, one line, naming no account or figure, since the log is public"
+        description: "Override the window between sessions for this run, for this reason: the owner's alone, never an agent's, one printable line with no :: or %, naming no account or figure, since the log is public"
         required: false
         type: string
         default: ""

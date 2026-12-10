@@ -272,13 +272,70 @@ def test_a_change_whose_bucket_the_plan_does_not_know_yet_is_refused(kind, unkno
     assert _run(change)[0] == 1
 
 
-def test_an_unknown_value_that_names_no_bucket_passes() -> None:
-    after = {"bucket": "some-source"}
-    unknown = {"id": True, "rule": [{"id": True}]}
-    change = _change(
-        "aws_s3_object.x", "aws_s3_object", ["create"], after=after, after_unknown=unknown
-    )
+# What OpenTofu 1.13.1 with the aws provider 6.73.0 leaves unknown on a create of another bucket
+# and of an object in one, copied from a real plan's `tofu show -json`.
+REAL_UNKNOWN = {
+    "aws_s3_bucket": {
+        "acceleration_status": True,
+        "acl": True,
+        "arn": True,
+        "bucket_domain_name": True,
+        "bucket_namespace": True,
+        "bucket_prefix": True,
+        "bucket_region": True,
+        "bucket_regional_domain_name": True,
+        "cors_rule": True,
+        "grant": True,
+        "hosted_zone_id": True,
+        "id": True,
+        "lifecycle_rule": True,
+        "logging": True,
+        "object_lock_configuration": True,
+        "object_lock_enabled": True,
+        "policy": True,
+        "replication_configuration": True,
+        "request_payer": True,
+        "server_side_encryption_configuration": True,
+        "tags_all": True,
+        "versioning": True,
+        "website": True,
+        "website_domain": True,
+        "website_endpoint": True,
+    },
+    "aws_s3_object": {
+        "acl": True,
+        "arn": True,
+        "bucket_key_enabled": True,
+        "checksum_crc32": True,
+        "checksum_crc32c": True,
+        "checksum_crc64nvme": True,
+        "checksum_sha1": True,
+        "checksum_sha256": True,
+        "content_type": True,
+        "etag": True,
+        "id": True,
+        "kms_key_id": True,
+        "override_provider": [],
+        "server_side_encryption": True,
+        "storage_class": True,
+        "tags_all": True,
+        "version_id": True,
+    },
+}
+
+
+@pytest.mark.parametrize("kind", sorted(REAL_UNKNOWN))
+def test_a_create_of_another_bucket_or_its_object_passes(kind) -> None:
+    after = {"bucket": "some-other-bucket"}
+    change = _change(f"{kind}.x", kind, ["create"], after=after, after_unknown=REAL_UNKNOWN[kind])
     assert _run(change)[0] == 0
+
+
+def test_an_inventory_whose_destination_bucket_is_unknown_is_refused() -> None:
+    unknown = {"destination": [{"bucket": [{"bucket_arn": True}]}]}
+    kind = "aws_s3_bucket_inventory"
+    change = _change(f"{kind}.x", kind, ["create"], after={"bucket": "src"}, after_unknown=unknown)
+    assert _run(change)[0] == 1
 
 
 @pytest.mark.parametrize("actions", [["forget", "create"], ["read", "delete"], ["no-op", "update"]])

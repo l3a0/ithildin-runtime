@@ -343,7 +343,8 @@ def outside(
         start = None
     if bound is None:
         reasons.append(
-            "no bound is written, so no time counts as inside the window until #11 writes it"
+            "no bound is written, so no time counts as inside the window until #11 writes it; "
+            f"the next start is {start.isoformat() if start else 'unknown'}"
         )
     elif start is not None and start - now <= bound:
         reasons.append(f"the next start, {start.isoformat()}, is within the bound of {bound}")

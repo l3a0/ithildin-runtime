@@ -664,3 +664,11 @@ def test_what_the_plan_touches_is_listed_sorted() -> None:
     )
     lines = window.touched(plan)
     assert lines == sorted(lines) and len(lines) == 2
+
+
+def test_with_no_bound_the_override_still_names_the_next_start() -> None:
+    argv = [*ON_SHADOW, "--override", "a grant the next session needs"]
+    closed = Store({PLAN: _plan_blob(), STOP: b"{}"})
+    code, said = _main(closed, "2026-12-09T13:25:00", argv=argv, bound=None)
+    assert code == 0
+    assert "the next start is 2026-12-09T14:00:00+00:00" in said
