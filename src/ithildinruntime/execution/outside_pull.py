@@ -15,8 +15,7 @@ platform did not send` and #659 give the rules, in five parts.
    is read once more just before each create, since a person's clear journals
    before it deletes the blob. A read that fails there shows no clear, so the
    create goes ahead, because a stop a person cleared can be cleared again
-   while an order left resting cannot be called back. One process makes one
-   pass at a time.
+   while an order left resting cannot be called back.
 2. **Whatever journals the entry pulls at once**: recover, the send stage's
    read, the sync thread, the read after the close and a lookup, each through
    `pull_owed`. Recover and the read after the close also pull whatever is owed
@@ -131,8 +130,6 @@ class OutsidePulls:
         # Each alarm this process sent, so a pull that keeps failing pages once.
         self._said: set[tuple[str, str]] = set()
         self._lock = threading.Lock()
-        # One pass at a time, so the sync thread and a stage never interleave a read and a create.
-        self._pass = threading.Lock()
 
     def pull_owed(
         self,
@@ -148,11 +145,10 @@ class OutsidePulls:
         each pull that did not land.
         """
         journaled, said = False, ""
-        with self._pass:
-            for seq, name in owed(view):
-                done, words = self._pulled(seq, name, view_of, append)
-                journaled = journaled or done
-                said += words
+        for seq, name in owed(view):
+            done, words = self._pulled(seq, name, view_of, append)
+            journaled = journaled or done
+            said += words
         return journaled, said
 
     def _pulled(

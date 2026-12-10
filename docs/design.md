@@ -1694,7 +1694,7 @@ A halt names each setting by name and each whitelist entry by its id, and never 
 
 1. Execution creates `switch.json` only where none stands, with a write the bucket refuses over a standing switch, so it never writes over a person's pull. Where a switch stands, the pull stays owed until that switch is cleared.
 2. Execution journals a `switch_pull_named` for the pull, `by` the role STS names, as a person's pull journals one. A body that already holds the pull, left by a process that died before its entry, is journaled rather than created again. Execution journals its own pull, found by its reason, and never a person's pull of the same name, whose own run journals it.
-3. A pull a person cleared is never pulled again. The journal is read once more just before the create, since a person's clear journals before it deletes the switch. Where that read fails, the create goes ahead, because a stop a person cleared can be cleared again while an order left resting cannot be called back. One process makes one pass at a time.
+3. A pull a person cleared is never pulled again. The journal is read once more just before the create, since a person's clear journals before it deletes the switch. Where that read fails, the create goes ahead, because a stop a person cleared can be cleared again while an order left resting cannot be called back.
 4. A create the store refuses or does not answer, or an STS that names no role, pages once in the process and leaves the pull owed. The entry's own hold still stops new orders.
 
 The price is three things.
