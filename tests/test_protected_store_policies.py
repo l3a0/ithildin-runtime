@@ -1,7 +1,8 @@
 """The service control policy on shadow's and paper's accounts refuses changes to the stores.
 
 `infra/organization/protected-stores/<environment>.json` is a second service control policy
-the owner attaches to that environment's account, beside the broker key's in
+the owner is to attach to that environment's account, once #656's drill and its change and
+detach steps land, beside the broker key's in
 `infra/organization/<environment>.json`, as docs/what-a-person-runs.md's
 `#### Put an account's file in place` says. The runtime bucket's own policy already refuses
 most of what this one does. What it cannot do is hold once someone inside the account
@@ -35,10 +36,10 @@ under each prefix of the runtime's bucket" does not name for it, one class of ch
 8. `RefuseAccessPoints`: creating an access point in the account. A request through one names
    the access point rather than the bucket, so it would pass every statement above.
 9. `RefuseChangingTheJournalsWriters`: changing the monitoring or supervisor role, whose
-   trust policy, rewritten, would hand someone the journal's write. The journal's refusals
-   hold only while the broker key's policy stays attached too, because it alone guards the
-   roles the journal's writers act through: execution's, the VM's that every component role
-   trusts, and the rollback's credential.
+   trust policy, rewritten, would hand someone the journal's write. Every refusal here holds
+   only while the broker key's policy stays attached too, because it alone guards some of the
+   principals these refusals spare, the owner's role among them, and the roles others act
+   through. `test_every_spared_writer_is_guarded_against_iam_changes` names each one.
 
 Once #647 builds the operator's principal, it joins the journal's writers and the override's
 statement. Before it is spared the deletes of the switch, the loss stop and an off switch,
@@ -196,6 +197,7 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
     controls = [
         key(environment, f"accounts/{account}/caps.json"),
         key(environment, f"accounts/{account}/releases/{SHA}.json"),
+        key(environment, f"accounts/{account}/releases/x"),
         key(environment, "accounts/other/caps.json"),
     ]
     overrides = [
@@ -855,7 +857,7 @@ def test_the_design_says_whom_the_policy_cannot_bind_and_what_it_rests_on() -> N
         "reads, is bound by the bucket's own policy alone." in deployment
     )
     assert (
-        "The journal's refusals hold only while the broker key's policy stays attached too, "
-        "because it alone guards the roles the journal's writers act through: execution's, the "
-        "VM's that every component role trusts, and the rollback's credential." in deployment
+        "Every refusal here holds only while the broker key's policy stays attached too, "
+        "because it alone guards some of the principals these refusals spare, the owner's role "
+        "among them, and the roles others act through." in deployment
     )

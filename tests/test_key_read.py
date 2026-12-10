@@ -1765,6 +1765,10 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     # The protected stores' branch fetches and sends its own file, and a failed fetch leaves
     # no file behind for the send to read.
     assert 'protected-stores) file="protected-stores-$e.json";' in lines[1]
+    # The policy binds only its own account's principals, so the page and the policy's
+    # description say so.
+    assert "to every principal of the account but the journal's writers and the owner" in put
+    assert "to all in the account but their writers" in lines[1]
     assert (
         'curl -fsSL "https://raw.githubusercontent.com/l3a0/ithildin-runtime/$(cat "$HOME/commit")'
         '/infra/organization/protected-stores/$e.json" -o "$file"' in lines[1]
