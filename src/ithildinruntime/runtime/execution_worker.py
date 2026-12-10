@@ -111,13 +111,16 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.core.broker_step import site_step
+from ithildinruntime.core.budget import Budget, instance_share
 from ithildinruntime.core.strategy import StrategyConfig
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.alarms import (
+    BUDGET_NEAR,
     KEY_UNREADABLE,
     LEASE_HELD_LONG,
     PROCESS_ENDING,
     PROCESS_ENDS,
+    RATE_LIMITED,
     START_FAULT,
     SWITCH_CANCEL_LATE,
     SWITCH_NOT_DONE,
@@ -251,6 +254,24 @@ class ExecutionWorker:
                 cancel_step=site_step(mode, CANCEL_STEP),
             )
             storage.count_by(self.breakers.store.record)
+        named = runner.container if runner is not None and runner.container else None
+        process = named or f"the instance whose writer is {writer[:8]}"
+        # The request budget, one for the process, which every broker it builds draws on, on
+        # shadow, paper and live alone, so no backtest or replay waits on it.
+        self.budget: Budget | None = None
+        if brokers is None and _budgeted(mode):
+            # Read here, since units.py reads this module through deployment.py.
+            from .units import INSTANCES
+
+            self.budget = Budget(
+                clock,
+                instance_share(len(INSTANCES)),
+                process=process,
+                pause=pause,
+                alarm=lambda alarm: self.account.alarm(alarm, lambda: None),
+                near=BUDGET_NEAR,
+                refused=RATE_LIMITED,
+            )
         self.account = _account(
             store=store,
             storage=storage,
@@ -274,7 +295,9 @@ class ExecutionWorker:
         made = (store, storage, account, clock, deployment, run, faults or Faults())
         # The replay's broker is chosen by this argument alone, on shadow alone.
         built: Callable[[datetime], Broker] | Halt = (
-            _brokers(mode, *made, key=key, alarm=self._key_alarm) if brokers is None else brokers
+            _brokers(mode, *made, key=key, alarm=self._key_alarm, budget=self.budget)
+            if brokers is None
+            else brokers
         )
         self._brokers = self._counted(built)
         stage = table.stage(RECOVER_STAGE)
@@ -389,10 +412,9 @@ class ExecutionWorker:
             release=release,
             config_hashes=dict(hashes),
         )
-        named = runner.container if runner is not None and runner.container else None
         self._watch = SyncWatch(
             lambda alarm: self.account.alarm(alarm, lambda: None),
-            named or f"the instance whose writer is {writer[:8]}",
+            process,
             self._owner_step,
         )
         # Set when this worker stores a send result, or when the process ends, so the sync wakes.
@@ -670,6 +692,22 @@ class SwitchWorker:
             mode=mode,
             runner=runner,
         )
+        # The kill switch alone still calls the account in an instance's place, so it holds an
+        # instance's share, and a 429 on its cancels pages as on any instance's.
+        self.budget: Budget | None = None
+        if _budgeted(mode):
+            from .units import INSTANCES
+
+            named = runner.container if runner is not None and runner.container else None
+            self.budget = Budget(
+                clock,
+                instance_share(len(INSTANCES)),
+                process=named or "execution with the kill switch alone",
+                pause=pause,
+                alarm=lambda alarm: self.account.alarm(alarm, lambda: None),
+                near=BUDGET_NEAR,
+                refused=RATE_LIMITED,
+            )
         brokers = _brokers(
             mode,
             store,
@@ -681,6 +719,7 @@ class SwitchWorker:
             Faults(),
             key=key,
             alarm=lambda alarm: self.account.alarm(alarm, lambda: None),
+            budget=self.budget,
         )
         self.switch = KillSwitch(
             self.account,
@@ -893,6 +932,18 @@ def _run_day(mode: Mode | str, run: str) -> date | None:
         return None
 
 
+def _budgeted(mode: Mode | str) -> bool:
+    """Whether the mode's brokers draw on a request budget: shadow's, paper's and live's.
+
+    A backtest's clock is the machine's own timer, so a budget there would sleep
+    in real time. Live builds no broker yet, and its budget waits for one.
+    """
+    try:
+        return Mode(mode) in (Mode.SHADOW, Mode.PAPER, Mode.LIVE)
+    except ValueError:
+        return False
+
+
 def _brokers(
     mode: Mode | str,
     store: BlobStore,
@@ -905,12 +956,15 @@ def _brokers(
     *,
     key: Callable[[], str] | None = None,
     alarm: Callable[[Alarm], object] = lambda alarm: None,
+    budget: Budget | None = None,
 ) -> Callable[[datetime], Broker] | Halt:
     """One decision's broker as the mode builds it, or why this run has none.
 
     `faults` is what a backtest's simulated broker fails by. Shadow takes its own from
     its run's faults blob at each build, through `_Shadow`, and halts where it is handed
     any here. `key` reads paper's broker key, and `alarm` pages where it cannot.
+    `budget` is the process's request budget, which shadow's and paper's brokers
+    draw on and a backtest's never does.
     """
     try:
         known = Mode(mode)
@@ -924,7 +978,7 @@ def _brokers(
                     "A drill on shadow reads them from the run's own blob"
                 )
             return _Shadow(
-                _simulated(store, storage, account, clock, deployment, run),
+                _simulated(store, storage, account, clock, deployment, run, budget),
                 storage,
                 drill_faults_key(deployment, run),
             )
@@ -936,7 +990,7 @@ def _brokers(
                 )
             if key is None:
                 return Halt("no broker is built on paper: the run has no reader of its broker key")
-            return _Paper(account, clock, key, alarm)
+            return _Paper(account, clock, key, alarm, budget=budget)
         case Mode.LIVE:
             return Halt("no broker is built on live, which only the owner switches an account to")
         case Mode.BACKTEST:
@@ -957,13 +1011,14 @@ def _simulated(
     clock: Clock,
     deployment: str,
     run: str,
+    budget: Budget | None = None,
 ) -> Callable[[datetime, Faults], Broker]:
     """The simulated broker over one log, built afresh for each decision with its faults."""
     log = SimulatedAccount.load(store, account, secrets.token_hex(16))
 
     def broker(at: datetime, faults: Faults) -> Broker:
         prices = StoredPrices(storage, deployment, run, at)
-        return SimulatedBroker(log, clock, prices, faults)
+        return SimulatedBroker(log, clock, prices, faults, budget)
 
     return broker
 
@@ -976,7 +1031,8 @@ class _Paper:
     `KEY_UNREADABLE` and halts the decision, naming the error's code or the
     form's fault alone, so no part of the value reaches a halt or a page.
     `page`, where given, is the most rows each page of a list asks for, which only
-    a contract-suite run's measurement of Alpaca's paging sets.
+    a contract-suite run's measurement of Alpaca's paging sets. `budget` is the
+    process's request budget, which each adapter it builds draws on.
     """
 
     def __init__(
@@ -986,12 +1042,15 @@ class _Paper:
         key: Callable[[], str],
         alarm: Callable[[Alarm], object],
         page: int | None = None,
+        *,
+        budget: Budget | None = None,
     ) -> None:
         self._account = account
         self._clock = clock
         self._key = key
         self._alarm = alarm
         self._page = page
+        self._budget = budget
 
     def __call__(self, at: datetime) -> Broker:
         try:
@@ -1004,16 +1063,11 @@ class _Paper:
             code = error_name(error)
         else:
             # A fault building the adapter is no fault of the key, so it is not paged as one.
-            if self._page is None:
-                return AlpacaBroker(self._account, key_id, secret, PAPER_URL, self._clock)
+            pages = (
+                {} if self._page is None else {"order_page": self._page, "record_page": self._page}
+            )
             return AlpacaBroker(
-                self._account,
-                key_id,
-                secret,
-                PAPER_URL,
-                self._clock,
-                order_page=self._page,
-                record_page=self._page,
+                self._account, key_id, secret, PAPER_URL, self._clock, budget=self._budget, **pages
             )
         reason = (
             f"the broker key cannot be read ({code}), so no broker is built for the decision "
@@ -1030,12 +1084,15 @@ def paper_brokers(
     key: Callable[[], str],
     alarm: Callable[[Alarm], object],
     page: int | None = None,
+    *,
+    budget: Budget | None = None,
 ) -> Callable[[datetime], Broker]:
     """Paper's builder of its broker, as the worker builds it, for a contract-suite run.
 
-    `page` sets the most rows a page of each list asks for, as `_Paper` says.
+    `page` sets the most rows a page of each list asks for, as `_Paper` says, and
+    `budget` is the run's own request budget.
     """
-    return _Paper(account, clock, key, alarm, page)
+    return _Paper(account, clock, key, alarm, page, budget=budget)
 
 
 class _KeyForm(Exception):

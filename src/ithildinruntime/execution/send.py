@@ -203,6 +203,7 @@ from ithildinruntime.core import (
     wait_halt_key,
 )
 from ithildinruntime.core.broker_step import leg_name, pair_step, pulled_step
+from ithildinruntime.core.budget import reserving
 from ithildinruntime.journal import DOUBTFUL, NOT_SENT, DecisionEntry, View
 
 from .account import Account, broker_at
@@ -1461,6 +1462,11 @@ class SendStage:
         added = self._account.alarm(LEGS_STAND(what, scope=scope), report)
         raise Halt(f"{what}{added}")
 
+    @reserving
+    def _settle_partner(self, path: OrderPath, name: str, pair: _Pair) -> None:
+        """Settle a pair's leg in doubt before its partner's cancel, which draws on the reserve."""
+        path.settle(name, pair.keep, pair.stage, pair.at)
+
     def _kept_whole(
         self,
         path: OrderPath,
@@ -1516,7 +1522,7 @@ class SendStage:
         for name in legs:
             if state(name) is OrderState.IN_DOUBT and name not in settled:
                 try:
-                    path.settle(name, pair.keep, pair.stage, pair.at)
+                    self._settle_partner(path, name, pair)
                 except Outage as outage:
                     said.append(outage.reason)
                     return view, False, []

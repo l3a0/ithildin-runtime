@@ -170,6 +170,7 @@ from ithildinruntime.core import (
     switch_capture_key,
 )
 from ithildinruntime.core.broker_step import CONSOLE_STEP, leg_name, pulled_step
+from ithildinruntime.core.budget import reserving
 from ithildinruntime.journal import ENDED, ReadEntry, RowCancel, SwitchDoneEntry, View
 
 from .account import Account, StageRecord, broker_at
@@ -252,6 +253,7 @@ class KillSwitch:
                 f"the account {account.alias!r} is no alias a switch is kept under"
             )
 
+    @reserving
     def __call__(self, report: Callable[[], None]) -> bool:
         """Run one pass, and say whether the switch is absent or its cancels are done.
 

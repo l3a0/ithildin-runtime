@@ -13,6 +13,12 @@ releases` give the rules, and this module builds them in six parts.
    retries of `Tries` or `core.Storage` give up, and a `Conflict` counts
    nowhere, since two instances write one journal all day. `failed` says which
    answers count. A call that passes while a breaker is open closes nothing.
+   A call any of whose requests the request budget, `core.budget`, held back
+   is not recorded, so it counts nowhere and clears nothing, and a flood the
+   budget absorbs opens no breaker. A paged read whose first page the broker
+   answered is not recorded either, which leaves the breaker as it was. A
+   refusal of new work comes before any call, so it takes no token from the
+   budget.
 2. **A page at each opening**, `BREAKER_OPEN`, which leaves by the forwarder.
 3. **A refusal of new work, as a `Halt`.** `Breakers.check` runs where a
    decision would start new work: recover, the send stage once its claim is
@@ -80,6 +86,7 @@ from ithildinruntime.core import (
     firing_of,
 )
 from ithildinruntime.core.broker_step import NO_SITE
+from ithildinruntime.core.budget import HeldBack, forget, held_back
 from ithildinruntime.core.switch import pull_step
 from ithildinruntime.journal import (
     BREAKERS,
@@ -129,6 +136,8 @@ _ANSWERS = frozenset(
 )
 # The simulated broker's word for its log taken by other writers 100 times in a row.
 _CONTENDED = "contended_log"
+# The error a read the request budget held back raises under, which reached no broker.
+_HELD_BACK = HeldBack.__name__
 
 
 class Refused(Halt):
@@ -155,12 +164,13 @@ def failed(error: BaseException) -> str | None:
     the request does not: a 401, a 403, a 404, a 422, a redirect, the store's
     `KeyExists`, `StaleTag`, `BlobMissing` or `Conflict` under the simulated
     broker's log, and that log contended 100 times in a row. Any other error is
-    no answer about the service, and counts nowhere.
+    no answer about the service, and counts nowhere, and so is a request the
+    request budget held back, which never reached the broker.
     """
     if isinstance(error, KeyFailed):
         return "the broker key's read failed"
     if isinstance(error, BrokerUnavailable):
-        if error.call == _CONTENDED or error.error in _ANSWERS:
+        if error.call == _CONTENDED or error.error in _ANSWERS or error.error == _HELD_BACK:
             return None
         return str(error)
     return None
@@ -788,12 +798,17 @@ class _CountedBroker:
         return self._inner.alias
 
     def _call[R](self, call: Callable[[], R]) -> R:
+        # What the budget held back is read from this call alone, whatever the broker.
+        forget()
         try:
             answer = call()
         except Exception as error:
             if (failure := failed(error)) is not None:
                 self._breaker.record(failure)
             raise
+        if held_back() is not None:
+            # The budget held a request of the call back, which says nothing about the broker.
+            return answer
         self._breaker.record(self._inner.failure() if isinstance(self._inner, Failing) else None)
         return answer
 

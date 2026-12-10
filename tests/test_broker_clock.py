@@ -571,8 +571,8 @@ def test_a_slow_read_of_the_brokers_clock_is_named_in_the_halt_on_slow_passes(
     # Each case's longest time falls on the first pass or the second, so both must run.
     assert passes["clock"] >= 2
     assert (
-        f"The broker took up to {max(broker):.1f} seconds to answer its clock, and its read took "
-        f"up to {max(store):.1f} seconds to store"
+        f"The broker's clock took up to {max(broker):.1f} seconds to read, any wait for a token "
+        f"of the request budget included, and its read took up to {max(store):.1f} seconds to store"
     ) in halted.value.reason
     assert world.kinds() == ["intent", "verdict", "sending", "abandoned"]
     assert world.submits == 0

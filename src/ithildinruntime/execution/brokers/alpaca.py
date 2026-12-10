@@ -59,6 +59,14 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
 6. **Every page a read keeps holds its body whole**, beside the platform's
    values. A record of Alpaca's own keeps its type only in that page, since
    `BrokerRecord` holds the platform's `RecordKind`.
+7. **Each request takes a token from the process's request budget**,
+   `core.budget.Budget`, where one is handed in, before it leaves, so each
+   page of a paged read takes one. The wait counts inside the call's
+   deadline. A request whose token would come too late is never sent: a
+   submit or a cancel is `not_sent`, a first page fails the read, and a later
+   page ends it as not whole, as under item 5. A call the budget held back
+   says nothing about Alpaca, so `failure` names nothing for it. Every 429
+   pages through the budget, naming the call.
 
 The values Alpaca's answers hold are read by name, and a field the platform
 does not read is left in the bytes alone. tests/test_alpaca.py runs every case
@@ -115,6 +123,7 @@ from ithildinruntime.core import (
     from_received,
     places,
 )
+from ithildinruntime.core.budget import Budget, HeldBack, forget
 
 __all__ = [
     "CALL_DEADLINE",
@@ -497,10 +506,14 @@ class _Client(TradingClient):
         base_url: str,
         transport: Transport,
         left: Callable[[], float],
+        take: Callable[[float, bool], None] = lambda left, moves: None,
+        limited: Callable[[], None] = lambda: None,
     ) -> None:
         super().__init__(api_key=key_id, secret_key=secret, paper=True, url_override=base_url)
         self._transport = transport
         self._left = left
+        self._take = take
+        self._limited = limited
         # The SDK's own retries are never reached, since `_request` below replaces the loop.
         self._retry = 0
 
@@ -522,8 +535,15 @@ class _Client(TradingClient):
         left = self._left()
         if not left > 0:
             raise PastDeadline()
+        # The token, whose wait counts inside the deadline, or `HeldBack` with nothing sent.
+        self._take(left, method != "GET")
+        left = self._left()
+        if not left > 0:
+            raise PastDeadline()
         left = min(left, CALL_DEADLINE)
         reply = self._transport.send(method, url, self._get_default_headers(), params, body, left)
+        if reply.status == 429:
+            self._limited()
         # Every transport's answer meets the limit `RequestsTransport` holds it to as it reads.
         if len(reply.body) > READ_LIMIT:
             raise AnswerTooLong()
@@ -543,6 +563,8 @@ class AlpacaBroker:
     makes, `find_order`'s read of the order list and each page of a paged
     read included, shares it. The deadline is the broker's own, so one broker
     serves one call at a time, as paper builds one for each decision.
+    `budget`, where given, is the process's request budget, which each
+    request takes a token from before it leaves.
     """
 
     def __init__(
@@ -555,6 +577,7 @@ class AlpacaBroker:
         transport: Transport | None = None,
         order_page: int = ORDER_PAGE,
         record_page: int = RECORD_PAGE,
+        budget: Budget | None = None,
     ) -> None:
         if not 1 <= order_page <= ORDER_PAGE or not 1 <= record_page <= RECORD_PAGE:
             raise ValueError(
@@ -568,8 +591,19 @@ class AlpacaBroker:
         # No call has begun, so a request made outside one finds its deadline passed.
         self._until = float("-inf")
         self._failure: str | None = None
+        self._budget = budget
+        # When this thread's last request left, which a read of the clock times from.
+        self._here = threading.local()
+        # The call whose requests take tokens, which a page names.
+        self._call = ""
         self._client = _Client(
-            key_id, secret, base_url, transport or RequestsTransport(), self._left
+            key_id,
+            secret,
+            base_url,
+            transport or RequestsTransport(),
+            self._left,
+            self._take,
+            self._limited,
         )
 
     @property
@@ -770,14 +804,14 @@ class AlpacaBroker:
     def clock(self) -> ClockRead:
         """Alpaca's time from `GET /v2/clock`, with its page whole.
 
-        The platform's time is read just before the request, and the round trip
-        on the monotonic clock around the whole call, its tries included, so
-        the broker's time lies inside it on any good clock.
+        The platform's time is read just before the request leaves, after any
+        wait for the request budget's token, and the round trip on the
+        monotonic clock from then to the answer, so the broker's time lies
+        inside it on any good clock and a wait for a token widens nothing.
         """
         self._start()
-        asked = self._now()
-        went = self._clock.monotonic()
         page = self._page("clock", "/clock", None)
+        asked, went = self._here.leaving
         took = self._clock.monotonic() - went
         try:
             at = _time(_text(_object(_json(page.body)), "timestamp"))
@@ -794,6 +828,7 @@ class AlpacaBroker:
         """Sets the deadline of a public call that has just begun, and forgets the last failure."""
         self._until = self._clock.monotonic() + CALL_DEADLINE
         self._failure = None
+        forget()
 
     def failure(self) -> str | None:
         """Why the last call that returned an `Ack` had no usable answer from Alpaca, or `None`.
@@ -821,16 +856,32 @@ class AlpacaBroker:
         """The seconds the call under way has left, read from the clock's monotonic timer."""
         return self._until - self._clock.monotonic()
 
+    def _take(self, left: float, moves: bool) -> None:
+        """A token for the request about to leave, or `HeldBack` where none comes in time."""
+        if self._budget is not None:
+            self._budget.take(self._call, left, moves=moves)
+        # When the request leaves, past any wait for its token, which a read of the clock times.
+        self._here.leaving = (self._now(), self._clock.monotonic())
+
+    def _limited(self) -> None:
+        """Page that Alpaca answered the request under way with a 429."""
+        if self._budget is not None:
+            self._budget.rate_limited(self._call)
+
     def _send(self, name: str, call: Callable[[], Reply]) -> Reply | None:
         """One request of a call that moves the account, or `None` where nothing left.
 
         The error is raised after its handler, so it carries no context: the
         failed request's headers, which hold the key, stay out of its chain.
         """
+        self._call = name
         try:
             return call()
         except Exception as error:
             failed = error
+        if isinstance(failed, HeldBack):
+            # Nothing left, and nothing about Alpaca is known, so no failure is noted.
+            return None
         self._failure = f"the broker's {name} failed with {error_name(failed)}"
         if _never_left(failed):
             return None
@@ -838,6 +889,7 @@ class AlpacaBroker:
 
     def _read(self, name: str, call: Callable[[], Reply]) -> Reply:
         """One request of a read, raised as `_send` raises, with no context."""
+        self._call = name
         try:
             return call()
         except Exception as error:
@@ -891,9 +943,10 @@ class AlpacaBroker:
            cancels. A first page past the limit fails the read, since
            `_Client._request` refuses any answer past it.
         3. A page after the first that the call's deadline cuts short, or
-           that would start after it and so is never sent, is dropped, and
-           the read keeps the pages before it and is not whole, as under
-           item 2. A first page the deadline cuts short fails the read.
+           that would start after it and so is never sent, or whose token
+           the request budget holds back, is dropped, and the read keeps the
+           pages before it and is not whole, as under item 2. A first page
+           the deadline cuts short or the budget holds back fails the read.
         4. A page that repeats an id, its own or an earlier page's, ends the
            read as not whole, with that page kept as it came, so a cursor that
            does not move on reads as a list in doubt, and every row it listed
@@ -929,7 +982,7 @@ class AlpacaBroker:
 
 
 # What a page after the first may fail with and leave the pages before it kept.
-_CUT_SHORT = frozenset({AnswerTooLong.__name__, PastDeadline.__name__})
+_CUT_SHORT = frozenset({AnswerTooLong.__name__, PastDeadline.__name__, HeldBack.__name__})
 
 
 def _never_left(error: BaseException) -> bool:

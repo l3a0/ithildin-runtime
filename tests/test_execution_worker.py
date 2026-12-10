@@ -261,8 +261,10 @@ def test_9_a_backtest_over_a_folder_recovers_through_the_loop(case: Case, monkey
     # One broker for each read of a decision, recover's and the read after the close, over the
     # one log, at the decision's prices, with no fault.
     assert len(built) == 4
-    log, clock, prices, faults = built[0]
+    log, clock, prices, faults, budget = built[0]
     assert all(made[0] is log for made in built) and log.account == ACCOUNT
+    # A backtest's brokers draw on no request budget, whose wait would run in real time.
+    assert worker.budget is None and all(made[4] is None for made in built)
     assert [made[2].decision_at for made in built] == [AT[0], AT[0], AT[1], AT[1]]
     assert all(made[3] == Faults() for made in built)
     assert isinstance(clock, HistoryClock) and faults.events == faults.reads == faults.orders == {}
@@ -407,10 +409,12 @@ def test_9_paper_builds_alpacas_adapter_at_its_fixed_url_reading_the_key_each_ti
     case: Case, monkeypatch
 ) -> None:
     built: list[tuple[object, ...]] = []
+    budgets: list[object] = []
     reads: list[int] = []
 
-    def adapter(*args: object) -> object:
+    def adapter(*args: object, budget: object) -> object:
         built.append(args)
+        budgets.append(budget)
         return object()
 
     def key() -> str:
@@ -427,8 +431,10 @@ def test_9_paper_builds_alpacas_adapter_at_its_fixed_url_reading_the_key_each_ti
     alias, key_id, secret, url, clock = built[0]
     assert (alias, key_id, secret) == (ACCOUNT, "PKTESTKEYID0000000000", "the-test-secret-value")
     assert url == execution_worker.PAPER_URL == "https://paper-api.alpaca.markets"
-    # The adapter stamps each answer with the worker's own clock.
+    # The adapter stamps each answer with the worker's own clock, and draws on its one budget.
     assert clock is worker.account._clock
+    assert worker.budget is not None
+    assert budgets == [worker.budget, worker.budget]
     assert case.alarms.reasons == []
 
 
@@ -444,7 +450,7 @@ def test_9_a_suite_runs_paper_broker_asks_for_the_page_it_is_given(monkeypatch) 
     clock = HistoryClock(readings=None)
     for page in (None, 2):
         execution_worker.paper_brokers(ACCOUNT, clock, lambda: KEY, lambda alarm: None, page)(AT[0])
-    assert built == [{}, {"order_page": 2, "record_page": 2}]
+    assert built == [{"budget": None}, {"order_page": 2, "record_page": 2, "budget": None}]
 
 
 @pytest.mark.parametrize(
@@ -567,7 +573,7 @@ def test_9_a_fault_building_alpacas_adapter_is_not_paged_as_the_key(
 ) -> None:
     """It rises as its own error, which the loop pages and stores as the decision's halt."""
 
-    def adapter(*args: object) -> object:
+    def adapter(*args: object, **kwargs: object) -> object:
         raise ValueError("the SDK refused its settings")
 
     monkeypatch.setattr(execution_worker, "AlpacaBroker", adapter)
@@ -600,9 +606,9 @@ def test_9_a_pulled_switch_on_paper_cancels_nothing_while_the_key_fails_and_runs
 
     scripts: list[Script] = []
 
-    def adapter(alias, key_id, secret, url, clock):  # type: ignore[no-untyped-def]
+    def adapter(alias, key_id, secret, url, clock, budget):  # type: ignore[no-untyped-def]
         scripts.append(Script(*[Reply(200, b"[]")] * 6))
-        return AlpacaBroker(alias, key_id, secret, url, clock, transport=scripts[-1])
+        return AlpacaBroker(alias, key_id, secret, url, clock, transport=scripts[-1], budget=budget)
 
     monkeypatch.setattr(execution_worker, "AlpacaBroker", adapter)
     case.opened()

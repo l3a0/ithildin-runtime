@@ -43,6 +43,12 @@ next call that reads one. A call then does its own part, stores one blob where a
 answers. Where its create fails, nothing this
 process remembers has changed, and the next call finds whether the blob landed.
 One whose number another call took starts over on what it then reads.
+
+Where shadow hands it the process's request budget, each call takes one token
+before it does anything, since the simulated account answers each list in one
+page. A call held back reaches nothing: a submit or a cancel is `not_sent`,
+and a read raises `BrokerUnavailable` naming `HeldBack`. A backtest hands it no
+budget, whose wait would run in real time.
 """
 
 from __future__ import annotations
@@ -90,6 +96,7 @@ from ithildinruntime.core import (
     read_order_id,
     require_utc,
 )
+from ithildinruntime.core.budget import Budget, HeldBack, forget
 
 from .faults import (
     CancelFault,
@@ -124,6 +131,9 @@ _PRICE_PLACES = places(Fill, "price")
 _CONTENDED = "contended_log"
 # How many times a call starts over on a number another call took.
 _STARTS_OVER = 100
+# The seconds a call's token may take, as Alpaca's adapter's `CALL_DEADLINE`, which
+# tests/test_request_budget.py holds it to.
+CALL_TIME = 20.0
 # The longest reason a rejection gives, so its answer stays well inside the journal's raw limit,
 # past which the order path reads an answer as in doubt. A quote's faults quote what it received.
 REASON_LIMIT = 4096
@@ -172,11 +182,19 @@ class SimulatedBroker:
     decision's. So no method of `Broker` gains an argument.
     """
 
-    def __init__(self, log: SimulatedAccount, clock: Clock, prices: Prices, faults: Faults) -> None:
+    def __init__(
+        self,
+        log: SimulatedAccount,
+        clock: Clock,
+        prices: Prices,
+        faults: Faults,
+        budget: Budget | None = None,
+    ) -> None:
         self._log = log
         self._clock = clock
         self._prices = prices
         self._faults = faults
+        self._budget = budget
         # Each close and quote this decision's prices gave, so none is read while the log is held.
         self._read_closes: dict[tuple[InstrumentId, date], Decimal | None] = {}
         self._read_quotes: dict[InstrumentId, Quote | None] = {}
@@ -217,6 +235,8 @@ class SimulatedBroker:
                 events, answer = self._enter(entered, events, now, fault)
             return events, lambda: self._answered(intent, fault, answer)
 
+        if not self._spent("send_order", moves=True):
+            return Ack(Outcome.NOT_SENT, None, None, b"", self._clock.now())
         self._counted()
         if fault is OrderFault.LOSE_REQUEST:
             raise BrokerUnavailable("request", TimeoutError)
@@ -229,6 +249,8 @@ class SimulatedBroker:
         return self._call(enter)
 
     def cancel(self, broker_order_id: str) -> Ack:
+        if not self._spent("cancel_order", moves=True):
+            return Ack(Outcome.NOT_SENT, None, None, b"", self._stamp()[0])
         self._counted()
         lost: list[type[StoreError]] = []
         while len(lost) <= _STARTS_OVER:
@@ -327,6 +349,8 @@ class SimulatedBroker:
 
     def clock(self) -> ClockRead:
         """The platform's own clock, so on shadow the comparison reads no offset."""
+        if not self._spent("clock"):
+            raise BrokerUnavailable("clock", HeldBack)
         now = self._clock.now()
         return ClockRead.measured(now, now, 0, (ReceivedPage(now.isoformat().encode(), now),))
 
@@ -335,6 +359,8 @@ class SimulatedBroker:
     ) -> tuple[datetime, R, bool]:
         """Do what is due and give a part of the account, and whether a fault cuts it short."""
         log = self._log
+        if not self._spent(name):
+            raise BrokerUnavailable(name, HeldBack)
         self._counted()
         with log.lock:
             log.reads[name] = log.reads.get(name, 0) + 1
@@ -348,6 +374,17 @@ class SimulatedBroker:
         return now, found, fault is ReadFault.SHORT
 
     # What every call does around its own part
+
+    def _spent(self, name: str, *, moves: bool = False) -> bool:
+        """Take the call's one token where a budget is handed in, saying whether it came."""
+        forget()
+        if self._budget is None:
+            return True
+        try:
+            self._budget.take(name, CALL_TIME, moves=moves)
+        except HeldBack:
+            return False
+        return True
 
     def _counted(self) -> None:
         with self._log.lock:

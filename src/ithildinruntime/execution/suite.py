@@ -766,14 +766,14 @@ def _compared(
        number of rows at the start of the other read, since both list oldest first. Where
        they differ, a row is missing or out of place, which is a difference too. A row
        booked between the two reads shows the same way, and the line names both.
-    3. Otherwise a read that is not whole leaves the list unmeasured, with `None` for
-       whether the two are the same. A read cut short by the call's deadline or its size
-       says nothing more about the paging rules. Where only the read in pages was cut
-       short, the line names the largest page, of at most `RERUN_PAGE`, that still reads
-       the list in more than one page, and says where no such page reads it in fewer
-       requests than `page` did. Where the whole read was cut short, the list's length
-       is unknown, so it names none, and a list of one row or none fits in one page of
-       any size, so it names none either.
+    3. Otherwise a read that is not whole leaves the list unmeasured, with `None` for whether
+       the two are the same. A read cut short by the call's deadline, its size or the run's
+       request budget says nothing more about the paging rules. Where only the read in pages was
+       cut short, the line names the largest page, of at most `RERUN_PAGE`, that still reads the
+       list in more than one page, and says where no such page reads it in fewer requests than
+       `page` did. Where the whole read was cut short, the list's length is unknown, so it names
+       none, and a list of one row or none fits in one page of any size, so it names none
+       either.
     4. Otherwise the two are compared, and two reads that each fit in one page measure nothing.
     """
     said = f"{len(rows)} rows in pages of {page} and {len(all_rows)} read whole"

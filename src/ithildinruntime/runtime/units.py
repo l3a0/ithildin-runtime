@@ -121,7 +121,8 @@ __all__ = [
     "order_path",
 ]
 
-# Two instances of each worker on slice 1's one VM, by the 2026-11-09 decisions.
+# Two instances of each worker on slice 1's one VM, by the 2026-11-09 decisions. Each execution
+# instance's share of the broker account's requests divides by this count (core.budget).
 INSTANCES = (1, 2)
 
 # Each component's user, by a fixed id, since `docker run --user` resolves a name inside the

@@ -122,6 +122,12 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     ("tests/test_breaker.py", "call"): frozenset(
         {"counted.submit", "counted.cancel", "sim.submit"}
     ),
+    # Alpaca's adapter and the counting broker over it, on a scripted transport that reaches no
+    # broker, and the simulated broker, called by hand to show what the request budget holds
+    # back (#510).
+    ("tests/test_request_budget.py", "call"): frozenset(
+        {"broker.submit", "broker.cancel", "counted.submit", "counted.cancel"}
+    ),
     # A list read that breaks the journal first, handed to recover in place of the broker's.
     ("tests/test_recover.py", "call"): frozenset({"find_order"}),
     ("tests/support/journals.py", "call"): frozenset({"_build", "_append"}),
