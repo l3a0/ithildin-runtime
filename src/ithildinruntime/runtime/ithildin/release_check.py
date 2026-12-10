@@ -252,11 +252,13 @@ def _commit(store: BlobStore, digest: str, where: str) -> str:
         (deploy_record_key(digest), "deploy record"),
         (promotion_record_key(digest), "promotion record"),
     ):
-        record = _stored(store, key, f"the {what} of {where}")
+        record = _stored(store, key, f"the {what} of {where}", cure=_BY_HAND)
         if record is None:
             continue
         if record.get("digest") != digest:
-            raise Refused(f"the {what} of {where} at {key} names another digest. {_BY_HAND}")
+            raise Refused(
+                f"the {what} of {where} at {key} names another digest or none. {_BY_HAND}"
+            )
         commit = record.get("commit")
         if not isinstance(commit, str) or _COMMIT.fullmatch(commit) is None:
             raise Refused(f"the {what} of {where} at {key} names no commit. {_BY_HAND}")
@@ -281,8 +283,11 @@ def _json(store: BlobStore, key: str, what: str) -> Mapping[str, object]:
     return found
 
 
-def _stored(store: BlobStore, key: str, what: str) -> Mapping[str, object] | None:
-    """The JSON object at `key`, or `None` where nothing is stored there."""
+def _stored(store: BlobStore, key: str, what: str, cure: str = "") -> Mapping[str, object] | None:
+    """The JSON object at `key`, or `None` where nothing is stored there.
+
+    `cure` follows the refusal of a blob that is not a JSON object, where the caller has one.
+    """
     try:
         data = store.get(key)
     except BlobMissing:
@@ -294,5 +299,5 @@ def _stored(store: BlobStore, key: str, what: str) -> Mapping[str, object] | Non
     except ValueError:
         found = None
     if not isinstance(found, dict):
-        raise Refused(f"{what} at {key} is not a JSON object")
+        raise Refused(f"{what} at {key} is not a JSON object" + (f". {cure}" if cure else ""))
     return found

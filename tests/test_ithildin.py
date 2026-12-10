@@ -395,9 +395,15 @@ PROMOTION = f"release/promotions/{DIGEST}.json"
         ({"digest": DIGEST, "commit": PROMOTED + "/x"}, "names no commit"),
         ({"digest": DIGEST, "commit": None}, "names no commit"),
         ({"digest": DIGEST, "commit": int(PROMOTED)}, f"names no commit. {CURE}"),
-        ({"digest": OLD, "commit": PROMOTED}, f"at {PROMOTION} names another digest. {CURE}"),
-        ({"commit": PROMOTED}, f"at {PROMOTION} names another digest"),
-        ([PROMOTED], f"the promotion record of the pin at {PROMOTION} is not a JSON object"),
+        (
+            {"digest": OLD, "commit": PROMOTED},
+            f"at {PROMOTION} names another digest or none. {CURE}",
+        ),
+        ({"commit": PROMOTED}, f"at {PROMOTION} names another digest or none"),
+        (
+            [PROMOTED],
+            f"the promotion record of the pin at {PROMOTION} is not a JSON object. {CURE}",
+        ),
     ],
 )
 def test_on_paper_a_promotion_record_missing_or_naming_no_commit_refuses(record, said) -> None:
@@ -422,6 +428,15 @@ def test_a_deploy_record_naming_no_commit_refuses_beside_a_good_promotion_record
     with pytest.raises(
         Refused, match="the deploy record of the pin at release/deploys/.* names no"
     ):
+        check(store, PAPER, ["clear"], Hub(), NOW)
+
+
+def test_a_deploy_record_naming_another_digest_refuses_beside_a_good_promotion_record() -> None:
+    store = Memory()
+    promoted(store)
+    other = {"digest": OLD, "commit": COMMIT}
+    put(store, deploy_record_key(DIGEST), json.dumps(other).encode())
+    with pytest.raises(Refused, match="the deploy record of the pin at .* names another digest"):
         check(store, PAPER, ["clear"], Hub(), NOW)
 
 
