@@ -570,3 +570,63 @@ def test_a_manual_run_takes_the_owners_reason_for_an_override() -> None:
     assert inputs["window_override"]["type"] == "string"
     assert inputs["window_override"]["required"] is False
     assert inputs["window_override"]["default"] == ""
+
+
+# -- edges the mutation review found untested ---------------------------------------
+
+
+def test_a_plan_naming_another_deployment_counts_as_unreadable() -> None:
+    blob = json.loads(_plan_blob())
+    blob["deployment"] = "paper"
+    code, said = _main(Store({PLAN: json.dumps(blob).encode()}), "2026-12-08T16:00:00")
+    assert code == 1 and "cannot be parsed" in said
+
+
+def test_a_plan_whose_pings_are_not_times_counts_as_unreadable() -> None:
+    blob = json.loads(_plan_blob())
+    blob["pings"] = [1]
+    code, said = _main(Store({PLAN: json.dumps(blob).encode()}), "2026-12-08T16:00:00")
+    assert code == 1 and "cannot be parsed" in said
+
+
+def test_a_timer_with_two_calendar_lines_refuses(tmp_path) -> None:
+    folder = tmp_path / "host" / "shadow" / "systemd"
+    folder.mkdir(parents=True)
+    line = "OnCalendar=Mon..Fri *-*-* 09:00:00 America/New_York"
+    (folder / "ithildin-start.timer").write_text(f"[Timer]\n{line}\n{line}\n")
+    with pytest.raises(window.Unreadable):
+        window.timer("shadow", "start", tmp_path)
+
+
+def test_the_next_start_after_fridays_is_mondays() -> None:
+    assert window.next_start(_clock(), _at("2026-12-11T15:00:00")) == _at("2026-12-14T14:00:00")
+
+
+def test_a_routes_resource_with_no_key_waits() -> None:
+    plan = _changes(("module.routes.aws_sqs_queue.dlq", "aws_sqs_queue", ["update"]))
+    assert window.touched(plan)
+
+
+def test_main_lets_shadows_vm_change_mid_session() -> None:
+    plan = _changes(("module.vm.aws_launch_template.this", "aws_launch_template", ["update"]))
+    code, _ = _main(Store({PLAN: _plan_blob()}), "2026-12-08T16:00:00", plan=plan)
+    assert code == 0
+
+
+def test_an_override_naming_an_actor_with_no_owner_is_refused() -> None:
+    argv = [*ON_SHADOW, "--override", "incident", "--actor", "someone"]
+    assert _main(Store(), "2026-12-08T16:00:00", argv=argv)[0] == 1
+
+
+def test_the_session_opens_the_second_its_timer_fires() -> None:
+    code, said = _main(Store(), "2026-12-08T14:00:00")
+    assert code == 1 and "counts as open" in said
+
+
+def test_what_the_plan_touches_is_listed_sorted() -> None:
+    plan = _changes(
+        ('module.routes.aws_sqs_queue.this["execution"]', "aws_sqs_queue", ["update"]),
+        ("aws_iam_role_policy.apply", "aws_iam_role_policy", ["update"]),
+    )
+    lines = window.touched(plan)
+    assert lines == sorted(lines) and len(lines) == 2

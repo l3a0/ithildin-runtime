@@ -260,3 +260,14 @@ def test_an_override_that_could_start_a_workflow_command_is_refused(reason) -> N
     planted = _change("aws_s3_object.x", "aws_s3_object", ["delete"], before={"bucket": SHADOW})
     code, said = _run(planted, argv=["--override", reason])
     assert code == 1 and "forged" not in said
+
+
+def test_the_refused_changes_are_listed_sorted() -> None:
+    plan = {
+        "resource_changes": [
+            _change("aws_s3_object.z", "aws_s3_object", ["delete"], before={"bucket": SHADOW}),
+            _change("aws_s3_bucket.a", "aws_s3_bucket", ["delete"], before={"bucket": SHADOW}),
+        ]
+    }
+    lines = check.refused(plan)
+    assert lines == sorted(lines) and len(lines) == 2
