@@ -16,7 +16,8 @@
             "arn:aws:iam::000000000000:role/ithildin-shadow-vm",
             "arn:aws:iam::000000000000:role/ithildin-shadow-deploy",
             "arn:aws:iam::000000000000:role/ithildin-shadow-apply",
-            "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole"
+            "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-drift"
           ]
         }
       },
@@ -287,6 +288,42 @@
         "arn:aws:s3:::ithildin-runtime-shadow"
       ],
       "Sid": "RefuseSettingsChanges"
+    },
+    {
+      "Sid": "RefuseConfigurationReadersAllButTheSettingsReads",
+      "Effect": "Deny",
+      "Principal": "*",
+      "NotAction": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCORS",
+        "s3:GetBucketWebsite",
+        "s3:GetBucketVersioning",
+        "s3:GetAccelerateConfiguration",
+        "s3:GetBucketRequestPayment",
+        "s3:GetBucketLogging",
+        "s3:GetLifecycleConfiguration",
+        "s3:GetReplicationConfiguration",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketObjectLockConfiguration",
+        "s3:GetBucketTagging",
+        "s3:GetBucketPolicy",
+        "s3:GetBucketOwnershipControls",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketNotification"
+      ],
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow",
+        "arn:aws:s3:::ithildin-runtime-shadow/*"
+      ],
+      "Condition": {
+        "ArnLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::000000000000:role/ithildin-shadow-drift"
+          ]
+        }
+      }
     }
   ],
   "Version": "2012-10-17"

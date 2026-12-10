@@ -65,6 +65,16 @@ override_resource {
   values = { arn = "arn:aws:sqs:us-east-1:000000000000:ithildin-paper-promotion-dead" }
 }
 
+override_resource {
+  target = module.drift.aws_iam_role.route[0]
+  values = { arn = "arn:aws:iam::000000000000:role/ithildin-paper-drift-route" }
+}
+
+override_resource {
+  target = module.drift.aws_sqs_queue.dead_letter[0]
+  values = { arn = "arn:aws:sqs:us-east-1:000000000000:ithildin-paper-drift-dead" }
+}
+
 # infra/paper/bootstrap's inputs, with example buckets.
 variables {
   environment      = "paper"
@@ -207,6 +217,11 @@ run "the_vm_role_is_ec2s_and_each_process_trusts_only_the_vm_role" {
 
 run "each_role_holds_exactly_its_reviewed_policy" {
   command = plan
+
+  assert {
+    condition     = jsondecode(module.drift.policy) == jsondecode(file("${path.module}/tests/policies/paper/drift.json"))
+    error_message = "Paper's drift role's policy differs from tests/policies/paper/drift.json."
+  }
 
   assert {
     condition     = jsondecode(aws_iam_role_policy.apply.policy) == jsondecode(file("${path.module}/tests/policies/paper/apply.json"))
@@ -359,9 +374,10 @@ run "the_promotion_check_pages_a_silent_day_and_each_reason_by_email_and_push" {
     error_message = "The promotion check's dead-letter queue admits more than its own five rules."
   }
 
-  # The topic admits this account's budgets, and the promotion check's five alarms by name.
+  # The topic admits this account's budgets, the drift check's two alarms, and the promotion
+  # check's five alarms by name.
   assert {
-    condition = jsondecode(aws_sns_topic_policy.alarms.policy).Statement[1] == {
+    condition = jsondecode(aws_sns_topic_policy.alarms.policy).Statement[2] == {
       Sid       = "AdmitThePromotionChecksAlarms"
       Effect    = "Allow"
       Principal = { Service = "cloudwatch.amazonaws.com" }
@@ -373,8 +389,8 @@ run "the_promotion_check_pages_a_silent_day_and_each_reason_by_email_and_push" {
           "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-paper-promotion-${page}"
         ] }
       }
-    } && length(jsondecode(aws_sns_topic_policy.alarms.policy).Statement) == 2
-    error_message = "Paper's alarm topic admits more than its budgets and the promotion check's five alarms."
+    } && length(jsondecode(aws_sns_topic_policy.alarms.policy).Statement) == 3
+    error_message = "Paper's alarm topic admits more than its budgets, the drift check's two alarms and the promotion check's five alarms."
   }
 }
 
@@ -388,7 +404,7 @@ run "every_role_refuses_the_broker_key_remote_sessions_parameter_writes_and_vm_c
   # its refusal of the key is the narrower pair the next assertion pins.
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy, aws_iam_role_policy.promotion[0].policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy, aws_iam_role_policy.promotion[0].policy, module.drift.policy],
       [for k, v in aws_iam_role_policy.process : v.policy if k != "execution"],
       ) : length(setsubtract([
         "RefuseTheBrokerKey",
@@ -793,6 +809,53 @@ run "the_drills_budget_of_one_cent_is_accepted" {
   assert {
     condition     = aws_budgets_budget.monthly.limit_amount == "0.01"
     error_message = "The budget alarm's drill cannot set a limit of 0.01 US dollars."
+  }
+}
+
+# The drift check reads every root the state bucket holds a key for, as the one role that may
+# read state without applying it. infra/modules/drift/tests holds its trust, its alarms and
+# its pages.
+run "the_drift_check_reads_every_paper_root_and_alone_beside_the_owner_and_appliers_touches_state" {
+  command = plan
+
+  assert {
+    condition = jsondecode(module.drift.policy).Statement[0].Resource == flatten([for k in ["bootstrap", "bucket", "paper", "paper-vm"] : [
+      "arn:aws:s3:::example-state/${k}/terraform.tfstate",
+      "arn:aws:s3:::example-state/${k}/terraform.tfstate.tflock",
+    ]])
+    error_message = "The drift role does not read exactly each paper root's state and lock file."
+  }
+
+  assert {
+    condition = jsondecode(aws_s3_bucket_policy.state.policy).Statement == [{
+      Sid       = "RefuseEveryoneButThoseWhoPlanApplyOrCheck"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:*"
+      Resource  = ["arn:aws:s3:::example-state", "arn:aws:s3:::example-state/*"]
+      Condition = { StringNotLike = { "aws:PrincipalArn" = [
+        "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole",
+        "arn:aws:iam::000000000000:role/ithildin-paper-apply",
+        "arn:aws:iam::000000000000:role/ithildin-paper-vm-change",
+        "arn:aws:iam::000000000000:role/ithildin-paper-drift",
+      ] } }
+    }]
+    error_message = "Paper's state bucket admits someone other than the owner, the roles that apply its roots and the drift role."
+  }
+
+  assert {
+    condition = jsondecode(aws_sns_topic_policy.alarms.policy).Statement[1] == {
+      Sid       = "AdmitTheDriftChecksAlarms"
+      Effect    = "Allow"
+      Principal = { Service = "cloudwatch.amazonaws.com" }
+      Action    = "SNS:Publish"
+      Resource  = "arn:aws:sns:us-east-1:000000000000:ithildin-paper-alarms"
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = "000000000000" }
+        ArnEquals    = { "aws:SourceArn" = [for page in ["found", "silent"] : "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-paper-drift-${page}"] }
+      }
+    }
+    error_message = "Paper's alarm topic does not admit the drift check's two alarms by name, second after the budgets."
   }
 }
 

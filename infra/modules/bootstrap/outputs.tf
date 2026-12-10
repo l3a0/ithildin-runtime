@@ -37,3 +37,8 @@ output "promotion_role_arn" {
   description = "The promotion role's ARN, for the promotion GitHub environment's AWS_<ENVIRONMENT>_PROMOTION_ROLE_ARN secret and the source environment's bucket, or null where no environment promotes into this one."
   value       = one(aws_iam_role.promotion[*].arn)
 }
+
+output "drift_role_arn" {
+  description = "The drift check's role, for the <environment>-drift GitHub environment's AWS_<ENVIRONMENT>_DRIFT_ROLE_ARN secret and the bucket root's configuration readers."
+  value       = module.drift.role_arn
+}

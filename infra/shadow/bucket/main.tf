@@ -93,6 +93,10 @@ module "bucket" {
   stop_clearer_arns       = [local.owner_role]
   off_switch_clearer_arns = [local.owner_role]
   caps_writer_arns        = [local.owner_role]
+
+  # The drift check reads the bucket's settings and no object. infra/shadow/bootstrap creates
+  # its role.
+  configuration_reader_arns = ["${local.role}/ithildin-shadow-drift"]
   cross_account_reads = [{
     sid            = "LetPapersPromotion"
     principal_arns = var.promotion_principal_arns

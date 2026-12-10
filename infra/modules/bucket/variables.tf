@@ -20,6 +20,18 @@ variable "allowed_principal_arns" {
   }
 }
 
+variable "configuration_reader_arns" {
+  description = "The principals admitted to read the bucket's settings and list its keys, and refused every other call, every object read included. On a runtime bucket that is the drift check's role alone."
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for a in var.configuration_reader_arns : can(regex("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", a))])
+    error_message = "Each configuration reader is an IAM role's ARN."
+  }
+}
+
 variable "runtime_principal_arns" {
   description = "The runtime's principals, which the policy refuses any delete and any write that carries neither conditional header."
   type        = list(string)

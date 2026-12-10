@@ -47,6 +47,8 @@ DEPLOYMENT = SHADOW.deployment.name
 ROOT = Path(__file__).parents[1]
 INFRA = ROOT / "infra" / "shadow"
 MODULE = ROOT / "infra" / "modules" / "bootstrap"
+# The drift check's role, report and alarms, which the module calls, and test's bootstrap too.
+DRIFT = ROOT / "infra" / "modules" / "drift"
 POLICIES = MODULE / "tests" / "policies" / "shadow"
 PAPER_POLICIES = MODULE / "tests" / "policies" / PAPER.name
 # Another environment's account and VM group, which no shadow role may reach.
@@ -88,7 +90,10 @@ def _matches(patterns: list[str], value: str, *, ignore_case: bool = False) -> b
 
 
 def _covers(statement: dict, action: str, resource: str) -> bool:
-    if not _matches(_listed(statement["Action"]), action, ignore_case=True):
+    if "NotAction" in statement:
+        if _matches(_listed(statement["NotAction"]), action, ignore_case=True):
+            return False
+    elif not _matches(_listed(statement["Action"]), action, ignore_case=True):
         return False
     if "NotResource" in statement:
         return not _matches(_listed(statement["NotResource"]), resource)
@@ -171,7 +176,7 @@ def stage(stage_name: str, name: str = "result") -> str:
 
 
 PROCESSES = ("supervisor", *WORKERS)
-EVERY_ROLE = ("apply", "deploy", "vm", "image", *PROCESSES)
+EVERY_ROLE = ("apply", "deploy", "vm", "image", "drift", *PROCESSES)
 
 
 def imagebuilder(resource: str) -> str:
@@ -534,6 +539,41 @@ def test_the_evaluator_reads_conditions_and_brackets_the_safe_way(monkeypatch) -
     # A conditional Deny refuses nothing, and brackets are plain text.
     assert allowed("r", "s3:PutObject", "a[b]x")
     assert not allowed("r", "s3:PutObject", "ab", even_if_conditional=True)
+
+
+STATE = "arn:aws:s3:::example-state"
+
+
+@pytest.mark.parametrize(
+    ("action", "resource", "expected"),
+    [
+        ("s3:GetObject", f"{STATE}/shadow/terraform.tfstate", True),
+        ("s3:ListBucket", STATE, True),
+        ("s3:PutObject", f"{STATE}/shadow/terraform.tfstate", False),
+        ("s3:PutObject", f"{STATE}/shadow/terraform.tfstate.tflock", False),
+        ("s3:DeleteObjectVersion", f"{STATE}/shadow/terraform.tfstate", False),
+        ("s3:PutBucketPolicy", STATE, False),
+        ("s3:PutLifecycleConfiguration", STATE, False),
+    ],
+)
+def test_the_drift_role_reads_state_and_is_refused_every_write_on_it(action, resource, expected):
+    # The role's own Allow grants no write here, so the refusal is asked about on its own too:
+    # its deny statements alone refuse every write and no read.
+    assert allowed("drift", action, resource, even_if_conditional=not expected) is expected
+    denies = [s for s in _policy("drift") if s["Effect"] == "Deny"]
+    assert any(_refuses(s, action, resource) for s in denies) is not expected
+
+
+def test_the_evaluator_reads_a_notaction_refusal_as_covering_every_other_action(monkeypatch):
+    statements = [
+        {"Effect": "Allow", "Action": "s3:*", "Resource": "*"},
+        {"Effect": "Deny", "NotAction": ["s3:GetObject"], "Resource": "*"},
+    ]
+    monkeypatch.setattr(sys.modules[__name__], "_policy", lambda role, folder=None: statements)
+    assert allowed("r", "s3:GetObject", "a")
+    assert allowed("r", "s3:getobject", "a")
+    assert not allowed("r", "s3:PutObject", "a")
+    assert not allowed("r", "s3:putbucketpolicy", "a")
 
 
 @pytest.mark.parametrize(("role", "action", "resource", "expected"), ROWS)
@@ -1023,19 +1063,29 @@ def test_each_role_holds_one_inline_policy_and_only_the_vm_change_credential_a_m
     # The plan-mode pins compare each named policy with its file, and cannot see a policy
     # resource they do not name, so a second inline policy, or a managed policy other than
     # the apply role's VM grants and the two boundaries, is refused here, where the
-    # configuration is read as text.
-    read, text = _configuration(MODULE)
-    assert read == ["main.tf", "outputs.tf", "promotion.tf", "roles.tf", "variables.tf"]
-    assert not re.search(r"^\s*module\s", text, re.MULTILINE)
+    # configuration is read as text. The module calls one module, the drift check's, whose
+    # configuration is read beside it, so a role made there is held here too.
+    read, own = _configuration(MODULE)
+    assert read == ["drift.tf", "main.tf", "outputs.tf", "promotion.tf", "roles.tf", "variables.tf"]
+    assert re.findall(r'^module\s+"([^"]+)"\s+\{\n\s*source\s*=\s*"([^"]+)"', own, re.M) == [
+        ("drift", "../drift")
+    ]
+    assert len(re.findall(r"^\s*module\s", own, re.MULTILINE)) == 1
+    read, drift = _configuration(DRIFT)
+    assert read == ["main.tf", "outputs.tf", "variables.tf"]
+    assert not re.search(r"^\s*module\s", drift, re.MULTILINE)
+    text = own + "\n" + drift
     resources = [r for r in _resources(text) if r[0].startswith("aws_iam_")]
     policies = sorted(name for kind, name in resources if kind == "aws_iam_role_policy")
     assert policies == [
         "apply",
         "deploy",
+        "drift",
         "image",
         "process",
         "promotion",
         "promotion_route",
+        "route",
         "vm",
         "vm_change",
     ]
@@ -1045,8 +1095,13 @@ def test_each_role_holds_one_inline_policy_and_only_the_vm_change_credential_a_m
     # one per-role exclusive list, which names each set of VM grants once, by reference or by
     # name, so they reach no other principal.
     exclusive = "aws_iam_role_policy_attachments_exclusive"
-    assert [r for r in resources if "attachment" in r[0]] == [(exclusive, "each")]
+    attachments = [r for r in resources if "attachment" in r[0]]
+    assert attachments == [(exclusive, "each"), (exclusive, "drift")]
     assert ("aws_iam_role_policies_exclusive", "each") in resources
+    # The drift role's own list names no managed policy at all.
+    none = rf'^resource "{exclusive}" "drift" \{{\n[^}}]*^\s*policy_arns\s*=\s*\[\]\n'
+    assert re.search(none, drift, re.M)
+    assert ("aws_iam_role_policies_exclusive", "drift") in resources
     assert len(re.findall(r"aws_iam_policy\.apply_vm\[", text)) == 1
     assert len(re.findall(r"aws_iam_policy\.vm_change\[", text)) == 1
     assert text.count("-apply-vm") == 1
@@ -1076,6 +1131,7 @@ BOOTSTRAPS = {
             "environment": SHADOW.name,
             "account": SHADOW.deployment.account,
             "deploy_workflow": "var.deploy_workflow",
+            "push_destination_arn": "var.push_destination_arn",
             "apply_changes_vm": "true",
             "simulated_broker": "true",
             "replay_reads": "true",
@@ -1252,6 +1308,8 @@ def test_shadows_moved_blocks_carry_every_resource_it_held_into_the_module() -> 
         "aws_iam_policy.vm_change",
         # Paper's promotion role and check, which shadow never makes.
         *(f"{kind}.{name}" for kind, name in _resources((MODULE / "promotion.tf").read_text())),
+        # The state bucket's policy, which came with the drift check.
+        *(f"{kind}.{name}" for kind, name in _resources((MODULE / "drift.tf").read_text())),
     }
     counted = {"aws_iam_policy.apply_vm", "aws_iam_role.deploy", "aws_iam_role_policy.deploy"}
     _, module = _configuration(MODULE)
@@ -1311,6 +1369,11 @@ def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
     )
     del paper["promotion"], paper["promotion-route"]
     expected = {name: _papers(doc) for name, doc in shadow.items() if name in paper}
+    # Paper's drift role reads the VM's root's state as well, since the VM change role applies
+    # that root apart from the apply role.
+    drift_state = expected["drift"]["Statement"][0]["Resource"]
+    vm_state = "arn:aws:s3:::example-state/paper-vm/terraform.tfstate"
+    drift_state += [vm_state, f"{vm_state}.tflock"]
     # Paper's VM change role holds shadow's apply role's VM grants, less the launch of
     # Canonical's images, which shadow keeps only until a VM has run on its baked image.
     vm_grants = _papers(shadow["apply-vm"])

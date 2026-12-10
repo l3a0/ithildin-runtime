@@ -1,0 +1,440 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::example-state/bootstrap/terraform.tfstate",
+        "arn:aws:s3:::example-state/bootstrap/terraform.tfstate.tflock",
+        "arn:aws:s3:::example-state/bucket/terraform.tfstate",
+        "arn:aws:s3:::example-state/bucket/terraform.tfstate.tflock",
+        "arn:aws:s3:::example-state/paper/terraform.tfstate",
+        "arn:aws:s3:::example-state/paper/terraform.tfstate.tflock",
+        "arn:aws:s3:::example-state/paper-vm/terraform.tfstate",
+        "arn:aws:s3:::example-state/paper-vm/terraform.tfstate.tflock"
+      ],
+      "Sid": "ReadEveryRootsStateAndWhetherItIsLocked"
+    },
+    {
+      "Action": [
+        "s3:ListBucket",
+        "s3:GetBucketLocation",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCORS",
+        "s3:GetBucketWebsite",
+        "s3:GetBucketVersioning",
+        "s3:GetAccelerateConfiguration",
+        "s3:GetBucketRequestPayment",
+        "s3:GetBucketLogging",
+        "s3:GetLifecycleConfiguration",
+        "s3:GetReplicationConfiguration",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketObjectLockConfiguration",
+        "s3:GetBucketTagging",
+        "s3:GetBucketPolicy",
+        "s3:GetBucketOwnershipControls",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketNotification"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::example-state",
+        "arn:aws:s3:::ithildin-runtime-paper"
+      ],
+      "Sid": "ReadTheStateAndDataBucketsSettings"
+    },
+    {
+      "Action": [
+        "iam:GetRole",
+        "iam:GetRolePolicy",
+        "iam:ListRolePolicies",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListRoleTags",
+        "iam:ListInstanceProfilesForRole",
+        "iam:GetPolicy",
+        "iam:GetPolicyVersion",
+        "iam:ListPolicyVersions",
+        "iam:ListPolicyTags",
+        "iam:GetInstanceProfile",
+        "iam:ListInstanceProfileTags",
+        "iam:GetOpenIDConnectProvider",
+        "iam:ListOpenIDConnectProviderTags"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:iam::000000000000:role/ithildin-paper-*",
+        "arn:aws:iam::000000000000:role/aws-service-role/*",
+        "arn:aws:iam::000000000000:policy/ithildin-paper-*",
+        "arn:aws:iam::000000000000:instance-profile/ithildin-paper-*",
+        "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"
+      ],
+      "Sid": "ReadTheAccountsRolesAndPolicies"
+    },
+    {
+      "Action": [
+        "sns:GetTopicAttributes",
+        "sns:ListTagsForResource",
+        "sns:GetDataProtectionPolicy"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:sns:us-east-1:000000000000:ithildin-paper-*"
+      ],
+      "Sid": "ReadTheAlarmTopic"
+    },
+    {
+      "Action": [
+        "budgets:ViewBudget",
+        "budgets:ListTagsForResource"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:budgets::000000000000:budget/ithildin-paper-*"
+      ],
+      "Sid": "ReadTheBudget"
+    },
+    {
+      "Action": [
+        "cloudwatch:DescribeAlarms",
+        "cloudwatch:ListTagsForResource"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-paper-*"
+      ],
+      "Sid": "ReadTheAlarms"
+    },
+    {
+      "Action": [
+        "events:DescribeRule",
+        "events:ListTargetsByRule",
+        "events:ListTagsForResource"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:events:us-east-1:000000000000:rule/ithildin-paper-*"
+      ],
+      "Sid": "ReadTheRules"
+    },
+    {
+      "Action": [
+        "sqs:GetQueueAttributes",
+        "sqs:GetQueueUrl",
+        "sqs:ListQueueTags",
+        "sqs:ListDeadLetterSourceQueues"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:sqs:us-east-1:000000000000:ithildin-paper-*"
+      ],
+      "Sid": "ReadTheQueues"
+    },
+    {
+      "Action": [
+        "scheduler:GetScheduleGroup",
+        "scheduler:GetSchedule",
+        "scheduler:ListTagsForResource"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:scheduler:us-east-1:000000000000:schedule-group/ithildin-paper-*",
+        "arn:aws:scheduler:us-east-1:000000000000:schedule/ithildin-paper-*/*"
+      ],
+      "Sid": "ReadTheSessionReadySchedule"
+    },
+    {
+      "Action": [
+        "logs:DescribeLogGroups"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:logs:us-east-1:000000000000:log-group:*"
+      ],
+      "Sid": "ListTheLogGroups"
+    },
+    {
+      "Action": [
+        "logs:ListTagsForResource"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/paper/drift",
+        "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/paper/drift:*"
+      ],
+      "Sid": "ReadItsLogGroup"
+    },
+    {
+      "Action": [
+        "ec2:DescribeVpcs",
+        "ec2:DescribeVpcAttribute",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeInternetGateways",
+        "ec2:DescribeRouteTables",
+        "ec2:DescribeNetworkAcls",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSecurityGroupRules",
+        "ec2:DescribeVpcEndpoints",
+        "ec2:DescribePrefixLists",
+        "ec2:DescribeLaunchTemplates",
+        "ec2:DescribeLaunchTemplateVersions",
+        "ec2:DescribeImages",
+        "ec2:DescribeInstanceTypes",
+        "ec2:DescribeInstanceTypeOfferings",
+        "ec2:DescribeTags",
+        "autoscaling:DescribeAutoScalingGroups",
+        "autoscaling:DescribeLifecycleHooks",
+        "autoscaling:DescribeInstanceRefreshes",
+        "autoscaling:DescribeScalingActivities",
+        "autoscaling:DescribeTags",
+        "autoscaling:DescribeWarmPool",
+        "autoscaling:DescribeTrafficSources",
+        "autoscaling:DescribeLoadBalancers",
+        "autoscaling:DescribeLoadBalancerTargetGroups"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "ReadTheVMsNetworkTemplateImagesAndGroup"
+    },
+    {
+      "Action": [
+        "imagebuilder:GetComponent",
+        "imagebuilder:GetImageRecipe",
+        "imagebuilder:GetDistributionConfiguration",
+        "imagebuilder:GetInfrastructureConfiguration",
+        "imagebuilder:GetImage",
+        "imagebuilder:GetWorkflow",
+        "imagebuilder:ListTagsForResource"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:imagebuilder:us-east-1:000000000000:*/ithildin-paper-vm*",
+        "arn:aws:imagebuilder:us-east-1:aws:workflow/*"
+      ],
+      "Sid": "ReadTheVMsImageRecords"
+    },
+    {
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/paper/drift:log-stream:*"
+      ],
+      "Sid": "WriteItsOwnReport"
+    },
+    {
+      "Action": [
+        "cloudwatch:PutMetricData"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "cloudwatch:namespace": "Ithildin/Drift"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "ReportToTheDriftCheck"
+    },
+    {
+      "Effect": "Deny",
+      "NotAction": [
+        "s3:GetObject",
+        "s3:ListBucket",
+        "s3:GetBucketLocation",
+        "s3:GetBucketAcl",
+        "s3:GetBucketCORS",
+        "s3:GetBucketWebsite",
+        "s3:GetBucketVersioning",
+        "s3:GetAccelerateConfiguration",
+        "s3:GetBucketRequestPayment",
+        "s3:GetBucketLogging",
+        "s3:GetLifecycleConfiguration",
+        "s3:GetReplicationConfiguration",
+        "s3:GetEncryptionConfiguration",
+        "s3:GetBucketObjectLockConfiguration",
+        "s3:GetBucketTagging",
+        "s3:GetBucketPolicy",
+        "s3:GetBucketOwnershipControls",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketNotification"
+      ],
+      "Resource": [
+        "arn:aws:s3:::example-state",
+        "arn:aws:s3:::example-state/*"
+      ],
+      "Sid": "RefuseWritingStateOrALock"
+    },
+    {
+      "Action": [
+        "s3:*"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/*"
+      ],
+      "Sid": "RefuseTheDataBucketsObjects"
+    },
+    {
+      "Action": [
+        "ssm:Get*"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseEveryParameterRead"
+    },
+    {
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefusePassingRoles"
+    },
+    {
+      "Action": [
+        "ec2:CreateLaunchTemplate",
+        "ec2:CreateLaunchTemplateVersion",
+        "ec2:ModifyLaunchTemplate",
+        "ec2:ModifyInstanceAttribute",
+        "ec2:ModifyInstanceMetadataOptions",
+        "ec2:CreateReplaceRootVolumeTask",
+        "ec2:RunInstances",
+        "autoscaling:CreateAutoScalingGroup",
+        "autoscaling:UpdateAutoScalingGroup",
+        "autoscaling:CreateLaunchConfiguration",
+        "autoscaling:StartInstanceRefresh",
+        "autoscaling:RollbackInstanceRefresh",
+        "ec2:CreateImage",
+        "ec2:RegisterImage",
+        "ec2:CopyImage",
+        "ec2:ImportImage",
+        "ec2:CreateRestoreImageTask",
+        "ec2:RestoreImageFromRecycleBin",
+        "ec2:EnableImage",
+        "ec2:DisableImageDeprecation",
+        "imagebuilder:Create*",
+        "imagebuilder:Update*",
+        "imagebuilder:Import*",
+        "imagebuilder:StartImagePipelineExecution",
+        "imagebuilder:DistributeImage",
+        "imagebuilder:RetryImage",
+        "imagebuilder:StartResourceStateUpdate",
+        "imagebuilder:SendWorkflowStepAction"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseChangingTheVM"
+    },
+    {
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParameterHistory"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*/broker/*"
+      ],
+      "Sid": "RefuseTheBrokerKey"
+    },
+    {
+      "Action": [
+        "ssm:GetParametersByPath"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRecursiveParameterReads"
+    },
+    {
+      "Action": [
+        "ssm:PutParameter",
+        "ssm:DeleteParameter",
+        "ssm:DeleteParameters",
+        "ssm:LabelParameterVersion",
+        "ssm:UnlabelParameterVersion",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*"
+      ],
+      "Sid": "RefuseParameterWrites"
+    },
+    {
+      "Action": [
+        "ssm:StartSession",
+        "ssm:ResumeSession",
+        "ssm:SendCommand",
+        "ssm:CreateAssociation",
+        "ssm:UpdateAssociation",
+        "ssm:StartAssociationsOnce",
+        "ec2-instance-connect:SendSSHPublicKey",
+        "ec2-instance-connect:SendSerialConsoleSSHPublicKey",
+        "ec2-instance-connect:OpenTunnel"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRemoteSessionsAndCommands"
+    },
+    {
+      "Action": [
+        "ec2:CreateTags"
+      ],
+      "Condition": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
+          "aws:TagKeys": [
+            "ithildin:environment"
+          ]
+        },
+        "Null": {
+          "ec2:CreateAction": "true"
+        }
+      },
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseChangingTheEnvironmentTag"
+    },
+    {
+      "Action": [
+        "ec2:DeleteTags"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRemovingTags"
+    },
+    {
+      "Action": [
+        "sts:AssumeRole"
+      ],
+      "Effect": "Deny",
+      "NotResource": [
+        "arn:aws:iam::000000000000:role/*"
+      ],
+      "Sid": "RefuseOtherAccountsRoles"
+    }
+  ],
+  "Version": "2012-10-17"
+}

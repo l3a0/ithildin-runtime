@@ -6,14 +6,16 @@
 # paragraph, the closing note naming repo-template's README.md, since this
 # repo's README has no seeding section, the `test`, `shadow`, `paper` and
 # `paper-vm` environments, which .github/workflows/infra.yml applies each
-# environment's infrastructure in, and the `paper-promotion` environment, which
-# .github/workflows/promote.yml promotes to paper from.
+# environment's infrastructure in, the `paper-promotion` environment, which
+# .github/workflows/promote.yml promotes to paper from, and the `test-drift`,
+# `shadow-drift` and `paper-drift` environments, which
+# .github/workflows/drift.yml checks each environment's account in.
 # .github/labels.json comes unchanged from the same commit. "This template"
 # below means l3a0/repo-template.
 #
 # Apply this template's GitHub-side policy to a repository.
 #
-# Ten things live on GitHub rather than in tracked files, so a fresh clone of
+# Eleven things live on GitHub rather than in tracked files, so a fresh clone of
 # the template carries none of them.
 #
 # 1. The branch ruleset that makes `main` require a pull request, read from
@@ -29,7 +31,9 @@
 # 8. The paper environment, limited to `main` the same way, with no reviewer.
 # 9. The paper-promotion environment, limited to `main` the same way, with no
 #    reviewer.
-# 10. The paper-vm environment, limited to `main` the same way, with the
+# 10. The test-drift, shadow-drift and paper-drift environments, each limited
+#     to `main` the same way, with no reviewer.
+# 11. The paper-vm environment, limited to `main` the same way, with the
 #     repository's owner as its one required reviewer, self-review allowed and
 #     no administrator bypass, which the owner turns off by hand. A run stops
 #     here until the owner has, so it comes last.
@@ -339,6 +343,18 @@ limit_environment_to_main paper
 # the owner's to set, as docs/what-a-person-runs.md says, and no other job
 # reads the key.
 limit_environment_to_main paper-promotion
+
+# --- The drift environments --------------------------------------------------
+# drift.yml's scheduled jobs compare each environment's account with infra/ in
+# these, one for each environment. Each drift role's trust names its own, so
+# only a job on `main` in it reaches the role, which reads state and the
+# account and writes only its report and its metrics. None has a reviewer,
+# because the check runs every 15 minutes and changes nothing. Each one's
+# secrets, its drift role's ARN and copies of the inputs its environment's
+# roots plan with, are the owner's to set, as docs/what-a-person-runs.md says.
+limit_environment_to_main test-drift
+limit_environment_to_main shadow-drift
+limit_environment_to_main paper-drift
 
 # --- The paper-vm environment -----------------------------------------------
 # infra.yml's `tofu apply (paper VM)` job changes paper's VM in this

@@ -63,6 +63,10 @@ module "bucket" {
   off_switch_clearer_arns = [local.owner_role]
   caps_writer_arns        = [local.owner_role]
 
+  # The drift check reads the bucket's settings and no object. infra/test/bootstrap creates
+  # its role.
+  configuration_reader_arns = ["arn:aws:iam::${local.account_id}:role/ithildin-test-drift"]
+
   # No test write can lock a version for longer than a day, so the lifecycle can
   # always empty the bucket.
   max_retention_days = 1
