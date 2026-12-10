@@ -125,6 +125,9 @@ def _built(out: Any) -> tuple[Suite, Any]:
     import threading
     import time
 
+    from ithildinruntime.core.budget import SUITE, Budget, Share
+    from ithildinruntime.execution.alarms import BUDGET_NEAR, RATE_LIMITED
+
     from .entry import RETRY, parts_for
     from .execution_worker import paper_brokers
     from .settings import read_settings
@@ -158,11 +161,21 @@ def _built(out: Any) -> tuple[Suite, Any]:
         account.alarm(alarm, _quiet)
 
     key = parts.key
+    # The run's own share of the account's requests, in one bucket its cancels draw on too.
+    budget = Budget(
+        clock,
+        Share(SUITE, 0),
+        process="the contract-suite run",
+        pause=time.sleep,
+        alarm=alarm,
+        near=BUDGET_NEAR,
+        refused=RATE_LIMITED,
+    )
     suite = Suite(
         mode=worker.mode,
         account=account,
-        brokers=paper_brokers(worker.account, clock, key, alarm),
-        paged=lambda page: paper_brokers(worker.account, clock, key, alarm, page)(
+        brokers=paper_brokers(worker.account, clock, key, alarm, budget=budget),
+        paged=lambda page: paper_brokers(worker.account, clock, key, alarm, page, budget=budget)(
             datetime.now(UTC)
         ),
         storage=worker.storage,

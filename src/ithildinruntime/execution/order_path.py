@@ -172,6 +172,7 @@ from ithildinruntime.core import (
     to_utc,
     written_loss_stop,
 )
+from ithildinruntime.core.budget import forget, held_back, reserving
 from ithildinruntime.journal import (
     DOUBTFUL,
     ENDED,
@@ -243,6 +244,7 @@ from .lease import (
 from .patience import Patience, Tries, code_of
 
 __all__ = [
+    "HELD_BACK",
     "OVERLAP",
     "Asked",
     "CancelOutcome",
@@ -278,6 +280,9 @@ _NUMBERS = 100
 # at its last.
 _PASS = 5.0
 _NOT_SENT = NOT_SENT
+# What an order or a cancel the request budget held back is journaled as, so no page sends a
+# person to look for a fault at the broker.
+HELD_BACK = "the request budget held it back, so nothing was sent"
 _DOUBTFUL = DOUBTFUL
 # The states an order can be cancelled from, and the one a cancel that settles nothing leaves.
 _CANCELLABLE = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED})
@@ -1171,7 +1176,10 @@ class OrderPath:
         if answer.halt is not None:
             raise Halt(f"{_doubted_by(answer)}{added}")
         if state is OrderState.ABANDONED:
-            raise Halt(f"the order {client_order_id} could not be sent to the broker{added}")
+            # The budget's word reaches the halt, so no page sends a person to the broker.
+            held = isinstance(record, AbandonedEntry) and record.reason == HELD_BACK
+            why = f": {HELD_BACK}" if held else ""
+            raise Halt(f"the order {client_order_id} could not be sent to the broker{why}{added}")
         if isinstance(record, AckEntry) and state is not OrderState.ACKNOWLEDGED:
             self._late(client_order_id, state, sent, added)
         if added:
@@ -1631,6 +1639,7 @@ class OrderPath:
 
     # Cancels
 
+    @reserving
     def cancel(
         self,
         client_order_id: str,
@@ -1928,6 +1937,7 @@ class OrderPath:
         ref, _ = self._kept(keep, OrderLookup(name, None, asked, None, ack), stage, at)
         return ack, ref
 
+    @reserving
     def cancel_lookup(
         self, name: str, keep: Callable[[OrderLookup], BlobRef], stage: str, at: datetime
     ) -> tuple[OrderState, str]:
@@ -2014,6 +2024,7 @@ class OrderPath:
                 return True
         return False
 
+    @reserving
     def cancel_row(
         self,
         row: BrokerOrder,
@@ -2181,6 +2192,7 @@ class OrderPath:
             return RowOutcome(True, settled, f"{said}. {looked}")
         return RowOutcome(True, record.outcome == "settled", said)
 
+    @reserving
     def row_lookup(
         self, row: RowCancel, keep: Callable[[OrderLookup], BlobRef], stage: str, at: datetime
     ) -> tuple[bool, str]:
@@ -2218,6 +2230,8 @@ class OrderPath:
 
         It gives the answer, or `None` with why there is none.
         """
+        # What the budget held back is read from this call alone, whatever the broker.
+        forget()
         try:
             return self._called("cancel", Ack, lambda b: b.cancel(broker)), None
         except (Halt, BrokerUnavailable) as failed:
@@ -2244,6 +2258,7 @@ class OrderPath:
 
     # A dead runner's send stage
 
+    @reserving
     def take_over[R](
         self,
         at: datetime,
@@ -2469,6 +2484,7 @@ class OrderPath:
                 said.append(halt.reason)
         return said
 
+    @reserving
     def _takeover(self, name: str, taken: Taken, where: Where | None = None) -> None:
         """Store the broker's order list and journal the takeover, before this handler acts.
 
@@ -2998,6 +3014,8 @@ class OrderPath:
             if shared.latch.holding() or shared.latch.count() != fired:
                 raise Halt(f"the order {cleared.name} is not sent: the loss stop fired")
             shared.called.add(ack.seq)
+        # What the budget held back is read from this call alone, whatever the broker.
+        forget()
         try:
             found = self._broker.submit(order.intent)
         except Halt as halt:
@@ -3179,6 +3197,8 @@ class OrderPath:
             entry = RejectedEntry(name, "the broker rejected it", raw, False, at)
             return entry, f"{said}, and rejected"
         elif ack.outcome == Outcome.NOT_SENT:
+            if held_back() is not None:
+                return AbandonedEntry(name, HELD_BACK), "not sent, held back by the request budget"
             return AbandonedEntry(name, "the adapter says nothing was sent"), "not sent"
         else:
             reason = f"the broker's answer is {Outcome(ack.outcome).value}"
@@ -3847,6 +3867,9 @@ def cancel_entry(
     if outcome is Outcome.NOT_FOUND:
         return answer("is answered with no such order", raw, False, came, halts=True)
     if outcome not in (Outcome.ACCEPTED, Outcome.REJECTED):
+        if outcome is Outcome.NOT_SENT and not lookup and held_back() is not None:
+            # Nothing left, so the order is looked up, and stays `CancelSent` past the limit.
+            return answer(f"was not sent: {HELD_BACK}", raw, False, came, lost=True)
         return answer(f"is answered {_outcome(outcome)}", raw, False, came, lost=True)
     if copy is None:
         if outcome is Outcome.ACCEPTED:

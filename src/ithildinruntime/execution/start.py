@@ -99,6 +99,7 @@ from ithildinruntime.core import (
     result_key,
     start_lookup_key,
 )
+from ithildinruntime.core.budget import reserving
 from ithildinruntime.journal import NOT_SENT, RowCancel
 
 from .account import Account, broker_at
@@ -170,6 +171,7 @@ class StartSettle:
             config_hashes=config_hashes,
         )
 
+    @reserving
     def __call__(
         self,
         ending: Callable[[], bool] = lambda: False,

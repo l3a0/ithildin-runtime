@@ -1627,35 +1627,120 @@ What a difference says to a person holds none of the broker's text. It shows an 
 
 ##### How the broker's rate limit is shared
 
-Alpaca's trading API [allows 200 requests a minute](https://alpaca.markets/support/usage-limit-api-calls) for each account, a figure [#10](https://github.com/l3a0/ithildin-runtime/issues/10) confirms on the paper account before anything relies on it. The budget that follows is this doc's proposal for [#10](https://github.com/l3a0/ithildin-runtime/issues/10).
+Alpaca's trading API [allows 200 requests a minute](https://alpaca.markets/support/usage-limit-api-calls) for each account. A burst past it is refused with a 429, too many requests, and a 429 on a submit leaves the order in doubt. So every process that calls the account holds a request budget, `core.budget`, and each request takes a token from it before it leaves.
+
+No measurement of the limit on paper exists, and finding it would mean drawing 429s on purpose. Alpaca's page dates the 200 to December 2022 and does not say whether paper differs from live. So every share and every bucket's tokens add to at most 150 a minute, 75% of the documented 200, and every 429 pages, naming the process, the call and the process's requests in the last minute. A 429 under the budget is the evidence that the limit is lower, or that something else spends it.
+
+Two kinds of process call the account on paper.
+
+1. Each execution instance.
+2. The contract-suite run, which `runtime/suite.py` builds in execution's container beside both instances.
 
 **Table:** How execution splits the account's 200 requests a minute
 
-| Share | Of the account's limit | Each instance's share, for three instances | What draws on it |
+| Share | Of the account's limit | Each instance's share, for three instances | For two instances | What draws on it |
+| --- | --- | --- | --- | --- |
+| The reserve | A quarter, 50 a minute | 16 a minute, rounded down | 25 a minute | Cancels, the kill switch's pass, a takeover and execution's start, and every read and lookup those need |
+| Orders and lookups | 60 a minute | 20 a minute, rounded down | 30 a minute | New orders and every other read and lookup |
+| The contract-suite run | 12 a minute, in one bucket | None | None | Every request of a contract-suite run |
+
+Slice 1's one VM runs two execution instances, and each instance divides the shares by that count, `INSTANCES` in `runtime/units.py`. The table and the first sketch count the cluster's three as well. While a layout changes, the larger count holds, which nothing models yet. The price of the suite's share is that it is held back from the instances every minute, though a suite runs on a few days.
+
+**Table:** Every share and every bucket's tokens a minute, against 75% of the limit
+
+| Instances | Each instance's orders and reserve | Each instance's tokens | The suite's share and tokens | In all | 75% of the limit |
+| --- | --- | --- | --- | --- | --- |
+| Two | 30 and 25 | 4 in each of 2 buckets | 12 and 4 | 142 | 150 |
+| Three | 20 and 16 | 4 in each of 2 buckets | 12 and 4 | 148 | 150 |
+
+A fourth instance would bring the sum to 156, past the 150, so a layout past three changes these figures first. `tests/test_request_budget.py` holds each sum against `core.budget`'s figures.
+
+The first sketch draws the split to scale, for three instances.
+
+![Animated sketch titled “How the account's 200 a minute are shared”, drawn to scale. A grey dashed box spans the whole limit. Inside it a berry box “reserve: 50” takes the first quarter, a black box “orders: 60” follows, and a small grey box follows that, labelled “suite 12”. A vermilion dashed line three quarters of the way along is labelled “75%: 150”. Three rows follow, one per instance, each a berry box “16” under the reserve and a black box “20” under the orders, set side by side so they tile each share, with “instance 1”, “instance 2” or “instance 3” to the right. The third reserve box stops just short of the reserve's edge, and the third orders box meets the orders' edge. Two notes close it: “Each instance takes 16 of the reserve and 20 of the orders, rounded down.” and “With every bucket's 4 tokens, the shares add to 148, under 150.” The finished drawing holds for 12 seconds.](../figures/rate-limit-shares.gif)
+
+Each process holds two token buckets, one for its share of orders and lookups and one for its share of the reserve, and both start empty. Each refills all the time and holds at most 4 tokens, so a burst cannot spend a minute's share in a second. The contract-suite run holds one bucket, which both kinds of request draw on. A request takes a token, or waits the time its bucket names.
+
+One budget serves the whole process. Every broker the process builds, on every thread, draws on it, and a wait on one bucket holds nothing the other bucket needs, so a cancel never waits behind a sync read.
+
+The second sketch follows a request through a process's two buckets.
+
+![Animated sketch titled “One process, two token buckets”. A bucket with berry tokens is drawn and named “the reserve”, with a grey arrow into it labelled “refills all the time” and a dashed line labelled “holds at most 4 tokens”. An arrow brings “cancels, a takeover, the kill switch, the start, and their reads” into it, and an arrow out, labelled “takes a token”, leads to “goes to the broker”. A second bucket, “orders and lookups”, with the same refill and dashed line, takes “new orders and every other read” and also leads to “goes to the broker”. Last, a vermilion empty bucket with a cross is labelled “empty: it waits inside its call's deadline, or is never sent”. The finished drawing holds for 12 seconds.](../figures/rate-limit-buckets.gif)
+
+###### Which bucket a request draws on
+
+The bucket follows the caller, not the broker it calls through, because the sync thread and the kill switch share one builder of brokers. A method marked `reserving` in `core.budget` draws every request it makes on the reserve, and every other request draws on orders. A cancel the send stage makes draws on the reserve, though the stage itself draws on orders.
+
+**Table:** Which bucket each caller's requests draw on
+
+| Caller | Code | Bucket |
+| --- | --- | --- |
+| Recover | `execution.recover:RecoverStage.__call__` | Orders |
+| The send stage | `execution.send:SendStage.__call__` | Orders |
+| The read after the close | `execution.close:CloseStage.__call__` | Orders |
+| The sync thread's pass | `execution.sync_thread:SyncPass.__call__` | Orders |
+| The kill switch's pass | `execution.switch:KillSwitch.__call__` | The reserve |
+| Execution's start | `execution.start:StartSettle.__call__` | The reserve |
+| A cancel and its lookup | `execution.order_path:OrderPath.cancel`, `execution.order_path:OrderPath.cancel_lookup` | The reserve |
+| A cancel by the broker's id, and its lookup | `execution.order_path:OrderPath.cancel_row`, `execution.order_path:OrderPath.row_lookup` | The reserve |
+| A takeover | `execution.order_path:OrderPath.take_over`, `execution.order_path:OrderPath._takeover` | The reserve |
+
+Each request that leaves takes a token, so each page of a paged read takes one and so does a read of the broker's clock. The simulated broker answers each list in one page, so it takes one token a call. The table below gives what each caller asks of the broker at one page a list, a row to each group of requests.
+
+**Table:** The requests each caller makes, at one page a list
+
+| Requests | How many | How often | Bucket |
 | --- | --- | --- | --- |
-| The reserve | A quarter, 50 a minute | 16 a minute, rounded down | Cancels, and every read and lookup a cancel, a sort or a pair-keeping cancel needs, the kill switch's included |
-| Orders and lookups | The rest | 50 a minute | New orders and other lookups, which never draw on the reserve |
+| Recover's read of the account | 5 | Each decision | Orders |
+| The send stage's read of the account | 5 | Each decision | Orders |
+| The send stage's orders | 1 an order, and 1 more for each order in doubt | Each decision | Orders |
+| The read after the close | 5 | Each decision | Orders |
+| The sync thread's pass | 5 | Each minute, on each instance | Orders |
+| The kill switch's pass | 2, and 2 an open order | Each pass | The reserve |
 
-Slice 1's one VM runs two execution instances, so each takes half of each share, 25 a minute of the reserve and 75 of the rest, and their shares together reach the limit. The table and the first sketch count the cluster's three. Each instance takes the count of execution instances from the release's table for its environment.
+A read of the account is five requests: positions, open orders, cash, activities and fills. At `drill_rest`'s decisions, 20 minutes apart, with its 2 open orders, an instance's busiest minute holds recover's 5, the send stage's 5 and 2, and the sync thread's 5, which is 17 requests against its 20 a minute at three instances.
 
-The first sketch draws that table to scale, for three instances.
+###### A wait counts inside the call's deadline
 
-![Animated sketch titled “How the account's 200 a minute are shared”, drawn to scale. A berry box “reserve: 50” takes the first quarter of a bar, and a black box “orders and lookups: the rest” takes the remainder. Three rows follow, one per instance, each a berry box “16” under the reserve and a black box “instance 1: 50”, “instance 2: 50” or “instance 3: 50” under the rest, set side by side so they tile the bar. The third reserve box stops just short of the reserve's edge. Two notes close it: “Each instance takes 16 of the reserve, rounded down, and 50 of the rest.” and “Together the shares stay under the limit, so no counter is shared.” The finished drawing holds for 12 seconds.](../figures/rate-limit-shares.gif)
+Every request of one adapter call shares `CALL_DEADLINE`, 20 seconds, which ends 15 seconds before a takeover can read the order list. A wait for a token counts inside that deadline, so it keeps that bound. A request that moves the account, a submit or a cancel, keeps 15 seconds after its wait for its answer, Alpaca's connect and read timeouts together. A request whose token would come later than that is never sent.
 
-Both shares are split evenly across the deployment's execution instances. Each instance holds two token buckets, one for its share of orders and lookups and one for its share of the reserve. Each bucket refills continuously and holds at most 10 tokens, so a burst cannot spend a minute's share in a second, and no counter is shared. The steady shares add up to at most the limit, but each bucket's 10 tokens come on top of its share, so the busiest minute can pass the limit by up to 10 requests for each bucket, 40 with two instances and 60 with three. [#10](https://github.com/l3a0/ithildin-runtime/issues/10) sizes the shares so that every bucket's tokens plus every share a minute stay under the account's limit. A request takes a token or waits the time the bucket names.
+The wait is a plain pause, which no stop ends, because a stop must not cut a request off between its token and its send. It needs no heartbeat, since the whole call, wait included, stays inside its 20 seconds, under the 30 past which the host's watchdog kills a worker.
 
-The second sketch follows a request through its instance's two buckets.
+A process's share sets two thresholds.
 
-![Animated sketch titled “One instance, two token buckets”. A bucket with berry tokens is drawn and named “the reserve”, with a grey arrow into it labelled “refills all the time” and a dashed line labelled “holds at most 10 tokens”. An arrow brings “cancels, and the reads and lookups a cancel or a sort needs” into it, and an arrow out, labelled “takes a token”, leads to “goes to the broker”. A second bucket, “orders and lookups”, with the same refill and dashed line, takes “new orders and other lookups” and leads to “an order takes the account's lease only now, then the broker”. Last, a vermilion empty bucket with a cross is labelled “empty: the request waits the time the bucket names”. The finished drawing holds for 12 seconds.](../figures/rate-limit-buckets.gif)
+1. A process pages when its requests in a minute pass 75% of its share, once as it passes and again only after it falls back.
+2. A request waits for its token inside its call's deadline, and one whose token would come too late is never sent.
 
-An instance's share sets two thresholds.
+The third sketch draws both on one process's share.
 
-1. An instance alarms when its requests pass 75% of its share.
-2. An order that would pass its instance's share waits for the budget before the order path takes the account's lease, so a wait never holds the lease.
+![Animated sketch titled “When a process pages, and when a request waits”. A line runs from a tick labelled “none” to a heavier tick labelled “its share”. A thick berry bar labelled “its requests in a minute” fills most of it. A vermilion dashed line three quarters of the way along is labelled “75% of its share: the process pages”. Last, a note under the share's tick reads “a request waits for its token inside its call's deadline, and one whose token comes too late is never sent”. How far the bar fills is illustrative. The finished drawing holds for 12 seconds.](../figures/rate-limit-alarm.gif)
 
-The third sketch draws both on one instance's share.
+**Table:** What a request the budget held back becomes
 
-![Animated sketch titled “When an instance alarms, and when it waits”. A line runs from a tick labelled “none” to a heavier tick labelled “its share”. A thick berry bar labelled “its requests in a minute” fills most of it. A vermilion dashed line three quarters of the way along is labelled “75% of its share: the instance alarms”. Last, a note under the share's tick reads “an order that would pass its share waits for the budget, before the order path takes the account's lease”. How far the bar fills is illustrative. The finished drawing holds for 12 seconds.](../figures/rate-limit-alarm.gif)
+| The request | What follows |
+| --- | --- |
+| A page of a list, after the first | The page is dropped and the read is not whole, as for a page the deadline cuts short |
+| The first page of a list, or a read of one request | The read fails |
+| A submit | It is `not_sent`, never in doubt, since no byte left, and the order path journals it `abandoned` |
+| A cancel | It is `not_sent`, which settles nothing, so a `cancel_answer` is journaled and the order is looked up. No stage resends a cancel until [#273](https://github.com/l3a0/ithildin-runtime/issues/273), so the order stays `CancelSent`, and past `CANCEL_LIMIT` the supervisor halts the run, as for any cancel whose answer is lost |
+
+In each case the entry's reason, and every page and halt that quotes it, says that the request budget held the request back, so no page sends a person to look for a fault at the broker.
+
+###### The reserve serves one pass of the kill switch
+
+A pass of the kill switch reads the open orders, may read the order list for a takeover, and sends a cancel for each open order, whose lost answer is looked up once. So a pass over 14 open orders makes at most 30 requests. From an empty reserve at three instances, 16 a minute, the 30th token comes after 112.5 seconds, inside the 2 minutes a cancel may stay pending. A 15th order would not fit. A pull often follows a restart, and the buckets start empty, so the pass is sized from empty.
+
+The gate counts every open order of the account against the strategy it checks, and a strategy's limit is the lower of its own and the hard caps'. So the account holds at most as many open orders as the largest `max_open_orders` any strategy's constraints allow, which is 4 today, and `tests/test_request_budget.py` fails a strategy that allows more than 14. A row the journal does not hold, which the pass cancels by the broker's id, is beyond that count, and its own deadline pages.
+
+###### How the budget and the breakers sit together
+
+The broker's breaker counts what calls tell it about the broker, and the budget holds back requests before they leave. Three rules keep the two apart.
+
+1. A breaker's refusal of new work comes before any call, so it takes no token.
+2. A call whose request the budget held back reached no broker, so the breaker neither counts it as a failure nor clears its count on it, and a flood the budget absorbs opens no breaker.
+3. Neither holds back a cancel or the kill switch's pass beyond the rules above. An open breaker still sends each cancel it is handed, and the reserve serves the pass.
+
+Shadow's and paper's brokers draw on the budget, and so will live's once live builds one. A backtest's clock reads the machine's own timer, so a budget there would sleep in real time, and a replay answers from stored calls. So neither carries a budget, and the budget's own tests stand in for them, as they do for Alpaca's adapter.
 
 **Table:** What a broker 429, its answer for too many requests, does on a submit and on a cancel
 

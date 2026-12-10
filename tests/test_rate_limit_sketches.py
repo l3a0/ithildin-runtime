@@ -52,12 +52,41 @@ def test_the_figures_are_the_ones_the_doc_states() -> None:
     assert FOUND == r.Figures(
         limit=200,
         reserve=50,
+        orders=60,
+        suite=12,
         instances=3,
         reserve_each=16,
-        orders_each=50,
-        cap=10,
+        orders_each=20,
+        cap=4,
         alarm_percent=75,
+        planned=150,
+        in_all=148,
     )
+
+
+def test_the_figures_are_the_request_budgets_own() -> None:
+    """The doc quotes `core.budget`, whose own tests hold each sum."""
+    from ithildinruntime.core import budget
+
+    assert (FOUND.limit, FOUND.reserve, FOUND.orders, FOUND.suite) == (
+        budget.LIMIT,
+        budget.RESERVE,
+        budget.ORDERS,
+        budget.SUITE,
+    )
+    assert (FOUND.cap, FOUND.planned) == (budget.TOKENS, budget.PLANNED)
+    assert FOUND.alarm_percent == round(budget.NEAR_SHARE * 100)
+    each = budget.instance_share(FOUND.instances)
+    assert (FOUND.orders_each, FOUND.reserve_each) == (each.orders, each.reserve)
+    assert FOUND.in_all == budget.planned(FOUND.instances)
+    two = budget.instance_share(2)
+    row = f"| Two | {two.orders} and {two.reserve} | {budget.TOKENS} in each of 2 buckets | "
+    assert (
+        row + f"{budget.SUITE} and {budget.TOKENS} | {budget.planned(2)} | {budget.PLANNED} |"
+        in (DOC_TEXT)
+    )
+    assert f"| {two.reserve} a minute | Cancels," in DOC_TEXT
+    assert f"| {two.orders} a minute | New orders" in DOC_TEXT
 
 
 @pytest.mark.parametrize(
@@ -65,8 +94,11 @@ def test_the_figures_are_the_ones_the_doc_states() -> None:
     [
         ("A quarter, 50 a minute", "A quarter, 60 a minute", "not a quarter"),
         ("16 a minute, rounded down", "17 a minute, rounded down", "split 3 ways"),
-        ("| The rest | 50 a minute |", "| The rest | 49 a minute |", "the rest split"),
-        ("holds at most 10 tokens", "holds at most some tokens", "the cap"),
+        ("| 60 a minute | 20 a minute,", "| 60 a minute | 21 a minute,", "60 split 3 ways"),
+        ("| Three | 20 and 16 | 4 in", "| Three | 20 and 15 | 4 in", "the sum's row"),
+        ("| 12 and 4 | 148 | 150 |", "| 12 and 4 | 147 | 150 |", "not the sum"),
+        ("| 12 and 4 | 148 | 150 |", "| 12 and 4 | 148 | 140 |", "past 75%"),
+        ("holds at most 4 tokens", "holds at most some tokens", "the cap"),
     ],
 )
 def test_a_doc_whose_figures_disagree_stops_the_drawing(
@@ -83,18 +115,23 @@ def test_a_changed_figure_reaches_every_scene_that_quotes_it() -> None:
     made_up = r.Figures(
         limit=400,
         reserve=100,
+        orders=120,
+        suite=24,
         instances=3,
         reserve_each=33,
-        orders_each=100,
+        orders_each=40,
         cap=12,
         alarm_percent=80,
+        planned=300,
+        in_all=295,
     )
     assert "holds at most 12 tokens" in _labels(r.buckets(made_up))
     shares = r.sharing(made_up)
     assert shares.title == "How the account's 400 a minute are shared"
-    assert "reserve: 100" in _labels(shares)
-    assert _labels(shares).count("33") == 3
-    assert "80% of its share:\nthe instance alarms" in _labels(r.alarm(made_up))
+    assert {"reserve: 100", "orders: 120", "suite 24", "75%: 300"} <= set(_labels(shares))
+    assert _labels(shares).count("33") == 3 and _labels(shares).count("40") == 3
+    assert "With every bucket's 12 tokens, the shares add to 295, under 300." in _labels(shares)
+    assert "80% of its share:\nthe process pages" in _labels(r.alarm(made_up))
 
 
 # --- Words ---------------------------------------------------------------------
@@ -102,18 +139,18 @@ def test_a_changed_figure_reaches_every_scene_that_quotes_it() -> None:
 
 def test_the_buckets_scene_says_these_words_in_this_order() -> None:
     scene = r.buckets(FOUND)
-    assert scene.title == "One instance, two token buckets"
+    assert scene.title == "One process, two token buckets"
     assert _labels(scene) == [
         "the reserve",
         "refills all the time",
-        "holds at most 10 tokens",
-        "cancels, and the reads\nand lookups a cancel\nor a sort needs",
+        "holds at most 4 tokens",
+        "cancels, a takeover,\nthe kill switch, the\nstart, and their reads",
         "goes to the broker",
         "takes a token",
         "orders and lookups",
-        "new orders and\nother lookups",
-        "an order takes the\naccount's lease only\nnow, then the broker",
-        "empty: the\nrequest waits\nthe time the\nbucket names",
+        "new orders and\nevery other read",
+        "goes to the broker",
+        "empty: it waits\ninside its call's\ndeadline, or is\nnever sent",
     ]
 
 
@@ -122,28 +159,33 @@ def test_the_sharing_scene_says_these_words_in_this_order() -> None:
     assert scene.title == "How the account's 200 a minute are shared"
     assert _labels(scene) == [
         "reserve: 50",
-        "orders and lookups: the rest",
+        "orders: 60",
+        "suite 12",
+        "75%: 150",
         "16",
-        "instance 1: 50",
+        "20",
+        "instance 1",
         "16",
-        "instance 2: 50",
+        "20",
+        "instance 2",
         "16",
-        "instance 3: 50",
-        "Each instance takes 16 of the reserve, rounded down, and 50 of the rest.",
-        "Together the shares stay under the limit, so no counter is shared.",
+        "20",
+        "instance 3",
+        "Each instance takes 16 of the reserve and 20 of the orders, rounded down.",
+        "With every bucket's 4 tokens, the shares add to 148, under 150.",
     ]
 
 
 def test_the_alarm_scene_says_these_words_in_this_order() -> None:
     scene = r.alarm(FOUND)
-    assert scene.title == "When an instance alarms, and when it waits"
+    assert scene.title == "When a process pages, and when a request waits"
     assert _labels(scene) == [
         "none",
         "its share",
         "its requests in a minute",
-        "75% of its share:\nthe instance alarms",
-        "an order that would pass its share\nwaits for the budget, before the\n"
-        "order path takes the account's lease",
+        "75% of its share:\nthe process pages",
+        "a request waits for its token inside\nits call's deadline, and one whose\n"
+        "token comes too late is never sent",
     ]
 
 
@@ -155,11 +197,17 @@ def test_each_mark_carries_the_ink_its_meaning_calls_for() -> None:
     assert _step(buckets, "reserve-tokens").color == ACCENT
     assert _step(buckets, "orders-tokens").color == ACCENT
     assert _step(buckets, "empty").color == LOST
-    assert _label(buckets, "empty: the\nrequest waits\nthe time the\nbucket names").color == LOST
+    assert (
+        _label(buckets, "empty: it waits\ninside its call's\ndeadline, or is\nnever sent").color
+        == LOST
+    )
     assert _step(buckets, "reserve-cap").color == MUTED
     assert _step(buckets, "reserve-cap").dashed
     assert _step(shares, "reserve").color == ACCENT
-    assert _step(shares, "rest").color == INK
+    assert _step(shares, "orders").color == INK
+    assert _step(shares, "suite").color == MUTED
+    assert _step(shares, "limit").color == MUTED and _step(shares, "limit").dashed
+    assert _step(shares, "planned").color == LOST and _step(shares, "planned").dashed
     for i in range(3):
         assert _step(shares, f"i{i}-reserve").color == ACCENT
         assert _step(shares, f"i{i}-orders").color == INK
@@ -186,9 +234,16 @@ def test_the_sharing_scene_is_drawn_to_scale() -> None:
     scene = r.sharing(FOUND)
     per = r.BAR_WIDTH / FOUND.limit
     reserve0, reserve1 = _x_span(_step(scene, "reserve"))
-    rest0, rest1 = _x_span(_step(scene, "rest"))
+    rest0, rest1 = _x_span(_step(scene, "orders"))
+    suite0, suite1 = _x_span(_step(scene, "suite"))
+    limit0, limit1 = _x_span(_step(scene, "limit"))
+    assert limit1 - limit0 == pytest.approx(FOUND.limit * per)
     assert reserve1 - reserve0 == pytest.approx(FOUND.reserve * per)
-    assert rest1 - rest0 == pytest.approx((FOUND.limit - FOUND.reserve) * per)
+    assert rest1 - rest0 == pytest.approx(FOUND.orders * per)
+    assert rest0 == pytest.approx(reserve1) and suite0 == pytest.approx(rest1)
+    assert suite1 - suite0 == pytest.approx(FOUND.suite * per)
+    planned = float(_step(scene, "planned").x[0])
+    assert planned - limit0 == pytest.approx(FOUND.planned * per)
     for i in range(FOUND.instances):
         a0, a1 = _x_span(_step(scene, f"i{i}-reserve"))
         b0, b1 = _x_span(_step(scene, f"i{i}-orders"))
@@ -234,7 +289,7 @@ def test_the_gif_keeps_every_frame_of_its_timeline(tmp_path: Path, name: str) ->
 
 #: Each GIF and the opening words of the paragraph it follows.
 PLACES = {
-    "rate-limit-shares.gif": "The first sketch draws that table to scale",
+    "rate-limit-shares.gif": "The first sketch draws the split to scale",
     "rate-limit-buckets.gif": "The second sketch follows a request",
     "rate-limit-alarm.gif": "The third sketch draws both",
 }

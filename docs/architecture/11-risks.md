@@ -23,6 +23,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [What fills, and when](05-building-blocks.md#what-fills-and-when)
 - [What each call returns, and what is journaled first](05-building-blocks.md#what-each-call-returns-and-what-is-journaled-first)
 - [Package layout and the import rule](05-building-blocks.md#package-layout-and-the-import-rule)
+- [How the broker's rate limit is shared](05-building-blocks.md#how-the-brokers-rate-limit-is-shared)
 - [Where the limits come from](05-building-blocks.md#where-the-limits-come-from)
 - [How the stress move is measured](05-building-blocks.md#how-the-stress-move-is-measured)
 - [How the caps are held to the stress move's record](05-building-blocks.md#how-the-caps-are-held-to-the-stress-moves-record)

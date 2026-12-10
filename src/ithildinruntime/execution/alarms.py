@@ -15,6 +15,7 @@ __all__ = [
     "ANSWER_REFUSED",
     "BREAKER_OPEN",
     "BREAKER_TWICE",
+    "BUDGET_NEAR",
     "CLAIM_NO_RUNNER",
     "CLAIM_TAKEN",
     "CLAIM_WAIT_LONG",
@@ -38,6 +39,7 @@ __all__ = [
     "OTHER_PLAN",
     "PROCESS_ENDING",
     "PROCESS_ENDS",
+    "RATE_LIMITED",
     "START_FAULT",
     "SWITCH_CANCEL_LATE",
     "SWITCH_NOT_DONE",
@@ -105,6 +107,21 @@ BREAKER_TWICE = Kind(
     "execution.breaker-twice",
     _ORDER,
     "A breaker's release journaled twice under one count",
+    STATUS,
+    Clears.BY_MODE,
+)
+# Raised by the request budget, `core.budget`, scoped by the process alone, so a flood pages once.
+BUDGET_NEAR = Kind(
+    "execution.budget-near",
+    _ORDER,
+    "Broker requests pass 75% of a process's share",
+    STATUS,
+    Clears.BY_MODE,
+)
+RATE_LIMITED = Kind(
+    "execution.rate-limited",
+    _ORDER,
+    "The broker answers a request with a 429, too many requests",
     STATUS,
     Clears.BY_MODE,
 )

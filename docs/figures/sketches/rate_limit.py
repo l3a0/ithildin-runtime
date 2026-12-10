@@ -3,18 +3,19 @@
 Three scenes, each an animated whiteboard GIF in docs/figures, drawn in the
 style of the blog's sketch notes with :mod:`ithildincore.whiteboard`.
 
-1. :func:`buckets`, "One instance, two token buckets": what draws on each of an
-   execution instance's two buckets, that each refills all the time and holds
-   at most the doc's cap of tokens, that a request takes a token, and that an
-   empty bucket makes the request wait. The refill, cap and token labels sit
-   on the top bucket only, and the bottom bucket shares them.
+1. :func:`buckets`, "One process, two token buckets": what draws on each of a
+   process's two buckets, that each refills all the time and holds at most the
+   doc's cap of tokens, that a request takes a token, and that an empty bucket
+   makes the request wait inside its call's deadline or never be sent. The
+   refill, cap and token labels sit on the top bucket only, and the bottom
+   bucket shares them.
 2. :func:`sharing`, "How the account's 200 a minute are shared": drawn to scale,
-   the account's limit, the reserve's quarter of it, and each instance's
-   shares, the reserve's rounded down.
-3. :func:`alarm`, "When an instance alarms, and when it waits": one instance's
-   requests against its share, the alarm at the doc's threshold, and an order
-   that would pass the share waiting before the order path takes the
-   account's lease.
+   the account's limit, the reserve, the orders and the contract-suite run's
+   shares of it, the line at 75% of it, and each instance's shares, rounded
+   down.
+3. :func:`alarm`, "When a process pages, and when a request waits": one
+   process's requests against its share, the page at the doc's threshold, and
+   a request that waits for its token inside its call's deadline.
 
 Scenes 1 and 3 are schematic. Their shapes, their token counts and how far the
 gauge's bar fills carry no figures. Every figure a scene does draw, and the
@@ -61,11 +62,15 @@ class Figures:
 
     limit: int
     reserve: int
+    orders: int
+    suite: int
     instances: int
     reserve_each: int
     orders_each: int
     cap: int
     alarm_percent: int
+    planned: int
+    in_all: int
 
 
 def _find(pattern: str, text: str, what: str) -> re.Match:
@@ -80,8 +85,9 @@ def figures(doc: Path = DOC) -> Figures:
 
     Raises ``ValueError`` when the section no longer states one of them, or
     when its figures disagree with each other: a reserve that is not a quarter
-    of the limit, or a per-instance share that is not the total split evenly
-    and rounded down.
+    of the limit, a per-instance share that is not the total split evenly and
+    rounded down, a sum of the shares and the tokens that is not theirs, or one
+    past the 75% of the limit the doc plans against.
     """
     text = doc.read_text()
     start = text.index(SECTION)
@@ -97,16 +103,35 @@ def figures(doc: Path = DOC) -> Figures:
         "the reserve's row",
     )
     orders_row = _find(
-        r"\| Orders and lookups \| The rest \| (\d+) a minute \|", section, "the orders row"
+        r"\| Orders and lookups \| (\d+) a minute \| (\d+) a minute, rounded down \|",
+        section,
+        "the orders row",
+    )
+    suite = int(
+        _find(
+            r"\| The contract-suite run \| (\d+) a minute, in one bucket \|", section, "the suite"
+        )[1]
+    )
+    cap = int(_find(r"holds at most (\d+) tokens", section, "the cap")[1])
+    word = next(w for w, n in _WORDS.items() if n == instances).capitalize()
+    sums = _find(
+        rf"\| {word} \| (\d+) and (\d+) \| (\d+) in each of 2 buckets \| (\d+) and (\d+) \| "
+        r"(\d+) \| (\d+) \|",
+        section,
+        "the sum's row",
     )
     found = Figures(
         limit=limit,
         reserve=int(reserve_row[1]),
+        orders=int(orders_row[1]),
+        suite=suite,
         instances=instances,
         reserve_each=int(reserve_row[2]),
-        orders_each=int(orders_row[1]),
-        cap=int(_find(r"holds at most (\d+) tokens", section, "the cap")[1]),
+        orders_each=int(orders_row[2]),
+        cap=cap,
         alarm_percent=int(_find(r"pass (\d+)% of its share", section, "the alarm")[1]),
+        planned=int(sums[7]),
+        in_all=int(sums[6]),
     )
     if found.reserve * 4 != found.limit:
         raise ValueError(f"a reserve of {found.reserve} is not a quarter of {found.limit}")
@@ -114,12 +139,20 @@ def figures(doc: Path = DOC) -> Figures:
         raise ValueError(
             f"{found.reserve_each} is not {found.reserve} split {found.instances} ways"
         )
-    if (found.limit - found.reserve) // found.instances != found.orders_each:
-        raise ValueError(f"{found.orders_each} is not the rest split {found.instances} ways")
+    if found.orders // found.instances != found.orders_each:
+        raise ValueError(f"{found.orders_each} is not {found.orders} split {found.instances} ways")
+    row = tuple(int(sums[n]) for n in range(1, 6))
+    if row != (found.orders_each, found.reserve_each, cap, suite, cap):
+        raise ValueError(f"the sum's row {row} is not the shares and tokens the doc states")
+    each = found.orders_each + found.reserve_each + 2 * cap
+    if found.in_all != found.instances * each + suite + cap:
+        raise ValueError(f"{found.in_all} is not the sum of every share and token")
+    if found.planned * 4 != found.limit * 3 or found.in_all > found.planned:
+        raise ValueError(f"{found.in_all} is past 75% of the limit, {found.planned}")
     return found
 
 
-# --- One instance's two token buckets -----------------------------------------
+# --- One process's two token buckets ------------------------------------------
 
 #: Each bucket's lip and floor, left and right, in board units.
 LIP = (4.2, 5.5)
@@ -220,7 +253,7 @@ def _empty() -> list[Stroke | Label]:
         stroke("empty", outline, color=LOST, frames=3),
         stroke("empty-cross", cross, color=LOST, frames=3),
         Label(
-            "empty: the\nrequest waits\nthe time the\nbucket names",
+            "empty: it waits\ninside its call's\ndeadline, or is\nnever sent",
             7.95,
             2.1,
             names="empty",
@@ -231,11 +264,11 @@ def _empty() -> list[Stroke | Label]:
 
 
 def buckets(found: Figures | None = None) -> Scene:
-    """One execution instance's two token buckets."""
+    """One process's two token buckets."""
     cap_words = f"holds at most {(found or figures()).cap} tokens"
     steps = _row(
         "reserve",
-        "cancels, and the reads\nand lookups a cancel\nor a sort needs",
+        "cancels, a takeover,\nthe kill switch, the\nstart, and their reads",
         6,
         "goes to the broker",
         "the reserve",
@@ -244,15 +277,15 @@ def buckets(found: Figures | None = None) -> Scene:
     )
     steps += _row(
         "orders",
-        "new orders and\nother lookups",
+        "new orders and\nevery other read",
         8,
-        "an order takes the\naccount's lease only\nnow, then the broker",
+        "goes to the broker",
         "orders and lookups",
         notes=False,
         cap_words=cap_words,
     )
     steps += _empty()
-    return Scene("One instance, two token buckets", "rate_limit_buckets", tuple(steps))
+    return Scene("One process, two token buckets", "rate_limit_buckets", tuple(steps))
 
 
 # --- Sharing the account's limit, drawn to scale --------------------------------
@@ -265,20 +298,23 @@ TOP_BAR = (3.14, 3.78)
 INSTANCE_ROWS = ((2.36, 3.0), (1.63, 2.27), (0.9, 1.54))
 
 
-def _rect(gid: str, x0: float, x1: float, rows: tuple[float, float], color: str) -> Stroke:
+def _rect(
+    gid: str, x0: float, x1: float, rows: tuple[float, float], color: str, dashed: bool = False
+) -> Stroke:
     return stroke(
         gid,
         line(
             [(x0, rows[0]), (x1, rows[0]), (x1, rows[1]), (x0, rows[1]), (x0, rows[0])], per_unit=10
         ),
         color=color,
+        dashed=dashed,
         frames=4,
     )
 
 
 def sharing(found: Figures | None = None) -> Scene:
-    """The account's limit, split into the reserve and the rest, and each
-    instance's share of both, drawn to scale."""
+    """The account's limit, the reserve's, the orders' and the suite's shares of
+    it, the line at 75% of it, and each instance's shares, drawn to scale."""
     f = found or figures()
     if f.instances != len(INSTANCE_ROWS):
         raise ValueError(f"the sketch lays out {len(INSTANCE_ROWS)} instances, not {f.instances}")
@@ -287,7 +323,9 @@ def sharing(found: Figures | None = None) -> Scene:
         return BAR_X + requests * BAR_WIDTH / f.limit
 
     mid = sum(TOP_BAR) / 2
+    used = f.reserve + f.orders
     steps: list[Stroke | Label] = [
+        _rect("limit", _x(0), _x(f.limit), TOP_BAR, MUTED, dashed=True),
         _rect("reserve", _x(0), _x(f.reserve), TOP_BAR, ACCENT),
         Label(
             f"reserve: {f.reserve}",
@@ -298,13 +336,40 @@ def sharing(found: Figures | None = None) -> Scene:
             ha="center",
             size=12,
         ),
-        _rect("rest", _x(f.reserve), _x(f.limit), TOP_BAR, INK),
+        _rect("orders", _x(f.reserve), _x(used), TOP_BAR, INK),
         Label(
-            "orders and lookups: the rest",
-            (_x(f.reserve) + _x(f.limit)) / 2,
+            f"orders: {f.orders}",
+            (_x(f.reserve) + _x(used)) / 2,
             mid,
-            names="rest",
+            names="orders",
             ha="center",
+            size=12,
+        ),
+        _rect("suite", _x(used), _x(used + f.suite), TOP_BAR, MUTED),
+        Label(
+            f"suite {f.suite}",
+            _x(used + f.suite) + 0.17,
+            mid,
+            names="suite",
+            color=MUTED,
+            size=11,
+        ),
+        stroke(
+            "planned",
+            line(
+                [(_x(f.planned), TOP_BAR[0] - 0.08), (_x(f.planned), TOP_BAR[1] + 0.08)],
+                per_unit=10,
+            ),
+            color=LOST,
+            dashed=True,
+            frames=3,
+        ),
+        Label(
+            f"75%: {f.planned}",
+            _x(f.planned) + 0.3,
+            mid,
+            names="planned",
+            color=LOST,
             size=12,
         ),
     ]
@@ -324,18 +389,26 @@ def sharing(found: Figures | None = None) -> Scene:
             ),
             _rect(f"i{i}-orders", _x(o0), _x(o0 + f.orders_each), rows, INK),
             Label(
-                f"instance {i + 1}: {f.orders_each}",
+                str(f.orders_each),
                 (_x(o0) + _x(o0 + f.orders_each)) / 2,
                 row_mid,
                 names=f"i{i}-orders",
                 ha="center",
                 size=12,
             ),
+            Label(
+                f"instance {i + 1}",
+                _x(used + f.suite) + 0.3,
+                row_mid,
+                names=f"i{i}-orders",
+                color=MUTED,
+                size=12,
+            ),
         ]
     steps += [
         Label(
-            f"Each instance takes {f.reserve_each} of the reserve, rounded down,"
-            f" and {f.orders_each} of the rest.",
+            f"Each instance takes {f.reserve_each} of the reserve and {f.orders_each}"
+            " of the orders, rounded down.",
             BAR_X,
             0.55,
             names="i2-orders",
@@ -343,7 +416,7 @@ def sharing(found: Figures | None = None) -> Scene:
             size=11,
         ),
         Label(
-            "Together the shares stay under the limit, so no counter is shared.",
+            f"With every bucket's {f.cap} tokens, the shares add to {f.in_all}, under {f.planned}.",
             BAR_X,
             0.24,
             names="i2-orders",
@@ -356,9 +429,9 @@ def sharing(found: Figures | None = None) -> Scene:
     )
 
 
-# --- One instance's alarm --------------------------------------------------------
+# --- One process's alarm ---------------------------------------------------------
 
-#: The gauge runs from no requests to the instance's share, and the alarm sits
+#: The gauge runs from no requests to the process's share, and the alarm sits
 #: at this fraction of it. The level drawn past the alarm is illustrative.
 GAUGE = (0.8, 8.8)
 GAUGE_Y = 2.2
@@ -370,7 +443,7 @@ def _at(fraction: float) -> float:
 
 
 def alarm(found: Figures | None = None) -> Scene:
-    """One instance's requests against its share, and its two thresholds."""
+    """One process's requests against its share, its page and a request's wait."""
     percent = (found or figures()).alarm_percent
     alarm_x, level_x = _at(percent / 100), _at(LEVEL)
     steps: list[Stroke | Label] = [
@@ -411,7 +484,7 @@ def alarm(found: Figures | None = None) -> Scene:
             frames=3,
         ),
         Label(
-            f"{percent}% of its share:\nthe instance alarms",
+            f"{percent}% of its share:\nthe process pages",
             alarm_x,
             GAUGE_Y + 1.3,
             names="alarm",
@@ -420,8 +493,8 @@ def alarm(found: Figures | None = None) -> Scene:
             size=12,
         ),
         Label(
-            "an order that would pass its share\nwaits for the budget, before the\n"
-            "order path takes the account's lease",
+            "a request waits for its token inside\nits call's deadline, and one whose\n"
+            "token comes too late is never sent",
             9.6,
             0.75,
             names="share",
@@ -429,7 +502,7 @@ def alarm(found: Figures | None = None) -> Scene:
             size=12,
         ),
     ]
-    return Scene("When an instance alarms, and when it waits", "rate_limit_alarm", tuple(steps))
+    return Scene("When a process pages, and when a request waits", "rate_limit_alarm", tuple(steps))
 
 
 def scenes(found: Figures | None = None) -> tuple[Scene, ...]:

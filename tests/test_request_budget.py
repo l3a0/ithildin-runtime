@@ -1,0 +1,694 @@
+"""#510: the request budget, each process's share of the broker account's requests a minute.
+
+The cases follow the issue's items. Every figure is made up except the
+budget's own, which `core.budget` holds and the rate-limit section of
+docs/architecture/05-building-blocks.md quotes. The clock is the order
+world's, whose monotonic reading moves only as the budget pauses, so each
+wait is measured exactly.
+"""
+
+from __future__ import annotations
+
+import ast
+import importlib
+import re
+import threading
+import tomllib
+from contextlib import suppress
+from pathlib import Path
+
+import pytest
+
+from ithildinruntime.core import CANCEL_LIMIT, BrokerUnavailable, Mode, Outcome
+from ithildinruntime.core.budget import (
+    LIMIT,
+    NEAR_SHARE,
+    ORDERS,
+    ORDERS_LANE,
+    PASS_ORDERS,
+    PLANNED,
+    REQUEST_TIME,
+    RESERVE,
+    RESERVE_LANE,
+    SUITE,
+    TOKENS,
+    Budget,
+    HeldBack,
+    Share,
+    forget,
+    held_back,
+    instance_share,
+    lane,
+    pass_requests,
+    planned,
+    reserved,
+    reserving,
+)
+from ithildinruntime.execution import breaker as breaker_module
+from ithildinruntime.execution.alarms import BUDGET_NEAR, RATE_LIMITED
+from ithildinruntime.execution.breaker import FAILURES, Breaker
+from ithildinruntime.execution.brokers import alpaca, simulated
+from ithildinruntime.execution.brokers.alpaca import (
+    CALL_DEADLINE,
+    CONNECT_TIMEOUT,
+    ORDER_PAGE,
+    READ_TIMEOUT,
+    AlpacaBroker,
+    Reply,
+)
+from ithildinruntime.execution.order_path import HELD_BACK, cancel_entry
+from ithildinruntime.journal import AbandonedEntry, CancelAnswerEntry
+from ithildinruntime.monitoring import load
+from ithildinruntime.runtime import units
+from ithildinruntime.runtime.execution_worker import StoredAnswers, StoredBrokers
+from tests.support.fake_broker import says
+from tests.support.order_world import Alarms, Clock, World, last
+from tests.test_alpaca import AT, BASE, KEY_ID, SECRET, Script, an_order, body, intent, uuid
+from tests.test_cancel import AT as CANCELLED_AT
+from tests.test_cancel import FIRST, ORDER
+from tests.test_execution_worker import ACCOUNT as WORKER_ACCOUNT
+from tests.test_execution_worker import AT as DECIDED
+from tests.test_execution_worker import Case
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILDING_BLOCKS = ROOT / "docs" / "architecture" / "05-building-blocks.md"
+STRATEGIES = ROOT / "src" / "ithildinruntime" / "strategies"
+PROCESS = "execution-1"
+# Two instances' share, as `units.INSTANCES` counts them.
+TWO = instance_share(2)
+
+
+@pytest.fixture(autouse=True)
+def _forgotten():
+    """Each case starts and ends with nothing held back on its thread."""
+    forget()
+    yield
+    forget()
+
+
+@pytest.fixture
+def case(tmp_path: Path):
+    made = Case(tmp_path)
+    yield made
+    made.queue.close()
+
+
+def shadow(case: Case):
+    """Shadow's worker over the case's opened account, whose clock has reached the decision."""
+    from ithildinruntime.adapters import HistoryClock
+
+    case.opened()
+    clock = HistoryClock(readings=None)
+    clock.wait_until(DECIDED[0], lambda: None)  # type: ignore[arg-type]
+    return case.worker(Mode.SHADOW, clock=clock)
+
+
+def budget(clock: Clock, share: Share = TWO, alarms: Alarms | None = None) -> Budget:
+    """A budget whose pause moves the test clock, so each wait is measured."""
+    sent = alarms or Alarms()
+    return Budget(
+        clock,
+        share,
+        process=PROCESS,
+        pause=clock.wait,
+        alarm=sent.alarm,
+        near=BUDGET_NEAR,
+        refused=RATE_LIMITED,
+    )
+
+
+def adapter(budgeted: Budget, clock: Clock, *answers: object) -> tuple[AlpacaBroker, Script]:
+    script = Script(*answers)
+    made = AlpacaBroker(ACCOUNT, KEY_ID, SECRET, BASE, clock, transport=script, budget=budgeted)
+    return made, script
+
+
+ACCOUNT = "paper-1"
+
+
+# 1. Two buckets a process, starting empty.
+
+
+def test_1_each_bucket_starts_empty_refills_at_its_share_and_holds_at_most_its_tokens() -> None:
+    clock = Clock(AT)
+    made = budget(clock, Share(60, 30))
+    with reserved():
+        made.take("cancel", 20.0, moves=False)
+    # Each starts empty, so the reserve's first token comes after 2 seconds at 30 a minute,
+    # and the orders bucket, its own, had only those 2 seconds of 60 a minute.
+    assert clock.waits == [2.0]
+    for _ in range(3):
+        made.take("open_orders", 20.0, moves=False)
+    assert clock.waits == [2.0, 1.0]
+    clock.wait(100.0)
+    clock.waits.clear()
+    for _ in range(TOKENS):
+        made.take("open_orders", 20.0, moves=False)
+    # A full bucket holds `TOKENS`, and the next waits for the refill.
+    assert clock.waits == []
+    made.take("open_orders", 20.0, moves=False)
+    assert clock.waits == [1.0]
+
+
+def test_1_a_process_with_no_reserve_draws_both_kinds_on_its_one_bucket() -> None:
+    clock = Clock(AT)
+    made = budget(clock, Share(SUITE, 0))
+    assert made.reserve is None
+    with reserved():
+        made.take("cancel", 20.0, moves=False)
+    made.take("open_orders", 20.0, moves=False)
+    # 12 a minute is a token every 5 seconds, and both requests took one.
+    assert clock.waits == [5.0, 5.0]
+
+
+# 2 and 3. Every share and every bucket's tokens stay under 75% of the documented limit.
+
+
+def test_2_every_share_and_token_adds_to_at_most_75_percent_of_the_limit_at_two_and_three() -> None:
+    assert LIMIT == 200 and PLANNED == LIMIT * 3 // 4 == 150
+    assert RESERVE * 4 == LIMIT
+    assert planned(2) == 2 * (30 + 25 + 2 * TOKENS) + SUITE + TOKENS == 142
+    assert planned(3) == 3 * (20 + 16 + 2 * TOKENS) + SUITE + TOKENS == 148
+    assert planned(2) <= PLANNED and planned(3) <= PLANNED
+    # A fourth instance breaks the sum, so a layout past three changes the figures first.
+    assert planned(4) > PLANNED
+    assert instance_share(2) == Share(ORDERS // 2, RESERVE // 2) == Share(30, 25)
+    assert instance_share(3) == Share(20, 16)
+
+
+def test_every_429_pages_naming_the_call_under_one_cause_for_the_process() -> None:
+    clock, alarms = Clock(AT), Alarms()
+    made, script = adapter(budget(clock, alarms=alarms), clock, Reply(429, b""), Reply(429, b""))
+    with pytest.raises(BrokerUnavailable):
+        made.account()
+    with pytest.raises(BrokerUnavailable):
+        made.positions()
+    assert len(script.asked) == 2
+    first, second = alarms.alarms
+    assert first.row == second.row == RATE_LIMITED.row
+    # One cause for the process, so the pager's hold collapses a flood of them.
+    assert first.cause == second.cause == f"{RATE_LIMITED.cause}:{PROCESS}"
+    assert "execution-1's account with a 429" in first.reason
+    assert "at 1 of its requests in the last minute against a share of 55 a minute" in first.reason
+    assert "execution-1's positions with a 429" in second.reason
+    assert "at 2 of its requests" in second.reason
+
+
+def test_3_a_page_that_cannot_be_sent_changes_no_request() -> None:
+    clock, alarms = Clock(AT), Alarms()
+    alarms.error = OSError("the pager is down")
+    made, script = adapter(budget(clock, alarms=alarms), clock, Reply(429, b""))
+    with pytest.raises(BrokerUnavailable, match="RateLimited"):
+        made.account()
+    assert len(script.asked) == 1
+
+
+# 4. The instance count comes from one place.
+
+
+def test_4_the_workers_budget_divides_by_the_instances_units_counts(case: Case) -> None:
+    worker = case.worker(Mode.SHADOW)
+    assert units.INSTANCES == (1, 2)
+    assert worker.budget is not None
+    assert worker.budget.share == instance_share(len(units.INSTANCES)) == TWO
+
+
+# 5. One budget a process, shared by every broker it builds on every thread.
+
+
+def test_5_every_builder_of_the_worker_draws_on_its_one_budget(case: Case) -> None:
+    worker = shadow(case)
+    assert worker.budget is not None
+    worker._brokers(DECIDED[0]).open_orders()  # type: ignore[operator]
+    worker.switch._brokers(DECIDED[0]).open_orders()  # type: ignore[operator]
+    assert worker.budget.count() == 2
+    # A second build of either builder draws on the same one.
+    worker._brokers(DECIDED[1]).open_orders()  # type: ignore[operator]
+    assert worker.budget.count() == 3
+
+
+def test_5_a_wait_on_the_orders_bucket_never_holds_back_a_request_on_the_reserve() -> None:
+    clock = Clock(AT)
+    waiting, release = threading.Event(), threading.Event()
+
+    def pause(seconds: float) -> None:
+        if threading.current_thread().name == "reader":
+            waiting.set()
+            release.wait(10)
+
+    made = Budget(
+        clock,
+        TWO,
+        process=PROCESS,
+        pause=pause,
+        alarm=lambda alarm: None,
+        near=BUDGET_NEAR,
+        refused=RATE_LIMITED,
+    )
+    reader = threading.Thread(
+        target=lambda: made.take("open_orders", 20.0, moves=False), name="reader"
+    )
+    reader.start()
+    try:
+        assert waiting.wait(5)
+        done = threading.Event()
+
+        def cancel() -> None:
+            with reserved():
+                made.take("cancel", 20.0, moves=True)
+            done.set()
+
+        canceller = threading.Thread(target=cancel)
+        canceller.start()
+        # The cancel's token comes while the read still waits on the other bucket.
+        assert done.wait(5)
+        canceller.join(5)
+        assert reader.is_alive()
+    finally:
+        release.set()
+        reader.join(5)
+
+
+# 6. The bucket a request draws on follows its caller.
+
+
+def _table(heading: str) -> list[list[str]]:
+    text = BUILDING_BLOCKS.read_text()
+    start = text.index(heading)
+    lines = text[start:].splitlines()[1:]
+    rows = []
+    for line in lines:
+        if not line.startswith("|"):
+            if rows:
+                break
+            continue
+        rows.append([cell.strip() for cell in line.strip("|").split("|")])
+    return rows[2:]
+
+
+def _resolve(dotted: str) -> object:
+    module, *names = dotted.split(":")
+    found: object = importlib.import_module(f"ithildinruntime.{module}")
+    for name in names[0].split("."):
+        found = getattr(found, name)
+    return found
+
+
+CALLERS = "**Table:** Which bucket each caller's requests draw on"
+
+
+def test_6_each_callers_row_names_the_bucket_its_code_draws_on() -> None:
+    rows = _table(CALLERS)
+    assert len(rows) >= 9
+    for caller, code, bucket in rows:
+        assert bucket in ("Orders", "The reserve"), caller
+        for name in re.findall(r"`([^`]+)`", code):
+            drawn = getattr(_resolve(name), "reserves", False)
+            assert drawn is (bucket == "The reserve"), (caller, name)
+
+
+def test_6_every_method_that_draws_on_the_reserve_has_a_row() -> None:
+    named = {n for _, code, _ in _table(CALLERS) for n in re.findall(r"`([^`]+)`", code)}
+    found = set()
+    for path in (ROOT / "src" / "ithildinruntime").rglob("*.py"):
+        tree = ast.parse(path.read_text())
+        module = ".".join(path.relative_to(ROOT / "src" / "ithildinruntime").with_suffix("").parts)
+        for cls in (n for n in tree.body if isinstance(n, ast.ClassDef)):
+            for method in cls.body:
+                if isinstance(method, ast.FunctionDef) and any(
+                    isinstance(d, ast.Name) and d.id == "reserving" for d in method.decorator_list
+                ):
+                    found.add(f"{module}:{cls.name}.{method.name}")
+    assert found and found <= named, found - named
+
+
+def test_6_a_reserving_call_draws_on_the_reserve_and_leaves_it_as_it_returns_or_raises() -> None:
+    assert lane() == ORDERS_LANE
+    assert reserving(lane)() == RESERVE_LANE
+    assert lane() == ORDERS_LANE
+
+    @reserving
+    def fails() -> None:
+        raise ValueError("made up")
+
+    with pytest.raises(ValueError):
+        fails()
+    assert lane() == ORDERS_LANE
+    with reserved():
+        # A call nested inside another stays on the reserve until the outer one returns.
+        assert reserving(lane)() == RESERVE_LANE
+        assert lane() == RESERVE_LANE
+
+
+def test_6_a_sync_read_draws_on_orders_while_a_cancel_on_another_thread_draws_on_the_reserve() -> (
+    None
+):
+    seen: dict[str, str] = {}
+    inside, leave = threading.Event(), threading.Event()
+
+    @reserving
+    def cancel() -> None:
+        inside.set()
+        leave.wait(5)
+        seen["cancel"] = lane()
+
+    other = threading.Thread(target=cancel)
+    other.start()
+    assert inside.wait(5)
+    seen["sync"] = lane()
+    leave.set()
+    other.join(5)
+    assert seen == {"sync": ORDERS_LANE, "cancel": RESERVE_LANE}
+
+
+# 7. A token for each request that leaves.
+
+
+def test_7_each_page_of_a_paged_read_and_each_clock_read_takes_a_token() -> None:
+    clock = Clock(AT)
+    made = budget(clock)
+    first = [an_order(n) for n in range(ORDER_PAGE)]
+    second = [an_order(ORDER_PAGE + 1)]
+    broker, script = adapter(
+        made,
+        clock,
+        Reply(200, body(first)),
+        Reply(200, body(second)),
+        Reply(200, body({"timestamp": "2026-12-03T15:40:00-05:00", "is_open": True})),
+    )
+    found = broker.open_orders()
+    assert found.whole and len(found.received) == 2
+    assert made.count() == 2
+    with suppress(BrokerUnavailable):
+        broker.clock()
+    assert len(script.asked) == 3 and made.count() == 3
+
+
+def test_7_the_simulated_broker_takes_one_token_a_call_its_clock_included(case: Case) -> None:
+    worker = shadow(case)
+    assert worker.budget is not None
+    made = worker._brokers(DECIDED[0])  # type: ignore[operator]
+    made.open_orders()
+    made.positions()
+    made.clock()
+    assert worker.budget.count() == 3
+
+
+# 8. A wait counts inside the call's deadline, and a request too late is never sent.
+
+
+def test_8_1_a_later_page_whose_token_comes_too_late_ends_the_read_not_whole() -> None:
+    clock = Clock(AT)
+    # 5 a minute is a token every 12 seconds: the first page has 20, the second 8.
+    made = budget(clock, Share(5, 0))
+    first = [an_order(n) for n in range(ORDER_PAGE)]
+    broker, script = adapter(made, clock, Reply(200, body(first)), Reply(200, body([])))
+    found = broker.open_orders()
+    assert not found.whole and len(found.received) == 1 and len(script.asked) == 1
+    assert len(found.orders) == ORDER_PAGE
+    assert clock.waits == [12.0]
+    assert "open_orders" in str(held_back())
+
+
+def test_8_2_a_first_page_whose_token_never_comes_fails_the_read_with_nothing_sent() -> None:
+    clock = Clock(AT)
+    made = budget(clock, Share(1, 0))
+    broker, script = adapter(made, clock, Reply(200, body([])))
+    with pytest.raises(BrokerUnavailable, match="HeldBack") as failed:
+        broker.open_orders()
+    assert failed.value.__context__ is None
+    assert script.asked == [] and clock.waits == [] and made.count() == 0
+
+
+def test_8_3_a_submit_whose_token_never_comes_is_not_sent_and_says_the_budget_held_it() -> None:
+    clock = Clock(AT)
+    broker, script = adapter(budget(clock, Share(1, 0)), clock, Reply(200, b"{}"))
+    ack = broker.submit(intent())
+    assert ack.outcome is Outcome.NOT_SENT and script.asked == []
+    # Nothing is known about Alpaca, so its breaker hears of no failure.
+    assert broker.failure() is None
+    assert held_back() is not None and "send_order" in held_back()
+
+
+def test_8_3_a_submit_the_budget_held_back_is_journaled_abandoned_with_that_reason() -> None:
+    world = World()
+    not_sent = says(Outcome.NOT_SENT, None, b"")
+    held = budget(Clock(AT), Share(1, 0))
+
+    def answer(order: object, number: int) -> object:
+        with suppress(HeldBack):
+            held.take("send_order", 20.0, moves=True)
+        return not_sent(order, number)
+
+    world.broker.answer = answer  # type: ignore[assignment]
+    with pytest.raises(Exception, match=f"could not be sent to the broker: {HELD_BACK}"):
+        world.send()
+    assert last(world) == AbandonedEntry(last(world).client_order_id, HELD_BACK)
+
+
+def test_8_3_a_submit_not_sent_for_another_reason_keeps_the_adapters_words() -> None:
+    """What an earlier call held back does not reach the next one's entry."""
+    held = budget(Clock(AT), Share(1, 0))
+    with suppress(HeldBack):
+        held.take("send_order", 20.0, moves=True)
+    assert held_back() is not None
+    world = World()
+    world.broker.answer = says(Outcome.NOT_SENT, None, b"")
+    with pytest.raises(Exception, match="could not be sent to the broker"):
+        world.send()
+    assert last(world).reason == "the adapter says nothing was sent"  # type: ignore[union-attr]
+
+
+def test_8_4_a_cancel_whose_token_never_comes_is_not_sent_and_its_order_is_looked_up() -> None:
+    clock = Clock(AT)
+    broker, script = adapter(budget(clock, Share(1, 0)), clock, Reply(204, b""))
+    with reserved():
+        ack = broker.cancel(uuid(7))
+    assert ack.outcome is Outcome.NOT_SENT and script.asked == []
+    judged = cancel_entry(FIRST, ORDER, 9, ack, None, CANCELLED_AT)
+    assert type(judged.record) is CancelAnswerEntry and judged.lost and judged.halt is None
+    assert HELD_BACK in judged.record.reason
+    # Without the budget's word, the same answer reads as the adapter's.
+    forget()
+    plain = cancel_entry(FIRST, ORDER, 9, ack, None, CANCELLED_AT)
+    assert HELD_BACK not in plain.record.reason and plain.lost
+
+
+def test_8_4_a_lookups_not_sent_is_never_read_as_the_budgets() -> None:
+    clock = Clock(AT)
+    broker, _ = adapter(budget(clock, Share(1, 0)), clock)
+    ack = broker.cancel(uuid(7))
+    judged = cancel_entry(FIRST, ORDER, 9, ack, None, CANCELLED_AT, lookup=True)
+    assert HELD_BACK not in judged.record.reason
+
+
+def test_8_a_request_that_moves_the_account_keeps_the_time_its_answer_had_before() -> None:
+    clock = Clock(AT)
+    made = budget(clock, Share(5, 0))
+    # A read may wait 12 of its 20 seconds, as its answer needs no more.
+    made.take("open_orders", 20.0, moves=False)
+    assert clock.waits == [12.0]
+    # A submit keeps its 15 seconds, so a wait of 12 is too long.
+    with pytest.raises(HeldBack):
+        made.take("send_order", 20.0, moves=True)
+    assert REQUEST_TIME == CONNECT_TIMEOUT + READ_TIMEOUT == 15.0
+
+
+def test_8_the_adapters_deadline_counts_the_wait() -> None:
+    clock = Clock(AT)
+    made = budget(clock, Share(6, 0))
+    first = [an_order(n) for n in range(ORDER_PAGE)]
+    broker, script = adapter(made, clock, Reply(200, body(first)), Reply(200, body([])))
+    broker.open_orders()
+    # A token every 10 seconds: the first request had 10 of its 20 left, the second none.
+    assert script.left == [10.0]
+
+
+# 9. A wait ends at no stop, and never outlasts the watchdog.
+
+
+def test_9_the_wait_is_the_workers_plain_pause_and_sits_inside_the_deadline(case: Case) -> None:
+    paused: list[float] = []
+    worker = case.worker(Mode.SHADOW, pause=paused.append)
+    assert worker.budget is not None and worker.budget._pause == paused.append
+    assert CALL_DEADLINE == simulated.CALL_TIME == 20.0
+    assert CALL_DEADLINE < units.STALE_AFTER
+
+
+@pytest.mark.parametrize("share", [Share(1, 0), Share(5, 0), TWO, instance_share(3)])
+@pytest.mark.parametrize("moves", [False, True])
+def test_9_no_wait_outlasts_the_seconds_the_call_has_left(share: Share, moves: bool) -> None:
+    clock = Clock(AT)
+    made = budget(clock, share)
+    for _ in range(40):
+        with suppress(HeldBack):
+            made.take("cancel", CALL_DEADLINE, moves=moves)
+    room = REQUEST_TIME if moves else 0.0
+    assert all(wait + room <= CALL_DEADLINE for wait in clock.waits)
+
+
+# 10. The reserve serves the kill switch's pass within a cancel's deadline.
+
+
+@pytest.mark.parametrize("instances", [2, 3])
+def test_10_the_reserve_serves_one_pass_over_the_most_open_orders_from_empty(
+    instances: int,
+) -> None:
+    clock = Clock(AT)
+    made = budget(clock, instance_share(instances))
+    with reserved():
+        for _ in range(pass_requests(PASS_ORDERS)):
+            made.take("cancel", CALL_DEADLINE, moves=True)
+    assert clock.elapsed < CANCEL_LIMIT.total_seconds()
+
+
+def test_10_one_more_open_order_than_the_pass_bound_does_not_fit_at_three_instances() -> None:
+    clock = Clock(AT)
+    made = budget(clock, instance_share(3))
+    with reserved():
+        for _ in range(pass_requests(PASS_ORDERS + 1)):
+            made.take("cancel", CALL_DEADLINE, moves=True)
+    assert clock.elapsed >= CANCEL_LIMIT.total_seconds()
+
+
+def _open_orders(table: object) -> list[int]:
+    if isinstance(table, dict):
+        found = [table["max_open_orders"]] if "max_open_orders" in table else []
+        return found + [n for value in table.values() for n in _open_orders(value)]
+    if isinstance(table, list):
+        return [n for value in table for n in _open_orders(value)]
+    return []
+
+
+def test_10_every_strategys_open_orders_fit_one_pass() -> None:
+    """The gate counts the account's every open order against the strategy it checks.
+
+    So the most open orders the account can hold is the largest any
+    strategy's constraints allow, since a strategy's limit is the lower of
+    its own and the caps'.
+    """
+    found = [
+        n
+        for path in STRATEGIES.glob("*.toml")
+        for n in _open_orders(tomllib.loads(path.read_text()))
+    ]
+    assert len(found) == len(list(STRATEGIES.glob("*.toml"))) >= 2
+    assert max(found) <= PASS_ORDERS
+
+
+# 11 and 13. The alarm at 75% of a process's share, under one cause through a flood.
+
+
+def test_a_flood_through_the_workers_builder_pages_once_past_75_percent(case: Case) -> None:
+    worker = shadow(case)
+    assert worker.budget is not None
+    broker = worker._brokers(DECIDED[0])  # type: ignore[operator]
+    for _ in range(90):
+        broker.open_orders()
+        with reserved():
+            broker.open_orders()
+    near = [a for a in case.alarms.alarms if a.row == BUDGET_NEAR.row]
+    assert len(near) == 1, [a.reason for a in near]
+    (alarm,) = near
+    # The account adds its own name, so the cause stays one for the process and the account.
+    assert alarm.cause == f"{BUDGET_NEAR.cause}:{worker.budget.process}:{WORKER_ACCOUNT}"
+    assert "past 75% of its share of 55 a minute" in alarm.reason
+    assert worker.budget.threshold == NEAR_SHARE * TWO.total and NEAR_SHARE == load.NEAR
+
+
+def test_11_a_process_pages_again_only_after_its_requests_fall_back() -> None:
+    clock, alarms = Clock(AT), Alarms()
+    made = budget(clock, alarms=alarms)
+
+    def flood(count: int) -> None:
+        for n in range(count):
+            if n % 2:
+                with reserved():
+                    made.take("cancel", 20.0, moves=False)
+            else:
+                made.take("open_orders", 20.0, moves=False)
+
+    flood(160)
+    assert len(alarms.alarms) == 1
+    clock.wait(61.0)
+    assert made.count() == 0
+    flood(160)
+    assert len(alarms.alarms) == 2
+    assert {a.cause for a in alarms.alarms} == {f"{BUDGET_NEAR.cause}:{PROCESS}"}
+
+
+# 12. No backtest or replay carries the budget.
+
+
+def test_12_a_replays_worker_carries_no_budget(case: Case) -> None:
+    stored = StoredBrokers(StoredAnswers(WORKER_ACCOUNT, (), ()), DECIDED_CLOCK())
+    assert case.worker(Mode.SHADOW, brokers=stored).budget is None
+    assert case.worker(Mode.BACKTEST).budget is None
+
+
+def DECIDED_CLOCK():  # noqa: N802
+    from ithildinruntime.adapters import HistoryClock
+
+    return HistoryClock(readings=None)
+
+
+# How the budget and the breakers sit together.
+
+
+ONE = Share(1, 0)
+
+
+def _counted(*answers: object, share: Share = ONE):
+    clock = Clock(AT)
+    broker, script = adapter(budget(clock, share), clock, *answers)
+    one = Breaker("broker", clock, lambda b: None)  # type: ignore[arg-type]
+    return breaker_module._CountedBroker(broker, one), one, script
+
+
+def test_a_call_the_budget_held_back_neither_counts_nor_clears_the_broker_breaker() -> None:
+    counted, one, script = _counted()
+    for n in range(FAILURES - 1):
+        one.record(f"made up {n}")
+    before = one.failures()
+    with pytest.raises(BrokerUnavailable, match="HeldBack"):
+        counted.open_orders()
+    assert counted.submit(intent()).outcome is Outcome.NOT_SENT
+    with reserved():
+        assert counted.cancel(uuid(7)).outcome is Outcome.NOT_SENT
+    assert one.failures() == before and not one.open and script.asked == []
+
+
+def test_a_flood_the_budget_absorbs_opens_no_breaker() -> None:
+    counted, one, _ = _counted()
+    for _ in range(3 * FAILURES):
+        with suppress(BrokerUnavailable):
+            counted.open_orders()
+        counted.submit(intent())
+    assert not one.open and one.failures() == ""
+
+
+def test_an_answer_after_a_held_back_call_still_counts() -> None:
+    counted, one, _ = _counted(Reply(500, b""), share=Share(60, 0))
+    with pytest.raises(BrokerUnavailable):
+        counted.account()
+    assert one.failures() != ""
+
+
+def test_a_refusal_of_new_work_takes_no_token(case: Case) -> None:
+    from ithildinruntime.runtime.execution_worker import RECOVER_STAGE
+    from ithildinruntime.runtime.loop import Item
+    from tests.test_execution_worker import _Quiet
+
+    case.opened()
+    worker = case.worker(Mode.SHADOW)
+    assert worker.breakers is not None and worker.budget is not None
+    case.data(0, case.silent)
+    for n in range(FAILURES):
+        worker.breakers.broker.record(f"made-up failure {n}")
+    result = worker.recover(Item(DECIDED[0], RECOVER_STAGE), _Quiet())
+    assert result.halt is not None and "the broker breaker is open" in result.halt.reason
+    assert worker.budget.count() == 0
+
+
+def test_the_adapters_and_the_simulators_take_through_the_same_budget() -> None:
+    assert alpaca.Budget is simulated.Budget is Budget
