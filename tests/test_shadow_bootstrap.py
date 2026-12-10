@@ -1873,8 +1873,19 @@ def test_the_apply_and_vm_change_roles_list_only_their_own_runs_for_the_window()
                 "Effect": "Allow",
                 "Action": ["s3:ListBucket"],
                 "Resource": [f"arn:aws:s3:::ithildin-runtime-{name}"],
-                "Condition": {"StringLike": {"s3:prefix": [f"runs/{name}/*"]}},
+                "Condition": {
+                    "StringLike": {
+                        "s3:prefix": [
+                            f"runs/{name}/????-??-??/plan.json",
+                            f"runs/{name}/????-??-??/stop.json",
+                        ]
+                    }
+                },
             }
+        ]
+        read = [s for s in _policy(role, folder) if s["Sid"] == "ReadEachRunsPlanForTheWindow"]
+        assert [s["Resource"] for s in read] == [
+            [f"arn:aws:s3:::ithildin-runtime-{name}/runs/{name}/????-??-??/plan.json"]
         ]
         plan = f"arn:aws:s3:::ithildin-runtime-{name}/{keys.plan_key(name, RUN)}"
         stop = f"arn:aws:s3:::ithildin-runtime-{name}/{keys.run_stop_key(name, RUN)}"

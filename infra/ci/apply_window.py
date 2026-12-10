@@ -17,7 +17,8 @@ the apply, and the owner's hand apply runs it the same way.
    them passes without reading anything else. Shadow's VM module, `module.vm`, is the one
    exception, because design.md's Decisions let shadow's VM refresh right after a merge's
    apply, even mid-session, until #11 builds the window for the refresh, while paper's VM
-   keeps the window. #11 takes the exception out.
+   keeps the window. #11 takes the exception out. The module also holds shadow's network
+   and image build, which the exception covers too, since shadow holds no broker key.
 2. **Whether a session is open.** It reads, for each of the environment's deployments and
    each of the last three days, the run named by that day. A run counts as open when its
    plan exists, or the host's start timer has fired that day, and its stop does not exist,
@@ -35,15 +36,19 @@ the apply, and the owner's hand apply runs it the same way.
    hard limit 3, so every apply that touches one of those refuses unless the owner overrides
    it.
 
-A session state it cannot read, a plan it cannot parse, or a next start it cannot work out
-counts as outside the window too, and each refusal names what it found. A refusal fails the
-job, which GitHub emails to the owner.
+A session state it cannot read, a plan it cannot parse, a next start it cannot work out, or
+any other failure counts as outside the window too, and each refusal names what it found.
+A refusal fails the job, and the owner learns of it as of any failed apply job, from
+GitHub's notice of a failed run. The page for an apply that runs past the bound is #11's.
 
-The owner's override for an incident is ``--override "<reason>"``. The workflow passes it
-from the reason the owner gives a manual run, with ``--actor`` and ``--owner``, and refuses
-it from any actor but the repository's owner. It prints the reason and what the plan
-touches, and exits 0. It does not pull the kill switch, which an emergency rollback of a VM
-image does first, under #11.
+The owner's override for an incident is ``--override "<reason>"``, one line with no ``::``.
+The workflow passes it from the reason the owner gives a manual run, with ``--actor`` and
+``--owner``, and refuses it from any actor but the repository's owner. Agent sessions run on
+the owner's login too, so that check stops other logins and not an agent, and no agent
+passes it. It still reads the window, and prints the reason, each reason the window gave
+for refusing, and what the plan touches, as warnings in the run's public log, and exits 0.
+It does not pull the kill switch, which an emergency rollback of a VM image does first,
+under #11.
 
 The store is read through the `aws` command, under the job's or the person's credentials,
 which the apply role and the VM change role hold for these keys alone. Nothing printed
@@ -85,8 +90,9 @@ ENVIRONMENTS: Mapping[str, tuple[str, tuple[str, ...]]] = {
 }
 
 # How long before the next start the window closes. It covers the longest apply that waits
-# for the window and the longest refresh, AWS's hour of automatic rollback included. #11 sets
-# it, and until then no time is inside the window.
+# for the window, the five minutes its `tofu apply -lock-timeout=5m` may wait for the state's
+# lock after the second check, and the longest refresh, AWS's hour of automatic rollback
+# included. #11 sets it, and until then no time is inside the window.
 BOUND: timedelta | None = None
 
 # The supervisor's wait past the run's end before it stalls the run, `STALL_AFTER_CLOSE` in
@@ -354,38 +360,48 @@ def main(
     parser.add_argument("--actor")
     parser.add_argument("--owner")
     args = parser.parse_args(argv)
-    lines = touched(json.load(stdin), args.environment)
+    try:
+        lines = touched(json.load(stdin), args.environment)
+    except Exception as error:  # noqa: BLE001 - any failure refuses, in words of its own
+        print(f"::error::the plan could not be read: {type(error).__name__}", file=stdout)
+        return 1
     if not lines:
         print("the plan touches nothing that waits for the window between sessions", file=stdout)
         return 0
     if args.override is not None:
-        reason = args.override.strip()
-        if not reason:
-            print("::error::an override names its reason", file=stdout)
+        reason = plain(args.override)
+        if reason is None:
+            print("::error::an override names its reason, on one line with no ::", file=stdout)
             return 1
         if args.actor is not None and args.actor != args.owner:
             print("::error::only the repository's owner overrides the window", file=stdout)
             return 1
+    bucket, deployments = ENVIRONMENTS[args.environment]
+    try:
+        reasons = outside(
+            store or AwsStore(bucket),
+            lambda: Clock(
+                start=timer(args.environment, "start", root),
+                stop=timer(args.environment, "stop", root),
+                sessions=core_sessions(root).load_sessions(),
+            ),
+            deployments,
+            now or datetime.now(UTC),
+            bound,
+        )
+    except Exception as error:  # noqa: BLE001 - any failure counts as outside the window
+        reasons = [f"the window could not be worked out: {type(error).__name__}"]
+    if args.override is not None:
         print(
             f"::warning::the owner overrode the window between sessions on {args.environment} "
             f"for this apply, for this reason: {reason}",
             file=stdout,
         )
+        for found in reasons:
+            print(f"::warning::{found}", file=stdout)
         for line in lines:
             print(line, file=stdout)
         return 0
-    bucket, deployments = ENVIRONMENTS[args.environment]
-    reasons = outside(
-        store or AwsStore(bucket),
-        lambda: Clock(
-            start=timer(args.environment, "start", root),
-            stop=timer(args.environment, "stop", root),
-            sessions=core_sessions(root).load_sessions(),
-        ),
-        deployments,
-        now or datetime.now(UTC),
-        bound,
-    )
     if not reasons:
         print(
             f"the apply runs inside the window between sessions on {args.environment}", file=stdout
@@ -399,11 +415,19 @@ def main(
         "gives the owner's override.",
         file=stdout,
     )
-    for reason in reasons:
-        print(f"::error::{reason}", file=stdout)
+    for found in reasons:
+        print(f"::error::{found}", file=stdout)
     for line in lines:
         print(line, file=stdout)
     return 1
+
+
+def plain(reason: str) -> str | None:
+    """The reason, stripped, where it is one line that cannot start a workflow command."""
+    reason = reason.strip()
+    if not reason or "\n" in reason or "\r" in reason or "::" in reason:
+        return None
+    return reason
 
 
 if __name__ == "__main__":

@@ -39,7 +39,8 @@
       "Condition": {
         "StringLike": {
           "s3:prefix": [
-            "runs/shadow/*"
+            "runs/shadow/????-??-??/plan.json",
+            "runs/shadow/????-??-??/stop.json"
           ]
         }
       },
@@ -55,7 +56,7 @@
       ],
       "Effect": "Allow",
       "Resource": [
-        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/plan.json"
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/????-??-??/plan.json"
       ],
       "Sid": "ReadEachRunsPlanForTheWindow"
     },

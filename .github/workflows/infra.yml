@@ -48,7 +48,7 @@ on:
       # reason. infra/ci/apply_window.py refuses it from any actor but the repository's owner,
       # and prints the reason in the run's log.
       window_override:
-        description: "Override the window between sessions for this run, for this reason (the owner's alone)"
+        description: "Override the window between sessions for this run, for this reason: the owner's alone, never an agent's, one line, naming no account or figure, since the log is public"
         required: false
         type: string
         default: ""

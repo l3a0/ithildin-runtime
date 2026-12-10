@@ -319,17 +319,24 @@ locals {
   # table under "Rule 5: the runtime's credential does only what the rules need" says.
   reads_the_window = [
     {
-      Sid       = "ListTheRunsForTheWindow"
-      Effect    = "Allow"
-      Action    = ["s3:ListBucket"]
-      Resource  = [local.bucket]
-      Condition = { StringLike = { "s3:prefix" = ["runs/${local.deployment}/*"] } }
+      Sid      = "ListTheRunsForTheWindow"
+      Effect   = "Allow"
+      Action   = ["s3:ListBucket"]
+      Resource = [local.bucket]
+      Condition = {
+        StringLike = {
+          "s3:prefix" = [
+            "runs/${local.deployment}/????-??-??/plan.json",
+            "runs/${local.deployment}/????-??-??/stop.json",
+          ]
+        }
+      }
     },
     {
       Sid      = "ReadEachRunsPlanForTheWindow"
       Effect   = "Allow"
       Action   = ["s3:GetObject"]
-      Resource = ["${local.runs}/*/plan.json"]
+      Resource = ["${local.runs}/????-??-??/plan.json"]
     },
   ]
 

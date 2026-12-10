@@ -326,6 +326,33 @@ def test_a_next_start_past_the_session_table_cannot_be_worked_out() -> None:
         window.next_start(clock, datetime(past.year, past.month, past.day, 12, tzinfo=UTC))
 
 
+def test_an_apply_whose_next_start_cannot_be_worked_out_is_refused() -> None:
+    clock = _clock()
+    past = clock.sessions.last + timedelta(days=30)
+    now = datetime(past.year, past.month, past.day, 12, tzinfo=UTC)
+    reasons = window.outside(Store(), clock, ("shadow",), now, BOUND)
+    assert any(r.startswith("the next start cannot be worked out") for r in reasons)
+
+
+@pytest.mark.parametrize("plan", ["", "not json", "[]"])
+def test_a_plan_that_cannot_be_read_refuses(plan) -> None:
+    out = io.StringIO()
+    assert (
+        window.main(io.StringIO(plan), out, ON_SHADOW, store=Store(), now=_at(f"{DAY}T02:00:00"))
+        == 1
+    )
+    assert out.getvalue().startswith("::error::the plan could not be read")
+
+
+def test_any_other_failure_while_working_out_the_window_refuses() -> None:
+    class Failing(Store):
+        def exists(self, key: str) -> bool:
+            raise FileNotFoundError("aws")
+
+    code, said = _main(Failing(), "2026-12-09T02:00:00")
+    assert code == 1 and "::error::the window could not be worked out: FileNotFoundError" in said
+
+
 def test_a_timer_that_cannot_be_read_refuses(tmp_path) -> None:
     code, said = _main_at(tmp_path, "2026-12-09T02:00:00")
     assert (
@@ -378,12 +405,16 @@ def test_the_owners_override_is_accepted_and_records_its_reason() -> None:
         "--owner",
         "l3a0",
     ]
-    store = Store(broken=True)
+    store = Store({PLAN: _plan_blob()})
     code, said = _main(store, "2026-12-08T16:00:00", argv=argv, bound=None)
-    assert code == 0 and store.asked == []
+    assert code == 0
     assert "::warning::the owner overrode the window between sessions on shadow" in said
     assert "a fix that must land before the close" in said
     assert "module.routes.aws_sqs_queue.this[…]: update" in said
+    # The record says what the override overrode: the open session, and the missing bound.
+    assert f"::warning::the session shadow {DAY} counts as open until" in said
+    assert "::warning::no bound is written" in said
+    assert "::error::" not in said
 
 
 def test_the_override_with_no_actor_is_the_laptops_and_is_accepted() -> None:
@@ -397,8 +428,8 @@ def test_an_override_from_anyone_but_the_owner_is_refused() -> None:
     assert code == 1 and "only the repository's owner overrides the window" in said
 
 
-@pytest.mark.parametrize("reason", ["", "  "])
-def test_an_override_with_no_reason_is_refused(reason) -> None:
+@pytest.mark.parametrize("reason", ["", "  ", "two\nlines", "a\rb", "x ::error::forged"])
+def test_an_override_with_no_reason_or_one_that_could_start_a_command_is_refused(reason) -> None:
     argv = [*ON_SHADOW, "--override", reason]
     assert _main(Store(), "2026-12-09T02:00:00", argv=argv)[0] == 1
 

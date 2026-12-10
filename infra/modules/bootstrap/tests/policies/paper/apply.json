@@ -39,7 +39,8 @@
       "Condition": {
         "StringLike": {
           "s3:prefix": [
-            "runs/paper/*"
+            "runs/paper/????-??-??/plan.json",
+            "runs/paper/????-??-??/stop.json"
           ]
         }
       },
@@ -55,7 +56,7 @@
       ],
       "Effect": "Allow",
       "Resource": [
-        "arn:aws:s3:::ithildin-runtime-paper/runs/paper/*/plan.json"
+        "arn:aws:s3:::ithildin-runtime-paper/runs/paper/????-??-??/plan.json"
       ],
       "Sid": "ReadEachRunsPlanForTheWindow"
     },

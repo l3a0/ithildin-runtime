@@ -256,7 +256,8 @@ The hard caps blob can be written or deleted only by the owner's credential. An 
 | The runtime's credential | `runs/`, `journal/` and `sim/` | Create and read, apart from an account's journal entry 1, `journal/<account>/000000000001.json`, which is the account's first-start record and which no runtime role creates |
 | The runtime's credential | `leases/` | Read |
 | The runtime's credential | The switch and a fired loss stop, `accounts/<account>/switch.json` and `accounts/<account>/stop.json` | Create and read, never delete |
-| The apply and VM change credentials, the approved drill role and live's drill job's role | A run's plan and stop under `runs/`, and `leases/accounts/` | Read, for the window's check |
+| The apply and VM change credentials | A run's plan and stop under `runs/` | List the plan's and the stop's keys, and read the plan, for the window's check |
+| The approved drill role and live's drill job's role | A run's plan and stop under `runs/`, and `leases/accounts/` | Read, for the window's check |
 | The VM change credential on paper and live, and the apply credential on shadow, in a rollback the owner overrides for an emergency | Each account's switch in its environment, `accounts/<account>/switch.json` | Write, which pulls it, as a new version each time, never delete |
 | The same credentials, in that rollback | `journal/` | Read, and create the journal entry of the kill switch pull that rollback makes, only with `If-None-Match` at the next number |
 | The approved drill role, on live, in a drill that pulls the switch | The live account's switch, `accounts/<account>/switch.json` | Create, only with `If-None-Match` and a body that carries its run's id and its UTC time. Read, because a drill refuses to start while the switch is already set, and because S3 needs it for a [conditional delete](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html). Delete, only with `If-Match` on the tag its own create returned, and never a version. The role holds nothing else in the bucket beyond the window's reads and the journal grant below |
@@ -1018,6 +1019,14 @@ Such an apply checks the window at its start and again just before its first cha
 
 No outside status plays the part AWS's refresh status plays for a refresh. So a runner that still acts after GitHub has marked its job ended is caught only by that page.
 
+`infra/ci/apply_window.py`, the window's check, guards more than this list. It refuses every change outside the window except three kinds, because a resource it does not know cannot be shown not to reach execution:
+
+- the session-ready check;
+- the queues and rules of every worker but execution;
+- shadow's VM, its network and its image build, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window for the refresh.
+
+The price is that every hand apply of a bootstrap, and every change to the VM's network or a role no worker uses, waits for the window too. Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) writes the bound, each one needs the owner's override, as [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) says.
+
 ###### What a job reads to find the window
 
 A job that cannot read whether a session is open, or cannot work out the next start, counts as outside the window and alarms.
@@ -1032,7 +1041,7 @@ The host's timer starts a session's supervisor at a time known in advance, as th
 
 A session is open while its run's plan exists, its stop does not and the run's end has not passed by design.md's margin. The run's end is the later of its close and its plan's last ping-only entry, so a weekday market holiday's run, which has no close, counts as open until its ping has passed by that margin. That margin runs past the host's timer, and past the hour the supervisor waits beyond each item before it ends with exit code 4, so a run still reading the day's fills or still waiting counts as open, as [What a lease is and when it is held](../design.md#rule-9-what-a-lease-is-and-when-it-is-held) says.
 
-`infra/ci/apply_window.py`, the window's check, reads that margin as half an hour past the later of the stop timer's firing and an hour past the run's end. It also counts a run as open from the start timer's firing on its day, before its plan exists, because the supervisor writes the plan only after the timer starts it, and an apply that began in that gap would otherwise find no session.
+`infra/ci/apply_window.py`, the window's check, reads that margin as half an hour past the later of the stop timer's firing and an hour past the run's end. It also counts a run as open from the start timer's firing on its day, before its plan exists, because the supervisor writes the plan only after the timer starts it, and an apply that began in that gap would otherwise find no session. The price is that on a weekday the window stays closed from the start timer's firing until half an hour past the stop timer's, even where the environment's host does not run.
 
 ###### What a session checks before it starts
 
@@ -1083,7 +1092,7 @@ After a rollback, the template's newest version holds the new image while the gr
 
 An apply that finds itself outside the window changes nothing, in its whole plan. It alarms that the image did not roll out, naming the open session or the next start it found.
 
-The apply then waits for the next window and runs again from its first step, as a merge's apply that touches execution does under [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault). So nobody has to start it again. Until it runs, the scheduled drift check reports the new launch template version as a difference from the code.
+The apply then waits for the next window and runs again from its first step, as a merge's apply that touches execution does under [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault). So nobody has to start it again. Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds that wait, `infra/ci/apply_window.py` fails the job instead, and the owner runs it again under the override, as [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) says. Until it runs, the scheduled drift check reports the new launch template version as a difference from the code.
 
 ##### How many VMs a refresh replaces at a time
 
