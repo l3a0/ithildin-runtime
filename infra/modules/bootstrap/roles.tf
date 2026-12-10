@@ -454,8 +454,8 @@ locals {
       local.reads_runs,
       local.refuse_monitoring_pages,
       {
-        # Its stages' blobs, the broker's pages included, and a run's takeovers and switch
-        # captures.
+        # Its stages' blobs, the broker's pages included, a run's takeovers and switch
+        # captures, and each instance's boot and start records.
         Sid      = "CreateItsStagesBlobs"
         Effect   = "Allow"
         Action   = ["s3:PutObject"]

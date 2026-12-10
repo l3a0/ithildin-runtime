@@ -111,6 +111,7 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.core.broker_step import site_step
+from ithildinruntime.core.strategy import StrategyConfig
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.alarms import (
     KEY_UNREADABLE,
@@ -543,39 +544,53 @@ class ExecutionWorker:
 
     def _start(self, loop: ReceiveLoop, ending: threading.Event) -> None:
         """Run the start's lookups once the loop has started, and page any fault they meet."""
-        while not loop.wait_started(1.0):
-            if ending.is_set():
-                return
-        if ending.is_set():
-            return
-        try:
-            faults = self.start(ending.is_set, ending.wait)
-        except Exception as error:
-            # Its traceback goes to the host's journal, each line behind a mark, as the kill
-            # switch's does, since a page carries no error's own words.
-            told = "".join(traceback.format_exception(error))
-            sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
-            faults = (
-                f"the start raised {error_name(error)}, whose traceback is in the host's "
-                "journal, under execution's unit",
-            )
-        if not faults:
-            return
-        self.account.alarm(
-            START_FAULT(
-                f"execution's start did not finish looking up what an earlier session left "
-                f"unsettled, or taking over a send stage whose runner is gone: "
-                f"{'; '.join(faults)}. An order it did not settle stays as the journal holds it, "
-                "and the supervisor halts the run naming it once its bound passes. A stage it "
-                "did not take over may hold a leg resting unhedged, so look the decision's legs "
-                "up at the broker's site. "
-                f"The owner's step: {self._owner_step}"
-            ),
-            lambda: None,
-        )
+        _run_start(self.start, self.account, self._owner_step, loop, ending)
 
     def _settle(self) -> None:
         _settle(self.account, self._name, self._owner_step)
+
+
+def _run_start(
+    start: StartSettle,
+    account: Account,
+    owner_step: str,
+    loop: ReceiveLoop,
+    ending: threading.Event,
+) -> None:
+    """Run a start's lookups and takeovers once the loop has started, and page any fault.
+
+    Both `ExecutionWorker` and a halted `SwitchWorker` run it, so the rule lives once.
+    """
+    while not loop.wait_started(1.0):
+        if ending.is_set():
+            return
+    if ending.is_set():
+        return
+    try:
+        faults = start(ending.is_set, ending.wait)
+    except Exception as error:
+        # Its traceback goes to the host's journal, each line behind a mark, as the kill
+        # switch's does, since a page carries no error's own words.
+        told = "".join(traceback.format_exception(error))
+        sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
+        faults = (
+            f"the start raised {error_name(error)}, whose traceback is in the host's "
+            "journal, under execution's unit",
+        )
+    if not faults:
+        return
+    account.alarm(
+        START_FAULT(
+            f"execution's start did not finish looking up what an earlier session left "
+            f"unsettled, or taking over a send stage whose runner is gone: "
+            f"{'; '.join(faults)}. An order it did not settle stays as the journal holds it, "
+            "and the supervisor halts the run naming it once its bound passes. A stage it "
+            "did not take over may hold a leg resting unhedged, so look the decision's legs "
+            "up at the broker's site. "
+            f"The owner's step: {owner_step}"
+        ),
+        lambda: None,
+    )
 
 
 class SwitchWorker:
@@ -595,11 +610,20 @@ class SwitchWorker:
        `runtime.deployment.strategy_hashes` gives them: each file's own
        SHA-256, or the SHA-256 of no bytes where it cannot be read.
 
-    Nothing runs beside the loop. The send stage's claim, its takeover, its
-    sync thread and its lookups belong to a send stage, and none is built.
-    The start's lookups of what an earlier session left are left out too,
+    The send stage's claim, its sync thread and its lookups belong to a send
+    stage, and none is built. Where the deployment's files do not load, the
+    start's lookups of what an earlier session left are left out too,
     because the supervisor that would page an order they leave unsettled is
-    down as well. The pass's own lookup of each order in doubt still runs.
+    down as well, so nothing runs beside the loop. The pass's own lookup of
+    each order in doubt still runs.
+
+    A start halted past its restarts, `runtime.restarts` says, passes
+    `settles`. Its supervisor runs, and a send stage whose result is already
+    stored, whose runner is gone, may hold an accepted leg whose partner was
+    not accepted, which only a start reaches. So it runs the start's lookups
+    and takeover, as `ExecutionWorker` does, beside the loop once it serves
+    the kill switch, and starts no step once the loop has ended. The takeover
+    sends no new order, and its only cancel keeps a pair whole.
     """
 
     def __init__(
@@ -623,6 +647,9 @@ class SwitchWorker:
         closed: bool,
         key: Callable[[], str] | None = None,
         runner: Runner | None = None,
+        settles: bool = False,
+        stops: Path | None = None,
+        strategies: tuple[StrategyConfig, ...] | None = None,
     ) -> None:
         self._owner_step = storage.owner_step
         self._name = account
@@ -668,6 +695,26 @@ class SwitchWorker:
             config_hashes=dict(hashes),
             closed=closed,
         )
+        # A halted start's lookups and takeovers, over the switch's broker, as execution's own.
+        self.start = (
+            StartSettle(
+                self.account,
+                _lenient(brokers),
+                storage,
+                clock,
+                decisions=decisions,
+                day=_run_day(mode, run),
+                deployment=deployment,
+                run=run,
+                release=release,
+                config_hashes=dict(hashes),
+                runner=runner,
+                stops=stops,
+                strategies=strategies,
+            )
+            if settles
+            else None
+        )
 
     @property
     def kept(self) -> Kept:
@@ -675,10 +722,23 @@ class SwitchWorker:
         return _kept(self.switch)
 
     def run(self, loop: ReceiveLoop) -> None:
-        """Run the loop to its end, then store what the journal still lacks, as execution does."""
+        """Run the loop to its end, then store what the journal still lacks, as execution does.
+
+        Where the start is built, it runs on a thread of its own once the loop
+        serves the kill switch, and starts no step once the loop has ended.
+        """
+        ending = threading.Event()
+        if self.start is not None:
+            threading.Thread(
+                target=_run_start,
+                args=(self.start, self.account, self._owner_step, loop, ending),
+                name="execution-start",
+                daemon=True,
+            ).start()
         try:
             loop.run()
         finally:
+            ending.set()
             _settle(self.account, self._name, self._owner_step)
 
 
@@ -715,8 +775,8 @@ def _account(
 ) -> Account:
     """One execution process's `Account`, which both workers build the same way.
 
-    `SwitchWorker` passes no `breakers`, since its pass alone runs and no
-    breaker refuses the kill switch.
+    `SwitchWorker` passes no `breakers`, since it sends no new order and no
+    breaker refuses the kill switch's pass or a start's cancel.
     """
     return Account(
         store=store,

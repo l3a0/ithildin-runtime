@@ -66,7 +66,14 @@ from __future__ import annotations
 
 from .records import Mode, OrderIntent
 
-__all__ = ["NO_SITE", "leg_name", "pair_step", "pulled_step", "site_step"]
+__all__ = ["CONSOLE_STEP", "NO_SITE", "leg_name", "pair_step", "pulled_step", "site_step"]
+
+# The step a page gives a person where no instance of execution serves cancels: the kill
+# switch's own pages, and the host's page on an execution unit that serves nothing.
+CONSOLE_STEP = (
+    "Cancel each order still open in the account at the broker's own site, and leave the "
+    "kill switch pulled"
+)
 
 # The step a page gives on shadow in place of one at the broker's site.
 NO_SITE = (

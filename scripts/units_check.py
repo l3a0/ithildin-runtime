@@ -41,10 +41,17 @@ Then it checks, in order, and stops at the first that fails.
    restarts and once at its limit. A stop record is written for each stop, root's
    and readable by the worker's group alone. Its other instance runs, so the
    component's restart cap halts nothing.
-6. Execution, which has no start limit, is crashed as many times and still runs.
-   Each start hands its container the VM, its name, its systemd invocation and
-   its restart count, and each crash leaves a stop record naming that
-   invocation, which says the container is removed.
+6. Execution, which has no start limit, is crashed until its restart delay
+   stops at 30 seconds, and still runs. Each start hands its container the VM,
+   its name, its systemd invocation and its restart count, and each crash
+   leaves a stop record naming that invocation, which says the container is
+   removed. Each start stores its record once it serves the kill switch. The
+   starts at 2 and 3 restarts come up trading, and every one past 3 comes up
+   halted, the first of them with its page in the journal. A halted start
+   that fails pages the step at the broker.
+   The owner's step on the VM, `systemctl reset-failed` then `systemctl
+   restart`, brings it back trading, and a clean exit by `docker stop` brings
+   it back trading with its count one higher.
 7. A supervised restart: the supervisor is crashed, its unit restarts it under
    its cap, and the store holds two start records of one boot.
 8. A worker whose settings are broken ends with 2, is not restarted, and its
@@ -642,22 +649,95 @@ def runner_facts(container: str) -> dict[str, str]:
     return {name: pairs.get(name, "") for name in names}
 
 
-def execution_keeps_on() -> None:
+# Execution's written number, past which a start comes up halted, from runtime/units.py.
+HALTED_PAST = 3
+# Its maximum restart delay, in seconds, from runtime/units.py.
+MAX_DELAY = 30.0
+_SPAN = {"us": 1e-6, "ms": 1e-3, "s": 1.0, "min": 60.0, "h": 3600.0}
+
+
+def seconds_of(span: str) -> float:
+    """A span as systemd prints one, such as `6.694s` or `1min 30s`, in seconds."""
+    total = 0.0
+    for part in span.split():
+        number = part.rstrip("abcdefghijklmnopqrstuvwxyz")
+        unit = part[len(number) :]
+        if not number or unit not in _SPAN:
+            raise CheckFailed(f"systemd gave a span this does not read: {span!r}")
+        total += float(number) * _SPAN[unit]
+    return total
+
+
+def starts_of(container: str) -> list[dict[str, object]]:
+    """The records of each start of `container` in the run, oldest first."""
+    folder = STORE / "runs" / "ci" / the_run() / "execution" / "instances" / container / "starts"
+    return [json.loads(path.read_text()) for path in sorted(folder.glob("*.json"))]
+
+
+def next_start(container: str, known: int) -> dict[str, object]:
+    """The record of the start after the `known` ones, once that start serves the kill switch."""
+    wait(
+        f"start {known + 1} of {container} to record itself",
+        lambda: len(starts_of(container)) > known,
+        120,
+    )
+    return starts_of(container)[known]
+
+
+def execution_halts_past_its_restarts(push: PushServer) -> None:
+    """Rules 6 to 8 of #649 under real systemd, on execution@1.
+
+    1. Crashes 1 to 4: each start is handed its runner, the starts one below the
+       written number and at it come up trading, and the start after crash 4 comes
+       up halted, pages, and serves the kill switch, which its record says.
+    2. Its unit keeps restarting it, and the delay grows to 30 seconds and no more.
+    3. A halted start that fails pages the step at the broker.
+    4. The owner's step on the VM brings it back trading.
+    5. A clean exit brings it back trading with its count one higher.
+    """
     unit, container = "ithildin-execution@1.service", "ithildin-execution-1"
-    for crashed in range(1, 5):
-        wait(f"{container} to run", lambda: running(container), 90)
+    known = 0
+    delays: list[float] = []
+    crashed = 0
+    while True:
+        wait(f"{container} to run", lambda: running(container), 120)
         facts = runner_facts(container)
         expected = {
             "ITHILDIN_VM": VM,
             "ITHILDIN_CONTAINER": container,
-            "ITHILDIN_RESTARTS": str(crashed - 1),
+            "ITHILDIN_RESTARTS": str(crashed),
         }
         if any(facts[name] != value for name, value in expected.items()):
             raise CheckFailed(f"{container} was handed the wrong runner: {facts}")
         invocation = facts["INVOCATION_ID"]
         if len(invocation) != 32 or invocation != state_of(unit, "InvocationID"):
             raise CheckFailed(f"{container}'s invocation is not its unit's: {facts}")
+        record = next_start(container, known)
+        known += 1
+        halted = crashed > HALTED_PAST
+        if record.get("count") != crashed or (record.get("halted") is not None) is not halted:
+            raise CheckFailed(f"start {crashed} of {container} recorded {record}")
+        if record.get("unit_time") is not True:
+            raise CheckFailed(f"start {crashed} of {container} was handed no start time: {record}")
+        say(
+            f"   start after {restarts(crashed)}: {'halted' if halted else 'trading'}, serving "
+            f"the kill switch from {record['started_at']} at {record['serving_at']}"
+        )
+        if halted and crashed == HALTED_PAST + 1:
+            wait(
+                f"{container}'s halted page in its journal",
+                lambda: all(
+                    words in sh("journalctl", f"--unit={unit}", "--no-pager", check=False).stdout
+                    for words in ("command.execution-halted", "came up halted")
+                ),
+                30,
+            )
+        if crashed > HALTED_PAST and delays and delays[-1] >= MAX_DELAY:
+            break
+        if crashed > 12:
+            raise CheckFailed(f"execution@1's delay never reached {MAX_DELAY:g}s: {delays}")
         crash(container)
+        crashed += 1
         wait(
             f"restart {crashed} of execution@1",
             lambda n=crashed: state(unit)["NRestarts"] == str(n),
@@ -665,16 +745,54 @@ def execution_keeps_on() -> None:
         )
         if state(unit)["ActiveState"] == "failed":
             raise CheckFailed(f"execution@1 failed after {crashed} crashes")
+        # The stop's record is written by the unit's ExecStopPost, which has run once
+        # systemd counts the restart.
         records = [r for r in stop_records(unit) if r.get("invocation") == invocation]
         if len(records) != 1 or records[0].get("removed") is not True:
             raise CheckFailed(
                 f"execution@1's stop of {invocation} left no removed record: {records}"
             )
+        delays.append(seconds_of(state_of(unit, "RestartUSecNext")))
+    if max(delays) > MAX_DELAY or delays != sorted(delays):
+        raise CheckFailed(f"execution@1's delays did not grow to {MAX_DELAY:g}s and stop: {delays}")
+    say(f"   the delay after each restart grew to {MAX_DELAY:g}s and stopped: {delays}")
+    # A halted start that fails pages the step at the broker, which caps.toml words for ci.
+    console = host_caps()["console"]
+    wait(
+        "the page that a halted start failed, naming the step at the broker",
+        lambda: any(
+            "ithildin-execution@1.service" in p["title"]
+            and f"past its limit of {HALTED_PAST} restarts" in p["body"]
+            and p["body"].endswith(f"{console}.")
+            for p in push.pages
+        ),
+        120,
+    )
+    # The owner's step on the VM, which the halted page gives.
+    sh("systemctl", "reset-failed", unit)
+    sh("systemctl", "restart", unit)
+    record = next_start(container, known)
+    known += 1
+    if record.get("halted") is not None or record.get("count") != 0:
+        raise CheckFailed(f"execution@1 after the owner's step recorded {record}")
+    # A clean exit restarts it too, and counts.
+    sh("docker", "stop", container)
+    wait("execution@1's restart after its clean exit", lambda: state(unit)["NRestarts"] == "1", 120)
+    record = next_start(container, known)
+    if record.get("halted") is not None or record.get("count") != 1:
+        raise CheckFailed(f"execution@1 after a clean exit recorded {record}")
     wait("execution@1 to run again", lambda: active(unit) and running(container), 120)
     say(
-        "6. execution@1 crashed 4 times, past every other unit's cap, and still runs, "
-        "and each stop record names its start and says its container is removed"
+        f"6. execution@1 came up trading at {restarts(HALTED_PAST)} and halted past it, its "
+        f"delay stopped at {MAX_DELAY:g}s, the failed halted start paged the step at the broker, "
+        "and the owner's step and a clean exit brought it back trading"
     )
+
+
+def host_caps() -> dict[str, object]:
+    import tomllib
+
+    return tomllib.loads((ROOT / "host" / "ci" / "caps.toml").read_text())
 
 
 def supervised_restart() -> None:
@@ -878,7 +996,7 @@ def main() -> int:
         lambda: data_asks_the_time(servers),
         watchdog_kills_a_frozen_worker,
         lambda: cap_fails_the_unit(push),
-        execution_keeps_on,
+        lambda: execution_halts_past_its_restarts(push),
         supervised_restart,
         lambda: a_setting_stops_a_worker_and_pages(push),
         systemd_restarts_a_frozen_watchdog,
