@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import io
 import json
+import os
 import re
 import shutil
 from collections.abc import Callable
@@ -632,6 +633,23 @@ def test_the_plan_and_the_release_file_name_the_release(world: World) -> None:
         [DECIDED[TODAY]],
     )
     assert (world.root / "local" / "release").read_text() == f"{RELEASE}\n{TODAY}\nboot-a\n"
+
+
+def test_a_second_start_on_this_boot_writes_the_release_file_again(world: World) -> None:
+    """A restart that finds its own plan stored still rewrites the file, so its time moves.
+
+    The runbook's check that a start succeeded after a strategy file did not load reads
+    the file's modification time, and a start that fails leaves the earlier file.
+    """
+    world.opened()
+    world.ran()
+    world.results()
+    world.supervisor().run(TODAY)
+    released = world.root / "local" / "release"
+    os.utime(released, ns=(0, 0))
+    world.supervisor().run(TODAY)
+    assert released.read_text() == f"{RELEASE}\n{TODAY}\nboot-a\n"
+    assert released.stat().st_mtime_ns > 0
 
 
 def test_another_plan_already_stored_ends_the_start_and_starts_no_worker(world: World) -> None:
