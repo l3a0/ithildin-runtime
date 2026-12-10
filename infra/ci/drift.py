@@ -24,7 +24,8 @@ write only its own report and its two metrics. A run does five things.
    replaced by `[…]`, its action and the names of its changed attributes, any VM group or
    VM off the newest version, and any lock older than `LOCK_AGE`. No change row holds an
    attribute's value. A run that fails also writes the last 40 lines of the failing tool's
-   error as the tool printed them, which can name an ARN or an account.
+   output or error as the tool printed them, or of the traceback where a tool's answer could
+   not be read, which can name an ARN or an account.
 5. Only once it compared every root does it send `Ran`, which the silent alarm counts. It
    sends `Differences`, the number of differences found outside an apply of the root they
    sit in, which the found
@@ -343,7 +344,10 @@ def compare(
         except UNREADABLE as error:
             raise NoResult(f"{root.name}: its lock's age could not be read", lock.stdout) from error
         if age > LOCK_AGE:
-            stale = f"{root.name}: its state has been locked since {taken:%Y-%m-%dT%H:%MZ}"
+            stale = (
+                f"{root.name}: its state has been locked since {taken:%Y-%m-%dT%H:%MZ}, "
+                f"by the lock {root.key}.tflock of the root in {root.folder}"
+            )
     plan = scratch / f"{root.name}.tfplan"
     done = call(
         [
@@ -516,11 +520,13 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
         return Outcome(
             NO_RESULT, f"no result: the report or a metric could not be written, {error.args[0]}"
         )
-    except UNREADABLE as error:
+    except ValueError as error:
+        # The check reads nothing from these answers but whether they parse, so ValueError
+        # is the only error one can raise here.
         return Outcome(
             NO_RESULT,
-            "no result: the report or a metric could not be written, "
-            f"its answer could not be read, {type(error).__name__}",
+            "no result: a report or metric call answered, "
+            f"but its answer could not be read, {type(error).__name__}",
         )
     if not complete:
         return Outcome(

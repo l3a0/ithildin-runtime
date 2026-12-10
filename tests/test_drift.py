@@ -515,6 +515,16 @@ def test_a_lock_whose_time_cannot_be_read_is_no_result(when, tmp_path) -> None:
     )
 
 
+def _assert_traceback_follows(report: list[str], start: str, error: str) -> None:
+    """The report holds the traceback right after its no-result line, ending on the error."""
+    at = next(i for i, line in enumerate(report) if line.startswith(f"No result: {start}"))
+    after = report[at + 1 :]
+    assert after[0] == "  Traceback (most recent call last):"
+    end = next(i for i, line in enumerate(after) if f"{error}:" in line)
+    assert 0 < end < 40
+    assert all(line.startswith("  ") for line in after[: end + 1])
+
+
 def _garbled(fake: Fake, verb: str, answer: str):
     """The fake, but answering `answer` to every call whose arguments hold `verb`."""
 
@@ -547,6 +557,7 @@ def test_an_answer_that_cannot_be_read_is_no_result(verb, answer, root, error, t
         f"{root}: a tool's answer could not be read, {error}"
     )
     assert f"No result: {root}: a tool's answer could not be read, {error}" in fake.report
+    _assert_traceback_follows(fake.report, f"{root}: a tool's answer", error)
 
 
 @pytest.mark.parametrize("verb", ["create-log-stream", "put-log-events", "put-metric-data"])
@@ -556,8 +567,8 @@ def test_a_report_or_metric_answer_that_cannot_be_read_is_no_result(verb, tmp_pa
     assert outcome.status == drift.NO_RESULT
     assert "Ran" not in fake.metrics
     assert outcome.summary == (
-        "no result: the report or a metric could not be written, "
-        "its answer could not be read, JSONDecodeError"
+        "no result: a report or metric call answered, "
+        "but its answer could not be read, JSONDecodeError"
     )
 
 
@@ -574,7 +585,10 @@ def test_a_lock_older_than_any_apply_is_a_difference(tmp_path) -> None:
     outcome = _check("shadow", fake, tmp_path)
     assert outcome.status == drift.FOUND
     assert fake.metrics == {"Differences": 2, "Ran": 1}
-    assert "  bucket: its state has been locked since 2026-01-01T10:00Z" in fake.report
+    assert (
+        "  bucket: its state has been locked since 2026-01-01T10:00Z, "
+        "by the lock bucket/terraform.tfstate.tflock of the root in infra/shadow/bucket"
+    ) in fake.report
 
 
 @pytest.mark.parametrize(
@@ -670,8 +684,15 @@ def test_a_failed_read_of_githubs_runs_is_no_result(tmp_path) -> None:
     assert not [a for a, _ in fake.calls if a[0] == "tofu"]
 
 
-@pytest.mark.parametrize("answer", ["<html>", "[]", '{"workflow_runs": [{}]}'])
-def test_an_answer_from_github_that_cannot_be_read_is_no_result(answer, tmp_path) -> None:
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [
+        ("<html>", "JSONDecodeError"),
+        ("[]", "AttributeError"),
+        ('{"workflow_runs": [{}]}', "KeyError"),
+    ],
+)
+def test_an_answer_from_github_that_cannot_be_read_is_no_result(answer, error, tmp_path) -> None:
     fake = Fake()
     outcome = drift.check("test", GIVEN, tmp_path, _garbled(fake, "api", answer))
     assert outcome.status == drift.NO_RESULT
@@ -680,6 +701,7 @@ def test_an_answer_from_github_that_cannot_be_read_is_no_result(answer, tmp_path
         "no result: compared 0 of 2 roots. "
         "GitHub's answer on the runs of infra.yml could not be read"
     )
+    _assert_traceback_follows(fake.report, "GitHub's answer", error)
 
 
 @pytest.mark.parametrize("missing", sorted(drift.INPUTS))
