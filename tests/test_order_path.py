@@ -622,7 +622,7 @@ def test_2_report_is_called_between_every_two_store_calls_of_a_send() -> None:
     world = World()
     told: list[str] = []
     world.store.before = lambda n, op, key: told.append(key)
-    path = world.account().path(world.broker, lambda: told.append("report"))
+    path = world.account().path(world.broker, lambda: told.append("report"), clocks=world.clocks)
     path.send(ID)
     pairs = zip(told, told[1:], strict=False)
     silent = [(a, b) for a, b in pairs if "report" not in (a, b)]
@@ -638,7 +638,7 @@ def test_2_report_is_called_after_each_append_and_each_broker_call() -> None:
     told: list[str] = []
     world.store.before = lambda n, op, key: told.append("call")
     world.store.after = lambda n, op, key: told.append(op) if op == "create" else None
-    path = world.account().path(world.broker, lambda: told.append("report"))
+    path = world.account().path(world.broker, lambda: told.append("report"), clocks=world.clocks)
 
     def answer(intent: OrderIntent, number: int) -> Ack:
         told.append("submit")

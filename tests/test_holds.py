@@ -356,7 +356,7 @@ def aging_at(made: SendWorld, call: int) -> None:
     The first is the check before the `sending` entry, and the second the last check
     before the broker call, after the `sending` entry stands.
     """
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     real, seen = path._before, []
 
     def before(name, last):
@@ -367,7 +367,7 @@ def aging_at(made: SendWorld, call: int) -> None:
         return real(name, last)
 
     path._before = before  # type: ignore[method-assign]
-    made.account.path = lambda *a: path  # type: ignore[method-assign]
+    made.account.path = lambda *a, **k: path  # type: ignore[method-assign]
 
 
 @pytest.mark.parametrize("call", [1, 2], ids=["before-sending", "last-checks"])
@@ -410,7 +410,7 @@ def test_on_live_a_deadline_the_quotes_age_set_holds_the_account(aged: bool) -> 
     at = early(DAYS[1])
     made.ready(at, {CHAN: {GLD: 3, USO: 0}})
     made.clock.at = at
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     real = path._renew
 
     def renew(tries):
@@ -421,7 +421,7 @@ def test_on_live_a_deadline_the_quotes_age_set_holds_the_account(aged: bool) -> 
         return found
 
     path._renew = renew  # type: ignore[method-assign]
-    made.account.path = lambda *a: path  # type: ignore[method-assign]
+    made.account.path = lambda *a, **k: path  # type: ignore[method-assign]
     result = made.send_attempt()
     assert result.halt is not None
     assert "were not all read in one pass by the deadline" in result.halt.reason
@@ -446,7 +446,7 @@ def test_on_live_a_last_moment_no_quote_set_holds_nothing(call: int) -> None:
     at = early(DAYS[1])
     made.ready(at, {CHAN: {GLD: 3, USO: 0}})
     made.clock.at = at
-    path = made.account.path(made.broker(), lambda: None)
+    path = made.path()
     real, seen = path._before, []
 
     def before(name, last):
@@ -457,7 +457,7 @@ def test_on_live_a_last_moment_no_quote_set_holds_nothing(call: int) -> None:
         return real(name, last)
 
     path._before = before  # type: ignore[method-assign]
-    made.account.path = lambda *a: path  # type: ignore[method-assign]
+    made.account.path = lambda *a, **k: path  # type: ignore[method-assign]
     result = made.send_attempt()
     assert result.halt is not None and "may go out until" in result.halt.reason
     assert "held" not in result.halt.reason and "quote_aged" not in result.halt.reason

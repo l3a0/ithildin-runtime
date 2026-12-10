@@ -12,6 +12,7 @@ from decimal import Decimal
 
 from ithildinruntime.core import OrderRecord, OrderState
 from ithildinruntime.execution.order_path import OrderPath
+from tests.support.broker_clocks import Clocks
 from tests.support.fake_broker import FakeBroker
 
 __all__ = [
@@ -29,7 +30,8 @@ class BrokenPath(OrderPath):
     def __init__(self, shared, broker, report) -> None:
         if type(broker) is not FakeBroker:
             raise TypeError("a broken path reaches a fake broker alone")
-        super().__init__(shared, broker, report)
+        # Each read of the broker's clock is kept apart, since these paths test other refusals.
+        super().__init__(shared, broker, report, clocks=Clocks())
 
 
 class UnapprovedPath(BrokenPath):

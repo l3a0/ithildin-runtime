@@ -22,6 +22,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Work on shadow's VM](#work-on-shadows-vm)
   - [Drill shadow before paper's gate](#drill-shadow-before-papers-gate)
   - [Send paper's first order](#send-papers-first-order)
+  - [Read the broker's clock offsets on paper](#read-the-brokers-clock-offsets-on-paper)
   - [Publish the runtime's image](#publish-the-runtimes-image)
   - [Deploy each merge to shadow](#deploy-each-merge-to-shadow)
 
@@ -501,6 +502,21 @@ A halt on the machine's clock is one decision's on shadow and paper, and the nex
 Replacing the VM drops the dead-man check's withhold after a refused push, so the reads [What each reason of a withheld ping asks](halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) lists come first. Each step but waiting is taken between sessions, because nothing on slice 1's one VM serves a cancel or the kill switch while it is replaced. [Roll a release back during a session](#roll-a-release-back-during-a-session) says how that one is taken inside a session, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) has still to say how the other two are and who ends a VM.
 
 [The time servers](architecture/03-context-and-scope.md#the-time-servers) says how each reason comes about.
+
+#### What to do about a halt on the broker's clock
+
+A halt whose reason says `the broker's clock read` stopped one order before it went, because the broker's time fell more than 2 seconds outside the platform's send and receive times. The order is journaled `Abandoned`, the orders after it in the plan are not sent, and no hold is written, so on shadow and paper the next decision reads the broker's clock again and needs no command. The cancel that keeps a pair whole and the kill switch still go out. [The broker's clock before each new order](architecture/06-runtime.md#the-brokers-clock-before-each-new-order) says why.
+
+The reason names the broker's time, the platform's time when it asked, how long the answer took and the key the read is stored at. Read the VM's `CLOCK` lines next, as step 8 of [Drill shadow before paper's gate](#drill-shadow-before-papers-gate) reads them, because the time servers tell which of the two clocks is wrong.
+
+**Table:** The owner's step where a halt on the broker's clock repeats
+
+| What the reason and the time servers say | Step |
+| --- | --- |
+| The broker's time is `ahead of` or `behind` the platform's, and the time servers hold the VM's clock within its bound | The broker's clock, or the path to it, is off, which nothing on the platform can fix. Tell the owner, who reads the broker's status page. Each decision halts before its first order until the broker's clock agrees again, so nothing needs switching off |
+| The broker's time is off, and the time servers show the VM's clock past its bound too | Take the step [What to do about a halt on the clock](#what-to-do-about-a-halt-on-the-clock) gives, since the VM's clock is the one that is wrong |
+| `the read of the broker's clock failed` | The broker did not answer. Take the step of the row `A breaker opened on the broker or the store` in [Alarms on the order path](halts-and-drills.md#alarms-on-the-order-path) where the breaker opened, and otherwise let the next decision read again |
+| `the read of the broker's clock was not stored` | The store refused the read. Take the step of the row in [Alarms on storage and backups](halts-and-drills.md#alarms-on-storage-and-backups) that the store's own page names |
 
 #### What to do away from a computer
 
@@ -2975,6 +2991,24 @@ Release looks each order still unsettled up at Alpaca first, sends nothing, and 
 #### Rolling paper back after a run
 
 A release from before the contract-suite run halts every fold of a journal that holds a `suite` or `suite_end` entry, because it cannot read either kind. So once a run is journaled, roll paper back only to a release that contains this command, as [Rule 6: a rollback is a pin to an earlier digest](architecture/07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) says.
+
+### Read the broker's clock offsets on paper
+
+Each new order on paper first reads Alpaca's clock and records how far it was from the platform's, as [The broker's clock before each new order](architecture/06-runtime.md#the-brokers-clock-before-each-new-order) says. The tolerance is 2 seconds, and nothing yet has measured how close paper's offsets come to it. So before the step that leaves paper, read every offset paper recorded and post the largest and the spread on [#658](https://github.com/l3a0/ithildin-runtime/issues/658). A largest offset past 1 second, half the tolerance, goes to the owner as a change to a limit.
+
+1. **Copy paper's reads** into an empty folder, in a tab holding paper's keys, as [Reach the paper account](#reach-the-paper-account) says. Each read is one file named `clock-<order>-<n>.json` under its decision's send stage.
+
+   ```bash
+   aws s3 cp --profile ithildin-paper --region us-east-1 --recursive s3://ithildin-runtime-paper/runs/paper/ clock-reads/ --exclude '*' --include '*/execution/send/clock-*.json'
+   ```
+
+2. **Print the count, the largest offset by size and the spread**, in microseconds. A positive offset means Alpaca's clock was ahead.
+
+   ```bash
+   find clock-reads -name 'clock-*.json' -exec cat {} + | jq -s '[.[].body.entries[0].offset_us] | {reads: length, largest: (map(if . < 0 then -. else . end) | max), lowest: min, highest: max, spread: (max - min)}'
+   ```
+
+3. **Post the five figures on [#658](https://github.com/l3a0/ithildin-runtime/issues/658)**, with the first and last session they cover. Where `largest` is past 1000000, say so in the comment, so the owner rules on the tolerance before paper is left.
 
 ### Publish the runtime's image
 
