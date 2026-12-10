@@ -36,10 +36,10 @@ none, because every release reads its `opening`.
 
 The check asks GitHub through the `gh` command, under the person's own login,
 and a GitHub that cannot answer refuses, because a write it let through could
-halt every fold of the account. The price is GitHub calls before every writing
-command, one more for each release still running, and a refusal while a session
-still runs an older release. A tool older than the journal halts on the newer
-kind when it views the journal, as any release does.
+halt every fold of the account. The price is one GitHub call for the kind and
+one for each release still running, and a refusal while a session still runs an
+older release. A tool older than the journal halts on the newer kind when it
+views the journal, as any release does.
 """
 
 from __future__ import annotations
