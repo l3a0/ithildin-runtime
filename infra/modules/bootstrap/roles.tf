@@ -290,8 +290,9 @@ locals {
     Resource = [local.bucket]
   }
 
-  # Rule 5 gives execution's and monitoring's roles alone the broker's pages under runs/,
-  # and monitoring's alone the claims and sent records of its pages.
+  # Rule 5 gives execution's and monitoring's roles alone the broker's pages under runs/, the
+  # account's settings among them, and monitoring's alone the claims and sent records of its
+  # pages.
   refuse_broker_pages = {
     Sid    = "RefuseTheBrokersPages"
     Effect = "Deny"
@@ -299,9 +300,13 @@ locals {
     Resource = [
       "${local.runs}/*/execution/recover/account.json",
       "${local.runs}/*/execution/recover/account.attempt-*.json",
+      "${local.runs}/*/execution/recover/settings.json",
+      "${local.runs}/*/execution/recover/settings.attempt-*.json",
       "${local.runs}/*/execution/send/broker-read-*.json",
       "${local.runs}/*/execution/close/account.json",
       "${local.runs}/*/execution/close/account.attempt-*.json",
+      "${local.runs}/*/execution/close/settings.json",
+      "${local.runs}/*/execution/close/settings.attempt-*.json",
     ]
   }
   refuse_monitoring_pages = {
@@ -473,6 +478,16 @@ locals {
           "${local.bucket}/accounts/${local.account}/halts/*",
           "${local.bucket}/accounts/${local.account}/stop.json",
         ]
+      },
+      {
+        # The kill switch, which a pull for an order or fill the platform did not send
+        # creates, as execution/outside_pull.py says. The bucket refuses every runtime write
+        # without If-None-Match, so execution creates the switch where none stands and never
+        # writes over one, a person's pull included.
+        Sid      = "CreateTheKillSwitch"
+        Effect   = "Allow"
+        Action   = ["s3:PutObject"]
+        Resource = ["${local.bucket}/accounts/${local.account}/switch.json"]
       },
       ], var.simulated_broker ? [
       {

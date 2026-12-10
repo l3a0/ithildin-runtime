@@ -88,6 +88,7 @@ from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 
 from ithildinruntime.core import (
     READ_LIMIT,
+    AccountSettings,
     Ack,
     BrokerOrder,
     BrokerRecord,
@@ -112,7 +113,9 @@ from ithildinruntime.core import (
     error_name,
     exceeds_places,
     from_received,
+    is_broker_id,
     places,
+    setting_text,
 )
 
 __all__ = [
@@ -155,6 +158,9 @@ _CALLS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("DELETE", re.compile(r"/orders/[A-Za-z0-9%_-]+")),
     ("GET", re.compile(r"/positions")),
     ("GET", re.compile(r"/account")),
+    # #659's account check reads the configuration and never writes it, so `PATCH` stays refused.
+    ("GET", re.compile(r"/account/configurations")),
+    ("GET", re.compile(r"/wallets/whitelists")),
     ("GET", re.compile(r"/account/activities")),
     ("GET", re.compile(r"/account/activities/FILL")),
     ("GET", re.compile(r"/clock")),
@@ -732,6 +738,36 @@ class AlpacaBroker:
             raise BrokerUnavailable("account", Unreadable) from None
         return CashRead(cash, (page,), True)
 
+    def settings(self, account: CashRead) -> AccountSettings:
+        """The configuration and the whitelist, two requests, and the crypto status of `account`.
+
+        The crypto status is read from `account`'s own page, which `account()`
+        kept whole, so it costs no request. A configuration that is not an
+        object, and a whitelist that is not a list, are kept as none and left
+        to the check to judge. A page that is not JSON, or an account page with
+        no object, fails the read.
+        """
+        self._start()
+        configured = self._page("settings", "/account/configurations", None)
+        listed = self._page("settings", "/wallets/whitelists", None)
+        try:
+            page = _object(_json(account.received[0].body)) if account.received else None
+            if page is None:
+                raise Unreadable()
+            crypto = page.get("crypto_status")
+            answer = _json(configured.body)
+            rows = _json(listed.body)
+        except Unreadable:
+            raise BrokerUnavailable("settings", Unreadable) from None
+        configuration = (
+            {name: setting_text(value) for name, value in answer.items()}
+            if isinstance(answer, dict)
+            else None
+        )
+        whitelist = tuple(_entry_id(row) for row in rows) if isinstance(rows, list) else None
+        status = crypto if isinstance(crypto, str) or crypto is None else setting_text(crypto)
+        return AccountSettings(status, configuration, whitelist, (configured, listed), True)
+
     def fills(self, since: datetime) -> FillsRead:
         self._start()
         pages, whole = self._record_pages(
@@ -1007,6 +1043,12 @@ def _json(body: bytes) -> object:
         pass
     # Raised after the handler, so the decode error, which holds the body, is not chained.
     raise Unreadable()
+
+
+def _entry_id(row: object) -> str:
+    """A whitelisted address's entry by its id alone, or empty where the id cannot be read."""
+    found = row.get("id") if isinstance(row, dict) else None
+    return found if isinstance(found, str) and is_broker_id(found) else ""
 
 
 def _object(value: object) -> Mapping[str, object]:

@@ -1,0 +1,463 @@
+"""The session account check and the pull of the kill switch an outside order or fill owes (#659).
+
+The first half holds `execution/account_check.py`: each of the six differences
+its docstring lists halts, a read that matches every pin passes, and what a
+person reads names a setting or an entry's id and never a value. The second
+half holds `execution/outside_pull.py`: each unmatched order or fill pulls the
+kill switch once, creating it and never writing over one, and journals the
+pull under the login STS names.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from decimal import Decimal
+
+import pytest
+
+from ithildinruntime.core import (
+    ACCOUNT_SECTION,
+    CLOSE_STAGE,
+    RECOVER_SETTINGS_FORMAT,
+    SETTINGS_OUTPUT,
+    AccountSettings,
+    BrokerUnavailable,
+    FillsRead,
+    Halt,
+    StoreError,
+    SwitchEntry,
+    SwitchPull,
+    body_bytes,
+    caps_key,
+    kill_switch_key,
+    parse_account_pins,
+    read_body,
+    setting_text,
+)
+from ithildinruntime.core.holding import ACCOUNT_SETTINGS
+from ithildinruntime.execution.account_check import settings_differences
+from ithildinruntime.execution.alarms import OUTSIDE_PULL
+from ithildinruntime.execution.outside_pull import pull_name
+from ithildinruntime.journal import SwitchClearNamedEntry
+from ithildinruntime.runtime.loop import Item
+from tests.support.order_world import Kill, caps_blob
+from tests.support.recover_world import RecoverWorld, Waits
+from tests.support.sim_world import ACCOUNT, GLD, close_of
+from tests.test_close import MOC, traded
+from tests.test_close import stage as close_stage
+from tests.test_recover import DAYS, broker_fill, doctored, page, ready
+
+ARN = "arn:aws:iam::000000000000:role/ithildin-paper-execution"
+PINNED = {"no_shorting": True, "max_margin_multiplier": "1", "trade_confirm_email": "all"}
+PINS = {"crypto_status": ["INACTIVE"], "configuration": PINNED}
+ENTRY = "00000000-0000-4000-8000-000000000041"
+# A value no person may read, which a test plants where a setting's value goes.
+VALUE = "PA3VALUE0000"
+
+
+def read(
+    crypto: str | None = "INACTIVE",
+    configuration: dict[str, object] | None = None,
+    whitelist: tuple[str, ...] | None = (),
+) -> AccountSettings:
+    pairs = PINNED if configuration is None else configuration
+    texts = {name: setting_text(value) for name, value in pairs.items()}
+    return AccountSettings(crypto, texts, whitelist, page(), True)
+
+
+def pins(section: object = PINS):
+    blob = {"format": 1, "account": ACCOUNT, "limits": {}, ACCOUNT_SECTION: section}
+    return parse_account_pins(json.dumps(blob).encode(), ACCOUNT)
+
+
+# The pins
+
+
+def test_a_blob_with_no_section_pins_nothing() -> None:
+    blob = {"format": 1, "account": ACCOUNT, "limits": {}}
+    assert parse_account_pins(json.dumps(blob).encode(), ACCOUNT) is None
+
+
+def test_the_section_reads_each_setting_as_its_text() -> None:
+    found = pins()
+    assert found is not None
+    assert found.crypto == frozenset({"INACTIVE"})
+    assert found.configuration == {
+        "no_shorting": "true",
+        "max_margin_multiplier": '"1"',
+        "trade_confirm_email": '"all"',
+    }
+
+
+@pytest.mark.parametrize(
+    ("section", "said"),
+    [
+        (["a list"], "is no JSON object"),
+        ({"configuration": {}}, "holds no crypto_status"),
+        ({"crypto_status": ["ACTIVE"]}, "holds no configuration"),
+        (PINS | {"whitelist": []}, "holds 'whitelist', which this release does not read"),
+        (PINS | {"crypto_status": []}, "crypto_status is not a list of one or more"),
+        (PINS | {"crypto_status": ["A", "A"]}, "crypto_status is not a list of one or more"),
+        (PINS | {"crypto_status": "ACTIVE"}, "crypto_status is not a list of one or more"),
+        (PINS | {"crypto_status": [1]}, "crypto_status is not a list of one or more"),
+        (PINS | {"configuration": [VALUE]}, "configuration is no JSON object"),
+    ],
+)
+def test_a_section_of_another_shape_halts_naming_no_value(section, said) -> None:
+    with pytest.raises(Halt, match=said) as raised:
+        pins(section)
+    assert VALUE not in raised.value.reason
+
+
+@pytest.mark.parametrize(
+    ("one", "two", "same"),
+    [
+        (4, 4.0, True),
+        (4, Decimal("4.00"), True),
+        (4, "4", False),
+        (True, "true", False),
+        ({"b": 1, "a": 2}, {"a": 2, "b": 1}, True),
+        ([1, 2], [2, 1], False),
+        (None, "null", False),
+    ],
+)
+def test_a_setting_compares_by_its_json_value(one, two, same) -> None:
+    assert (setting_text(one) == setting_text(two)) is same
+
+
+# The six differences
+
+DIFFERENCES = {
+    "1. a setting differs": (
+        read(configuration=PINNED | {"no_shorting": False}),
+        "the setting no_shorting differs from its pin",
+    ),
+    "2. a setting the section does not pin": (
+        read(configuration=PINNED | {"fractional_trading": True}),
+        "the setting fractional_trading is not pinned",
+    ),
+    "3. a pinned setting is missing": (
+        read(configuration={k: v for k, v in PINNED.items() if k != "no_shorting"}),
+        "the pinned setting no_shorting is missing from the answer",
+    ),
+    "4. crypto outside the set": (
+        read(crypto="ACTIVE"),
+        "the crypto status is outside the set the caps pin",
+    ),
+    "4. no crypto status": (read(crypto=None), "the crypto status is outside the set the caps pin"),
+    "5. a whitelist entry": (read(whitelist=(ENTRY,)), f"the whitelist holds the entry {ENTRY}"),
+    "5. an entry with no id": (
+        read(whitelist=("",)),
+        "the whitelist holds an entry whose id cannot be read",
+    ),
+    "5. a whitelist that is no list": (
+        read(whitelist=None),
+        "the whitelist of withdrawal addresses is not a list",
+    ),
+    "6. no configuration": (
+        replace(read(), configuration=None),
+        "the broker answered no configuration, where its kind holds one",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", DIFFERENCES)
+def test_each_difference_is_found_alone(case: str) -> None:
+    answer, said = DIFFERENCES[case]
+    assert settings_differences(pins(), answer, holds_settings=True) == [said]
+
+
+def test_a_read_that_matches_every_pin_passes() -> None:
+    assert settings_differences(pins(), read(), holds_settings=True) == []
+    # A number the broker answers in another form is the same setting.
+    same = read(configuration=PINNED | {"no_shorting": True})
+    assert settings_differences(pins(), same, holds_settings=True) == []
+
+
+def test_6_caps_that_pin_nothing_where_the_broker_reports_a_configuration_differ() -> None:
+    found = settings_differences(None, read(), holds_settings=True)
+    assert found == ["the caps pin no configuration, where the account's broker reports one"]
+
+
+NONE = AccountSettings(None, None, (), page(), True)
+
+
+def test_a_broker_that_holds_no_configuration_passes_with_no_pins() -> None:
+    assert settings_differences(None, NONE, holds_settings=False) == []
+
+
+@pytest.mark.parametrize(
+    ("given", "answer", "said"),
+    [
+        (PINS, NONE, "the caps pin a configuration, which this deployment's broker cannot hold"),
+        (None, read(crypto=None), "the broker answered a configuration, which its kind cannot"),
+        (None, replace(NONE, crypto="ACTIVE"), "the broker answered a crypto status"),
+        (None, replace(NONE, whitelist=(ENTRY,)), f"the whitelist holds the entry {ENTRY}"),
+    ],
+)
+def test_6_the_kind_decides_what_may_be_held_never_the_answer(given, answer, said) -> None:
+    found = settings_differences(
+        None if given is None else pins(given), answer, holds_settings=False
+    )
+    assert len(found) == 1 and found[0].startswith(said)
+
+
+# Recover and the read after the close
+
+
+def pinned(made: RecoverWorld) -> RecoverWorld:
+    """`made` with the caps blob pinning `PINS`, written after the days before it."""
+    made.caps_top = {ACCOUNT_SECTION: PINS}
+    made.store.put(caps_key(ACCOUNT), caps_blob(made.caps, ACCOUNT, made.caps_top))
+    return made
+
+
+def paper_world(answer: AccountSettings) -> tuple[RecoverWorld, object]:
+    """Decision 3 ready, on a broker that holds a configuration and answers `answer`."""
+    made = pinned(ready())
+    brokers = doctored(made, settings=lambda cash: answer)
+    return made, made.stage(brokers=brokers, holds_settings=True)
+
+
+def test_recover_stores_the_settings_beside_the_account_and_passes_a_match() -> None:
+    made, stage = paper_world(read())
+    result = made.attempt(stage)
+    assert result.halt is None, result.halt
+    assert {"account.json", "settings.json"} <= set(made.stored())
+    assert result.header.format == RECOVER_SETTINGS_FORMAT == 3
+    # Listed among the decision's outputs, right after the read of the account it judges.
+    keys = [ref.key for ref in result.outputs]
+    assert keys.index(made.key(SETTINGS_OUTPUT)) == keys.index(made.key("account")) + 1
+
+
+@pytest.mark.parametrize("case", DIFFERENCES)
+def test_recover_halts_on_each_difference_and_holds_the_account(case: str) -> None:
+    answer, said = DIFFERENCES[case]
+    made, stage = paper_world(answer)
+    result = made.attempt(stage)
+    assert result.halt is not None and said in result.halt.reason
+    key = made.key(SETTINGS_OUTPUT)
+    assert f"as {key} holds them" in result.halt.reason
+    assert "settings.json" in made.stored()
+    assert "hold" in made.kinds(made.before)
+    assert ACCOUNT_SETTINGS in json.dumps([r["body"] for r in made.rows()])
+
+
+def test_no_value_of_the_accounts_reaches_a_halt_or_a_page() -> None:
+    answer = read(configuration=PINNED | {"no_shorting": VALUE, "other": VALUE})
+    made, stage = paper_world(answer)
+    result = made.attempt(stage)
+    assert result.halt is not None
+    assert VALUE not in result.halt.reason + str(made.alarms.sent)
+
+
+def resumed(later: AccountSettings) -> tuple[RecoverWorld, object]:
+    """Decision 3's recover killed once its caps file landed, then a new process reading `later`."""
+    answers = [read()]
+    made = pinned(ready())
+    brokers = doctored(made, settings=lambda cash: answers[0])
+    stage = made.stage(brokers=brokers, holds_settings=True)
+
+    def kill(number: int, op: str, key: str) -> None:
+        if op == "create" and key.endswith("/caps.json"):
+            raise Kill
+
+    made.store.after = kill
+    with pytest.raises(Kill):
+        made.attempt(stage)
+    made.store.after = lambda number, op, key: None
+    made.restart()
+    answers[0] = later
+    return made, made.stage(
+        brokers=doctored(made, settings=lambda cash: answers[0]), holds_settings=True
+    )
+
+
+def test_a_resumed_recover_judges_by_the_caps_it_stored_not_the_blob() -> None:
+    """The caps file follows a pass, so a rerun with the same settings passes on a deleted blob."""
+    made, stage = resumed(read())
+    made.store.drop(caps_key(ACCOUNT))
+    result = made.attempt(stage)
+    assert result.halt is None, result.halt
+
+
+def test_a_resumed_recover_whose_settings_moved_halts_and_holds() -> None:
+    made, stage = resumed(read(whitelist=(ENTRY,)))
+    result = made.attempt(stage)
+    assert result.halt is not None
+    assert "settings changed between two attempts at one decision" in result.halt.reason
+    assert "hold" in made.kinds(made.before)
+    assert ACCOUNT_SETTINGS in json.dumps([r["body"] for r in made.rows()])
+
+
+def test_a_settings_read_that_fails_halts_the_decision() -> None:
+    def fails(cash):
+        raise BrokerUnavailable("settings", TimeoutError())
+
+    made = pinned(ready())
+    result = made.attempt(made.stage(brokers=doctored(made, settings=fails), holds_settings=True))
+    assert result.halt is not None
+    assert "the broker's settings failed with TimeoutError" in result.halt.reason
+
+
+def test_shadow_reads_the_simulated_none_and_passes_with_no_pins() -> None:
+    made = ready()
+    result = made.attempt()
+    assert result.halt is None, result.halt
+    assert {"account.json", "settings.json"} <= set(made.stored())
+
+
+def test_shadow_caps_that_pin_a_configuration_halt() -> None:
+    made = pinned(ready())
+    result = made.attempt()
+    assert result.halt is not None
+    assert "which this deployment's broker cannot hold" in result.halt.reason
+
+
+# The pull of the kill switch
+
+
+def unmatched(caller=lambda: ARN, **changes: object) -> tuple[RecoverWorld, object]:
+    """Decision 3 ready, whose broker lists a fill of an order the platform never sent."""
+    made = ready(caller=caller, **changes)
+    odd = broker_fill(made, broker_order_id="b-unknown")
+    fills = FillsRead((odd,), page(), True)
+    return made, made.stage(brokers=doctored(made, fills=lambda since: fills))
+
+
+def switch(made: RecoverWorld):
+    return read_body(made.store.blobs[kill_switch_key(ACCOUNT)], ACCOUNT)
+
+
+def pulls(made: RecoverWorld) -> list[dict]:
+    return [r["body"] for r in made.rows() if r["body"]["kind"] == "switch_pull_named"]
+
+
+def test_an_unmatched_fill_creates_the_switch_and_journals_the_pull_once() -> None:
+    made, stage = unmatched()
+    result = made.attempt(stage)
+    assert result.halt is not None and "unmatched fill" in result.halt.reason
+    (seq,) = [r["seq"] for r in made.rows() if r["body"]["kind"] == "unmatched_fill"]
+    name = pull_name(seq)
+    assert list(switch(made)) == [name]
+    (pull,) = pulls(made)
+    assert (pull["name"], pull["created"], pull["by"]) == (name, True, ARN)
+    assert pull["nonce"] == switch(made)[name].pulls[-1].nonce
+    # The next decision finds the pull made, and pulls nothing again.
+    stored = made.store.blobs[kill_switch_key(ACCOUNT)]
+    made.prepare(close_of(DAYS[4]))
+    made.attempt(stage)
+    assert len(pulls(made)) == 1
+    assert made.store.blobs[kill_switch_key(ACCOUNT)] == stored
+
+
+def test_a_switch_that_stands_is_never_written_over_and_the_pull_stays_owed() -> None:
+    made, stage = unmatched()
+    other = SwitchPull("a person's own reason", close_of(DAYS[2]), "ab" * 8)
+    standing = body_bytes(ACCOUNT, {"drill": SwitchEntry((other,))})
+    made.store.put(kill_switch_key(ACCOUNT), standing)
+    result = made.attempt(stage)
+    assert result.halt is not None
+    assert made.store.blobs[kill_switch_key(ACCOUNT)] == standing
+    assert pulls(made) == []
+    assert not any(a for a in made.alarms.sent if "pull" in a)
+    # Once a person clears it, the next read creates the switch under the pull's name.
+    del made.store.blobs[kill_switch_key(ACCOUNT)]
+    made.attempt(stage)
+    assert len(switch(made)) == 1 and len(pulls(made)) == 1
+
+
+def test_a_body_that_holds_the_pull_is_journaled_rather_than_pulled_again() -> None:
+    made, stage = unmatched()
+    key = kill_switch_key(ACCOUNT)
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key:
+            raise StoreError(key, "503 SlowDown")
+
+    made.store.before = refuse
+    made.attempt(stage)
+    (seq,) = [r["seq"] for r in made.rows() if r["body"]["kind"] == "unmatched_fill"]
+    assert pulls(made) == []
+    # A process that wrote the blob and died before its entry left this body standing.
+    pull = SwitchPull("execution's", close_of(DAYS[3]), "cd" * 8)
+    body = body_bytes(ACCOUNT, {pull_name(seq): SwitchEntry((pull,))})
+    made.store.put(key, body)
+    made.store.before = lambda number, op, at: None
+    made.attempt(stage)
+    (journaled,) = pulls(made)
+    assert (journaled["name"], journaled["created"]) == (pull_name(seq), False)
+    assert journaled["nonce"] == "cd" * 8
+    assert made.store.blobs[key] == body
+
+
+def test_a_create_the_store_refuses_pages_once_and_leaves_the_pull_owed() -> None:
+    made, stage = unmatched()
+    key = kill_switch_key(ACCOUNT)
+
+    def refuse(number: int, op: str, at: str) -> None:
+        if op == "create" and at == key:
+            raise StoreError(key, "403 AccessDenied: the store's own text")
+
+    made.store.before = refuse
+    result = made.attempt(stage)
+    assert result.halt is not None
+    assert "the switch could not be created (StoreError 403 AccessDenied)" in result.halt.reason
+    assert "ithildin switch pull --account" in result.halt.reason
+    paged = [a for a in made.alarms.sent if "could not be created" in a]
+    assert len(paged) == 1
+    assert key not in made.store.blobs and pulls(made) == []
+    # The same process pages it once, however many reads meet it.
+    made.attempt(stage)
+    assert len([a for a in made.alarms.sent if "could not be created" in a]) == 1
+    assert OUTSIDE_PULL.cause == "execution.outside-pull"
+
+
+def test_a_pull_a_person_cleared_is_not_pulled_again() -> None:
+    made, stage = unmatched()
+    made.attempt(stage)
+    (pull,) = pulls(made)
+    # A person's clear deletes the blob and journals the clear of the pull's name.
+    del made.store.blobs[kill_switch_key(ACCOUNT)]
+    at = made.clock.at.replace(microsecond=0)
+    made._record(
+        SwitchClearNamedEntry(pull["switch"], at, pull["name"], pull["nonce"], "seen to", ARN)
+    )
+    made.attempt(stage)
+    assert kill_switch_key(ACCOUNT) not in made.store.blobs
+    assert len(pulls(made)) == 1
+
+
+def test_an_account_given_no_caller_pulls_nothing() -> None:
+    made, stage = unmatched(caller=None)
+    made.attempt(stage)
+    assert kill_switch_key(ACCOUNT) not in made.store.blobs
+
+
+def test_a_caller_sts_cannot_answer_leaves_the_pull_unjournaled_and_pages_once() -> None:
+    def unknown() -> str:
+        raise RuntimeError("no answer")
+
+    made, stage = unmatched(caller=unknown)
+    result = made.attempt(stage)
+    assert result.halt is not None and "STS named no login" in result.halt.reason
+    assert kill_switch_key(ACCOUNT) in made.store.blobs and pulls(made) == []
+    made.attempt(stage)
+    assert len([a for a in made.alarms.sent if "STS named no login" in a]) == 1
+
+
+def test_the_close_runs_the_check_and_holds_nothing() -> None:
+    made, _ = traded((5, GLD, MOC))
+    made.caps_top = {ACCOUNT_SECTION: PINS}
+    made.store.put(caps_key(ACCOUNT), caps_blob(made.caps, ACCOUNT, made.caps_top))
+    rows = len(made.rows())
+    answer = read(whitelist=(ENTRY,))
+    made_stage = close_stage(
+        made, brokers=doctored(made, settings=lambda cash: answer), holds_settings=True
+    )
+    result = made_stage(Item(made.at, CLOSE_STAGE), Waits())
+    assert result.halt is not None and f"holds the entry {ENTRY}" in result.halt.reason
+    assert result.halt.reason.startswith("after the close of ")
+    assert result.header.format == 2
+    assert "hold" not in [r["body"]["kind"] for r in made.rows()[rows:]]

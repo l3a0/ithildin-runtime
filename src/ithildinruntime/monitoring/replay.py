@@ -106,9 +106,11 @@ from typing import Protocol
 from ithildinruntime.core import (
     AGED_WORDS,
     PORTFOLIO_STAGE,
+    RECOVER_SETTINGS_FORMAT,
     RECOVER_STAGE,
     REPLAY_OUTPUT,
     RISK_STAGE,
+    SETTINGS_OUTPUT,
     BlobRef,
     BlobStore,
     DecisionResult,
@@ -123,6 +125,7 @@ from ithildinruntime.core import (
     StoreError,
     encode,
     load_sessions,
+    output_key,
     page_claim_key,
     read_order_id,
     result_key,
@@ -312,6 +315,9 @@ class ReplayInputs:
     - `earlier` holds each earlier decision of the session whose recover reached
       its read in `journal`, oldest first, which the replayed recover reads on
       its way to the session's valuation.
+    - `settings` names recover's `settings.json` where its result lists one,
+      and `predates` says recover's result is of a format before #659's account
+      check, so its decision read no settings.
     """
 
     decision_at: datetime
@@ -323,6 +329,8 @@ class ReplayInputs:
     off: tuple[str, ...]
     snapshot: BlobRef | None
     earlier: tuple[datetime, ...]
+    settings: BlobRef | None = None
+    predates: bool = False
 
 
 @dataclass(frozen=True)
@@ -626,10 +634,18 @@ class _Comparing:
         recover = [r.ref for r in reads if r.stage == RECOVER_STAGE and not _is_lookup(r.ref)]
         sent = [r.ref for r in reads if r.stage == stage.send and not _is_lookup(r.ref)]
         lookups = [r.ref for r in reads if _is_lookup(r.ref)]
+        settings: BlobRef | None = None
+        predates = False
         for name in (RECOVER_STAGE, stage.send):
             found = self._read(at, name)
             if isinstance(found, DecisionResult):
                 lookups += [ref for ref in found.outputs if _is_lookup(ref)]
+                if name == RECOVER_STAGE:
+                    predates = found.header.format < RECOVER_SETTINGS_FORMAT
+                    key = output_key(
+                        found.header.deployment, found.header.run, at, name, SETTINGS_OUTPUT
+                    )
+                    settings = next((ref for ref in found.outputs if ref.key == key), None)
         planned = _decided(records, at)
         verdicts = _verdicts(records, at)
         clears = [r for r in records[: len(prefix)] if isinstance(r, ClearEntry)]
@@ -643,6 +659,8 @@ class _Comparing:
             off=planned.off if planned is not None else (),
             snapshot=planned.inputs.get("snapshot") if planned is not None else None,
             earlier=earlier_in_session(records[: len(prefix)], RECOVER_STAGE, at),
+            settings=settings,
+            predates=predates,
         )
 
     def _judged(self, at: datetime, shadow: _Shadow, made: Replayed) -> DecisionCompared:

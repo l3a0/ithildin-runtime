@@ -73,7 +73,18 @@ from .controls import Controls
 from .holds import held, holding_keys, journal_holds
 from .latch import Latch
 from .lease import AccountLease, Holder
-from .order_path import Named, OrderPath, Shared, Unread, Unstored, judged, quietly, read_loss
+from .order_path import (
+    Named,
+    OrderPath,
+    Shared,
+    Unread,
+    Unstored,
+    alarm_of,
+    judged,
+    quietly,
+    read_loss,
+)
+from .outside_pull import OutsidePulls
 from .patience import Patience, Tries, code_of
 from .runner import Runner
 
@@ -155,7 +166,10 @@ class Account:
     measured against the time servers, false for a backtest alone, and has no
     default, as `order_path.judged` says. `release` and `run` are what the
     lease's holder records of the process, and so is `runner` where the host
-    handed in every fact of it.
+    handed in every fact of it. `caller` gives the ARN STS names the process's
+    login by, and only an `Account` given one pulls the kill switch for an
+    order or fill it did not send, as `outside_pull` says. A backtest and a
+    replay pass none, since neither stores a switch any process reads.
     """
 
     def __init__(
@@ -175,6 +189,7 @@ class Account:
         mode: Mode | str | None = None,
         runner: Runner | None = None,
         breakers: Breakers | None = None,
+        caller: Callable[[], str] | None = None,
     ) -> None:
         self.alias = account
         self._mode = mode
@@ -192,6 +207,9 @@ class Account:
         else:
             named = Named(alerts, account)
             lock = threading.Lock()
+            pulls = None
+            if caller is not None:
+                pulls = OutsidePulls(store, account, clock, caller, lambda a: alarm_of(named, a))
             self._shared = Shared(
                 account=account,
                 store=store,
@@ -209,6 +227,7 @@ class Account:
                 measured=measured,
                 lock=lock,
                 breakers=breakers,
+                pulls=pulls,
             )
 
     def pause(self, seconds: float) -> None:
@@ -314,6 +333,13 @@ class Account:
         except StoreError as error:
             what = f"the account's halts could not be listed to journal them: {code_of(error)}"
             raise shared.outage(what) from None
+
+    def pull_owed(self, report: Callable[[], None]) -> str:
+        """Pull the kill switch for each unmatched order or fill that owes it: `outside_pull`.
+
+        It gives the words a halt adds for each pull that did not land.
+        """
+        return self._held().pull_owed(quietly(report))
 
     def switched(self, report: Callable[[], None]) -> str | None:
         """`"pulled"`, the reason the account's kill switch could not be read, or `None`.

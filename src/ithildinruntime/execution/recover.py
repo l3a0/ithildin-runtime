@@ -29,17 +29,22 @@ step` says why each comes where it does.
    `execution/outside.py` sorts them: a record on the closed list moves the
    cash, a fill of an order the platform sent moves its book, a repeat that
    differs is a dispute, and anything else is kept as unmatched and holds the
-   account. A dispute or an unmatched entry halts here, ahead of any lookup.
+   account. Each unmatched order or fill owes a pull of the kill switch, which
+   `execution/outside_pull.py` makes before the halt. A dispute or an
+   unmatched entry halts here, ahead of any lookup.
 7. A lookup of each order the broker no longer lists, its answer stored before it
    is judged, and the entry of its end, and of each pending `row_cancel` whose id
    the broker no longer lists, journaled only where it settles.
 8. A second view, and `core.reconcile`. A difference holds the account.
-9. The session's valuation, where an earlier decision of the session stored it,
+9. The account check of `execution/account_check.py`: the account's settings,
+   read and stored as `settings.json` before they are judged against the caps'
+   pins. A difference holds the account under `ACCOUNT_SETTINGS`.
+10. The session's valuation, where an earlier decision of the session stored it,
    and whether each instrument it or the book holds or works is of one series in
    both decisions' snapshots, with the close it holds. The reads come before the
    first file is kept.
-10. The hard caps.
-11. `caps.json`, `book.json`, `valuation.json` and the result.
+11. The hard caps.
+12. `caps.json`, `book.json`, `valuation.json` and the result.
 
 A second attempt at one decision reads the broker again, and goes on from the
 first attempt's capture and from each file it stored. So the owner can rewrite the
@@ -63,10 +68,12 @@ from datetime import datetime, timedelta
 from typing import Protocol
 
 from ithildinruntime.core import (
+    ACCOUNT_SETTINGS,
     BOOK_OUTPUT,
     CAPS_OUTPUT,
     PRICE_KIND_UNSTATED,
     QUOTE_FAULT,
+    RECOVER_SETTINGS_FORMAT,
     RECOVER_STAGE,
     SNAPSHOT_UNSTORED,
     VALUATION_OUTPUT,
@@ -99,6 +106,7 @@ from ithildinruntime.core import (
     session_bar,
     value_book,
 )
+from ithildinruntime.core.stages import Own
 from ithildinruntime.journal import (
     OPEN,
     DecisionEntry,
@@ -107,6 +115,7 @@ from ithildinruntime.journal import (
 )
 
 from .account import Account, broker_at
+from .account_check import checked_settings
 from .alarms import NOT_SETTLED, OPEN_PAST_CLOSE
 from .order_path import OrderPath, Outage
 from .sync import UNSETTLED, account_moved, checked_read, differences, keeper, same_cause
@@ -114,8 +123,11 @@ from .sync import UNSETTLED, account_moved, checked_read, differences, keeper, s
 __all__ = ["RecoverStage", "account_moved", "differences", "fills_since"]
 
 # The format of the stage's files, each lookup it stores included, and of its result header.
-# Format 2's capture holds the records read, which format 1's does not.
-_FORMAT = 2
+# Format 2's capture holds the records read, which format 1's does not. Format 3's decision reads
+# and stores the account's settings, which format 2's does not, so a replay reads from this number
+# alone whether a decision ran #659's account check. #658 raises the send stage's number, never
+# this one, so the two merge in either order.
+_FORMAT = RECOVER_SETTINGS_FORMAT
 # How long before the bound's own time the records and the fills are asked from, so one the
 # broker posts late is still fetched.
 _LATE = timedelta(days=1)
@@ -131,7 +143,9 @@ class RecoverStage:
     """The handler the receive loop calls for the recover stage.
 
     `brokers` gives one decision's broker, or is the `Halt` that says why this
-    run has none, which every decision then ends in.
+    run has none, which every decision then ends in. `holds_settings` says
+    whether the deployment's broker can hold a configuration, which the account
+    check reads.
     """
 
     def __init__(
@@ -149,11 +163,13 @@ class RecoverStage:
         run: str,
         release: str,
         config_hashes: Mapping[str, str],
+        holds_settings: bool,
     ) -> None:
         if not release:
             raise ValueError("recover names its release, which a second attempt checks")
         self._account = account
         self._brokers = brokers
+        self._holds_settings = holds_settings
         # Each alarm this process has sent, so a cause that stands pages once and not at
         # every decision. Monitoring alarms on the halts themselves, by its own rule.
         self._said: set[str] = set()
@@ -208,10 +224,16 @@ class RecoverStage:
             _ = view.book
         if account.journal_holds(view, report):
             view = account.view(report)
+        if view.unmatched:
+            # A pull an unmatched entry still owes, such as one a crash left, is made first, as
+            # `outside_pull` says. The read below makes it again where it did not land, and its
+            # halt says so.
+            account.pull_owed(report)
+            view = account.view(report)
         path = account.path(broker_at(brokers, at, decision.names), report)
         view = self._settled(decision, path, view, at, report)
 
-        _, _, view, _ = checked_read(
+        read, _, view, _ = checked_read(
             account,
             path,
             view,
@@ -225,12 +247,24 @@ class RecoverStage:
             report=report,
             attempts="one decision",
         )
+        # The caps file follows a pass, so where an earlier attempt stored it the check passed.
+        stored = decision.own(CAPS_OUTPUT, HardCaps)
+        why = checked_settings(
+            path,
+            decision,
+            read.cash,
+            account=account.alias,
+            holds_settings=self._holds_settings,
+            judged=stored is not None,
+        )
+        if why is not None:
+            raise Halt(f"{why}{account.hold(ACCOUNT_SETTINGS, at, why, report)}")
         book = view.book
         self._past_their_session([o for o in view.live.values() if o.state in OPEN], at, report)
 
         # Read ahead of the first file kept, since a stage reads nothing after it writes.
         copied = self._session_value(decision, book, view, snapshot, at)
-        caps = self._caps(decision)
+        caps = self._caps(decision, stored)
         return (caps, *self._files(decision, book, view, snapshot, at, copied))
 
     def _data_held(self, at: datetime, report: Callable[[], None]) -> str:
@@ -429,10 +463,12 @@ class RecoverStage:
 
     # Steps 10 and 11
 
-    def _caps(self, decision: StageDecision) -> BlobRef:
-        """The stored caps file, whose header names the owner's blob it was parsed from."""
+    def _caps(self, decision: StageDecision, stored: Own[HardCaps] | None) -> BlobRef:
+        """The stored caps file, whose header names the owner's blob it was parsed from.
+
+        `stored` is the file an earlier attempt stored, read before the account check.
+        """
         key = caps_key(self._account.alias)
-        stored = decision.own(CAPS_OUTPUT, HardCaps)
         if stored is None:
             parsed = parse_caps(decision.blob(key), self._account.alias)
             stored = decision.keep(CAPS_OUTPUT, HardCaps, parsed)

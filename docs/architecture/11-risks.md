@@ -104,6 +104,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [Rule 9: who takes over a lease](../design.md#rule-9-who-takes-over-a-lease)
 - [Rule 10: the kill switch is a blob](../design.md#rule-10-the-kill-switch-is-a-blob)
 - [Orders the platform did not send](../design.md#orders-the-platform-did-not-send)
+- [The session account check](../design.md#the-session-account-check)
 - [How a component learns of a change](../design.md#how-a-component-learns-of-a-change)
 - [A worker works through a span of decisions](../design.md#a-worker-works-through-a-span-of-decisions)
 - [Strategies, schedules and decisions](../design.md#strategies-schedules-and-decisions)

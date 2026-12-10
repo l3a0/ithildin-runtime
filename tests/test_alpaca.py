@@ -16,6 +16,7 @@ from __future__ import annotations
 import inspect
 import ipaddress
 import json
+import re
 import socket
 import ssl
 import threading
@@ -24,6 +25,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
@@ -35,6 +37,7 @@ from cryptography.x509.oid import NameOID
 from requests.adapters import HTTPAdapter
 
 from ithildinruntime.core import (
+    AccountSettings,
     BrokerState,
     BrokerUnavailable,
     FoundOrder,
@@ -101,7 +104,19 @@ FIELDS = {
         "position_intent",
     },
     "position": {"asset_id", "symbol", "exchange", "asset_class", "qty", "side"},
-    "account": {"id", "status", "currency", "cash"},
+    "account": {"id", "account_number", "status", "currency", "cash", "crypto_status"},
+    # The account check's two reads (#659), from the reference read 2026-12-10.
+    "configuration": {
+        "disable_overnight_trading",
+        "fractional_trading",
+        "max_margin_multiplier",
+        "max_options_trading_level",
+        "no_shorting",
+        "ptp_no_exception_entry",
+        "suspend_trade",
+        "trade_confirm_email",
+    },
+    "whitelist": {"id", "address", "asset", "chain", "created_at", "status", "travel_rule_info"},
     "clock": {"timestamp", "is_open", "next_open", "next_close"},
     "fill": {
         "id",
@@ -135,7 +150,9 @@ MADE: list[tuple[str, dict[str, object]]] = []
 PATHS = (
     ("/v2/account/activities/FILL", "fill"),
     ("/v2/account/activities", "record"),
+    ("/v2/account/configurations", "configuration"),
     ("/v2/account", "account"),
+    ("/v2/wallets/whitelists", "whitelist"),
     ("/v2/orders", "order"),
     ("/v2/positions", "position"),
     ("/v2/clock", "clock"),
@@ -1107,7 +1124,10 @@ def test_a_record_dated_with_a_time_keeps_that_time() -> None:
         ("PATCH", "/orders/abc"),
         ("PATCH", "/account/configurations"),
         ("POST", "/account/configurations"),
-        ("GET", "/account/configurations"),
+        ("POST", "/wallets/whitelists"),
+        ("DELETE", "/wallets/whitelists/abc"),
+        ("POST", "/wallets/transfers"),
+        ("GET", "/wallets/transfers"),
     ],
 )
 def test_a_call_outside_the_list_is_refused_before_anything_is_sent(method, path) -> None:
@@ -2017,3 +2037,169 @@ def test_the_order_path_journals_each_answer_of_alpacas(answer, state) -> None:
     else:
         assert made.send(one, adapter) is state
     assert len(script.asked) == 1
+
+
+# The account check's reads (#659)
+
+SETTINGS_PAGE = {"id": uuid(8), "status": "ACTIVE", "currency": "USD", "cash": "100000.25"}
+CONFIGURATION = {
+    "disable_overnight_trading": False,
+    "fractional_trading": True,
+    "max_margin_multiplier": "1",
+    "max_options_trading_level": 0,
+    "no_shorting": True,
+    "suspend_trade": False,
+    "trade_confirm_email": "all",
+}
+
+
+def settings_of(
+    page: dict[str, object], configured: Answer, listed_: Answer
+) -> tuple[AccountSettings, Script]:
+    made, script = broker(Reply(200, body(_made("account", page))), configured, listed_)
+    cash = made.account()
+    return made.settings(cash), script
+
+
+def test_the_settings_read_asks_twice_and_takes_crypto_from_the_account_page() -> None:
+    page = SETTINGS_PAGE | {"crypto_status": "INACTIVE"}
+    read, script = settings_of(
+        page,
+        Reply(200, body(_made("configuration", CONFIGURATION))),
+        Reply(200, body([])),
+    )
+    assert [(a["method"], a["url"]) for a in script.asked] == [
+        ("GET", f"{BASE}/v2/account"),
+        ("GET", f"{BASE}/v2/account/configurations"),
+        ("GET", f"{BASE}/v2/wallets/whitelists"),
+    ]
+    assert read.crypto == "INACTIVE"
+    assert read.configuration == {
+        "disable_overnight_trading": "false",
+        "fractional_trading": "true",
+        "max_margin_multiplier": '"1"',
+        "max_options_trading_level": "0",
+        "no_shorting": "true",
+        "suspend_trade": "false",
+        "trade_confirm_email": '"all"',
+    }
+    assert read.whitelist == () and read.whole
+    # Both pages are kept whole, for the capture.
+    assert [p.body for p in read.received] == [body(CONFIGURATION), b"[]"]
+
+
+def test_a_whitelist_entry_is_named_by_its_id_alone() -> None:
+    entry = {
+        "id": uuid(31),
+        "address": "0x" + "ab" * 20,
+        "asset": "USDC",
+        "chain": "ETH",
+        "created_at": "2026-12-01T00:00:00Z",
+        "status": "PENDING",
+    }
+    unnamed = entry | {"id": "not an id"}
+    read, _ = settings_of(
+        SETTINGS_PAGE,
+        Reply(200, body(CONFIGURATION)),
+        Reply(200, body([_made("whitelist", entry), _made("whitelist", unnamed)])),
+    )
+    assert read.whitelist == (uuid(31), "")
+    assert read.crypto is None
+    assert "0x" not in repr(read.whitelist)
+
+
+@pytest.mark.parametrize(
+    ("configuration", "whitelist", "configured", "listed_"),
+    [
+        (["a list"], [], None, ()),
+        ({}, {"status": "APPROVED"}, {}, None),
+    ],
+)
+def test_an_answer_of_another_shape_is_kept_as_none_for_the_check(
+    configuration, whitelist, configured, listed_
+) -> None:
+    read, _ = settings_of(
+        SETTINGS_PAGE, Reply(200, body(configuration)), Reply(200, body(whitelist))
+    )
+    assert read.configuration == configured and read.whitelist == listed_
+
+
+def test_a_settings_page_that_is_not_json_fails_the_read() -> None:
+    made, _ = broker(
+        Reply(200, body(_made("account", SETTINGS_PAGE))),
+        Reply(200, b"not json"),
+        Reply(200, body([])),
+    )
+    cash = made.account()
+    with pytest.raises(BrokerUnavailable, match="Unreadable") as raised:
+        made.settings(cash)
+    assert raised.value.call == "settings"
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_a_whitelist_read_alpaca_refuses_fails_the_read(status) -> None:
+    made, _ = broker(
+        Reply(200, body(_made("account", SETTINGS_PAGE))),
+        Reply(200, body(CONFIGURATION)),
+        Reply(status, body(an_error(40410000, "not found"))),
+    )
+    cash = made.account()
+    with pytest.raises(BrokerUnavailable) as raised:
+        made.settings(cash)
+    assert raised.value.call == "settings"
+
+
+FIXTURE = Path(__file__).parent / "fixtures" / "alpaca" / "settings.json"
+# What a recorded answer must never keep: an account number other than all zeros, and a
+# withdrawal address in any of the forms Alpaca's chains use, or any address not scrubbed.
+_NUMBER = re.compile(r"\b[A-Z]{2}[0-9A-Z]{8,12}\b")
+_ADDRESSES = (
+    re.compile(r"0x[0-9a-fA-F]{40}"),
+    re.compile(r"\bbc1[02-9ac-hj-np-z]{11,71}\b"),
+    re.compile(r"\b[13][1-9A-HJ-NP-Za-km-z]{25,34}\b"),
+    re.compile(r"\b[1-9A-HJ-NP-Za-km-z]{32,44}\b"),
+)
+
+
+def leaks(text: str) -> list[str]:
+    """Each account number or withdrawal address `text` keeps, which a fixture must not."""
+    found = [n for n in _NUMBER.findall(text) if n[2:].strip("0") and n != "PKTESTKEYID"]
+    found += [a for pattern in _ADDRESSES for a in pattern.findall(text)]
+    for row in json.loads(text).get("whitelists", []):
+        if row.get("address") != "SCRUBBED":
+            found.append(str(row.get("address")))
+    return found
+
+
+def test_the_recorded_settings_fixture_is_scrubbed_and_reads_as_the_check_expects() -> None:
+    text = FIXTURE.read_text()
+    assert leaks(text) == []
+    recorded = json.loads(text)
+    read, _ = settings_of(
+        recorded["account"],
+        Reply(200, body(_made("configuration", recorded["configurations"]))),
+        Reply(200, body([_made("whitelist", row) for row in recorded["whitelists"]])),
+    )
+    assert read.crypto == "ACTIVE"
+    assert set(read.configuration or {}) == set(recorded["configurations"])
+    assert read.whitelist == ("00000000-0000-4000-8000-000000000041",)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("account_number", "PA3ABCD12345"),
+        ("address", "0x" + "1f" * 20),
+        ("address", "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq"),
+        ("address", "1BoatSLRHtKNngkdXEeobR76b53LETtpyT"),
+        ("address", "7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV"),
+        ("address", "not scrubbed"),
+    ],
+)
+def test_a_fixture_that_keeps_an_account_number_or_an_address_fails(field, value) -> None:
+    recorded = json.loads(FIXTURE.read_text())
+    if field == "account_number":
+        recorded["account"]["account_number"] = value
+    else:
+        recorded["whitelists"][0]["address"] = value
+    assert leaks(json.dumps(recorded)) != []

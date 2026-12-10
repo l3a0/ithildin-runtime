@@ -533,14 +533,15 @@ def run_execution(
     key: Callable[[], str] | None = None,
     runner: Runner | None = None,
     stops: Path | None = None,
+    caller: Callable[[], str] | None = None,
 ) -> int:
     """Execution's worker, which settles its account once the loop has ended.
 
     `measured` says whether the clock is judged, and the send stage waits up to
     `SERVERS_WAIT` for `servers`' first answers before each decision where it
     is. `servers` is started before the loop and stopped after it. `runner` and
-    `stops` are what the worker's claim and lease name and read, as
-    `ExecutionWorker` says.
+    `stops` are what the worker's claim and lease name and read, and `caller`
+    what its pull of the kill switch journals, as `ExecutionWorker` says.
     """
     made: list[ExecutionWorker] = []
 
@@ -574,6 +575,7 @@ def run_execution(
                 key=key,
                 runner=runner,
                 stops=stops,
+                caller=caller,
             )
         )
         return made[0].handlers
@@ -941,6 +943,9 @@ class Parts:
     # `core.load_strategies`' refusal of the deployment's strategy files, where no stage table
     # builds. `worker.table` is then `deployment.switch_table`, which holds no stage.
     unloaded: Halt | None = None
+    # The ARN STS names execution's login by, which its pull of the kill switch for an order
+    # it did not send journals, for execution in AWS alone.
+    caller: Callable[[], str] | None = None
 
 
 # The workers whose clock is the machine's, judged against the time servers.
@@ -1030,6 +1035,7 @@ def parts_for(
         # Read at each build of the broker, so a rotated key needs no restart.
         key = clients.secret(key_name(place.name)).read
     runner, stops = (settings.runner, STOPS) if component == "execution" else (None, None)
+    caller = clients.caller if component == "execution" and clients is not None else None
     return Parts(
         worker,
         clock,
@@ -1042,6 +1048,7 @@ def parts_for(
         runner,
         stops,
         unloaded,
+        caller,
     )
 
 
@@ -1164,6 +1171,7 @@ def serve(
             key=parts.key,
             runner=parts.runner,
             stops=parts.stops,
+            caller=parts.caller,
         )
     cores = {"alpha": run_alpha, "cost": run_cost, "risk": run_risk, "portfolio": run_portfolio}
     return cores[component](worker)

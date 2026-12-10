@@ -9,7 +9,7 @@ state the real stage would halt on. tests/support/recover_world.py runs the real
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -109,6 +109,9 @@ class SimWorld:
     caps_top: Mapping[str, object] = field(default_factory=dict)
     # The account's mode, which sets the step a page names for a person at the broker.
     mode: Mode | None = None
+    # The ARN STS names the process by, which its pull of the kill switch for an order or fill
+    # it did not send journals (#659). With none, the account pulls nothing.
+    caller: Callable[[], str] | None = None
 
     def __post_init__(self) -> None:
         self.clock = Clock(datetime.min)
@@ -152,6 +155,7 @@ class SimWorld:
             pause=self.clock.wait,
             measured=False,
             mode=self.mode,
+            caller=self.caller,
         )
 
     def storage(self) -> Storage:

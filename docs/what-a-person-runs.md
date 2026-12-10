@@ -608,6 +608,38 @@ A fault of a holding cause writes a halt in the account's halts folder, and ever
 
 Two more cause words, `broker_breaker` and `store_breaker`, are the holds of execution's two breakers, which `execution/breaker.py`'s `CAUSES` names. The drafts leave both out. Each holds wherever `holding_causes` lists it, and on live, whose caps set `release_needs_blob`, at the first decision a breaker refuses. Past a breaker's count of 2 releases a session, where its releases cannot be read, or where a release the journal holds breaks the count, the hold applies whatever the list says. [How a breaker closes and its halt releases](design.md#timeouts-and-breakers-how-a-breaker-closes-and-its-halt-releases) gives the rule.
 
+#### Pin the broker account's settings
+
+A stolen broker key can move value out of the account by a withdrawal. So recover and the read after the close compare the account's settings with what the caps blob pins, at every decision, and halt on any difference, as [The session account check](design.md#the-session-account-check) says. The pins sit in the caps blob's top-level `broker_account` section, beside `limits`, and the platform never writes them. A paper or live account whose caps hold no section halts every decision, and so does shadow's where its caps hold one, since the simulated broker holds no configuration.
+
+1. **Read the values where the key already lives.** Read paper's from Alpaca's paper console, or from a contract suite run on paper, never with the key copied into a session or a file. Note the crypto status the console shows and each setting of the account's configuration with its value.
+2. **Write the section**, in the same write as the rest of the caps blob, as [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1) writes shadow's. `crypto_status` lists every status the account may report, and `configuration` holds every setting the broker answers, each with its value as the broker answers it, such as `true`, `"1"` or `0`. A setting the broker answers and the section leaves out is a difference, and so is one the section pins and the broker leaves out.
+
+   ```json
+   "broker_account": {
+     "crypto_status": ["<the status the console shows>"],
+     "configuration": {"<setting>": <its value>, "...": "..."}
+   }
+   ```
+
+3. **Add `account_settings` to `holding_causes`** in the same write, where the caps write the set, or a difference holds nothing on that account.
+4. **Check the copy read back**, with `uv run python -c 'import sys; from ithildinruntime.core.limits import parse_account_pins; print(parse_account_pins(open(sys.argv[1], "rb").read(), sys.argv[2]) is not None)' <copy> <account>`, expecting `True`. A section of another shape prints why and names no value.
+
+The halt names each setting that differs by name alone, and the key of the stored `settings.json` that holds the broker's values. Only execution's and monitoring's roles may read that key, so read it with the owner's credential.
+
+- **A setting differs, is not pinned, or is missing.** Read the stored read. Where the account was changed on purpose, write the new value into the section. Otherwise change the account back at the broker's console. Then clear the hold with `ithildin halt clear`.
+- **The crypto status is outside the pinned set, or the whitelist holds an entry.** Treat it as a stolen key until shown otherwise. Pull the kill switch, rotate the broker key as [Give paper its broker key and open its account](#give-paper-its-broker-key-and-open-its-account) gives it, and remove the entry at the broker's console. Clear the hold only once the next read matches every pin.
+- **The broker answered no configuration, or the whitelist read was refused.** The read is what failed, so the decision halts and holds nothing. Alpaca documents `GET /v2/wallets/whitelists` on the paper base URL, and paper's first session after the change measures it. A refusal there stops paper's strategies until the owner rules.
+
+#### When an order or fill the platform did not send pulls the switch
+
+Each order or fill the journal keeps as unmatched also pulls the account's kill switch, under the name `outside-<n>`, where `n` is the entry's number. Execution creates `switch.json` only where none stands, and never writes over one, so a person's own pull is never dropped. Its pass then cancels what rests at the broker before the auction, as [`ithildin switch pull`](#ithildin-switch-pull---account-a---name-n) describes for a person's pull.
+
+1. Read the entry with `ithildin halt explain`, and the broker's order or fill at its console.
+2. Once the cause is understood and the account matches the book, clear the switch's entry with `ithildin switch clear --account <a> --name outside-<n> --reason <why>`, then the entry's own hold with `ithildin halt clear`. A pull a person cleared is never pulled again.
+3. Where a switch already stood when the entry was kept, the pull stays owed, and the first read after that switch is cleared creates it. So clear the other cause first only where the outside order is understood too.
+4. Where the page says the pull did not land, pull it by hand with the command the page gives, which names the same entry.
+
 ### Measure a stress move
 
 The risk gate's net cap follows the stress move, m, and every order halts until the hard caps name a record of it. [How the stress move is measured](architecture/05-building-blocks.md#how-the-stress-move-is-measured) says what the command reads and why, and [The stress move's record](architecture/08-crosscutting-concepts.md#the-stress-moves-record) what each key holds.

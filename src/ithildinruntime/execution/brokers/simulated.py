@@ -55,6 +55,7 @@ from decimal import Decimal
 from ithildinruntime.core import (
     READ_LIMIT,
     SUITE,
+    AccountSettings,
     Ack,
     BlobStore,
     BrokerOrder,
@@ -288,6 +289,16 @@ class SimulatedBroker:
     def account(self) -> CashRead:
         now, state, short = self._read("account", lambda log: log.account_now)
         return CashRead(state.cash, *_page(encode({"cash": f"{state.cash:f}"}), now, short))
+
+    def settings(self, account: CashRead) -> AccountSettings:
+        """No configuration, whitelist or crypto status, which no simulated account holds.
+
+        It reads nothing of the log, so it moves no simulated time, and no drill's fault
+        reaches it.
+        """
+        del account
+        body = encode({"configuration": None, "crypto_status": None, "whitelist": []})
+        return AccountSettings(None, None, (), (ReceivedPage(body, self._clock.now()),), True)
 
     def fills(self, since: datetime) -> FillsRead:
         now, fills, short = self._read("fills", lambda log: tuple(log.fills))

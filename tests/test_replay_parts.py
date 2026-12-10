@@ -23,6 +23,7 @@ import pytest
 from ithildinruntime.adapters import FolderStore, HistoryClock
 from ithildinruntime.core import (
     AccountRead,
+    AccountSettings,
     Ack,
     BlobRef,
     BrokerUnavailable,
@@ -576,6 +577,38 @@ def test_a_lookup_takes_the_answer_that_names_its_id_over_one_that_names_none() 
     with pytest.raises(BrokerUnavailable):
         broker.lookup("b-9")
     assert broker.missing == ["a lookup"]
+
+
+def _settings(*, predates: bool, stored: AccountSettings | None) -> StoredBrokers:
+    answers = StoredAnswers("shadow1", (_read(),), (), stored, predates)
+    clock = HistoryClock(readings=None)
+    # A replay reads its clock once it has waited for the decision's time.
+    clock.wait_until(AT, lambda: None)
+    return StoredBrokers(answers, clock)
+
+
+def test_the_settings_a_decision_stored_are_its_replays_answer() -> None:
+    stored = AccountSettings(None, None, (), PAGES, True)
+    broker = _settings(predates=False, stored=stored)
+    assert broker.settings(_read().cash) is stored
+    assert broker.missing == []
+
+
+def test_a_decision_stored_before_the_check_reads_no_settings() -> None:
+    """A recover of an older format asked for none, so its replay answers as the simulator."""
+    broker = _settings(predates=True, stored=None)
+    answer = broker.settings(_read().cash)
+    assert (answer.crypto, answer.configuration, answer.whitelist) == (None, None, ())
+    assert [page.at for page in answer.received] == [AT]
+    assert broker.missing == []
+
+
+def test_a_later_decision_with_no_stored_settings_has_no_answer() -> None:
+    """Its replay halts and names the read, so the decision is not compared rather than passed."""
+    broker = _settings(predates=False, stored=None)
+    with pytest.raises(BrokerUnavailable):
+        broker.settings(_read().cash)
+    assert broker.missing == ["a read of the account's settings"]
 
 
 # 5. Where a stored broker and a replayer are built

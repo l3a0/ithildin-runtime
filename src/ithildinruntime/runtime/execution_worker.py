@@ -77,6 +77,7 @@ from ithildinruntime.core import (
     SEND_STAGE,
     SHADOW_NO_BROKER,
     AccountRead,
+    AccountSettings,
     Ack,
     Alarm,
     Alerts,
@@ -97,6 +98,7 @@ from ithildinruntime.core import (
     OrdersRead,
     Outcome,
     PositionsRead,
+    ReceivedPage,
     RecordsRead,
     Retry,
     StageKind,
@@ -198,6 +200,9 @@ class ExecutionWorker:
     stage's claim and the account's lease name, and `stops` the folder of each
     execution instance's stop records. A process built with neither, such as
     a replay, has a send stage that never waits on another call's claim.
+    `caller` gives the ARN STS names the login by, and only a process given
+    one, and no replay, pulls the kill switch for an order or fill it did not
+    send, as `execution.outside_pull` says.
     """
 
     def __init__(
@@ -225,6 +230,7 @@ class ExecutionWorker:
         key: Callable[[], str] | None = None,
         runner: Runner | None = None,
         stops: Path | None = None,
+        caller: Callable[[], str] | None = None,
     ) -> None:
         if brokers is not None and (
             Mode(mode) is not Mode.SHADOW or type(brokers) is not StoredBrokers
@@ -264,6 +270,8 @@ class ExecutionWorker:
             mode=mode,
             runner=runner,
             breakers=self.breakers,
+            # A replay pulls no switch, since its answers are a past decision's.
+            caller=caller if brokers is None else None,
         )
         self._wait = wait
         self._runner = runner
@@ -300,6 +308,7 @@ class ExecutionWorker:
             run=run,
             release=release,
             config_hashes=table.hashes_for(stage.name),
+            holds_settings=_holds_settings(mode),
         )
 
         self.send: SendStage | None = None
@@ -329,6 +338,7 @@ class ExecutionWorker:
                 run=run,
                 release=release,
                 config_hashes=table.hashes_for(close.name),
+                holds_settings=_holds_settings(mode),
                 # Recover pages the worker's own halt at every decision, so the read does not.
                 reported=self._brokers if isinstance(self._brokers, Halt) else None,
             )
@@ -693,6 +703,16 @@ def _lenient(
     return brokers
 
 
+def _holds_settings(mode: Mode | str) -> bool:
+    """Whether the deployment's broker can hold a configuration, which #659's account check reads.
+
+    Paper and live trade through Alpaca, whose account holds one. Shadow and a
+    backtest trade through the simulated broker, which holds none, and so does
+    a replay of shadow.
+    """
+    return mode in (Mode.PAPER, Mode.LIVE)
+
+
 def _account(
     *,
     store: BlobStore,
@@ -710,6 +730,7 @@ def _account(
     mode: Mode | str,
     runner: Runner | None,
     breakers: Breakers | None = None,
+    caller: Callable[[], str] | None = None,
 ) -> Account:
     """One execution process's `Account`, which both workers build the same way.
 
@@ -732,6 +753,7 @@ def _account(
         mode=mode,
         runner=runner,
         breakers=breakers,
+        caller=caller,
     )
 
 
@@ -1078,11 +1100,19 @@ class StoredAnswers:
       name begins with the time of the start or the pass, as
       `core.start_lookup_key`, `core.switch_capture_key` and
       `core.sync_capture_key` build it.
+    - `settings` is recover's `settings.json`, the account's settings that #659's
+      account check judged, or `None` where recover stored none.
+    - `predates` says recover's result is of a format before that check, so
+      its decision read no settings, and the replay answers the read as the
+      simulated broker does, with none. A decision of a later format with no
+      stored settings has no answer, so it is not compared rather than passed.
     """
 
     account: str
     reads: tuple[AccountRead, ...]
     lookups: tuple[OrderLookup, ...]
+    settings: AccountSettings | None = None
+    predates: bool = False
 
 
 class StoredBrokers:
@@ -1149,6 +1179,16 @@ class StoredBrokers:
 
     def activities(self, since: datetime) -> RecordsRead:
         return self._stored("a read of activities", since).records
+
+    def settings(self, account: CashRead) -> AccountSettings:
+        stored = self._answers.settings
+        if stored is not None:
+            return stored
+        if not self._answers.predates:
+            raise self._missed("a read of the account's settings")
+        del account
+        body = encode({"configuration": None, "crypto_status": None, "whitelist": []})
+        return AccountSettings(None, None, (), (ReceivedPage(body, self._clock.now()),), True)
 
     def fills(self, since: datetime) -> FillsRead:
         return self._stored("a read of fills", since).fills

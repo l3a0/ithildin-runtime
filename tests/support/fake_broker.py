@@ -25,6 +25,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 
 from ithildinruntime.core import (
+    AccountSettings,
     Ack,
     BrokerOrder,
     BrokerState,
@@ -131,6 +132,9 @@ class FakeBroker:
 
     def account(self) -> object:
         return self._answer("account", CashRead(Decimal(5), self._pages, True))
+
+    def settings(self, account: CashRead) -> object:
+        return self._answer("settings", AccountSettings(None, None, (), self._pages, True))
 
     def fills(self, since: datetime) -> object:
         return self._answer("fills", FillsRead((), self._pages, True))

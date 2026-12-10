@@ -38,14 +38,19 @@ for it, and keeps the plan's order. Its handler works in this order.
    second attempt goes on from the first one's capture and halts where the
    account moved between the two, as recover's does.
 6. `sync.journal_read`, as recover journals a read. An order or fill the
-   platform did not send is kept as unmatched and holds the account, and a fill
-   in dispute halts, so both halt here too.
+   platform did not send is kept as unmatched and holds the account, and
+   owes a pull of the kill switch, which `execution/outside_pull.py` makes. A
+   fill in dispute halts, so both halt here too.
 7. `core.reconcile`, with each late order a takeover of the lease named. A
    difference halts and pages and holds nothing, as the owner ruled on
    2026-12-01, because the next recover reads the same fills before any order
    and holds the account where the difference still stands.
-8. An alarm for each lone leg, which halts nothing.
-9. `after_close.json`, naming each order of the session's decisions as settled
+8. The account check of `execution/account_check.py`, its read stored as
+   `settings.json` before it is judged. A difference halts and pages and holds
+   nothing, as step 7's does, since the next recover runs the same check before
+   any order.
+9. An alarm for each lone leg, which halts nothing.
+10. `after_close.json`, naming each order of the session's decisions as settled
    or still open, and the result.
 
 It does not sort what it finds, because the sort is deferred until the Live
@@ -88,14 +93,17 @@ from ithildinruntime.core import (
 from ithildinruntime.journal import ENDED, lone_legs, planned_orders
 
 from .account import Account, broker_at
+from .account_check import checked_settings
 from .alarms import CLOSE_READ, LONE_LEG
 from .recover import fills_since
 from .sync import UNSETTLED, checked_read, same_cause
 
 __all__ = ["HANDOFF", "READ_AFTER", "CloseStage", "lone_legs"]
 
-# The format of the stage's files and of its result header.
-_FORMAT = 1
+# The format of the stage's files and of its result header. Format 2's read stores and judges
+# the account's settings, which format 1's does not. #658 raises the send stage's number, never
+# this one, so the two merge in either order.
+_FORMAT = 2
 # How long after a session's close the read waits, so a closing auction's fills have posted.
 READ_AFTER = timedelta(minutes=5)
 # How long past the close and `READ_AFTER` a call that finds another's claim stands by before it
@@ -124,7 +132,8 @@ class CloseStage:
     already pages it, as a run with no broker's does, so this stage pages it no
     more. Any other halt pages. `decisions` is every decision time of the plan,
     which tells a session's last decision from the others. An empty one makes
-    every decision its session's last.
+    every decision its session's last. `holds_settings` says whether the
+    deployment's broker can hold a configuration, which the account check reads.
     """
 
     def __init__(
@@ -141,12 +150,14 @@ class CloseStage:
         run: str,
         release: str,
         config_hashes: Mapping[str, str],
+        holds_settings: bool,
         reported: Halt | None = None,
     ) -> None:
         if not release:
             raise ValueError("the read after the close names its release, which an attempt checks")
         self._account = account
         self._brokers = brokers
+        self._holds_settings = holds_settings
         self._reported = reported
         self._clock = clock
         self._decisions = tuple(decisions)
@@ -210,6 +221,11 @@ class CloseStage:
             raise Halt(brokers.reason)
         account.settle(report)
         view = account.view(report)
+        if view.unmatched:
+            # A pull an unmatched entry still owes is made first, as `outside_pull` says, and the
+            # read below makes it again where it did not land.
+            account.pull_owed(report)
+            view = account.view(report)
         if view.opened_at is None:
             # A journal with no entry has no book, whose own halt says so.
             _ = view.book
@@ -221,7 +237,7 @@ class CloseStage:
                 f"{said}"
             )
         path = account.path(broker_at(brokers, at, decision.names), report)
-        _, _, view, seq = checked_read(
+        read, _, view, seq = checked_read(
             account,
             path,
             view,
@@ -240,6 +256,11 @@ class CloseStage:
             holds=False,
             standby=True,
         )
+        if why := checked_settings(
+            path, decision, read.cash, account=account.alias, holds_settings=self._holds_settings
+        ):
+            # Like a difference of step 7, it holds nothing, since the next recover checks again.
+            raise Halt(f"after the close of {day.isoformat()}, {why}")
         planned = planned_orders(view, day)
         for scope, reason in lone_legs(view, planned, day):
             self._alarm(LONE_LEG, reason, scope, report)

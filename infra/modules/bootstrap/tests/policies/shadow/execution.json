@@ -68,6 +68,16 @@
     },
     {
       "Action": [
+        "s3:PutObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/shadow1/switch.json"
+      ],
+      "Sid": "CreateTheKillSwitch"
+    },
+    {
+      "Action": [
         "s3:PutObject",
         "s3:GetObject"
       ],

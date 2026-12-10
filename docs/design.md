@@ -1663,6 +1663,45 @@ The price is five things.
    What is lost is the record of who traded and the close of the other leg, and
    the match has no client order id to check.
 
+### The session account check
+
+A stolen broker key can change the account's settings or add a withdrawal address, and neither shows in the book. So execution reads the account's settings beside the account itself, and halts on anything the owner did not pin. [#659](https://github.com/l3a0/ithildin-runtime/issues/659) built it.
+
+**When it runs.** Recover reads the settings at every decision, right after the account's own read, and the read after the close reads them once more after the session's last decision. That covers the session's start and end, as the security quality above asks, and every decision between.
+
+**What it reads.** Two reads, each one request, so a decision spends two more requests of the broker's budget.
+
+1. The account's configuration, which on Alpaca is `GET /v2/account/configurations`.
+2. The whitelist of withdrawal addresses, `GET /v2/wallets/whitelists`.
+
+The crypto status comes from the account's page, which recover already reads. Recover stores the answer as `settings.json` beside `account.json`, with each attempt kept as `settings.attempt-<n>.json`, and only execution's and monitoring's roles may read them, as they do the broker's other pages.
+
+**What it compares.** The caps blob's top-level `broker_account` section pins the crypto statuses the account may report and the value of every setting of its configuration. The platform never writes it. Six differences halt.
+
+1. A setting whose value differs from its pin.
+2. A setting the broker answers that the section does not pin.
+3. A pinned setting the broker's answer leaves out.
+4. A crypto status outside the pinned set.
+5. Any entry in the whitelist, approved or pending.
+6. A configuration on one side and none on the other, such as caps that pin one on shadow, whose simulated broker holds none.
+
+A halt names each setting by name and each whitelist entry by its id, and never a value, an address or the account's number, because a page and a halt are read in public places. The values stay in the stored read.
+
+**What a difference does.** At recover it holds the account under the cause `account_settings`, where the caps list it, until a person clears it. At the read after the close it pages and holds nothing, as every halt there does. A read that fails or answers a shape the adapter cannot read is an outage, which halts the decision and holds nothing, because a broker that does not answer has not shown a difference. A recover resumed after its caps file landed judges by those caps, because that file is stored only once the settings passed, and halts where its own read moved from the stored one. A replay of a decision stored before the check answers the read with no settings, as the simulated broker does. One of a later format with no stored read halts and names the read as missing, so the decision is not compared rather than passed.
+
+**An order or fill the platform did not send pulls the kill switch.** Each entry the journal keeps as unmatched pulls the account's switch under the name `outside-<n>`, where `n` is the entry's number. That reaches a resting order a stolen key placed before the auction, where the entry's own hold only stops new orders.
+
+1. Execution creates `switch.json` only where none stands, with a write the bucket refuses over a standing switch, so it never writes over a person's pull. Where a switch stands, the pull stays owed until that switch is cleared.
+2. Execution journals a `switch_pull_named` for the pull, `by` the role STS names, as a person's pull journals one. A body that already holds the pull, left by a process that died before its entry, is journaled rather than created again.
+3. A pull a person cleared is never pulled again.
+4. A create the store refuses or does not answer, or an STS that names no role, pages once in the process and leaves the pull owed. The entry's own hold still stops new orders.
+
+The price is three things.
+
+1. Two requests a decision, against the budget [#510](https://github.com/l3a0/ithildin-runtime/issues/510) sets.
+2. Paper's whitelist read is measured only at paper's first session after the change. Alpaca documents it on the paper base URL, and a refusal there halts paper's strategies until the owner rules.
+3. Where paper's console cannot turn crypto off, paper pins what it shows, so paper proves only the empty whitelist toward hard limit 5.
+
 ### How a component learns of a change
 
 A component learns of a change the way a
@@ -4962,6 +5001,8 @@ This section lists every decision made on the project, oldest first, one heading
 8. The owner accepted that root on the shadow and paper VM may reach `ithildin halt clear` through the process roles it assumes to hand each container its credential, answering "Accept" to the recommendation in round 1 of the review of [PR #669](https://github.com/l3a0/ithildin-runtime/pull/669). The metric was whether the restart cap's handler adds reach the host lacked. Root on the VM already holds every process's credential, and on live a clear releases nothing without the owner's release blob. This settles [#648](https://github.com/l3a0/ithildin-runtime/issues/648)'s ask for a test that tries a clear with the halt writer's credential and expects it refused: the VM's own grant creates only a run's halt and its cap records, and its reach through the roles it assumes is accepted rather than refused. Turned down: a host role that assumes no other, which needs a second instance profile. The price is that a host taken over can clear a halt on shadow and paper. [The ruling](https://github.com/l3a0/ithildin-runtime/issues/648#issuecomment-7570210565). Governs: `#### What reaching a component's restart cap does` in docs/architecture/07-deployment.md.
 
 9. The owner ruled on the breakers of [#511](https://github.com/l3a0/ithildin-runtime/issues/511), accepting each recommendation as the default. Three failed calls in a row in one process open a breaker. It holds 60 seconds, after which the first caller that would start new work makes one read of the dependency, once each 60 seconds. A session allows 2 releases on shadow and paper and 0 on live, where an opening holds the account through `release_needs_blob` at the first decision it refuses. The feed gets no breaker. Paper's read of its broker key counts as a call to the broker. `ithildin status` shows no breaker state, since the halt's reason says whether a breaker is open and how many releases it has used. [The rulings on #511](https://github.com/l3a0/ithildin-runtime/issues/511#issuecomment-7567210289) Governs: `#### Timeouts and breakers: which dependencies get a limit and a breaker` and `#### Timeouts and breakers: how a breaker closes and its halt releases` here, `execution/breaker.py`, and the row `A breaker opened on the broker or the store` in halts-and-drills.md.
+
+10. The owner made three rulings on the session account check and the pull on an outside order. Execution's role gains a create of `switch.json` alone. The build session takes the two steps before merge, writing paper's pinned `broker_account` section and applying that grant with the bootstrap, and runs each only once the owner says go on the pull request, with paper's values read where paper's key already lives and never from the key copied into a session or a file. Where paper's console cannot turn crypto off, paper pins what it shows, and paper's evidence for hard limit 5 narrows to the empty whitelist. [#659](https://github.com/l3a0/ithildin-runtime/issues/659#issuecomment-7566701704) Governs: `### The session account check` here, `infra/modules/bootstrap/roles.tf`, and what-a-person-runs.md's `#### Pin the broker account's settings`.
 
 ### 2026-12-10
 

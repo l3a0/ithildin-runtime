@@ -104,6 +104,7 @@ from ithildinruntime.core import (
     QUOTE_FAULT,
     STORE_OUTAGE,
     SUITE,
+    AccountSettings,
     Ack,
     Alarm,
     Alerts,
@@ -240,6 +241,7 @@ from .lease import (
     Taken,
     TakeoverRead,
 )
+from .outside_pull import OutsidePulls
 from .patience import Patience, Tries, code_of
 
 __all__ = [
@@ -320,6 +322,11 @@ def quietly(report: Callable[[], None]) -> Callable[[], None]:
             return
 
     return call
+
+
+def alarm_of(alerts: Alerts, alarm: Alarm) -> str:
+    """`_alarm`, for the account's kill switch pulls, which send through the same channel."""
+    return _alarm(alerts, alarm)
 
 
 def _alarm(alerts: Alerts, alarm: Alarm) -> str:
@@ -825,6 +832,31 @@ class Shared:
     lock: threading.Lock = field(default_factory=threading.Lock)
     # The process's breakers, whose open one refuses each `sending` entry, or `None` for none.
     breakers: Breakers | None = None
+    # The kill switch pulls the account's unmatched orders and fills owe, or `None` for none.
+    pulls: OutsidePulls | None = None
+
+    def pull_owed(self, report: Callable[[], None]) -> str:
+        """Pull the kill switch for each unmatched order or fill that owes it: `outside_pull`.
+
+        It gives the words a halt adds for each pull that did not land. A
+        journal that cannot be read or written leaves each pull owed, and
+        raises as any read or write of it does.
+        """
+        if self.pulls is None:
+            return ""
+        tries = self.patience.tries(report)
+        view_of = lambda: tries(self.journal.view)  # noqa: E731
+        now = self.clock.now
+
+        def append(view: View, record: Record) -> View:
+            _, after = tries(lambda: self.journal.record(view, record, now()))
+            return after
+
+        try:
+            _, said = self.pulls.pull_owed(view_of(), view_of, append)
+        except StoreError as error:
+            raise self.outage(f"a kill switch pull was not journaled: {code_of(error)}") from None
+        return said
 
     def alarm(self, alarm: Alarm) -> str:
         """Send one alarm, and say what a halt adds where it could not be sent."""
@@ -1576,7 +1608,12 @@ class OrderPath:
                 raise Outage(f"{reason}. {outage.reason}") from None
             except Halt as halt:
                 said.append(halt.reason)
-        return Halt(". ".join(said))
+        # Each row kept owes a pull of the kill switch, made at once, as `outside_pull` says.
+        try:
+            pulled = self._shared.pull_owed(self._report)
+        except Halt as halt:
+            pulled = f". {halt.reason}"
+        return Halt(". ".join(said) + pulled)
 
     # The day's loss
 
@@ -1615,6 +1652,10 @@ class OrderPath:
 
     def account(self) -> CashRead:
         return self._called("account", CashRead, lambda b: b.account())
+
+    def settings(self, account: CashRead) -> AccountSettings:
+        """The account's settings beside its cash read, which #659's account check judges."""
+        return self._called("settings", AccountSettings, lambda b: b.settings(account))
 
     def activities(self, since: datetime) -> RecordsRead:
         return self._called("activities", RecordsRead, lambda b: b.activities(since))

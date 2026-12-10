@@ -57,6 +57,7 @@ from datetime import datetime
 from typing import Protocol, runtime_checkable
 
 from ithildinruntime.core import (
+    AccountSettings,
     Ack,
     Alarm,
     BlobRef,
@@ -819,6 +820,9 @@ class _CountedBroker:
 
     def account(self) -> CashRead:
         return self._call(self._inner.account)
+
+    def settings(self, account: CashRead) -> AccountSettings:
+        return self._call(lambda: self._inner.settings(account))
 
     def activities(self, since: datetime) -> RecordsRead:
         return self._call(lambda: self._inner.activities(since))

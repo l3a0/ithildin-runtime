@@ -378,8 +378,21 @@ def journal_read(
     for listed_order in read.open_orders.orders:
         made = guarded(lambda v, o=listed_order: order_entry(v, o, seq))
         view = recorded(account, view, made, report)
+    # Each order or fill kept as unmatched owes a pull of the kill switch, made here at once,
+    # as `outside_pull` says, and its words join the halt the book raises below.
+    pulled = ""
+    if view.unmatched:
+        try:
+            pulled = account.pull_owed(report)
+        except Outage:
+            raise
+        except Halt as halt:
+            pulled = f". {halt.reason}"
     # A fill in dispute, and anything kept as unmatched, halts here, ahead of any lookup.
-    _ = view.book
+    try:
+        _ = view.book
+    except Halt as halt:
+        raise Halt(f"{halt.reason}{pulled}") from None
     listed = {order.broker_order_id for order in read.open_orders.orders}
     try:
         for name, order in view.live.items():

@@ -50,3 +50,29 @@ run "the_bucket_keeps_its_records" {
     error_message = "Paper's lifecycle does more than expire heartbeats and old lease versions and abort unfinished uploads."
   }
 }
+
+# Execution's role may create the account's kill switch, which its pull for an order or fill
+# the platform did not send makes (#659), and may never write over one. This bucket refuses
+# every runtime write that carries no If-None-Match, wherever it lands but under leases/, so
+# a write over the switch with If-Match on the tag it read, as the ithildin tool's own
+# rewrite carries, is refused to execution, and a person's pull stands.
+run "execution_may_create_the_switch_and_is_refused_a_write_over_it" {
+  command = plan
+
+  assert {
+    condition = length([
+      for s in jsondecode(module.bucket.policy).Statement : s
+      if s.Effect == "Deny"
+      && s.Action == "s3:PutObject"
+      && try(s.Condition.Null["s3:if-none-match"], "") == "true"
+      && !can(s.Condition.Null["s3:if-match"])
+      && contains(try(s.Condition.ArnLike["aws:PrincipalArn"], []), "arn:aws:iam::000000000000:role/ithildin-paper-execution")
+      && can(s.NotResource)
+      && !anytrue([
+        for r in try(s.NotResource, []) :
+        startswith("arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/switch.json", trimsuffix(r, "*"))
+      ])
+    ]) == 1
+    error_message = "No refusal of execution's write over the kill switch without If-None-Match stands, so a write with If-Match could drop a person's pull."
+  }
+}
