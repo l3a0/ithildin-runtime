@@ -1411,10 +1411,11 @@ def test_a_broken_count_holds_the_account_and_refuses_plainly(top: dict, name: s
     assert any(CAUSES[name] in key for key in made.store.blobs), list(made.store.blobs)
     (page,) = pages(made, HELD)
     assert "hold-unstored" not in page
-    assert f"and the account is held. {BROKEN}" in refused.value.reason
+    assert f"It has used 3 releases this session. {BROKEN}" in refused.value.reason
     assert "until a person clears it" not in refused.value.reason
-    # The hold stores the same words, which on live, whose page gives the caps' reason, is the
-    # one record of why a clear lifts nothing.
+    # The hold stores the same words where the probe met the broken count before the hold was
+    # written. On live, whose page gives the caps' reason, that is the one record of why a clear
+    # lifts nothing.
     (stored,) = [v.decode() for k, v in made.store.blobs.items() if CAUSES[name] in k]
     assert BROKEN in stored and "until a person clears it" not in stored
     # Where the caps leave the cause out, the broken count is what holds, and the page says it.
@@ -1427,8 +1428,20 @@ def test_a_broken_count_holds_the_account_and_refuses_plainly(top: dict, name: s
     with pytest.raises(Refused) as again:
         check(made, at=LATER)
     assert BROKEN in again.value.reason
-    # A restart builds closed breakers, so only the hold stops it, and the next opening meets
-    # the broken count again.
+    # The words say nothing of a hold, which the clear lifted.
+    assert "the account is held" not in again.value.reason
+    # A restart builds closed breakers, so with the hold cleared work goes on, and the next
+    # opening holds the account again and meets the broken count at its probe.
+    restarted = getattr(breakered(made), name)
+    check(made, at=LATER)
+    opened(restarted)
+    with pytest.raises(Refused):
+        check(made, at=LATER)
+    assert restarted.held
+    made.clock.wait(HOLD)
+    with pytest.raises(Refused) as after:
+        check(made, at=LATER)
+    assert BROKEN in after.value.reason
 
 
 def test_a_broken_count_on_the_stores_breaker_still_reads_the_days_loss() -> None:
@@ -1520,17 +1533,24 @@ def test_a_sync_pass_that_meets_a_broken_count_holds_nothing(name: str) -> None:
         made.account.breakers(DECIDED, lambda: None, lambda: None, hold=False)
     assert type(refused.value) is Refused
     assert f". The {name} breaker's release at entry 4 is past" in refused.value.reason
-    assert BROKEN in refused.value.reason
+    assert f"It has used 3 releases this session. {BROKEN}" in refused.value.reason
     assert "the account is held" not in refused.value.reason
     assert not breaker.held
     assert not any(CAUSES[name] in key for key in made.store.blobs), list(made.store.blobs)
     assert pages(made, HELD) == []
 
 
-@pytest.mark.parametrize("releases", [RELEASES, RELEASES + 1], ids=["waits", "broken"])
-def test_a_probe_that_answers_with_the_breaker_still_open_holds_again(releases: int) -> None:
-    """A breaker that waits for a clear, or meets a broken count, probes once each hold."""
-    made, built = prepared(SHADOW_TOP)
+@pytest.mark.parametrize(
+    ("top", "releases"),
+    [(SHADOW_TOP, RELEASES), (SHADOW_TOP, RELEASES + 1), (LIVE_TOP, 0)],
+    ids=["waits", "broken", "caps"],
+)
+def test_a_probe_that_answers_with_the_breaker_still_open_holds_again(
+    top: dict, releases: int
+) -> None:
+    """A breaker that waits for a clear, meets a broken count, or whose caps hold its cause
+    probes once each hold."""
+    made, built = prepared(top)
     for count in range(1, releases + 1):
         made._record(release(made, count))
     opened(built.broker)
@@ -1549,3 +1569,37 @@ def test_a_probe_that_answers_with_the_breaker_still_open_holds_again(releases: 
     with pytest.raises(Refused):
         made.account.breakers(DECIDED, probe, lambda: None, hold=False)
     assert probes == [1, 1]
+
+
+@pytest.mark.parametrize("name", ["broker", "store"])
+@pytest.mark.parametrize("top", [SHADOW_TOP, LIVE_TOP], ids=["shadow", "live"])
+def test_a_broken_count_a_sync_pass_found_still_refuses_plainly_inside_the_hold(
+    top: dict, name: str
+) -> None:
+    """A decision inside the hold after a sync pass met a broken count gets the broken words."""
+    made, built = prepared(top)
+    for count in range(1, RELEASES + 2):
+        made._record(release(made, count, breaker=name))
+    breaker = getattr(built, name)
+    opened(breaker)
+    made.clock.wait(HOLD)
+    with pytest.raises(Refused):
+        made.account.breakers(DECIDED, lambda: None, lambda: None, hold=False)
+    made.clock.wait(1)
+    with pytest.raises(Refused) as refused:
+        check(made, at=LATER)
+    # A plain Refused, so the send stage still reads the day's loss on the store's breaker.
+    assert type(refused.value) is Refused
+    assert f"It has used 3 releases this session. {BROKEN}" in refused.value.reason
+    assert "until a person clears it" not in refused.value.reason
+    assert breaker.held
+    (stored,) = [v.decode() for k, v in made.store.blobs.items() if CAUSES[name] in k]
+    assert BROKEN in stored
+
+
+def test_a_breaker_that_closes_forgets_its_broken_count() -> None:
+    """The broken reason lasts until the breaker closes, and its next opening starts afresh."""
+    made, built = prepared(SHADOW_TOP)
+    built.broker.broken = "made-up broken count"
+    built.broker.close()
+    assert built.broker.broken is None

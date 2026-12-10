@@ -24,8 +24,8 @@ releases` give the rules, and this module builds them in six parts.
    check before each `sending` entry. A cancel, the kill switch, a takeover,
    execution's start and the read after the close never meet a refusal.
 4. **One probe each `HOLD` seconds.** Once the hold has passed, the first check
-   makes one read of the dependency. A success releases the breaker, and a
-   failure opens it for another hold.
+   makes one read of the dependency. A success releases the breaker where it
+   may, and any probe that leaves it open holds it for another hold.
 5. **A release recorded before the work goes on.** A release is a
    `breaker_release` journal entry whose `count` is worked out from the view it
    lands on, viewed and decided again after another writer takes its number. A
@@ -188,6 +188,8 @@ class Breaker:
         # The release whose record failed, which a retry recognises by every field, so an entry
         # another instance wrote under the same count is never taken for it.
         self.pending: BreakerReleaseEntry | None = None
+        # Why its probe found its releases break the count, which stays so until it closes.
+        self.broken: str | None = None
 
     @property
     def open(self) -> bool:
@@ -239,6 +241,7 @@ class Breaker:
         self.opened_at = None
         self.held = False
         self.pending = None
+        self.broken = None
 
 
 def _now(clock: Clock) -> datetime | None:
@@ -365,6 +368,12 @@ class Breakers:
                 if not breaker.open:
                     continue
                 why = None
+                if not breaker.due() and breaker.broken is not None:
+                    # A broken count stays broken until the breaker closes, so each refusal
+                    # inside the hold says so, as the probe that found it did.
+                    raise self._refused(
+                        breaker, at, ledger, hold=hold, why=breaker.broken, broken=True
+                    )
                 if breaker.due():
                     try:
                         if breaker is self.store:
@@ -380,6 +389,7 @@ class Breakers:
                             # The probe answered and the breaker stays open, so it holds
                             # again before its next probe.
                             breaker.reopen()
+                            breaker.broken = broken.reason
                             raise self._refused(
                                 breaker, at, ledger, hold=hold, why=broken.reason, broken=True
                             ) from None
@@ -577,15 +587,17 @@ class Breakers:
                 f"{said}. Its releases this session cannot be read, which counts as past its "
                 f"count of {RELEASES}"
             )
-        elif held:
+        elif held or broken:
             said = f"{said}. It has used {used} releases this session"
         else:
             said = f"{said}. It has used {used} of the session's {RELEASES} releases"
         if broken:
+            # It says nothing of whether the account is held, since a clear can lift the hold
+            # while the count stays broken.
             said = (
-                f"{said}{', and the account is held' if held else ''}. No clear releases this "
-                "process's breaker while that release stays in the journal. The person's step: "
-                "file the fault of the writer that journaled the release"
+                f"{said}. No clear releases this process's breaker while that release stays in "
+                "the journal. The person's step: file the fault of the writer that journaled the "
+                "release"
             )
         elif held:
             said = f"{said}, and the account is held until a person clears it"
