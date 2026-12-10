@@ -208,7 +208,10 @@ def test_the_page_names_a_workers_heartbeat_as_kept_on_the_host() -> None:
         got["not_stored"]
         == "the last sort's outcome, any pair leg left open, and the next gate's rows"
     )
-    assert any(o.startswith("a worker's heartbeat file") for o in got["outside"])
+    assert (
+        "a worker's heartbeat file and its unit's restart count, which the host keeps"
+        in got["outside"]
+    )
     assert not any("request budget" in o for o in got["outside"])
 
 
