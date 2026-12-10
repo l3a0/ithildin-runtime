@@ -21,7 +21,7 @@ import json
 import re
 import sys
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -158,28 +158,6 @@ def test_the_schedule_and_the_bound_are_infra_drift_jsons() -> None:
     assert TIMING["bound_hours"] * 4 >= 16
 
 
-def _silent_pages(last_ran_hours_ago: float | None, ran_sum: int = 1) -> bool:
-    """What the silent alarm does with the settings drift.tftest.hcl pins it to.
-
-    It sums Ran over one period of bound_hours and pages below 1, a missing value counting
-    as breaching. The drill for "A scheduled check's result is missing past its bound"
-    records when the real page arrives against the last Ran.
-    """
-    bound = TIMING["bound_hours"]
-    inside = last_ran_hours_ago is not None and last_ran_hours_ago < bound
-    return not inside or ran_sum < 1
-
-
-def test_the_missing_result_bound_one_step_either_side() -> None:
-    step = 0.25  # one slot of the 15-minute schedule
-    bound = TIMING["bound_hours"]
-    assert not _silent_pages(bound - step)
-    assert _silent_pages(bound + step)
-    assert _silent_pages(None)
-    assert _silent_pages(step, ran_sum=0)
-    assert not _silent_pages(step, ran_sum=1)
-
-
 def test_each_job_runs_its_environment_with_that_environments_role_and_secrets() -> None:
     for environment in drift.ROOTS:
         job = WORKFLOW["jobs"][f"drift-{environment}"]
@@ -272,6 +250,7 @@ class Fake:
         failing: Sequence[str] = (),
         locked: Sequence[str] = (),
         stale: Sequence[str] = (),
+        lock_times: Mapping[str, str] | None = None,
         unfinished_apply: str | None = None,
         run_status: str = "waiting",
         github_fails: bool = False,
@@ -282,6 +261,8 @@ class Fake:
         self.failing = set(failing)
         self.locked = set(locked)
         self.stale = set(stale)
+        # A root's lock file and the LastModified its head-object answers, as written.
+        self.lock_times = dict(lock_times or {})
         self.unfinished_apply = unfinished_apply
         self.run_status = run_status
         self.github_fails = github_fails
@@ -347,6 +328,7 @@ class Fake:
                 taken = {
                     **{r: "2026-01-01T10:00:00+00:00" for r in self.stale},
                     **{r: datetime.now(UTC).isoformat() for r in self.locked},
+                    **self.lock_times,
                 }
                 for r, when in taken.items():
                     if key == f"{r}/terraform.tfstate.tflock":
@@ -434,7 +416,7 @@ def test_a_difference_outside_an_apply_is_counted_and_pages(tmp_path) -> None:
     assert not [line for line in fake.report if SECRET_VALUE in line or "7200" in line]
 
 
-def test_a_difference_while_an_apply_of_the_environment_is_unfinished_pages_no_one(
+def test_a_difference_in_a_root_an_unfinished_apply_is_still_to_apply_pages_no_one(
     tmp_path,
 ) -> None:
     fake = Fake(plans={"paper": _changed()}, unfinished_apply="tofu apply (paper)")
@@ -504,6 +486,30 @@ def test_a_roots_lock_file_counts_as_an_apply_of_that_root_alone(tmp_path) -> No
     outcome = _check("shadow", fake, tmp_path)
     assert outcome.status == drift.FOUND
     assert fake.metrics == {"Differences": 1, "Ran": 1}
+
+
+def test_a_lock_is_stale_one_minute_past_lock_age_and_not_one_minute_before(tmp_path) -> None:
+    now, minute = datetime.now(UTC), timedelta(minutes=1)
+    young = (now - drift.LOCK_AGE + minute).isoformat()
+    old = (now - drift.LOCK_AGE - minute).isoformat()
+    fake = Fake(
+        plans={"bucket": _changed(), "bootstrap": _changed()},
+        lock_times={"bucket": young, "bootstrap": old},
+    )
+    outcome = _check("shadow", fake, tmp_path)
+    # The young lock holds back the bucket's difference. The old one holds back nothing and
+    # counts as one more difference beside the bootstrap's own.
+    assert fake.metrics == {"Differences": 2, "Ran": 1}
+    assert outcome.status == drift.FOUND
+    assert [line for line in fake.report if "locked since" in line][0].startswith("  bootstrap:")
+
+
+def test_a_lock_whose_time_cannot_be_read_is_no_result(tmp_path) -> None:
+    fake = Fake(lock_times={"bucket": "not a time"})
+    outcome = _check("shadow", fake, tmp_path)
+    assert outcome.status == drift.NO_RESULT
+    assert "Ran" not in fake.metrics
+    assert "not a time" not in outcome.summary
 
 
 def test_a_lock_older_than_any_apply_is_a_difference(tmp_path) -> None:

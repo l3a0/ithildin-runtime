@@ -38,8 +38,9 @@ locals {
   account_id  = var.account_id
 
   # The schedule and the bound are written once, in infra/drift.json. The drift workflow's
-  # cron and tests/test_drift.py read the same file, so the alarm, the schedule and
-  # test_the_missing_result_bound_one_step_either_side cannot disagree.
+  # cron and tests/test_drift.py read the same file, so the alarm and the schedule cannot
+  # disagree. tests/drift.tftest.hcl pins the alarm's settings, and the drill for a missing
+  # result records when the real page arrives against the last Ran.
   timing       = jsondecode(file("${path.module}/../../drift.json"))
   bound_second = local.timing.bound_hours * 3600
 
@@ -62,7 +63,7 @@ locals {
   prefix = "ithildin-${local.environment}"
   region = "arn:aws:%s:us-east-1:${local.account_id}"
 
-  first   = "Read first: the newest stream of the CloudWatch log group ${local.log_group}, in this account, which names each root the run read, each changed resource's address and the names of its changed attributes, and any VM group or VM off the launch template version the code makes"
+  first   = "Read first: the newest stream of the CloudWatch log group ${local.log_group}, in this account, which names each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, and any lock older than three hours"
   runbook = "Runbook: docs/halts-and-drills.md, A drift check found a difference"
   pages = {
     silent = {
@@ -74,7 +75,7 @@ locals {
     }
     found = {
       lines = [
-        "${local.environment}: the drift check found a difference between infra/ and what the account holds, while no apply of the environment ran.",
+        "${local.environment}: the drift check found a difference between infra/ and what the account holds, outside an apply of the root it sits in.",
         "${local.first}.",
         local.runbook,
       ]

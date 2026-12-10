@@ -13,16 +13,21 @@ write only its own report and its two metrics. A run does five things.
    against that key and plans with `-lock=false`, so it never writes state or a lock file.
    A lock file younger than `LOCK_AGE` holds back that root's differences the same way, as
    an apply from the laptop in flight. An older one is itself a difference, because no
-   apply runs that long, so a lock a cancelled apply left behind pages.
-3. For each VM group, it compares the launch template version the group names and the
-   version each VM runs with the newest version the code makes, which the VM root's state
+   apply job runs that long, so a lock a cancelled apply, or a laptop apply left at its
+   prompt, left behind pages.
+3. For each VM group, it compares the launch template version the group names, the
+   version each VM runs and the template's newest version with the newest version the
+   code makes, which the VM root's state
    records. A rollout that failed or rolled back leaves them apart.
 4. It writes one report to the log group `/ithildin/<environment>/drift`, a stream per run.
    The report names each root it read, each changed resource's address with any key
-   replaced by `[…]`, its action and the names of its changed attributes, and any VM group
-   or VM off the newest version. It never holds an attribute's value.
+   replaced by `[…]`, its action and the names of its changed attributes, any VM group or
+   VM off the newest version, and any lock older than `LOCK_AGE`. No change row holds an
+   attribute's value. A run that fails also writes the last 40 lines of the failing tool's
+   error as the tool printed them, which can name an ARN or an account.
 5. Only once it compared every root does it send `Ran`, which the silent alarm counts. It
-   sends `Differences`, the number of differences found outside an apply, which the found
+   sends `Differences`, the number of differences found outside an apply of the root they
+   sit in, which the found
    alarm pages on. A run that could not compare a root sends no `Ran`, and once the bound
    in `infra/drift.json` passes with none, the silent alarm pages.
 
@@ -34,7 +39,8 @@ with the runner's own `python3`.
 
 Usage: `python3 infra/ci/drift.py <environment>`, from the repository's root, with the
 environment's inputs in the variables `INPUTS` names and the GitHub token in `GH_TOKEN`.
-Exit 0 is no difference or only an apply's, 1 is a difference, and 2 is no result.
+Exit 0 is a complete run, with or without differences, which page through their alarm,
+and 2 is no result.
 """
 
 from __future__ import annotations
@@ -70,9 +76,9 @@ ERROR_CODE = re.compile(
 
 PASS, FOUND, NO_RESULT = 0, 1, 2
 
-# The longest an apply holds a root's lock. infra.yml's longest apply job times out at 155
-# minutes, so a lock older than this was left behind. tests/test_drift.py holds it above
-# every apply job's timeout.
+# The longest an apply job holds a root's lock. infra.yml's longest apply job times out at 155
+# minutes, so a lock older than this was left behind, or is held by a laptop apply waiting at
+# its prompt. tests/test_drift.py holds it above every apply job's timeout.
 LOCK_AGE = timedelta(hours=3)
 
 
@@ -326,7 +332,10 @@ def compare(
         )
     stale = ""
     if lock.returncode == 0:
-        taken = datetime.fromisoformat(json.loads(lock.stdout)["LastModified"])
+        try:
+            taken = datetime.fromisoformat(json.loads(lock.stdout)["LastModified"])
+        except (ValueError, KeyError, TypeError) as error:
+            raise NoResult(f"{root.name}: its lock's age could not be read", lock.stdout) from error
         if datetime.now(UTC) - taken > LOCK_AGE:
             stale = f"{root.name}: its state has been locked since {taken:%Y-%m-%dT%H:%MZ}"
     plan = scratch / f"{root.name}.tfplan"

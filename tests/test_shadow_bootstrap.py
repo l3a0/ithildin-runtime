@@ -534,6 +534,38 @@ def test_the_evaluator_reads_conditions_and_brackets_the_safe_way(monkeypatch) -
     assert not allowed("r", "s3:PutObject", "ab", even_if_conditional=True)
 
 
+STATE = "arn:aws:s3:::example-state"
+
+
+@pytest.mark.parametrize(
+    ("action", "resource", "expected"),
+    [
+        ("s3:GetObject", f"{STATE}/shadow/terraform.tfstate", True),
+        ("s3:ListBucket", STATE, True),
+        ("s3:PutObject", f"{STATE}/shadow/terraform.tfstate", False),
+        ("s3:PutObject", f"{STATE}/shadow/terraform.tfstate.tflock", False),
+        ("s3:DeleteObjectVersion", f"{STATE}/shadow/terraform.tfstate", False),
+        ("s3:PutBucketPolicy", STATE, False),
+        ("s3:PutLifecycleConfiguration", STATE, False),
+    ],
+)
+def test_the_drift_role_reads_state_and_is_refused_every_write_on_it(action, resource, expected):
+    # The role's own Allow grants no write here, and its NotAction refusal would stop one if
+    # it did. The evaluator test below holds how that refusal is read.
+    assert allowed("drift", action, resource, even_if_conditional=not expected) is expected
+
+
+def test_the_evaluator_reads_a_notaction_refusal_as_covering_every_other_action(monkeypatch):
+    statements = [
+        {"Effect": "Allow", "Action": "s3:*", "Resource": "*"},
+        {"Effect": "Deny", "NotAction": ["s3:GetObject"], "Resource": "*"},
+    ]
+    monkeypatch.setattr(sys.modules[__name__], "_policy", lambda role, folder=None: statements)
+    assert allowed("r", "s3:GetObject", "a")
+    assert not allowed("r", "s3:PutObject", "a")
+    assert not allowed("r", "s3:putbucketpolicy", "a")
+
+
 @pytest.mark.parametrize(("role", "action", "resource", "expected"), ROWS)
 def test_each_role_may_make_only_the_calls_rule_5_gives_it(role, action, resource, expected):
     if expected:

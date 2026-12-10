@@ -3,8 +3,8 @@
 #
 # Each job runs infra/ci/drift.py, which plans every root of its environment without a lock,
 # writes its report to the log group /ithildin/<environment>/drift, and sends the metrics
-# the drift role's two alarms read. A difference found while no apply of the environment
-# runs pages the owner, and so does a run that compared every root reporting none within
+# the drift role's two alarms read. A difference found outside an apply of the root it sits
+# in pages the owner, and so does a run that compared every root reporting none within
 # the bound infra/drift.json sets. The job's log and summary say only pass, differences or
 # no result, because the repository is public. docs/architecture/07-deployment.md's "How
 # the drift check runs" says why each step is here.
