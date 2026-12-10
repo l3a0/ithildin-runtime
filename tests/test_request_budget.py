@@ -809,7 +809,11 @@ def test_10_a_lost_cancel_whose_lookup_the_budget_holds_back_is_sent_no_more(
         # The leg's one cancel, then the other leg's, and none sent again after the lookup.
         assert sent == ["cancel_order", "held", "cancel_order"]
         (first,) = (n for n, state in made.states().items() if state == "CancelSent")
-        made.clock.at = made.view().orders[first].cancel_at + CANCEL_LIMIT + timedelta(seconds=1)
+        deadline = made.view().orders[first].cancel_at + CANCEL_LIMIT
+        # At the deadline itself the pass is still owed again, with no page.
+        made.clock.at = deadline
+        assert passed(stage) is False
+        made.clock.at = deadline + timedelta(seconds=1)
         with pytest.raises(Overdue) as late:
             stage(lambda: None)
         ((name, _),) = late.value.late
@@ -820,6 +824,7 @@ def test_10_a_lost_cancel_whose_lookup_the_budget_holds_back_is_sent_no_more(
         assert list(made.states().values()) == ["Cancelled", "Cancelled"]
     text = BUILDING_BLOCKS.read_text()
     assert "A lookup that fails leaves the cancel pending and sends it no more" in text
+    assert "a later read or lookup may settle the order, and otherwise the page" in text
 
 
 def test_10_the_figures_the_doc_quotes_for_a_pass() -> None:
