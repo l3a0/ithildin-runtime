@@ -572,6 +572,27 @@ def test_a_report_or_metric_answer_that_cannot_be_read_is_no_result(verb, tmp_pa
     )
 
 
+def test_a_difference_is_counted_though_the_report_cannot_be_written(tmp_path) -> None:
+    fake = Fake(plans={"test": _changed()})
+    outcome = drift.check("test", GIVEN, tmp_path, _garbled(fake, "put-log-events", "<html>"))
+    assert outcome.status == drift.NO_RESULT
+    assert fake.metrics == {"Differences": 1}
+
+
+def test_a_traceback_longer_than_40_lines_keeps_its_last_40(monkeypatch, tmp_path) -> None:
+    # An error whose message runs to 50 lines makes a traceback longer than the cut.
+    message = "\n".join(f"line {n}" for n in range(50))
+
+    def unreadable(*args, **kwargs):
+        raise ValueError(message)
+
+    monkeypatch.setattr(drift, "rows", unreadable)
+    fake = Fake()
+    drift.check("test", GIVEN, tmp_path, fake)
+    at = next(i for i, line in enumerate(fake.report) if line.startswith("No result:"))
+    assert fake.report[at + 1 :] == [f"  line {n}" for n in range(10, 50)]
+
+
 def test_the_page_names_the_lock_age_the_check_uses() -> None:
     assert drift.LOCK_AGE == timedelta(hours=3)
     assert (
@@ -682,6 +703,9 @@ def test_a_failed_read_of_githubs_runs_is_no_result(tmp_path) -> None:
     assert outcome.status == drift.NO_RESULT
     assert "Ran" not in fake.metrics
     assert not [a for a, _ in fake.calls if a[0] == "tofu"]
+    # GitHub's own error follows the no-result line in the account's report.
+    at = fake.report.index(next(line for line in fake.report if line.startswith("No result:")))
+    assert fake.report[at + 1] == "  HTTP 401: Bad credentials (AuthorizationDenied)"
 
 
 @pytest.mark.parametrize(

@@ -241,7 +241,9 @@ def applying(environment: str, call: Run = run) -> set[str]:
             None,
         )
         if done.returncode != 0:
-            raise NoResult(f"GitHub's runs of infra.yml could not be read, {code(done.stderr)}")
+            raise NoResult(
+                f"GitHub's runs of infra.yml could not be read, {code(done.stderr)}", done.stderr
+            )
         for workflow_run in json.loads(done.stdout).get("workflow_runs", []):
             if workflow_run.get("event") == "pull_request":
                 continue
@@ -256,7 +258,8 @@ def applying(environment: str, call: Run = run) -> set[str]:
             if jobs.returncode != 0:
                 raise NoResult(
                     "the jobs of an unfinished run of infra.yml could not be read, "
-                    f"{code(jobs.stderr)}"
+                    f"{code(jobs.stderr)}",
+                    jobs.stderr,
                 )
             state = {j["name"]: j.get("status") for j in json.loads(jobs.stdout).get("jobs", [])}
             # A job not yet started, such as one waiting on validate or on approval, counts.
@@ -480,6 +483,7 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
     except NoResult as error:
         failed = str(error.args[0])
         lines.append(f"No result: {failed}")
+        lines.extend(f"  {line}" for line in "".join(error.args[1:]).splitlines()[-40:])
         commit = ""
     if not failed:
         for root in ROOTS[environment]:
@@ -512,8 +516,10 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
                 differences += len(found.changes) + len(off)
     complete = compared == len(ROOTS[environment])
     try:
-        report(environment, lines, call)
+        # Differences goes first, so a report that cannot be written still lets a difference
+        # page through the found alarm.
         metric("Differences", differences, call)
+        report(environment, lines, call)
         if complete:
             metric("Ran", 1, call)
     except NoResult as error:
@@ -522,7 +528,8 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
         )
     except ValueError as error:
         # The check reads nothing from these answers but whether they parse, so ValueError
-        # is the only error one can raise here.
+        # is the only error a parse raises here, short of nesting deep enough to exhaust the
+        # stack, which ends the job with a traceback and no Ran.
         return Outcome(
             NO_RESULT,
             "no result: a report or metric call answered, "
