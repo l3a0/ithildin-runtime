@@ -384,6 +384,28 @@ def _real_switch(monkeypatch, seen: Seen) -> None:
     monkeypatch.setattr(entry, "SwitchWorker", Switch)
 
 
+@pytest.mark.parametrize("caller", [None, lambda: "arn:aws:sts::000000000000:assumed-role/x/y"])
+def test_a_halted_starts_account_pulls_only_where_it_was_given_a_caller(
+    tmp_path, monkeypatch, caller
+) -> None:
+    """A halted start's lookups pull the kill switch for an order or fill it did not send."""
+    worker, seen = _wired(tmp_path, monkeypatch)
+    _real_switch(monkeypatch, seen)
+    made = runner(EXECUTION_HALTED_PAST + 1)
+    entry.run_execution(
+        worker,
+        clock=object(),  # type: ignore[arg-type]
+        measured=False,
+        servers=None,
+        runner=made,
+        stops=tmp_path / "stops",
+        caller=caller,
+    )
+    switch = seen.switch_worker
+    assert switch.start is not None and switch.start._account is switch.account
+    assert (switch.account._held().pulls is None) == (caller is None)
+
+
 def test_a_halted_starts_switch_is_built_for_the_plans_decisions(tmp_path, monkeypatch) -> None:
     """A switch built for no decision builds no broker, so a pull would cancel nothing."""
     worker, seen = _wired(tmp_path, monkeypatch)
@@ -424,6 +446,21 @@ def test_a_halted_starts_switch_builds_the_starts_takeover(tmp_path, monkeypatch
     assert built._day == datetime(2026, 11, 30).date()
 
 
+class _Owed:
+    """An account whose pulls still owed a halted start makes, which records that it pulled."""
+
+    def __init__(self, made: list) -> None:
+        self._made = made
+
+    def view(self, report) -> object:
+        return "view"
+
+    def pull_owed(self, view, report) -> str:
+        assert view == "view"
+        self._made.append("pulled")
+        return ""
+
+
 def test_a_switch_worker_runs_its_start_beside_the_loop_and_ends_it_with_the_loop() -> None:
     from ithildinruntime.runtime import execution_worker
 
@@ -445,7 +482,7 @@ def test_a_switch_worker_runs_its_start_beside_the_loop_and_ends_it_with_the_loo
 
     made = object.__new__(execution_worker.SwitchWorker)
     made.start = Start()
-    made.account, made._name, made._owner_step = None, "shadow1", "step"
+    made.account, made._name, made._owner_step = _Owed(ended), "shadow1", "step"
     settled: list[str] = []
     original = execution_worker._settle
     execution_worker._settle = lambda account, name, step: settled.append(name)
@@ -453,7 +490,8 @@ def test_a_switch_worker_runs_its_start_beside_the_loop_and_ends_it_with_the_loo
         made.run(Loop())  # type: ignore[arg-type]
     finally:
         execution_worker._settle = original
-    assert ended == [False] and settled == ["shadow1"]
+    # Each pull still owed is made before the start's lookups.
+    assert ended == ["pulled", False] and settled == ["shadow1"]
 
 
 def test_a_switch_worker_tells_its_start_the_loop_ended_before_the_last_settle() -> None:
@@ -487,7 +525,7 @@ def test_a_switch_worker_tells_its_start_the_loop_ended_before_the_last_settle()
 
     made = object.__new__(execution_worker.SwitchWorker)
     made.start = Start()
-    made.account, made._name, made._owner_step = None, "shadow1", "step"
+    made.account, made._name, made._owner_step = _Owed([]), "shadow1", "step"
     original = execution_worker._settle
     execution_worker._settle = settle
     try:

@@ -565,16 +565,25 @@ def _run_start(
     owner_step: str,
     loop: ReceiveLoop,
     ending: threading.Event,
+    pulls_first: bool = False,
 ) -> None:
     """Run a start's lookups and takeovers once the loop has started, and page any fault.
 
     Both `ExecutionWorker` and a halted `SwitchWorker` run it, so the rule lives once.
+    A halted start passes `pulls_first`, so each pull of the kill switch still owed is
+    made before its lookups, since no recover or sync pass follows it. A pull that does
+    not land pages on its own, and a journal that cannot be read pages its outage.
     """
     while not loop.wait_started(1.0):
         if ending.is_set():
             return
     if ending.is_set():
         return
+    if pulls_first:
+        try:
+            account.pull_owed(account.view(lambda: None), lambda: None)
+        except Halt as halt:
+            sys.stderr.write(f"execution's start made no pull still owed: {halt.reason}\n")
     try:
         faults = start(ending.is_set, ending.wait)
     except Exception as error:
@@ -632,7 +641,11 @@ class SwitchWorker:
     not accepted, which only a start reaches. So it runs the start's lookups
     and takeover, as `ExecutionWorker` does, beside the loop once it serves
     the kill switch, and starts no step once the loop has ended. The takeover
-    sends no new order, and its only cancel keeps a pair whole.
+    sends no new order, and its only cancel keeps a pair whole. No recover
+    or sync pass follows a halted start, so before its lookups it makes each
+    pull of the kill switch still owed for an order or fill the platform did
+    not send. `caller` is as `ExecutionWorker` takes it, and only a process
+    given one pulls, as `execution.outside_pull` says.
     """
 
     def __init__(
@@ -659,6 +672,7 @@ class SwitchWorker:
         settles: bool = False,
         stops: Path | None = None,
         strategies: tuple[StrategyConfig, ...] | None = None,
+        caller: Callable[[], str] | None = None,
     ) -> None:
         self._owner_step = storage.owner_step
         self._name = account
@@ -678,6 +692,7 @@ class SwitchWorker:
             run=run,
             mode=mode,
             runner=runner,
+            caller=caller,
         )
         brokers = _brokers(
             mode,
@@ -740,7 +755,7 @@ class SwitchWorker:
         if self.start is not None:
             threading.Thread(
                 target=_run_start,
-                args=(self.start, self.account, self._owner_step, loop, ending),
+                args=(self.start, self.account, self._owner_step, loop, ending, True),
                 name="execution-start",
                 daemon=True,
             ).start()

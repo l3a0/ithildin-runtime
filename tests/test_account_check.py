@@ -1053,6 +1053,51 @@ def owing() -> tuple[RecoverWorld, str]:
     return made, pull_name(seq)
 
 
+@pytest.mark.parametrize("first", [True, False])
+def test_a_halted_start_makes_a_pull_still_owed_before_its_lookups(first) -> None:
+    """No recover or sync pass follows a halted start, so its start makes the pull."""
+    import threading
+
+    from ithildinruntime.runtime.execution_worker import _run_start
+
+    made, name = owing()
+    looked: list[bool] = []
+
+    class Loop:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
+    def start(ending, wait) -> tuple[str, ...]:
+        looked.append(kill_switch_key(ACCOUNT) in made.store.blobs)
+        return ()
+
+    _run_start(start, made.account, "step", Loop(), threading.Event(), first)  # type: ignore[arg-type]
+    assert looked == [first]
+    assert [p["name"] for p in pulls(made)] == ([name] if first else [])
+
+
+def test_a_halted_start_whose_journal_cannot_be_read_goes_on_to_its_lookups(capsys) -> None:
+    import threading
+
+    from ithildinruntime.runtime.execution_worker import _run_start
+
+    made, _ = owing()
+    made.store.before = lambda number, op, at: (_ for _ in ()).throw(StoreError(at, "503"))
+    looked: list[bool] = []
+
+    class Loop:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
+    def start(ending, wait) -> tuple[str, ...]:
+        looked.append(True)
+        return ()
+
+    _run_start(start, made.account, "step", Loop(), threading.Event(), True)  # type: ignore[arg-type]
+    assert looked == [True]
+    assert "execution's start made no pull still owed" in capsys.readouterr().err
+
+
 def refusing(made: RecoverWorld):
     """A broker that refuses every read, so no read below the opening pull makes it again."""
 

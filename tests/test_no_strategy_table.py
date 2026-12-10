@@ -693,6 +693,8 @@ def test_execution_with_no_table_checks_one_storage_starts_its_servers_and_runs_
     assert servers == ("servers", parts.servers, False)
     (checked, made, checked_loop) = calls[1]
     assert checked == "one storage" and isinstance(made, SwitchWorker) and checked_loop is loop
+    # Its pass's lookups pull the kill switch for an order or fill the platform did not send.
+    assert parts.caller is not None and made.account._held().pulls is not None
     assert ran == "ran" and isinstance(loop, Recorder)
     assert len(calls) == 3
     # The loop beats the unit's heartbeat, which the host's watchdog reads.

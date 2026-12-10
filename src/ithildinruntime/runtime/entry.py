@@ -677,6 +677,7 @@ def run_execution(
             closed=closed[plan.run],
             record=lambda loop: record(loop, plan.run),
             stops=stops,
+            caller=caller,
         )
 
     def beside() -> Beside:
@@ -710,6 +711,7 @@ def _run_halted(
     closed: bool,
     record: Callable[[ReceiveLoop], None],
     stops: Path | None = None,
+    caller: Callable[[], str] | None = None,
 ) -> int:
     """Execution's start that came up halted past its restarts: the kill switch's pass.
 
@@ -751,6 +753,7 @@ def _run_halted(
         settles=True,
         stops=stops,
         strategies=worker.table.strategies if SEND_STAGE in stages else None,
+        caller=caller,
     )
     stop_key = run_stop_key(worker.deployment, plan.run)
     loop = ReceiveLoop(
@@ -790,6 +793,7 @@ def run_switch(
     servers: TimeServers | None,
     key: Callable[[], str] | None = None,
     runner: Runner | None = None,
+    caller: Callable[[], str] | None = None,
 ) -> int:
     """Execution where the deployment's strategy files do not load: the kill switch alone.
 
@@ -861,6 +865,7 @@ def run_switch(
         closed=closed,
         key=key,
         runner=runner,
+        caller=caller,
     )
 
     def serve_switch() -> int:
@@ -1382,6 +1387,7 @@ def _unloaded(settings: Settings, component: str, parts: Parts, unloaded: Halt) 
             servers=parts.servers,
             key=parts.key,
             runner=parts.runner,
+            caller=parts.caller,
         )
     scope = f"{component}@{worker.deployment}"
     worker.alerts.alarm(
