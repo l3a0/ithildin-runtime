@@ -647,9 +647,22 @@ def test_a_second_start_on_this_boot_writes_the_release_file_again(world: World)
     world.supervisor().run(TODAY)
     released = world.root / "local" / "release"
     os.utime(released, ns=(0, 0))
-    world.supervisor().run(TODAY)
+    real = Supervisor._watch
+    times: list[int] = []
+
+    def watched(self, plan: Plan, *, held: bool = False):  # noqa: ANN202
+        # The file has its new time before the start watches the run.
+        times.append(released.stat().st_mtime_ns)
+        return real(self, plan, held=held)
+
+    Supervisor._watch = watched
+    try:
+        outcome = world.supervisor().run(TODAY)
+    finally:
+        Supervisor._watch = real
+    assert outcome.code == EXIT_STOPPED, outcome.line
     assert released.read_text() == f"{RELEASE}\n{TODAY}\nboot-a\n"
-    assert released.stat().st_mtime_ns > 0
+    assert times and times[0] > 0
 
 
 def test_another_plan_already_stored_ends_the_start_and_starts_no_worker(world: World) -> None:

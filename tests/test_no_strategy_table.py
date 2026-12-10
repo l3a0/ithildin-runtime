@@ -18,6 +18,7 @@ Every figure is made up.
 from __future__ import annotations
 
 import hashlib
+import os
 import threading
 import time
 from datetime import UTC, datetime, timedelta
@@ -509,9 +510,12 @@ def test_a_supervisor_restart_that_fails_to_load_leaves_the_earlier_release_file
     released.write_text(f"sha256:{'a' * 64}\n{today}\n{booted}\n")
     assert read_release_file(released) == (f"sha256:{'a' * 64}", today, booted)
     before = released.read_bytes()
+    # The runbook reads the file's time, so a failed start must leave that as well.
+    os.utime(released, ns=(0, 0))
     outcome = entry.supervise(settings, threading.Event(), StandInClients(), NOON)
     assert outcome.code == 6
     assert released.read_bytes() == before
+    assert released.stat().st_mtime_ns == 0
 
 
 @pytest.mark.parametrize(
