@@ -117,10 +117,10 @@ function grid(a) {
 
 function checks(a) {
   const b = a.beats;
-  const ping = !b.ping ? 'none since yesterday' : b.ping.unread ? 'not read' : `${b.ping.at ? `${time(b.ping.at)}, ${esc(ago(b.ping.at))}` : esc(`at ${b.ping.as_stored}, which names no zone`)}${b.ping.withheld ? ', ping withheld' : ''}`;
+  const ping = !b.ping ? 'none in the last 24 hours' : b.ping.unread ? 'not read' : `${b.ping.at ? `${time(b.ping.at)}, ${esc(ago(b.ping.at))}` : esc(`at ${b.ping.as_stored}, which names no zone`)}${b.ping.withheld ? ', ping withheld' : ''}`;
   const load = !a.load.known ? 'not listed' : a.load.items.length ? esc(a.load.items.map(c => `${c.parameter} reached its ${c.level} level`).join('; ')) : 'no level claimed';
   const rows = [
-    ['Supervisor\'s last heartbeat', !b.supervisor ? 'none since yesterday' : b.supervisor.unread ? 'not read' : `${time(b.supervisor.at)}, ${esc(ago(b.supervisor.at))}`],
+    ['Supervisor\'s last heartbeat', !b.supervisor ? 'none in the last 24 hours' : b.supervisor.unread ? 'not read' : `${time(b.supervisor.at)}, ${esc(ago(b.supervisor.at))}`],
     ['Monitoring\'s newest ping record', ping],
     ['The newest run\'s plan', a.run ? (a.run.plan ? 'stored' : 'not stored') : 'no run'],
     ['Load levels monitoring claimed', load],

@@ -477,7 +477,7 @@ def test_an_open_run_with_no_live_supervisor_needs_a_look() -> None:
     store, _ = base()
     put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
     got = shown(store)
-    words = "No supervisor heartbeat is stored since yesterday in an open run"
+    words = "No supervisor heartbeat is stored in the last 24 hours, in an open run"
     assert got["verdict"] == {"state": "warn", "words": words}
     beat = NOW - timedelta(seconds=61)
     put(store, heartbeat_key("shadow", "supervisor", beat), encode(Heartbeat(1, "sup-1", beat)))
@@ -807,8 +807,9 @@ def test_the_drill_figure_counts_on_the_pin_only_where_the_pin_was_read() -> Non
     ]
     # Only a drill that held, on the pin, counts.
     assert got["tiles"]["drills_held"] == 1
-    # No pin stored, and a pin that names no digest, leave the count unknown too.
-    for pin in (None, b'{"format": 1}'):
+    # No pin stored, and a pin that names no digest or a value that is no digest, leave the
+    # count unknown too.
+    for pin in (None, b'{"format": 1}', b'{"digest": ""}', b'{"digest": "latest"}'):
         if pin is None:
             del store.blobs[release_pin_key()]
         else:
@@ -868,10 +869,16 @@ def test_the_release_line_says_whether_the_newest_run_ran_the_pin() -> None:
     start = SupervisorStart(1, "shadow", RUN, "boot1", 1, DIGEST, NOW)
     put(store, supervisor_start_key("shadow", RUN, "boot1", 1), encode(start))
     assert shown(store)["run"]["on_pin"] is True
+    # A run restarted on another release ran the pin if either of its releases is the pin.
+    later = SupervisorStart(1, "shadow", RUN, "boot2", 1, "sha256:" + "d" * 64, NOW)
+    put(store, supervisor_start_key("shadow", RUN, "boot2", 1), encode(later))
+    assert shown(store)["run"]["releases"] == [DIGEST, later.release]
+    assert shown(store)["run"]["on_pin"] is True
     put(store, release_pin_key(), json.dumps({"digest": "sha256:" + "c" * 64}).encode())
     assert shown(store)["run"]["on_pin"] is False
-    put(store, release_pin_key(), b'{"format": 1}')
-    assert shown(store)["run"]["on_pin"] is None
+    for pin in (b'{"format": 1}', b'{"digest": "latest"}'):
+        put(store, release_pin_key(), pin)
+        assert shown(store)["run"]["on_pin"] is None
 
 
 # One board of every environment

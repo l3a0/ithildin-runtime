@@ -95,6 +95,7 @@ from .reads import (
     _time,
     _Unread,
 )
+from .release_check import is_digest
 
 __all__ = ["OUTSIDE", "SUPERVISOR_LIMIT", "account_health", "iso", "no_account"]
 
@@ -282,8 +283,9 @@ def _pinned(read: _Reader) -> Json:
         return {"state": "none"}
     if isinstance(pin, _Unread):
         return {"state": "unread"}
+    # A value that is no digest names none, by the one test every reader in the tool uses.
     digest = pin.get("digest")
-    return {"state": "stored", "digest": None if digest is None else str(digest)}
+    return {"state": "stored", "digest": digest if is_digest(digest) else None}
 
 
 def _newest_run(read: _Reader, account: Account, now: datetime) -> Json | None:
@@ -542,7 +544,7 @@ def _silent(shown: Mapping[str, Any], now: datetime) -> str | None:
         return None
     beat = shown["beats"]["supervisor"]
     if beat is None:
-        return "No supervisor heartbeat is stored since yesterday in an open run"
+        return "No supervisor heartbeat is stored in the last 24 hours, in an open run"
     if "unread" in beat:
         return "The supervisor's newest heartbeat could not be read, in an open run"
     if now - datetime.fromisoformat(beat["at"]) > SUPERVISOR_LIMIT:
