@@ -111,8 +111,9 @@ _RUN_WINDOW = timedelta(days=7)
 # silent: monitoring's own `SUPERVISOR_LIMIT`, which tests/test_ithildin_dashboard.py holds this
 # to, since the tool may not import monitoring.
 SUPERVISOR_LIMIT = timedelta(seconds=60)
-# What no process writes today. `status` names a worker's heartbeat and restart count here too,
-# while the page lists them in `OUTSIDE`, since the host keeps both.
+# What no process writes today. `status` names a worker's heartbeat and restart count here too.
+# The page leaves both out, since processes write both: the host keeps the heartbeat file, which
+# `OUTSIDE` names, and systemd and execution's start records keep the restart count.
 NOT_STORED = _NOT_RECORDED.removeprefix("a worker's heartbeat and restart count, ")
 # What is stored outside the account's bucket, where the dashboard's session cannot read.
 OUTSIDE = (
@@ -121,7 +122,7 @@ OUTSIDE = (
     "the budget alarm and the month's spend, which AWS Budgets holds",
     "every alarm but monitoring's own, and the forwarder's refusals and count of pages, which "
     "the forwarder keeps on the host",
-    "a worker's heartbeat file and its unit's restart count, which the host keeps",
+    "a worker's heartbeat file, which the host keeps",
 )
 
 Json = dict[str, Any]

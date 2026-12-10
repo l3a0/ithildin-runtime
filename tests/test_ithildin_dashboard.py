@@ -199,8 +199,8 @@ def test_the_newest_run_shows_each_stage_and_monitorings_status_of_each_decision
 
 
 def test_the_page_names_a_workers_heartbeat_as_kept_on_the_host() -> None:
-    # A worker touches its heartbeat file on the host and systemd counts its unit's restarts, so
-    # the page lists both among what it cannot read rather than among what nothing writes.
+    # A worker touches its heartbeat file on the host, so the page lists it among what it cannot
+    # read rather than among what nothing writes.
     store, _ = base()
     got = shown(store)
     assert "heartbeat" not in got["not_stored"]
@@ -208,10 +208,7 @@ def test_the_page_names_a_workers_heartbeat_as_kept_on_the_host() -> None:
         got["not_stored"]
         == "the last sort's outcome, any pair leg left open, and the next gate's rows"
     )
-    assert (
-        "a worker's heartbeat file and its unit's restart count, which the host keeps"
-        in got["outside"]
-    )
+    assert "a worker's heartbeat file, which the host keeps" in got["outside"]
     assert not any("request budget" in o for o in got["outside"])
 
 
