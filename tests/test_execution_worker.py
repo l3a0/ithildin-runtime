@@ -519,7 +519,7 @@ def test_9_the_workers_account_refuses_a_decision_while_its_breaker_is_open(
 
 @pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.PAPER])
 def test_9_the_workers_breakers_page_the_modes_own_steps(case: Case, mode: Mode) -> None:
-    """The broker's page gives the storage's owner step, and the store's the cancel the mode has."""
+    """Each page gives the storage's owner step, and the unstored hold's the cancel the mode has."""
     worker = case.worker(mode, key=lambda: KEY)
     assert worker.breakers is not None
     for breaker in (worker.breakers.broker, worker.breakers.store):
@@ -529,8 +529,15 @@ def test_9_the_workers_breakers_page_the_modes_own_steps(case: Case, mode: Mode)
     assert len(pages) == 2, pages
     (broker,) = [r for r in pages.values() if "the broker breaker is open" in r]
     (store,) = [r for r in pages.values() if "the store breaker is open" in r]
-    assert broker.endswith(f"The owner's step: {worker.storage.owner_step}")
-    assert store.endswith(f"The owner's step: {site_step(mode, CANCEL_STEP)}")
+    for page in (broker, store):
+        assert page.endswith(f"The owner's step: {worker.storage.owner_step}")
+    # The cancel the mode has reaches the step of a hold S3 did not store, and on shadow, whose
+    # broker has no site, no cancel at a broker does.
+    step = worker.breakers._store_step()
+    if mode is Mode.SHADOW:
+        assert "cancel in" not in step
+    else:
+        assert f"so none is sent: {site_step(mode, CANCEL_STEP)}. " in step
 
 
 def test_9_a_key_that_is_not_json_chains_no_error_that_holds_it() -> None:

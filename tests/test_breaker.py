@@ -409,7 +409,7 @@ def test_the_storages_own_retries_count_once_and_a_conflict_counts_nowhere() -> 
 def test_a_store_outage_opens_both_breakers_and_the_page_gives_the_modes_own_step(
     mode: Mode,
 ) -> None:
-    """A store outage on shadow opens both, and the store's page offers no cancel at a broker."""
+    """A store outage opens both, and each page gives the owner's step for the mode."""
     made = SendWorld(CLOSES, caps_top=SHADOW_TOP)
     made.prepare(DECIDED)
     built = breakered(made, owner_step=owner_step(mode), cancel_step=site_step(mode, CANCEL_STEP))
@@ -427,9 +427,11 @@ def test_a_store_outage_opens_both_breakers_and_the_page_gives_the_modes_own_ste
     (said,) = [a.reason for a in alarms if "the store breaker is open" in a.reason]
     (other,) = [a.reason for a in alarms if "the broker breaker is open" in a.reason]
     assert "no cancel can be journaled, so none is sent" in said
-    # The store's page gives the cancel the mode has, and the broker's the owner's own step.
-    assert said.endswith(f"The owner's step: {site_step(mode, CANCEL_STEP)}")
-    assert other.endswith(f"The owner's step: {owner_step(mode)}")
+    # A pull is a write to the store, so the store's page says it waits, and the broker's not.
+    assert "a pull of the kill switch waits until the store answers" in said
+    assert "the kill switch still call it" in other and "pull" not in other
+    for page in (said, other):
+        assert page.endswith(f"The owner's step: {owner_step(mode)}")
 
 
 @pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.PAPER])
@@ -450,8 +452,11 @@ def test_fault_17_a_refusal_with_the_store_down_holds_in_process_and_gives_the_m
     assert "cannot be read, which counts as past its count of 2" in reason
     assert "the account is held until a person clears it" in reason
     assert built.store.held
+    # Shadow's cancel step is the no-site words the store's own error gives, so it is not said
+    # twice.
+    then = "" if mode is Mode.SHADOW else f": {cancel}"
     step = (
-        f"While the store is down no cancel can be journaled, so none is sent: {cancel}. Once "
+        f"While the store is down no cancel can be journaled, so none is sent{then}. Once "
         "`ithildin status` can read the store again, before execution's next decision, pull the "
         f"account's kill switch with `ithildin switch pull --account {ACCOUNT} --name "
         "hold-unstored`, and clear that entry once `ithildin status` shows the hold stored"
@@ -461,6 +466,8 @@ def test_fault_17_a_refusal_with_the_store_down_holds_in_process_and_gives_the_m
     assert "hold-unstored" not in reason
     (page,) = pages(made, HELD)
     assert page.count(step) == 1 and page.count("The owner's step:") == 1
+    # The breaker's step adds no shadow no-site words, which the store's own error gives.
+    assert page.count(cancel) == (0 if mode is Mode.SHADOW else 1)
     assert "at once" not in page
 
 
@@ -560,7 +567,7 @@ def test_fault_18_on_live_the_first_opening_holds_and_waits_for_the_owner() -> N
     opened(built.broker)
     with pytest.raises(Refused) as refused:
         check(made)
-    assert "It has used 0 of the session's 2 releases" in refused.value.reason
+    assert "It has used 0 releases this session" in refused.value.reason
     assert "the account is held until a person clears it" in refused.value.reason
     assert built.broker.held and len(made.view().holds) == 1
     # The hold stores the reason as it reads once held.
@@ -775,7 +782,7 @@ def test_a_second_entry_of_one_key_counts_and_pages_once() -> None:
     made._record(release(made, 1))
     made._record(release(made, 1))
     opened(built.broker)
-    with pytest.raises(Refused, match="It has used 2 of the session's 2 releases"):
+    with pytest.raises(Refused, match="It has used 2 releases this session"):
         check(made)
     made.clock.wait(HOLD)
     with pytest.raises(Refused, match="waits for `ithildin halt clear`"):
@@ -1371,6 +1378,13 @@ def test_each_call_of_the_counted_broker_reaches_the_broker_and_counts_a_failure
     assert built.broker.failures() == before if already else built.broker.failures()
 
 
+BROKEN = (
+    "and the account is held. No clear releases the breaker this session, since that release "
+    "stays in the journal, so it refuses new work until the session ends. The person's step: "
+    "file the fault of the writer that journaled the release"
+)
+
+
 @pytest.mark.parametrize("name", ["broker", "store"])
 @pytest.mark.parametrize("top", [SHADOW_TOP, LIVE_TOP], ids=["shadow", "live"])
 def test_a_broken_count_holds_the_account_and_refuses_plainly(top: dict, name: str) -> None:
@@ -1387,11 +1401,24 @@ def test_a_broken_count_holds_the_account_and_refuses_plainly(top: dict, name: s
     with pytest.raises(Refused) as refused:
         check(made)
     assert type(refused.value) is Refused
-    assert "is past the session's 2 releases and names no clear" in refused.value.reason
+    # The release's own words start a sentence, so they start with a capital.
+    assert f". The {name} breaker's release at entry" in refused.value.reason
     assert breaker.held
     assert any(CAUSES[name] in key for key in made.store.blobs), list(made.store.blobs)
     (page,) = pages(made, HELD)
     assert "hold-unstored" not in page
+    assert BROKEN in refused.value.reason
+    assert "until a person clears it" not in refused.value.reason
+    # Where the caps leave the cause out, the broken count is what holds, and the page says it.
+    # Where they hold it, as live's do, the stored refusal monitoring pages says it.
+    if top is SHADOW_TOP:
+        assert "so no clear lifts that breaker before the session ends" in page
+    # A clear of the hold lifts nothing, since the release stays in the journal.
+    person_clears(made, held_at(DECIDED, CAUSES[name]))
+    made.clock.wait(HOLD)
+    with pytest.raises(Refused) as again:
+        check(made, at=LATER)
+    assert BROKEN in again.value.reason
 
 
 def test_a_broken_count_on_the_stores_breaker_still_reads_the_days_loss() -> None:
@@ -1441,4 +1468,47 @@ def test_a_broken_count_below_the_count_holds_where_the_caps_leave_the_cause_out
         check(made)
     assert built.broker.held
     (page,) = pages(made, HELD)
-    assert "break its count, which holds whatever holding_causes says" in page
+    assert (
+        "so no clear lifts that breaker before the session ends, which holds whatever "
+        "holding_causes says" in page
+    )
+
+
+@pytest.mark.parametrize("name", ["broker", "store"])
+def test_on_live_a_held_refusal_gives_no_count_of_releases_left(name: str) -> None:
+    """Live has no release, so a held refusal says how many it used and not how many remain."""
+    made, built = prepared(LIVE_TOP)
+    opened(getattr(built, name))
+    with pytest.raises(Refused) as refused:
+        check(made)
+    assert "It has used 0 releases this session" in refused.value.reason
+    assert "of the session's" not in refused.value.reason
+
+
+def test_a_broker_breaker_hold_s3_did_not_store_gives_no_store_step() -> None:
+    """With the store answering and only the hold refused, the pull at once still stands."""
+    made, built = prepared(LIVE_TOP)
+    opened(built.broker)
+    made.store.refuse(("*", f"accounts/{ACCOUNT}/halts"))
+    with pytest.raises(Refused):
+        check(made)
+    (page,) = pages(made, HELD)
+    assert "kill switch at once" in page
+    assert "no cancel can be journaled" not in page
+
+
+@pytest.mark.parametrize("name", ["broker", "store"])
+def test_a_sync_pass_that_meets_a_broken_count_holds_nothing(name: str) -> None:
+    """A sync pass is refused on a broken count, and writes no hold, as on any other refusal."""
+    made, built = prepared(SHADOW_TOP)
+    for count in range(1, RELEASES + 2):
+        made._record(release(made, count, breaker=name))
+    breaker = getattr(built, name)
+    opened(breaker)
+    made.clock.wait(HOLD)
+    with pytest.raises(Refused) as refused:
+        made.account.breakers(DECIDED, lambda: None, lambda: None, hold=False)
+    assert type(refused.value) is Refused
+    assert not breaker.held
+    assert not any(CAUSES[name] in key for key in made.store.blobs), list(made.store.blobs)
+    assert pages(made, HELD) == []

@@ -19,7 +19,8 @@ releases` give the rules, and this module builds them in six parts.
    its own, and a sync pass. While a breaker is open it raises `Refused`, which
    no retry loop retries and which the stage stores as its result, so both
    instances and a restart read it. The store's is a `StoreRefused`, an
-   `Outage`, so the send stage reads no loss on it. `refusing` is the last
+   `Outage`, so the send stage reads no loss on it, apart from a refusal on a
+   broken count, which is a plain `Refused`. `refusing` is the last
    check before each `sending` entry. A cancel, the kill switch, a takeover,
    execution's start and the read after the close never meet a refusal.
 4. **One probe each `HOLD` seconds.** Once the hold has passed, the first check
@@ -76,6 +77,7 @@ from ithildinruntime.core import (
     error_name,
     firing_of,
 )
+from ithildinruntime.core.broker_step import NO_SITE
 from ithildinruntime.core.switch import pull_step
 from ithildinruntime.journal import (
     BREAKERS,
@@ -296,7 +298,9 @@ class Breakers:
 
     `deployment` and `run` name the session whose releases are counted, and
     `decisions` the plan's decision times, whose holds a release's clear names.
-    `alarm` sends a page, and `owner_step` names the broker's interface.
+    `alarm` sends a page. `owner_step` is the step each opening's page gives,
+    and `cancel_step` the cancel a person makes while the store is down, which
+    the page of a store-breaker hold S3 did not store gives.
     """
 
     def __init__(
@@ -528,37 +532,59 @@ class Breakers:
         if hold and not breaker.held:
             force = None
             if broken:
-                force = f"the {breaker.name} breaker's releases this session break its count"
+                force = (
+                    f"a release the journal holds breaks the {breaker.name} breaker's count, so no "
+                    "clear lifts that breaker before the session ends"
+                )
             elif used is None:
                 force = f"the {breaker.name} breaker's releases this session cannot be read"
             elif used >= RELEASES:
                 force = f"the {breaker.name} breaker has used its {RELEASES} releases this session"
             # The hold stores the reason as it reads once held.
-            reason = self._reason(breaker, used, why, holding=True)
+            reason = self._reason(breaker, used, why, holding=True, broken=broken)
             # Only the page of a hold S3 did not store gives a step, this in place of a pull at
             # once, which the store that is down would refuse.
             lost = self._store_step() if store else None
             breaker.held, _ = ledger.hold(CAUSES[breaker.name], at, reason, force, store, lost)
-        said = self._reason(breaker, used, why)
+        said = self._reason(breaker, used, why, broken=broken)
         # A refusal like any other, so a sync pass counts it as finished and pages nothing.
         return Refused(breaker.name, said) if broken else _refusal(breaker, said)
 
     def _reason(
-        self, breaker: Breaker, used: int | None, why: str | None, *, holding: bool = False
+        self,
+        breaker: Breaker,
+        used: int | None,
+        why: str | None,
+        *,
+        holding: bool = False,
+        broken: bool = False,
     ) -> str:
-        """The refusal's reason, the same at each decision apart from its times and numbers."""
+        """The refusal's reason, the same at each decision apart from its times and numbers.
+
+        A held account's reason gives no count of releases left, since on live,
+        whose caps hold every opening, none is.
+        """
         said = self._opening(breaker)
         if why is not None:
-            said = f"{said}. {why}"
+            said = f"{said}. {why[:1].upper()}{why[1:]}"
+        held = breaker.held or holding
         if used is None:
             said = (
                 f"{said}. Its releases this session cannot be read, which counts as past its "
                 f"count of {RELEASES}"
             )
+        elif held:
+            said = f"{said}. It has used {used} releases this session"
         else:
             said = f"{said}. It has used {used} of the session's {RELEASES} releases"
-        held = breaker.held or holding
-        if held:
+        if broken:
+            said = (
+                f"{said}, and the account is held. No clear releases the breaker this session, "
+                "since that release stays in the journal, so it refuses new work until the "
+                "session ends. The person's step: file the fault of the writer that journaled "
+                "the release"
+            )
+        elif held:
             said = f"{said}, and the account is held until a person clears it"
         elif used is None or used + 1 >= RELEASES:
             said = f"{said}, and its next opening holds the account"
@@ -573,9 +599,11 @@ class Breakers:
         the owner's step. A pull is a write to the store, so it waits until the
         store reads again.
         """
+        # Shadow's cancel step is the no-site words the store's own error already gives.
+        cancel = "" if self._cancel_step == NO_SITE else f": {self._cancel_step}"
         return (
-            ". While the store is down no cancel can be journaled, so none is sent: "
-            f"{self._cancel_step}. Once `ithildin status` can read the store again, before "
+            f". While the store is down no cancel can be journaled, so none is sent{cancel}. "
+            "Once `ithildin status` can read the store again, before "
             f"execution's next decision, pull the account's kill switch with "
             f"{pull_step(self._account, LOST_ENTRY)}, and clear that entry once `ithildin status` "
             "shows the hold stored"
@@ -590,16 +618,19 @@ class Breakers:
     def _paged(self, breaker: Breaker) -> None:
         reason = (
             f"{self._opening(breaker)}. Execution starts no new work that calls it, and reads it "
-            f"once each {HOLD:.0f} seconds until it answers, while every cancel and the kill "
-            "switch still call it"
+            f"once each {HOLD:.0f} seconds until it answers"
         )
-        step = self._owner_step
         if breaker is self.store:
             reason = (
-                f"{reason}. While the store is down no cancel can be journaled, so none is sent"
+                f"{reason}. While the store is down no cancel can be journaled, so none is sent, "
+                "and a pull of the kill switch waits until the store answers, since it writes "
+                "to the store"
             )
-            step = self._cancel_step
-        self._alarm(BREAKER_OPEN(f"{reason}. The owner's step: {step}", scope=breaker.name))
+        else:
+            reason = f"{reason}, while every cancel and the kill switch still call it"
+        self._alarm(
+            BREAKER_OPEN(f"{reason}. The owner's step: {self._owner_step}", scope=breaker.name)
+        )
 
 
 class _BrokenCount(Exception):

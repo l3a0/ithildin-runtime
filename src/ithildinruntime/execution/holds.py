@@ -121,8 +121,8 @@ def hold(
     who may clear it, which the caps decide.
 
     `force`, where given, says why the account holds whatever the caps'
-    `holding_causes` says, as a breaker past its count of releases does under
-    #511. The caps still say who may clear it.
+    `holding_causes` says, as a breaker past its count of releases, or with
+    its releases unreadable or broken, does under #511. The caps still say who may clear it.
     """
     return held(store, storage, journal, clock, alarm, account, cause, at, reason, tries, force)[1]
 

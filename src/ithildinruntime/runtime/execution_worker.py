@@ -8,15 +8,15 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
    it is handed and none by default. Test 2 of #4 hands it the ones it replays.
 2. Shadow trades through the same simulated broker, over the store the entry
    point hands it, which is `S3Store`. It takes its faults at each build of the
-   broker, for each decision, each kill switch pass and each sync thread pass,
-   from the run's own faults blob, which `_drilled` reads and only the owner
-   writes. An absent blob names no fault. A blob that cannot be read or names a
-   fault wrongly halts the decision it is read for, and the kill switch's pass
-   and the sync thread's pass run with no fault instead on any error, so a
-   drill never stops a cancel. Each decision a blob shaped
-   names it by its SHA-256 in every header it writes. A shadow run handed
-   faults through the constructor halts instead, so a fault meant for a test
-   never reaches shadow by that route.
+   broker, for each decision, each kill switch pass, each sync thread pass and
+   each probe of the broker's breaker, from the run's own faults blob, which
+   `_drilled` reads and only the owner writes. An absent blob names no fault. A
+   blob that cannot be read or names a fault wrongly halts the decision it is
+   read for, and the kill switch's pass and the sync thread's pass run with no
+   fault instead on any error, so a drill never stops a cancel. Each decision a
+   blob shaped names it by its SHA-256 in every header it writes. A shadow run
+   handed faults through the constructor halts instead, so a fault meant for a
+   test never reaches shadow by that route.
 3. The replay of a shadow decision, `runtime/replay.py`, hands the worker its
    broker through `brokers`, an explicit argument that no mode chooses. That
    broker, `StoredBrokers`, answers each call from what shadow stored for the
@@ -31,8 +31,8 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
    comes at recover and at send of each decision, at the read after the
    close, at each pass of a pulled kill switch, at each pass of the sync
    thread that finds its decision's send result stored, about once a minute,
-   and at each breaker probe, once each 60 seconds while the broker's breaker
-   is open. A
+   and at each probe of the broker's breaker, at most once each 60 seconds
+   while it is open. A
    key that cannot be read, or that is not the JSON object of `key_id` and
    `secret_key`, halts the decision it is read for under `KEY_UNREADABLE`,
    naming the error's code alone and no part of the value. A run handed no
