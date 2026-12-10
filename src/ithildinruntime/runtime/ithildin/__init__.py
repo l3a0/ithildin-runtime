@@ -51,8 +51,10 @@ waits on no caller lookup, GitHub or the journal.
    and are written first. The `stop_fired` and `stop_stored` that
    complete a firing carry none, as the latch's do not.
 3. **It writes no kind the running release cannot read.** `release_check.check`
-   refuses before an append unless every release still running, and the pin,
-   holds the pull request `core.READERS` names for the kind.
+   refuses before each command appends the entry it is named for, unless every
+   release still running, and the pin, holds the pull request `core.READERS`
+   names for the kind. `account open`'s `opening` needs no check, because every
+   release reads it.
 4. **Only it deletes.** The store's `delete_if_match` is for this package alone,
    and tests/test_ithildin.py fails any other module under `src` that calls it.
 5. **It answers in one line.** A reading command prints one line an item, and
