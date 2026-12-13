@@ -539,7 +539,7 @@ sequenceDiagram
     promote->>pin: writes paper's pin to a digest shadow ran
     pin->>pin: checks the attestation, the promotion record and that no block names the digest
     pin->>pin: reads the release's layer from the verified image without running it
-    pin->>pin: refuses the whole layer if it is missing or holds an unknown unit, a drop-in folder or a link
+    pin->>pin: refuses the whole layer if it is missing or holds a file off the release's list
     pin->>systemd: installs the layer and reloads
     systemd->>systemd: starts each container under the unit its own release carried
     Note over pin,systemd: A refused check or install starts no container and pages with its reason
@@ -558,15 +558,9 @@ Five rules hold for the build.
    - The settings step, which the pin step, the credential writer and the firewall require.
    - The pin step and its install, the credential writer, which reads the users file between sessions, the firewall, the clock step and the launch hook, each with its unit.
    - The failure handler and its unit, which read the host's settings before they can page.
-   - `ithildin.target`, and the fixed list of container units it names.
-3. **One install takes the whole release's layer or none of it.** The pin step's install and the first boot's are the one `install` in `host/ithildin_provision.py`, and CI's units check runs it on the layer of the image CI builds. The install sets root as each file's owner and sets each file's mode itself, and removes a listed unit the incoming layer lacks. It refuses each of these, starts no container, and pages with the reason.
-   - An image that carries no release's layer.
-   - A unit name outside the fixed list, which never holds a unit the second rule keeps.
-   - A drop-in folder, which systemd would merge into the VM's own units.
-   - A link, or a path that leaves the layer.
-
-   These refusals stop a faulty build. They cannot stop a compromised one, whose code already runs as root, as the first rule says. A release changes only the contents of units on the fixed list, so a new container needs a VM apply first.
-4. **Both host scripts, `host/ithildin_host.py` and `host/ithildin_provision.py`, split, one file per layer, and no pin goes back past option 2's first release.** An image from before it carries no release's layer, so the install refuses it, as the third rule says. Each refusal is drilled on shadow before anything relies on it.
+   - `ithildin.target`, and the fixed list of the release's files, which names each container unit the target starts.
+3. **The release's layer cannot replace the VM's layer, and a refused layer starts nothing.** The install puts only the files on a fixed list of the release's files into a folder of their own, so no file of the release replaces one the second rule keeps. Each file that describes a container's unit travels with it, `caps.toml`'s caps and the exit codes a unit does not restart included, and the failure handler reads them from there. A layer that is missing, or that holds anything off the list, a drop-in folder, a link or a path that leaves the layer, is refused whole. No container starts, and the page names the reason and a release to pin instead. These refusals stop a faulty build. They cannot stop a compromised one, whose code already runs as root, as the first rule says. Adding or retiring a container needs a VM apply first. How the install is built is [#691](https://github.com/l3a0/ithildin-runtime/issues/691)'s.
+4. **Both host scripts, `host/ithildin_host.py` and `host/ithildin_provision.py`, split, one file per layer. No pin goes back past option 2's first release, and undoing option 2 itself is a revert of that split on `main`.** An image from before it carries no release's layer, so the install refuses it, as the third rule says. The VM apply installs the revert between sessions, and a pin to an earlier release then works again. The refusal and the revert are each drilled on shadow before paper takes option 2's first release.
 5. **Whoever writes a pin also chooses each container's confinement and the code that root runs for it.** On paper that is the owner, the promotion or an operator session, and on shadow the deploy or a person's rollback. The choice is among attested digests on `main` that the environment holds a deploy or promotion record for and no block names. So a pin back to a digest from before a fix to a container's confinement puts the weaker confinement back. No rule bounds that yet, and [#691](https://github.com/l3a0/ithildin-runtime/issues/691) asks whether a floor should.
 
 Of the 15 merges, 3 would have shipped in the image.
@@ -587,7 +581,7 @@ With each container's confinement kept on the VM, the release's layer could carr
 | --- | --- | --- | --- | --- |
 | What proves the files root runs | A commit id in a record, which proves nothing about `main` | The attestation the pin step checks, over an image that holds each file | Each file's SHA-256 in the launch template, read from the digest's commit on `main` by a job that runs `main`'s head | Each file's SHA-256 in the launch template, from a checkout of `main`'s head |
 | A release changes only at a session's start | Holds | Holds for the files the image carries, and the files kept on the VM change at a refresh in the window | Holds for the release, and the files change at a refresh in the window | Holds for the release, and the files change at a refresh in the window |
-| A pin back to an earlier digest | Fetches the earlier commit's files | Installs the earlier digest's own files | Applies the earlier digest's files on each VM in its next window, unless the digest is blocked, is older than the floor, has no deploy or promotion record in the environment, or its launch files differ from `main`'s head, which applies nothing and pages | Meets the newer files, unchecked |
+| A pin back to an earlier digest | Fetches the earlier commit's files | Installs the earlier digest's own files, unless the digest predates option 2's first release, which the install refuses and pages | Applies the earlier digest's files on each VM in its next window, unless the digest is blocked, is older than the floor, has no deploy or promotion record in the environment, or its launch files differ from `main`'s head, which applies nothing and pages | Meets the newer files, unchecked |
 | A replacement VM mid-session | Fetches again, so needs GitHub then | Installs the day's plan's release | Gets the template's files, which match the pin except on the sessions that page at their start | Gets the template's files, which match the session's start |
 | Routes to paper's broker key | A new one: whoever writes a record points root at any commit | A compromised image also gets root, the VM's role and every worker's credential, beyond execution's credential it reaches today. Whoever writes paper's pin (the owner, the promotion or an operator session) also chooses each container's confinement and the code that root runs for it, among attested digests the environment holds a record for | Whoever writes paper's pin (the owner, the promotion or an operator session) or its handover (the promotion) now also chooses which host files root runs, among attested commits on `main` no older than the floor, beyond the image chosen today. The VM change role gains a read of shadow's blocks across accounts, and so does paper's drift check role | Unchanged |
 
@@ -628,7 +622,7 @@ Option 2 with code in the image would have lost 2 for certain and possibly 2026-
 
 Until the reviewer change lands, every VM apply still waits for an approval.
 
-The second metric separates options 2 and 3: what a compromised image reaches, and what a pin write chooses. Under option 3 a compromised image reaches what it reaches today, its own containers' roles, execution's among them. Under option 2 with code in the image it also reaches root, the VM's role and every worker's credential. Both options widen what a pin write chooses, because whoever writes a pin, an operator session among them, also chooses which host files root runs. Option 3 bounds the choice to attested commits on `main` no older than the floor, which each fix to the host's confinement raises in its own pull request. Option 2 bounds it to attested digests the environment holds a deploy or promotion record for, with no floor.
+The second metric separates options 2 and 3: what a compromised image reaches, and what a pin write chooses. Under option 3 a compromised image reaches what it reaches today, its own containers' roles, execution's among them. Under option 2 with code in the image it also reaches root, the VM's role and every worker's credential. Both options widen what a pin write chooses, because whoever writes a pin, an operator session among them, also chooses which host files root runs. Option 3 bounds the choice to attested commits on `main` no older than the floor, which each fix to the host's confinement raises in its own pull request. Option 2 bounds it to attested digests the environment holds a deploy or promotion record for, no older than option 2's first release, with no floor raised by each fix to a container's confinement.
 
 Option 2 with each container's unit and the code that root runs for it in the image is the choice, for three reasons.
 
@@ -640,9 +634,9 @@ Its price has five parts.
 
 1. A compromised build step reaches root on every VM, the VM's role and every worker's credential, beyond the containers' roles it reaches today. A pin back does not remove it, so recovering replaces every VM and renews every credential the VM's role reaches.
 2. Whoever writes a pin, an operator session included, also chooses each container's confinement and the code that root runs for it, among attested digests the environment holds a record for, older confinement included.
-3. No pin goes back past option 2's first release.
-4. A redesign of how the VM starts its services, under the rules above, with each refusal drilled before anything relies on it.
-5. A new container, or a change to a file kept on the VM, still needs a VM apply, so it still costs a night, as `81b24de5` and `b486f896` would have.
+3. No pin goes back past option 2's first release, and undoing option 2 itself takes a revert on `main` and a VM apply.
+4. A redesign of how the VM starts its services, under the rules above, with each refusal and the revert drilled on shadow before anything relies on them.
+5. A new container, or a change to a file kept on the VM, still needs a VM apply, so it can still cost a night, as `81b24de5` did and `b486f896` possibly would have.
 
 #### What the provisioning step writes, and in what order
 
