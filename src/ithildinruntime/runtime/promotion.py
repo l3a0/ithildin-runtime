@@ -385,8 +385,9 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> N
     1. Each finished session on the digest whose plan holds a decision must have a stored
        comparison with a replay that names the digest and records every decision of its plan
        as `matched` or `explained`. A comparison never stored, halted or unreadable holds the
-       digest too, since it never reads as a match, and so does a plan that names another
-       release than the session's stop.
+       digest too, since it never reads as a match. A plan and a stop that name different
+       releases, one of them the digest, refuse under `check-failed`, which pages, because the
+       supervisor writes the stop from the plan.
     2. A run on the digest that halted, so it stores no stop, holds the digest only where it
        stored a comparison that does not match, since the run halt pages on its own. One that
        halted before it stored a plan holds nothing.
@@ -397,17 +398,21 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> N
     """
     since = _deployed_at(shadow, digest, "the digest").date()
     for deployment in deployments:
-        for run, halted in _runs_on(shadow, deployment, digest, since):
+        for run, stopped in _runs_on(shadow, deployment, since):
             where = f"{deployment}'s session {run}"
             plan = _decoded(shadow, plan_key(deployment, run), Plan, f"{where}'s plan")
-            if plan is None and not halted:
+            if plan is None and stopped == digest:
                 raise Refused(Reason.READ_FAILED, f"{where} has a stop record and no plan")
-            if plan is None or (halted and plan.release != digest):
+            if plan is None:
                 continue
-            if plan.release != digest:
-                raise NotYet(f"{where}'s plan names another release than its stop")
-            if not plan.decisions:
+            disagree = stopped is not None and plan.release != stopped
+            if disagree and digest in (plan.release, stopped):
+                raise Refused(
+                    Reason.CHECK_FAILED, f"{where}'s plan names another release than its stop"
+                )
+            if plan.release != digest or not plan.decisions:
                 continue
+            halted = stopped is None
             if halted and not _stored(shadow, deployment, run, plan):
                 continue
             replay = _replay(shadow, deployment, run, plan)
@@ -423,12 +428,11 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> N
                 )
 
 
-def _runs_on(
-    shadow: BlobStore, deployment: str, digest: str, since: date
-) -> list[tuple[str, bool]]:
-    """Each run from `since` on that finished on `digest`, or that halted, with whether it halted.
+def _runs_on(shadow: BlobStore, deployment: str, since: date) -> list[tuple[str, str | None]]:
+    """Each run from `since` on with a stop or a run halt, with its stop's release.
 
-    A halted run stores no stop, so the caller reads its plan to learn its release.
+    A halted run stores no stop, so it comes with None, and the caller reads its plan to learn
+    its release.
     """
     prefix = f"runs/{deployment}/"
     stopped, halted = set(), set()
@@ -442,18 +446,15 @@ def _runs_on(
             stopped.add(run)
         elif rest == "halt.json":
             halted.add(run)
-    runs = []
+    runs: list[tuple[str, str | None]] = []
     for run in sorted(stopped | halted):
-        if run in stopped:
-            stop = _decoded(
-                shadow, run_stop_key(deployment, run), RunStop, f"run {run}'s stop record"
-            )
-            if stop is None:
-                raise Refused(Reason.READ_FAILED, f"run {run}'s stop record was listed and is gone")
-            if stop.release == digest:
-                runs.append((run, False))
-        else:
-            runs.append((run, True))
+        if run not in stopped:
+            runs.append((run, None))
+            continue
+        stop = _decoded(shadow, run_stop_key(deployment, run), RunStop, f"run {run}'s stop record")
+        if stop is None:
+            raise Refused(Reason.READ_FAILED, f"run {run}'s stop record was listed and is gone")
+        runs.append((run, stop.release))
     return runs
 
 

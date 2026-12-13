@@ -2549,11 +2549,10 @@ def test_with_a_sample_open_shadow_s_pin_is_never_judged(world: World) -> None:
         {"replay_bytes": b"{}"},
         {"replay_sha": "0" * 64},
         {"replay_halted": True},
-        {"plan_release": OLDER},
     ],
     ids=[
         "differs", "not-compared", "another-release", "unreadable", "other-bytes",
-        "comparison-halted", "plan-names-another-release",
+        "comparison-halted",
     ],
 )  # fmt: skip
 def test_with_no_sample_open_a_comparison_that_does_not_match_holds_the_digest(
@@ -2708,6 +2707,27 @@ def test_a_run_that_halted_with_no_difference_stored_holds_nothing(tmp_path: Pat
     shadow = FolderStore(tmp_path / "halted")
     write_deploy(shadow)
     write_session(shadow, halted_run=True, **session)
+    promotion.differences(shadow, ["shadow"], DIGEST)
+
+
+@pytest.mark.parametrize(
+    "session",
+    [{"plan_release": OLDER}, {"release": OLDER, "plan_release": DIGEST, "end": Compared.DIFFERS}],
+    ids=["plan-names-another-release", "stop-names-another-release"],
+)
+def test_a_plan_and_a_stop_that_disagree_on_the_digest_refuse(tmp_path: Path, session) -> None:
+    shadow = FolderStore(tmp_path / "disagree")
+    write_deploy(shadow)
+    write_session(shadow, **session)
+    with pytest.raises(Refused, match="plan names another release than its stop") as refused:
+        promotion.differences(shadow, ["shadow"], DIGEST)
+    assert refused.value.reason is Reason.CHECK_FAILED
+
+
+def test_a_session_on_other_releases_is_not_read(tmp_path: Path) -> None:
+    shadow = FolderStore(tmp_path / "other")
+    write_deploy(shadow)
+    write_session(shadow, release=OLDER, end=Compared.DIFFERS, no_plan=True)
     promotion.differences(shadow, ["shadow"], DIGEST)
 
 
