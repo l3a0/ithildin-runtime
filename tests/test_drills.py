@@ -158,7 +158,7 @@ def test_the_kill_switch_drill_records_its_push_as_missing_until_its_page_is_bui
     # switch's drill says the push was missing, and says nowhere that it arrived.
     section = RUNBOOK.read_text().split("#### Drill the kill switch on shadow", 1)[1]
     section = section.split("\n#### ", 1)[0]
-    lines = [line for line in section.splitlines() if line.startswith("Record with ")]
+    lines = [line for line in section.splitlines() if "--outcome" in line]
     assert lines
     for line in lines:
         assert "--push missing" in line and "--push arrived" not in line, line
