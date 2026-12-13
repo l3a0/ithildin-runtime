@@ -54,18 +54,16 @@
 # ruleset JSON and re-running this script, or the required check goes missing
 # and a pull request reports a short rollup rather than a failure.
 #
-# `strict_required_status_checks_policy` is off, so a branch merges without
-# being brought up to date with `main` first. What that setting buys is one
-# thing: a run is computed against one merge ref, a later merge to the base
-# replaces it, and a rollup can read green after the branch underneath it has
-# gone stale. What it costs is charged to every branch rather than to the stale
-# ones, because any merge to `main` sends all the open branches back for another
-# round of checks.
+# `strict_required_status_checks_policy` is on, so GitHub refuses a merge until
+# the branch holds the current `main` and its required checks passed on that
+# head. With it off, two pull requests that each passed against an older `main`
+# merged minutes apart on 2026-12-10 and turned `main` red together, and a red
+# `main` publishes no image. The price is that each merge to `main` sends every
+# other open branch back to merge `main` and wait for CI again. design.md's
+# `## Decisions` entry of 2026-12-13 records the choice over a merge queue.
 #
-# The staleness is real and is handled by reading rather than by blocking.
-# CLAUDE.md already requires a session to re-read a rollup whenever the base has
-# moved, and that rule does the work this setting was doing, on the branches
-# where it matters rather than on all of them.
+# The live ruleset changes only when this script runs again after the ruleset
+# file changes on `main`.
 
 set -euo pipefail
 

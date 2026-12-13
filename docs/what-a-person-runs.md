@@ -25,6 +25,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Read the broker's clock offsets on paper](#read-the-brokers-clock-offsets-on-paper)
   - [Publish the runtime's image](#publish-the-runtimes-image)
   - [Deploy each merge to shadow](#deploy-each-merge-to-shadow)
+  - [Apply main's ruleset after it changes](#apply-mains-ruleset-after-it-changes)
 
 ## What a person runs
 
@@ -3129,3 +3130,15 @@ A block covers `<bad>` alone, and never its commit. Until the revert merges, the
 Where the earlier digest pins another dead-man schedule or grace, set shadow's check back to it before the next session, as [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) says.
 
 Rolling shadow back leaves paper's pin as it is, and the promotion job never moves paper's pin to a digest shadow deployed before the one the pin names. So read paper's pin with `aws s3 cp s3://ithildin-runtime-paper/release/pin.json -` in a tab holding paper's keys, and where it names `<bad>`, roll paper back too, as [Roll paper back](#roll-paper-back) says.
+
+### Apply main's ruleset after it changes
+
+`.github/rulesets/default.json` states the rules GitHub enforces on `main`, such as which checks a pull request must pass and that it must pass them against the current `main`. A merge that changes the file changes nothing on GitHub. The live ruleset changes only when the owner runs `scripts/setup-repo.sh` again, which writes the whole file over the ruleset of the same name. Agents never run it.
+
+1. Once the pull request that changes the file has merged, run `git pull` in a checkout of `main`.
+2. Run `DRY_RUN=1 scripts/setup-repo.sh l3a0/ithildin-runtime` and expect an `updating ruleset` line naming the ruleset and its id. A line that says `creating ruleset` means GitHub holds no ruleset of that name, so stop and read the names `gh api repos/l3a0/ithildin-runtime/rulesets --jq '.[].name'` lists before going on.
+3. Run `scripts/setup-repo.sh l3a0/ithildin-runtime`. The ruleset is its first write, so a stop at a later line, such as `environment: paper-vm allows administrators to bypass its reviewer`, leaves the ruleset written. Step 5 of [Add paper's VM change role and the paper-vm environment](#add-papers-vm-change-role-and-the-paper-vm-environment) says what that stop asks, and its table says what any other stop means.
+4. Read the rule back with `gh api repos/l3a0/ithildin-runtime/rulesets/<id> --jq '.rules[] | select(.type == "required_status_checks") | .parameters.strict_required_status_checks_policy'`, with the id from step 2, and expect `true`.
+5. Record the run as a dated line on the issue of the pull request that changed the file.
+
+Once the check that a pull request holds the current `main` is on, a pull request opened before the run shows "This branch is out-of-date with the base branch" after the next merge, and merges once it has merged `main` and its checks have passed again.

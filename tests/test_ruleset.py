@@ -22,3 +22,14 @@ def test_the_ruleset_names_main_as_well_as_the_default_branch() -> None:
     # ruleset. GitHub reads the list as a set, so its order is not pinned.
     include = json.loads(RULESET.read_text("utf-8"))["conditions"]["ref_name"]["include"]
     assert sorted(include) == sorted(["~DEFAULT_BRANCH", "refs/heads/main"])
+
+
+def test_a_pull_request_merges_only_once_its_checks_pass_against_the_current_main() -> None:
+    # With the flag off, two pull requests that each pass against an older main can merge
+    # minutes apart and turn main red together, which stops every publish until a fix lands.
+    (rule,) = [
+        r
+        for r in json.loads(RULESET.read_text("utf-8"))["rules"]
+        if r["type"] == "required_status_checks"
+    ]
+    assert rule["parameters"]["strict_required_status_checks_policy"] is True
