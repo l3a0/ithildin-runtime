@@ -101,7 +101,7 @@ variable "lake_prefix" {
 }
 
 variable "promote_from" {
-  description = "The environment whose healthy release the promotion job promotes into this one, shadow on paper. It names that environment's bucket and deployment, which the promotion role reads. Null makes no promotion role and no promotion check, as on shadow, whose pin only the deploy job writes."
+  description = "The environment whose release the promotion job promotes into this one, shadow on paper. It names that environment's bucket and deployment, which the promotion role reads. Null makes no promotion role and no promotion check, as on shadow, whose pin only the deploy job writes."
   type        = string
   default     = null
 

@@ -241,7 +241,8 @@ def test_a_send_stage_that_read_every_input_is_not_compared_and_pages_once(
     assert "names no account or no folder to replay the decision in" in only.why
     assert pages(world) == [REPLAY_UNCOMPARED.row]
     reason = world.channel.alarms[0].reason
-    assert "did not compare 1 of 1 decisions" in reason and "promotion counts none" in reason
+    assert "did not compare 1 of 1 decisions" in reason
+    assert "promotion holds that session's digest" in reason
     # Another instance's run of the stage pages nothing more.
     day.compare(day.last)
     assert len(world.channel.alarms) == 1
