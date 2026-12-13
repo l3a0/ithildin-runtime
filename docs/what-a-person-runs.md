@@ -25,6 +25,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Read the broker's clock offsets on paper](#read-the-brokers-clock-offsets-on-paper)
   - [Publish the runtime's image](#publish-the-runtimes-image)
   - [Deploy each merge to shadow](#deploy-each-merge-to-shadow)
+  - [Apply main's ruleset after it changes](#apply-mains-ruleset-after-it-changes)
 
 ## What a person runs
 
@@ -3104,7 +3105,7 @@ grep -rl '"kind":"breaker_release"' ./journal-<a>/
 
 A release from before [PR #560](https://github.com/l3a0/ithildin-runtime/pull/560) runs `chan_bollinger` and not `drill_rest`, so it halts every decision on an account that holds a `drill_rest` share or open order, naming a strategy the deployment does not run. On shadow the drill holds one of the two after every session that sent an order, because the simulated broker fills a market-on-close order only at the next session's first read of a price. So roll forward instead. [#561](https://github.com/l3a0/ithildin-runtime/issues/561) tracks the steps that empty the drill on each account before such a rollback.
 
-1. **A revert, merged.** Revert the bad pull request in a pull request of its own. Its merge builds and deploys a new image, and the bad digest is never `main`'s head again, so no deploy writes it again. This is the route to take where it is fast enough, because it leaves `main` and shadow naming the same code. A release that carries [PR #361](https://github.com/l3a0/ithildin-runtime/pull/361) rolls back to one from before it by item 2 instead, because a revert across that merge never applies, as [Roll back a bad apply on shadow](#roll-back-a-bad-apply-on-shadow) says.
+1. **A revert, merged.** Revert the bad pull request in a pull request of its own. Its merge builds and deploys a new image, and the bad digest is never `main`'s head again, so no deploy writes it again. This is the route to take where it is fast enough, because it leaves `main` and shadow naming the same code. Once `main`'s ruleset asks a branch to hold the current `main`, the revert merges `main` and waits for CI again after each merge that lands first, so where that is too slow, take route 2 first and let the revert merge after. A release that carries [PR #361](https://github.com/l3a0/ithildin-runtime/pull/361) rolls back to one from before it by item 2 instead, because a revert across that merge never applies, as [Roll back a bad apply on shadow](#roll-back-a-bad-apply-on-shadow) says.
 2. **A pin to a recorded digest, by hand.** This puts an earlier digest back at once, before a revert can merge. `ithildin pin set` will take these steps once [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds it. Until then the owner writes the block record and the pin by hand, with the shadow account's keys exported as [Reach the shadow account](#reach-the-shadow-account) says.
    1. Check that no `deploy` job of [the Publish workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/publish.yml) is running, and wait for any that is to end, because this route takes no turn in the deploys' own queue.
    2. Read the pin, with `aws s3 cp s3://ithildin-runtime-shadow/release/pin.json -`. Its `digest` is the digest being replaced, `<bad>`.
@@ -3121,3 +3122,31 @@ A block covers `<bad>` alone, and never its commit. Until the revert merges, the
 Where the earlier digest pins another dead-man schedule or grace, set shadow's check back to it before the next session, as [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) says.
 
 Rolling shadow back leaves paper's pin as it is, and the promotion job never moves paper's pin to a digest shadow deployed before the one the pin names. So read paper's pin with `aws s3 cp s3://ithildin-runtime-paper/release/pin.json -` in a tab holding paper's keys, and where it names `<bad>`, roll paper back too, as [Roll paper back](#roll-paper-back) says.
+
+### Apply main's ruleset after it changes
+
+`.github/rulesets/default.json` states the rules `main`'s ruleset asks for, such as which checks a pull request must pass and that it must pass them against the current `main`. A merge that changes the file changes nothing on GitHub. The live ruleset changes only when the owner runs `scripts/setup-repo.sh` again, which writes the whole file over the ruleset of the same name. Agents never run it.
+
+1. Once the pull request that changes the file has merged, run `git pull` in a checkout of `main`.
+2. Save the live ruleset before anything writes it, in a folder outside the repository. Find its id with `gh api repos/l3a0/ithildin-runtime/rulesets --jq '.[] | select(.name == "Default") | .id'`, and save it with `gh api repos/l3a0/ithildin-runtime/rulesets/<id> > ruleset-before.json`. Compare its `name`, `target`, `enforcement`, `conditions`, `rules` and `bypass_actors` with the file, and go on only once each difference is one the merged pull request made. To put any field back later, send the saved copy with `jq '{name, target, enforcement, conditions, rules, bypass_actors}' ruleset-before.json | gh api --method PUT repos/l3a0/ithildin-runtime/rulesets/<id> --input -`.
+3. Run `DRY_RUN=1 scripts/setup-repo.sh l3a0/ithildin-runtime`, and expect `updating ruleset 'Default' (id <id>)`. A line that says `creating ruleset` means GitHub holds no ruleset of that name, so stop and read the names `gh api repos/l3a0/ithildin-runtime/rulesets --jq '.[].name'` lists before going on. Read the rest of what it would send too, because the real run also writes the labels and environments the script owns, and go on only once each write is explained.
+4. Run `scripts/setup-repo.sh l3a0/ithildin-runtime`, and expect it to end with `Done with the GitHub side.` The `updating ruleset` line prints before the write, so an error from `gh` right after it means the write failed, and the run stops there. The ruleset is the script's first write, so a stop at any later line leaves the ruleset written. One such stop is `environment: paper-vm allows administrators to bypass its reviewer`. For it, untick "Allow administrators to bypass configured protection rules" on `paper-vm`'s page under the repository's Settings, Environments, save, and run the script again, as [Add paper's VM change role and the paper-vm environment](#add-papers-vm-change-role-and-the-paper-vm-environment) says. That section's table says what any other stop means.
+5. Read the rule back with `gh api repos/l3a0/ithildin-runtime/rulesets/<id> --jq '.rules[] | select(.type == "required_status_checks") | .parameters.strict_required_status_checks_policy'`, with the id from step 2, and expect `true`.
+6. Record the run as a dated line on the issue of the pull request that changed the file.
+
+#### What the up-to-date rule asks of each pull request
+
+Once the rule is on, every open pull request shows "This branch is out-of-date with the base branch" after each merge to `main`. Merge `main` into it, wait for its checks to pass again, then merge it.
+
+The admin role's bypass skips this rule along with every other rule of the ruleset. A merge needs that bypass while the ruleset's review rule asks for an approval from someone other than the last pusher, because the owner and agents share one login. So GitHub's merge box still offers to merge past the out-of-date mark. Merging past it is what let two pull requests turn `main` red on 2026-12-10, so bring the branch up to date first.
+
+Where shadow must leave a bad release faster than CI allows, put an earlier digest back by route 2 of [Roll shadow back](#roll-shadow-back), which needs no merge, and let the revert merge after. Never merge past a failed or missing check through the bypass. Publish does not run or wait for every check the ruleset requires, `units` among them, so such a merge can publish its image and deploy it to shadow.
+
+#### Turn the up-to-date rule off again
+
+The owner takes both routes and the drill, as with the apply itself.
+
+1. **At once.** Under the repository's Settings, Rules, Rulesets, open `Default`, untick "Require branches to be up to date before merging", and save. Read it back as step 5 above says, with the id from `gh api repos/l3a0/ithildin-runtime/rulesets --jq '.[] | select(.name == "Default") | .id'`, and expect `false`. Record it as a dated line on the issue. GitHub and the file now disagree, so then take the second route, which brings the file back in line.
+2. **Through a pull request.** Merge a revert of the flag in `.github/rulesets/default.json`, then take steps 1 to 6 above, expecting `false` in step 5.
+
+Drill the first route once, right after the first apply: untick the box, read back `false`, tick it again, read back `true`, and record both reads on the issue.
