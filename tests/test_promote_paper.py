@@ -61,6 +61,7 @@ from ithildinruntime.core import (
     run_stop_key,
     sha256_of,
 )
+from ithildinruntime.core import keys as core_keys
 from ithildinruntime.monitoring.replay import Compared, DecisionCompared, ReplayResult
 from ithildinruntime.runtime import promotion
 from ithildinruntime.runtime.deployment import stop_calendar, timer_calendar
@@ -2794,6 +2795,23 @@ def test_a_run_that_stored_a_decision_and_no_plan_refuses(tmp_path: Path, ended)
     with pytest.raises(Refused, match="stored a decision and no plan") as refused:
         promotion.differences(shadow, ["shadow"], DIGEST)
     assert refused.value.reason is Reason.READ_FAILED
+
+
+def test_a_run_that_ended_before_its_plan_holds_nothing(tmp_path: Path) -> None:
+    # Nothing is stored under a decision time before the plan, so this folder holds no
+    # decision. differences reads only the plan and the stop, so the bytes are never read.
+    shadow = FolderStore(tmp_path / "early")
+    write_deploy(shadow)
+    for key in (
+        run_halt_key("shadow", RUN),
+        core_keys.supervisor_start_key("shadow", RUN, "boot", 1),
+        core_keys.ping_entry_key("shadow", RUN, AT),
+        core_keys.drill_faults_key("shadow", RUN),
+        core_keys.run_cap_key("shadow", RUN, "execution"),
+        core_keys.page_claim_key("shadow", RUN, "page"),
+    ):
+        _put(shadow, key, b"{}")
+    promotion.differences(shadow, ["shadow"], DIGEST)
 
 
 def test_a_session_on_other_releases_is_not_read(tmp_path: Path) -> None:
