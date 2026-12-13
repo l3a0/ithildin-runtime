@@ -1051,7 +1051,7 @@ The host's timer starts a session's supervisor at a time known in advance, as th
 
 ###### How long the bound is
 
-This doc proposes, for [#687](https://github.com/l3a0/ithildin-runtime/issues/687), a bound of four hours, `BOUND` in `infra/ci/apply_window.py`. Each time is counted from the check just before `Apply`, because that is the last moment an apply can still change nothing. The figures come from the limits the code sets, because a failing apply runs to its limits, and past runs show how far inside them a passing one ends.
+The bound is four hours, `BOUND` in `infra/ci/apply_window.py`. Each time is counted from the check just before `Apply`, because that is the last moment an apply can still change nothing. The figures come from the limits the code sets, because a failing apply runs to its limits, and past runs show how far inside them a passing one ends.
 
 **Table:** What the four-hour bound has to cover, counted from the check just before `Apply`
 
