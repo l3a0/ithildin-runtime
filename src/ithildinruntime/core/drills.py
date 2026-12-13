@@ -139,6 +139,7 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
         ),
         "kill-switch": Drill("Kill switch pulled", "paper", push=True),
         "dead-man": Drill("Dead-man", "paper", push=True),
+        "startup-check": Drill("A release fails a Startup check", "paper", push=False),
     }
 )
 
