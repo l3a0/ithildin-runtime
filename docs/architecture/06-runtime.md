@@ -916,7 +916,7 @@ The price of the report's row is that the supervisor's stop waits for it as for 
 
 ### The comparison with a replay of the same day
 
-Paper's promotion counts a shadow session toward a digest only where each decision's orders matched what a replay of the same day emits, as [The rules that keep the environments apart](07-deployment.md#the-rules-that-keep-the-environments-apart) says. Monitoring's stage `monitoring/replay`, in `monitoring/replay.py`, records that comparison in a row after the send stage, which it reads. It works in four steps.
+Paper's promotion counts a shadow session toward a digest only where each decision's orders matched what a replay of the same day emits, and while paper has no registered sample open, a finished session whose comparison does not match holds its digest, as [The rules that keep the environments apart](07-deployment.md#the-rules-that-keep-the-environments-apart) says. Monitoring's stage `monitoring/replay`, in `monitoring/replay.py`, records that comparison in a row after the send stage, which it reads. It works in four steps.
 
 1. **It waits for the session's last decision.** At every other decision it stores an empty result at once, so the supervisor's stop waits for it as for every stage.
 2. **It compares each decision of the session** from the results the run stored and the account's journal, which it reads once.

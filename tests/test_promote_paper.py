@@ -2536,9 +2536,13 @@ def test_with_a_sample_open_shadow_s_pin_is_never_judged(world: World) -> None:
         {"replay_release": OLDER},
         {"replay_bytes": b"{}"},
         {"replay_sha": "0" * 64},
+        {"replay_halted": True},
     ],
-    ids=["differs", "not-compared", "another-release", "unreadable", "other-bytes"],
-)
+    ids=[
+        "differs", "not-compared", "another-release", "unreadable", "other-bytes",
+        "comparison-halted",
+    ],
+)  # fmt: skip
 def test_with_no_sample_open_a_comparison_that_does_not_match_holds_the_digest(
     world: World, capsys, session
 ) -> None:
@@ -2546,7 +2550,7 @@ def test_with_no_sample_open_a_comparison_that_does_not_match_holds_the_digest(
     _only_session(world, **session)
     write_shadow_pin(world.shadow)
     assert world.promote() == 0
-    # The hold pages nothing, because the comparison pages each difference itself.
+    # The hold pages nothing, because the comparison pages each difference and its own halt.
     assert world.reports == [None] and _pin(world) is None
     with pytest.raises(BlobMissing):
         world.paper.get(promotion_record_key(DIGEST))
@@ -2597,11 +2601,11 @@ class _Replacing:
 @pytest.mark.parametrize(
     "session",
     [
-        {"replay_halted": True},
         {"no_decisions": True},
         {"halted": True},
+        {"end": Compared.EXPLAINED},
     ],
-    ids=["comparison-halted", "no-decisions", "decision-halted"],
+    ids=["no-decisions", "decision-halted", "explained"],
 )
 def test_with_no_sample_open_a_session_with_no_difference_stored_holds_nothing(
     world: World, session
@@ -2615,13 +2619,44 @@ def test_with_no_sample_open_a_session_with_no_difference_stored_holds_nothing(
     assert _pin(world) == DIGEST and world.reports == [None]
 
 
-def test_with_no_sample_open_a_session_whose_comparison_was_never_stored_holds_nothing(
-    world: World,
+def test_with_no_sample_open_a_session_whose_comparison_was_never_stored_holds_the_digest(
+    world: World, capsys
 ) -> None:
     world.sample = False
     _hide(world, result_key("shadow", RUN, AT, REPLAY_STAGE))
     assert world.promote() == 0
-    assert _pin(world) == DIGEST
+    assert _pin(world) is None and world.reports == [None]
+    assert "stored no comparison with a replay" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [(Compared.MATCHED, Compared.DIFFERS), (Compared.DIFFERS, Compared.MATCHED)],
+    ids=["later-differs", "earlier-differs"],
+)
+def test_a_difference_in_any_session_on_the_digest_holds_it(
+    tmp_path: Path, first: Compared, second: Compared
+) -> None:
+    shadow = FolderStore(tmp_path / "two")
+    write_session(shadow, run="2026-12-02", at=AT - timedelta(days=1), end=first)
+    write_session(shadow, end=second)
+    with pytest.raises(promotion.NotYet, match="does not match 1 of 1 decisions"):
+        promotion.differences(shadow, ["shadow"], DIGEST, NOW)
+    matched = FolderStore(tmp_path / "matched")
+    write_session(matched, run="2026-12-02", at=AT - timedelta(days=1))
+    write_session(matched)
+    promotion.differences(matched, ["shadow"], DIGEST, NOW)
+
+
+def test_a_difference_on_any_deployment_holds_the_digest(tmp_path: Path) -> None:
+    shadow = FolderStore(tmp_path / "deployments")
+    write_session(shadow, end=Compared.DIFFERS)
+    with pytest.raises(promotion.NotYet, match="does not match"):
+        promotion.differences(shadow, ["elsewhere", "shadow"], DIGEST, NOW)
+
+
+def _pinned(digest: str) -> bytes:
+    return json.dumps({"digest": digest}).encode()
 
 
 class _PinUnanswering(FolderStore):
@@ -2639,10 +2674,17 @@ class _PinUnanswering(FolderStore):
         (b'{"digest": null}', Reason.CHECK_FAILED, "shadow's pin names no digest"),
         (b"not json", Reason.CHECK_FAILED, "shadow's pin names no digest"),
         (b"[]", Reason.CHECK_FAILED, "shadow's pin names no digest"),
+        (_pinned("x" + DIGEST), Reason.CHECK_FAILED, "shadow's pin names no digest"),
+        (_pinned(DIGEST + "0"), Reason.CHECK_FAILED, "shadow's pin names no digest"),
+        (_pinned(DIGEST.upper()), Reason.CHECK_FAILED, "shadow's pin names no digest"),
+        (_pinned(DIGEST[:-1]), Reason.CHECK_FAILED, "shadow's pin names no digest"),
         ("unanswered", Reason.READ_FAILED, "shadow's pin could not be read: no answer"),
     ],
-    ids=["missing", "not-a-digest", "null", "not-json", "not-an-object", "unanswered"],
-)
+    ids=[
+        "missing", "not-a-digest", "null", "not-json", "not-an-object", "padded-before",
+        "padded-after", "upper-case", "short", "unanswered",
+    ],
+)  # fmt: skip
 def test_with_no_sample_open_a_shadow_pin_that_names_no_digest_refuses(
     world: World, capsys, pin, reason: Reason, said: str
 ) -> None:

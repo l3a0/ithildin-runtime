@@ -18,11 +18,11 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
    names the digest and paper holds its record, or names a digest deployed later or at the
    same instant, as a shadow rolled back by hand leaves. `taken` says why.
 3. **Whether every deployment is healthy on it**, while a sample is open. While none is
-   open, `differences` holds the digest only where a comparison shadow already stored does
-   not match a decision, and a session still running or one with no stored comparison holds
-   nothing. Otherwise, for each deployment, every finished
-   session of the window whose stop names the digest must hold all of these, and at least
-   `SESSIONS` such sessions and `DECISIONS` counted decisions must exist.
+   open, `differences` holds the digest only where a finished session on it has a decision
+   that no stored comparison matched, and a session still running holds nothing. Otherwise,
+   for each deployment, every finished session of the window whose stop names the digest
+   must hold all of these, and at least `SESSIONS` such sessions and `DECISIONS` counted
+   decisions must exist.
    - No run halt.
    - The plan names the digest, and the stop names the plan's release.
    - The comparison with a replay, found through the plan's last decision, names the digest
@@ -56,7 +56,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
-from typing import Protocol, overload
+from typing import Protocol
 
 from ithildinruntime.core import (
     REPLAY_OUTPUT,
@@ -377,12 +377,13 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str, now:
     """Hold `digest` where a comparison shadow stored does not match one of its decisions.
 
     The run calls this in place of `healthy` while no registered sample is open on paper, so
-    it waits for no session. A finished session on the digest whose comparison with a replay
-    is stored must name the digest and record every decision of its plan as `matched` or
-    `explained`, or the digest is held with `NotYet`, which pages nothing, because the
-    comparison pages each difference itself. A session still running, a session whose plan
-    holds no decision, and one whose comparison was never stored or halted hold nothing. A
-    comparison stored and unreadable holds the digest, since it never reads as a match.
+    it waits for no session. Each finished session on the digest whose plan holds a decision
+    must have a stored comparison with a replay that names the digest and records every
+    decision of its plan as `matched` or `explained`. Otherwise the digest is held with
+    `NotYet`, which pages nothing, because the comparison pages each difference, each decision
+    it did not compare, and its own halt. A comparison never stored, halted or unreadable
+    holds the digest too, since it never reads as a match. A session still running and a
+    session whose plan holds no decision hold nothing.
     """
     for deployment in deployments:
         on = [
@@ -395,9 +396,7 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str, now:
                 raise Refused(Reason.READ_FAILED, f"{where} has a stop record and no plan")
             if not plan.decisions:
                 continue
-            replay = _replay(shadow, deployment, run, plan, absent_holds=False)
-            if replay is None:
-                continue
+            replay = _replay(shadow, deployment, run, plan)
             if replay.release != digest:
                 raise NotYet(f"{where}'s comparison names another release")
             compared = {d.decision_at: d.end for d in replay.decisions}
@@ -440,20 +439,11 @@ def _session(
     return len(times) - len(halted)
 
 
-@overload
-def _replay(shadow: BlobStore, deployment: str, run: str, plan: Plan) -> ReplayResult: ...
-@overload
-def _replay(
-    shadow: BlobStore, deployment: str, run: str, plan: Plan, *, absent_holds: bool
-) -> ReplayResult | None: ...
-def _replay(
-    shadow: BlobStore, deployment: str, run: str, plan: Plan, *, absent_holds: bool = True
-) -> ReplayResult | None:
+def _replay(shadow: BlobStore, deployment: str, run: str, plan: Plan) -> ReplayResult:
     """The session's comparison, found through the result of its plan's last decision.
 
-    Where no comparison result is stored, or it halted, this waits with `NotYet`, or returns
-    None where `absent_holds` is false. A result stored with no readable comparison waits
-    either way.
+    Where no comparison result is stored, it halted, or it lists no readable comparison, this
+    waits with `NotYet`.
     """
     where = f"{deployment}'s session {run}"
     last = max(d.at for d in plan.decisions)
@@ -462,8 +452,6 @@ def _replay(
         f"{where}'s comparison result",
     )  # fmt: skip
     if result is None or result.halt is not None:
-        if not absent_holds:
-            return None
         raise NotYet(f"{where} stored no comparison with a replay")
     want = output_key(deployment, run, last, REPLAY_STAGE, REPLAY_OUTPUT)
     refs = [ref for ref in result.outputs if ref.key == want]
