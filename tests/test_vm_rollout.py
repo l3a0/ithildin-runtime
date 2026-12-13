@@ -1562,19 +1562,35 @@ RERUN_STEP = "Refuse a re-run that is not main's head"
 
 
 # The session table infra/ci/apply_window.py reads through core/sessions.py, which no push
-# run watches, so a later change to it must stop an older run's apply too.
+# run watches, so a later change to it must stop an older run's apply too. halt.py is left
+# out: sessions.py takes only its Halt exception, and halt.py changes most days.
 WINDOW_INPUTS = (
     "src/ithildinruntime/core/sessions.py",
     "src/ithildinruntime/core/sessions-xnys.csv",
-    "src/ithildinruntime/core/halt.py",
 )
 
 
 def test_the_head_check_reads_every_file_the_window_check_loads_from_core() -> None:
+    # Load core the way apply_window.py does, and list what it brought in.
+    script = (
+        "import sys; sys.path.insert(0, 'infra/ci'); import apply_window as w; "
+        "m = w.core_sessions(); "
+        "print(sorted(n for n in sys.modules if n.startswith('_ithildin_core.'))); "
+        "print(m.TABLE.name)"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, check=True
+    )
+    assert done.stdout.split("\n")[:2] == [
+        "['_ithildin_core.halt', '_ithildin_core.sessions']",
+        "sessions-xnys.csv",
+    ]
     sessions = (ROOT / WINDOW_INPUTS[0]).read_text()
-    assert re.findall(r"^from \.(\w+) import", sessions, re.MULTILINE) == ["halt"]
-    assert re.findall(r'with_name\("([^"]+)"\)', sessions) == ["sessions-xnys.csv"]
-    assert not re.findall(r"^from \.", (ROOT / WINDOW_INPUTS[2]).read_text(), re.MULTILINE)
+    # One file read beside it, and only the Halt exception from halt.py.
+    assert sessions.count("Path(__file__)") == 1
+    assert re.findall(r"^from \.\w* import .*$", sessions, re.MULTILINE) == [
+        "from .halt import Halt"
+    ]
 
 
 def _watched_pathspec() -> str:
@@ -1584,8 +1600,18 @@ def _watched_pathspec() -> str:
     spec = []
     for path in triggers["push"]["paths"]:
         if path.startswith("!"):
+            # Only `x/**/*.md` translates to a git exclude.
+            assert re.fullmatch(r"![\w.-]+/\*\*/\*\.md", path), path
             spec.append(f":(exclude,glob){path[1:]}")
         else:
+            # A positive pattern after a `!` one would undo it on GitHub for what both match.
+            excluded = [
+                p.removeprefix(":(exclude,glob)").split("/")[0] for p in spec if p[0] == ":"
+            ]
+            assert path.split("/")[0] not in excluded, path
+            assert re.fullmatch(r"[\w./-]+?(/\*\*)?", path) and "*" not in path.removesuffix(
+                "/**"
+            ), path
             spec.append(path.removesuffix("/**"))
     plain = [p for p in spec if not p.startswith(":")]
     return " ".join([*plain, *WINDOW_INPUTS, *(p for p in spec if p.startswith(":"))])
@@ -1649,6 +1675,10 @@ def test_every_run_of_shadow_or_paper_reads_main_s_head_before_the_window(
             # A bare dispatch would also start paper's VM job, which names no reviewer.
             assert (
                 "gh workflow run infra.yml --ref main -f paper_vm=false, leaving out" in done.stdout
+            )
+            assert (
+                "re-run it in the newest push's run that started an Infra run, and where no such"
+                " run is newer than this one, or that re-run refuses too," in done.stdout
             )
         if head == other and fetched == 0:
             # The diff reads exactly the paths a push run watches, as on.push.paths names them.

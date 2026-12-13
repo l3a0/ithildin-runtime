@@ -368,11 +368,11 @@ jobs:
             }
             # The paths of on.push.paths above, so a merge that starts no run passes here,
             # and the session table the window checks read, which no push run watches.
+            # sessions.py takes only the Halt exception from halt.py, so halt.py is left out.
             if ! git diff --quiet "$COMMIT" "$head" -- infra host .ubuntu-version \
               .github/workflows/infra.yml src/ithildinruntime/core/sessions.py \
-              src/ithildinruntime/core/sessions-xnys.csv src/ithildinruntime/core/halt.py \
-              ':(exclude,glob)infra/**/*.md'; then
-              echo "::error::main's head changed infrastructure or the session table since this run's commit, so it applies nothing to shadow. The newer push's run applies it. Where that job failed, re-run it in the newest push's run that started an Infra run, and where no such run is newer than this one, dispatch one between sessions with gh workflow run infra.yml --ref main -f paper_vm=false, leaving out -f paper_vm=false where paper's VM job failed in that run too."
+              src/ithildinruntime/core/sessions-xnys.csv ':(exclude,glob)infra/**/*.md'; then
+              echo "::error::main's head changed infrastructure or the session table since this run's commit, so it applies nothing to shadow. A newer push's run, where one started, applies it. Where that job failed, re-run it in the newest push's run that started an Infra run, and where no such run is newer than this one, or that re-run refuses too, dispatch one between sessions with gh workflow run infra.yml --ref main -f paper_vm=false, leaving out -f paper_vm=false where paper's VM job failed in that run too."
               exit 1
             fi
           fi
@@ -682,11 +682,11 @@ jobs:
             }
             # The paths of on.push.paths above, so a merge that starts no run passes here,
             # and the session table the window checks read, which no push run watches.
+            # sessions.py takes only the Halt exception from halt.py, so halt.py is left out.
             if ! git diff --quiet "$COMMIT" "$head" -- infra host .ubuntu-version \
               .github/workflows/infra.yml src/ithildinruntime/core/sessions.py \
-              src/ithildinruntime/core/sessions-xnys.csv src/ithildinruntime/core/halt.py \
-              ':(exclude,glob)infra/**/*.md'; then
-              echo "::error::main's head changed infrastructure or the session table since this run's commit, so it applies nothing to paper. The newer push's run applies it. Where that job failed, re-run it in the newest push's run that started an Infra run, and where no such run is newer than this one, dispatch one between sessions with gh workflow run infra.yml --ref main -f paper_vm=false, leaving out -f paper_vm=false where paper's VM job failed in that run too."
+              src/ithildinruntime/core/sessions-xnys.csv ':(exclude,glob)infra/**/*.md'; then
+              echo "::error::main's head changed infrastructure or the session table since this run's commit, so it applies nothing to paper. A newer push's run, where one started, applies it. Where that job failed, re-run it in the newest push's run that started an Infra run, and where no such run is newer than this one, or that re-run refuses too, dispatch one between sessions with gh workflow run infra.yml --ref main -f paper_vm=false, leaving out -f paper_vm=false where paper's VM job failed in that run too."
               exit 1
             fi
           fi
