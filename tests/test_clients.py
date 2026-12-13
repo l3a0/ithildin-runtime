@@ -201,3 +201,66 @@ def test_a_secret_that_cannot_be_read_names_its_code_alone(answer: object, code:
     assert "the-test-secret-value" not in str(refused.value)
     assert refused.value.__cause__ is None
     assert refused.value.__context__ is None or refused.value.__suppress_context__
+
+
+def test_the_drills_iam_client_retries_a_throttled_call_adaptively(no_metadata) -> None:
+    from ithildinruntime.adapters.clients import IAM_ATTEMPTS
+
+    retries = AwsClients("us-east-1").iam()._client.meta.config.retries
+    assert (
+        retries
+        == {"mode": "adaptive", "total_max_attempts": IAM_ATTEMPTS}
+        == {
+            "mode": "adaptive",
+            "total_max_attempts": 10,
+        }
+    )
+
+
+class _Events:
+    """A session whose events client answers `describe_api_destination` as it is told."""
+
+    def __init__(self, answer: object) -> None:
+        self.answer = answer
+        self.names: list[str] = []
+
+    def client(self, service: str, config=None):
+        assert service == "events"
+        return self
+
+    def describe_api_destination(self, Name: str):
+        self.names.append(Name)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def test_the_destination_is_named_by_its_arn() -> None:
+    from ithildinruntime.adapters.clients import AwsClients as Clients
+
+    arn = "arn:aws:events:us-east-1:111122223333:api-destination/ithildin-shadow-push/id"
+    session = _Events({"ApiDestinationArn": arn})
+    assert Clients._of(session).destination("ithildin-shadow-push") == arn
+    assert session.names == ["ithildin-shadow-push"]
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [
+        (
+            botocore.exceptions.ClientError(
+                {"Error": {"Code": "ResourceNotFoundException", "Message": "111122223333"}},
+                "DescribeApiDestination",
+            ),
+            "ResourceNotFoundException",
+        ),
+        ({}, "KeyError"),
+    ],
+)
+def test_a_destination_that_cannot_be_described_names_the_code_alone(answer, code) -> None:
+    from ithildinruntime.adapters import DestinationUnread
+    from ithildinruntime.adapters.clients import AwsClients as Clients
+
+    with pytest.raises(DestinationUnread) as raised:
+        Clients._of(_Events(answer)).destination("ithildin-shadow-push")
+    assert str(raised.value) == code
