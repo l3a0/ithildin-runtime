@@ -2066,7 +2066,7 @@ A change to either is a pull request of its own. The timer's unit reads `SESSION
 
 ### Drill shadow before paper's gate
 
-Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Six drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel, the move flag and the day order's window. Six mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run, the clock's halts, the sync thread's alarm, the claim with no runner and the long wait on a claim. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from seven that change it on purpose: the supervisor's restart, the stored halt's drill, which halts the session's last decision, the late cancel's drill, which pulls the kill switch and halts the run, the clock's drill, which halts the session's last decision and then steps the host's clock before the close, the day order's window's drill, which halts the drill strategy for the rest of the session and halts the session's last decision in the send stage, the claim with no runner's drill, which restarts execution@1 twice and execution@2 where it started with no VM, and the long wait's drill, which pulls and clears the kill switch, halts the session's last decision, restarts execution@2, and, until [#640](https://github.com/l3a0/ithildin-runtime/issues/640) lands, leaves its session unhealthy. The sync thread's drill fails the broker's fills from the blob's write until close−8, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
+Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Seven drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel, the move flag, the day order's window and the kill switch. The dead-man check's drill runs from the laptop and healthchecks.io's web page. Six mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run, the clock's halts, the sync thread's alarm, the claim with no runner and the long wait on a claim. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from eight that change it on purpose: the supervisor's restart, the kill switch's drill, which pulls and clears the kill switch and cancels the session's market-on-close order, the stored halt's drill, which halts the session's last decision, the late cancel's drill, which pulls the kill switch and halts the run, the clock's drill, which halts the session's last decision and then steps the host's clock before the close, the day order's window's drill, which halts the drill strategy for the rest of the session and halts the session's last decision in the send stage, the claim with no runner's drill, which restarts execution@1 twice and execution@2 where it started with no VM, and the long wait's drill, which pulls and clears the kill switch, halts the session's last decision, restarts execution@2, and, until [#640](https://github.com/l3a0/ithildin-runtime/issues/640) lands, leaves its session unhealthy. The sync thread's drill fails the broker's fills from the blob's write until close−8, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
 
 Before the first drill is recorded, the owner applies `infra/shadow/bucket` from a checkout of `main`, once [PR #433](https://github.com/l3a0/ithildin-runtime/pull/433), which made `drills/` create-only, has merged, with the `init` and `apply` of step 4 of [Set up the shadow environment](#set-up-the-shadow-environment). Until then nothing in the bucket refuses a rewrite or a delete of a record. Then read the policy back and expect `2`, one for each refusal that names the prefix:
 
@@ -2093,6 +2093,8 @@ Run them in this order, and record each run, a failed one included, apart from t
 13. [Drill the sync thread's alarm on shadow](#drill-the-sync-threads-alarm-on-shadow), in a session of its own, since a run's faults blob is written once and the late cancel's and the day order's window's drills write one too.
 14. [Drill a claim with no runner on shadow](#drill-a-claim-with-no-runner-on-shadow), in the morning of a session.
 15. [Drill the long wait on a claim on shadow](#drill-the-long-wait-on-a-claim-on-shadow), in a session where no other drill acts on the decision at close−20, since it halts that decision. It leaves the session unhealthy, which holds the digest under test from paper for up to 14 days, as [its cost](#drill-the-long-wait-on-a-claim-on-shadow) says, until [#640](https://github.com/l3a0/ithildin-runtime/issues/640) lands. It may share the session of drill 14 once both instances carry their VM again.
+16. [Drill the dead-man check on shadow](#drill-the-dead-man-check-on-shadow), on the morning of the first session on its digest, before 10:00 New York time, since a `down` change of the check after a session's first expected ping holds that session's digest from paper.
+17. [Drill the kill switch on shadow](#drill-the-kill-switch-on-shadow), in a session where no other drill acts on the decision at close−20, since it cancels that decision's order. Run it in the same session as drill 16, so both records name the one digest paper's gate reads.
 
 The records of drills 7, 8, 9 and 10 also carry the push of every row that runs in test alone and whose page takes the same path, so those rows need no shadow drill of their own, as [Which shadow record carries each page's path](halts-and-drills.md#which-shadow-record-carries-each-pages-path) says. A record carries them only while shadow's VM in service is the one the drill ran on, because part of each path ships with the host's files, which reach a VM only at its first boot. Before counting such a record, check that each condition below holds. Where one does not, the drill runs again, in a session that condition 3 passes. A refresh or a replacement under way is the one exception, and condition 2 says to wait for it to end and read again.
 
@@ -2149,6 +2151,8 @@ The command takes the digest from the session's plan, names the deployment whose
 | `sync-late` | Execution's sync thread has finished no pass for 6 minutes | Yes |
 | `claim-no-runner` | The send stage's claim names no runner | Yes |
 | `claim-wait-long` | The send stage waits more than 70 seconds on a live call's claim | Yes |
+| `kill-switch` | Kill switch pulled | Yes |
+| `dead-man` | Dead-man | Yes |
 
 #### Drill the metadata fence
 
@@ -2863,6 +2867,91 @@ Before close−25, make a worktree of the commit shadow's release was built from
     Where step 9's pages have not come by 17:30 New York time, clear the switch all the same before the next session's start at 09:00, then record the run as failed, and tell the owner what `ithildin status --account shadow1` shows. Where the run stalled, its hold stays until a person clears it.
 
 Record with `--drill claim-wait-long --session <YYYY-MM-DD> --outcome held --push arrived` where step 1 printed `4` twice, step 4's fingerprint matched step 3's, step 5's checks printed `1`, step 7 printed a line that journals the pull, step 8's check printed `0`, the pages of steps 6 and 9 came with those words, and step 10's clear found the cancels done. Record with `--outcome failed` otherwise, with `--push missing` where the long wait's page never came. The note says when the claim was planted and when each page came, and names no instance id, boot id or invocation. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
+
+#### Drill the kill switch on shadow
+
+Test 4 asks that the kill switch has fired in a drill, and [the row "Kill switch pulled"](halts-and-drills.md#alarms-on-the-order-path) needs the drill on shadow before paper's gate. The pull must find an order resting, or it shows nothing. Shadow's drill strategy rests one market-on-close order from its decision at close−20 until the close, as [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch) says, so the drill pulls between that decision and the close. It runs from the laptop, in a weekday session where no other drill acts on the decision at close−20, and it expects four things.
+
+1. Execution sends at least one cancel.
+2. The simulated broker answers that each resting order is cancelled.
+3. Execution journals `switch_done` only after a fresh read of the broker lists no open order.
+4. No order goes out after the pull.
+
+The drill cancels the session's market-on-close order, so the book stays where it was and the next session trades again, as the late cancel's drill says. The comparison with a replay of the same day explains a difference that a standing pull causes, so the drill leaves the session healthy. No code sends the row's page yet. Monitoring's reader of `switch_pull_named`, which would page the pull and how many orders it cancelled, is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s. So the record says the push was missing, and it passes no gate until that page is built and the drill runs again.
+
+**Table:** The drill's times in December
+
+| When | Full day | Half day, such as 24 December | What happens |
+| --- | --- | --- | --- |
+| close−20 | 20:40 UTC | 17:40 UTC | The session's last decision sends its market-on-close order |
+| close−15 | 20:45 UTC | 17:45 UTC | The last moment to pull, so the pull's two-minute wait ends before the cutoff |
+| close−10 | 20:50 UTC | 17:50 UTC | The cancel cutoff |
+| close+5 | 21:05 UTC | 18:05 UTC | Execution's close stage reads the account, the last journal entry of the session |
+
+Before close−20, check shadow's release as the paragraph before step 1 of [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch) says, so the drill's pull and clear name their entry. Run every step from the `main` checkout.
+
+1. **Find the drill strategy's order.** Start no drill while `ithildin status --account shadow1` shows the kill switch pulled. After the decision at close−20, read the send stage's outcome as step 1 of the late cancel's drill does, and expect one client order id, `ith-drill_rest-<decision>-01`. None means the decision sent nothing, so `ithildin status --account shadow1` says why, the session is no drill, and nothing is recorded.
+2. **Pull at once, by close−15.** The first part of the line keeps the time just before the pull, in UTC, for step 5.
+
+   ```bash
+   since=$(date -u +%Y-%m-%dT%H:%M:%S); echo "$since"; uv run --locked --extra ithildin ithildin switch pull --account shadow1 --name kill-switch-drill --reason "kill switch drill, step 2; ends at step 4's clear"
+   ```
+
+   Expect the line `holds a new version with the entry kill-switch-drill` with no other entry beside it, then, once two minutes have passed since the pull's stored time, `entry <n> says execution's cancels for this pull are done`, and exit code 0. Where it exits with code 4 instead, the cancels were not done in time, so do not pull again, handle the pages as the alarms on the order path say, and record the run as failed once step 4's clear is done.
+3. **Expect no page from the pull.** A pull whose cancels end within the wait sends none until [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s page is built. A page now, such as that the kill switch's cancels are not done, goes in the record's note.
+4. **Clear the switch.** The clear's line says an entry "says execution's cancels for this pull were done" and that the switch is deleted. Then expect `ithildin status --account shadow1` to show the kill switch not pulled.
+
+   ```bash
+   uv run --locked --extra ithildin ithildin switch clear --account shadow1 --name kill-switch-drill --reason "kill switch drill, done"
+   ```
+
+5. **Read the journal after close+5.** Copy shadow1's journal, then print each entry stored from step 2's time on, one line each, with its number, its time, its kind, its order, the entry it points at and the key of what it read.
+
+   ```bash
+   aws s3 sync --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/journal/shadow1/ ./journal-shadow1 --exclude 'checkpoints/*'
+   jq -s -r --arg since "$since" '[.[] | select(.built_at >= $since)] | sort_by(.seq) | .[] | [.seq, .built_at, .body.kind, (.body.client_order_id // "-"), (.body.cause // .body.answers // .body.read // "-"), (.body.ref.key // "-" | sub(".*/execution/"; "execution/"))] | @tsv' ./journal-shadow1/*.json
+   ```
+
+   The fifth column is the entry a `cancel` names as its cause, the `cancel` a `cancelled` answers, and the `read` a `switch_done` names. Expect all four of these.
+
+   1. At least one `cancel`, of step 1's order, whose cause is a `read` whose key starts `execution/switch/`. That is the pull's read of the broker's open orders.
+   2. For each `cancel`, a `cancelled` of the same order that answers it.
+   3. One `switch_done`, after the last `cancelled`, whose `read` is a `read` after that `cancelled` too. Read that `read`'s whole key, from the line before `sub` trims it, and expect `[0]`, a whole read that lists no open order.
+
+      ```bash
+      aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<the read's key from execution/ on> - | jq -c '[.body.entries[] | select(.whole) | .orders | length]'
+      ```
+
+   4. No `sending` entry.
+
+Record with `--drill kill-switch --session <YYYY-MM-DD> --outcome held --push missing` where step 2 printed that the cancels were done, step 4's clear found them done, and step 5 showed all four. Record with `--outcome failed --push missing` otherwise. The note names the cancels and `cancelled` entries by their numbers, the `switch_done` and its read, and says no `sending` followed the pull, or says which of these did not hold. Remove the release's worktree from the `main` checkout once the drill is over, and the copy of the journal too.
+
+#### Drill the dead-man check on shadow
+
+Test 4 asks that the dead-man check has fired in a drill, and shadow's check on healthchecks.io must page the owner's phone when its pings stop. These steps drill [the row "Dead-man"](halts-and-drills.md#alarms-on-operations)'s test 4 case, a missed ping, against shadow's check. The row's other cases, such as a halted day followed by a dead VM, have no steps on this page yet.
+
+The drill cannot skip one of monitoring's own pings during the session. Paper's promotion job counts a session as healthy only where the check shows no `down` change from that session's first expected ping onward, as [The rules that keep the environments apart](architecture/07-deployment.md#the-rules-that-keep-the-environments-apart) says. So a ping skipped in a session would hold the very digest the drill's record names from paper, and the record could never help it through paper's gate. The drill instead makes the check miss its pings before the session's first expected ping at 10:00 New York time, by giving the check a schedule it has already missed, on the morning of the first session on its digest. No session of that digest has had an expected ping yet, so none reads the `down` change.
+
+The price is that the drill shows healthchecks.io paging the phone on a missed ping, and not monitoring's own skip. `tests/test_monitoring.py`'s tests of a withheld ping, which the row names, cover that skip. A second price is that a record counts only on the digest it names, so the drill runs on each digest paper's gate reads, each on that digest's first morning. While the check reads down, from the change of schedule until the 10:00 ping, a VM that stops pinging pages nothing new.
+
+Take these steps on a weekday morning between 09:05 and 09:45 New York time, with no other drill before 10:00.
+
+1. **Check that today's session is the first on its digest.** Once today's plan is stored, from 09:01 New York time, read its digest and look for it in the plans of the earlier runs. Expect no output. Any date it prints held a session on today's digest, so the drill would hold that digest from paper, and it waits for a morning that prints nothing.
+
+   ```bash
+   digest=$(aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/plan.json - | jq -r .release); echo "$digest"
+   for run in $(aws s3 ls --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/ | awk '{print $2}' | tr -d / | tail -21); do
+     [ "$run" = "<YYYY-MM-DD>" ] || aws s3 cp --profile ithildin-shadow --region us-east-1 "s3://ithildin-runtime-shadow/runs/shadow/$run/plan.json" - 2>/dev/null | jq -r --arg d "$digest" --arg run "$run" 'select(.release == $d) | $run'
+   done
+   ```
+
+2. **Read the check before the change.** On healthchecks.io, open `ithildin-shadow-shadow` in marketlake's project. Expect it up, its last ping during the previous session, and its schedule the cron expression and grace that [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) gives. Keep the phone's subscriptions to every topic it holds open.
+3. **Give the check a schedule it has already missed.** In the check's Schedule dialog, choose Simple, with a period of 1 minute and a grace of 1 minute, and save. Note the time.
+4. **Expect the page within a few minutes.** The check reads down, and a push names it on shadow's topic on the phone, and an email reaches the inbox. Check that no other topic the phone holds, marketlake's and the other environments' among them, received it.
+5. **Put the schedule back at once, by 09:45.** In the same dialog, choose Cron, and set the expression, the time zone `America/New_York` and the grace of 16 minutes that [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) gives, then save and read the three back on the check's page. The check stays down until the next ping. A schedule left at 1 minute would take the check down two minutes after each of the session's pings and page each time, and its `down` changes would hold today's digest from paper.
+6. **Expect the check up after the 10:00 decision.** Monitoring's ping after that decision brings it up, and healthchecks.io sends an up push to shadow's topic. Where it still reads down at 10:16, the grace has passed with no ping, so handle it as the row "Dead-man" says.
+
+Record with `--drill dead-man --session <YYYY-MM-DD> --outcome held --push arrived` where step 1 printed nothing, the owner confirms that step 4's push reached the phone on shadow's topic and on no other, step 5's schedule read back as that section gives it, and step 6's check read up by 10:16. Record with `--outcome failed` otherwise, with `--push missing` where the push did not arrive on shadow's topic alone. The note says when the check went down and came up, and whether the email came, and names no ping id.
 
 ### Send paper's first order
 
