@@ -574,31 +574,28 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
     assert "simulate-principal-policy" not in section
     for phrase in ("values not given", "widest"):
         assert phrase in section
-    # Each exit code is tied to its kind of line, and a rerun has one answer on every run.
+    # Each exit code is tied to its kind of line, and only a finding fails the drill outright.
     for rule in (
-        "A line starting `FAILED` fails the step, which ends `exit 1`.",
-        "such a line fails the step on the run that prints it.",
-        "Where every `FAILED` line is of that kind, run the step once more. The step failed "
-        "where the same role or user prints `FAILED` again on that run",
-        "Where only other roles or users got no answer on it, run it once more.",
-        "A line starting `unrun` checked nothing, and the step ends `exit 2`.",
-        "Any other output checked nothing too, such as an error from uv or Python with no "
-        "line starting `FAILED`, even where it ends `exit 1`.",
+        "every line starting `held`, and `exit 0`",
+        "A line starting `FAILED` fails the run, which ends `exit 1`.",
+        "or that the widest reading grants a read or still lacks a value, is a finding, and the "
+        "drill is recorded failed.",
+        "checked nothing for that principal, so run the step again.",
+        "A line starting `unrun` checked nothing, and the run ends `exit 2`.",
+        "Any other output, such as an error from uv or Python, checked nothing too.",
     ):
         assert rule in section
-    record = section.split("Record with `--drill push-topic --outcome held", 1)[1].split("\n", 1)[0]
+    record = section.split("Record the drill once", 1)[1].split("\n", 1)[0]
     for rule in (
-        "and step 5 ended `exit 0`. Record with `--outcome failed` otherwise",
-        "says which of them only got no answer",
-        "Step 5's result counts only from a run that ends `exit 0` with every line starting "
-        "`held`, or `exit 1` with a line starting `FAILED`. Until a run counts, nothing is "
-        "recorded on step 5's account",
-        "A push that did not arrive is recorded all the same, with `--outcome failed "
-        "--push missing`",
+        ", when a run of step 5 holds or the session ends.",
+        "and a run of step 5 ended `exit 0` with every line of the check starting `held`.",
+        "where a run of step 5 printed a finding, or no run held by the session's end",
+        "with `--push missing` where a push did not arrive on shadow's topic alone",
+        "with `--push arrived` where only step 5 failed",
+        "says which of them only got no answer, or that step 5 never ran, naming the error's "
+        "code or type",
     ):
         assert rule in record
-    # A run that checked nothing is never recorded as step 5's failure.
-    assert "could not run" not in record
     # The lines the step quotes are read from runs of the check, so a renamed message fails here.
     quoted = [
         run(_Failing(roles=ROLES))[1][0],
@@ -610,13 +607,21 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
     ]
     for line in quoted:
         assert f"`{line.removeprefix('unrun: ')}`" in section
-    simulated = address_read.checked(
-        Simulator(unanswered=(arn("ithildin-shadow-alpha"),)),
+    alpha = arn("ithildin-shadow-alpha")
+    unanswered = address_read.checked(
+        Simulator(unanswered=(alpha,)), "ithildin-shadow-alpha", alpha, ASKED, NONE
+    )
+    unread = address_read.checked(
+        Simulator(lacking=("aws:TagKeys",), unanswered=("policies",)),
         "ithildin-shadow-alpha",
-        arn("ithildin-shadow-alpha"),
+        alpha,
         ASKED,
         NONE,
     )
-    assert simulated.found.split(" (", 1)[0] in section
+    failed = section.split("A line starting `FAILED`", 1)[1].split("\n", 1)[0]
+    assert unanswered.found.split(" (", 1)[0] in failed
+    assert unread.found.split(" (", 1)[0].removeprefix("its ") in failed
+    summary = run(healthy())[1][-1]
+    assert f"`{summary.rsplit(': ', 1)[0]}: <n> listed`" in section
     paper = page.split("8. **Drill paper's push topic after paper's first session**", 1)[1]
     assert "--environment paper --profile ithildin-paper" in paper.split("\n", 1)[0]
