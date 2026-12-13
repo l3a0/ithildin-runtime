@@ -596,10 +596,9 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         "Record with `--drill push-topic --outcome held --push arrived` only where all three "
         "pushes arrived on shadow's own topic and none on any other",
         "Record with `--outcome failed` otherwise",
-        "The note reads the last run of step 5 that printed a line for each role and user, "
-        "counts every line that checked nothing as no answer,",
-        "Where no run printed such lines, the note says step 5 checked nothing, naming the code or "
-        "type its last run gave, or that step 5 was not started.",
+        "The note names each role whose line was a finding or did not hold, and how many users, "
+        "says in plain words why step 5 did not hold or which push did not arrive, and quotes no "
+        "line",
         "and quotes no line, since a destination's line holds an id and a user's name may be an "
         "email address",
         "with `--push missing` where a push did not arrive on shadow's topic alone",
@@ -652,7 +651,12 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         "A line that names what the role or user may read, what the VM's role may not read, or "
         "that the widest reading grants a read or still lacks a value, is a finding."
     ) in finding
-    assert rerun.rstrip().endswith("checked nothing for that principal, so run the step again.")
+    # The rerun sentence is pinned whole, so no finding can be added to it.
+    assert rerun.rstrip().endswith(
+        "A line that says the simulator gave no answer, `no decision on` a read, the simulation "
+        "of its widest policies left out a decision, or its policies could not be read or "
+        "simulated, checked nothing for that principal, so run the step again."
+    )
     # Every line that checked nothing is quoted in the rerun sentence, and none in the finding.
     nothing = [
         unanswered.found.split(" (", 1)[0],
@@ -706,8 +710,7 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
     for line, stem in zip(findings, stems, strict=True):
         assert line.found.startswith(stem)
     assert not any(line.held for line in findings)
-    # The runbook words a finding as the finding sentence does, so its phrases stay out too.
-    for stem in [*stems, "may read", "may not read", "grants a read", "lacks a value"]:
+    for stem in stems:
         assert stem not in rerun
     summary = run(healthy())[1][-1]
     assert f"`{summary.rsplit(': ', 1)[0]}: <n> listed`" in section
