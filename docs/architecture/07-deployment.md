@@ -526,6 +526,25 @@ The options keep the numbers [#691](https://github.com/l3a0/ithildin-runtime/iss
 
 Option 2 makes the files the image carries part of the release, so every environment runs them with the release shadow ran them with, a rollback included. What the second rule below keeps on the VM still follows the VM apply. Four rules hold for the build.
 
+The figure below is a C4 dynamic diagram of a session's start on paper once option 2 is built.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant sign as sign.yml on main
+    participant promote as The promotion
+    participant pin as Paper's pin step
+    participant systemd as systemd on paper's VM
+    sign->>sign: builds the image with each unit and the code root runs, and attests it
+    promote->>pin: writes paper's pin to a digest shadow ran healthy
+    pin->>pin: checks the attestation, the promotion record and that no block names the digest
+    pin->>pin: copies the host layer out of a container it never starts
+    pin->>pin: refuses the whole layer on an unknown unit name, a drop-in folder or a link
+    pin->>systemd: installs the layer and reloads
+    systemd->>systemd: starts each container under the unit its own release carried
+    Note over pin,systemd: A refused check or install starts no container and pages with its reason
+```
+
 1. **The image carries each container's unit and the code that root runs, and a compromised build step reaches root.** Each container unit's `docker run` line sets its user, drops every capability, makes its root read-only and mounts only its own credentials. Once the image carries those lines and the code root runs, a compromised build step reaches root on every VM, the VM's role and every worker's credential. Today it reaches what its own containers' roles reach, paper's key among them, because execution's container runs code from the image and reads the key. Writing a pin also chooses the code root runs, from a build's output that the pin step's check of its attestation ties to `.github/workflows/sign.yml` on `main`.
 2. **What the VM needs before a session stays on the VM.** The pin step, the credential writer and the firewall require the settings step, the credential writer reads the users file between sessions, and the failure handler reads the host's settings before it can page. `ithildin.target` and the broker step a page names also stay.
 3. **The install takes the whole layer or none of it.** It refuses each of these.
