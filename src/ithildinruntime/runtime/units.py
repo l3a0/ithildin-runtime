@@ -47,8 +47,9 @@ writes, so the timers, the restart caps and the mounts have one source.
    restart on any exit, and back off from 5 seconds to `EXECUTION_MAX_DELAY`,
    30 seconds, so a crash loop restarts at most about 120 times an hour, which
    the handler pages once an hour while each read of its state gets the same
-   answer. The start after its count passes `EXECUTION_HALTED_PAST` comes up
-   halted, as `runtime/restarts.py` says, and still restarts.
+   answer. Each instance counts its own restarts, and a start whose count
+   passes `EXECUTION_HALTED_PAST` comes up halted, as `runtime/restarts.py`
+   says, and still restarts.
 7. **The handlers.** Every unit and `docker.service` start
    `ithildin-alarm@<unit>.service` on each failure, a restarted one included,
    and each container's unit records why it stopped through its
@@ -58,7 +59,8 @@ writes, so the timers, the restart caps and the mounts have one source.
    each capped component's N, its class in `CLASSES`, its units, the exit
    codes its unit does not restart, the environment's accounts, which a page
    names to pull, and where the run's halt is stored. It also holds execution's
-   `EXECUTION_HALTED_PAST` and the step at the broker's interface that an
+   `EXECUTION_HALTED_PAST`, past which an execution instance's next start comes
+   up halted, each instance counting its own, and the step at the broker's interface that an
    execution unit's page names where that instance serves nothing.
 8. **The timers and the boot.** The start timer runs at `timer_calendar()`,
    the stop timer at `stop_calendar()`, and a boot inside that window on a
@@ -155,10 +157,11 @@ RESTARTS: Mapping[str, int] = {
     "watchdog": 3,
 }
 
-# The restarts in a session after which execution's next start comes up halted: restart 3 trades,
-# and the start after a fourth comes up halted. It is a limit, which the owner approves with
-# every other. The cap of every other component the order path depends on is 3 too, so a crash
-# loop in execution's trading path sends at most three fresh sets of orders a session.
+# The restarts in a session past which an execution instance's next start comes up halted. Each
+# instance counts its own: its first start and restarts 1 to 3 trade, and restart 4 comes up
+# halted. So a crash loop restarts into trading at most three times a session in each instance,
+# six across the two, where every other component's cap counts its instances together. It is a
+# limit, and design.md's `## Decisions` records the owner's approval of 3.
 EXECUTION_HALTED_PAST = 3
 # The longest delay before execution restarts, in seconds. Monitoring's kill switch deadline is 2
 # minutes from the pull, so a start has the other 90 seconds to serve a cancel.
@@ -930,8 +933,9 @@ def _caps(place: Environment) -> str:
     Execution has no cap, so no table of its own, which the handler would count.
     Two lines say what an execution unit's page adds where that instance serves
     nothing, as design.md's `#### Automatic restarts: which release a restart
-    starts` asks: the restarts past which a start comes up halted, and the
-    step at the broker's interface, which on shadow says no broker has one.
+    starts` asks: the restarts of one instance past which its start comes up
+    halted, and the step at the broker's interface, which on shadow says no
+    broker has one.
     """
     accounts = sorted(name for name, row in ACCOUNTS.items() if row.environment == place.name)
     console = site_step(place.mode, CONSOLE_STEP)
@@ -940,6 +944,8 @@ def _caps(place: Environment) -> str:
         "# reads, from runtime/units.py.",
         f'deployment = "{place.deployment.name}"',
         f"accounts = [{', '.join(f'"{name}"' for name in accounts)}]",
+        "# Execution has no cap. Each instance counts its own restarts, and its start",
+        "# past this many in a session comes up halted.",
         f"execution_halted_past = {EXECUTION_HALTED_PAST}",
         f'console = "{console}"',
     ]
