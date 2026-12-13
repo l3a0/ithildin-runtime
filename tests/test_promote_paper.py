@@ -123,12 +123,14 @@ def write_session(
     replay_sha: str | None = None,
     replay_halted: bool = False,
     halted_run: bool = False,
+    lost_run: bool = False,
     no_replay: bool = False,
     no_plan: bool = False,
 ) -> None:
     """One finished shadow session, as shadow's runtime stores it.
 
-    `halted_run` stores a run halt in place of the stop, as the supervisor does. `no_replay`
+    `halted_run` stores a run halt in place of the stop, as the supervisor does, and
+    `lost_run` stores neither, as a machine lost mid-session leaves it. `no_replay`
     and `no_plan` leave the comparison's result, or the plan, unstored.
 
     Its last decision is at `at`, with a data result and the comparison. `earlier` adds
@@ -170,6 +172,8 @@ def write_session(
     if halted_run:
         stopped = RunHalt(format=1, deployment="shadow", run=run, reason="x", halted_at=at)
         _put(shadow, run_halt_key("shadow", run), encode(stopped))
+        return
+    if lost_run:
         return
     stop = RunStop(
         format=1, deployment="shadow", run=run, release=release, stopped_at=at + timedelta(hours=1)
@@ -2712,8 +2716,12 @@ def test_a_run_that_halted_with_no_difference_stored_holds_nothing(tmp_path: Pat
 
 @pytest.mark.parametrize(
     "session",
-    [{"plan_release": OLDER}, {"release": OLDER, "plan_release": DIGEST, "end": Compared.DIFFERS}],
-    ids=["plan-names-another-release", "stop-names-another-release"],
+    [
+        {"plan_release": OLDER},
+        {"release": OLDER, "plan_release": DIGEST, "end": Compared.DIFFERS},
+        {"release": OLDER, "plan_release": "sha256:" + "e" * 64},
+    ],
+    ids=["plan-names-another-release", "stop-names-another-release", "two-other-releases"],
 )
 def test_a_plan_and_a_stop_that_disagree_on_the_digest_refuse(tmp_path: Path, session) -> None:
     shadow = FolderStore(tmp_path / "disagree")
@@ -2722,6 +2730,41 @@ def test_a_plan_and_a_stop_that_disagree_on_the_digest_refuse(tmp_path: Path, se
     with pytest.raises(Refused, match="plan names another release than its stop") as refused:
         promotion.differences(shadow, ["shadow"], DIGEST)
     assert refused.value.reason is Reason.CHECK_FAILED
+
+
+def test_a_run_that_ended_with_no_record_holds_the_digest_where_its_comparison_differs(
+    tmp_path: Path,
+) -> None:
+    shadow = FolderStore(tmp_path / "lost")
+    write_deploy(shadow)
+    write_session(shadow, end=Compared.DIFFERS, lost_run=True)
+    with pytest.raises(promotion.NotYet, match="does not match 1 of 1 decisions"):
+        promotion.differences(shadow, ["shadow"], DIGEST)
+
+
+def test_a_run_with_no_stop_and_no_comparison_holds_nothing(tmp_path: Path) -> None:
+    # A session still running, or one lost before its last decision, has stored no comparison.
+    shadow = FolderStore(tmp_path / "running")
+    write_deploy(shadow)
+    write_session(shadow, end=Compared.DIFFERS, lost_run=True, no_replay=True)
+    promotion.differences(shadow, ["shadow"], DIGEST)
+
+
+def test_a_decision_the_comparison_lists_twice_must_match_both_times(tmp_path: Path) -> None:
+    shadow = FolderStore(tmp_path / "twice")
+    write_deploy(shadow)
+    write_session(shadow)
+    replay = ReplayResult(
+        session=AT.date(), release=DIGEST, started_at=AT, ended_at=AT, seconds=1, replayed=1,
+        decisions=(
+            DecisionCompared(AT, Compared.DIFFERS, "a difference"),
+            DecisionCompared(AT, Compared.MATCHED, "no difference"),
+        ),
+    )  # fmt: skip
+    file = encode_output(ReplayResult, OutputFile(_header(REPLAY_STAGE, AT), (replay,), False))
+    key = output_key("shadow", RUN, AT, REPLAY_STAGE, REPLAY_OUTPUT)
+    with pytest.raises(promotion.NotYet, match="does not match 1 of 1 decisions"):
+        promotion.differences(_Replacing(shadow, key, file), ["shadow"], DIGEST)
 
 
 def test_a_session_on_other_releases_is_not_read(tmp_path: Path) -> None:
