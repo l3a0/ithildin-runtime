@@ -457,6 +457,122 @@ The `ci` row of the release's table, which only CI's units check runs, names a f
 2. They pull from the check's own registry.
 3. It has none of the provisioning step's units or its `machine.toml`, and its supervisor and forwarder require no pin check, because `scripts/units_check.py` stands in for the step.
 
+#### Whether the host's files should follow the pin
+
+This doc proposes no change yet. It asks the owner one question, on [#691](https://github.com/l3a0/ithildin-runtime/issues/691): should a VM's host files follow the pinned release rather than the VM apply? It recommends leaving things as they are until one of two triggers fires, as [The question for the owner](#the-question-for-the-owner) says.
+
+##### Why the question comes up
+
+A release reaches a VM through the pin, at a session's start. The host's files reach it only through a `tofu apply` of the VM and an instance refresh, as [Where the host's files come from](#where-the-hosts-files-come-from) says. The two move at different times, so the promotion's seventh step holds back a digest whose commit's host files differ from those paper's VM runs, as [The rules that keep the environments apart](#the-rules-that-keep-the-environments-apart) says. From 2026-12-11 paper took no release, because its VM apply waited for the owner.
+
+Two changes remove that wait for a person. [#687](https://github.com/l3a0/ithildin-runtime/issues/687) writes the window's bound, so a refused VM apply runs again in the next window between sessions, and `paper-vm` drops its required reviewer. What they leave is measured below.
+
+##### What the host's files changed in 30 days
+
+In the 30 days to 2026-12-13, 15 of the 230 merges to `main` changed a host file: `host/ithildin_host.py`, `host/ithildin_provision.py`, a file under `host/paper/` or `host/shadow/`, or `.ubuntu-version`.
+
+**Table:** The 15 host-file merges from 2026-11-13 to 2026-12-13, by what each needs before it takes effect
+
+| What it needs | Merges | What they changed |
+| --- | --- | --- |
+| Nothing on the VM changes | `f9cea86f`, `8a7f3b70`, `6059fc44`, `9a360857` | Comments, and a clock passed in for tests |
+| A session's start | `81b24de5`, `b486f896`, `9dc61a1f`, `1e7e4cf3` | Execution's unit, the restart caps and the handler that enforces them, and the instance id the settings step writes |
+| A new VM | `b13cba5e`, `fd707b90`, `2800f628`, `389c2958`, `7aeedb85`, `1d552736`, `f01bee48` | `.ubuntu-version`, the first units, the provisioning step, the clock step, the start-up abandon and paper's first host files |
+
+Every merge that needs a new VM landed from 2026-12-01 to 2026-12-04, while the host was first built. Every host-file merge since then changes only what a session runs, or a comment. `b486f896` also changed the start-up install so that it copies `caps.toml`, which the session-start install of option 3 below would do on its own.
+
+##### What is left once the bound is written
+
+A night's promotion is lost when a host file merges after shadow's session has started and paper's VM applies before the promotion runs that night. Shadow's healthy digest then lacks the merge while paper's VM holds it, so the seventh step waits for shadow's next digest. Only about 11 percent of the promotion's slots fire, as `.github/workflows/promote.yml` notes, so the promotion often runs after the apply. Replaying the 15 merges' times against a session start of 09:00 New York time gives two counts.
+
+1. In the 30 days, 4 nights lost for certain and 2 possibly, of 22 weekday nights.
+2. Since 2026-12-05, 1 night lost for certain and 1 possibly, of 6 weekday nights.
+
+A possible loss is a merge in the evening, which costs the night only where the promotion ran after that merge's apply. Each loss costs paper one night, and the next night's digest catches up unless another host file merges that day.
+
+The same nights leave a second fault. Paper's VM job applies only `main`'s head, so after such a night paper's VM runs newer host files than paper's pin, and paper's next session runs the old release on them. Shadow never ran that pair. A rollback does the same, because `ithildin pin set` reads only digests, so a pin back past a host-file change runs the earlier release on the newer files, on shadow and on paper. Such a pair halts a session or words a page wrongly, as when the handler judges execution's restarts against a cap the older release does not enforce. It sends no order, because every order passes the risk gate whatever the host's files say.
+
+Paper's VM group is at a capacity of 0 and paper has never held a pin, as [#574](https://github.com/l3a0/ithildin-runtime/issues/574) says. So paper has run no session, and neither the lost night nor the unpaired session has happened yet.
+
+##### Four options
+
+1. **Leave things as they are.** The host's files keep following the VM apply, and the bound and the dropped reviewer keep that apply from waiting on a person.
+2. **Fetch the host's files at the pinned commit when a session starts.** The VM reads the digest's commit from its deploy or promotion record, and fetches each file from GitHub at that commit.
+3. **Ship the host's files in the release image.** The image carries the files that change with the release, and the pin step installs them from the verified image at each session's start.
+4. **Apply paper's VM from the promotion.** The promotion applies paper's VM at the digest's commit and then writes the pin, so the two move together.
+
+##### How shipping the host's files in the image would work
+
+Option 3 starts from two things the code already holds. `runtime/units.py`, which is in the image, writes every unit, user and directory, `caps.toml` and `machine.toml`, and `tests/test_host_units.py` fails a commit whose `host/` differs. And `same_release` in `host/ithildin_provision.py` already copies `/etc/os-release` out of a container it creates and never starts, after the attestation check. Five steps build on them.
+
+1. The host's files split into two layers. The VM's layer stays with the VM apply: the start-up data, the provisioning step's `firewall`, `clock`, `credentials`, `pin`, `hook`, `install` and `abandon`, their units, the start and stop timers, the boot service, the failure handler of those units and of Docker, `machine.toml` and `.ubuntu-version`. The release's layer follows the pin: every unit of `ithildin.target` but the pin step's, the failure handler of those units with the restart caps it enforces, `caps.toml`, the settings step, which writes the keys `runtime/settings.py` reads, and the users and directories.
+2. The image build copies the release's layer into the image.
+3. At a session's start, the start service runs the pin step before the target. The pin step resolves and verifies the digest as it does now, then copies the release's layer out of an unstarted container of that digest.
+4. It installs the layer under `/run`, which empties at a reboot, reloads systemd, and only then does the start service start `ithildin.target`.
+5. The stop service removes the layer along with the run's release file, so no unit of the last release runs between sessions.
+
+The failure handler splits in two because the VM's units must page before any session, while the cap check writes the run's halt in `core/runs.py`'s record format, which belongs to the release.
+
+The figure below is a C4 dynamic diagram of a session's start under option 3.
+
+```mermaid
+sequenceDiagram
+    participant Timer as The start timer
+    participant Start as The start service
+    participant Pin as The pin step
+    participant Docker
+    participant Systemd as systemd
+    Timer->>Start: fires at the session's start
+    Start->>Pin: runs it before the target
+    Pin->>Pin: resolves the run's digest and checks its attestation and records
+    Pin->>Docker: pulls the image by its digest
+    Pin->>Docker: copies the release's layer out of a container it never starts
+    Pin->>Systemd: installs the layer under /run and reloads
+    Start->>Systemd: starts ithildin.target
+    Systemd->>Docker: starts each container on the same digest
+```
+
+The figure leaves out three cases. A reboot and a replacement VM mid-session run the same steps from the boot service, on the day's plan's release, which the pin step already resolves. A digest the pin step refuses fails the start service, which pages as it does now.
+
+##### What each option does to the checks a VM already runs
+
+**Table:** How each option meets the checks on what a VM runs
+
+| Check | 1. Leave | 2. Fetch at the commit | 3. Ship in the image | 4. Apply from the promotion |
+| --- | --- | --- | --- | --- |
+| What proves the files root runs | Each file's SHA-256 in the launch template, from the apply's checkout of `main`'s head | A commit id in a record, which proves nothing about `main` | The attestation the pin step already checks, `sign.yml` on `refs/heads/main`, over an image that holds each file | As for option 1, at the digest's commit rather than `main`'s head |
+| A release changes only at a session's start | Holds for the release, while the files change at each refresh | Holds | Holds for the files too | Holds, with a refresh in the promotion's night |
+| A pin back to an earlier digest | Meets the newer files, unchecked | Fetches the earlier commit's files | Installs the earlier digest's own files | Needs a VM apply too |
+| A replacement VM mid-session | Gets the template's files, which match the session's start | Fetches again, so needs GitHub then | Installs the day's plan's release | Gets the template's files, which match the pin |
+| Routes to paper's broker key | Unchanged | A new one: whoever writes a record points root at any commit | None new | A new one: the promotion can change what paper's VM boots |
+
+Four notes carry what the table cannot.
+
+1. GitHub serves a commit of any fork through the parent repository's URLs, as [Truffle Security's report](https://trufflesecurity.com/blog/anyone-can-access-deleted-and-private-repo-data-github) shows. So option 2's commit id needs each file's hash from an attested source, and that source is option 3.
+2. Under option 3 whoever writes the pin chooses what root runs, from any attested digest of `main`: the deploy role on shadow, the promotion role on paper and the owner on live. Today the VM change credential chooses, from `main`'s head only. Once `paper-vm` drops its reviewer, a merge to `main` already reaches root on paper, which is the fourth route under [What guards the key inside each environment's account](#what-guards-the-key-inside-each-environments-account). So option 3 adds no route to the key, and its files run on paper only after shadow ran them healthy beside the same image.
+3. A digest from before option 3 carries no release layer, so option 3's install refuses one and the session halts. A pin back past option 3's first release then needs a VM apply that restores the old layout, as a revert commit does now.
+4. Option 4 needs the paper VM job to apply a commit other than `main`'s head. Its head-only guard exists so that a late approval cannot roll paper's VM back, so a check that the commit is a promoted digest's would replace it.
+
+##### What each option costs
+
+1. **Leave.** The price is the lost nights and unpaired sessions measured above, and a refresh of paper's VM on every host-file merge, each of which can fail and hold the promotion until a person clears it. Each new shadow VM also costs a redrill of four alarm rows, under the ruling on [#505](https://github.com/l3a0/ithildin-runtime/issues/505).
+2. **Fetch at the commit.** The price is a weaker proof of what root runs than today, a new route to paper's key, and a fetch from GitHub at every session's start. Option 3 gets the same pairing through a check the VM already runs, so option 2 is never the better choice.
+3. **Ship in the image.** The price is a redesign of how the VM starts its services. It needs the split into two layers, two failure handlers, a start and a boot in two phases, a format for the release's layer that the VM's layer reads and refuses when unknown, CI's units check run on the session-start install, and the promotion's seventh step and the drift check narrowed to the VM's layer. Each session's start also gains a reload of systemd that can fail, which pages. The VM's layer still rolls out by refresh, so of the 15 merges, 5 would have ridden the release and 10 would still have waited for a VM apply. Since 2026-12-05, 5 of the 6 would have ridden it, and the sixth, `b486f896`, waited only for its change to the start-up install.
+4. **Apply from the promotion.** The price is a refresh in every promotion night after a host-file merge, of three VMs one at a time at ten times the load, a rollback in two steps, and a route from the promotion's environment to what paper's VM boots. A pin back on shadow still meets unpaired files.
+
+At ten times the load, the cluster of three VMs, option 3 holds by configuration, because each VM installs from the same pin. Option 1 refreshes three VMs on every host-file merge, and option 4 does so inside the promotion's night.
+
+##### The question for the owner
+
+Should a VM's host files follow the pinned release now, or once a trigger fires?
+
+The metric is how many nights in 30 days paper loses to the promotion's host-file step, together with how many sessions paper runs on a pair of release and host files that shadow never ran. Both are zero today, because paper has run no session. On the wait alone, the bound and the dropped reviewer remove nearly all of it: the replay leaves 1 night lost for certain and 1 possibly in the 6 weekday nights since 2026-12-05. So this doc recommends leaving things as they are, option 1, and building option 3 when either of two triggers fires.
+
+1. Once paper runs sessions and [#687](https://github.com/l3a0/ithildin-runtime/issues/687) has shipped, the promotion loses more than 2 nights in any 30 days to the host-file step, which its report names as "paper's VM runs the host files the digest's commit holds, waits".
+2. The Live step is next. A pair of release and host files that paper never ran would otherwise reach live, and the owner would move live's pin and apply live's VM by hand, two steps that must agree, on every release.
+
+Option 3 is the one to build at a trigger, because it alone pairs the host's files with the release through a check the VM already runs, and it scales to the cluster by configuration. Option 2 proves less than today, and option 4 opens a route from the promotion to paper's VM and adds a refresh to every such night.
+
 #### What the provisioning step writes, and in what order
 
 The provisioning step is `host/ithildin_provision.py`, which also uses the standard library alone. It signs each AWS call itself under the VM's own role, read from the instance metadata service. Its `settings`, `credentials`, `pin` and `hook` commands read the environment's values, its name, deployment, bucket, group, launch hook and parameter path, from `/usr/lib/ithildin/machine.toml`, the file `runtime/units.py` writes from the release's table as `host/<environment>/machine.toml`. They read marketlake's bucket and prefix, which no tracked file holds and which are no secret, from `/etc/ithildin/provision.toml`. [Where the host's files come from](#where-the-hosts-files-come-from) and [Where the VM's image comes from](#where-the-vms-image-comes-from) say how Docker, the verifier, both scripts and those files reach a VM. Six units run it on an environment on AWS, and none of them runs on CI's one machine.
