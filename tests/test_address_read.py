@@ -588,32 +588,24 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
     ):
         assert rule in section
     record = section.split("Record the drill once", 1)[1].split("\n", 1)[0]
-    # The note rule runs to the end of the paragraph, so no later sentence can undo it.
-    assert record.rstrip().endswith(
-        "The note names each role whose line was a finding or did not hold, and how many users, "
-        "says in plain words why step 5 did not hold or which push did not arrive, and quotes no "
-        "line, since a destination's line holds an id and a user's name may be an email address, "
-        "both of which the note check refuses. The run of 2026-12-02, recorded on "
-        "[#323](https://github.com/l3a0/ithildin-runtime/issues/323), counts for no gate, because "
-        "it left no record in the bucket."
-    )
-    for rule in (
+    # The whole record rule, through the note rule, is pinned exactly, so no rule can be added,
+    # dropped or undone. Only the run history after it may change.
+    rule, history = record.split(" both of which the note check refuses.", 1)
+    assert rule.strip() == (
         ": when a run of step 5 prints a finding, when one holds, or when the person running the "
-        "drill stops for the day with neither.",
-        "with every line of the check starting `held`, with no finding before it.",
-        "where a run of step 5 printed a finding, or no run held before the person stopped",
-        "Record with `--drill push-topic --outcome held --push arrived` only where all three "
-        "pushes arrived on shadow's own topic and none on any other",
-        "Record with `--outcome failed` otherwise",
-        "The note names each role whose line was a finding or did not hold, and how many users, "
-        "says in plain words why step 5 did not hold or which push did not arrive, and quotes no "
-        "line",
-        "and quotes no line, since a destination's line holds an id and a user's name may be an "
-        "email address",
-        "with `--push missing` where a push did not arrive on shadow's topic alone",
-        "with `--push arrived` where only step 5 failed",
-    ):
-        assert rule in record
+        "drill stops for the day with neither. Record with `--drill push-topic --outcome held "
+        "--push arrived` only where all three pushes arrived on shadow's own topic and none on "
+        "any other, and a run of step 5 ended `exit 0` with every line of the check starting "
+        "`held`, with no finding before it. Record with `--outcome failed` otherwise: where a run "
+        "of step 5 printed a finding, or no run held before the person stopped, with `--push "
+        "missing` where a push did not arrive on shadow's topic alone, and with `--push arrived` "
+        "where only step 5 failed. The note names each role whose line was a finding or did not "
+        "hold, and how many users, says in plain words why step 5 did not hold or which push did "
+        "not arrive, and quotes no line, since a destination's line holds an id and a user's name "
+        "may be an email address,"
+    )
+    for word in ("--outcome", "--push", "finding", "note", "quote"):
+        assert word not in history.lower()
     # The lines the step quotes are read from runs of the check, so a renamed message fails here.
     quoted = [
         run(_Failing(roles=ROLES))[1][0],
@@ -655,18 +647,16 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         NONE,
     )
     failed = section.split("A line starting `FAILED`", 1)[1].split("\n", 1)[0]
-    finding, rerun = failed.split("A finding ends step 5", 1)
-    assert (
-        "A line that names what the role or user may read, what the VM's role may not read, or "
-        "that the widest reading grants a read or still lacks a value, is a finding."
-    ) in finding
-    # Everything after the finding sentence is pinned exactly, so no finding can be added to it.
-    assert rerun.strip() == (
-        ", and the drill is recorded failed then, whatever a later run prints. "
-        "A line that says the simulator gave no answer, `no decision on` a read, the simulation "
-        "of its widest policies left out a decision, or its policies could not be read or "
-        "simulated, checked nothing for that principal, so run the step again."
+    # The whole bullet is pinned exactly, so no finding or rerun can be added to it or dropped.
+    assert failed.strip() == (
+        "fails the run, which ends `exit 1`.** A line that names what the role or user may read, "
+        "what the VM's role may not read, or that the widest reading grants a read or still lacks "
+        "a value, is a finding. A finding ends step 5, and the drill is recorded failed then, "
+        "whatever a later run prints. A line that says the simulator gave no answer, `no decision "
+        "on` a read, the simulation of its widest policies left out a decision, or its policies "
+        "could not be read or simulated, checked nothing for that principal, so run the step again."
     )
+    finding, rerun = failed.split("A finding ends step 5", 1)
     # Every line that checked nothing is quoted in the rerun sentence, and none in the finding.
     nothing = [
         unanswered.found.split(" (", 1)[0],
