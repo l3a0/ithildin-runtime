@@ -460,7 +460,7 @@ The `ci` row of the release's table, which only CI's units check runs, names a f
 
 #### Whether the host's files should follow the pin
 
-Each release's container image carries the host files that change with it, each container's unit and the code root runs included, and the pin step installs them from the verified image at each session's start, under the four rules of [What shipping the host's files in the image must hold](#what-shipping-the-hosts-files-in-the-image-must-hold). Until [#691](https://github.com/l3a0/ithildin-runtime/issues/691) builds it, the host's files still reach a VM only through the VM apply, as [Where the host's files come from](#where-the-hosts-files-come-from) says. [Why option 2, with the units and code in the image](#why-option-2-with-the-units-and-code-in-the-image) gives the metrics and the price.
+Each release's container image carries the host files that change with it, each container's unit and the code that root runs for it included, and the pin step installs them from the verified image at each session's start, under the five rules of [What shipping the host's files in the image must hold](#what-shipping-the-hosts-files-in-the-image-must-hold). Until [#691](https://github.com/l3a0/ithildin-runtime/issues/691) builds it, the host's files still reach a VM only through the VM apply, as [Where the host's files come from](#where-the-hosts-files-come-from) says. [Why option 2, with the units and code in the image](#why-option-2-with-the-units-and-code-in-the-image) gives the metrics and the price.
 
 ##### Why the question comes up
 
@@ -524,7 +524,7 @@ The options keep the numbers [#691](https://github.com/l3a0/ithildin-runtime/iss
 
 ##### What shipping the host's files in the image must hold
 
-Option 2 makes the files the image carries part of the release, so every environment runs them with the release shadow ran them with, a rollback included. What the second rule below keeps on the VM still follows the VM apply. Four rules hold for the build.
+Option 2 makes the files the image carries part of the release, so every environment runs them with the release shadow ran them with, a rollback included. The release's layer is the host files the image carries. The VM's layer is what the second rule below keeps on the VM, which still follows the VM apply.
 
 The figure below is a C4 dynamic diagram of a session's start on paper once option 2 is built.
 
@@ -535,23 +535,39 @@ sequenceDiagram
     participant promote as The promotion
     participant pin as Paper's pin step
     participant systemd as systemd on paper's VM
-    sign->>sign: builds the image with each unit and the code root runs, and attests it
+    sign->>sign: builds the image with each container's unit and the code that root runs for it, and attests it
     promote->>pin: writes paper's pin to a digest shadow ran
     pin->>pin: checks the attestation, the promotion record and that no block names the digest
-    pin->>pin: copies the host layer out of a container it never starts
-    pin->>pin: refuses the whole layer on an unknown unit name, a drop-in folder or a link
+    pin->>pin: reads the release's layer from the verified image without running it
+    pin->>pin: refuses the whole layer if it is missing or holds an unknown unit, a drop-in folder or a link
     pin->>systemd: installs the layer and reloads
     systemd->>systemd: starts each container under the unit its own release carried
     Note over pin,systemd: A refused check or install starts no container and pages with its reason
 ```
 
-1. **The image carries each container's unit and the code that root runs, and a compromised build step reaches root.** Each container unit's `docker run` line sets its user, drops every capability, makes its root read-only and mounts only its own credentials. Once the image carries those lines and the code root runs, a compromised build step reaches root on every VM, the VM's role and every worker's credential. Today it reaches what its own containers' roles reach, paper's key among them, because execution's container runs code from the image and reads the key. Writing a pin also chooses the code root runs, from a build's output that the pin step's check of its attestation ties to `.github/workflows/sign.yml` on `main`.
-2. **What the VM needs before a session stays on the VM.** The pin step, the credential writer and the firewall require the settings step, the credential writer reads the users file between sessions, and the failure handler reads the host's settings before it can page. `ithildin.target` and the broker step a page names also stay.
-3. **The install takes the whole layer or none of it.** It refuses each of these.
-   - A unit name outside a fixed list.
+The figure leaves out three cases, which take the same steps.
+
+1. A day whose run already has a plan, where the pin step takes the plan's release rather than the pin.
+2. A rollback pin, which names an earlier digest.
+3. A replacement VM mid-session, which installs the day's plan's release.
+
+Five rules hold for the build.
+
+1. **The image carries each container's unit and the code that root runs for it, and a compromised build step reaches root.** That code is the part of `host/ithildin_host.py` that each container's unit runs, such as its stop handler. Each container unit's `docker run` line sets its user, drops every capability, makes its root read-only and mounts only its own credentials. Once the image carries those lines and that code, a compromised build step reaches root on every VM, the VM's role and every worker's credential. Today it reaches what its own containers' roles reach, paper's key among them, because execution's container runs code from the image and reads the key. Root can also rewrite the VM's layer, the pin step and its check of the attestation among them, so a pin back to a clean digest does not remove a compromised release. Recovering from one replaces every VM and renews every credential the VM's role reaches, paper's broker key included, and [#691](https://github.com/l3a0/ithildin-runtime/issues/691)'s build writes those steps.
+2. **What the VM needs before a session, and what checks the release's layer, stays on the VM.** The build lists each file on [#691](https://github.com/l3a0/ithildin-runtime/issues/691), and the list holds at least these.
+   - The settings step, which the pin step, the credential writer and the firewall require.
+   - The pin step and its install, the credential writer, which reads the users file between sessions, the firewall, the clock step and the launch hook, each with its unit.
+   - The failure handler and its unit, which read the host's settings before they can page.
+   - `ithildin.target`, and the fixed list of container units it names.
+3. **One install takes the whole release's layer or none of it.** The pin step's install and the first boot's are the one `install` in `host/ithildin_provision.py`, and CI's units check runs it on the layer of the image CI builds. The install sets root as each file's owner and sets each file's mode itself, and removes a listed unit the incoming layer lacks. It refuses each of these, starts no container, and pages with the reason.
+   - An image that carries no release's layer.
+   - A unit name outside the fixed list, which never holds a unit the second rule keeps.
    - A drop-in folder, which systemd would merge into the VM's own units.
    - A link, or a path that leaves the layer.
-4. **Both host scripts split, one file per layer,** and a pin back past option 2's first release needs a VM apply first, which needs a drill before anything relies on it.
+
+   These refusals stop a faulty build. They cannot stop a compromised one, whose code already runs as root, as the first rule says. A release changes only the contents of units on the fixed list, so a new container needs a VM apply first.
+4. **Both host scripts, `host/ithildin_host.py` and `host/ithildin_provision.py`, split, one file per layer, and no pin goes back past option 2's first release.** An image from before it carries no release's layer, so the install refuses it, as the third rule says. Each refusal is drilled on shadow before anything relies on it.
+5. **Whoever writes a pin also chooses each container's confinement and the code that root runs for it.** On paper that is the owner, the promotion or an operator session, and on shadow the deploy or a person's rollback. The choice is among attested digests on `main` that the environment holds a deploy or promotion record for and no block names. So a pin back to a digest from before a fix to a container's confinement puts the weaker confinement back. No rule bounds that yet, and [#691](https://github.com/l3a0/ithildin-runtime/issues/691) asks whether a floor should.
 
 Of the 15 merges, 3 would have shipped in the image.
 
@@ -570,17 +586,17 @@ With each container's confinement kept on the VM, the release's layer could carr
 | Check | 1. Fetch at the commit | 2. Ship in the image | 3. Apply at the next digest | 4. Leave |
 | --- | --- | --- | --- | --- |
 | What proves the files root runs | A commit id in a record, which proves nothing about `main` | The attestation the pin step checks, over an image that holds each file | Each file's SHA-256 in the launch template, read from the digest's commit on `main` by a job that runs `main`'s head | Each file's SHA-256 in the launch template, from a checkout of `main`'s head |
-| A release changes only at a session's start | Holds | Holds for the files too | Holds for the release, and the files change at a refresh in the window | Holds for the release, and the files change at a refresh in the window |
+| A release changes only at a session's start | Holds | Holds for the files the image carries, and the files kept on the VM change at a refresh in the window | Holds for the release, and the files change at a refresh in the window | Holds for the release, and the files change at a refresh in the window |
 | A pin back to an earlier digest | Fetches the earlier commit's files | Installs the earlier digest's own files | Applies the earlier digest's files on each VM in its next window, unless the digest is blocked, is older than the floor, has no deploy or promotion record in the environment, or its launch files differ from `main`'s head, which applies nothing and pages | Meets the newer files, unchecked |
 | A replacement VM mid-session | Fetches again, so needs GitHub then | Installs the day's plan's release | Gets the template's files, which match the pin except on the sessions that page at their start | Gets the template's files, which match the session's start |
-| Routes to paper's broker key | A new one: whoever writes a record points root at any commit | None new, since the image reaches the key through execution today, but a compromised image also gets root and the VM's role | Whoever writes paper's pin (the owner, the promotion or an operator session) or its handover (the promotion) now also chooses which host files root runs, among attested commits on `main` no older than the floor, beyond the image chosen today. The VM change role gains a read of shadow's blocks across accounts, and so does paper's drift check role | Unchanged |
+| Routes to paper's broker key | A new one: whoever writes a record points root at any commit | A compromised image also gets root, the VM's role and every worker's credential, beyond execution's credential it reaches today. Whoever writes paper's pin (the owner, the promotion or an operator session) also chooses each container's confinement and the code that root runs for it, among attested digests the environment holds a record for | Whoever writes paper's pin (the owner, the promotion or an operator session) or its handover (the promotion) now also chooses which host files root runs, among attested commits on `main` no older than the floor, beyond the image chosen today. The VM change role gains a read of shadow's blocks across accounts, and so does paper's drift check role | Unchanged |
 
 GitHub serves a commit of any fork through the parent repository's URLs, as [Truffle Security's report](https://trufflesecurity.com/blog/anyone-can-access-deleted-and-private-repo-data-github) shows. So option 1's commit id needs each file's hash from an attested source, and that source is the attested image, as under option 2 or option 3's comparison.
 
 ##### What each option costs
 
 1. **Fetch at the commit.** The price is a weaker proof of what root runs than today, a new route to paper's key, and a fetch from GitHub at every session's start. Option 2 gets the same pairing for the files the image carries through a check the VM already runs, so option 1 is never the better choice.
-2. **Ship in the image.** The price is a redesign of how the VM starts its services, under the four rules above, and a compromised build step that gets root on every VM and the VM's role, beyond the containers' roles it reaches today. With each container's confinement kept on the VM instead, it would have removed no wait in the 30 days.
+2. **Ship in the image.** The price has the five parts that [Why option 2, with the units and code in the image](#why-option-2-with-the-units-and-code-in-the-image) lists. With each container's confinement kept on the VM instead, it would have removed no wait in the 30 days.
 3. **Apply at the next digest.** The price is six guarantees to build and drill, which [this section's version at `8b79337`](https://github.com/l3a0/ithildin-runtime/blob/8b7933736c4c96ea4494252bb986655e2e66beba/docs/architecture/07-deployment.md#what-applying-each-vm-at-its-pins-next-digest-must-hold) states, and five more parts.
    1. Both VM jobs, the promotion's checks, the drift check, shadow's deploy and paper's rollback by hand change.
    2. A start outside GitHub's schedule for paper's VM job, the promotion's second run and each closing check, whose credential holds everything GitHub's actions permission allows over the repository, and which can be created only 30 days after every job that can change an AWS account, write a pin or reach paper's broker key checks that its commit is `main`'s head.
@@ -612,19 +628,21 @@ Option 2 with code in the image would have lost 2 for certain and possibly 2026-
 
 Until the reviewer change lands, every VM apply still waits for an approval.
 
-The second metric separates options 2 and 3: what a compromised image reaches. Under option 3 it reaches what it reaches today, its own containers' roles, execution's among them. Under option 2 with code in the image it also reaches root and the VM's role. Option 3 widens what a pin write chooses instead: whoever writes a pin, an operator session among them, also chooses which host files root runs. The choice is bounded to attested commits on `main` no older than the floor, which each fix to the host's confinement raises in its own pull request, and a rollback's to one with a deploy or promotion record in the environment.
+The second metric separates options 2 and 3: what a compromised image reaches, and what a pin write chooses. Under option 3 a compromised image reaches what it reaches today, its own containers' roles, execution's among them. Under option 2 with code in the image it also reaches root, the VM's role and every worker's credential. Both options widen what a pin write chooses, because whoever writes a pin, an operator session among them, also chooses which host files root runs. Option 3 bounds the choice to attested commits on `main` no older than the floor, which each fix to the host's confinement raises in its own pull request. Option 2 bounds it to attested digests the environment holds a deploy or promotion record for, with no floor.
 
-Option 2 with each container's unit and the code root runs in the image is the choice, for three reasons.
+Option 2 with each container's unit and the code that root runs for it in the image is the choice, for three reasons.
 
 1. It loses 2 or 3 of the 5 nights, and 2 on GitHub's schedule as it fired. Option 3 loses 1 only with a start outside GitHub's schedule, whose credential can exist only 30 days after every job that can reach paper's key checks `main`'s head, and at least 3 until then. Option 4 and option 2 with the confinement kept on the VM each lose 3.
 2. It adds no credential, no start, no handover and no check of `main`'s head in every job.
 3. Every environment's host files move with its release in the one step that writes its pin, a rollback and live's hand step included.
 
-Its price has three parts.
+Its price has five parts.
 
-1. A compromised build step reaches root on every VM and the VM's role, beyond the containers' roles it reaches today, as the first rule above says.
-2. A redesign of how the VM starts its services, under the four rules above, with a drill of a pin back past option 2's first release before anything relies on it.
-3. The files the second rule keeps on the VM, the failure handler and its unit among them, still follow the VM apply, so a change to them still costs a night, as `81b24de5` and `b486f896` would have.
+1. A compromised build step reaches root on every VM, the VM's role and every worker's credential, beyond the containers' roles it reaches today. A pin back does not remove it, so recovering replaces every VM and renews every credential the VM's role reaches.
+2. Whoever writes a pin, an operator session included, also chooses each container's confinement and the code that root runs for it, among attested digests the environment holds a record for, older confinement included.
+3. No pin goes back past option 2's first release.
+4. A redesign of how the VM starts its services, under the rules above, with each refusal drilled before anything relies on it.
+5. A new container, or a change to a file kept on the VM, still needs a VM apply, so it still costs a night, as `81b24de5` and `b486f896` would have.
 
 #### What the provisioning step writes, and in what order
 
