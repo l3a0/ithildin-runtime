@@ -343,7 +343,9 @@ jobs:
       # each run joins this job's concurrency group only once its validate jobs finish. A
       # re-run or a dispatch can also start after a later merge. Either would put back an
       # older shadow. So, before the window checks, every run reads main's head from GitHub
-      # and applies only that. A merge that lands after this read is applied by its own
+      # and applies only where its commit holds the same files as that head on the paths a
+      # push run watches. A later merge that changed none of them starts no run, and this
+      # one applies what it would. A merge that lands after this read is applied by its own
       # run, which queues behind this one.
       - name: Refuse a re-run that is not main's head
         env:
@@ -353,9 +355,21 @@ jobs:
             echo "::error::GitHub did not say which commit is main's head, so this run applies nothing to shadow. Re-run it once GitHub answers."
             exit 1
           }
-          if [ "$head" != "$COMMIT" ]; then
-            echo "::error::this run's commit is not main's head, so it applies nothing to shadow. The run of main's head applies it, and where that run is not applying shadow, start one between sessions with gh workflow run infra.yml --ref main."
+          if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::GitHub did not say which commit is main's head, so this run applies nothing to shadow. Re-run it once GitHub answers."
             exit 1
+          fi
+          if [ "$head" != "$COMMIT" ]; then
+            git fetch --quiet --depth=1 origin "$head" || {
+              echo "::error::main's head could not be fetched, so this run applies nothing to shadow. Re-run it once GitHub answers."
+              exit 1
+            }
+            # The paths of on.push.paths above, so a merge that starts no run passes here.
+            if ! git diff --quiet "$COMMIT" "$head" -- infra host .ubuntu-version \
+              .github/workflows/infra.yml ':(exclude,glob)infra/**/*.md'; then
+              echo "::error::main's head changed infrastructure since this run's commit, so it applies nothing to shadow. The newer push's run applies it. Where that job failed, re-run it in the run of main's head, and where main's head started no Infra run, dispatch one between sessions with gh workflow run infra.yml --ref main -f paper_vm=false."
+              exit 1
+            fi
           fi
 
       # A plan that touches execution, its roles, its queue, the host or the stores waits
@@ -638,7 +652,9 @@ jobs:
       # each run joins this job's concurrency group only once its validate jobs finish. A
       # re-run or a dispatch can also start after a later merge. Either would put back an
       # older paper. So, before the window checks, every run reads main's head from GitHub
-      # and applies only that. A merge that lands after this read is applied by its own
+      # and applies only where its commit holds the same files as that head on the paths a
+      # push run watches. A later merge that changed none of them starts no run, and this
+      # one applies what it would. A merge that lands after this read is applied by its own
       # run, which queues behind this one.
       - name: Refuse a re-run that is not main's head
         env:
@@ -648,9 +664,21 @@ jobs:
             echo "::error::GitHub did not say which commit is main's head, so this run applies nothing to paper. Re-run it once GitHub answers."
             exit 1
           }
-          if [ "$head" != "$COMMIT" ]; then
-            echo "::error::this run's commit is not main's head, so it applies nothing to paper. The run of main's head applies it, and where that run is not applying paper, start one between sessions with gh workflow run infra.yml --ref main."
+          if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::GitHub did not say which commit is main's head, so this run applies nothing to paper. Re-run it once GitHub answers."
             exit 1
+          fi
+          if [ "$head" != "$COMMIT" ]; then
+            git fetch --quiet --depth=1 origin "$head" || {
+              echo "::error::main's head could not be fetched, so this run applies nothing to paper. Re-run it once GitHub answers."
+              exit 1
+            }
+            # The paths of on.push.paths above, so a merge that starts no run passes here.
+            if ! git diff --quiet "$COMMIT" "$head" -- infra host .ubuntu-version \
+              .github/workflows/infra.yml ':(exclude,glob)infra/**/*.md'; then
+              echo "::error::main's head changed infrastructure since this run's commit, so it applies nothing to paper. The newer push's run applies it. Where that job failed, re-run it in the run of main's head, and where main's head started no Infra run, dispatch one between sessions with gh workflow run infra.yml --ref main -f paper_vm=false."
+              exit 1
+            fi
           fi
 
       # A plan that touches execution, its roles, its queue, the host or the stores waits

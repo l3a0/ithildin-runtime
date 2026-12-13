@@ -303,7 +303,17 @@ def waited(environment: str, call: Run = run, now: datetime | None = None) -> se
     as an apply in flight does.
     """
     now = now or datetime.now(UTC)
-    return {root for root, ended in waits(environment, call).items() if now - ended < WAIT_HOLD}
+    return {root for root, ended in waits(environment, call).items() if held_back(ended, now)}
+
+
+def hours(span: timedelta) -> str:
+    """A span as a whole number of hours, as a report line says it."""
+    return f"{int(span.total_seconds() // 3600)} hours"
+
+
+def held_back(ended: datetime, now: datetime) -> bool:
+    """Whether a job that waited and ended at `ended` still holds its root's changes back."""
+    return now - ended < WAIT_HOLD
 
 
 def waits(environment: str, call: Run = run) -> dict[str, datetime]:
@@ -574,11 +584,12 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
             if root in in_flight:
                 continue
             since = ended.strftime("%Y-%m-%d %H:%M UTC")
-            if now - ended < WAIT_HOLD:
+            if held_back(ended, now):
                 held.add(root)
                 lines.append(
                     f"An apply of {root} waits for the next window between sessions, since "
-                    f"{since}, so a change there pages no one for {WAIT_HOLD} after it waited."
+                    f"{since}, so a change there pages no one for {hours(WAIT_HOLD)} "
+                    "after it waited."
                 )
             else:
                 lines.append(

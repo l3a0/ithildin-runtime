@@ -1168,7 +1168,7 @@ Shadow's setup leaves `ithildin-shadow-shadow` paused on healthchecks.io, and th
 
 #### Re-run a failed apply on shadow
 
-A re-run of a `tofu apply (shadow)` job applies its own push's commit, so every run, a re-run included, reads `main`'s head first and refuses unless its commit is that head.
+A re-run of a `tofu apply (shadow)` job applies its own push's commit, so every run, a re-run included, reads `main`'s head first and refuses where that head changed infrastructure since its commit, on the paths a push run watches.
 
 A job that ended at `Wait for the next window` did not fail, and the hourly retry runs it again, as [When an apply waits for the next window](#when-an-apply-waits-for-the-next-window) says. A job that failed at either window check met something it could not read, so clear that cause as step 1 of [Override the window between sessions](#override-the-window-between-sessions) says, then re-run it here.
 
@@ -1711,7 +1711,7 @@ An apply job whose window check finds a session open, or paper's or shadow's nex
 
 Nothing needs doing. Every hour, `.github/workflows/apply-retry.yml` checks whether the window is open by the host's timers and no `Infra` run on `main` is unfinished. Then it re-runs the waiting job, where its run is `main`'s head, or dispatches `infra.yml` from `main`, and runs paper's VM job only where that job waited. Once no job waits, it re-runs the push's shadow deploy in `Publish` once, where that deploy failed before the shadow apply passed, so shadow takes the commit's image and the promotion to paper can follow. Its log says which, and names the run.
 
-The drift check reports the waiting difference in the account without paging for 24 hours after the job waited. Past that it pages, and the report's line "An apply of ... waited at ... and has not run since" means the retry did not apply it. Read the retry's newest runs with `gh run list --repo l3a0/ithildin-runtime --workflow apply-retry.yml --limit 5`. A failed one names what it could not read or start in its log. Re-run it once GitHub answers, or start the job by hand with `gh workflow run apply-retry.yml --repo l3a0/ithildin-runtime` between sessions.
+The drift check reports the waiting difference in the account without paging for 24 hours after the job waited. Past that it pages, and the report's line "An apply of ... waited at ... and has not run since" means the retry did not apply it. First read whether the retry is turned off, with `gh workflow view apply-retry.yml --repo l3a0/ithildin-runtime`, and turn it on as the next paragraph says where it reads disabled. Then read the retry's newest runs with `gh run list --repo l3a0/ithildin-runtime --workflow apply-retry.yml --limit 5`. A failed one names what it could not read or start in its log. Re-run it once GitHub answers, or start the job by hand with `gh workflow run apply-retry.yml --repo l3a0/ithildin-runtime` between sessions.
 
 To stop the retry, as in an incident where nothing should apply on its own, run `gh workflow disable apply-retry.yml --repo l3a0/ithildin-runtime`, and turn it back on with `gh workflow enable apply-retry.yml --repo l3a0/ithildin-runtime`. While it is off, a waiting apply stays waiting, and the drift check pages for it once its 24 hours pass. Turning the retry off stops no run it already started, so read `gh run list --repo l3a0/ithildin-runtime --workflow infra.yml --limit 5` for one still running.
 

@@ -1771,7 +1771,7 @@ PASSED = [GATE_PASSED, _vm("completed", "success")]
 def test_a_host_change_unapplied_refuses_a_later_digest_until_a_vm_job_passes(
     world: World, repo: Repo, capsys, form: str
 ) -> None:
-    # Merge A changes paper's host files, and its paper VM job waits for the owner.
+    # Merge A changes paper's host files, and its paper VM job has not run yet.
     a = repo.commit({"host/paper/ithildin-session.service": "session, changed\n"})
     a_run = (_infra_run(2, a), [GATE_PASSED, _vm("waiting")])
     if form == "no-infra-run":

@@ -1573,26 +1573,50 @@ def test_every_run_of_shadow_or_paper_reads_main_s_head_before_the_window(
     assert names.index(RERUN_STEP) < names.index("Check the window between sessions")
     assert "if" not in step
     environment = job.removeprefix("apply-")
-    for answer, code, said in [
-        ("a" * 40 + "\\trefs/heads/main\\n", 0, ""),
+    same, other = "a" * 40, "b" * 40
+    for head, fetched, differs, code, said in [
+        (same, 0, 0, 0, ""),
+        # An answer that exits 0 but names no commit refuses too.
+        ("not-a-commit", 0, 0, 1, "did not say which commit is main's head"),
+        # A later merge outside the watched paths starts no run, so this one applies.
+        (other, 0, 0, 0, ""),
         (
-            "b" * 40 + "\\trefs/heads/main\\n",
+            other,
+            0,
             1,
-            f"not main's head, so it applies nothing to {environment}",
+            1,
+            "changed infrastructure since this run's commit, so it applies nothing to "
+            + environment,
         ),
-        ("", 1, "did not say which commit is main's head"),
+        (other, 1, 0, 1, f"could not be fetched, so this run applies nothing to {environment}"),
+        ("", 0, 0, 1, "did not say which commit is main's head"),
     ]:
-        bin_ = tmp_path / f"bin-{code}-{len(answer)}"
+        answer = head + "\\trefs/heads/main\\n" if head else ""
+        bin_ = tmp_path / f"bin-{head[:1]}-{fetched}-{differs}"
         bin_.mkdir()
+        log = bin_ / "calls"
         (bin_ / "git").write_text(
-            f"#!/bin/bash\nprintf '{answer}'\nexit {2 if not answer else 0}\n"
+            "#!/bin/bash\n"
+            f'echo "$*" >> {log}\n'
+            'case "$1" in\n'
+            f"  ls-remote) printf '{answer}'; exit {0 if head else 2} ;;\n"
+            f"  fetch) exit {fetched} ;;\n"
+            f"  diff) exit {differs} ;;\n"
+            "esac\nexit 9\n"
         )
         (bin_ / "git").chmod(0o755)
         done = subprocess.run(
             ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
-            env={"PATH": f"{bin_}:/usr/bin:/bin", "COMMIT": "a" * 40},
+            env={"PATH": f"{bin_}:/usr/bin:/bin", "COMMIT": same},
             capture_output=True,
             text=True,
             timeout=30,
         )
-        assert done.returncode == code and said in done.stdout
+        assert done.returncode == code and said in done.stdout, (head, fetched, differs, done)
+        calls = log.read_text() if log.exists() else ""
+        if head == other and fetched == 0:
+            # The diff reads exactly the paths a push run watches.
+            assert (
+                f"diff --quiet {same} {other} -- infra host .ubuntu-version "
+                ".github/workflows/infra.yml :(exclude,glob)infra/**/*.md"
+            ) in calls

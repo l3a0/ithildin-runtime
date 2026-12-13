@@ -431,7 +431,7 @@ def test_a_difference_in_a_root_an_unfinished_apply_is_still_to_apply_pages_no_o
     assert any("while an apply is in flight" in line for line in fake.report)
 
 
-def test_a_paper_vm_apply_waiting_for_approval_holds_back_paper_vm_alone(tmp_path) -> None:
+def test_an_unfinished_paper_vm_apply_holds_back_paper_vm_alone(tmp_path) -> None:
     changed = {r: _changed() for r in ("bootstrap", "bucket", "paper", "paper-vm")}
     fake = Fake(plans=changed, unfinished_apply="tofu apply (paper VM)")
     outcome = _check("paper", fake, tmp_path)
@@ -1041,6 +1041,7 @@ def test_a_waited_apply_pages_no_one_within_the_hold(tmp_path, monkeypatch) -> N
     assert fake.metrics == {"Differences": 0, "Ran": 1}
     assert any("waits for the next window between sessions" in line for line in fake.report)
     assert "shadow: 1 changes, 0 versions off, while its apply waits" in fake.report
+    assert any("pages no one for 24 hours after it waited" in line for line in fake.report)
 
 
 @pytest.mark.parametrize(
@@ -1057,6 +1058,21 @@ def test_a_stale_lock_or_a_vm_off_its_version_still_pages_while_an_apply_waits(
     outcome = _check("shadow", fake, tmp_path)
     assert outcome.status != drift.PASS
     assert fake.metrics["Differences"] == found
+
+
+def test_the_hold_ends_exactly_at_its_length() -> None:
+    # check() and waited() both hold a root back through held_back, so this edge is theirs.
+    assert drift.held_back(NOW - drift.WAIT_HOLD, NOW) is False
+    assert drift.held_back(NOW - drift.WAIT_HOLD + timedelta(seconds=1), NOW) is True
+
+
+def test_a_waited_root_that_is_also_in_flight_gets_no_line_about_the_wait(
+    tmp_path, monkeypatch
+) -> None:
+    fake = Fake(plans={"shadow": _changed()}, unfinished_apply="tofu apply (shadow)")
+    monkeypatch.setattr(drift, "waits", _waited_at(timedelta(hours=1)))
+    _check("shadow", fake, tmp_path)
+    assert not [line for line in fake.report if "waits for the next window" in line]
 
 
 def test_past_the_hold_a_waited_apply_pages_and_says_it_waited(tmp_path, monkeypatch) -> None:
