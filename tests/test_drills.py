@@ -747,3 +747,71 @@ def test_a_record_is_never_written_over() -> None:
 def test_an_outcome_other_than_held_or_failed_is_a_usage_error() -> None:
     code, _, err = run(planned(), *record("absent-switch", "--outcome", "passed", "--note", "x"))
     assert code == ithildin.USAGE and "--outcome" in err
+
+
+def _startup_drill() -> str:
+    """The runbook's steps for the drill of a release that fails a Startup check."""
+    text = RUNBOOK.read_text()
+    section = text.split("### Drill a release that fails a Startup check on paper\n", 1)[1]
+    return section.split("\n### ", 1)[0]
+
+
+def test_the_startup_drill_expects_the_halt_the_restart_check_writes(tmp_path: Path) -> None:
+    # The drill kills each execution container until the next start comes up halted, then
+    # reads the reason only the start's check writes, in its page and its start record. A
+    # change to the written number or to the words would leave the owner expecting a halt that
+    # never comes, so the reason is the one the check gives for the start the drill makes.
+    from ithildinruntime.adapters import FolderStore
+    from ithildinruntime.core.runs import ExecutionStart
+    from ithildinruntime.runtime.units import EXECUTION_HALTED_PAST
+    from tests.support.queues import Alarms, storage
+    from tests.test_execution_restarts import halt, runner
+
+    section = _startup_drill()
+    assert EXECUTION_HALTED_PAST == 3
+    # The loop kills until the count passes 3, so the start after the fourth restart halts.
+    assert 'NRestarts ithildin-execution@$1)" -le 3 ]' in section
+    held = storage(FolderStore(tmp_path / "store"), Alarms())
+    reason = halt(held, runner(4))
+    assert reason == "it restarted 4 times in this session, past its limit of 3"
+    assert f"with 4 restarts this session: {reason}" in section
+    # The start's record is read for these fields, and a renamed one prints null.
+    read = re.search(r"jq -r '\"([^']+)\"'", section)
+    assert read
+    fields = set(re.findall(r"\\\(\.([a-z_]+)\)", read.group(1)))
+    assert fields == {"count", "halted", "serving_at"}
+    assert fields <= set(ExecutionStart.__dataclass_fields__)
+
+
+def test_the_startup_drill_expects_the_page_the_pin_check_sends() -> None:
+    # The digest case points paper's pin at a digest with no record and expects the pin unit to
+    # refuse it with these words, under the page title the host's failure handler builds.
+    from types import SimpleNamespace
+
+    from tests.test_host_script import host
+    from tests.test_provision import provision
+
+    section = _startup_drill()
+    zeros = "sha256:" + "0" * 64
+    assert f'{{"digest": "{zeros}"}}' in section
+    nothing = SimpleNamespace(get_object=lambda bucket, key: None)
+    with pytest.raises(provision.Untrusted) as refused:
+        provision.recorded(SimpleNamespace(bucket="ithildin-runtime-paper"), nothing, zeros)
+    said = str(refused.value)
+    assert said == f"release pin not trusted: {zeros}: no deploy or promotion record"
+    assert "`release pin not trusted: sha256:`" in section
+    assert "`no deploy or promotion record`" in section
+    # A oneshot unit that failed, which systemd does not restart.
+    state = {
+        "Result": "exit-code",
+        "ActiveState": "failed",
+        "NRestarts": "0",
+        "ExecMainStatus": "1",
+    }
+    title, body = host.alarm_text("ithildin-pin.service", "paper", state, said=said)
+    assert f"`{title}`" in section
+    assert said in body
+    # The undo runs the two units the page names, in its order.
+    stop, start = "systemctl start ithildin-stop.service", "systemctl start ithildin-start.service"
+    assert body.index(stop) < body.index(start)
+    assert section.index(f"sudo {stop}") < section.index(f"sudo {start}")
