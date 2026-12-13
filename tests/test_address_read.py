@@ -580,7 +580,8 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         "ends `(values not given: ...)` still holds.",
         "A line from uv starting `warning:` is not the check's, and changes nothing.",
         "A line starting `FAILED` fails the run, which ends `exit 1`.",
-        "A finding ends step 5, and the drill is recorded failed then, whatever a later run prints.",
+        "A finding ends step 5, and the drill is recorded failed then, "
+        "whatever a later run prints.",
         "checked nothing for that principal, so run the step again.",
         "A line starting `unrun` checked nothing, and the run ends `exit 2`.",
         "Any other output, such as an error from uv or Python, checked nothing too.",
