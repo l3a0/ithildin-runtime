@@ -494,7 +494,7 @@ class ReplayStage:
             alarm = REPLAY_HALT(
                 f"the comparison with the replay stored a halt at the decision of "
                 f"{at:%Y-%m-%dT%H:%M}Z, so no comparison of that session is written and "
-                f"paper's promotion holds that session's digest: {halt.reason}",
+                f"paper's promotion holds that session's digest once it stops: {halt.reason}",
                 scope=f"replay:{halt_digest(halt.reason)}",
             )
             name = f"replay-halt-{halt_digest(halt.reason)}"

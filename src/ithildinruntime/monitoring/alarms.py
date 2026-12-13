@@ -98,7 +98,7 @@ MATCH_LATE = Kind(
 )
 JOB_UNREAD = Kind("monitoring.job-unread", _MONITORING, "Monitoring cannot tell whether a job ran")
 # Nothing waits on the comparison's halt, so it needs no clear. Paper's promotion holds the
-# digest of a session whose comparison is missing.
+# digest of a session that stopped with its comparison missing.
 REPLAY_HALT = Kind(
     "monitoring.replay", _MONITORING, "The comparison with the replay halts", first=EXPLAIN
 )

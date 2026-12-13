@@ -20,7 +20,8 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
 3. **Whether every deployment is healthy on it**, while a sample is open. While none is
    open, `differences` holds the digest only where a finished session on it, since shadow's
    deploy record of it, has a decision that no stored comparison matched, or a run with no
-   stop stored one that does not match. A session still running holds nothing. Otherwise,
+   stop stored one that does not match. A session still running that has stored no
+   comparison holds nothing. Otherwise,
    for each deployment, every finished session of the window whose stop names the digest
    must hold all of these, and at least `SESSIONS` such sessions and `DECISIONS` counted
    decisions must exist.
@@ -390,22 +391,26 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> N
        a finished session always stores one. A run with no stop, still running, halted or
        lost, holds nothing, since its halt or its silence pages on its own.
 
-    A hold is `NotYet`, which pages nothing, because the comparison pages each difference,
+    A comparison that names a decision its plan does not, and a run that stored a decision and
+    no plan, refuse, since the supervisor never leaves either. A hold is `NotYet`, which pages
+    nothing, because the comparison pages each difference,
     each decision it did not compare, and its own halt. A plan and a stop that name different
     releases refuse under `check-failed`, which pages, because the supervisor writes the stop
     from the plan.
     """
     since = _deployed_at(shadow, digest, "the digest").date()
     for deployment in deployments:
-        for run, listed in _runs_since(shadow, deployment, since).items():
+        for run, held in _runs_since(shadow, deployment, since).items():
             where = f"{deployment}'s session {run}"
             plan = _decoded(shadow, plan_key(deployment, run), Plan, f"{where}'s plan")
             stop = _decoded(shadow, run_stop_key(deployment, run), RunStop, f"run {run}'s stop")
-            if stop is None and listed:
+            if stop is None and "stop.json" in held:
                 raise Refused(Reason.READ_FAILED, f"run {run}'s stop record was listed and is gone")
             if plan is None:
                 if stop is not None and stop.release == digest:
                     raise Refused(Reason.READ_FAILED, f"{where} has a stop record and no plan")
+                if any(_DECISION.fullmatch(name) for name in held):
+                    raise Refused(Reason.READ_FAILED, f"{where} stored a decision and no plan")
                 continue
             if stop is not None and stop.release != plan.release:
                 raise Refused(
@@ -422,6 +427,10 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> N
             for d in replay.decisions:
                 ends.setdefault(d.decision_at, []).append(d.end)
             times = [d.at for d in plan.decisions]
+            if set(ends) - set(times):
+                raise Refused(
+                    Reason.CHECK_FAILED, f"{where}'s comparison names a decision its plan does not"
+                )
             unmatched = [
                 at for at in times if not ends.get(at) or any(e not in _MATCHES for e in ends[at])
             ]
@@ -432,16 +441,19 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> N
                 )
 
 
-def _runs_since(shadow: BlobStore, deployment: str, since: date) -> dict[str, bool]:
-    """Each run from `since` on that stored anything, in order, with whether a stop was listed."""
+_DECISION = re.compile(r"\d{8}T\d{6}Z")
+
+
+def _runs_since(shadow: BlobStore, deployment: str, since: date) -> dict[str, set[str]]:
+    """Each run from `since` on that stored anything, in order, with the names its folder holds."""
     prefix = f"runs/{deployment}/"
-    runs: dict[str, bool] = {}
+    runs: dict[str, set[str]] = {}
     for key in _listed(
         shadow, prefix, f"{prefix}{since.isoformat()}", f"shadow's runs of {deployment}"
     ):
         run, _, rest = key.removeprefix(prefix).partition("/")
         if _is_day(run) and run >= since.isoformat():
-            runs[run] = runs.get(run, False) or rest == "stop.json"
+            runs.setdefault(run, set()).add(rest.partition("/")[0])
     return dict(sorted(runs.items()))
 
 

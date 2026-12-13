@@ -2703,9 +2703,8 @@ def test_a_run_that_halted_holds_the_digest_where_its_comparison_differs(
         {"end": Compared.DIFFERS, "replay_halted": True},
         {"end": Compared.DIFFERS, "release": OLDER},
         {"end": Compared.DIFFERS, "no_replay": True},
-        {"end": Compared.DIFFERS, "no_plan": True},
     ],
-    ids=["matched", "comparison-halted", "another-release", "no-comparison", "no-plan"],
+    ids=["matched", "comparison-halted", "another-release", "no-comparison"],
 )
 def test_a_run_that_halted_with_no_difference_stored_holds_nothing(tmp_path: Path, session) -> None:
     shadow = FolderStore(tmp_path / "halted")
@@ -2767,10 +2766,40 @@ def test_a_decision_the_comparison_lists_twice_must_match_both_times(tmp_path: P
         promotion.differences(_Replacing(shadow, key, file), ["shadow"], DIGEST)
 
 
+def test_a_comparison_naming_a_decision_the_plan_does_not_refuses(tmp_path: Path) -> None:
+    shadow = FolderStore(tmp_path / "extra")
+    write_deploy(shadow)
+    write_session(shadow)
+    replay = ReplayResult(
+        session=AT.date(), release=DIGEST, started_at=AT, ended_at=AT, seconds=1, replayed=2,
+        decisions=(
+            DecisionCompared(AT - timedelta(minutes=20), Compared.DIFFERS, "a difference"),
+            DecisionCompared(AT, Compared.MATCHED, "no difference"),
+        ),
+    )  # fmt: skip
+    file = encode_output(ReplayResult, OutputFile(_header(REPLAY_STAGE, AT), (replay,), False))
+    key = output_key("shadow", RUN, AT, REPLAY_STAGE, REPLAY_OUTPUT)
+    with pytest.raises(Refused, match="names a decision its plan does not") as refused:
+        promotion.differences(_Replacing(shadow, key, file), ["shadow"], DIGEST)
+    assert refused.value.reason is Reason.CHECK_FAILED
+
+
+@pytest.mark.parametrize(
+    "ended", [{"lost_run": True}, {"halted_run": True}], ids=["lost", "halted"]
+)
+def test_a_run_that_stored_a_decision_and_no_plan_refuses(tmp_path: Path, ended) -> None:
+    shadow = FolderStore(tmp_path / "planless")
+    write_deploy(shadow)
+    write_session(shadow, end=Compared.DIFFERS, no_plan=True, **ended)
+    with pytest.raises(Refused, match="stored a decision and no plan") as refused:
+        promotion.differences(shadow, ["shadow"], DIGEST)
+    assert refused.value.reason is Reason.READ_FAILED
+
+
 def test_a_session_on_other_releases_is_not_read(tmp_path: Path) -> None:
     shadow = FolderStore(tmp_path / "other")
     write_deploy(shadow)
-    write_session(shadow, release=OLDER, end=Compared.DIFFERS, no_plan=True)
+    write_session(shadow, release=OLDER, end=Compared.DIFFERS)
     promotion.differences(shadow, ["shadow"], DIGEST)
 
 
