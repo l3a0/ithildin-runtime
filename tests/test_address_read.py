@@ -596,6 +596,8 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         "Record with `--drill push-topic --outcome held --push arrived` only where all three "
         "pushes arrived on shadow's own topic and none on any other",
         "Record with `--outcome failed` otherwise",
+        "The note reads the last run of step 5, counts every line that checked nothing as no "
+        "answer,",
         "and quotes no line, since a destination's line holds an id and a user's name may be an "
         "email address",
         "with `--push missing` where a push did not arrive on shadow's topic alone",
@@ -645,12 +647,23 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         NONE,
     )
     failed = section.split("A line starting `FAILED`", 1)[1].split("\n", 1)[0]
-    assert unanswered.found.split(" (", 1)[0] in failed
-    # Both lines where the simulator left out a decision are named as checking nothing.
-    assert left_out.found.startswith("no decision on ")
-    assert widely_left_out.found == "the simulation of its widest policies left out a decision"
-    assert "the simulator gave no answer or left out a decision" in failed
-    assert unread.found.split(" (", 1)[0].removeprefix("its ") in failed
+    finding, rerun = failed.split("A finding ends step 5", 1)
+    assert (
+        "A line that names what the role or user may read, what the VM's role may not read, or "
+        "that the widest reading grants a read or still lacks a value, is a finding."
+    ) in finding
+    assert rerun.rstrip().endswith("checked nothing for that principal, so run the step again.")
+    # Every line that checked nothing is quoted in the rerun sentence, and none in the finding.
+    nothing = [
+        unanswered.found.split(" (", 1)[0],
+        left_out.found.split(" on ", 1)[0],
+        widely_left_out.found.removeprefix("the simulation of "),
+        unread.found.split(" (", 1)[0],
+    ]
+    assert nothing[1] == "no decision"
+    for stem in nothing:
+        assert stem in rerun
+        assert stem not in finding
     summary = run(healthy())[1][-1]
     assert f"`{summary.rsplit(': ', 1)[0]}: <n> listed`" in section
     paper = page.split("8. **Drill paper's push topic after paper's first session**", 1)[1]
