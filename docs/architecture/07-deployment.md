@@ -552,11 +552,12 @@ sequenceDiagram
     Note over pin,systemd: A refused attestation, record or block check starts no container and pages with its reason. A refused layer or floor check also names a release to pin or a VM apply
 ```
 
-The figure leaves out three cases, which take the same steps.
+The figure leaves out four cases. The first three take the same steps, and the fourth adds a page.
 
 1. A day whose run already has a plan, where the pin step takes the plan's release rather than the pin.
 2. A rollback pin, which names an earlier digest.
 3. A replacement VM mid-session, which installs the day's plan's release.
+4. A pin written before the floor rose that names a digest older than it, which runs, and the session pages, as the fifth rule says.
 
 Five rules hold for the build.
 
@@ -580,9 +581,9 @@ Five rules hold for the build.
 
    - **What raises the floor.** While option 2 is in force, each fix to a container's confinement raises it, and no pin written after it rises names a digest older than it, so a pin back never undoes a confinement fix.
    - **Who moves it.** Only a merge to `main`, which is the owner's. Each pin step reads the floor, and when its pin was written, from places no pin write can change and the pinned image does not supply. A floor or a pin's write time that cannot be read never reads as no floor or as a pin written before it rose, and refuses the release's layer whole.
-   - **Which pins it binds.** A pin already written when the floor rises keeps running, so a raise never stops a session that serves cancels and the kill switch. Each session that starts on a digest older than the floor pages, naming the floor and a release at or above it, until a later pin passes it. A pin write after the floor rose that names a digest older than it is refused and leaves the old pin in place, and a pin step that finds such a pin refuses the release's layer whole, as the third rule says a refused layer does. That holds for a forward promotion too, such as of shadow's healthy digest from before a fix merged, which costs paper that night's promotion, because telling a pin back from a forward one would need a record of the pin replaced that no pin writer can change.
+   - **Which pins it binds.** A pin already written when the floor rises keeps running, so a raise never stops a session that serves cancels and the kill switch. Each session that starts on a digest older than the floor pages, naming the floor and a release at or above it, until a later pin passes it. A pin write after the floor rose that names a digest older than it is refused and leaves the old pin in place, and a pin step that finds such a pin refuses the release's layer whole, as the third rule says a refused layer does. That holds for a forward promotion too, such as of shadow's healthy digest from before a fix merged, which costs paper that night's promotion while paper has a registered sample open and a fix merged after shadow's last session started, and every promotion after a fix whose publish fails until a later release publishes, because telling a pin back from a forward one would need a record of the pin replaced that no pin writer can change.
    - **The way back.** A release that carries a confinement fix is rolled back only by a revert merged to `main`, which publishes, deploys to shadow and promotes like any release.
-   - **What the build says.** [#691](https://github.com/l3a0/ithildin-runtime/issues/691)'s build says where the floor is kept, what a refused pin write pages, and how each refusal and the revert are drilled on shadow before paper takes its first confinement fix.
+   - **What the build says.** [#691](https://github.com/l3a0/ithildin-runtime/issues/691)'s build says where the floor is kept, what a refused pin write pages, and how each refusal, the page of a session started below the floor, and the revert are drilled on shadow before paper takes its first confinement fix.
 
 Of the 15 merges, 3 would have shipped in the image.
 
@@ -656,7 +657,7 @@ Its price has five parts.
 1. A compromised build step reaches root on every VM, the VM's role and every worker's credential, beyond the containers' roles it reaches today. A pin back does not remove it, so recovering replaces every VM and renews every credential the VM's role reaches.
 2. Whoever writes a pin, an operator session included, also chooses each container's confinement and the code that root runs for it, among attested digests the environment holds a record for, and no pin written after a confinement fix raises the floor names a digest older than it. So a release that carries a confinement fix rolls back only by a revert merged to `main`, which can cost a night.
 3. While option 2 is in force, no pin goes back past option 2's first release, and undoing option 2 itself moves the release's files back into the VM's layer, which a VM apply installs.
-4. A redesign of how the VM starts its services, under the rules above, with each refusal and the undo drilled on shadow before paper takes option 2's first release, and the floor's refusals and its revert drilled before paper takes its first confinement fix.
+4. A redesign of how the VM starts its services, under the rules above, with each refusal and the undo drilled on shadow before paper takes option 2's first release, and the floor's refusals, its page and its revert drilled before paper takes its first confinement fix.
 5. A new or retired container, or a change to a file kept on the VM, still needs a VM apply, so it can still cost a night, as `81b24de5` did and `b486f896` possibly would have.
 
 #### What the provisioning step writes, and in what order
