@@ -2980,7 +2980,7 @@ Record nothing where step 1 printed a date or an error, where step 2 found the c
 
 ### Drill a release that fails a Startup check on paper
 
-Paper's gate needs the Startup checks seen failing where they run, as the charter's Paper row names, because a test runs them on no real host. The drill fails two of them on paper's own release, by changing what each check reads, and moves no failing build to paper, since it changes only what each check reads on paper's own release. [A release fails a Startup check](halts-and-drills.md#drills-with-no-alarm) gives the outcome each case must show. The case of a store finding, and the journal half of the case of the release's own checks, wait on the journal and store checks at a start, which [#660](https://github.com/l3a0/ithildin-runtime/issues/660) drills.
+Paper's gate needs the Startup checks seen failing where they run, as the charter's Paper row names, because a test runs them on no real host. The drill fails two of them on paper's own release, by changing what each check reads, and moves no failing build to paper, since the one pin it writes names a digest with no build and no promotion record, and it writes paper's own digest back the same day. [A release fails a Startup check](halts-and-drills.md#drills-with-no-alarm) gives the outcome each case must show. The case of a store finding, and the journal half of the case of the release's own checks, wait on the journal and store checks at a start, which [#660](https://github.com/l3a0/ithildin-runtime/issues/660) drills.
 
 **Table:** The drill's two cases, in one paper session
 
