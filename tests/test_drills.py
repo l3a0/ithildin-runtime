@@ -827,3 +827,77 @@ def test_the_startup_drill_expects_the_page_the_pin_check_sends() -> None:
     stop, start = "systemctl start ithildin-stop.service", "systemctl start ithildin-start.service"
     assert body.index(stop) < body.index(start)
     assert section.index(f"sudo {stop}") < section.index(f"sudo {start}")
+
+
+_STUBS = {
+    # Each kill stops the container; systemd counts the restart two ticks later and the
+    # container runs three ticks after that, so a function that returns on the count alone
+    # returns with the container down.
+    "sudo": 'exec "$@"\n',
+    "systemctl": 'cat "$S/count"\n',
+    "docker": (
+        'case "$1" in\n'
+        '  inspect) cat "$S/running";;\n'
+        '  kill) echo false > "$S/running"; echo $(( $(cat "$S/tick") + 2 )) > "$S/counted";'
+        ' echo $(( $(cat "$S/tick") + 5 )) > "$S/runs";;\n'
+        "esac\n"
+    ),
+    "sleep": (
+        't=$(( $(cat "$S/tick") + 1 )); echo $t > "$S/tick"\n'
+        '[ "$t" = "$(cat "$S/counted")" ] && echo $(( $(cat "$S/count") + 1 )) > "$S/count"\n'
+        '[ "$t" = "$(cat "$S/runs")" ] && [ "$(cat "$S/never")" = no ] &&'
+        ' echo true > "$S/running"\n'
+        "exit 0\n"
+    ),
+}
+
+
+def _kill_past(tmp_path: Path, never: bool) -> tuple[int, str, str]:
+    import subprocess
+
+    command = re.search(r"^   (kill_past\(\) \{.*\})$", _startup_drill(), re.M)
+    assert command
+    bin_, state = tmp_path / "bin", tmp_path / "state"
+    bin_.mkdir()
+    state.mkdir()
+    for name, body in _STUBS.items():
+        (bin_ / name).write_text("#!/bin/sh\n" + body)
+        (bin_ / name).chmod(0o755)
+    for name, value in {
+        "count": "0",
+        "running": "true",
+        "tick": "0",
+        "counted": "-1",
+        "runs": "-1",
+    }.items():
+        (state / name).write_text(value + "\n")
+    (state / "never").write_text(("yes" if never else "no") + "\n")
+    env = {"PATH": f"{bin_}:/usr/bin:/bin", "S": str(state)}
+    done = subprocess.run(
+        ["/bin/sh", "-c", command.group(1) + "\nkill_past 1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    return done.returncode, done.stdout, (state / "running").read_text().strip()
+
+
+def test_the_startup_drill_kill_loop_returns_once_the_halted_start_runs(tmp_path: Path) -> None:
+    # The loop returns only once the start past the count runs, so the halted instance serves
+    # the kill switch before the other instance is killed.
+    code, said, running = _kill_past(tmp_path, never=False)
+    assert (code, said.strip(), running) == (0, "execution@1: 4 restarts", "true")
+
+
+def test_the_startup_drill_kill_loop_stops_where_a_container_never_runs(tmp_path: Path) -> None:
+    code, said, _ = _kill_past(tmp_path, never=True)
+    assert (code, said.strip()) == (1, "execution@1 stuck")
+
+
+def test_the_startup_drill_timing_follows_the_unit() -> None:
+    # The step's timing reads the restart delay execution's unit starts from.
+    unit = (DOCS.parent / "host" / "paper" / "systemd" / "ithildin-execution@.service").read_text()
+    assert "\nRestartSec=5s\n" in unit
+    assert "the restart's delay grows from 5 seconds" in _startup_drill()
