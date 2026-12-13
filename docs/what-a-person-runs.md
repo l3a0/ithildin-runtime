@@ -1168,7 +1168,7 @@ Shadow's setup leaves `ithildin-shadow-shadow` paused on healthchecks.io, and th
 
 #### Re-run a failed apply on shadow
 
-A re-run of a `tofu apply (shadow)` job applies its own push's commit, so every run, a re-run included, reads `main`'s head first and refuses where that head changed infrastructure since its commit, on the paths a push run watches.
+A re-run of a `tofu apply (shadow)` job applies its own push's commit, so every run, a re-run included, reads `main`'s head first and refuses where that head changed infrastructure since its commit, on the paths a push run watches, or the session table the window checks read.
 
 A job that ended at `Wait for the next window` did not fail, and the hourly retry runs it again, as [When an apply waits for the next window](#when-an-apply-waits-for-the-next-window) says. A job that failed at either window check met something it could not read, so clear that cause as step 1 of [Override the window between sessions](#override-the-window-between-sessions) says, then re-run it here.
 

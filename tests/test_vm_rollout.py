@@ -1561,6 +1561,36 @@ def test_a_refresh_of_a_group_of_no_vm_passes_only_once_the_group_names_the_new_
 RERUN_STEP = "Refuse a re-run that is not main's head"
 
 
+# The session table infra/ci/apply_window.py reads through core/sessions.py, which no push
+# run watches, so a later change to it must stop an older run's apply too.
+WINDOW_INPUTS = (
+    "src/ithildinruntime/core/sessions.py",
+    "src/ithildinruntime/core/sessions-xnys.csv",
+    "src/ithildinruntime/core/halt.py",
+)
+
+
+def test_the_head_check_reads_every_file_the_window_check_loads_from_core() -> None:
+    sessions = (ROOT / WINDOW_INPUTS[0]).read_text()
+    assert re.findall(r"^from \.(\w+) import", sessions, re.MULTILINE) == ["halt"]
+    assert re.findall(r'with_name\("([^"]+)"\)', sessions) == ["sessions-xnys.csv"]
+    assert not re.findall(r"^from \.", (ROOT / WINDOW_INPUTS[2]).read_text(), re.MULTILINE)
+
+
+def _watched_pathspec() -> str:
+    """on.push.paths as a git pathspec, `x/**` as `x` and `!x/**/*.md` as an exclude glob,
+    with the window check's inputs before the excludes."""
+    triggers = WORKFLOW.get("on", WORKFLOW.get(True))
+    spec = []
+    for path in triggers["push"]["paths"]:
+        if path.startswith("!"):
+            spec.append(f":(exclude,glob){path[1:]}")
+        else:
+            spec.append(path.removesuffix("/**"))
+    plain = [p for p in spec if not p.startswith(":")]
+    return " ".join([*plain, *WINDOW_INPUTS, *(p for p in spec if p.startswith(":"))])
+
+
 @pytest.mark.parametrize("job", ["apply-shadow", "apply-paper"])
 def test_every_run_of_shadow_or_paper_reads_main_s_head_before_the_window(
     tmp_path: Path, job: str
@@ -1585,10 +1615,11 @@ def test_every_run_of_shadow_or_paper_reads_main_s_head_before_the_window(
             0,
             1,
             1,
-            "changed infrastructure since this run's commit, so it applies nothing to "
-            + environment,
+            "since this run's commit, so it applies nothing to " + environment,
         ),
         (other, 1, 0, 1, f"could not be fetched, so this run applies nothing to {environment}"),
+        # A diff that fails, such as on a commit git does not hold, refuses as a change does.
+        (other, 0, 128, 1, f"since this run's commit, so it applies nothing to {environment}"),
         ("", 0, 0, 1, "did not say which commit is main's head"),
     ]:
         answer = head + "\\trefs/heads/main\\n" if head else ""
@@ -1614,9 +1645,11 @@ def test_every_run_of_shadow_or_paper_reads_main_s_head_before_the_window(
         )
         assert done.returncode == code and said in done.stdout, (head, fetched, differs, done)
         calls = log.read_text() if log.exists() else ""
-        if head == other and fetched == 0:
-            # The diff reads exactly the paths a push run watches.
+        if differs:
+            # A bare dispatch would also start paper's VM job, which names no reviewer.
             assert (
-                f"diff --quiet {same} {other} -- infra host .ubuntu-version "
-                ".github/workflows/infra.yml :(exclude,glob)infra/**/*.md"
-            ) in calls
+                "gh workflow run infra.yml --ref main -f paper_vm=false, leaving out" in done.stdout
+            )
+        if head == other and fetched == 0:
+            # The diff reads exactly the paths a push run watches, as on.push.paths names them.
+            assert f"diff --quiet {same} {other} -- {_watched_pathspec()}" in calls
