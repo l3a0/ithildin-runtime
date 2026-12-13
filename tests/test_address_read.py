@@ -73,6 +73,7 @@ class Simulator:
         self.documents = documents if documents is not None else [{"Statement": []}]
         self.lacking_on_allowed_only = lacking_on_allowed_only
         self.widely_left_out = set(widely_left_out)
+        self.read: list[tuple[str, str]] = []
         self.calls: list[tuple] = []
         self.custom: list[tuple] = []
 
@@ -103,8 +104,11 @@ class Simulator:
         return found
 
     def policies(self, name, kind="role"):
+        self.read.append((name, kind))
         if "policies" in self.unanswered:
             raise IamUnanswered("NoSuchEntity")
+        if isinstance(self.documents, dict):
+            return self.documents.get((name, kind), [])
         return self.documents
 
     def custom_decisions(self, policies, actions, resources):
@@ -146,6 +150,26 @@ def test_a_role_allowed_any_read_of_any_resource_fails(action, resource) -> None
     assert line.found.startswith(f"allowed {action} on ")
 
 
+def test_the_check_asks_the_nine_resources_step_5_names() -> None:
+    parameter = f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter"
+    assert ASKED == [
+        f"{parameter}/ithildin/shadow/heartbeat/push_topic",
+        f"{parameter}/ithildin/shadow/heartbeat/dead_man",
+        f"{parameter}/ithildin/shadow/heartbeat",
+        f"{parameter}/ithildin/shadow",
+        f"{parameter}/ithildin",
+        f"{parameter}/",
+        DESTINATION,
+        f"arn:aws:events:{REGION}:{ACCOUNT}:api-destination/ithildin-shadow-push",
+        "*",
+    ]
+    assert MUST == {
+        (action, arn)
+        for arn in (PUSH, PING)
+        for action in ("ssm:GetParameter", "ssm:GetParameters")
+    }
+
+
 def test_every_resource_is_asked_in_a_call_of_its_own() -> None:
     sim = Simulator()
     check(sim)
@@ -182,6 +206,14 @@ def test_a_refusal_that_lacks_values_fails_where_the_widest_reading_grants_a_rea
         "its widest policies allow ssm:GetParameter on parameter/ithildin/shadow/heartbeat/"
         "push_topic (values not given: aws:SourceVpc)"
     )
+
+
+def test_a_widest_grant_on_every_resource_alone_fails() -> None:
+    # Listing destinations and CloudTrail's events take only `*`, so a grant of either shows there.
+    sim = Simulator(lacking=("aws:RequestedRegion",), widely={("cloudtrail:LookupEvents", "*")})
+    line = check(sim)
+    assert not line.held
+    assert line.found.startswith("its widest policies allow cloudtrail:LookupEvents on * ")
 
 
 def test_a_widest_reading_that_still_lacks_values_fails() -> None:
@@ -289,6 +321,23 @@ def test_values_lacked_only_on_the_vms_own_reads_ask_for_no_widest_reading() -> 
     assert sim.custom == []
 
 
+def test_an_explicit_deny_holds_and_an_unknown_decision_counts_as_a_grant() -> None:
+    principal = arn("ithildin-shadow-alpha")
+
+    class Answers(Simulator):
+        def __init__(self, said):
+            super().__init__()
+            self.said = said
+
+        def decisions(self, who, actions, resources):
+            return [(a, r, self.said, ()) for r in resources for a in actions]
+
+    assert check(Answers("explicitDeny"), principal).held
+    line = check(Answers("someNewDecision"), principal)
+    assert not line.held
+    assert line.found.startswith("allowed ")
+
+
 # What the simulator does not answer.
 
 
@@ -386,6 +435,28 @@ def test_a_run_where_another_role_reads_ends_failed() -> None:
     ]
 
 
+def test_a_users_widest_reading_is_of_its_own_and_its_groups_policies() -> None:
+    conditional = {
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Action": "ssm:GetParameter",
+                "Resource": "*",
+                "Condition": {"Bool": {"aws:SecureTransport": "true"}},
+            }
+        ]
+    }
+    # A role that shares the user's name grants nothing, so only the user's own answer fails it.
+    sim = Simulator(
+        lacking=("aws:SecureTransport",),
+        documents={("someone", "user"): [conditional], ("someone", "role"): []},
+        widely={("ssm:GetParameter", PUSH)},
+    )
+    line = check(sim, USER[1])
+    assert not line.held
+    assert sim.read == [("someone", "user")]
+
+
 def test_a_user_that_reads_fails_the_run() -> None:
     sim = healthy(users=[USER])
     sim.allowed.add((USER[1], "ssm:GetParameter", PUSH))
@@ -422,6 +493,24 @@ def test_no_line_names_the_account() -> None:
 def test_a_run_that_cannot_ask_everything_is_unrun(sim, destination, said) -> None:
     code, lines, _ = run(sim, destination)
     assert (code, lines) == (UNRUN, [said])
+
+
+class _Failing(Simulator):
+    def roles(self):
+        raise IamUnanswered("Throttling")
+
+
+def test_a_throttled_listing_of_roles_is_unrun() -> None:
+    code, lines, _ = run(_Failing(roles=ROLES))
+    assert (code, lines) == (UNRUN, ["unrun: IamUnanswered: Throttling"])
+
+
+def test_an_unexpected_error_names_its_type_alone() -> None:
+    def opener(*_):
+        raise RuntimeError(f"account {ACCOUNT} at {DESTINATION}")
+
+    code, lines, _ = run(healthy(), opened=opener)
+    assert (code, lines) == (UNRUN, ["unrun: the check stopped (RuntimeError)"])
 
 
 def test_a_profile_with_no_role_is_unrun() -> None:
@@ -462,3 +551,8 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
     assert "simulate-principal-policy" not in section
     for phrase in ("`exit 0`", "`exit 1`", "`exit 2`", "values not given", "widest"):
         assert phrase in section
+    record = section.split("Record with `--drill push-topic --outcome held", 1)[1].split("\n", 1)[0]
+    assert "step 5 ended `exit 0`" in record
+    assert "ended `exit 2`" in record
+    paper = page.split("8. **Drill paper's push topic after paper's first session**", 1)[1]
+    assert "--environment paper --profile ithildin-paper" in paper.split("\n", 1)[0]

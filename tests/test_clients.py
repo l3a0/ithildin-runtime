@@ -255,6 +255,7 @@ def test_the_destination_is_named_by_its_arn() -> None:
             "ResourceNotFoundException",
         ),
         ({}, "KeyError"),
+        (None, "TypeError"),
     ],
 )
 def test_a_destination_that_cannot_be_described_names_the_code_alone(answer, code) -> None:

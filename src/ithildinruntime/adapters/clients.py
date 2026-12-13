@@ -439,7 +439,8 @@ class SecretParameter:
 
 
 class IamAnswers:
-    """What IAM answers `runtime/key_read.py`'s drill: roles, users, policies and simulations.
+    """What IAM answers the drills on the broker key and the push topic, `runtime/key_read.py`
+    and `runtime/address_read.py`: roles, users, policies and simulations.
 
     Each answer is complete or raises `IamUnanswered`, because a role or a user
     left out of the listing, a policy left out of one's, or an action left out of

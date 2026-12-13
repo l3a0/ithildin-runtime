@@ -259,7 +259,7 @@ def main(argv: Sequence[str] | None = None, *, out: Any = None, opened: Open = o
         return UNRUN
     except Exception as error:
         # botocore's message can name the account, so only the error's type is said.
-        print(f"unrun: the session could not be opened ({type(error).__name__})", file=out)
+        print(f"unrun: the check stopped ({type(error).__name__})", file=out)
         return UNRUN
     for line in lines:
         print(line, file=out)
