@@ -587,52 +587,82 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         "Any other output, such as an error from uv or Python, checked nothing too.",
     ):
         assert rule in section
-    # Every passage of step 5 that says what to run again or what to record is pinned whole, so
-    # no rule can be added, dropped or changed without changing this test beside it.
-    expect = section.split("   Expect one line", 1)[1].split("\n", 1)[0]
-    assert expect.strip() == (
-        "for each role and user, then `held: every IAM user is simulated: <n> listed`, every "
-        "line starting `held`, and `exit 0`. The line for `ithildin-shadow-vm` names its four "
-        "reads, `ssm:GetParameter` and `ssm:GetParameters` on `heartbeat/dead_man` and "
-        "`heartbeat/push_topic`."
-    )
-    held = section.split("A line starting `held` that ends", 1)[1].split("\n", 1)[0]
-    assert held.strip() == (
-        "`(values not given: ...)` still holds.** The simulator names every condition key in a "
-        "principal's policies and in the account's service control policy, such as "
-        "`aws:TagKeys` and `ec2:CreateAction`, even where the statement cannot grant any of "
-        "these reads. So for such a refusal the check simulates the principal's policies at "
-        "their widest, by the same rule as [Drill reading the broker "
-        "key](#drill-reading-the-broker-key): every allow with its condition removed, and only "
-        "the denies that carry none. No missing value can grant more than that. The line holds "
-        "only where that reading refuses every read the principal must not make, and lacks no "
-        "value on one."
-    )
-    unrun = section.split("A line starting `unrun`", 1)[1].split("\n", 1)[0]
-    assert unrun.strip() == (
-        "checked nothing, and the run ends `exit 2`.** The line names the cause, such as an "
-        "expired sign-in, a throttled listing of roles (`IamUnanswered: Throttling`) or of "
-        "users (`the listing of IAM users answered Throttling`), a destination that could not "
-        "be described, or an account that holds no `ithildin-shadow-vm`. Fix the cause and run "
-        "the step again. Any other output, such as an error from uv or Python, checked nothing "
-        "too. A line from uv starting `warning:` is not the check's, and changes nothing."
-    )
-    record = section.split("Record the drill once", 1)[1].split("\n", 1)[0]
-    assert record.strip() == (
-        ": when a run of step 5 prints a finding, when one holds, or when the person running "
-        "the drill stops for the day with neither. Record with `--drill push-topic --outcome "
-        "held --push arrived` only where all three pushes arrived on shadow's own topic and "
-        "none on any other, and a run of step 5 ended `exit 0` with every line of the check "
-        "starting `held`, with no finding before it. Record with `--outcome failed` otherwise: "
-        "where a run of step 5 printed a finding, or no run held before the person stopped, "
-        "with `--push missing` where a push did not arrive on shadow's topic alone, and with "
-        "`--push arrived` where only step 5 failed. The note names each role whose line was a "
-        "finding or did not hold, and how many users, says in plain words why step 5 did not "
-        "hold or which push did not arrive, and quotes no line, since a destination's line "
-        "holds an id and a user's name may be an email address, both of which the note check "
-        "refuses. The run of 2026-12-02, recorded on "
-        "[#323](https://github.com/l3a0/ithildin-runtime/issues/323), counts for no gate, "
-        "because it left no record in the bucket."
+    # All of step 5, from its heading to the end of the section, is pinned as one text, so no
+    # rule, bullet or paragraph can be added, dropped or changed without changing this test.
+    step = section[section.index("\n5. **") + 1 :]
+    assert step == (
+        "5. **Only the VM's role reads the addresses.** The VM's role reads the push and ping"
+        " addresses at boot, and no other role or user of the account reads them directly. It"
+        " writes the push address into the host's own file and the forwarder's, and both into"
+        " monitoring's, which `tests/test_provision.py` checks. The push address also sits in"
+        " EventBridge's destination for the session-ready route, and CloudTrail records the "
+        "call that set it. So `runtime/address_read.py` asks IAM's policy simulator, for "
+        "every role and user of the account, whether it may read either parameter, a folder "
+        "above them, the destination by its ARN with or without its id, or CloudTrail's "
+        "events. It leaves out `OrganizationAccountAccessRole`, which is the owner's, and "
+        "AWS's own service-linked roles. It runs under the owner's role, narrowed to IAM's "
+        "reads and the destination's description, so it changes nothing. It makes a few "
+        "hundred calls, waits and retries where IAM slows it, and prints nothing until the "
+        "end, so expect a minute or two of silence.\n"
+        "\n"
+        "   ```bash\n"
+        "   uv run --locked --extra ithildin python -m ithildinruntime.runtime.address_read "
+        '--environment shadow --profile ithildin-shadow; echo "exit $?"\n'
+        "   ```\n"
+        "\n"
+        "   Expect one line for each role and user, then `held: every IAM user is simulated: "
+        "<n> listed`, every line starting `held`, and `exit 0`. The line for "
+        "`ithildin-shadow-vm` names its four reads, `ssm:GetParameter` and "
+        "`ssm:GetParameters` on `heartbeat/dead_man` and `heartbeat/push_topic`.\n"
+        "\n"
+        "   - **A line starting `held` that ends `(values not given: ...)` still holds.** The"
+        " simulator names every condition key in a principal's policies and in the account's "
+        "service control policy, such as `aws:TagKeys` and `ec2:CreateAction`, even where the"
+        " statement cannot grant any of these reads. So for such a refusal the check "
+        "simulates the principal's policies at their widest, by the same rule as [Drill "
+        "reading the broker key](#drill-reading-the-broker-key): every allow with its "
+        "condition removed, and only the denies that carry none. No missing value can grant "
+        "more than that. The line holds only where that reading refuses every read the "
+        "principal must not make, and lacks no value on one.\n"
+        "   - **A line starting `FAILED` fails the run, which ends `exit 1`.** A line that "
+        "names what the role or user may read, what the VM's role may not read, or that the "
+        "widest reading grants a read or still lacks a value, is a finding. A finding ends "
+        "step 5, and the drill is recorded failed then, whatever a later run prints. A line "
+        "that says the simulator gave no answer, `no decision on` a read, the simulation of "
+        "its widest policies left out a decision, or its policies could not be read or "
+        "simulated, checked nothing for that principal, so run the step again.\n"
+        "   - **A line starting `unrun` checked nothing, and the run ends `exit 2`.** The "
+        "line names the cause, such as an expired sign-in, a throttled listing of roles "
+        "(`IamUnanswered: Throttling`) or of users (`the listing of IAM users answered "
+        "Throttling`), a destination that could not be described, or an account that holds no"
+        " `ithildin-shadow-vm`. Fix the cause and run the step again. Any other output, such "
+        "as an error from uv or Python, checked nothing too. A line from uv starting "
+        "`warning:` is not the check's, and changes nothing.\n"
+        "\n"
+        "   `tests/test_shadow_bootstrap.py`'s "
+        "`test_no_role_but_the_vms_reads_the_push_or_ping_address` checks the same of the "
+        "roles the bootstrap writes, and `tests/test_address_read.py` checks that the step "
+        "asks the same reads. Both checks cover direct reads in the account alone. A role "
+        "that chooses what the VM runs reaches what the VM reads, by design. On shadow the "
+        "apply role launches an instance with the VM's role, and the deploy role writes the "
+        "pin that names the image monitoring and the forwarder run. On paper the VM change "
+        "role launches, and the promotion role writes the pin. healthchecks.io keeps both "
+        "addresses too, outside IAM, which step 3 reads.\n"
+        "\n"
+        "Record the drill once: when a run of step 5 prints a finding, when one holds, or "
+        "when the person running the drill stops for the day with neither. Record with "
+        "`--drill push-topic --outcome held --push arrived` only where all three pushes "
+        "arrived on shadow's own topic and none on any other, and a run of step 5 ended `exit"
+        " 0` with every line of the check starting `held`, with no finding before it. Record "
+        "with `--outcome failed` otherwise: where a run of step 5 printed a finding, or no "
+        "run held before the person stopped, with `--push missing` where a push did not "
+        "arrive on shadow's topic alone, and with `--push arrived` where only step 5 failed. "
+        "The note names each role whose line was a finding or did not hold, and how many "
+        "users, says in plain words why step 5 did not hold or which push did not arrive, and"
+        " quotes no line, since a destination's line holds an id and a user's name may be an "
+        "email address, both of which the note check refuses. The run of 2026-12-02, recorded"
+        " on [#323](https://github.com/l3a0/ithildin-runtime/issues/323), counts for no gate,"
+        " because it left no record in the bucket.\n"
     )
     # The lines the step quotes are read from runs of the check, so a renamed message fails here.
     quoted = [
@@ -675,14 +705,6 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         NONE,
     )
     failed = section.split("A line starting `FAILED`", 1)[1].split("\n", 1)[0]
-    assert failed.strip() == (
-        "fails the run, which ends `exit 1`.** A line that names what the role or user may read, "
-        "what the VM's role may not read, or that the widest reading grants a read or still lacks "
-        "a value, is a finding. A finding ends step 5, and the drill is recorded failed then, "
-        "whatever a later run prints. A line that says the simulator gave no answer, `no decision "
-        "on` a read, the simulation of its widest policies left out a decision, or its policies "
-        "could not be read or simulated, checked nothing for that principal, so run the step again."
-    )
     finding, rerun = failed.split("A finding ends step 5", 1)
     # Every line that checked nothing is quoted in the rerun sentence, and none in the finding.
     nothing = [
