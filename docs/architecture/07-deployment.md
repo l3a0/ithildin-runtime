@@ -784,7 +784,7 @@ One more job holds a write. `apply-retry.yml`'s `retry` job holds `actions: writ
 4. Delete caches and artifacts.
 5. Dispatch any workflow on any branch.
 
-The price is what an attacker who took over this job could stop or hide, though nothing it could change in AWS, so a change to `infra/ci/apply_retry.py` or `apply-retry.yml` is reviewed as a change to a job that holds that token.
+The price is what an attacker who took over this job could stop or hide, and what it could start on `main`. Every apply role's trust names `main`, so a run it starts on another branch gets no AWS role. On `main`, a workflow it starts or re-runs reaches AWS under that workflow's own role, environment and checks, such as `promote.yml` writing paper's pin, `drift.yml` reading each environment, or shadow's deploy in `publish.yml`. So a change to `infra/ci/apply_retry.py` or `apply-retry.yml` is reviewed as a change to a job that holds that token.
 
 #### How a digest is checked before it becomes a pin
 

@@ -29,8 +29,10 @@
 # when main's head reaches paper's VM, never what reaches it.
 #
 # A job of infra.yml run from another branch still cannot assume an apply role, whose trust
-# names main. So the price is what an attacker who took over this job could stop or hide, not
-# what it could change in AWS. The job runs only code checked in on main, with no input.
+# names main. So the price is what an attacker who took over this job could stop or hide, and
+# what it could start on main: a workflow it starts or re-runs there reaches AWS under that
+# workflow's own role, environment and checks, such as promote.yml writing paper's pin. The
+# job runs only code checked in on main, with no input.
 
 name: Apply retry
 
