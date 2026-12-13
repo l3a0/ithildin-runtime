@@ -3,9 +3,9 @@
 publish.yml's `checks` job runs this before the image is pushed, because a workflow cannot
 wait on another workflow's jobs, and ci.yml's suite runs beside publish.yml on the same
 push. So the image of a commit whose `test`, `replication`, `slow-data` or `docs` job
-failed is never pushed or attested. The ruleset does not require a pull request to be
-current with `main` before it merges, so a commit on `main` can be one no check ran on
-until this push.
+failed is never pushed or attested. A merge through the admin role's bypass skips the
+ruleset's ask that a pull request be current with `main`, and every merge so far has used
+that bypass, so a commit on `main` can be one no check ran on until this push.
 
 It reads ci.yml's own run for the commit's push, and that run's jobs, through `gh api`,
 every 30 seconds. It reads no check run by name alone, because any workflow that runs on

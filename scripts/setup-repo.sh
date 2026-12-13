@@ -54,13 +54,10 @@
 # ruleset JSON and re-running this script, or the required check goes missing
 # and a pull request reports a short rollup rather than a failure.
 #
-# `strict_required_status_checks_policy` is on, so GitHub refuses a merge until
-# the branch holds the current `main` and its required checks passed on that
-# head. With it off, two pull requests that each passed against an older `main`
-# merged minutes apart on 2026-12-10 and turned `main` red together, and a red
-# `main` publishes no image. The price is that each merge to `main` sends every
-# other open branch back to merge `main` and wait for CI again. design.md's
-# `## Decisions` entry of 2026-12-13 records the choice over a merge queue.
+# `strict_required_status_checks_policy` asks that a branch hold the current
+# `main`, with its required checks passed on that head, before it merges.
+# design.md's `## Decisions` entry of 2026-12-13 says why, what it costs, and
+# that a merge through the admin role's bypass skips it.
 #
 # The live ruleset changes only when this script runs again after the ruleset
 # file changes on `main`.
