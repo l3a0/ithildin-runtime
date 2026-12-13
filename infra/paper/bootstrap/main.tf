@@ -66,7 +66,8 @@ module "bootstrap" {
   lake_bucket      = var.lake_bucket
   lake_prefix      = var.lake_prefix
 
-  # The promotion job promotes shadow's healthy release into paper.
+  # The promotion job promotes shadow's release into paper, waiting for shadow's health only
+  # while paper has a registered sample open.
   promote_from         = "shadow"
   promotion_workflow   = "promote.yml"
   push_destination_arn = var.push_destination_arn
