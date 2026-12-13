@@ -596,14 +596,14 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         "Record with `--drill push-topic --outcome held --push arrived` only where all three "
         "pushes arrived on shadow's own topic and none on any other",
         "Record with `--outcome failed` otherwise",
-        "The note reads the last run of step 5, counts every line that checked nothing as no "
-        "answer,",
+        "The note reads the last run of step 5 that printed a line for each role and user, "
+        "counts every line that checked nothing as no answer,",
+        "Where no run printed such lines, the note says step 5 checked nothing, naming the code or "
+        "type its last run gave, or that step 5 was not started.",
         "and quotes no line, since a destination's line holds an id and a user's name may be an "
         "email address",
         "with `--push missing` where a push did not arrive on shadow's topic alone",
         "with `--push arrived` where only step 5 failed",
-        "says which of them only got no answer, or that step 5 never ran, naming the error's "
-        "code or type",
     ):
         assert rule in record
     # The lines the step quotes are read from runs of the check, so a renamed message fails here.
@@ -664,6 +664,51 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
     for stem in nothing:
         assert stem in rerun
         assert stem not in finding
+    # And no finding the check prints is told to run again.
+    findings = [
+        address_read.checked(
+            Simulator(allowed={(alpha, "ssm:GetParameter", PUSH)}),
+            "ithildin-shadow-alpha",
+            alpha,
+            ASKED,
+            NONE,
+        ),
+        address_read.checked(Simulator(), "ithildin-shadow-vm", VM, ASKED, MUST),
+        address_read.checked(
+            Simulator(
+                lacking=("aws:TagKeys",),
+                documents=[{"Statement": []}],
+                widely={("ssm:GetParameter", PUSH)},
+            ),
+            "ithildin-shadow-alpha",
+            alpha,
+            ASKED,
+            NONE,
+        ),
+        address_read.checked(
+            Simulator(
+                lacking=("aws:TagKeys",),
+                documents=[{"Statement": []}],
+                widely_lacking=("aws:TagKeys",),
+            ),
+            "ithildin-shadow-alpha",
+            alpha,
+            ASKED,
+            NONE,
+        ),
+    ]
+    stems = [
+        "allowed ",
+        "refused what it reads at boot",
+        "its widest policies allow",
+        "its widest policies still lack values",
+    ]
+    for line, stem in zip(findings, stems, strict=True):
+        assert line.found.startswith(stem)
+    assert not any(line.held for line in findings)
+    # The runbook words a finding as the finding sentence does, so its phrases stay out too.
+    for stem in [*stems, "may read", "may not read", "grants a read", "lacks a value"]:
+        assert stem not in rerun
     summary = run(healthy())[1][-1]
     assert f"`{summary.rsplit(': ', 1)[0]}: <n> listed`" in section
     paper = page.split("8. **Drill paper's push topic after paper's first session**", 1)[1]
