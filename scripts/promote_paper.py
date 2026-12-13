@@ -17,8 +17,9 @@ makes, and step 7's reads of GitHub and `git`. It takes these in this order.
    and writes the record. `runtime.promotion.taken` says why.
 3. **Every deployment shadow's table lists is healthy on it**, by environment rule 2, while a
    registered sample is open on paper. While none is open, the step waits for no session and
-   holds the digest only where a finished session on it has a decision that no stored
-   comparison matched, a comparison that halted or was never stored included. A digest not
+   holds the digest only where a finished session on it since its deploy has a decision that
+   no stored comparison matched, a comparison that halted or was never stored included, or a
+   run that halted stored a comparison that does not match. A digest not
    yet healthy, or held, ends the run with nothing written and pages nothing, since the
    comparison pages each difference, each decision it did not compare, and its own halt.
 4. **Shadow holds a deploy record for it**, which names its commit.

@@ -29,7 +29,7 @@ CODE = (PACKAGE, ROOT / "scripts", ROOT / "host", ROOT / "infra" / "ci")
 # case, such as `Registration`, `register_sample` or `SAMPLE_OPENED`. `sample_open` itself,
 # the one place that asks, does not match, and neither does a container registry.
 NAMED = re.compile(
-    r"registration|registered|registers?\b|register_?sample|sample[_-]?opened"
+    r"registration|registered|registers\b|register_?sample|sample[_-]?opened"
     r"|samples[_-]?open|sample[_-]?is[_-]?open|sample[_-]?open(s|ing)|open(ed)?[_-]?sample",
     re.IGNORECASE,
 )
@@ -146,16 +146,18 @@ def test_the_scan_finds_a_registration_in_code(tmp_path: Path) -> None:
     assert CODE == (PACKAGE, ROOT / "scripts", ROOT / "host", ROOT / "infra" / "ci")
     package = tmp_path / "ithildinruntime"
     scripts = tmp_path / "scripts"
-    package.mkdir()
-    scripts.mkdir()
-    roots = (package, scripts)
+    host = tmp_path / "host"
+    for root in (package, scripts, host):
+        root.mkdir()
+    roots = (package, scripts, host)
     skip = package / "sample.py"
     skip.write_text("NO_REGISTRATION = 'x'\n", encoding="utf-8")
     (scripts / "promote.py").write_text(
         "def run(sample_open):\n    print('no registered sample is open')\n", encoding="utf-8"
     )
     (package / "clients.py").write_text(
-        "REGISTRY = 'registry:3'\ndef register_component(name):\n    return name\n",
+        "REGISTRY = 'registry:3'\ndef register_component(name):\n    return name\n"
+        "atexit.register(print)\n",
         encoding="utf-8",
     )
     assert registration_code(roots, skip) == []

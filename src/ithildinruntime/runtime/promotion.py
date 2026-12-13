@@ -18,8 +18,9 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
    names the digest and paper holds its record, or names a digest deployed later or at the
    same instant, as a shadow rolled back by hand leaves. `taken` says why.
 3. **Whether every deployment is healthy on it**, while a sample is open. While none is
-   open, `differences` holds the digest only where a finished session on it has a decision
-   that no stored comparison matched, and a session still running holds nothing. Otherwise,
+   open, `differences` holds the digest only where a finished session on it, since shadow's
+   deploy record of it, has a decision that no stored comparison matched, or a halted run
+   stored one that does not match. A session still running holds nothing. Otherwise,
    for each deployment, every finished session of the window whose stop names the digest
    must hold all of these, and at least `SESSIONS` such sessions and `DECISIONS` counted
    decisions must exist.
@@ -111,7 +112,8 @@ __all__ = [
 # Environment rule 2's N and M for slice 1: one session and one decision.
 SESSIONS = 1
 DECISIONS = 1
-# How far back the job reads shadow's runs, from the day it runs.
+# How far back the job reads shadow's runs, from the day it runs, while a sample is open.
+# While none is open, `differences` reads back to shadow's deploy record of the digest.
 LOOK_BACK = timedelta(days=14)
 _MATCHES = (Compared.MATCHED, Compared.EXPLAINED)
 # A digest as a pin names it, which every key built from one requires too.
@@ -383,7 +385,8 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> N
     1. Each finished session on the digest whose plan holds a decision must have a stored
        comparison with a replay that names the digest and records every decision of its plan
        as `matched` or `explained`. A comparison never stored, halted or unreadable holds the
-       digest too, since it never reads as a match.
+       digest too, since it never reads as a match, and so does a plan that names another
+       release than the session's stop.
     2. A run on the digest that halted, so it stores no stop, holds the digest only where it
        stored a comparison that does not match, since the run halt pages on its own. One that
        halted before it stored a plan holds nothing.
@@ -399,7 +402,11 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> N
             plan = _decoded(shadow, plan_key(deployment, run), Plan, f"{where}'s plan")
             if plan is None and not halted:
                 raise Refused(Reason.READ_FAILED, f"{where} has a stop record and no plan")
-            if plan is None or plan.release != digest or not plan.decisions:
+            if plan is None or (halted and plan.release != digest):
+                continue
+            if plan.release != digest:
+                raise NotYet(f"{where}'s plan names another release than its stop")
+            if not plan.decisions:
                 continue
             if halted and not _stored(shadow, deployment, run, plan):
                 continue

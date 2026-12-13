@@ -2549,10 +2549,11 @@ def test_with_a_sample_open_shadow_s_pin_is_never_judged(world: World) -> None:
         {"replay_bytes": b"{}"},
         {"replay_sha": "0" * 64},
         {"replay_halted": True},
+        {"plan_release": OLDER},
     ],
     ids=[
         "differs", "not-compared", "another-release", "unreadable", "other-bytes",
-        "comparison-halted",
+        "comparison-halted", "plan-names-another-release",
     ],
 )  # fmt: skip
 def test_with_no_sample_open_a_comparison_that_does_not_match_holds_the_digest(
@@ -2679,8 +2680,16 @@ def test_a_run_that_halted_holds_the_digest_where_its_comparison_differs(
 ) -> None:
     shadow = FolderStore(tmp_path / "halted")
     write_deploy(shadow)
-    write_session(shadow, end=Compared.DIFFERS, halted_run=True)
-    with pytest.raises(promotion.NotYet, match="does not match 1 of 1 decisions"):
+    earlier = AT - timedelta(hours=1)
+    write_session(shadow, end=Compared.DIFFERS, halted_run=True, earlier=(earlier,))
+    # After a run halt the supervisor writes a halt result at every decision with none, so
+    # only the last decision's comparison result shows whether a comparison was stored.
+    halt = HaltRecord(
+        reason="the run halted", cause=None, restart_records=(), found_outputs=(), unstored=()
+    )
+    found = DecisionResult(header=_header(REPLAY_STAGE, earlier), outputs=(), halt=halt)
+    _put(shadow, result_key("shadow", RUN, earlier, REPLAY_STAGE), encode(found))
+    with pytest.raises(promotion.NotYet, match="does not match 2 of 2 decisions"):
         promotion.differences(shadow, ["shadow"], DIGEST)
 
 
