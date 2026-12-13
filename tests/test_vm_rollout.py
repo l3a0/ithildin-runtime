@@ -1562,14 +1562,16 @@ RERUN_STEP = "Refuse a re-run that is not main's head"
 
 
 @pytest.mark.parametrize("job", ["apply-shadow", "apply-paper"])
-def test_a_re_run_or_dispatch_of_shadow_or_paper_reads_main_s_head_before_the_window(
+def test_every_run_of_shadow_or_paper_reads_main_s_head_before_the_window(
     tmp_path: Path, job: str
 ) -> None:
+    # A push's first attempt included: an older merge's run can join the job's
+    # concurrency group after a newer one applied, once its validate jobs finish.
     steps = WORKFLOW["jobs"][job]["steps"]
     names = [s.get("name") for s in steps]
     step = steps[names.index(RERUN_STEP)]
     assert names.index(RERUN_STEP) < names.index("Check the window between sessions")
-    assert step["if"] == "github.event_name == 'workflow_dispatch' || github.run_attempt != '1'"
+    assert "if" not in step
     environment = job.removeprefix("apply-")
     for answer, code, said in [
         ("a" * 40 + "\\trefs/heads/main\\n", 0, ""),

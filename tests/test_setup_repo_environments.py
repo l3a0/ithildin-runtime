@@ -487,6 +487,15 @@ def test_paper_vm_is_limited_to_main_and_then_has_its_reviewer_removed() -> None
     ]
 
 
+def test_only_paper_vm_has_a_reviewer_removed() -> None:
+    # Live keeps its reviewer, so a call that dropped one anywhere else, live-vm included,
+    # would weaken an environment the ruling left alone.
+    calls = re.findall(r"^\s*drop_reviewers +\S.*$", SCRIPT.read_text(), re.MULTILINE)
+    assert [c.strip() for c in calls] == ["drop_reviewers paper-vm"]
+    code = [ln for ln in SCRIPT.read_text().splitlines() if not ln.lstrip().startswith("#")]
+    assert not [ln for ln in code if "live-vm" in ln]
+
+
 def test_the_script_sets_no_reviewer_on_any_environment() -> None:
     # The owner ruled on 2026-12-13 that paper-vm names no reviewer, and no other environment
     # this script makes names one, so no line writes a reviewer list that is not empty.

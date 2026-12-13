@@ -24,6 +24,10 @@
 # 4. delete caches and artifacts;
 # 5. dispatch any workflow on any branch.
 #
+# It also starts paper's VM job with no person, by a re-run or a dispatch with paper_vm set,
+# since paper-vm names no reviewer. That job applies only main's head, so the token changes
+# when main's head reaches paper's VM, never what reaches it.
+#
 # A job of infra.yml run from another branch still cannot assume an apply role, whose trust
 # names main. So the price is what an attacker who took over this job could stop or hide, not
 # what it could change in AWS. The job runs only code checked in on main, with no input.

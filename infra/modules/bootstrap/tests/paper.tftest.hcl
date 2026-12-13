@@ -123,7 +123,7 @@ run "the_apply_role_trusts_infra_yml_in_the_paper_environment_on_main_and_paper_
 }
 
 # Reach to paper's VM is reach to paper's broker key, so the one role that changes it trusts
-# only infra.yml on main in the paper-vm GitHub environment, whose reviewer is the owner.
+# only infra.yml on main in the paper-vm GitHub environment.
 run "the_vm_change_role_trusts_infra_yml_in_the_paper_vm_environment_on_main_alone" {
   command = plan
 

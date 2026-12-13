@@ -990,7 +990,7 @@ def test_a_root_whose_apply_waited_is_held_back_only_within_the_hold(ago, held) 
         {2: [_job("tofu apply (paper VM)", NOW - ago), _job("tofu apply (paper)", NOW, False)]},
     )
     assert drift.waited("paper", call, NOW) == held
-    assert drift.WAIT_HOLD == timedelta(hours=16)
+    assert drift.WAIT_HOLD == timedelta(hours=24)
 
 
 def test_a_newer_run_that_applied_settles_an_older_wait_and_a_skipped_job_is_passed_over() -> None:
@@ -1029,10 +1029,43 @@ def test_a_failed_read_of_the_finished_runs_is_no_result() -> None:
         drift.waited("shadow", _waited_call([], {}, fails=True), NOW)
 
 
+def _waited_at(ago: timedelta):
+    return lambda environment, call: {"shadow": datetime.now(UTC) - ago}
+
+
 def test_a_waited_apply_pages_no_one_within_the_hold(tmp_path, monkeypatch) -> None:
     fake = Fake(plans={"shadow": _changed()})
-    monkeypatch.setattr(drift, "waited", lambda environment, call: {"shadow"})
+    monkeypatch.setattr(drift, "waits", _waited_at(timedelta(hours=1)))
     outcome = _check("shadow", fake, tmp_path)
     assert outcome.status == drift.PASS
     assert fake.metrics == {"Differences": 0, "Ran": 1}
     assert any("waits for the next window between sessions" in line for line in fake.report)
+    assert "shadow: 1 changes, 0 versions off, while its apply waits" in fake.report
+
+
+@pytest.mark.parametrize(
+    ("fake_args", "found"),
+    [({"stale": ["shadow"]}, 1), ({"vm": {"running": "2"}}, 1)],
+    ids=["stale-lock", "vm-off-its-version"],
+)
+def test_a_stale_lock_or_a_vm_off_its_version_still_pages_while_an_apply_waits(
+    fake_args, found, tmp_path, monkeypatch
+) -> None:
+    # A job that waited took no lock and rolled nothing out, so neither is its work.
+    fake = Fake(plans={"shadow": _changed()}, **fake_args)
+    monkeypatch.setattr(drift, "waits", _waited_at(timedelta(hours=1)))
+    outcome = _check("shadow", fake, tmp_path)
+    assert outcome.status != drift.PASS
+    assert fake.metrics["Differences"] == found
+
+
+def test_past_the_hold_a_waited_apply_pages_and_says_it_waited(tmp_path, monkeypatch) -> None:
+    fake = Fake(plans={"shadow": _changed()})
+    monkeypatch.setattr(drift, "waits", _waited_at(drift.WAIT_HOLD + timedelta(minutes=1)))
+    outcome = _check("shadow", fake, tmp_path)
+    assert outcome.status != drift.PASS
+    assert fake.metrics["Differences"] == 1
+    assert any(
+        line.startswith("An apply of shadow waited at") and "has not run since" in line
+        for line in fake.report
+    )

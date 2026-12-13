@@ -269,6 +269,31 @@ def test_a_wait_in_main_s_head_is_re_run_first_even_beside_an_older_wait() -> No
     assert github.posts == [["--method", "POST", f"repos/{REPO}/actions/jobs/{shadow['id']}/rerun"]]
 
 
+def test_a_wait_in_main_s_head_is_picked_whatever_its_place_among_the_jobs() -> None:
+    # Shadow waited in run 1 and paper in main's head, run 2, which skipped shadow. Shadow
+    # comes first among the jobs, so a pick of the first waiting job would take run 1's.
+    skipped = {"name": SHADOW, "conclusion": "skipped", "steps": []}
+    paper = _job(PAPER, 2, waited=True)
+    github = GitHub(
+        [_run(2), _run(1, OLDER)],
+        {2: [skipped, paper, _job(VM, 2)], 1: [_job(SHADOW, 1, waited=True)]},
+    )
+    assert _main(github)[0] == 0
+    assert github.posts[0] == ["--method", "POST", f"repos/{REPO}/actions/jobs/{paper['id']}/rerun"]
+
+
+def test_an_older_dispatch_does_not_pass_for_the_one_just_made() -> None:
+    made = datetime(2026, 12, 9, 1, 0, tzinfo=UTC).isoformat().replace("+00:00", "Z")
+    older = {**_run(3, event="workflow_dispatch"), "created_at": made}
+    github = GitHub(
+        [_run(2), older, _run(1, OLDER)],
+        {2: [_job(SHADOW, 2)], 3: [_job(SHADOW, 3)], 1: [_job(VM, 1, waited=True)]},
+    )
+    github.stuck = True
+    code, said = _main(github)
+    assert code == 1 and "::error::GitHub showed no run of the start within 120 seconds" in said
+
+
 def test_a_start_github_never_shows_fails_the_job() -> None:
     github = GitHub([_run(1)], {1: [_job(PAPER, 1, waited=True)]})
     github.stuck = True

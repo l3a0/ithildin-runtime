@@ -220,9 +220,11 @@ def follow_deploy(
 ) -> int:
     """Re-run the shadow deploy of main's head that failed before its shadow apply passed.
 
-    publish.yml's `deploy` job refuses where the push's shadow apply waited for the window.
-    Once a re-run of that apply has passed, the deploy failed only for that, so it runs again
-    once. A deploy that ended after the apply passed failed for something else, and stays.
+    publish.yml's `deploy` job refuses where the push's shadow apply waited for the window, so
+    once a re-run of that apply has passed, the deploy runs again once. Nothing checks that
+    the apply waited: a deploy that failed for another reason before the apply passed also
+    runs once more, and deploy_shadow.py makes every check again. A deploy that ended after
+    the apply passed stays.
     """
     head = main_head(call, repo)
     infra_run = next(

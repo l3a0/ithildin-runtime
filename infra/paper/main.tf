@@ -3,7 +3,7 @@
 # to main that changes infra/ or that workflow, and on a manual dispatch from main, in the
 # `paper` GitHub environment, with the apply role infra/paper/bootstrap creates. It also
 # holds paper's session-ready check, in session_ready.tf. Paper's VM is not here: it sits in
-# infra/paper/vm, which a VM change role applies behind the owner's approval.
+# infra/paper/vm, which a VM change role applies after the owner's merge.
 #
 # Paper's bucket is not here. Its settings are the owner's alone, so it sits in
 # infra/paper/bucket, which the owner applies from the laptop, as 07-deployment.md's

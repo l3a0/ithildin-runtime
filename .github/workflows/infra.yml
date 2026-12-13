@@ -339,13 +339,13 @@ jobs:
           tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
             | python3 infra/ci/refuse_store_changes.py
 
-      # A re-run or a dispatch can start after a later merge, and its checkout is its own
-      # commit, so its apply would put back an older shadow. So, before the window checks, it
-      # reads main's head from GitHub and applies only that. A push run's first attempt needs
-      # no such read, because every push runs this job in one concurrency group, which
-      # cancels a pending run once a newer one queues.
+      # A run's checkout is its own commit, and a later merge's run can apply first, since
+      # each run joins this job's concurrency group only once its validate jobs finish. A
+      # re-run or a dispatch can also start after a later merge. Either would put back an
+      # older shadow. So, before the window checks, every run reads main's head from GitHub
+      # and applies only that. A merge that lands after this read is applied by its own
+      # run, which queues behind this one.
       - name: Refuse a re-run that is not main's head
-        if: github.event_name == 'workflow_dispatch' || github.run_attempt != '1'
         env:
           COMMIT: ${{ github.sha }}
         run: |
@@ -354,7 +354,7 @@ jobs:
             exit 1
           }
           if [ "$head" != "$COMMIT" ]; then
-            echo "::error::this run's commit is not main's head, so it applies nothing to shadow. The newest run of infra.yml applies main's head."
+            echo "::error::this run's commit is not main's head, so it applies nothing to shadow. The run of main's head applies it, and where that run is not applying shadow, start one between sessions with gh workflow run infra.yml --ref main."
             exit 1
           fi
 
@@ -634,13 +634,13 @@ jobs:
           tofu -chdir=infra/paper show -json "$RUNNER_TEMP/paper.tfplan" \
             | python3 infra/ci/refuse_store_changes.py
 
-      # A re-run or a dispatch can start after a later merge, and its checkout is its own
-      # commit, so its apply would put back an older paper. So, before the window checks, it
-      # reads main's head from GitHub and applies only that. A push run's first attempt needs
-      # no such read, because every push runs this job in one concurrency group, which
-      # cancels a pending run once a newer one queues.
+      # A run's checkout is its own commit, and a later merge's run can apply first, since
+      # each run joins this job's concurrency group only once its validate jobs finish. A
+      # re-run or a dispatch can also start after a later merge. Either would put back an
+      # older paper. So, before the window checks, every run reads main's head from GitHub
+      # and applies only that. A merge that lands after this read is applied by its own
+      # run, which queues behind this one.
       - name: Refuse a re-run that is not main's head
-        if: github.event_name == 'workflow_dispatch' || github.run_attempt != '1'
         env:
           COMMIT: ${{ github.sha }}
         run: |
@@ -649,7 +649,7 @@ jobs:
             exit 1
           }
           if [ "$head" != "$COMMIT" ]; then
-            echo "::error::this run's commit is not main's head, so it applies nothing to paper. The newest run of infra.yml applies main's head."
+            echo "::error::this run's commit is not main's head, so it applies nothing to paper. The run of main's head applies it, and where that run is not applying paper, start one between sessions with gh workflow run infra.yml --ref main."
             exit 1
           fi
 
