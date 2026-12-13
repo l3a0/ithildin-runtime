@@ -152,7 +152,9 @@ def test_a_role_allowed_any_read_of_any_resource_fails(action, resource) -> None
 
 def test_the_check_asks_the_nine_resources_step_5_names() -> None:
     parameter = f"arn:aws:ssm:{REGION}:{ACCOUNT}:parameter"
-    assert ASKED == [
+    # Each resource is asked in a call of its own, so their order changes no answer.
+    assert len(ASKED) == 9
+    assert set(ASKED) == {
         f"{parameter}/ithildin/shadow/heartbeat/push_topic",
         f"{parameter}/ithildin/shadow/heartbeat/dead_man",
         f"{parameter}/ithildin/shadow/heartbeat",
@@ -162,7 +164,7 @@ def test_the_check_asks_the_nine_resources_step_5_names() -> None:
         DESTINATION,
         f"arn:aws:events:{REGION}:{ACCOUNT}:api-destination/ithildin-shadow-push",
         "*",
-    ]
+    }
     assert MUST == {
         (action, arn)
         for arn in (PUSH, PING)
@@ -335,7 +337,23 @@ def test_an_explicit_deny_holds_and_an_unknown_decision_counts_as_a_grant() -> N
     assert check(Answers("explicitDeny"), principal).held
     line = check(Answers("someNewDecision"), principal)
     assert not line.held
-    assert line.found.startswith("allowed ")
+    assert "ssm:GetParameter" in line.found
+
+
+def test_an_unknown_decision_on_the_widest_reading_counts_as_a_grant() -> None:
+    class Answers(Simulator):
+        def __init__(self, said):
+            super().__init__(lacking=("aws:TagKeys",), documents=[{"Statement": []}])
+            self.said = said
+
+        def custom_decisions(self, policies, actions, resources):
+            super().custom_decisions(policies, actions, resources)
+            return [(a, r, self.said, ()) for r in resources for a in actions]
+
+    assert check(Answers("explicitDeny")).held
+    line = check(Answers("someNewDecision"))
+    assert not line.held
+    assert "ssm:GetParameter" in line.found
 
 
 # What the simulator does not answer.
@@ -454,7 +472,7 @@ def test_a_users_widest_reading_is_of_its_own_and_its_groups_policies() -> None:
     )
     line = check(sim, USER[1])
     assert not line.held
-    assert sim.read == [("someone", "user")]
+    assert set(sim.read) == {("someone", "user")}
 
 
 def test_a_user_that_reads_fails_the_run() -> None:
@@ -553,6 +571,16 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         assert phrase in section
     record = section.split("Record with `--drill push-topic --outcome held", 1)[1].split("\n", 1)[0]
     assert "step 5 ended `exit 0`" in record
-    assert "ended `exit 2`" in record
+    assert "step 5 could not run" in record
+    assert "only got no answer" in record
+    assert "fixed and run again until the step runs" in record
+    for phrase in (
+        "the simulator gave no answer",
+        "run the step once more",
+        "`FAILED` again on the same line",
+        "`IamUnanswered: Throttling`",
+        "`the listing of IAM users answered Throttling`",
+    ):
+        assert phrase in section
     paper = page.split("8. **Drill paper's push topic after paper's first session**", 1)[1]
     assert "--environment paper --profile ithildin-paper" in paper.split("\n", 1)[0]
