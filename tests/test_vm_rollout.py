@@ -424,8 +424,11 @@ def test_the_plan_is_read_before_the_apply_and_the_rollout_after() -> None:
     assert names.index("Plan") < read < names.index("Apply") < names.index("Roll the VM out")
     assert "vm_rollout.py classify" in step("Read what the plan does to the VM")["run"]
     roll = step("Roll the VM out")
-    # It runs after every apply, so a version left unrolled fails the next job too.
-    assert "if" not in roll
+    # It runs after every apply that ran, so a version left unrolled fails the next job too.
+    # It skips only where a window check left the job to change nothing.
+    assert roll["if"] == (
+        "steps.window.outputs.wait != 'true' && steps.window_again.outputs.wait != 'true'"
+    )
     for command in ("wait-create", "refresh", "check"):
         assert f"vm_rollout.py {command}" in roll["run"]
     assert '--before "$BEFORE"' in roll["run"]

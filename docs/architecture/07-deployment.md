@@ -773,7 +773,9 @@ it never publishes. The control is provenance.
 | The publish job, `sign.yml`'s `publish` job | Yes, and it alone | Yes, and it alone | Yes. The test role refuses it, because GitHub names a called workflow's own file in its token |
 | The wheels and image jobs, `image.yml`'s | No | No | No |
 | Each deploy, promotion, plan, apply, VM change and approved drill job | No | No | Yes, each in its own GitHub environment |
-| Every other job | No | No | No. It reads only |
+| Every other job | No | No | No. It reads only, apart from the apply retry below |
+
+One more job holds a write. `apply-retry.yml`'s `retry` job holds `actions: write`, which re-runs an `infra.yml` apply job that waited for the window, or dispatches `infra.yml` from `main`, as [What a refused apply does](#what-a-refused-apply-does) says. It holds no `id-token` and no environment, so it reaches no AWS role, and its runs reach the apply roles only through `infra.yml`'s own jobs on `main`. The price is that the same token could re-run or cancel any other workflow's run, so a change to `infra/ci/apply_retry.py` is reviewed as a change to a job that holds a token.
 
 #### How a digest is checked before it becomes a pin
 
@@ -972,10 +974,10 @@ Execution's check of the account's lease tag before every broker call stops a wo
 
 **A new VM image rolls out by instance refresh, outside sessions on paper and live.** A change to the VM itself, such as an OS patch, a Docker upgrade or a new machine image in the launch template, rolls out through the group's instance refresh. The apply that makes the new launch template version starts it, and on paper and live that apply waits for the owner. The rest of this item is this doc's proposal for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), apart from four rules that [design.md's decisions](../design.md#decisions) settle.
 
-1. The apply starts a refresh only inside the window between sessions that [When a refresh may run](#when-a-refresh-may-run) defines, apart from an emergency rollback the owner overrides it for. On shadow, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window, it starts the refresh right after its apply, as [How many VMs a refresh replaces at a time](#how-many-vms-a-refresh-replaces-at-a-time) says. On paper, `tofu apply (paper VM)` checks the window, and until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) writes the window's bound it refuses every change to the VM, so the owner overrides it, and approves it, only between paper's sessions, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says.
+1. The apply starts a refresh only inside the window between sessions that [When a refresh may run](#when-a-refresh-may-run) defines, apart from an emergency rollback the owner overrides it for. On shadow, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window, it starts the refresh right after its apply, as [How many VMs a refresh replaces at a time](#how-many-vms-a-refresh-replaces-at-a-time) says. On paper, `tofu apply (paper VM)` checks the window, whose bound is four hours, after the owner approves it, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says.
 2. A session refuses to start unless AWS reports no refresh on its group, or the latest one as succeeded or rolled back.
 3. The apply passes the new version to the refresh as its desired configuration, and never changes the group's launch template itself. The group names a specific numbered version, never `$Latest` or `$Default`, and no AMI alias from Parameter Store.
-4. An apply that finds itself outside the window changes nothing, and waits for the next window. Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds that wait, the check fails the job, and the owner runs it again under the override.
+4. An apply that finds itself outside the window changes nothing, and waits for the next window, as [What a refused apply does](#what-a-refused-apply-does) says.
 
 The figure below is a C4 dynamic diagram of one refresh that passes, from the apply's check of the window to the group naming the new version. It leaves out an apply refused outside the window, a session refused while a refresh runs, when slice 1's group of one terminates its old VM, and a VM whose checks fail, which the subsections below give.
 
@@ -1012,13 +1014,13 @@ The same window holds for a merge's apply that touches any of these, as [A relea
 - The host's restart settings and switch.
 - The stores of the journal, the halt state or the lease.
 
-Such an apply checks the window at its start and again just before its first change. Three rules tie it to the bound.
+Such an apply checks the window at its start and again just before its first change. Three rules tie it to the bound, and [How long the bound is](#how-long-the-bound-is) shows each holds.
 
 1. The bound covers the longest such apply too.
 2. Its job's `timeout-minutes` is below the bound.
 3. One that runs past the bound pages the owner.
 
-No outside status plays the part AWS's refresh status plays for a refresh. So a runner that still acts after GitHub has marked its job ended is caught only by that page.
+No outside status plays the part AWS's refresh status plays for a refresh. So a runner that still acts after GitHub has marked its job ended is caught only by that page. The page is the drift check's. An apply holds its root's state lock while it changes anything, and the drift check pages the owner on a lock older than three hours, once GitHub has marked the job that took it ended, as [How the drift check runs](#how-the-drift-check-runs) says.
 
 `infra/ci/apply_window.py`, the window's check, guards more than this list. It refuses every change outside the window except three kinds, because a resource it does not know cannot be shown not to reach execution:
 
@@ -1026,7 +1028,7 @@ No outside status plays the part AWS's refresh status plays for a refresh. So a 
 - the queues and rules of every worker but execution;
 - shadow's VM, its network and its image build, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window for the refresh.
 
-The price is that every hand apply of a bootstrap, and every change to paper's VM network or a role no worker uses, waits for the window too. An override lifts the unwritten bound only. The check still refuses within four hours of the next start while no bound is written, while a session is open, and while either cannot be read, unless the owner says the apply runs during a session. Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) writes the bound, each one needs the owner's override, as [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) says.
+The price is that every hand apply of a bootstrap, and every change to paper's VM network or a role no worker uses, waits for the window too. With the bound written, an override lifts nothing on its own. It applies only together with the owner's word that the apply runs during a session, for an incident, as [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) says.
 
 ###### What a job reads to find the window
 
@@ -1036,7 +1038,28 @@ The next start is the host's timer's next firing. The job reads it from the time
 
 ###### Why the bound keeps a refresh from meeting a session
 
-The host's timer starts a session's supervisor at a time known in advance, as the scheduler in this page's deployment diagram shows, and nothing else starts a session. So the bound keeps a refresh from starting while a session is about to. A way to start a session added later still meets the check of AWS's refresh status below, which every session start makes. The bound covers the longest refresh, including the hour AWS's automatic rollback keeps trying replacements before it fails ([Undo changes with a manual or auto rollback](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-rollback.html)), and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) sets its value.
+The host's timer starts a session's supervisor at a time known in advance, as the scheduler in this page's deployment diagram shows, and nothing else starts a session. So the bound keeps a refresh from starting while a session is about to. A way to start a session added later still meets the check of AWS's refresh status below, which every session start makes. The bound covers the longest refresh, including the hour AWS's automatic rollback keeps trying replacements before it fails ([Undo changes with a manual or auto rollback](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-rollback.html)).
+
+###### How long the bound is
+
+This doc proposes, for [#687](https://github.com/l3a0/ithildin-runtime/issues/687), a bound of four hours, `BOUND` in `infra/ci/apply_window.py`. Each time is counted from the check just before `Apply`, because that is the last moment an apply can still change nothing. The figures come from the limits the code sets, because a failing apply runs to its limits, and past runs show how far inside them a passing one ends.
+
+**Table:** What the four-hour bound has to cover, counted from the check just before `Apply`
+
+| What runs | Its limit | Where the limit is set |
+| --- | --- | --- |
+| The wait for the state's lock | 5 minutes | `-lock-timeout=5m` on each apply |
+| The image build | 45 minutes | `infra/modules/vm/vm_image.tf`'s `create = "45m"` |
+| The other resources of the apply | about 5 minutes | no limit of its own |
+| AWS trying replacements before a refresh fails | 1 hour | AWS's automatic rollback |
+| The rollback's own VM passing its launch hook | 1 hour | `hook_timeout` in `infra/modules/vm/vm.tf` |
+| The drift check's page on a lock an apply still holds | 3 hours 45 minutes | `LOCK_AGE` of 3 hours in `infra/ci/drift.py`, its 15-minute schedule and its 30-minute job |
+
+An apply and the refresh it starts end within about 175 minutes in the worst case, and the drift check's page arrives within 225 minutes, so four hours is the smallest whole hour that covers both. Each apply job's limit, 155 minutes for a VM job and 30 for paper's routes, sits inside it. `tests/test_apply_window.py` reads each limit from its source and fails where the bound no longer covers it.
+
+Past runs ended far inside those limits. From 2026-12-01 to 2026-12-13, 50 shadow applies and 7 paper VM applies passed, and the longest took 17.7 minutes from `Apply` to its job's end, of which 9.9 were the image build. The ones that failed reached the limits: on 2026-12-01 three shadow applies were cut at the job's limit of the time, 30 minutes, with their `Apply` step still running, and on 2026-12-07 a paper rollout failed at its 75-minute wait. GitHub listed no earlier runs of `infra.yml` within its newest 500.
+
+The price is the window's length. On a weekday the window opens half an hour after the stop timer's 17:30 in New York and closes four hours before the next 09:00 start, so it runs from 18:00 to 05:00 New York time, 11 hours, against 15 with no bound. From Friday evening it stays open until 05:00 on Monday. A paper VM job the owner approves after 05:00 New York time waits for the next evening.
 
 ###### When a session counts as open
 
@@ -1091,9 +1114,23 @@ After a rollback, the template's newest version holds the new image while the gr
 
 ##### What a refused apply does
 
-An apply that finds itself outside the window changes nothing, in its whole plan. It alarms that the image did not roll out, naming the open session or the next start it found.
+An apply that finds itself outside the window changes nothing, in its whole plan. The apply then waits for the next window and runs again from its first step, as a merge's apply that touches execution does under [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault). So nobody has to start it again. This doc proposes the mechanism for [#687](https://github.com/l3a0/ithildin-runtime/issues/687), in five steps.
 
-The apply then waits for the next window and runs again from its first step, as a merge's apply that touches execution does under [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault). So nobody has to start it again. Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds that wait, `infra/ci/apply_window.py` fails the job instead, and the owner runs it again under the override, as [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) says. Until it runs, the scheduled drift check reports the new launch template version as a difference from the code.
+1. **The check tells a shut window from a fault.** Where `infra/ci/apply_window.py` finds a session open, or the next start within the bound, on records it read, it exits 75 and prints each reason as a warning. Where it cannot read whether a session is open, cannot work out the next start or the timers, or finds no bound written, it exits 1, and the job fails as before, because a check that cannot read is a fault the owner hears of.
+2. **The job changes nothing and passes.** Each window check in `infra.yml` records exit 75 as a step output and passes. Every later step that reads the plan, assumes a role again or changes anything skips, and the job ends at its `Wait for the next window` step, which says in the run's summary that the apply changed nothing.
+3. **Every reader of the job counts it as not applied.** `scripts/wait_for_checks.py` reads a job that ran that step as one that did not pass, so shadow's deploy keeps its earlier pin. The promotion to paper waits on such a job, rather than refusing, both where the commit's apply to paper waited and where paper's VM job waited, since it runs again in the next window.
+4. **An hourly job runs it again.** `.github/workflows/apply-retry.yml` runs `infra/ci/apply_retry.py` every hour. It starts nothing while any `Infra` run on `main` is unfinished, nor while the host's timers say the window is shut on the waiting job's environment. Then, where every waiting job sits in one run whose commit is `main`'s head, it re-runs the first of them alone in that run, so the push's own run is the one that passes. Otherwise it dispatches `infra.yml` from `main`, which carries every earlier change, and runs paper's VM job only where that job waited.
+5. **The run again keeps every rule a first run keeps.** It runs in the same concurrency group, under `cancel-in-progress: false`. Paper's VM job applies only `main`'s head, and waits for the owner's approval in `paper-vm` as every run of it does. Both window checks run again, against the session records.
+
+The cron line only asks. The window comes from the host's timers, so a change of daylight saving time or a half day moves nothing in the workflow. The retry holds no AWS credential, so it reads the timers and not the session records, and the apply's own checks read those.
+
+Until it runs, the scheduled drift check reports what the apply would change as a difference from the code, and pages the owner. That page is the alarm that a change did not roll out.
+
+Three prices come with this.
+
+1. A paper VM job that waited asks for the owner's approval again when it runs again, because the approval belongs to the job's run. The owner approves it in the window, from 18:00 to 05:00 New York time on a weekday.
+2. A paper VM job that waits for the owner's approval holds every retry back, because its run is unfinished. The owner approves it or rejects it to let the retry go on.
+3. The retry's token may re-run and dispatch any workflow of this repository, which [Which job holds which permission](#which-job-holds-which-permission) lists.
 
 ##### How many VMs a refresh replaces at a time
 
@@ -1104,7 +1141,7 @@ The apply then waits for the next window and runs again from its first step, as 
 | The cluster of three | Keeps at least 66 percent of the group healthy | The refresh replaces one of the three VMs at a time, so two stay up throughout |
 | Slice 1's group of one | Sets a maximum healthy percentage of 200 | The group starts the new VM beside the old one, and terminates the old one only once the new one completes its hook |
 
-Though its new VM starts beside the old one, slice 1's group of one still refreshes only outside sessions on paper and live. On shadow, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window for the refresh, the job that applies the VM starts the refresh right after its apply, whatever the time. On paper the job's window check refuses every change to the VM until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) writes the window's bound, so the job applies only under the owner's override and approval, and the owner keeps paper's window by giving both only between paper's sessions, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says. The price on paper is that an override and approval given during a session replace paper's VM mid-session, which halts that session's execution until the owner releases it. The price on shadow is that a VM change merged during a session replaces shadow's VM mid-session, which halts that session's execution until the owner releases it, and costs no money, since shadow holds no broker key.
+Though its new VM starts beside the old one, slice 1's group of one still refreshes only outside sessions on paper and live. On shadow, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window for the refresh, the job that applies the VM starts the refresh right after its apply, whatever the time. On paper the job's window check lets a change to the VM apply only inside the window, after the owner's approval, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says. The price on paper is that an override for an incident during a session replaces paper's VM mid-session, which halts that session's execution until the owner releases it. The price on shadow is that a VM change merged during a session replaces shadow's VM mid-session, which halts that session's execution until the owner releases it, and costs no money, since shadow holds no broker key.
 
 ##### How a new VM proves itself before it serves
 

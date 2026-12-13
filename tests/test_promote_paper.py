@@ -2414,3 +2414,58 @@ def test_the_refusal_names_a_newer_failed_job_over_an_older_one_that_waits(
         "which concluded failure before Apply",
     )
     assert "run 2's" not in out
+
+
+# -- an apply that waits for the next window between sessions -------------------------
+
+
+def _waited() -> dict:
+    """A paper VM attempt that found the window shut, changed nothing and passed."""
+    return {
+        **_vm("completed", "success"),
+        "steps": [
+            {"name": "Check the window between sessions", "status": "completed",
+             "conclusion": "success"},
+            {"name": "Apply", "status": "completed", "conclusion": "skipped"},
+            {"name": "Wait for the next window", "status": "completed", "conclusion": "success"},
+        ],
+    }  # fmt: skip
+
+
+def test_a_vm_attempt_that_waits_for_the_window_is_passed_over_and_waited_for(
+    world: World, repo: Repo, capsys
+) -> None:
+    d = repo.commit({"host/paper/ithildin-session.service": "session, changed\n"})
+    _digest_of(world, repo, d)
+    _built(world, (_infra_run(2, d), [GATE_PASSED, _waited()]), (_infra_run(1, repo.first), PASSED))
+    _waits(
+        world,
+        capsys,
+        "run 2's tofu apply (paper VM) job, attempt 1, which waits for the next window between "
+        "sessions, has not finished",
+    )
+
+
+def test_a_vm_attempt_that_waited_never_names_the_vms_commit(
+    world: World, repo: Repo, capsys
+) -> None:
+    # The digest's own commit waited, so the VM still runs the first commit's files, which
+    # match the digest's: the run passes on run 1, never reading run 2 as the VM's build.
+    d = repo.commit({"src/app.py": "app, changed\n"})
+    _digest_of(world, repo, d)
+    _built(world, (_infra_run(2, d), [GATE_PASSED, _waited()]), (_infra_run(1, repo.first), PASSED))
+    assert world.promote() == 0
+    out = capsys.readouterr().out
+    assert f"pass: paper's VM, built from {repo.first}," in out, out
+
+
+def test_a_paper_apply_that_waits_for_the_window_waits(world: World) -> None:
+    world.files = [{"filename": "infra/paper/routes.json"}]
+    world.jobs = [
+        {
+            "name": "tofu apply (paper)", "status": "completed", "conclusion": "success",
+            "steps": [{"name": "Wait for the next window", "conclusion": "success"}],
+        }
+    ]  # fmt: skip
+    assert world.promote() == 0
+    assert world.reports == [None] and _pin(world) is None

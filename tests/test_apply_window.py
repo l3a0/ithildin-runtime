@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import re
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
@@ -35,6 +36,9 @@ def _load() -> ModuleType:
 
 
 window = _load()
+sys.path.insert(0, str(ROOT / "scripts"))
+import wait_for_checks  # noqa: E402
+
 ON_SHADOW = ["--environment", "shadow"]
 BOUND = timedelta(hours=3)
 # Tuesday 8 December 2026, a full session: the timer fires at 14:00 UTC, the close is 21:00
@@ -200,13 +204,17 @@ def test_a_plan_that_touches_nothing_that_waits_passes_without_reading_the_store
 # -- whether a session is open -------------------------------------------------------
 
 
-def test_an_apply_during_an_open_session_is_refused() -> None:
+def test_an_apply_during_an_open_session_waits_for_the_next_window() -> None:
     code, said = _main(Store({PLAN: _plan_blob()}), "2026-12-08T16:00:00")
-    assert code == 1
+    assert code == window.WAIT == 75
+    assert "so it changes nothing now and runs again in the next window" in said
     assert (
-        f"::error::the session shadow {DAY} counts as open until 2026-12-08T23:00:00+00:00" in said
+        f"::warning::the session shadow {DAY} counts as open until 2026-12-08T23:00:00+00:00"
+        in said
     )
+    assert "::warning::the next start is 2026-12-09T14:00:00+00:00" in said
     assert "module.routes.aws_sqs_queue.this[…]: update" in said
+    assert "::error::" not in said
 
 
 def test_an_apply_when_session_state_cannot_be_read_is_refused() -> None:
@@ -235,7 +243,7 @@ def test_the_window_holds_between_sessions_once_a_bound_is_written() -> None:
 
 def test_a_session_whose_timer_fired_counts_as_open_before_its_plan_is_written() -> None:
     code, said = _main(Store(), "2026-12-08T14:00:30")
-    assert code == 1 and f"the session shadow {DAY} counts as open" in said
+    assert code == 75 and f"the session shadow {DAY} counts as open" in said
 
 
 def test_a_stopped_session_is_closed() -> None:
@@ -252,7 +260,7 @@ def test_a_run_with_no_stop_counts_as_open_until_past_its_stop_timer() -> None:
         store, _clock(), "shadow", _at(DAY).date(), _at("2026-12-08T16:00:00")
     )
     assert until == _at("2026-12-08T23:00:00")
-    assert _main(store, "2026-12-08T22:59:59")[0] == 1
+    assert _main(store, "2026-12-08T22:59:59")[0] == 75
     assert _main(store, "2026-12-08T23:00:00")[0] == 0
 
 
@@ -298,17 +306,80 @@ def _clock():
     )
 
 
-def test_an_apply_within_the_bound_before_the_next_start_is_refused() -> None:
+def test_an_apply_within_the_bound_before_the_next_start_waits_for_the_next_window() -> None:
     code, said = _main(Store(), "2026-12-09T12:00:00")
+    assert code == 75
+    assert "::warning::the next start, 2026-12-09T14:00:00+00:00, is within 3:00:00" in said
+
+
+def test_a_fault_beside_a_shut_window_fails_rather_than_waits() -> None:
+    # The next start is near, and the session state cannot be read: the job fails, so the
+    # owner hears of the read, rather than waiting quietly.
+    code, said = _main(Store(broken=True), "2026-12-09T12:00:00")
     assert code == 1
-    assert "the next start, 2026-12-09T14:00:00+00:00, is within 3:00:00" in said
+    assert "::error::whether a session is open cannot be read" in said
+    assert "::error::the next start, 2026-12-09T14:00:00+00:00, is within 3:00:00" in said
 
 
-def test_no_time_is_inside_the_window_until_a_bound_is_written() -> None:
-    assert window.BOUND is None
+def _minutes(text: str, pattern: str) -> int:
+    found = re.findall(pattern, text, re.MULTILINE)
+    assert len(found) == 1, pattern
+    return int(found[0])
+
+
+def test_the_bound_covers_the_longest_apply_its_rollback_and_the_drift_checks_page() -> None:
+    bound = window.BOUND.total_seconds() / 60
+    image = _minutes(
+        (ROOT / "infra" / "modules" / "vm" / "vm_image.tf").read_text(), r'^\s*create = "(\d+)m"$'
+    )
+    hook = (
+        _minutes(
+            (ROOT / "infra" / "modules" / "vm" / "vm.tf").read_text(),
+            r"^\s*hook_timeout\s*=\s*(\d+)$",
+        )
+        / 60
+    )
+    flow = yaml.safe_load(WORKFLOW.read_text())
+    lock_wait = 5
+    assert all(
+        "-lock-timeout=5m" in s["run"]
+        for job in ("apply-shadow", "apply-paper", "apply-paper-vm")
+        for s in flow["jobs"][job]["steps"]
+        if s.get("name") == "Apply"
+    )
+    # An apply, AWS's hour of rollback attempts and the rollback's own VM through its hook,
+    # each counted from the check just before `Apply`, with five minutes for the resources
+    # beside the image.
+    assert bound > lock_wait + image + 5 + 60 + hook
+    # An apply's job ends by its time limit, inside the bound, as 07-deployment.md asks.
+    for job in ("apply-shadow", "apply-paper", "apply-paper-vm"):
+        assert flow["jobs"][job]["timeout-minutes"] < bound
+    # The drift check pages on a lock older than LOCK_AGE, once its next scheduled run, at
+    # most 15 minutes on, has run to its own time limit.
+    spec = importlib.util.spec_from_file_location("drift", ROOT / "infra" / "ci" / "drift.py")
+    assert spec is not None and spec.loader is not None
+    drift = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(drift)
+    schedule = json.loads((ROOT / "infra" / "drift.json").read_text())["schedule"]
+    assert schedule == "*/15 * * * *"
+    drift_flow = yaml.safe_load((ROOT / ".github" / "workflows" / "drift.yml").read_text())
+    longest_drift = max(job["timeout-minutes"] for job in drift_flow["jobs"].values())
+    assert bound > drift.LOCK_AGE.total_seconds() / 60 + 15 + longest_drift
+    # The longest apply that passed from 2026-12-01 to 2026-12-13 took 17.7 minutes from
+    # `Apply` to its job's end, and the longest rollout that failed waited 75.
+    assert bound > 75
+
+
+def test_the_bound_is_four_hours() -> None:
+    assert window.BOUND == timedelta(hours=4)
+    assert _main(Store(), "2026-12-09T09:59:59", bound=window.BOUND)[0] == 0
+    assert _main(Store(), "2026-12-09T10:00:00", bound=window.BOUND)[0] == 75
+
+
+def test_with_no_bound_no_time_is_inside_the_window_and_the_job_fails() -> None:
     code, said = _main(Store(), "2026-12-09T02:00:00", bound=None)
     assert code == 1
-    assert "no bound is written, so no time counts as inside the window until #11 writes it" in said
+    assert "no bound is written, so no time counts as inside the window until one is" in said
 
 
 def test_the_next_start_follows_new_yorks_change_of_clocks() -> None:
@@ -439,7 +510,8 @@ def test_an_override_lifts_only_the_unwritten_bound() -> None:
     # A written bound applies under the override as it does without one.
     for at, want in (("2026-12-09T10:01:00", 0), ("2026-12-09T13:58:00", 1)):
         code, said = _main(closed, at, argv=argv, bound=timedelta(minutes=5))
-        assert code == want and (_main(closed, at, bound=timedelta(minutes=5))[0] == want)
+        alone = _main(closed, at, bound=timedelta(minutes=5))[0]
+        assert code == want and alone == (0 if want == 0 else 75)
     assert "is within 0:05:00, a session is open" in said and "unwritten" not in said
     # An open session refuses.
     code, said = _main(Store({PLAN: _plan_blob()}), "2026-12-08T16:00:00", argv=argv, bound=None)
@@ -483,7 +555,7 @@ def test_an_override_with_no_reason_or_one_that_could_start_a_command_is_refused
 
 
 def test_a_refusal_names_the_runbook_section_that_gives_the_override() -> None:
-    said = _main(Store(), "2026-12-08T16:00:00")[1].splitlines()[0]
+    said = _main(Store(broken=True), "2026-12-09T02:00:00")[1].splitlines()[0]
     section = "Override the window between sessions"
     assert f'"{section}" gives' in said
     assert f"#### {section}\n" in RUNBOOK.read_text()
@@ -609,10 +681,58 @@ def test_each_apply_job_checks_the_store_and_the_window_after_the_plan_and_again
         assert f"set -- --environment {environment}" in run
         assert 'set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"' in run
         assert 'if [ "$DURING" = true ]; then set -- "$@" --during-session fi fi' in run
-        assert run.endswith(f'{show} | python3 infra/ci/apply_window.py "$@"')
+        # Exit 75 is a shut window on what the check read: the step records it and passes,
+        # and every other exit is the step's own.
+        assert run.endswith(
+            f'code=0 {show} | python3 infra/ci/apply_window.py "$@" || code=$? '
+            'if [ "$code" = 75 ]; then echo "wait=true" >> "$GITHUB_OUTPUT" code=0 fi '
+            'exit "$code"'
+        )
         assert "${{" not in step["run"]
+    assert (_one(steps, first)["id"], _one(steps, second)["id"]) == ("window", "window_again")
     for name in (stores, first, second):
-        assert "continue-on-error" not in _one(steps, name) and "if" not in _one(steps, name)
+        assert "continue-on-error" not in _one(steps, name)
+    assert "if" not in _one(steps, stores) and "if" not in _one(steps, first)
+    assert _one(steps, second)["if"] == FIRST_WAITS
+
+
+FIRST_WAITS = "steps.window.outputs.wait != 'true'"
+NEITHER_WAITS = f"{FIRST_WAITS} && steps.window_again.outputs.wait != 'true'"
+
+
+@pytest.mark.parametrize(("job", "root", "plan", "environment"), JOBS)
+def test_a_job_that_waits_for_the_window_changes_nothing_and_says_so(
+    job, root, plan, environment
+) -> None:
+    steps = _steps(job)
+    names = [s.get("name") for s in steps]
+    first = names.index("Check the window between sessions")
+    # Every step after the first check that reads the plan, assumes a role or changes
+    # anything runs only where neither check found the window shut.
+    for step in steps[first + 1 :]:
+        name = step["name"]
+        if name == "Check the window between sessions again":
+            continue
+        if name == "Read what the plan does to the VM":
+            assert step["if"] == FIRST_WAITS
+        elif name in ("Apply", "Renew the credentials for the rollout", "Roll the VM out"):
+            assert step["if"] == NEITHER_WAITS, name
+        elif name in (
+            "Renew the credentials for the rest of the rollout",
+            "Finish rolling the VM out",
+        ):
+            # Each follows only a rollout leg that ran and left time.
+            assert step["if"] == "steps.roll.outputs.again == 'true'", name
+        elif name == "Wait for the next window":
+            assert step["if"] == (
+                "steps.window.outputs.wait == 'true' || steps.window_again.outputs.wait == 'true'"
+            )
+            assert "env" not in step and "uses" not in step
+        else:
+            raise AssertionError(f"{job} has a step after the window check this test omits: {name}")
+    assert names[-1] == "Wait for the next window"
+    # The readers of a job that waited match it by this name.
+    assert wait_for_checks.DEFERRED_STEP == "Wait for the next window"
 
 
 def test_a_manual_run_takes_the_owners_reason_for_an_override() -> None:
@@ -672,7 +792,7 @@ def test_an_override_naming_an_actor_with_no_owner_is_refused() -> None:
 
 def test_the_session_opens_the_second_its_timer_fires() -> None:
     code, said = _main(Store(), "2026-12-08T14:00:00")
-    assert code == 1 and "counts as open" in said
+    assert code == 75 and "counts as open" in said
 
 
 def test_what_the_plan_touches_is_listed_sorted() -> None:

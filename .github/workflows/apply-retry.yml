@@ -1,0 +1,53 @@
+# Runs again, in the window between sessions, an apply job of infra.yml that waited for it.
+#
+# An apply that infra/ci/apply_window.py finds outside the window, because a session is open or
+# the next start is within its bound, changes nothing and passes at its `Wait for the next
+# window` step. This job runs infra/ci/apply_retry.py every hour, which re-runs that job, or
+# dispatches infra.yml from main, once the host's timers say the window is open and no run of
+# infra.yml on main is unfinished. The apply's own checks still read the session records
+# before it changes anything, and paper's VM job still waits for the owner's approval.
+# docs/architecture/07-deployment.md's "What a refused apply does" says why.
+#
+# The schedule only asks. The window comes from the host's timers, never from this line, so a
+# change of daylight saving time or a half day moves nothing here. GitHub delays or drops a
+# scheduled run under load, and the next hour's run catches what one missed.
+#
+# The job holds no AWS credential. Its token may re-run and dispatch workflows, which is what
+# it does, and reads nothing else.
+
+name: Apply retry
+
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  retry:
+    name: run again an apply that waited for the window
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    concurrency:
+      group: apply-retry
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run again an apply that waited for the window
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: python3 infra/ci/apply_retry.py "$REPO"
