@@ -5,8 +5,8 @@ paper, and environment rule 2 says what healthy means. `scripts/promote_paper.py
 job's steps in order, and this module holds each step that reads or writes a bucket, so the
 tests drive them over a folder store.
 
-1. **Which digest a run judges.** The release of shadow's newest finished session, which
-   is a run with a stop record, across every deployment shadow's table lists. Runs from the
+1. **Which digest a run judges.** The release of shadow's newest finished run, which is
+   a run with a stop record, across every deployment shadow's table lists. Runs from the
    last `LOOK_BACK` are read, because a listing of a deployment's whole history grows with
    every decision. A run with no decision, such as a weekday market holiday's, counts here,
    since its stop names the release shadow ran that day. One digest a run, so a night the
@@ -32,10 +32,11 @@ tests drive them over a folder store.
    A decision counts toward `DECISIONS` when every result the run stored for it lists no
    halt and the comparison matched it.
    A run whose plan holds ping-only entries and no decision is no session, such as a weekday
-   market holiday's run, or an open day's whose early close dropped every decision. It
-   counts toward neither number, and keeps the digest waiting only where it has a run halt,
-   its plan names another release than its stop, or the dead-man check fails on its own
-   expected pings. A plan with neither a decision nor a ping keeps the digest waiting.
+   market holiday's run, or an early close's whose decisions all fell after its close. It
+   counts toward neither number, and keeps the digest waiting where it has a run halt, its
+   plan names another release than its stop, the session table holds a full trading day on
+   its date or does not cover that date, or the dead-man check fails on its own expected
+   pings. A plan with neither a decision nor a ping keeps the digest waiting.
 4. **Whether a block names it**, in shadow's bucket or paper's. A block read that fails
    refuses, rather than reading as no block.
 5. **Whether paper is clear**, which `runtime.ithildin.clearance.hold` reads, because it reads
@@ -73,6 +74,7 @@ from ithildinruntime.core import (
     decode,
     decode_output,
     deploy_record_key,
+    load_sessions,
     output_key,
     plan_key,
     promotion_record_key,
@@ -349,7 +351,8 @@ def _session(
     """The decisions one finished session counts, or `NotYet` where the session is not healthy.
 
     A run whose plan holds ping-only entries and no decision, such as a weekday market
-    holiday's, is no session, so it gives None once its ping check passes.
+    holiday's, is no session, so it gives None once the session table shows no full trading
+    day on its date and its ping check passes.
     """
     where = f"{deployment}'s session {run}"
     if _read(shadow, run_halt_key(deployment, run), f"{where}'s run halt") is not None:
@@ -362,6 +365,7 @@ def _session(
     if not plan.decisions:
         if not plan.pings:
             raise NotYet(f"{where}'s plan holds no decision")
+        _no_full_session(where, run)
         _pinged(where, check, checks, plan.pings)
         return None
     replay = _replay(shadow, deployment, run, plan)
@@ -378,6 +382,21 @@ def _session(
     _pinged(where, check, checks, [*times, *plan.pings])
     halted = _halted_decisions(shadow, deployment, run, times)
     return len(times) - len(halted)
+
+
+def _no_full_session(where: str, run: str) -> None:
+    """`NotYet` unless the session table holds no session on the run's day, or an early close.
+
+    A plan with no decision on a full trading day means the release's calendar or plan
+    builder is wrong, which is what shadow exists to catch, so it never reads as a holiday.
+    """
+    table = load_sessions()
+    day = date.fromisoformat(run)
+    if not table.first <= day <= table.last:
+        raise NotYet(f"{where}'s plan holds no decision, on a day the session table does not cover")
+    found = table.sessions.get(day)
+    if found is not None and (found.close + found.utc_offset).time() >= table.regular_close():
+        raise NotYet(f"{where}'s plan holds no decision, on a full trading day")
 
 
 def _replay(shadow: BlobStore, deployment: str, run: str, plan: Plan) -> ReplayResult:
