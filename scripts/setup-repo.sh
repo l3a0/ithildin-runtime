@@ -328,7 +328,7 @@ limit_environment_to_main shadow
 limit_environment_to_main paper
 
 # --- The paper-promotion environment ----------------------------------------
-# promote.yml's scheduled job promotes shadow's healthy release to paper in this
+# promote.yml's scheduled job promotes shadow's release to paper in this
 # environment. The promotion role's trust names it, so only a job on `main` in
 # it reaches the role. It has no reviewer, because the owner's merge is the
 # approval and the job runs on a schedule, up to 56 slots a night that would
