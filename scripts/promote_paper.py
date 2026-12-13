@@ -1,4 +1,4 @@
-"""Promote shadow's healthy release to paper, or refuse to, for #398.
+"""Promote shadow's release to paper, or refuse to, for #398 and #693.
 
 promote.yml's `promote` job runs this on a schedule, or when the owner dispatches it with no
 input, in the `paper-promotion` GitHub environment, with the promotion role in paper's account,
@@ -7,13 +7,21 @@ rule 1 lists the steps, and `ithildinruntime.runtime.promotion` holds each that 
 a bucket, except step 9's read of paper's controls, which `runtime.ithildin.clearance.hold`
 makes, and step 7's reads of GitHub and `git`. It takes these in this order.
 
-1. **Shadow's newest finished session names a digest.** One digest a run.
+1. **Shadow names a digest.** While a registered sample is open on paper, which
+   `runtime.sample.sample_open` says, the digest of shadow's newest finished session. While
+   none is open, the digest shadow's pin names, which is the newest one shadow deployed, so
+   paper takes it without waiting for a session on it. One digest a run.
 2. **Paper has not taken it yet.** The run ends with nothing written where paper's pin names
    it with its promotion record, or names a digest shadow deployed after it or at the same
    instant, so paper's pin never moves back. A pin naming it with no promotion record goes on
    and writes the record. `runtime.promotion.taken` says why.
-3. **Every deployment shadow's table lists is healthy on it**, by environment rule 2. A
-   digest not yet healthy ends the run with nothing written and pages nothing.
+3. **Every deployment shadow's table lists is healthy on it**, by environment rule 2, while a
+   registered sample is open on paper. While none is open, the step waits for no session and
+   holds the digest only where a finished session on it since its deploy has a decision that
+   no stored comparison matched, a comparison that halted or was never stored included, or a
+   run with no stop stored a comparison that does not match. A digest not
+   yet healthy, or held, ends the run with nothing written and pages nothing, since the
+   comparison pages each difference, each decision it did not compare, and its own halt.
 4. **Shadow holds a deploy record for it**, which names its commit.
 5. **The attestation names `sign.yml` on `main`, built from that commit.**
 6. **The commit's apply to paper passed**, where the commit changes a file that starts
@@ -36,8 +44,9 @@ makes, and step 7's reads of GitHub and `git`. It takes these in this order.
 9. **Paper is clear**: no open halt, loss stop, kill switch, override or lease held by a
    lost VM.
 10. **Neither bucket blocks it still**, because a rollback can land while the run reads.
-11. **The promotion record exists**, created only where none exists, holding the counts. A
-    re-run finds its own and goes on where it names the same digest.
+11. **The promotion record exists**, created only where none exists, holding the counts and
+    whether step 3 waited for them. A re-run finds its own and goes on where it names the
+    same digest.
 12. **Paper's pin names the digest.**
 
 Runs take turns in promote.yml's `promote-paper` concurrency group, which cancels none
@@ -85,7 +94,7 @@ import wait_for_checks
 from deploy_shadow import APPLY_WORKFLOW, SIGNER, starts_the_apply
 
 from ithildinruntime.core import ACCOUNTS, BlobStore, release_pin_key
-from ithildinruntime.runtime import promotion
+from ithildinruntime.runtime import promotion, sample
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, SESSION_STOP, SESSION_TIMER
 from ithildinruntime.runtime.ithildin import clearance
 from ithildinruntime.runtime.promotion import Check, NotYet, Reason, Refused
@@ -395,6 +404,7 @@ class Promote:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         git: Run = lambda args: _run(["git", *args]),
         head: str = "HEAD",
+        sample_open: Callable[[], bool] | None = None,
     ) -> None:
         self.repo, self.run_id = repo, run_id
         self.shadow, self.paper, self.checks = shadow, paper, checks
@@ -404,6 +414,11 @@ class Promote:
         self.read_apply = read_apply or (
             lambda repo, commit: wait_for_checks.ci_jobs(repo, commit, APPLY_WORKFLOW)
         )
+        # Whether paper has a registered sample open, which keeps step 3's wait for health.
+        self.sample_open = sample_open or (
+            lambda: sample.sample_open(paper, PAPER.deployment.account)
+        )
+        self.waits = True
         self.digest = ""
         self.commit = ""
         self.health: promotion.Health | None = None
@@ -412,6 +427,11 @@ class Promote:
     # -- the steps --------------------------------------------------------------------
 
     def newest(self) -> None:
+        self.waits = self.sample_open()
+        if not self.waits:
+            self.digest = promotion.shadow_digest(self.shadow)
+            print("pass: no registered sample is open on paper, so the run takes shadow's pin")
+            return
         names = [d.name for d in SHADOW.deployments]
         self.digest = promotion.newest_digest(self.shadow, names, self.at)
 
@@ -422,6 +442,14 @@ class Promote:
 
     def healthy(self) -> None:
         names = [d.name for d in SHADOW.deployments]
+        if not self.waits:
+            promotion.differences(self.shadow, names, self.digest)
+            self.health = promotion.unwaited(self.digest)
+            print(
+                "pass: no registered sample is open on paper, so the run waits for no shadow "
+                "session, and no comparison shadow stored on the digest differs"
+            )
+            return
         self.health = promotion.healthy(
             self.shadow, SHADOW.name, names, self.digest, self.checks, self.at
         )
@@ -580,9 +608,13 @@ class Promote:
 
     def steps(self) -> list[tuple[str, Callable[[], None]]]:
         return [
-            ("shadow's newest finished session names a digest", self.newest),
+            ("shadow names a digest", self.newest),
             ("paper has not taken the digest yet", self.untaken),
-            ("every deployment of shadow is healthy on the digest", self.healthy),
+            (
+                "shadow is healthy on the digest where a registered sample is open on paper, "
+                "and shows no difference on it otherwise",
+                self.healthy,
+            ),
             ("shadow holds a deploy record for the digest", self.deploy_record),
             ("the digest is attested by sign.yml on main for its commit", self.attested),
             ("the commit's apply to paper, where it has one, passed", self.apply),
