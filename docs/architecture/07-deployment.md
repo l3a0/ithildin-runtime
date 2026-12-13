@@ -496,9 +496,9 @@ A night's promotion is lost when paper's VM holds a host-file change that shadow
 1. A host file merges and its digest reaches shadow's pin after shadow's session has started at 09:00 New York time. Paper's VM would apply `main`'s head that night, under [#687](https://github.com/l3a0/ithildin-runtime/issues/687)'s plan, from 23:00 UTC in December, half an hour after the stop timer ends the session's units. The promotion has a slot every 15 minutes from 23:00 UTC, as [The rules that keep the environments apart](#the-rules-that-keep-the-environments-apart) says. GitHub created runs for few of those slots. From the night of 2026-12-04 to that of 2026-12-12 it created 16 inside the nights' windows, out of 504 slots at 56 a night to 12:45 UTC, as [#691's count](https://github.com/l3a0/ithildin-runtime/issues/691#issuecomment-7677792345) shows, and the first run of each window came 2 to 13 hours after 23:00, often after the apply.
 2. A host-file merge's own publish run fails, so shadow keeps running an earlier digest while paper's VM moves past it.
 
-The replay counts nights while paper has a registered sample open, when the promotion waits for shadow to be healthy on a digest. While none is open, which is every night until [#41](https://github.com/l3a0/ithildin-runtime/issues/41) builds registration, the promotion takes the digest shadow's pin names and waits for no session, as environment rule 1 in [The rules that keep the environments apart](#the-rules-that-keep-the-environments-apart) says. Then the first way does not arise. A night's only promotion run that comes before paper's VM apply instead finds the VM behind the digest, and refuses and pages under that rule's seventh step. In the replay, `9dc61a1f` and `8a7f3b70` then cost option 4 no night, and `81b24de5`'s failed publish costs 2026-12-10 and 2026-12-11, so option 4 and option 2 with units and code in the image each lose 2 of the 5 nights.
+These two ways cost nights while paper has a registered sample open, when the promotion waits for shadow to be healthy on a digest. While none is open, which is every night until [#41](https://github.com/l3a0/ithildin-runtime/issues/41) builds registration, the promotion takes the digest shadow's pin names, as environment rule 1 in [The rules that keep the environments apart](#the-rules-that-keep-the-environments-apart) says, so the first way does not arise. For that case, the replay on GitHub's schedule as it fired loses 2 of the 5 nights under leaving things as they are and under option 2 alike, both to `81b24de5`'s failed publish, as [#691](https://github.com/l3a0/ithildin-runtime/issues/691) works out.
 
-Replaying the 15 merges against when each digest reached shadow's pin, the end of its publish run, gives two counts.
+While a sample is open, replaying the 15 merges against when each digest reached shadow's pin, the end of its publish run, gives two counts.
 
 1. Of the 6 weekday nights from 2026-12-04, when paper's first host files merged in `f01bee48`, to 2026-12-11, 3 lost for certain and 1 possibly. Counted from 2026-11-13, the replay finds 3 more on 2026-12-01 to 2026-12-03, before paper had host files of its own, so those assume a paper VM that did not yet exist.
 2. Of the 5 weekday nights from 2026-12-07 to 2026-12-11, 3 lost for certain.
@@ -507,7 +507,7 @@ The possible loss is `6059fc44`, merged in the evening, which costs 2026-12-04 o
 
 1. `9dc61a1f` merged at 08:51 New York time and reached shadow's pin at 09:08, which costs 2026-12-09.
 2. `8a7f3b70` merged at 10:08 New York time, which costs 2026-12-10.
-3. `81b24de5`'s publish run failed, which costs 2026-12-11. Shadow ran `7aa3482d`'s digest that day while paper's VM, with the bound written, would have held `81b24de5`'s files.
+3. `81b24de5`'s publish run failed, which costs 2026-12-11, and 2026-12-10 as well, which `8a7f3b70` already costs. Shadow ran `7aa3482d`'s digest that day while paper's VM, with the bound written, would have held `81b24de5`'s files.
 
 The replay lets shadow's VM refresh mid-session, which the window's check still allows for shadow. Once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) closes that, a host file merged mid-session waits for shadow's VM apply, so its digest reaches shadow's pin later, and option 4 loses more nights, not fewer.
 
@@ -626,7 +626,7 @@ The first metric is how many of the replayed weekday nights paper's promotion lo
 | 2, ship in the image, with units and code in it | 2 or 3: 2026-12-10, 2026-12-11, possibly 2026-12-09, or 2 on GitHub's schedule as it fired | `81b24de5`, `b486f896` |
 | 2, with each container's confinement kept on the VM | 3 on either schedule, the same as option 4 | `9dc61a1f`, `8a7f3b70`, `81b24de5` |
 
-Under option 4 the replay loses 3 of the 5 weekday nights while a sample is open, even once both changes have landed, so leaving things as they are does not remove the wait once samples open, and a failed publish still costs a night before then.
+Under option 4 the replay loses 3 of the 5 weekday nights while a sample is open, even once both changes have landed, so leaving things as they are does not remove the wait, and a failed publish costs nights before then too.
 
 Option 3 would have lost none of those three, because paper's VM would have applied the host files of the digest the promotion took, on each night its job ran between two runs of the promotion. A night the job does not run between two runs of the promotion pages and is counted. On GitHub's schedule as it fired, the promotion ran only once in the windows of 2026-12-10 and 2026-12-11, at 11:57 and 12:13 UTC, so option 3 would have lost those two nights as well unless something other than that schedule started its second run. Option 3 would have lost a different night, 2026-12-08, because `f0fe6242` changed paper's `vm.tf` at 09:59 New York time, during the session that ran `1e7e4cf3`'s digest. The rule that a launch file differing from `main`'s head stops the apply then holds it, so option 3 loses 1 of the 5 once the promotion's second run starts outside GitHub's schedule, and at least 3 on GitHub's schedule as it fired, more if paper's job also missed the window, since when it would have fired on that schedule is unmeasured.
 
@@ -638,7 +638,7 @@ The second metric separates options 2 and 3: what a compromised image reaches, a
 
 Option 2 with each container's unit and the code that root runs for it in the image is the choice, for three reasons.
 
-1. While a sample is open, it loses 2 or 3 of the 5 nights, and 2 on GitHub's schedule as it fired. Option 3 loses 1 only with a start outside GitHub's schedule, whose credential can exist only 30 days after every job that can reach paper's key checks `main`'s head, and at least 3 until then. Option 4 and option 2 with the confinement kept on the VM each lose 3.
+1. While a sample is open, it loses 2 or 3 of the 5 nights, and 2 on GitHub's schedule as it fired. While none is open, it and leaving things as they are each lose 2, so the night it saves comes once samples open. Option 3 loses 1 only with a start outside GitHub's schedule, whose credential can exist only 30 days after every job that can reach paper's key checks `main`'s head, and at least 3 until then. Option 4 and option 2 with the confinement kept on the VM each lose 3.
 2. It adds no credential, no start, no handover and no check of `main`'s head in every job.
 3. Every environment's host files move with its release in the one step that writes its pin, a rollback and live's hand step included.
 
