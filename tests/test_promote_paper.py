@@ -33,6 +33,7 @@ from ithildinruntime.core import (
     BlobRef,
     DecisionResult,
     ExchangeTime,
+    Halt,
     HaltRecord,
     KeyExists,
     Lease,
@@ -739,7 +740,8 @@ def test_a_holiday_s_run_between_sessions_neither_counts_nor_keeps_the_digest_wa
     tmp_path: Path, days: int
 ) -> None:
     # Healthy sessions on 24 and 28 December, and Christmas's run between them, judged the
-    # given days after the job's usual time on the night of Christmas.
+    # given days after the job's usual time on the night of Christmas: 3 is the first night
+    # both sessions are stored, and 12 the last on which 24 December is inside LOOK_BACK.
     shadow = FolderStore(tmp_path / "holiday")
     eve, monday = date(2026, 12, 24), date(2026, 12, 28)
     write_session(shadow, run=eve.isoformat(), at=_decides(eve, time(18)))
@@ -787,7 +789,7 @@ def test_a_session_whose_every_decision_halted_still_counts_as_a_session(
 
 
 def test_an_early_close_s_run_with_no_decision_is_no_session(tmp_path: Path) -> None:
-    # An early close whose decisions all fell after its close pings through the full day.
+    # An early close whose decisions all fell at or after its close pings through the full day.
     shadow = FolderStore(tmp_path / "half")
     afternoon = tuple(at + timedelta(days=1) for at in holiday_pings(THANKSGIVING)[9:])
     write_holiday(shadow, HALF_DAY, afternoon)
@@ -795,19 +797,31 @@ def test_an_early_close_s_run_with_no_decision_is_no_session(tmp_path: Path) -> 
     assert _healthy(shadow, Checks(), NOW).sessions == {"shadow": (RUN,)}
 
 
+@pytest.mark.parametrize("day", [date(2026, 11, 25), date(2026, 11, 30)])
 def test_a_run_with_no_decision_on_a_full_trading_day_keeps_the_digest_waiting(
-    tmp_path: Path,
+    tmp_path: Path, day: date
 ) -> None:
-    # A release whose calendar or plan builder dropped a trading day's decisions is what
-    # shadow exists to catch, so its run never reads as a holiday's.
+    # A release that dropped a trading day's decisions is what shadow exists to catch, so its
+    # run never reads as a holiday's. Each day sits beside a holiday, a half day or a weekend,
+    # so a check that read the next or the day before would pass it.
     shadow = FolderStore(tmp_path / "open")
-    tuesday = date(2026, 12, 1)
-    write_holiday(
-        shadow, tuesday, tuple(at + timedelta(days=5) for at in holiday_pings(THANKSGIVING))
-    )
+    pings = tuple(at + (day - THANKSGIVING) for at in holiday_pings(THANKSGIVING))
+    write_holiday(shadow, day, pings)
     write_session(shadow)
-    with pytest.raises(promotion.NotYet, match="2026-12-01's plan holds no decision, on a full"):
+    with pytest.raises(promotion.NotYet, match=f"{day}'s plan holds no decision, on a full"):
         _healthy(shadow, Checks(), NOW)
+
+
+def test_a_session_table_the_job_cannot_read_refuses_rather_than_reading_as_a_holiday(
+    world: World, monkeypatch
+) -> None:
+    def unreadable():
+        raise Halt("the session table's bytes do not match its SHA-256")
+
+    monkeypatch.setattr(promotion, "load_sessions", unreadable)
+    write_holiday(world.shadow, THANKSGIVING)
+    assert world.promote() == 1
+    assert world.reports == [Reason.CHECK_FAILED] and _pin(world) is None
 
 
 @pytest.mark.parametrize(

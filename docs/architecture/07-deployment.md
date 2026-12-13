@@ -1317,11 +1317,11 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    A marked decision never counts toward M. Every finished session on the digest in the last 14 days must be healthy, so one unhealthy session holds the digest until the owner's next merge builds a new one, or until that session is more than 14 days old. That window binds while a registered sample is open. While none is open, step 3 reads every run since the deploy.
 
-   A run whose plan holds ping-only entries and no decision is no session, so it counts toward neither N nor M. A weekday market holiday's run is one, and so is an early close's whose decisions all fell after its close. Such a run holds the digest only where one of these fails.
+   A run whose plan holds ping-only entries and no decision is no session, so it counts toward neither N nor M. A weekday market holiday's run is one, and so is an early close's whose decisions all fell at or after its close. Such a run holds the digest only where one of these fails.
 
    - It has no run halt.
    - Its plan and its stop both name the digest.
-   - The session table the promotion job reads holds no session on its date, or an early close, and covers that date. A run with no decision on a full trading day means the release's calendar or plan builder dropped a session, which is what shadow exists to catch.
+   - The session table the promotion job reads holds no session on its date, or an early close, and covers that date. A run with no decision on a full trading day means the release dropped that session's decisions, which is what shadow exists to catch. The job reads its own checkout's table, so a fault in the table that the release shares goes unseen here.
    - healthchecks.io shows its own expected pings received, by the same reading as a session's.
 
    A plan with neither a decision nor a ping-only entry still holds the digest.

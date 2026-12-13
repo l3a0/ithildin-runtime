@@ -40,7 +40,7 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
    A decision counts toward `DECISIONS` when every result the run stored for it lists no
    halt and the comparison matched it.
    A run whose plan holds ping-only entries and no decision is no session, such as a weekday
-   market holiday's run, or an early close's whose decisions all fell after its close. It
+   market holiday's run, or an early close's whose decisions all fell at or after its close. It
    counts toward neither number, and keeps the digest waiting where it has a run halt, its
    plan names another release than its stop, the session table holds a full trading day on
    its date or does not cover that date, or the dead-man check fails on its own expected
@@ -259,14 +259,14 @@ def _is_day(run: str) -> bool:
 
 
 def newest_digest(shadow: BlobStore, deployments: Iterable[str], now: datetime) -> str:
-    """The release of shadow's newest finished session, across every deployment."""
+    """The release of shadow's newest finished run, across every deployment."""
     newest: tuple[str, str] | None = None
     for deployment in deployments:
         for run, stop in _stopped(shadow, deployment, now).items():
             if newest is None or run > newest[0]:
                 newest = (run, stop.release)
     if newest is None:
-        raise NotYet(f"shadow has finished no session since {(now - LOOK_BACK).date()}")
+        raise NotYet(f"shadow has finished no run since {(now - LOOK_BACK).date()}")
     return newest[1]
 
 
@@ -522,8 +522,10 @@ def _session(
 def _no_full_session(where: str, run: str) -> None:
     """`NotYet` unless the session table holds no session on the run's day, or an early close.
 
-    A plan with no decision on a full trading day means the release's calendar or plan
-    builder is wrong, which is what shadow exists to catch, so it never reads as a holiday.
+    A plan with no decision on a full trading day means the release dropped that session's
+    decisions, which is what shadow exists to catch, so it never reads as a holiday. The
+    table is this checkout's, so a fault in the table itself that the release shares goes
+    unseen here.
     """
     table = load_sessions()
     day = date.fromisoformat(run)
