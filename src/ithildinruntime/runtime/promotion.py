@@ -44,7 +44,8 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
    fell at or after its close. It counts toward neither number, and keeps the digest waiting
    where it has a run halt, its plan names another release than its stop, the session table
    holds a full trading day on its date or does not cover that date, or the dead-man check
-   fails on its own expected pings. A plan with neither a decision nor a ping keeps the digest waiting.
+   fails on its own expected pings. A plan with neither a decision nor a ping keeps the digest
+   waiting.
 4. **Whether a block names it**, in shadow's bucket or paper's. A block read that fails
    refuses, rather than reading as no block.
 5. **Whether paper is clear**, which `runtime.ithildin.clearance.hold` reads, because it reads
