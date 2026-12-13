@@ -571,13 +571,11 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         assert phrase in section
     record = section.split("Record with `--drill push-topic --outcome held", 1)[1].split("\n", 1)[0]
     assert "step 5 ended `exit 0`" in record
-    assert "step 5 could not run" in record
-    assert "only got no answer" in record
-    assert "fixed and run again until the step runs" in record
+    # A run that checked nothing is never recorded, so a repeated cause cannot be read two ways.
+    assert "not recorded until a run of step 5 ends `exit 0` or `exit 1`" in record
+    # The lines the step quotes are the lines the check prints.
     for phrase in (
         "the simulator gave no answer",
-        "run the step once more",
-        "`FAILED` again on the same line",
         "`IamUnanswered: Throttling`",
         "`the listing of IAM users answered Throttling`",
     ):
