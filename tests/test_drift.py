@@ -951,3 +951,88 @@ def test_the_drift_role_reads_the_data_buckets_settings_and_refuses_its_objects(
         r for s in statements.values() if s["Effect"] == "Allow" for r in s.get("Resource", [])
     ]
     assert not [r for r in allowed if r.startswith(f"{bucket}/")]
+
+
+NOW = datetime(2026, 12, 14, 20, tzinfo=UTC)
+
+
+def _waited_call(runs: list[dict], jobs: dict[int, list[dict]], fails: bool = False):
+    def call(args, env):
+        if fails:
+            return drift.Done(1, "", "HTTP 502")
+        if args[2].endswith("/jobs?per_page=100"):
+            ran = int(re.search(r"runs/(\d+)/jobs", args[2]).group(1))
+            return drift.Done(0, json.dumps({"jobs": jobs.get(ran, [])}), "")
+        assert "status=completed" in args[2]
+        return drift.Done(0, json.dumps({"workflow_runs": runs}), "")
+
+    return call
+
+
+def _job(name: str, ended: datetime, wait: bool = True, conclusion: str = "success") -> dict:
+    steps = [{"name": drift.WAIT_STEP, "conclusion": "success" if wait else "skipped"}]
+    return {
+        "name": name,
+        "conclusion": conclusion,
+        "completed_at": ended.isoformat().replace("+00:00", "Z"),
+        "steps": steps,
+    }
+
+
+@pytest.mark.parametrize(
+    ("ago", "held"),
+    [(timedelta(hours=1), {"paper-vm"}), (drift.WAIT_HOLD, set())],
+    ids=["within-the-hold", "past-the-hold"],
+)
+def test_a_root_whose_apply_waited_is_held_back_only_within_the_hold(ago, held) -> None:
+    call = _waited_call(
+        [{"id": 2, "event": "push"}],
+        {2: [_job("tofu apply (paper VM)", NOW - ago), _job("tofu apply (paper)", NOW, False)]},
+    )
+    assert drift.waited("paper", call, NOW) == held
+    assert drift.WAIT_HOLD == timedelta(hours=16)
+
+
+def test_a_newer_run_that_applied_settles_an_older_wait_and_a_skipped_job_is_passed_over() -> None:
+    call = _waited_call(
+        [
+            {"id": 3, "event": "push"},
+            {"id": 2, "event": "workflow_dispatch"},
+            {"id": 1, "event": "push"},
+        ],
+        {
+            3: [_job("tofu apply (paper VM)", NOW, conclusion="skipped")],
+            2: [_job("tofu apply (paper VM)", NOW, wait=False)],
+            1: [_job("tofu apply (paper VM)", NOW)],
+        },
+    )
+    assert drift.waited("paper", call, NOW) == set()
+    skipped_only = _waited_call(
+        [{"id": 3, "event": "push"}, {"id": 1, "event": "push"}],
+        {
+            3: [_job("tofu apply (paper VM)", NOW, conclusion="skipped")],
+            1: [_job("tofu apply (paper VM)", NOW - timedelta(hours=2))],
+        },
+    )
+    assert drift.waited("paper", skipped_only, NOW) == {"paper-vm"}
+
+
+def test_a_pull_request_run_never_holds_a_root_back() -> None:
+    call = _waited_call(
+        [{"id": 2, "event": "pull_request"}], {2: [_job("tofu apply (shadow)", NOW)]}
+    )
+    assert drift.waited("shadow", call, NOW) == set()
+
+
+def test_a_failed_read_of_the_finished_runs_is_no_result() -> None:
+    with pytest.raises(drift.NoResult):
+        drift.waited("shadow", _waited_call([], {}, fails=True), NOW)
+
+
+def test_a_waited_apply_pages_no_one_within_the_hold(tmp_path, monkeypatch) -> None:
+    fake = Fake(plans={"shadow": _changed()})
+    monkeypatch.setattr(drift, "waited", lambda environment, call: {"shadow"})
+    outcome = _check("shadow", fake, tmp_path)
+    assert outcome.status == drift.PASS
+    assert fake.metrics == {"Differences": 0, "Ran": 1}
+    assert any("waits for the next window between sessions" in line for line in fake.report)

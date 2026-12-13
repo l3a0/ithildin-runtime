@@ -1834,7 +1834,8 @@ def test_a_vm_job_that_waits_for_the_owner_refuses_and_names_it(
     _refused(
         world,
         capsys,
-        "run 2's tofu apply (paper VM) job, attempt 1, which waits for the owner's approval",
+        "run 2's tofu apply (paper VM) job, attempt 1,"
+        " which waits on a protection rule of the `paper-vm` environment",
     )
 
 
@@ -2179,7 +2180,7 @@ def test_the_newest_waiting_and_running_jobs_are_the_ones_named(
         (_infra_run(2, d), [GATE_PASSED, _vm("waiting")]),
         (_infra_run(1, repo.first), PASSED),
     )
-    # A job queued behind one that waits for approval waits on the owner, and the line says so.
+    # A job queued behind one that waits on a protection rule waits on it too, and the line says so.
     _waits(
         world,
         capsys,
@@ -2376,7 +2377,7 @@ def test_main_s_history_is_read_from_the_head_the_run_checked_out(
     _refused(world, capsys, f"ran on {d}, not on main's history")
 
 
-def test_a_wait_behind_approval_names_the_waiting_job_past_a_newer_failed_one(
+def test_a_wait_behind_a_protection_rule_names_the_waiting_job_past_a_newer_failed_one(
     world: World, repo: Repo, capsys
 ) -> None:
     d = repo.commit({"host/paper/ithildin-session.service": "session, changed\n"})

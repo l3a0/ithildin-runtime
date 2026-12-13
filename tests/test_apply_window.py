@@ -207,7 +207,8 @@ def test_a_plan_that_touches_nothing_that_waits_passes_without_reading_the_store
 def test_an_apply_during_an_open_session_waits_for_the_next_window() -> None:
     code, said = _main(Store({PLAN: _plan_blob()}), "2026-12-08T16:00:00")
     assert code == window.WAIT == 75
-    assert "so it changes nothing now and runs again in the next window" in said
+    assert "so it changes nothing now. A job of infra.yml runs again in the next window" in said
+    assert "an apply run by hand is run again by hand then" in said
     assert (
         f"::warning::the session shadow {DAY} counts as open until 2026-12-08T23:00:00+00:00"
         in said
@@ -403,6 +404,23 @@ def test_an_apply_whose_next_start_cannot_be_worked_out_is_refused() -> None:
     now = datetime(past.year, past.month, past.day, 12, tzinfo=UTC)
     reasons = window.outside(Store(), clock, ("shadow",), now, BOUND)
     assert any(r.startswith("the next start cannot be worked out") for r in reasons)
+
+
+def test_a_next_start_past_the_session_table_is_a_fault_and_fails_the_job() -> None:
+    # The evening of the table's last session: every session it holds has closed, and only
+    # the next start cannot be worked out. That is a missing input, so the job fails with
+    # exit 1 rather than waiting with 75, which would read as green and never page.
+    clock = _clock()
+    last = clock.sessions.last
+    now = datetime(last.year, last.month, last.day, 23, 59, tzinfo=UTC)
+    faults: list[str] = []
+    reasons = window.outside(Store(), clock, ("shadow",), now, BOUND, faults=faults)
+    assert reasons == faults
+    assert len(faults) == 1 and faults[0].startswith("the next start cannot be worked out")
+    code, said = _main(Store(), now.isoformat())
+    assert code == 1
+    assert "::error::" in said and "the next start cannot be worked out" in said
+    assert "::warning::" not in said
 
 
 @pytest.mark.parametrize("plan", ["", "not json", "[]"])
@@ -683,11 +701,7 @@ def test_each_apply_job_checks_the_store_and_the_window_after_the_plan_and_again
         assert 'if [ "$DURING" = true ]; then set -- "$@" --during-session fi fi' in run
         # Exit 75 is a shut window on what the check read: the step records it and passes,
         # and every other exit is the step's own.
-        assert run.endswith(
-            f'code=0 {show} | python3 infra/ci/apply_window.py "$@" || code=$? '
-            'if [ "$code" = 75 ]; then echo "wait=true" >> "$GITHUB_OUTPUT" code=0 fi '
-            'exit "$code"'
-        )
+        assert f'{show} | python3 infra/ci/apply_window.py "$@"' in run
         assert "${{" not in step["run"]
     assert (_one(steps, first)["id"], _one(steps, second)["id"]) == ("window", "window_again")
     for name in (stores, first, second):
@@ -809,3 +823,61 @@ def test_with_no_bound_and_no_override_the_refusal_names_the_next_start() -> Non
     code, said = _main(closed, "2026-12-09T02:00:00", argv=ON_SHADOW, bound=None)
     assert code == 1
     assert "the next start is 2026-12-09T14:00:00+00:00" in said
+
+
+def _run_window_step(tmp_path: Path, shown: int, checked: int) -> tuple[int, str]:
+    """Run paper's first window check under bash, with tofu and the check stood in for."""
+    step = _one(_steps("apply-paper"), "Check the window between sessions")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "tofu").write_text(f"#!/bin/bash\necho '{{}}'\nexit {shown}\n")
+    (bin_ / "python3").write_text(f"#!/bin/bash\ncat > /dev/null\nexit {checked}\n")
+    for tool in ("tofu", "python3"):
+        (bin_ / tool).chmod(0o755)
+    output = tmp_path / "output"
+    output.write_text("")
+    done = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
+        env={
+            "PATH": f"{bin_}:/usr/bin:/bin",
+            "GITHUB_OUTPUT": str(output),
+            "RUNNER_TEMP": str(tmp_path),
+            "OVERRIDE": "",
+            "DURING": "false",
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return done.returncode, output.read_text()
+
+
+@pytest.mark.parametrize(
+    ("shown", "checked", "code", "output"),
+    [
+        (0, 0, 0, ""),
+        (0, 75, 0, "wait=true\n"),
+        (0, 1, 1, ""),
+        (1, 75, 1, ""),
+        (1, 0, 1, ""),
+        (0, 2, 2, ""),
+    ],
+    ids=["inside", "waits", "refused", "failed-show-and-shut", "failed-show", "other-exit"],
+)
+def test_the_window_step_waits_only_on_75_after_a_plan_shown_in_full(
+    tmp_path: Path, shown, checked, code, output
+) -> None:
+    assert _run_window_step(tmp_path, shown, checked) == (code, output)
+
+
+def test_every_window_step_runs_the_same_shell() -> None:
+    def shell(job: str, name: str) -> str:
+        run = _one(_steps(job), name)["run"]
+        for env, root in (("shadow", "shadow"), ("paper-vm", "paper/vm"), ("paper", "paper")):
+            run = run.replace(f"infra/{root} ", "infra/X ").replace(f"{env}.tfplan", "X.tfplan")
+            run = run.replace(f"--environment {env.split('-')[0]}", "--environment X")
+        return run
+
+    names = ("Check the window between sessions", "Check the window between sessions again")
+    runs = {shell(job, name) for job, *_ in JOBS for name in names}
+    assert len(runs) == 1

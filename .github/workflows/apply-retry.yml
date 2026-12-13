@@ -4,16 +4,29 @@
 # the next start is within its bound, changes nothing and passes at its `Wait for the next
 # window` step. This job runs infra/ci/apply_retry.py every hour, which re-runs that job, or
 # dispatches infra.yml from main, once the host's timers say the window is open and no run of
-# infra.yml on main is unfinished. The apply's own checks still read the session records
-# before it changes anything, and paper's VM job still waits for the owner's approval.
+# infra.yml on main is unfinished. Once a re-run of shadow's apply has passed, it also re-runs
+# the push's shadow deploy in publish.yml, which refused while the apply waited. The apply's
+# own checks still read the session records before it changes anything.
 # docs/architecture/07-deployment.md's "What a refused apply does" says why.
 #
 # The schedule only asks. The window comes from the host's timers, never from this line, so a
 # change of daylight saving time or a half day moves nothing here. GitHub delays or drops a
 # scheduled run under load, and the next hour's run catches what one missed.
 #
-# The job holds no AWS credential. Its token may re-run and dispatch workflows, which is what
-# it does, and reads nothing else.
+# The job holds no AWS credential. Its token's `actions: write` is the narrowest scope that
+# re-runs a job or dispatches a workflow, and it reaches more than those two. The script
+# re-runs, dispatches and reads, and nothing else, but anything that ran with this token could
+# also:
+#
+# 1. cancel any run of any workflow here, an apply included;
+# 2. delete a run and its logs;
+# 3. turn a workflow off or on, such as drift.yml;
+# 4. delete caches and artifacts;
+# 5. dispatch any workflow on any branch.
+#
+# A job of infra.yml run from another branch still cannot assume an apply role, whose trust
+# names main. So the price is what an attacker who took over this job could stop or hide, not
+# what it could change in AWS. The job runs only code checked in on main, with no input.
 
 name: Apply retry
 

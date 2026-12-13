@@ -61,7 +61,7 @@ MAIN_CONDITIONS = {
     "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
     " && github.ref == 'refs/heads/main'",
     # Paper's VM job, which runs only where the unprivileged job before it says the push
-    # changes a file paper's VM reads, so it asks the owner's approval only then.
+    # changes a file paper's VM reads, so it runs only then.
     "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
     " && github.ref == 'refs/heads/main'"
     " && needs.paper-vm-inputs.outputs.changed == 'true'",

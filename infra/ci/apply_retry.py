@@ -8,9 +8,9 @@ docs/architecture/07-deployment.md's "What a refused apply does" says. Each run 
 things, and stops at the first that leaves nothing to do.
 
 1. **No `Infra` run is unfinished.** It reads the newest `RUNS_READ` push and dispatch runs of
-   infra.yml on `main`. While any has not finished, such as one whose paper VM job waits for
-   the owner's approval, it starts nothing, because the apply jobs take turns in their
-   concurrency groups and that run may yet apply.
+   infra.yml on `main`. While any has not finished, such as one still applying, it starts
+   nothing, because the apply jobs take turns in their concurrency groups and that run may
+   yet apply.
 2. **A job waits for the window.** For each apply job that checks the window, it takes the
    newest of those runs where the job ran, and the job waits where it ran its
    `Wait for the next window` step in that run's latest attempt.
@@ -19,14 +19,20 @@ things, and stops at the first that leaves nothing to do.
    read, so a weekday counts as in session from the start timer's firing until half an hour
    past the stop timer's. This job holds no AWS credential, and the apply's own checks still
    read the session records before it changes anything.
-4. **It starts one run.** Where every waiting job sits in one run whose commit is `main`'s
-   head, it re-runs the first of them, alone, in that run, so the push's own run is the one
+4. **It starts one run.** Where a waiting job sits in the run whose commit is `main`'s head,
+   it re-runs the first of them, alone, in that run, so the push's own run is the one
    that passes, which scripts/deploy_shadow.py and scripts/promote_paper.py read. The next
    hour re-runs the next. Otherwise it dispatches a run of infra.yml from `main`, which
    applies `main`'s head and so carries every earlier change, with `paper_vm` set only where
-   paper's VM job waits, so a run that only shadow's or paper's apply needs asks the owner
-   for no approval. Paper's VM job of either waits for the owner's approval in `paper-vm` as
-   every run of it does.
+   paper's VM job waits, so a run that only shadow's or paper's apply needs leaves paper's VM
+   alone. Where any job waits in `main`'s head's run, that one goes first, and a wait in an
+   older run is dispatched for in a later hour.
+
+Where no job waits, it re-runs the shadow deploy of `main`'s head once, if publish.yml's
+`deploy` job failed before the push's shadow apply last passed, because scripts/deploy_shadow.py
+refuses while that apply waits and nothing else starts it again. After every start it waits up
+to `SETTLE` seconds until GitHub shows the run it started, so the next hour's run finds it
+busy rather than starting a second.
 
 A read of GitHub that fails, a timer it cannot read, or a start GitHub refuses exits 1, so the
 job fails and GitHub tells the owner. Standard library only, so the workflow runs it with the
@@ -41,6 +47,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -66,6 +73,14 @@ PAPER_VM = "tofu apply (paper VM)"
 # this waits for nothing it can find.
 RUNS_READ = 50
 EVENTS = ("push", "workflow_dispatch")
+# The workflow and job that deploy a push's image to shadow, once its shadow apply passed.
+PUBLISH = "publish.yml"
+DEPLOY_JOB = "deploy"
+SHADOW = "tofu apply (shadow)"
+# How long, in seconds, it waits after a start for GitHub to show the run unfinished, and how
+# often it looks, so the next hour's run, which reads the runs first, finds it busy.
+SETTLE = 120
+SETTLE_EVERY = 10
 
 Call = Callable[[list[str]], subprocess.CompletedProcess]
 
@@ -162,6 +177,95 @@ def waiting(call: Call, repo: str, newest: Sequence[Mapping]) -> dict[str, tuple
     return found
 
 
+def main_head(call: Call, repo: str) -> str:
+    head = _api(call, f"repos/{repo}/git/ref/heads/main")
+    head = head.get("object", {}).get("sha") if isinstance(head, Mapping) else None
+    if not isinstance(head, str) or not head:
+        raise Failed("GitHub named no head of main")
+    return head
+
+
+def unfinished(call: Call, repo: str, run_id: Any) -> bool:
+    found = _api(call, f"repos/{repo}/actions/runs/{run_id}")
+    if not isinstance(found, Mapping):
+        raise Failed(f"GitHub's answer on run {run_id} cannot be read")
+    return found.get("status") != "completed"
+
+
+def dispatched(call: Call, repo: str, asked: datetime) -> bool:
+    """Whether GitHub lists a dispatch run of infra.yml on main created since `asked`."""
+    since = asked.timestamp() - 5
+    for run in runs(call, repo):
+        made = run.get("created_at")
+        if run.get("event") == "workflow_dispatch" and isinstance(made, str):
+            if datetime.fromisoformat(made.replace("Z", "+00:00")).timestamp() >= since:
+                return True
+    return False
+
+
+def settle(
+    call: Call, repo: str, shown: Callable[[], bool], sleep: Callable[[float], None]
+) -> None:
+    """Wait until GitHub shows the run a start made, so the next run of this finds it busy."""
+    for _ in range(SETTLE // SETTLE_EVERY):
+        if shown():
+            return
+        sleep(SETTLE_EVERY)
+    if not shown():
+        raise Failed(f"GitHub showed no run of the start within {SETTLE} seconds")
+
+
+def follow_deploy(
+    call: Call, repo: str, newest: Sequence[Mapping], out, sleep: Callable[[float], None]
+) -> int:
+    """Re-run the shadow deploy of main's head that failed before its shadow apply passed.
+
+    publish.yml's `deploy` job refuses where the push's shadow apply waited for the window.
+    Once a re-run of that apply has passed, the deploy failed only for that, so it runs again
+    once. A deploy that ended after the apply passed failed for something else, and stays.
+    """
+    head = main_head(call, repo)
+    infra_run = next(
+        (r for r in newest if r.get("event") == "push" and r.get("head_sha") == head), None
+    )
+    if infra_run is None:
+        return 0
+    shadow = next((j for j in jobs(call, repo, infra_run) if j.get("name") == SHADOW), None)
+    if shadow is None or shadow.get("conclusion") != "success" or wait_for_checks.deferred(shadow):
+        return 0
+    found = _api(call, f"repos/{repo}/actions/workflows/{PUBLISH}/runs?branch=main&per_page=20")
+    listed = found.get("workflow_runs") if isinstance(found, Mapping) else None
+    if not isinstance(listed, list):
+        raise Failed(f"GitHub's answer holds no list of {PUBLISH}'s runs")
+    published = next(
+        (
+            r
+            for r in listed
+            if isinstance(r, Mapping)
+            and r.get("event") == "push"
+            and r.get("head_branch") == "main"
+            and r.get("head_sha") == head
+            and r.get("path") == f".github/workflows/{PUBLISH}"
+        ),
+        None,
+    )
+    if published is None or published.get("status") != "completed":
+        return 0
+    deploy = next((j for j in jobs(call, repo, published) if j.get("name") == DEPLOY_JOB), None)
+    if deploy is None or deploy.get("conclusion") != "failure":
+        return 0
+    if str(deploy.get("completed_at") or "") >= str(shadow.get("completed_at") or ""):
+        return 0
+    _api(call, "--method", "POST", f"repos/{repo}/actions/jobs/{deploy['id']}/rerun")
+    print(
+        f"re-ran run {published['id']}'s {DEPLOY_JOB} job, which failed before main's head's "
+        "shadow apply passed",
+        file=out,
+    )
+    settle(call, repo, lambda: unfinished(call, repo, published["id"]), sleep)
+    return 0
+
+
 def main(
     argv: Sequence[str],
     *,
@@ -169,6 +273,7 @@ def main(
     now: datetime | None = None,
     root: Path = ROOT,
     out=sys.stdout,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> int:
     (repo,) = argv
     now = now or datetime.now(UTC)
@@ -185,7 +290,7 @@ def main(
         found = waiting(call, repo, newest)
         if not found:
             print("no apply waits for the window between sessions", file=out)
-            return 0
+            return follow_deploy(call, repo, newest, out, sleep)
         for name, (run, _) in found.items():
             print(f"run {run['id']}'s {name} job waits for the window between sessions", file=out)
         for environment in sorted({JOBS[name] for name in found}):
@@ -203,15 +308,13 @@ def main(
                 for reason in reasons:
                     print(reason, file=out)
                 return 0
-        head = _api(call, f"repos/{repo}/git/ref/heads/main")
-        head = head.get("object", {}).get("sha") if isinstance(head, Mapping) else None
-        if not isinstance(head, str) or not head:
-            raise Failed("GitHub named no head of main")
-        held = {run["id"] for run, _ in found.values()}
-        first, (run, job) = next(iter(found.items()))
-        if len(held) == 1 and run.get("head_sha") == head:
+        head = main_head(call, repo)
+        in_head = [(name, pair) for name, pair in found.items() if pair[0].get("head_sha") == head]
+        if in_head:
+            first, (run, job) = in_head[0]
             _api(call, "--method", "POST", f"repos/{repo}/actions/jobs/{job['id']}/rerun")
             print(f"re-ran run {run['id']}'s {first} job, whose commit is main's head", file=out)
+            settle(call, repo, lambda: unfinished(call, repo, run["id"]), sleep)
             return 0
         paper_vm = "true" if PAPER_VM in found else "false"
         _api(
@@ -225,6 +328,7 @@ def main(
             f"inputs[paper_vm]={paper_vm}",
         )
         print(f"dispatched {WORKFLOW} from main, with paper_vm={paper_vm}", file=out)
+        settle(call, repo, lambda: dispatched(call, repo, now), sleep)
         return 0
     except Failed as error:
         print(f"::error::{error}", file=out)

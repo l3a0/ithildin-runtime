@@ -1,4 +1,4 @@
-"""Whether a push asks the owner to approve paper's VM job, `infra/ci/paper_vm_inputs.py`."""
+"""Whether a push runs paper's VM job, `infra/ci/paper_vm_inputs.py`."""
 
 from __future__ import annotations
 

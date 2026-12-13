@@ -8,7 +8,10 @@ write only its own report and its two metrics. A run does five things.
    `main` is still to apply: a root whose apply job in that run has not completed, waiting
    for approval or not yet started included. A difference in such a root is the apply's own
    work, so it is reported in the account and pages no one. No workflow applies a bootstrap
-   or a bucket root, so a run of `infra.yml` never holds back a difference in one.
+   or a bucket root, so a run of `infra.yml` never holds back a difference in one. A root
+   whose newest apply job in a finished run ended on `Wait for the next window` is held
+   back the same way for `WAIT_HOLD` after it waited, since infra/ci/apply_retry.py runs it
+   again in the window. Past that it pages, as a change that did not roll out.
 2. For each root the environment's state bucket holds a key for, it initialises the root
    against that key and plans with `-lock=false`, so it never writes state or a lock file.
    A lock file younger than `LOCK_AGE` holds back that root's differences the same way, as
@@ -200,6 +203,15 @@ APPLY_JOBS = {
 
 # The statuses of a workflow run that has not finished, as GitHub's API names them.
 UNFINISHED = ("in_progress", "queued", "waiting", "requested", "pending")
+# The step an apply job ends on when infra/ci/apply_window.py found the window shut, and how
+# long after such a job ended its root's difference still pages no one. The window between
+# sessions is shut at most 13 hours on a weekday, from 05:00 to 18:00 New York time, and
+# infra/ci/apply_retry.py runs once an hour once it opens, so 16 hours covers the wait and
+# two retries. Past it the difference pages, as a change that did not roll out.
+WAIT_STEP = "Wait for the next window"
+WAIT_HOLD = timedelta(hours=16)
+# How many of infra.yml's finished runs on main the check reads for a job that waited.
+FINISHED_READ = 30
 
 
 class Done(NamedTuple):
@@ -276,6 +288,65 @@ def applying(environment: str, call: Run = run) -> set[str]:
                 for name, root in APPLY_JOBS[environment].items()
                 if state.get(name) != "completed"
             }
+    return roots
+
+
+def waited(environment: str, call: Run = run, now: datetime | None = None) -> set[str]:
+    """The environment's roots whose newest apply job waited for the window, within the hold.
+
+    It reads infra.yml's newest finished push and dispatch runs on main, and for each apply
+    job of the environment takes the newest run where the job ran. A job that ended on
+    `WAIT_STEP` less than `WAIT_HOLD` ago holds its root back, as an apply in flight does.
+    """
+    now = now or datetime.now(UTC)
+    done = call(
+        [
+            "gh",
+            "api",
+            "repos/{owner}/{repo}/actions/workflows/infra.yml/runs"
+            f"?branch=main&status=completed&per_page={FINISHED_READ}",
+        ],
+        None,
+    )
+    if done.returncode != 0:
+        raise NoResult(
+            f"GitHub's runs of infra.yml could not be read, {code(done.stderr)}", done.stderr
+        )
+    finished = [
+        r
+        for r in json.loads(done.stdout).get("workflow_runs", [])
+        if r.get("event") in ("push", "workflow_dispatch")
+    ]
+    roots: set[str] = set()
+    pending = dict(APPLY_JOBS[environment])
+    for workflow_run in finished:
+        if not pending:
+            break
+        jobs = call(
+            [
+                "gh",
+                "api",
+                f"repos/{{owner}}/{{repo}}/actions/runs/{workflow_run['id']}/jobs?per_page=100",
+            ],
+            None,
+        )
+        if jobs.returncode != 0:
+            raise NoResult(
+                f"the jobs of a finished run of infra.yml could not be read, {code(jobs.stderr)}",
+                jobs.stderr,
+            )
+        for job in json.loads(jobs.stdout).get("jobs", []):
+            root = pending.get(job.get("name"))
+            if root is None or job.get("conclusion") == "skipped":
+                continue
+            del pending[job["name"]]
+            wait = any(
+                step.get("name") == WAIT_STEP and step.get("conclusion") == "success"
+                for step in job.get("steps") or []
+            )
+            ended = datetime.fromisoformat(job.get("completed_at") or "1970-01-01T00:00:00Z")
+            if wait and now - ended < WAIT_HOLD:
+                roots.add(root)
     return roots
 
 
@@ -484,6 +555,13 @@ def check(environment: str, given: Mapping[str, str], scratch: Path, call: Run =
                 f"An apply of {', '.join(sorted(in_flight))} is unfinished, "
                 "so a difference there pages no one."
             )
+        held = waited(environment, call) - in_flight
+        if held:
+            lines.append(
+                f"An apply of {', '.join(sorted(held))} waits for the next window between "
+                f"sessions, so a difference there pages no one for {WAIT_HOLD} after it waited."
+            )
+            in_flight |= held
         commit = host_commit(environment, call) if environment in HOST_FILES else ""
     except UNREADABLE:
         failed = "GitHub's answer on the runs of infra.yml could not be read"

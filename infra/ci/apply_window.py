@@ -496,8 +496,9 @@ def main(
         # changes nothing, and infra/ci/apply_retry.py runs it again in the next window.
         print(
             f"::warning::the apply touches what waits for the window between sessions on "
-            f"{args.environment}, so it changes nothing now and runs again in the next window, "
-            'as docs/architecture/07-deployment.md\'s "What a refused apply does" says',
+            f"{args.environment}, so it changes nothing now. A job of infra.yml runs again in the "
+            "next window with no one starting it, and an apply run by hand is run again by hand "
+            'then, as docs/architecture/07-deployment.md\'s "What a refused apply does" says',
             file=stdout,
         )
         for found in reasons:

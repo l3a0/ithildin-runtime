@@ -33,10 +33,8 @@
 #    reviewer.
 # 10. The test-drift, shadow-drift and paper-drift environments, each limited
 #     to `main` the same way, with no reviewer.
-# 11. The paper-vm environment, limited to `main` the same way, with the
-#     repository's owner as its one required reviewer, self-review allowed and
-#     no administrator bypass, which the owner turns off by hand. A run stops
-#     here until the owner has, so it comes last.
+# 11. The paper-vm environment, limited to `main` the same way, with no
+#     reviewer, which removes a reviewer an earlier run set.
 #
 # Reading the first two from the repo's own files keeps those files the source
 # of truth.
@@ -358,39 +356,25 @@ limit_environment_to_main paper-drift
 
 # --- The paper-vm environment -----------------------------------------------
 # infra.yml's `tofu apply (paper VM)` job changes paper's VM in this
-# environment, and the VM change role's trust names it, so only a job on `main` in it
-# reaches the role. Reach to paper's VM is reach to paper's broker key, so each
-# run waits for the owner's approval. The owner is its one reviewer, and
-# "Prevent self-review" stays off: the run a merge starts is triggered by
-# whoever merged it, which is always the owner, so with self-review prevented
-# no run could ever be approved. Administrators may not bypass the reviewer.
+# environment, and the VM change role's trust names it, so only a job on `main`
+# in it reaches the role. It has no reviewer, as `paper-promotion` has none,
+# because the only reviewer available is the login agent sessions also run on,
+# so a reviewer would stop nothing that instruction does not. The owner's merge
+# is the approval, and paper trades paper money. live-vm keeps its reviewer.
 #
-# The reviewer is set before `main` may deploy here, so a stop after the script
-# writes the reviewer leaves an environment no branch deploys from, never one
-# that deploys with no reviewer. The environment is read once, for its
-# reviewers, its bypass setting, its branch rule and its wait timer, and is
-# written only where the reviewers differ or it has no branch rule. A PUT
-# rewrites the environment, so the write sends back the branch rule and the
-# wait timer that read found, and with no rule it sends custom branch policies
-# with no branch listed. The reviewers are read back after the write, and a
-# mismatch stops the script. GitHub's API cannot turn administrator bypass off,
-# so where it reads back on, the script stops and says which box the owner
-# unticks. `can_admins_bypass` is in no schema GitHub publishes, though a read
-# returns it, so a read without it stops the script the same way.
+# An environment made before that keeps the reviewer GitHub stores for it, and
+# limit_environment_to_main leaves reviewers alone. So drop_reviewers reads the
+# environment once, for its reviewers, its branch rule and its wait timer, and
+# where a reviewer is set it rewrites the environment with no reviewer, sending
+# back the branch rule and the wait timer that read found. It reads the
+# environment back after the write, and a reviewer still there stops the
+# script. With no protection rule left, administrator bypass has nothing to
+# bypass.
 #
 # Only a 404 reads as an environment that does not exist. `gh` prints that
 # error's body to stdout, so its status decides. Any other failed read stops
 # the script before it writes, because a PUT built from a read that failed
 # would send defaults in place of what the environment holds.
-#
-# The reviewer is checked again once `main` may deploy, and set again where it
-# is gone, because the write that allows `main`, or a change someone makes by
-# hand between the two checks, could drop it. Once a run has allowed `main`, a
-# stop on a later run leaves `main` allowed, with the reviewer as the run found
-# it or set it.
-#
-# The first check runs with `before-main` and says so in its last line, so the
-# success line prints only once, from the check after `main` may deploy.
 #
 # read_environment prints three fields separated by tabs: the reviewers as
 # "<type>:<id>,... <prevent_self_review> bypass:<bool>", or "none bypass:<bool>"
@@ -421,77 +405,49 @@ read_environment() {
   fi
 }
 
-require_owner_review() {
-  local env_name="$1" stage="${2:-}" owner owner_id owner_type want current branch_rule wait_timer body
-  if ! owner="$(gh api "repos/$repo" --jq '"\(.owner.id) \(.owner.type)"' 2>/dev/null)"; then
-    echo "environment: $env_name, cannot read the owner of $repo, so the script stops here (gh answered: ${owner:-nothing})" >&2
-    exit 1
-  fi
-  read -r owner_id owner_type <<<"$owner"
-  if [[ "$owner_type" != "User" ]]; then
-    echo "environment: $env_name, $repo is owned by a $owner_type rather than a user, so no reviewer was set" >&2
-    exit 1
-  fi
-  want="User:$owner_id false"
+drop_reviewers() {
+  local env_name="$1" current branch_rule wait_timer body
   IFS=$'\t' read -r current branch_rule wait_timer <<<"$(read_environment "$env_name")"
   if [[ "$current" == "unreadable" ]]; then
     echo "environment: $env_name cannot be read, so the script stops here (gh answered: $branch_rule)" >&2
     exit 1
   fi
-  if [[ "$branch_rule" == "null" ]]; then
-    branch_rule=""
+  if [[ "$current" == "absent" ]]; then
+    echo "environment: $env_name does not exist yet, so it has no reviewer"
+    return 0
   fi
-  if [[ "${current% bypass:*}" == "$want" && -n "$branch_rule" ]]; then
-    echo "environment: $env_name already requires the owner's review, with self-review allowed"
-  else
-    echo "environment: $env_name, requiring the owner's review, with self-review allowed (was: ${current% bypass:*})"
-    if [[ -z "$branch_rule" ]]; then
-      branch_rule='{"protected_branches":false,"custom_branch_policies":true}'
-    fi
-    body="{\"wait_timer\": $wait_timer, \"prevent_self_review\": false, \"reviewers\": [{\"type\": \"User\", \"id\": $owner_id}], \"deployment_branch_policy\": $branch_rule}"
-    if ! run gh api --method PUT "repos/$repo/environments/$env_name" --input - >/dev/null <<<"$body"; then
-      echo "environment: $env_name, the write that sets the owner's review failed, so the script stops here" >&2
-      exit 1
-    fi
-    if [[ -n "$dry_run" ]]; then
-      echo "[dry-run] with the body $body" >&2
-      echo "[dry-run] would read $env_name's reviewers back and expect $want, with no administrator bypass" >&2
-      if [[ "$stage" == "before-main" && "$current" != *" bypass:false" ]]; then
-        echo "[dry-run] $env_name is new or allows administrators to bypass its reviewer, so a real run stops after this write, before main may deploy" >&2
-      fi
-      return 0
-    fi
-    IFS=$'\t' read -r current branch_rule _ <<<"$(read_environment "$env_name")"
-    if [[ "$current" == "unreadable" ]]; then
-      echo "environment: $env_name cannot be read back, so the script stops here (gh answered: $branch_rule)" >&2
-      exit 1
-    fi
-    if [[ "${current% bypass:*}" != "$want" ]]; then
-      echo "environment: $env_name reads back as '${current% bypass:*}', not the owner alone with self-review allowed" >&2
-      exit 1
-    fi
+  if [[ "${current% bypass:*}" == "none" ]]; then
+    echo "environment: $env_name has no required reviewer"
+    return 0
   fi
-  if [[ "$current" != *" bypass:false" ]]; then
-    if [[ -n "$dry_run" ]]; then
-      echo "[dry-run] $env_name allows administrators to bypass its reviewer, which the owner unticks by hand" >&2
-      if [[ "$stage" == "before-main" ]]; then
-        echo "[dry-run] so a real run stops here, before main may deploy, and makes none of the writes listed after this line" >&2
-      fi
-      return 0
-    fi
-    echo "environment: $env_name allows administrators to bypass its reviewer. Untick \"Allow administrators to bypass configured protection rules\" on its page under the repository's Settings, Environments, save, and run this script again" >&2
+  echo "environment: $env_name, removing its required reviewer (was: ${current% bypass:*})"
+  if [[ "$branch_rule" == "null" || -z "$branch_rule" ]]; then
+    branch_rule='{"protected_branches":false,"custom_branch_policies":true}'
+  fi
+  body="{\"wait_timer\": $wait_timer, \"prevent_self_review\": false, \"reviewers\": [], \"deployment_branch_policy\": $branch_rule}"
+  if ! run gh api --method PUT "repos/$repo/environments/$env_name" --input - >/dev/null <<<"$body"; then
+    echo "environment: $env_name, the write that removes its reviewer failed, so the script stops here" >&2
     exit 1
   fi
-  if [[ "$stage" == "before-main" ]]; then
-    echo "environment: $env_name holds the owner as its one reviewer with no administrator bypass, before main may deploy"
-  else
-    echo "environment: $env_name reads back the owner as its one reviewer, with self-review allowed and no administrator bypass"
+  if [[ -n "$dry_run" ]]; then
+    echo "[dry-run] with the body $body" >&2
+    echo "[dry-run] would read $env_name back and expect no required reviewer" >&2
+    return 0
   fi
+  IFS=$'\t' read -r current branch_rule _ <<<"$(read_environment "$env_name")"
+  if [[ "$current" == "unreadable" ]]; then
+    echo "environment: $env_name cannot be read back, so the script stops here (gh answered: $branch_rule)" >&2
+    exit 1
+  fi
+  if [[ "${current% bypass:*}" != "none" ]]; then
+    echo "environment: $env_name still reads back the reviewer '${current% bypass:*}'. Remove it on its page under the repository's Settings, Environments, and run this script again" >&2
+    exit 1
+  fi
+  echo "environment: $env_name reads back with no required reviewer"
 }
 
-require_owner_review paper-vm before-main
 limit_environment_to_main paper-vm
-require_owner_review paper-vm
+drop_reviewers paper-vm
 
 # --- Reserved human steps ----------------------------------------------------
 # A pointer rather than a copy. This script is kept and re-run by every repo

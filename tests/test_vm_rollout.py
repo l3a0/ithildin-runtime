@@ -1362,7 +1362,11 @@ def test_papers_vm_job_runs_shadows_rollout_steps_with_papers_names() -> None:
         s
         for s in JOB["steps"][names.index("Initialise") :]
         if s.get("name")
-        != "Refuse a plan that removes or disables a queue, rule, target or queue policy"
+        not in (
+            "Refuse a plan that removes or disables a queue, rule, target or queue policy",
+            # Paper's VM job reads main's head on every run, earlier, as HEAD_STEP below.
+            "Refuse a re-run that is not main's head",
+        )
     ]
 
     def as_paper(value: object) -> object:
@@ -1379,7 +1383,7 @@ def test_papers_vm_job_runs_shadows_rollout_steps_with_papers_names() -> None:
     assert not any("shadow" in json.dumps(s).lower() for s in PAPER_JOB["steps"])
 
 
-def test_papers_vm_job_waits_for_the_owner_and_asks_only_when_the_push_reaches_the_vm() -> None:
+def test_papers_vm_job_runs_in_paper_vm_only_when_the_push_reaches_the_vm() -> None:
     assert PAPER_JOB["name"] == "tofu apply (paper VM)"
     assert PAPER_JOB["environment"] == "paper-vm"
     assert PAPER_JOB["concurrency"] == {"group": "infra-paper-vm", "cancel-in-progress": False}
@@ -1423,7 +1427,7 @@ def test_a_run_of_mains_head_goes_on(tmp_path: Path) -> None:
     assert run_head_step(tmp_path, "a" * 40 + "\\trefs/heads/main\\n").returncode == 0
 
 
-def test_an_approval_of_an_older_run_applies_nothing(tmp_path: Path) -> None:
+def test_an_older_run_applies_nothing(tmp_path: Path) -> None:
     done = run_head_step(tmp_path, "b" * 40 + "\\trefs/heads/main\\n")
     assert done.returncode == 1
     assert "not main's head, so it applies nothing" in done.stdout
@@ -1439,9 +1443,9 @@ def test_a_head_that_cannot_be_read_applies_nothing_and_says_why(tmp_path: Path,
     assert "Apply paper's VM from main's head" in done.stdout
 
 
-def test_an_older_run_is_told_to_approve_the_newest_or_dispatch(tmp_path: Path) -> None:
+def test_an_older_run_is_told_to_rerun_the_newest_or_dispatch(tmp_path: Path) -> None:
     said = run_head_step(tmp_path, "b" * 40 + "\\trefs/heads/main\\n").stdout
-    assert "Approve the newest run's paper VM job, or dispatch a run from main" in said
+    assert "Re-run the newest run's paper VM job, or dispatch a run from main" in said
 
 
 def test_the_cli_classifies_for_the_environment_it_is_given(monkeypatch, capsys) -> None:
@@ -1552,3 +1556,41 @@ def test_a_refresh_of_a_group_of_no_vm_passes_only_once_the_group_names_the_new_
     assert rollout.check("g", "lt-1", moved, environment="paper") == 0
     left = described("3", "4", capacity=0, healthy=0)
     assert rollout.check("g", "lt-1", left, environment="paper") == 1
+
+
+RERUN_STEP = "Refuse a re-run that is not main's head"
+
+
+@pytest.mark.parametrize("job", ["apply-shadow", "apply-paper"])
+def test_a_re_run_or_dispatch_of_shadow_or_paper_reads_main_s_head_before_the_window(
+    tmp_path: Path, job: str
+) -> None:
+    steps = WORKFLOW["jobs"][job]["steps"]
+    names = [s.get("name") for s in steps]
+    step = steps[names.index(RERUN_STEP)]
+    assert names.index(RERUN_STEP) < names.index("Check the window between sessions")
+    assert step["if"] == "github.event_name == 'workflow_dispatch' || github.run_attempt != '1'"
+    environment = job.removeprefix("apply-")
+    for answer, code, said in [
+        ("a" * 40 + "\\trefs/heads/main\\n", 0, ""),
+        (
+            "b" * 40 + "\\trefs/heads/main\\n",
+            1,
+            f"not main's head, so it applies nothing to {environment}",
+        ),
+        ("", 1, "did not say which commit is main's head"),
+    ]:
+        bin_ = tmp_path / f"bin-{code}-{len(answer)}"
+        bin_.mkdir()
+        (bin_ / "git").write_text(
+            f"#!/bin/bash\nprintf '{answer}'\nexit {2 if not answer else 0}\n"
+        )
+        (bin_ / "git").chmod(0o755)
+        done = subprocess.run(
+            ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
+            env={"PATH": f"{bin_}:/usr/bin:/bin", "COMMIT": "a" * 40},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert done.returncode == code and said in done.stdout

@@ -30,10 +30,12 @@ makes, and step 7's reads of GitHub and `git`. It takes these in this order.
    commit D through `git`, so the job checks out the whole history. A match passes. Where D
    is an ancestor of V, paper's VM is ahead and the run waits, since shadow's next digest
    promotes. Where it is behind, the run waits while a paper VM attempt newer than V is in
-   flight, and otherwise refuses and pages, naming V and the newest attempt that waits for
-   the owner's approval or failed before its `Apply` step. An attempt that waits for the next
-   window between sessions changed nothing, so it is passed over, and the run waits for it
-   as for an attempt in flight, since infra/ci/apply_retry.py runs it again in that window.
+   flight, and otherwise refuses and pages, naming V and the newest attempt that waits on a
+   protection rule of the `paper-vm` environment or failed before its `Apply` step.
+   `paper-vm` names no reviewer and no wait timer, so such a wait means someone added one.
+   An attempt that waits for the next window between sessions changed nothing, so it is
+   passed over, and the run waits for it as for an attempt in flight, since
+   infra/ci/apply_retry.py runs it again in that window.
    An attempt newer than V that failed after its `Apply` step started refuses, since the
    host files are then unknown.
 8. **Neither shadow's bucket nor paper's blocks the digest**, and a block read that fails
@@ -118,7 +120,8 @@ HOST_PATHS = (
 )
 # The events of the runs on main that can run the paper VM job.
 VM_EVENTS = ("push", "workflow_dispatch")
-# A job's statuses before it finishes, other than `waiting`, which is the owner's approval.
+# A job's statuses before it finishes, other than `waiting`, which is a protection rule of
+# its environment, such as a reviewer or a wait timer, holding it.
 IN_FLIGHT = ("queued", "in_progress", "pending", "requested")
 # The runs read a page at a time, since the scan stops at the newest passed attempt.
 RUNS_PER_PAGE = 20
@@ -225,8 +228,8 @@ class VmBuild(NamedTuple):
     """The newest paper VM attempt that passed, and what the scan met on its way to it.
 
     `in_flight`, `waiting` and `met` name an attempt newer than the one that passed: the
-    newest still running, the newest that waits for the owner's approval, and the newest that
-    waits for approval or failed before `Apply`.
+    newest still running, the newest that waits on a protection rule of `paper-vm`, and the
+    newest that waits on one or failed before `Apply`.
     """
 
     commit: str
@@ -361,7 +364,9 @@ def vm_build(read: Callable[[str], Mapping], repo: str) -> VmBuild:
                 if status in IN_FLIGHT:
                     in_flight = in_flight or where
                 elif status == "waiting":
-                    waiting = waiting or f"{where}, which waits for the owner's approval"
+                    waiting = waiting or (
+                        f"{where}, which waits on a protection rule of the `paper-vm` environment"
+                    )
                     met = met or waiting
                 elif status != "completed":
                     raise Refused(Reason.READ_FAILED, f"{where} has a status the step cannot read")
@@ -548,8 +553,8 @@ class Promote:
                 Reason.READ_FAILED, f"git could not say whether {vm} follows the digest's commit"
             )
         if built.in_flight is not None:
-            # A job that waits for approval holds the VM job's concurrency group, so a newer
-            # one queued behind it waits on the owner too, and the line names both.
+            # A job that waits on a protection rule holds the VM job's concurrency group, so a
+            # newer one queued behind it waits on the same rule, and the line names both.
             raise NotYet(
                 f"paper's VM runs the host files of {vm}, older than the digest's, "
                 f"and {built.in_flight} has not finished"

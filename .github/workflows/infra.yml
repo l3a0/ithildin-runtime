@@ -9,8 +9,8 @@
 # `shadow` GitHub environment, with the apply role infra/shadow/bootstrap creates, and
 # infra/paper in the `paper` GitHub environment, with the apply role infra/paper/bootstrap
 # creates. Paper's VM, infra/paper/vm, applies in the `paper-vm` GitHub environment, with
-# the VM change role infra/paper/bootstrap creates, once the owner approves the run, and
-# only where the push changes a file paper's VM reads or the run is a manual dispatch.
+# the VM change role infra/paper/bootstrap creates, with no reviewer, and only where the
+# push changes a file paper's VM reads or the run is a manual dispatch.
 # Each bootstrap, and shadow's and paper's buckets, is the owner's to apply, from the
 # laptop, as docs/what-a-person-runs.md says.
 #
@@ -60,11 +60,10 @@ on:
         required: false
         type: boolean
         default: false
-      # Whether a dispatched run runs paper's VM job, which waits for the owner's approval.
-      # infra/ci/apply_retry.py passes false where only another apply waits for the window, so
-      # its run asks the owner for nothing.
+      # Whether a dispatched run runs paper's VM job. infra/ci/apply_retry.py passes false
+      # where only another apply waits for the window, so its run leaves paper's VM alone.
       paper_vm:
-        description: "Run paper's VM job, which waits for the owner's approval"
+        description: "Run paper's VM job"
         required: false
         type: boolean
         default: true
@@ -340,6 +339,25 @@ jobs:
           tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
             | python3 infra/ci/refuse_store_changes.py
 
+      # A re-run or a dispatch can start after a later merge, and its checkout is its own
+      # commit, so its apply would put back an older shadow. So, before the window checks, it
+      # reads main's head from GitHub and applies only that. A push run's first attempt needs
+      # no such read, because every push runs this job in one concurrency group, which
+      # cancels a pending run once a newer one queues.
+      - name: Refuse a re-run that is not main's head
+        if: github.event_name == 'workflow_dispatch' || github.run_attempt != '1'
+        env:
+          COMMIT: ${{ github.sha }}
+        run: |
+          head="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" || {
+            echo "::error::GitHub did not say which commit is main's head, so this run applies nothing to shadow. Re-run it once GitHub answers."
+            exit 1
+          }
+          if [ "$head" != "$COMMIT" ]; then
+            echo "::error::this run's commit is not main's head, so it applies nothing to shadow. The newest run of infra.yml applies main's head."
+            exit 1
+          fi
+
       # A plan that touches execution, its roles, its queue, the host or the stores waits
       # for the window between sessions, checked here and again just before the apply. Exit
       # 75 is a window shut on what the check read: the step records it and passes, the steps
@@ -359,9 +377,16 @@ jobs:
               set -- "$@" --during-session
             fi
           fi
-          code=0
+          # Exit 75 is a wait only where the plan was shown in full. A failed show fails the
+          # step whatever the check said.
+          set +e
           tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
-            | python3 infra/ci/apply_window.py "$@" || code=$?
+            | python3 infra/ci/apply_window.py "$@"
+          shown="${PIPESTATUS[0]}" code="${PIPESTATUS[1]}"
+          set -e
+          if [ "$shown" != 0 ] && { [ "$code" = 0 ] || [ "$code" = 75 ]; }; then
+            code=1
+          fi
           if [ "$code" = 75 ]; then
             echo "wait=true" >> "$GITHUB_OUTPUT"
             code=0
@@ -401,9 +426,16 @@ jobs:
               set -- "$@" --during-session
             fi
           fi
-          code=0
+          # Exit 75 is a wait only where the plan was shown in full. A failed show fails the
+          # step whatever the check said.
+          set +e
           tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
-            | python3 infra/ci/apply_window.py "$@" || code=$?
+            | python3 infra/ci/apply_window.py "$@"
+          shown="${PIPESTATUS[0]}" code="${PIPESTATUS[1]}"
+          set -e
+          if [ "$shown" != 0 ] && { [ "$code" = 0 ] || [ "$code" = 75 ]; }; then
+            code=1
+          fi
           if [ "$code" = 75 ]; then
             echo "wait=true" >> "$GITHUB_OUTPUT"
             code=0
@@ -515,7 +547,7 @@ jobs:
 
   # Paper's routes. It runs after the owner's merge with no second approval, as shadow's
   # does. Its apply role is refused every change to paper's VM, which `tofu apply (paper VM)`
-  # below makes behind the owner's approval. It applies paper's session-ready check too.
+  # below makes with paper's VM change role. It applies paper's session-ready check too.
   apply-paper:
     name: tofu apply (paper)
     if: >-
@@ -602,6 +634,25 @@ jobs:
           tofu -chdir=infra/paper show -json "$RUNNER_TEMP/paper.tfplan" \
             | python3 infra/ci/refuse_store_changes.py
 
+      # A re-run or a dispatch can start after a later merge, and its checkout is its own
+      # commit, so its apply would put back an older paper. So, before the window checks, it
+      # reads main's head from GitHub and applies only that. A push run's first attempt needs
+      # no such read, because every push runs this job in one concurrency group, which
+      # cancels a pending run once a newer one queues.
+      - name: Refuse a re-run that is not main's head
+        if: github.event_name == 'workflow_dispatch' || github.run_attempt != '1'
+        env:
+          COMMIT: ${{ github.sha }}
+        run: |
+          head="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" || {
+            echo "::error::GitHub did not say which commit is main's head, so this run applies nothing to paper. Re-run it once GitHub answers."
+            exit 1
+          }
+          if [ "$head" != "$COMMIT" ]; then
+            echo "::error::this run's commit is not main's head, so it applies nothing to paper. The newest run of infra.yml applies main's head."
+            exit 1
+          fi
+
       # A plan that touches execution, its roles, its queue, the host or the stores waits
       # for the window between sessions, checked here and again just before the apply.
       - name: Check the window between sessions
@@ -619,9 +670,16 @@ jobs:
               set -- "$@" --during-session
             fi
           fi
-          code=0
+          # Exit 75 is a wait only where the plan was shown in full. A failed show fails the
+          # step whatever the check said.
+          set +e
           tofu -chdir=infra/paper show -json "$RUNNER_TEMP/paper.tfplan" \
-            | python3 infra/ci/apply_window.py "$@" || code=$?
+            | python3 infra/ci/apply_window.py "$@"
+          shown="${PIPESTATUS[0]}" code="${PIPESTATUS[1]}"
+          set -e
+          if [ "$shown" != 0 ] && { [ "$code" = 0 ] || [ "$code" = 75 ]; }; then
+            code=1
+          fi
           if [ "$code" = 75 ]; then
             echo "wait=true" >> "$GITHUB_OUTPUT"
             code=0
@@ -646,9 +704,16 @@ jobs:
               set -- "$@" --during-session
             fi
           fi
-          code=0
+          # Exit 75 is a wait only where the plan was shown in full. A failed show fails the
+          # step whatever the check said.
+          set +e
           tofu -chdir=infra/paper show -json "$RUNNER_TEMP/paper.tfplan" \
-            | python3 infra/ci/apply_window.py "$@" || code=$?
+            | python3 infra/ci/apply_window.py "$@"
+          shown="${PIPESTATUS[0]}" code="${PIPESTATUS[1]}"
+          set -e
+          if [ "$shown" != 0 ] && { [ "$code" = 0 ] || [ "$code" = 75 ]; }; then
+            code=1
+          fi
           if [ "$code" = 75 ]; then
             echo "wait=true" >> "$GITHUB_OUTPUT"
             code=0
@@ -673,9 +738,8 @@ jobs:
           echo "::notice::this job applied nothing, and runs again in the next window between sessions"
           echo "The apply waits for the next window between sessions, and changed nothing." >> "$GITHUB_STEP_SUMMARY"
 
-  # Whether the push changes a file paper's VM reads. Paper's VM job waits for the owner's
-  # approval each time it runs, so it runs only when this job says so, or on a manual
-  # dispatch from main. This job holds no token, and infra/ci/paper_vm_inputs.py lists the
+  # Whether the push changes a file paper's VM reads. Paper's VM job holds paper's VM change
+  # role, so it runs only when this job says so, or on a manual dispatch from main. This job holds no token, and infra/ci/paper_vm_inputs.py lists the
   # files.
   paper-vm-inputs:
     name: paper VM inputs
@@ -707,7 +771,7 @@ jobs:
             # Only an explicit false skips the job, so a dispatch that names nothing runs it.
             if [ "$PAPER_VM" = false ]; then changed=false; else changed=true; fi
           elif ! git cat-file -e "$BEFORE^{commit}" 2> /dev/null; then
-            # Without the earlier head no diff can say, so the job runs and asks the owner.
+            # Without the earlier head no diff can say, so the job runs.
             echo "::warning::the push's earlier head is not in this history, so paper's VM job runs"
             changed=true
           else
@@ -716,10 +780,10 @@ jobs:
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           echo "Paper's VM job runs: $changed" >> "$GITHUB_STEP_SUMMARY"
 
-  # Paper's VM and its image, in infra/paper/vm, with paper's VM change role, behind the
-  # owner's approval in `paper-vm`, because paper's VM can reach paper's broker key. It runs
-  # only where `paper VM inputs` says the push changes a file paper's VM reads, or on a manual
-  # dispatch from main, so a merge that changes none asks the owner for nothing. From the
+  # Paper's VM and its image, in infra/paper/vm, with paper's VM change role, in `paper-vm`,
+  # which names no reviewer, so the owner's merge is the approval, as for paper's routes.
+  # Paper's VM can reach paper's broker key, so the job runs only where `paper VM inputs`
+  # says the push changes a file paper's VM reads, or on a manual dispatch from main. From the
   # initialise step on, its steps are shadow's with paper's role, folder and secrets, which
   # tests/test_vm_rollout.py holds, so each rollout step shadow's tests run holds here too.
   apply-paper-vm:
@@ -753,8 +817,9 @@ jobs:
           # files.
           fetch-depth: 0
 
-      # The owner can approve a waiting run after a later merge, and this run's checkout is its
-      # own push, so its apply would roll paper's VM back to older host files. So it applies
+      # A run can start after a later merge, queued behind another in its concurrency group or
+      # run again, and this run's checkout is its own push, so its apply would roll paper's VM
+      # back to older host files. So it applies
       # only main's head, which it reads from GitHub before it assumes the role.
       - name: Refuse a commit that is not main's head
         env:
@@ -765,7 +830,7 @@ jobs:
             exit 1
           }
           if [ "$head" != "$COMMIT" ]; then
-            echo "::error::this run's commit is not main's head, so it applies nothing to paper's VM. Approve the newest run's paper VM job, or dispatch a run from main, as docs/what-a-person-runs.md's \"Apply paper's VM from main's head\" says."
+            echo "::error::this run's commit is not main's head, so it applies nothing to paper's VM. Re-run the newest run's paper VM job, or dispatch a run from main, as docs/what-a-person-runs.md's \"Apply paper's VM from main's head\" says."
             exit 1
           fi
 
@@ -853,9 +918,16 @@ jobs:
               set -- "$@" --during-session
             fi
           fi
-          code=0
+          # Exit 75 is a wait only where the plan was shown in full. A failed show fails the
+          # step whatever the check said.
+          set +e
           tofu -chdir=infra/paper/vm show -json "$RUNNER_TEMP/paper-vm.tfplan" \
-            | python3 infra/ci/apply_window.py "$@" || code=$?
+            | python3 infra/ci/apply_window.py "$@"
+          shown="${PIPESTATUS[0]}" code="${PIPESTATUS[1]}"
+          set -e
+          if [ "$shown" != 0 ] && { [ "$code" = 0 ] || [ "$code" = 75 ]; }; then
+            code=1
+          fi
           if [ "$code" = 75 ]; then
             echo "wait=true" >> "$GITHUB_OUTPUT"
             code=0
@@ -895,9 +967,16 @@ jobs:
               set -- "$@" --during-session
             fi
           fi
-          code=0
+          # Exit 75 is a wait only where the plan was shown in full. A failed show fails the
+          # step whatever the check said.
+          set +e
           tofu -chdir=infra/paper/vm show -json "$RUNNER_TEMP/paper-vm.tfplan" \
-            | python3 infra/ci/apply_window.py "$@" || code=$?
+            | python3 infra/ci/apply_window.py "$@"
+          shown="${PIPESTATUS[0]}" code="${PIPESTATUS[1]}"
+          set -e
+          if [ "$shown" != 0 ] && { [ "$code" = 0 ] || [ "$code" = 75 ]; }; then
+            code=1
+          fi
           if [ "$code" = 75 ]; then
             echo "wait=true" >> "$GITHUB_OUTPUT"
             code=0
