@@ -39,12 +39,12 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
      inside the check's grace goes unseen.
    A decision counts toward `DECISIONS` when every result the run stored for it lists no
    halt and the comparison matched it.
-   A run whose plan holds ping-only entries and no decision is no session, such as a weekday
-   market holiday's run, or an early close's whose decisions all fell at or after its close. It
-   counts toward neither number, and keeps the digest waiting where it has a run halt, its
-   plan names another release than its stop, the session table holds a full trading day on
-   its date or does not cover that date, or the dead-man check fails on its own expected
-   pings. A plan with neither a decision nor a ping keeps the digest waiting.
+   While a sample is open, a run whose plan holds ping-only entries and no decision is no
+   session, such as a weekday market holiday's run, or an early close's whose decisions all
+   fell at or after its close. It counts toward neither number, and keeps the digest waiting
+   where it has a run halt, its plan names another release than its stop, the session table
+   holds a full trading day on its date or does not cover that date, or the dead-man check
+   fails on its own expected pings. A plan with neither a decision nor a ping keeps the digest waiting.
 4. **Whether a block names it**, in shadow's bucket or paper's. A block read that fails
    refuses, rather than reading as no block.
 5. **Whether paper is clear**, which `runtime.ithildin.clearance.hold` reads, because it reads
