@@ -24,9 +24,10 @@ def test_the_ruleset_names_main_as_well_as_the_default_branch() -> None:
     assert sorted(include) == sorted(["~DEFAULT_BRANCH", "refs/heads/main"])
 
 
-def test_a_pull_request_merges_only_once_its_checks_pass_against_the_current_main() -> None:
+def test_main_s_ruleset_asks_a_pull_request_to_hold_the_current_main() -> None:
     # With the flag off, two pull requests that each pass against an older main can merge
     # minutes apart and turn main red together, which stops every publish until a fix lands.
+    # A merge through the admin role's bypass skips the flag, so this pins the ask, not a refusal.
     (rule,) = [
         r
         for r in json.loads(RULESET.read_text("utf-8"))["rules"]
