@@ -559,6 +559,11 @@ def test_the_check_asks_what_the_bootstrap_test_asks() -> None:
     assert address_read.VM_READS == ("ssm:GetParameter", "ssm:GetParameters")
 
 
+class _UsersThrottled(Simulator):
+    def users(self):
+        raise IamUnanswered("Throttling")
+
+
 def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
     page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
     section = page.split("#### Drill the push topic", 1)[1].split("\n#### ", 1)[0]
@@ -567,18 +572,51 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         '--environment shadow --profile ithildin-shadow; echo "exit $?"'
     ) in section
     assert "simulate-principal-policy" not in section
-    for phrase in ("`exit 0`", "`exit 1`", "`exit 2`", "values not given", "widest"):
+    for phrase in ("values not given", "widest"):
         assert phrase in section
-    record = section.split("Record with `--drill push-topic --outcome held", 1)[1].split("\n", 1)[0]
-    assert "step 5 ended `exit 0`" in record
-    # A run that checked nothing is never recorded, so a repeated cause cannot be read two ways.
-    assert "not recorded until a run of step 5 ends `exit 0` or `exit 1`" in record
-    # The lines the step quotes are the lines the check prints.
-    for phrase in (
-        "the simulator gave no answer",
-        "`IamUnanswered: Throttling`",
-        "`the listing of IAM users answered Throttling`",
+    # Each exit code is tied to its kind of line, and a rerun has one answer on every run.
+    for rule in (
+        "A line starting `FAILED` fails the step, which ends `exit 1`.",
+        "such a line fails the step on the run that prints it.",
+        "Where every `FAILED` line is of that kind, run the step once more. The step failed "
+        "where the same role or user prints `FAILED` again on that run",
+        "Where only other roles or users got no answer on it, run it once more.",
+        "A line starting `unrun` checked nothing, and the step ends `exit 2`.",
+        "Any other output checked nothing too, such as an error from uv or Python with no "
+        "line starting `FAILED`, even where it ends `exit 1`.",
     ):
-        assert phrase in section
+        assert rule in section
+    record = section.split("Record with `--drill push-topic --outcome held", 1)[1].split("\n", 1)[0]
+    for rule in (
+        "and step 5 ended `exit 0`. Record with `--outcome failed` otherwise",
+        "says which of them only got no answer",
+        "Step 5's result counts only from a run that ends `exit 0` with every line starting "
+        "`held`, or `exit 1` with a line starting `FAILED`. Until a run counts, nothing is "
+        "recorded on step 5's account",
+        "A push that did not arrive is recorded all the same, with `--outcome failed "
+        "--push missing`",
+    ):
+        assert rule in record
+    # A run that checked nothing is never recorded as step 5's failure.
+    assert "could not run" not in record
+    # The lines the step quotes are read from runs of the check, so a renamed message fails here.
+    quoted = [
+        run(_Failing(roles=ROLES))[1][0],
+        run(_UsersThrottled(roles=ROLES))[1][0],
+    ]
+    assert quoted == [
+        "unrun: IamUnanswered: Throttling",
+        "unrun: the listing of IAM users answered Throttling",
+    ]
+    for line in quoted:
+        assert f"`{line.removeprefix('unrun: ')}`" in section
+    simulated = address_read.checked(
+        Simulator(unanswered=(arn("ithildin-shadow-alpha"),)),
+        "ithildin-shadow-alpha",
+        arn("ithildin-shadow-alpha"),
+        ASKED,
+        NONE,
+    )
+    assert simulated.found.split(" (", 1)[0] in section
     paper = page.split("8. **Drill paper's push topic after paper's first session**", 1)[1]
     assert "--environment paper --profile ithildin-paper" in paper.split("\n", 1)[0]
