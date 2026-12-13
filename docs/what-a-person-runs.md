@@ -2872,7 +2872,7 @@ Record with `--drill claim-wait-long --session <YYYY-MM-DD> --outcome held --pus
 
 [Test 4](architecture/10-quality.md#how-the-four-acceptance-tests-exercise-it), the fourth acceptance test, asks that the kill switch has fired in a drill, and [the row "Kill switch pulled"](halts-and-drills.md#alarms-on-the-order-path) needs the drill on shadow before paper's gate. The pull must find an order resting, or it shows nothing. Shadow's drill strategy rests one market-on-close order from its decision at close−20 until the close, as [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch) says, so the drill pulls between that decision and the close. It runs from the laptop, in a weekday session where no other drill acts on the decision at close−20, and it expects four things.
 
-1. Execution sends at least one cancel.
+1. Execution sends one cancel of the resting order.
 2. The simulated broker answers that each resting order is cancelled.
 3. Execution journals `switch_done` only after a fresh, whole read of the broker lists no open order.
 4. No order goes out after the pull.
@@ -2923,8 +2923,8 @@ Before close−20, check that shadow's release takes a named clear, so the drill
 
    The fifth column is the entry a `cancel` names as its cause, the `cancel` a `cancelled` or a `cancel_answer` answers, and the `read` a `switch_done` names. Expect all four of these.
 
-   1. At least one `cancel` of step 1's order, whose cause is a `read` whose key holds `/execution/switch/`. That is the pull's read of the broker's open orders. Where it shows more than one, the note names each `cancel` and the entry between each pair, with that entry's reason. The run holds only where each later `cancel` follows a `cancel_refused`, or a `cancel_answer` whose reason does not say the cancel is pending, because execution sends a cancel again only after a refusal or an answer that was lost or never sent.
-   2. Step 1's order ends with a `cancelled` that answers one of its `cancel` entries. A `cancel_answer` before it means an earlier answer settled nothing, and its `reason`, in the last column, says why, which the note names.
+   1. One `cancel` of step 1's order, whose cause is a `read` whose key holds `/execution/switch/`. That is the pull's read of the broker's open orders. The simulated broker answers a cancel at once, so the drill expects exactly one. Where the journal shows more than one, the run fails, and the note names each `cancel` and every entry between them, so the owner can judge whether one was sent twice.
+   2. Step 1's order ends with a `cancelled` that answers that `cancel`. A `cancel_answer` before it means an earlier answer settled nothing, and its `reason`, in the last column, says why, which the note names.
    3. One `switch_done`, after every `cancelled`, whose `read` comes after the last `cancel`. Read that `read`'s blob by its key from the sixth column and expect `[0]`, a whole read that lists no open order.
 
       ```bash
