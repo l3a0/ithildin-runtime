@@ -577,9 +577,10 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
     # Each exit code is tied to its kind of line, and only a finding fails the drill outright.
     for rule in (
         "every line starting `held`, and `exit 0`",
+        "ends `(values not given: ...)` still holds.",
+        "A line from uv starting `warning:` is not the check's, and changes nothing.",
         "A line starting `FAILED` fails the run, which ends `exit 1`.",
-        "or that the widest reading grants a read or still lacks a value, is a finding, and the "
-        "drill is recorded failed.",
+        "A finding ends step 5, and the drill is recorded failed then, whatever a later run prints.",
         "checked nothing for that principal, so run the step again.",
         "A line starting `unrun` checked nothing, and the run ends `exit 2`.",
         "Any other output, such as an error from uv or Python, checked nothing too.",
@@ -587,9 +588,15 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         assert rule in section
     record = section.split("Record the drill once", 1)[1].split("\n", 1)[0]
     for rule in (
-        ", when a run of step 5 holds or the session ends.",
-        "and a run of step 5 ended `exit 0` with every line of the check starting `held`.",
-        "where a run of step 5 printed a finding, or no run held by the session's end",
+        ": when a run of step 5 prints a finding, when one holds, or when the person running the "
+        "drill stops for the day with neither.",
+        "with every line of the check starting `held`, with no finding before it.",
+        "where a run of step 5 printed a finding, or no run held before the person stopped",
+        "Record with `--drill push-topic --outcome held --push arrived` only where all three "
+        "pushes arrived on shadow's own topic and none on any other",
+        "Record with `--outcome failed` otherwise",
+        "and quotes no line, since a destination's line holds an id and a user's name may be an "
+        "email address",
         "with `--push missing` where a push did not arrive on shadow's topic alone",
         "with `--push arrived` where only step 5 failed",
         "says which of them only got no answer, or that step 5 never ran, naming the error's "
@@ -618,8 +625,30 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         ASKED,
         NONE,
     )
+    left_out = address_read.checked(
+        Simulator(left_out={("ssm:GetParameter", PUSH)}),
+        "ithildin-shadow-alpha",
+        alpha,
+        ASKED,
+        NONE,
+    )
+    widely_left_out = address_read.checked(
+        Simulator(
+            lacking=("aws:TagKeys",),
+            documents=[{"Statement": []}],
+            widely_left_out={("ssm:GetParameter", PUSH)},
+        ),
+        "ithildin-shadow-alpha",
+        alpha,
+        ASKED,
+        NONE,
+    )
     failed = section.split("A line starting `FAILED`", 1)[1].split("\n", 1)[0]
     assert unanswered.found.split(" (", 1)[0] in failed
+    # Both lines where the simulator left out a decision are named as checking nothing.
+    assert left_out.found.startswith("no decision on ")
+    assert widely_left_out.found == "the simulation of its widest policies left out a decision"
+    assert "the simulator gave no answer or left out a decision" in failed
     assert unread.found.split(" (", 1)[0].removeprefix("its ") in failed
     summary = run(healthy())[1][-1]
     assert f"`{summary.rsplit(': ', 1)[0]}: <n> listed`" in section
