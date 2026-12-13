@@ -763,6 +763,7 @@ def test_the_startup_drill_expects_the_halt_the_restart_check_writes(tmp_path: P
     # never comes, so the reason is the one the check gives for the start the drill makes.
     from ithildinruntime.adapters import FolderStore
     from ithildinruntime.core.runs import ExecutionStart
+    from ithildinruntime.runtime.restarts import halted_words
     from ithildinruntime.runtime.units import EXECUTION_HALTED_PAST
     from tests.support.queues import Alarms, storage
     from tests.test_execution_restarts import halt, runner
@@ -771,10 +772,15 @@ def test_the_startup_drill_expects_the_halt_the_restart_check_writes(tmp_path: P
     assert EXECUTION_HALTED_PAST == 3
     # The loop kills until the count passes 3, so the start after the fourth restart halts.
     assert 'NRestarts ithildin-execution@$1)" -le 3 ]' in section
+    # A start at the limit still trades, so the loop must pass it, not reach it.
+    assert halt(storage(FolderStore(tmp_path / "limit"), Alarms()), runner(3)) is None
     held = storage(FolderStore(tmp_path / "store"), Alarms())
     reason = halt(held, runner(4))
     assert reason == "it restarted 4 times in this session, past its limit of 3"
-    assert f"with 4 restarts this session: {reason}" in section
+    # The page's own words, built by the code that sends it, frame the reason the runbook quotes.
+    quoted = f"came up halted, with 4 restarts this session: {reason}"
+    assert quoted in halted_words("command.execution-halted", runner(4), reason)
+    assert quoted in section
     # The start's record is read for these fields, and a renamed one prints null.
     read = re.search(r"jq -r '\"([^']+)\"'", section)
     assert read
@@ -789,7 +795,7 @@ def test_the_startup_drill_expects_the_page_the_pin_check_sends() -> None:
     from types import SimpleNamespace
 
     from tests.test_host_script import host
-    from tests.test_provision import provision
+    from tests.test_provision import MACHINE, Commands, Fake, aws, provision
 
     section = _startup_drill()
     zeros = "sha256:" + "0" * 64
@@ -800,6 +806,12 @@ def test_the_startup_drill_expects_the_page_the_pin_check_sends() -> None:
     said = str(refused.value)
     assert said == f"release pin not trusted: {zeros}: no deploy or promotion record"
     assert "`release pin not trusted: sha256:`" in section
+    # The record check runs before the attestation, so that refusal is the one the page quotes.
+    fake, commands = Fake(), Commands()
+    fake.objects["release/pin.json"] = (200, json.dumps({"digest": zeros}).encode())
+    with pytest.raises(provision.Untrusted, match="no deploy or promotion record"):
+        provision.checked(MACHINE, aws(fake), commands)
+    assert commands.ran == []
     assert "`no deploy or promotion record`" in section
     # A oneshot unit that failed, which systemd does not restart.
     state = {
