@@ -137,6 +137,7 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
         "claim-wait-long": Drill(
             "The send stage waits more than 70 seconds on a live call's claim", "paper", push=True
         ),
+        "startup-check": Drill("A release fails a Startup check", "paper", push=False),
     }
 )
 
