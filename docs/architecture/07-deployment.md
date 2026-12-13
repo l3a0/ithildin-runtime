@@ -460,16 +460,16 @@ The `ci` row of the release's table, which only CI's units check runs, names a f
 
 #### Whether the host's files should follow the pin
 
-This doc proposes no change yet. It asks the owner one question, on [#691](https://github.com/l3a0/ithildin-runtime/issues/691): how should paper's host files keep step with paper's release? It recommends that paper's VM apply the host files of the digest the promotion takes next, rather than those of `main`'s head, as [The question for the owner](#the-question-for-the-owner) says.
+This doc proposes that paper's VM apply the host files of the digest the promotion takes next, rather than those of `main`'s head, and asks the owner one question on [#691](https://github.com/l3a0/ithildin-runtime/issues/691): how should paper's host files keep step with paper's release? [The question for the owner](#the-question-for-the-owner) gives the recommendation, the metric and the price of each option.
 
 ##### Why the question comes up
 
 A release reaches a VM through the pin, at a session's start. The host's files reach it only through a `tofu apply` of the VM and an instance refresh, as [Where the host's files come from](#where-the-hosts-files-come-from) says. The two move at different times. So the promotion checks that paper's VM runs the host files of the digest's commit, and holds the digest back where they differ, as [The rules that keep the environments apart](#the-rules-that-keep-the-environments-apart) says. From 2026-12-11 that check held back paper's first promotion every night, because paper's VM apply waited for the owner, and paper has still taken no release.
 
-Two changes in flight remove the wait for a person.
+Two changes in progress would remove the wait for a person.
 
-1. [#687](https://github.com/l3a0/ithildin-runtime/issues/687) proposes writing the window's bound, which is how long before a session's start the last change to paper's VM may begin, so that an apply refused outside the window between sessions runs again in the next window.
-2. A separate change drops the `paper-vm` environment's required reviewer. Until it lands, the fourth route under [What guards the key inside each environment's account](#what-guards-the-key-inside-each-environments-account) stands as written, with the owner approving each change to paper's VM.
+1. [#687](https://github.com/l3a0/ithildin-runtime/issues/687), the part of [#11](https://github.com/l3a0/ithildin-runtime/issues/11) that writes the window's bound, proposes that an apply refused outside [the window between sessions](#when-a-refresh-may-run) runs again in the next window. The bound is how far ahead of a session's start the last change to paper's VM may begin.
+2. A separate change in progress drops the `paper-vm` environment's required reviewer. Until it lands, a change to paper's VM still waits for an approval on the owner's GitHub login. Agent sessions use that login too, which is why a merged change to paper's VM is one of the routes to the key under [What guards the key inside each environment's account](#what-guards-the-key-inside-each-environments-account).
 
 What they leave is measured below.
 
@@ -491,19 +491,23 @@ Every merge in the last row landed from 2026-12-01 to 2026-12-04, while the host
 
 A night's promotion is lost when paper's VM holds a host-file change that shadow's healthy digest lacks. Then the promotion finds paper's VM ahead and waits for shadow's next digest. That happens in two ways.
 
-1. A host file merges and its digest reaches shadow's pin after shadow's session has started at 09:00 New York time. Paper's VM applies `main`'s head that night, from about 23:00 UTC, half an hour after the stop. The promotion often runs later, because GitHub fires only about 11 percent of scheduled slots, as [l3a0/quantitative-trading#587](https://github.com/l3a0/quantitative-trading/issues/587) measured, so the first slot that fires comes about two hours after 23:00 on an average night.
+1. A host file merges and its digest reaches shadow's pin after shadow's session has started at 09:00 New York time. Paper's VM applies `main`'s head that night, from about 23:00 UTC, half an hour after the stop timer ends the session's units. The promotion has a slot every 15 minutes from 23:00 UTC, as [The rules that keep the environments apart](#the-rules-that-keep-the-environments-apart) says. GitHub fires only about 11 percent of scheduled slots, as [l3a0/quantitative-trading#587](https://github.com/l3a0/quantitative-trading/issues/587) measured, so on an average night the first slot that fires comes about two hours after 23:00, often after the apply.
 2. A host-file merge's own publish run fails, so shadow keeps running an earlier digest while paper's VM moves past it.
 
 Replaying the 15 merges against when each digest reached shadow's pin, the end of its publish run, gives two counts.
 
-1. Of the 21 weekday nights from 2026-11-13 to 2026-12-11, 6 lost for certain and 1 possibly.
+1. Of the 21 weekday nights from 2026-11-13 to 2026-12-11, 6 lost for certain and 1 possibly. The 21 include Thanksgiving and the 12 nights before the first host file merged on 2026-12-01, so of the 9 weekday nights from then, 6 were lost for certain.
 2. Of the 5 weekday nights from 2026-12-07 to 2026-12-11, 3 lost for certain.
 
-The possible loss is `6059fc44`, merged in the evening, which costs the night only where the promotion ran after its apply. Of the three since 2026-12-07, `9dc61a1f` merged at 08:51 and reached shadow's pin at 09:08, `8a7f3b70` merged at 10:08, and `81b24de5`'s publish run failed, so shadow ran `7aa3482d`'s digest on 2026-12-11 while paper's VM held `81b24de5`'s files.
+The possible loss is `6059fc44`, merged in the evening, which costs the night only where the promotion ran after its apply. Of the three since 2026-12-07, `9dc61a1f` merged at 08:51 and reached shadow's pin at 09:08, `8a7f3b70` merged at 10:08, and `81b24de5`'s publish run failed, so shadow ran `7aa3482d`'s digest on 2026-12-11 while paper's VM, with the bound written, would have held `81b24de5`'s files.
 
-The same nights leave a second fault. After such a night paper's VM runs newer host files than paper's pin, and paper's next session runs the old release on them, a pair shadow never ran. A rollback does the same today on shadow as well as paper, because `ithildin pin set` reads only digests, so a pin back past a host-file change runs the earlier release on the newer files. Such a pair halts a session or words a page wrongly, as when the failure handler judges execution's restarts against a cap the older release does not enforce. It sends no order, because every order passes the risk gate whatever the host's files say.
+The replay lets shadow's VM refresh mid-session, which the window's check still allows for shadow. Once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) closes that, a host file merged mid-session waits for shadow's VM apply, so its digest reaches shadow's pin later, and option 4 loses more nights, not fewer.
 
-Nothing counts either fault today. A wait at the host-file check prints a line and pages nothing, and writes no metric, and no run record names the host files' commit beside the digest until [#505](https://github.com/l3a0/ithildin-runtime/issues/505) adds it. Paper's VM group is at a capacity of 0 and paper has never held a pin, as [#574](https://github.com/l3a0/ithildin-runtime/issues/574) says, so on paper neither fault has happened yet.
+The same nights leave a second fault. After such a night paper's VM runs newer host files than paper's pin, and paper's next session runs the old release on them, a pair shadow never ran. Such a pair halts a session or words a page wrongly, as when the failure handler judges execution's restarts against a cap the older release does not enforce. It sends no order, because every order passes the risk gate whatever the host's files say.
+
+A rollback makes the same pair today, on shadow as well as paper. `ithildin pin set` reads only digests, so a pin back past a host-file change runs the earlier release on the newer files.
+
+Nothing counts either fault today. A wait at the host-file check prints a line, pages nothing, and sends only the promotion's `Ran` metric, so no metric tells a wait from a pass, and no run record names the host files' commit beside the digest until [#505](https://github.com/l3a0/ithildin-runtime/issues/505) adds it. Paper's VM group is at a capacity of 0 and paper has never held a pin, as [#574](https://github.com/l3a0/ithildin-runtime/issues/574) says, so on paper neither fault has happened yet.
 
 ##### Four options
 
@@ -516,47 +520,55 @@ The options keep the numbers [#691](https://github.com/l3a0/ithildin-runtime/iss
 
 ##### What applying paper's VM at the next digest must hold
 
-Option 3 changes which commit paper's VM job applies, and nothing in how the VM starts its services. Four rules must hold, and the build decides how.
+Option 3 changes which host files paper's VM job applies, and nothing in how the VM starts its services. Six guarantees must hold. How to build them is left to the build, and [#691](https://github.com/l3a0/ithildin-runtime/issues/691) lists the parts of the code each one touches.
 
-1. The job applies the host files of the commit of the digest the promotion would take next: one whose attestation names `sign.yml` on `refs/heads/main` and that shadow ran healthy, as the promotion's own checks read it.
-2. It never applies a commit older than the one paper's VM runs unless a person rolls paper back, so a late or repeated run cannot move paper's VM backwards. Today the job refuses any commit but `main`'s head for that reason.
-3. The promotion writes paper's pin only once paper's VM runs that digest's host files, as it requires now, and a refresh that fails holds the promotion as it does now.
-4. A pin back on paper also applies paper's VM at the earlier digest's commit, in the same window.
+1. **Paper's VM takes the host files of the digest the promotion takes next.** These are the host files and `.ubuntu-version` at that digest's commit. The digest is chosen by the same code that chooses the promotion's digest. The job checks it again itself, its attestation, that its commit is on `main`'s history and that shadow ran it healthy, and treats any digest handed to it as a hint. Every other step of the job, its OpenTofu code and its guards included, still runs from `main`'s head, because the job holds a credential that reaches the key.
+2. **Every check that reads what paper's VM runs reads the commit the job applied.** Today the promotion and the drift check read the job run's own commit, which under option 3 is no longer the commit whose host files paper's VM holds.
+3. **The promotion makes every check that does not depend on paper's VM before the job refreshes it.** So a refresh is followed by the pin, apart from a night when something changes between them, such as a halt or a block written after the refresh, or the night's last slot passing. Paper's VM then holds newer host files than paper's pin for at most one session, and that pages.
+4. **Paper's VM moves backwards only for a person's rollback.** A pin back stands whatever the VM apply does. A VM apply that is refused or fails pages and names the pair it left, and a pin back during a session stays unpaired until the next window or the owner's override.
+5. **No credential gains more than its use.** The promotion's token gains no `actions: write`, which would let it start, cancel or rerun any workflow in the repository. The VM change role gains at most a read of a record in paper's own account.
+6. **The promotion's lost nights are counted.** Each night the promotion loses to paper's VM running ahead of shadow's digest counts apart from a wait for a job still running, and the first such night pages. The alarm fires in a drill before anything relies on it.
 
 The figure below is a C4 dynamic diagram of one night under option 3, after a host file merged during the day.
 
 ```mermaid
 sequenceDiagram
     participant Shadow as Shadow's session
+    participant Promotion as The promotion
     participant Job as Paper's VM job
     participant Group as Paper's VM group
-    participant Promotion as The promotion
     Shadow->>Shadow: runs the digest and records it healthy
-    Job->>Job: picks the commit of the digest the promotion takes next
-    Job->>Group: applies that commit's host files and refreshes the VM
+    Promotion->>Promotion: makes every check that does not depend on paper's VM
+    Promotion->>Job: names the digest it would take next
+    Job->>Job: checks the digest again, from main's head
+    Job->>Group: applies that digest's host files and refreshes the VM
     Group-->>Job: reports the new VM in service
     Promotion->>Promotion: finds paper's VM on the digest's host files
     Promotion->>Promotion: writes paper's pin and its promotion record
 ```
 
-The figure leaves out three cases.
+The figure leaves out four cases.
 
 1. A night with no host-file change, where the job makes no new template version and the promotion passes at once.
 2. A refresh that fails, which holds the promotion and pages as it does now.
-3. A pin back, which rule 4 above covers.
+3. A check that refuses after the refresh, which the third guarantee covers.
+4. How the promotion names the digest to the job. A record the promotion writes in paper's own bucket, beside the pin and the promotion record it writes already, needs no new way to start a workflow, and the job reads it and checks it under the first guarantee.
 
-The job can learn the digest in two ways, and the build picks one. The promotion job can start paper's VM job with the digest, which gives the promotion's environment a way to start a change to paper's VM. Or paper's VM job can read shadow's healthy digest itself, which needs a read of shadow's records from paper's account that no role holds today.
+Option 3 pairs the digest with the host files at the digest's own commit. Shadow ran that digest on whatever host files its VM held at the session, which differ where a host file merged between the digest's deploy and the session, as `9dc61a1f` did. The exact pair shadow ran can be read only once [#505](https://github.com/l3a0/ithildin-runtime/issues/505) records the host files' commit beside each run.
 
 ##### What option 2 would have to hold
 
-Option 2 pairs the files with the release most tightly, and reviewing it found four things any build must keep.
+Option 2 is the only option that makes the release one artifact, so every environment runs exactly the pair shadow ran, a rollback included. Reviewing it found four things any build must keep.
 
-1. **The confinement stays on the VM.** Each container unit's `docker run` line sets its user, drops every capability, makes its root read-only and mounts only its own credentials. If the image carried those units, or any code root runs, a compromised build step would reach root and the VM's role, and writing a pin would choose what root runs. The deploy role writes shadow's pin on the understanding that it never changes the VM.
+1. **Whether the image may carry units and code that root runs.** Each container unit's `docker run` line sets its user, drops every capability, makes its root read-only and mounts only its own credentials. If the image carried those units, or any code that root runs, a compromised build step would reach root, the VM's role and every worker's credential. It reaches paper's key already today, because execution's container runs code from the image and reads the key. And writing a pin would choose what root runs, while the deploy role writes shadow's pin on the understanding that it never changes the VM.
 2. **What the VM needs before a session stays on the VM.** The pin step, the credential writer and the firewall require the settings step, the credential writer reads the users file between sessions, and the failure handler reads the host's settings before it can page. `ithildin.target` and the broker step a page names also stay.
-3. **The install takes the whole layer or none of it.** It refuses a unit name outside a fixed list, a drop-in folder, which systemd would merge into the VM's own units, a link and a path that leaves the layer.
+3. **The install takes the whole layer or none of it.** It refuses each of these.
+   - A unit name outside a fixed list.
+   - A drop-in folder, which systemd would merge into the VM's own units.
+   - A link, or a path that leaves the layer.
 4. **Both host scripts split, one file per layer,** and a pin back past option 2's first release needs a VM apply first, which needs a drill before anything relies on it.
 
-Under rule 1, the release's layer can carry only data the VM's layer reads and checks, such as the restart caps and the settings keys. None of the 15 merges changed only such data, so none would have ridden the release. Carrying units and code instead, the 4 merges that change what a session runs and the 2 comment merges to `host/ithildin_host.py` would have ridden it, at the price rule 1 names.
+With the confinement kept on the VM, the release's layer can carry only data the VM's layer reads and checks, such as the restart caps and the settings keys. None of the 15 merges changed only such data, so none would have ridden the release. Carrying units and code instead, 4 merges would have ridden it, at the price the first item names: `81b24de5` and `9dc61a1f`, which change execution's unit and the restart caps, and the 2 comment merges to `host/ithildin_host.py`. `1e7e4cf3` changed the settings step and `b486f896` the failure handler's unit and the start-up install, which the second item keeps on the VM.
 
 ##### What each option does to the checks a VM already runs
 
@@ -564,32 +576,32 @@ Under rule 1, the release's layer can carry only data the VM's layer reads and c
 
 | Check | 1. Fetch at the commit | 2. Ship in the image | 3. Apply at the next digest | 4. Leave |
 | --- | --- | --- | --- | --- |
-| What proves the files root runs | A commit id in a record, which proves nothing about `main` | The attestation the pin step checks, over an image that holds each file | Each file's SHA-256 in the launch template, from a checkout of the digest's commit | Each file's SHA-256 in the launch template, from a checkout of `main`'s head |
+| What proves the files root runs | A commit id in a record, which proves nothing about `main` | The attestation the pin step checks, over an image that holds each file | Each file's SHA-256 in the launch template, read from the digest's commit on `main` by a job that runs `main`'s head | Each file's SHA-256 in the launch template, from a checkout of `main`'s head |
 | A release changes only at a session's start | Holds | Holds for the files too | Holds for the release, and the files change at a refresh in the window | Holds for the release, and the files change at a refresh in the window |
-| A pin back to an earlier digest | Fetches the earlier commit's files | Installs the earlier digest's own files | Applies the earlier digest's files on paper in the same window | Meets the newer files, unchecked |
-| A replacement VM mid-session | Fetches again, so needs GitHub then | Installs the day's plan's release | Gets the template's files, which match the pin | Gets the template's files, which match the session's start |
-| Routes to paper's broker key | A new one: whoever writes a record points root at any commit | A new one if the image carries units or code: writing the pin chooses what root runs | A new one if the promotion starts the job, limited to files at an attested digest's commit | Unchanged |
+| A pin back to an earlier digest | Fetches the earlier commit's files | Installs the earlier digest's own files | Applies the earlier digest's files on paper in the next window | Meets the newer files, unchecked |
+| A replacement VM mid-session | Fetches again, so needs GitHub then | Installs the day's plan's release | Gets the template's files, which match the pin on all but a night the third guarantee names | Gets the template's files, which match the session's start |
+| Routes to paper's broker key | A new one: whoever writes a record points root at any commit | None new, since the image reaches the key through execution today, but a compromised image also gets root and the VM's role | None new beyond a choice among attested commits on `main`: by the promotion's record, or by whoever writes paper's pin through a rollback | Unchanged |
 
 GitHub serves a commit of any fork through the parent repository's URLs, as [Truffle Security's report](https://trufflesecurity.com/blog/anyone-can-access-deleted-and-private-repo-data-github) shows. So option 1's commit id needs each file's hash from an attested source, and that source is option 2.
 
 ##### What each option costs
 
 1. **Fetch at the commit.** The price is a weaker proof of what root runs than today, a new route to paper's key, and a fetch from GitHub at every session's start. Option 2 gets the same pairing through a check the VM already runs, so option 1 is never the better choice.
-2. **Ship in the image.** The price is a redesign of how the VM starts its services, under the four rules above. With the confinement kept on the VM it would have removed no wait in the 30 days. Without it, a compromised build step reaches root on paper's VM, which can read the key.
-3. **Apply at the next digest.** The price is a change to paper's VM job and a new route, either from the promotion to paper's VM or from paper's account into shadow's records. Paper's VM still refreshes on the night after each host-file merge, three VMs one at a time at ten times the load, and a pin back on shadow still meets unpaired files. Shadow's own pair is close but not exact, because shadow's VM applies `main`'s head at each merge while its pin moves only at a session's start.
+2. **Ship in the image.** The price is a redesign of how the VM starts its services, under the four items above, and a choice between two prices. With the confinement kept on the VM it would have removed no wait in the 30 days. Without it, a compromised build step gets root on paper's VM and the VM's role, beyond the execution credential it reaches today.
+3. **Apply at the next digest.** The price is changes to three things that exist: paper's VM job, the promotion's check of paper's VM, and the drift check. It adds one record in paper's bucket, and the six guarantees above to test and drill. It also changes [#687](https://github.com/l3a0/ithildin-runtime/issues/687)'s plan that an apply waiting for the window takes only `main`'s head. Paper's VM still refreshes on the night after each host-file merge, and once paper scales out to three VMs each refresh replaces them one at a time, as [How many VMs a refresh replaces at a time](#how-many-vms-a-refresh-replaces-at-a-time) says. A pin back on shadow still meets unpaired files, and live, whose pin and VM the owner moves by hand, gains nothing.
 4. **Leave.** The price is the lost nights and unpaired paper sessions measured above, and a refresh of paper's VM on every host-file merge, each of which can fail and hold the promotion until a person clears it.
 
 Every option but option 2 with code in the image refreshes shadow's VM on each host-file merge. Each new shadow VM costs a redrill of `stored-halt`, `supervisor-restarted`, `switch-cancel-late` and `move-flag` until [#505](https://github.com/l3a0/ithildin-runtime/issues/505) records the host files' commit in a drill record, as [Which shadow record carries each page's path](../halts-and-drills.md#which-shadow-record-carries-each-pages-path) says.
-
-Whichever option the owner picks, the promotion's waits need a count, because today a wait prints a line and nothing else. A metric for each wait, named by the check that waited, beside the promotion's existing `Ran` and `Refused`, and an alarm on more than 2 host-file waits in 30 days, would make the measure below a reading rather than a replay.
 
 ##### The question for the owner
 
 Which way should paper's host files keep step with paper's release?
 
-The metric is how many nights in 30 days paper's promotion loses to the host-file check. The replay above gives 3 of the 5 weekday nights from 2026-12-07 to 2026-12-11 under option 4, even with both changes in flight, so leaving things as they are does not remove the wait. Option 3 would have lost none of them, because paper's VM would have applied the host files of the digest the promotion took. Option 2 removes them only by letting the image carry code root runs.
+The first metric is how many nights in 30 days paper's promotion loses to the host-file check. The replay gives 3 of the 5 weekday nights from 2026-12-07 to 2026-12-11 under option 4, even with both changes in progress, so leaving things as they are does not remove the wait. Once both changes have landed, option 3 would have lost none of the three, because paper's VM would have applied the host files of the digest the promotion took. Option 2 with code in the image would have lost none either. Until the reviewer change lands, every option's VM apply still waits for the owner.
 
-So this doc recommends option 3, with the count of the promotion's waits built beside it. It needs no change to how the VM starts its services, keeps today's proof of what root runs, and stops paper's VM from running ahead of paper's pin. Its price is one new route, limited to files at an attested digest's commit, and the job's guard against moving backwards rewritten from "`main`'s head only" to the second rule above.
+The second metric separates options 2 and 3: what a compromised image reaches. Under option 3 it reaches what it reaches today, its own containers' roles, execution's among them. Under option 2 with code in the image it also reaches root and the VM's role.
+
+So this doc recommends option 3. It removes the measured lost nights without widening what a compromised image reaches, changes three components that exist rather than how the VM starts, and keeps today's proof of what root runs. Its price is the six guarantees to build and drill, and a pairing that matches shadow's run closely rather than exactly. Option 2 is the one to revisit before the Live step, because only it pairs live's release with live's host files in one hand step.
 
 #### What the provisioning step writes, and in what order
 
