@@ -588,6 +588,15 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
     ):
         assert rule in section
     record = section.split("Record the drill once", 1)[1].split("\n", 1)[0]
+    # The note rule runs to the end of the paragraph, so no later sentence can undo it.
+    assert record.rstrip().endswith(
+        "The note names each role whose line was a finding or did not hold, and how many users, "
+        "says in plain words why step 5 did not hold or which push did not arrive, and quotes no "
+        "line, since a destination's line holds an id and a user's name may be an email address, "
+        "both of which the note check refuses. The run of 2026-12-02, recorded on "
+        "[#323](https://github.com/l3a0/ithildin-runtime/issues/323), counts for no gate, because "
+        "it left no record in the bucket."
+    )
     for rule in (
         ": when a run of step 5 prints a finding, when one holds, or when the person running the "
         "drill stops for the day with neither.",
@@ -651,8 +660,9 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         "A line that names what the role or user may read, what the VM's role may not read, or "
         "that the widest reading grants a read or still lacks a value, is a finding."
     ) in finding
-    # The rerun sentence is pinned whole, so no finding can be added to it.
-    assert rerun.rstrip().endswith(
+    # Everything after the finding sentence is pinned exactly, so no finding can be added to it.
+    assert rerun.strip() == (
+        ", and the drill is recorded failed then, whatever a later run prints. "
         "A line that says the simulator gave no answer, `no decision on` a read, the simulation "
         "of its widest policies left out a decision, or its policies could not be read or "
         "simulated, checked nothing for that principal, so run the step again."
