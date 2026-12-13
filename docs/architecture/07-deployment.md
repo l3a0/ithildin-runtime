@@ -1285,7 +1285,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    Then it takes these steps through `scripts/promote_paper.py`.
 
-   1. It finds the release of shadow's newest finished session, a session whose run has a stop record, across every deployment of shadow's. It judges that one digest, so a night the schedule drops never lets a later run promote an older digest over a newer one paper already runs.
+   1. It finds the release of shadow's newest finished session, a session whose run has a stop record, across every deployment of shadow's. A run with no decision, such as a weekday market holiday's, counts here too, since its stop names the release shadow ran that day. It judges that one digest, so a night the schedule drops never lets a later run promote an older digest over a newer one paper already runs.
    2. It ends, writing nothing, where paper's pin already names the digest and paper holds its promotion record, because a promotion fires once per digest. It also ends where the pin names a digest shadow deployed after this one, by the times in shadow's deploy records, so a shadow rolled back by hand never takes paper back with it. It goes on where paper has no pin, or the pin names a digest shadow deployed before this one, which a new promotion and a pin write that failed after its record both leave. It also goes on, and writes the record, where the pin names the digest and paper holds no promotion record, which only a pin written by hand leaves. It refuses where paper's promotion record of this digest names another digest, where the pin names no digest, and where the pin names another digest and shadow's deploy record of either one is missing, names another digest or names no time. A pin naming a digest shadow deployed at the same instant as this one is kept.
    3. It requires every deployment of shadow's to be healthy on the digest, by environment rule 2. A digest not yet healthy ends the run, writing nothing and paging nothing.
    4. It requires shadow's deploy record for the digest, which names its commit.
@@ -1315,6 +1315,14 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
    - Every one of those decisions' orders matched what a replay of the same day emits.
 
    A marked decision never counts toward M. Every finished session on the digest in the last 14 days must be healthy, so one unhealthy session holds the digest until the owner's next merge builds a new one, or until that session is more than 14 days old.
+
+   A run whose plan holds ping-only entries and no decision is no session, so it counts toward neither N nor M. A weekday market holiday's run is one, and so is an open day's whose early close dropped every decision. Such a run holds the digest only where one of these fails.
+
+   - It has no run halt.
+   - Its plan and its stop both name the digest.
+   - healthchecks.io shows its own expected pings received, by the same reading as a session's.
+
+   A plan with neither a decision nor a ping-only entry still holds the digest.
 
    The replay reads each decision's own recorded inputs, matched by checksum, and never marketlake's sealed day, so a difference most often means a difference in code. A clock fault or a late send on shadow, which the replay on the decision's own time cannot meet, also reads as one. A difference a journaled record of shadow's can cause and explains, such as a hold or a switch pull where shadow stopped, counts as a match, as [What the comparison reads](06-runtime.md#what-the-comparison-reads) says. A drill's own record, the file that `ithildin drill record` writes to the account's bucket outside the journal, explains no difference. [#440](https://github.com/l3a0/ithildin-runtime/issues/440), deferred, holds the plan for code that would read a marker that a drill writes before it acts. A difference nothing explains blocks that digest's promotion and pages the owner once per session, and switches no strategy off. A comparison that cannot read an input never reads as a match.
 

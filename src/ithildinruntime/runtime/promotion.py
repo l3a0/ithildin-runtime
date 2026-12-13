@@ -8,8 +8,10 @@ tests drive them over a folder store.
 1. **Which digest a run judges.** The release of shadow's newest finished session, which
    is a run with a stop record, across every deployment shadow's table lists. Runs from the
    last `LOOK_BACK` are read, because a listing of a deployment's whole history grows with
-   every decision. One digest a run, so a night the schedule drops never lets a later run
-   promote an older digest over a newer one paper already runs.
+   every decision. A run with no decision, such as a weekday market holiday's, counts here,
+   since its stop names the release shadow ran that day. One digest a run, so a night the
+   schedule drops never lets a later run promote an older digest over a newer one paper
+   already runs.
 2. **Whether paper has taken it.** Paper's pin never moves to a digest shadow deployed
    before the one the pin names, by shadow's deploy records. So the run ends where the pin
    names the digest and paper holds its record, or names a digest deployed later or at the
@@ -29,6 +31,11 @@ tests drive them over a folder store.
      inside the check's grace goes unseen.
    A decision counts toward `DECISIONS` when every result the run stored for it lists no
    halt and the comparison matched it.
+   A run whose plan holds ping-only entries and no decision is no session, such as a weekday
+   market holiday's run, or an open day's whose early close dropped every decision. It
+   counts toward neither number, and keeps the digest waiting only where it has a run halt,
+   its plan names another release than its stop, or the dead-man check fails on its own
+   expected pings. A plan with neither a decision nor a ping keeps the digest waiting.
 4. **Whether a block names it**, in shadow's bucket or paper's. A block read that fails
    refuses, rather than reading as no block.
 5. **Whether paper is clear**, which `runtime.ithildin.clearance.hold` reads, because it reads
@@ -320,22 +327,30 @@ def healthy(
             if stop.release == digest
         }
         counted = 0
+        ran = []
         for run in sorted(on):
-            counted += _session(shadow, deployment, run, digest, check, checks)
-        if len(on) < SESSIONS or counted < DECISIONS:
+            decided = _session(shadow, deployment, run, digest, check, checks)
+            if decided is not None:
+                ran.append(run)
+                counted += decided
+        if len(ran) < SESSIONS or counted < DECISIONS:
             raise NotYet(
-                f"{deployment} has {len(on)} finished sessions and {counted} counted decisions "
+                f"{deployment} has {len(ran)} finished sessions and {counted} counted decisions "
                 f"on the digest, short of {SESSIONS} and {DECISIONS}"
             )
-        sessions[deployment] = tuple(sorted(on))
+        sessions[deployment] = tuple(ran)
         decisions[deployment] = counted
     return Health(digest, sessions, decisions)
 
 
 def _session(
     shadow: BlobStore, deployment: str, run: str, digest: str, check: Check, checks: Checks
-) -> int:
-    """The decisions one finished session counts, or `NotYet` where the session is not healthy."""
+) -> int | None:
+    """The decisions one finished session counts, or `NotYet` where the session is not healthy.
+
+    A run whose plan holds ping-only entries and no decision, such as a weekday market
+    holiday's, is no session, so it gives None once its ping check passes.
+    """
     where = f"{deployment}'s session {run}"
     if _read(shadow, run_halt_key(deployment, run), f"{where}'s run halt") is not None:
         raise NotYet(f"{where} halted its run")
@@ -345,7 +360,10 @@ def _session(
     if plan.release != digest:
         raise NotYet(f"{where}'s plan names another release than its stop")
     if not plan.decisions:
-        raise NotYet(f"{where}'s plan holds no decision")
+        if not plan.pings:
+            raise NotYet(f"{where}'s plan holds no decision")
+        _pinged(where, check, checks, plan.pings)
+        return None
     replay = _replay(shadow, deployment, run, plan)
     if replay.release != digest:
         raise NotYet(f"{where}'s comparison names another release")
