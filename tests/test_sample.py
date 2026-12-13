@@ -2,8 +2,8 @@
 
 The promotion to paper waits for shadow to be healthy on a digest only while paper has a
 registered sample open. No registration exists until #41 builds one, so `sample_open` answers
-false today. These hold that answer, and fail once code under `src/` or `scripts/`, or a
-tracked file outside docs and tests, names a registration or a sample that opened while
+false today. These hold that answer, and fail once Python code outside the tests and the docs,
+or the path of any tracked file outside them, names a registration or a sample that opened while
 `sample_open` still answers without reading one, so #41 cannot land with the wait left off.
 """
 
@@ -22,13 +22,15 @@ from ithildinruntime.runtime import sample
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "src" / "ithildinruntime"
 SAMPLE = PACKAGE / "runtime" / "sample.py"
-# The code a registration would first appear in: the package and the scripts that drive it.
-CODE = (PACKAGE, ROOT / "scripts")
+# Every folder of Python code but the tests and the docs' figures: the package, the scripts
+# that drive it, the host's own code and the checks CI runs on a plan.
+CODE = (PACKAGE, ROOT / "scripts", ROOT / "host", ROOT / "infra" / "ci")
 # A name that speaks of a registration, a registered sample or a sample that opened, in any
 # case, such as `Registration`, `register_sample` or `SAMPLE_OPENED`. `sample_open` itself,
 # the one place that asks, does not match, and neither does a container registry.
 NAMED = re.compile(
-    r"registration|registered|register_?sample|sample[_-]?opened|open(ed)?[_-]?sample",
+    r"registration|registered|registers?\b|register_?sample|sample[_-]?opened"
+    r"|samples[_-]?open|sample[_-]?is[_-]?open|sample[_-]?open(s|ing)|open(ed)?[_-]?sample",
     re.IGNORECASE,
 )
 # Tracked files that may speak of registrations in prose or in tests.
@@ -139,8 +141,9 @@ def test_a_registration_in_code_needs_sample_open_to_read_it() -> None:
 
 def test_the_scan_finds_a_registration_in_code(tmp_path: Path) -> None:
     """The scan above sees each way #41's code could first name a registration."""
-    # The real scan reads the scripts too, where a command could open a sample.
-    assert CODE == (PACKAGE, ROOT / "scripts")
+    # The real scan reads every folder of code, the scripts included, where a command could
+    # open a sample.
+    assert CODE == (PACKAGE, ROOT / "scripts", ROOT / "host", ROOT / "infra" / "ci")
     package = tmp_path / "ithildinruntime"
     scripts = tmp_path / "scripts"
     package.mkdir()
@@ -169,6 +172,11 @@ def test_the_scan_finds_a_registration_in_code(tmp_path: Path) -> None:
         "read(store, registered=True)\n",
         "journal.registrations.read()\n",
         "def open_sample(account):\n    return account\n",
+        "def samples_open(account):\n    return account\n",
+        "def sample_is_open(account):\n    return account\n",
+        "SAMPLE_OPENS = 'opens'\n",
+        "def sample_opening(account):\n    return account\n",
+        "def registers(account):\n    return account\n",
     ):
         for root in roots:
             (root / "core.py").write_text(source, encoding="utf-8")

@@ -373,28 +373,35 @@ def healthy(
     return Health(digest, sessions, decisions, True)
 
 
-def differences(shadow: BlobStore, deployments: Iterable[str], digest: str, now: datetime) -> None:
-    """Hold `digest` where a comparison shadow stored does not match one of its decisions.
+def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> None:
+    """Hold `digest` where no stored comparison matched a decision of a session on it.
 
     The run calls this in place of `healthy` while no registered sample is open on paper, so
-    it waits for no session. Each finished session on the digest whose plan holds a decision
-    must have a stored comparison with a replay that names the digest and records every
-    decision of its plan as `matched` or `explained`. Otherwise the digest is held with
-    `NotYet`, which pages nothing, because the comparison pages each difference, each decision
-    it did not compare, and its own halt. A comparison never stored, halted or unreadable
-    holds the digest too, since it never reads as a match. A session still running and a
-    session whose plan holds no decision hold nothing.
+    it waits for no session. It reads every run since shadow's deploy record of the digest, so
+    a difference holds the digest for as long as shadow keeps it, however old.
+
+    1. Each finished session on the digest whose plan holds a decision must have a stored
+       comparison with a replay that names the digest and records every decision of its plan
+       as `matched` or `explained`. A comparison never stored, halted or unreadable holds the
+       digest too, since it never reads as a match.
+    2. A run on the digest that halted, so it stores no stop, holds the digest only where it
+       stored a comparison that does not match, since the run halt pages on its own. One that
+       halted before it stored a plan holds nothing.
+
+    A hold is `NotYet`, which pages nothing, because the comparison pages each difference,
+    each decision it did not compare, and its own halt. A session still running and a session
+    whose plan holds no decision hold nothing.
     """
+    since = _deployed_at(shadow, digest, "the digest").date()
     for deployment in deployments:
-        on = [
-            run for run, stop in _stopped(shadow, deployment, now).items() if stop.release == digest
-        ]
-        for run in sorted(on):
+        for run, halted in _runs_on(shadow, deployment, digest, since):
             where = f"{deployment}'s session {run}"
             plan = _decoded(shadow, plan_key(deployment, run), Plan, f"{where}'s plan")
-            if plan is None:
+            if plan is None and not halted:
                 raise Refused(Reason.READ_FAILED, f"{where} has a stop record and no plan")
-            if not plan.decisions:
+            if plan is None or plan.release != digest or not plan.decisions:
+                continue
+            if halted and not _stored(shadow, deployment, run, plan):
                 continue
             replay = _replay(shadow, deployment, run, plan)
             if replay.release != digest:
@@ -407,6 +414,50 @@ def differences(shadow: BlobStore, deployments: Iterable[str], digest: str, now:
                     f"{where}'s comparison with a replay does not match {len(unmatched)} of "
                     f"{len(times)} decisions, so the digest is held until a later one"
                 )
+
+
+def _runs_on(
+    shadow: BlobStore, deployment: str, digest: str, since: date
+) -> list[tuple[str, bool]]:
+    """Each run from `since` on that finished on `digest`, or that halted, with whether it halted.
+
+    A halted run stores no stop, so the caller reads its plan to learn its release.
+    """
+    prefix = f"runs/{deployment}/"
+    stopped, halted = set(), set()
+    for key in _listed(
+        shadow, prefix, f"{prefix}{since.isoformat()}", f"shadow's runs of {deployment}"
+    ):
+        run, _, rest = key.removeprefix(prefix).partition("/")
+        if not _is_day(run) or run < since.isoformat():
+            continue
+        if rest == "stop.json":
+            stopped.add(run)
+        elif rest == "halt.json":
+            halted.add(run)
+    runs = []
+    for run in sorted(stopped | halted):
+        if run in stopped:
+            stop = _decoded(
+                shadow, run_stop_key(deployment, run), RunStop, f"run {run}'s stop record"
+            )
+            if stop is None:
+                raise Refused(Reason.READ_FAILED, f"run {run}'s stop record was listed and is gone")
+            if stop.release == digest:
+                runs.append((run, False))
+        else:
+            runs.append((run, True))
+    return runs
+
+
+def _stored(shadow: BlobStore, deployment: str, run: str, plan: Plan) -> bool:
+    """Whether the session stored a comparison result at its last decision with no halt."""
+    last = max(d.at for d in plan.decisions)
+    result = _decoded(
+        shadow, result_key(deployment, run, last, REPLAY_STAGE), DecisionResult,
+        f"{deployment}'s session {run}'s comparison result",
+    )  # fmt: skip
+    return result is not None and result.halt is None
 
 
 def _session(

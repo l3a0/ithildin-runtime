@@ -122,8 +122,14 @@ def write_session(
     no_decisions: bool = False,
     replay_sha: str | None = None,
     replay_halted: bool = False,
+    halted_run: bool = False,
+    no_replay: bool = False,
+    no_plan: bool = False,
 ) -> None:
     """One finished shadow session, as shadow's runtime stores it.
+
+    `halted_run` stores a run halt in place of the stop, as the supervisor does. `no_replay`
+    and `no_plan` leave the comparison's result, or the plan, unstored.
 
     Its last decision is at `at`, with a data result and the comparison. `earlier` adds
     decisions before it with no result of their own, and `pings` adds ping-only times.
@@ -134,7 +140,8 @@ def write_session(
         release=plan_release or release,
         decisions=tuple(PlanDecision(t, ("chan_bollinger",)) for t in decisions), pings=pings,
     )  # fmt: skip
-    _put(shadow, plan_key("shadow", run), encode(plan))
+    if not no_plan:
+        _put(shadow, plan_key("shadow", run), encode(plan))
     halt = HaltRecord(
         reason="a stage halted", cause=None, restart_records=(), found_outputs=(), unstored=()
     )
@@ -158,7 +165,12 @@ def write_session(
         outputs=(BlobRef(key, replay_sha or sha256_of(stored)),),
         halt=halt if replay_halted else None,
     )
-    _put(shadow, result_key("shadow", run, at, REPLAY_STAGE), encode(result))
+    if not no_replay:
+        _put(shadow, result_key("shadow", run, at, REPLAY_STAGE), encode(result))
+    if halted_run:
+        stopped = RunHalt(format=1, deployment="shadow", run=run, reason="x", halted_at=at)
+        _put(shadow, run_halt_key("shadow", run), encode(stopped))
+        return
     stop = RunStop(
         format=1, deployment="shadow", run=run, release=release, stopped_at=at + timedelta(hours=1)
     )
@@ -2638,25 +2650,75 @@ def test_a_difference_in_any_session_on_the_digest_holds_it(
     tmp_path: Path, first: Compared, second: Compared
 ) -> None:
     shadow = FolderStore(tmp_path / "two")
+    write_deploy(shadow, at="2026-12-02T14:00:00Z")
     write_session(shadow, run="2026-12-02", at=AT - timedelta(days=1), end=first)
     write_session(shadow, end=second)
     with pytest.raises(promotion.NotYet, match="does not match 1 of 1 decisions"):
-        promotion.differences(shadow, ["shadow"], DIGEST, NOW)
+        promotion.differences(shadow, ["shadow"], DIGEST)
     matched = FolderStore(tmp_path / "matched")
+    write_deploy(matched, at="2026-12-02T14:00:00Z")
     write_session(matched, run="2026-12-02", at=AT - timedelta(days=1))
     write_session(matched)
-    promotion.differences(matched, ["shadow"], DIGEST, NOW)
+    promotion.differences(matched, ["shadow"], DIGEST)
 
 
 def test_a_difference_on_any_deployment_holds_the_digest(tmp_path: Path) -> None:
     shadow = FolderStore(tmp_path / "deployments")
     write_session(shadow, end=Compared.DIFFERS)
+    write_deploy(shadow)
     with pytest.raises(promotion.NotYet, match="does not match"):
-        promotion.differences(shadow, ["elsewhere", "shadow"], DIGEST, NOW)
+        promotion.differences(shadow, ["elsewhere", "shadow"], DIGEST)
 
 
 def _pinned(digest: str) -> bytes:
     return json.dumps({"digest": digest}).encode()
+
+
+def test_a_run_that_halted_holds_the_digest_where_its_comparison_differs(
+    tmp_path: Path,
+) -> None:
+    shadow = FolderStore(tmp_path / "halted")
+    write_deploy(shadow)
+    write_session(shadow, end=Compared.DIFFERS, halted_run=True)
+    with pytest.raises(promotion.NotYet, match="does not match 1 of 1 decisions"):
+        promotion.differences(shadow, ["shadow"], DIGEST)
+
+
+@pytest.mark.parametrize(
+    "session",
+    [
+        {},
+        {"end": Compared.DIFFERS, "replay_halted": True},
+        {"end": Compared.DIFFERS, "release": OLDER},
+        {"end": Compared.DIFFERS, "no_replay": True},
+        {"end": Compared.DIFFERS, "no_plan": True},
+    ],
+    ids=["matched", "comparison-halted", "another-release", "no-comparison", "no-plan"],
+)
+def test_a_run_that_halted_with_no_difference_stored_holds_nothing(tmp_path: Path, session) -> None:
+    shadow = FolderStore(tmp_path / "halted")
+    write_deploy(shadow)
+    write_session(shadow, halted_run=True, **session)
+    promotion.differences(shadow, ["shadow"], DIGEST)
+
+
+def test_a_difference_holds_the_digest_however_old(tmp_path: Path) -> None:
+    # The run is 40 days after the deploy, far past the 14 days a sample's health reads.
+    shadow = FolderStore(tmp_path / "old")
+    write_deploy(shadow, at="2026-10-01T14:00:00Z")
+    write_session(shadow, run="2026-10-02", at=datetime(2026, 10, 2, 20, 40, tzinfo=UTC),
+                  end=Compared.DIFFERS)  # fmt: skip
+    write_session(shadow)
+    with pytest.raises(promotion.NotYet, match="session 2026-10-02's comparison"):
+        promotion.differences(shadow, ["shadow"], DIGEST)
+
+
+def test_a_run_before_the_digest_deployed_is_not_read(tmp_path: Path) -> None:
+    shadow = FolderStore(tmp_path / "before")
+    write_deploy(shadow, at="2026-12-03T14:00:00Z")
+    write_session(shadow, run="2026-12-02", at=AT - timedelta(days=1), end=Compared.DIFFERS)
+    write_session(shadow)
+    promotion.differences(shadow, ["shadow"], DIGEST)
 
 
 class _PinUnanswering(FolderStore):
