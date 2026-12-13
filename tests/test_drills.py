@@ -136,11 +136,32 @@ def test_the_tool_records_exactly_the_drills_the_runbook_gives_steps_for() -> No
     text = RUNBOOK.read_text()
     table = text.split("**Table:** Each drill's short name and the row it records", 1)[1]
     rows = re.findall(
-        r"^\| `([a-z-]+)` \| ([^|]+?) \| (Yes|No) \|$", table.split("\n\n", 2)[1], re.M
+        r"^\| `([a-z-]+)` \| ([^|]+?) \| ([^|]+?) \| (Yes|No) \|$",
+        table.split("\n\n", 2)[1],
+        re.M,
     )
-    assert {name: (row, push == "Yes") for name, row, push in rows} == {
-        name: (drill.row, drill.push) for name, drill in DRILLS.items()
+    # The gate is compared too, since a row such as "Dead-man" stands under two gates.
+    assert {name: (row, gate, push == "Yes") for name, row, gate, push in rows} == {
+        name: (drill.row, drill.gate, drill.push) for name, drill in DRILLS.items()
     }
+
+
+def test_each_record_line_of_the_runbook_names_a_drill_the_tool_records() -> None:
+    # Every `--drill <name>` the runbook tells a person to record is one the tool takes, and
+    # every drill but `named-pulls`, whose steps live in its row, has a line that records it.
+    named = set(re.findall(r"--drill ([a-z][a-z-]*)", RUNBOOK.read_text()))
+    assert named == set(DRILLS) - {"named-pulls"}
+
+
+def test_the_kill_switch_drill_records_its_push_as_missing_until_its_page_is_built() -> None:
+    # No code pages a pull whose cancels finish yet, so the line that records the kill
+    # switch's drill says the push was missing, and says nowhere that it arrived.
+    section = RUNBOOK.read_text().split("#### Drill the kill switch on shadow", 1)[1]
+    section = section.split("\n#### ", 1)[0]
+    lines = [line for line in section.splitlines() if line.startswith("Record with ")]
+    assert lines
+    for line in lines:
+        assert "--push missing" in line and "--push arrived" not in line, line
 
 
 def _tables() -> dict[tuple[str, str], str]:
