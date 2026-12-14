@@ -32,7 +32,9 @@ one overall answer for each action over all the resources one call names.
    condition removed, and only the denies that carry none. No missing value can
    grant more than that reading. Where it refuses every read the principal must
    not make and lacks no value on one, the principal holds, and its line names
-   the values. Otherwise it fails.
+   the values. Otherwise it fails. A widest document over `SimulateCustomPolicy`'s
+   limit goes as one document per statement, by `key_read.inputs`, and one that
+   cannot be split below it fails the principal.
 
 It prints one line for each role and user, starting `held` or `FAILED`, then
 `held: every IAM user is simulated: <n> listed`. It ends with 0 only where every
@@ -62,7 +64,7 @@ from ithildinruntime.adapters import (
 
 from .deployment import ENVIRONMENTS
 from .drill import FAILED, HELD, UNRUN, Line
-from .key_read import kind, service_linked, widest
+from .key_read import inputs, kind, service_linked, widest
 
 __all__ = ["ACTIONS", "POLICY", "VM_READS", "checked", "main", "resources"]
 
@@ -200,9 +202,9 @@ def checked(
     except IamUnanswered as error:
         return Line(tried, False, unread.format(error))
     try:
-        policies = [json.dumps(widest(each)) for each in documents]
+        policies = inputs([widest(each) for each in documents])
     except ValueError as error:
-        # Only widest's own messages, which hold nothing from the document, reach the line.
+        # Only widest's and inputs' own messages, which hold nothing from a document, reach it.
         return Line(tried, False, unread.format(error))
     widened: list[tuple[str, str, str, tuple[str, ...]]] = []
     try:

@@ -59,6 +59,15 @@ Two kinds of principal need more than the simulator's decision.
    its line says what it may read in a real call whether or not the account
    holds a policy.
 
+`SimulateCustomPolicy` takes no policy document longer than 131,072
+characters, and answers `ValidationError` to one, as it did to the AWS managed
+policy of shadow's `AWSServiceRoleForSupport` on 2026-12-14. So a document over
+that limit goes to it as one document per statement, all in the same call, and
+the simulator combines them as IAM combines a principal's policies, which is
+how it combines the statements of one. A statement still over the limit, or a
+document over it with no statements, is not sent, and the principal fails,
+because leaving it out would read its grants as refusals.
+
 Each read sends `WithDecryption` false. AWS decides whether a request is
 authorized before the service acts on it, so a session refused a read answers
 access denied whether or not a key exists. A session allowed it reaches SSM,
@@ -100,7 +109,9 @@ from .drill import FAILED, HELD, UNRUN, Line, key_reads, read
 __all__ = [
     "INSIDE_POLICY",
     "OUTSIDE_POLICY",
+    "POLICY_LIMIT",
     "ServiceLinked",
+    "inputs",
     "kind",
     "main",
     "service_linked",
@@ -112,6 +123,8 @@ SESSION = "ithildin-key-read-drill"
 KEY_READS = ("ssm:GetParameter", "ssm:GetParameters", "ssm:GetParameterHistory")
 PATH_READ = "ssm:GetParametersByPath"
 _DENIALS = ("explicitDeny", "implicitDeny")
+# SimulateCustomPolicy's limit on one policy document it is given, in characters.
+POLICY_LIMIT = 131_072
 _ACCOUNT = re.compile(r"[0-9]{12}")
 # IAM places every service-linked role under this path, and lets no one else create one there.
 _SERVICE_LINKED = "role/aws-service-role/"
@@ -222,6 +235,41 @@ def widest(document: Any) -> dict[str, Any]:
     return {"Version": "2012-10-17", "Statement": kept}
 
 
+def inputs(documents: Sequence[Any]) -> list[str]:
+    """`documents` as `SimulateCustomPolicy`'s policy inputs, none over its limit on one.
+
+    A document within `POLICY_LIMIT` goes as it is, so a role whose policies all
+    fit is simulated as before. One over it goes as one document per statement,
+    each keeping the document's other keys, such as its `Version`. The caller
+    sends them all in one call, and IAM combines the statements of a principal's
+    several policies as it combines those of one. So the answer is the one the
+    whole document would get: an explicit deny in one piece still wins over an
+    allow in another, and a read is refused only where every piece refuses it.
+
+    A statement still over the limit raises `ValueError`, and so does a document
+    over it whose statements cannot be split, because a piece left out would
+    read its grants as refusals. The messages hold nothing from the document.
+    """
+    given = []
+    for document in documents:
+        text = json.dumps(document)
+        if len(text) <= POLICY_LIMIT:
+            given.append(text)
+            continue
+        statements = document.get("Statement") if isinstance(document, dict) else None
+        if isinstance(statements, dict):
+            statements = [statements]
+        if not isinstance(statements, list):
+            raise ValueError("a policy document over the simulator's limit with no statements")
+        rest = {k: v for k, v in document.items() if k != "Statement"}
+        for statement in statements:
+            piece = json.dumps({**rest, "Statement": [statement]})
+            if len(piece) > POLICY_LIMIT:
+                raise ValueError("a policy statement over the simulator's limit")
+            given.append(piece)
+    return given
+
+
 def kind(principal: str) -> str:
     """`user` where `principal`'s ARN names an IAM user, and `role` otherwise.
 
@@ -257,11 +305,16 @@ def simulated(
     try:
         if service_linked:
             try:
-                own = [json.dumps(each) for each in iam.policies(name)]
+                held = iam.policies(name)
             except IamUnanswered as error:
                 return Line(tried, False, unread.format(error))
-            if not own:
+            if not held:
                 return Line(tried, True, "it holds no policy")
+            try:
+                own = inputs(held)
+            except ValueError as error:
+                # Only inputs' own messages, which hold nothing from the document, reach the line.
+                return Line(tried, False, unread.format(error))
             found = iam.custom_decisions(own, list(KEY_READS), [key])
             found += iam.custom_decisions(own, [PATH_READ], list(paths))
         else:
@@ -292,9 +345,9 @@ def simulated(
     except IamUnanswered as error:
         return Line(tried, False, unread.format(error))
     try:
-        policies = [json.dumps(widest(each)) for each in documents]
+        policies = inputs([widest(each) for each in documents])
     except ValueError as error:
-        # Only widest's own messages, which hold nothing from the document, reach the line.
+        # Only widest's and inputs' own messages, which hold nothing from a document, reach it.
         return Line(tried, False, unread.format(error))
     try:
         widened = iam.custom_decisions(policies, list(KEY_READS), [key]) if policies else []
