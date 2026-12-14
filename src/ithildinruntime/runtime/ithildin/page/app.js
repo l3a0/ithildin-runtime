@@ -93,6 +93,7 @@ function grid(a) {
   const run = a.run;
   if (!run) return '<div class="panel"><h2>The newest run</h2><p class="empty">No run of this deployment in the last 7 days.</p></div>';
   const cols = run.decisions.length;
+  if (!cols) return `<div class="panel"><h2>Run ${esc(run.name)}</h2><p class="empty">No decision is stored in this run. A weekday market holiday's plan holds none.</p></div>`;
   let h = `<div class="grid" data-cols="${cols}"><div></div>${run.decisions.map(d => `<div class="h" data-tip="${esc(utc(d.at))}" tabindex="0">${esc(local(d.at))}</div>`).join('')}`;
   for (const stage of run.stages) {
     h += `<div class="status-row">${esc(stage)}</div>`;

@@ -621,7 +621,10 @@ def _verdict(shown: Mapping[str, Any]) -> Json:
         return {"state": "warn", "words": "Some reads failed"}
     if run is None:
         return {"state": "warn", "words": "No run in the last 7 days"}
-    return {"state": "ok", "words": "Trading" if run["ended"] == "open" else "Session ended"}
+    if run["ended"] != "open":
+        return {"state": "ok", "words": "Session ended"}
+    # A weekday market holiday's run, or a session's morning, holds no decision yet.
+    return {"state": "ok", "words": "Trading" if run["decisions"] else "Run open, no decision yet"}
 
 
 def _needs(shown: Mapping[str, Any]) -> list[Json]:
