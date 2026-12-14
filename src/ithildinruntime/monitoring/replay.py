@@ -49,15 +49,16 @@ in this order.
    monitoring's stage never reads this row's result.
 
 A difference is explained, under the owner's ruling of 2026-12-02 on #372, by
-a record of shadow's that stands at the decision and can cause that difference.
-Standing means journaled no later than the earlier of the plan's next decision
-and the decision's session close, and not cleared by then. The journal is
-read once, right after the session's last decision's send result is stored,
-so for that decision a clear after the read and before the close goes unseen.
-Every difference the decision shows needs one, or the decision `differs`, and each order and
-each verdict that differs is a difference of its own. A difference has a side.
-A side stopped where one of its stages halted alone, it planned fewer orders,
-or its gate refused or never judged an order the other side's gate passed.
+a record of shadow's that stands at the decision and can cause that
+difference. Standing means journaled no later than the earlier of the plan's
+next decision and the decision's session close, and not cleared by then. Each
+run of the comparison reads the journal once, right after the session's last
+decision's send result is stored, so for that decision a record journaled or
+cleared after the read and before the close goes unseen. Every difference the
+decision shows needs one, or the decision `differs`, and each order and each
+verdict that differs is a difference of its own. A difference has a side. A
+side stopped where one of its stages halted alone, it planned fewer orders, or
+its gate refused or never judged an order the other side's gate passed.
 Otherwise both went on and planned differently, or a stage halted on both
 sides for different reasons. Two halts agree where their words do once the
 times they read, a quote's age and whether their alarm went out are set aside,
