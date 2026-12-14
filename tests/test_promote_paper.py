@@ -2070,7 +2070,7 @@ PASSED = [GATE_PASSED, _vm("completed", "success")]
 def test_a_host_change_unapplied_refuses_a_later_digest_until_a_vm_job_passes(
     world: World, repo: Repo, capsys, form: str
 ) -> None:
-    # Merge A changes paper's host files, and its paper VM job waits for the owner.
+    # Merge A changes paper's host files, and its paper VM job has not run yet.
     a = repo.commit({"host/paper/ithildin-session.service": "session, changed\n"})
     a_run = (_infra_run(2, a), [GATE_PASSED, _vm("waiting")])
     if form == "no-infra-run":
@@ -2133,7 +2133,8 @@ def test_a_vm_job_that_waits_for_the_owner_refuses_and_names_it(
     _refused(
         world,
         capsys,
-        "run 2's tofu apply (paper VM) job, attempt 1, which waits for the owner's approval",
+        "run 2's tofu apply (paper VM) job, attempt 1,"
+        " which waits on a protection rule of the `paper-vm` environment",
     )
 
 
@@ -2478,7 +2479,7 @@ def test_the_newest_waiting_and_running_jobs_are_the_ones_named(
         (_infra_run(2, d), [GATE_PASSED, _vm("waiting")]),
         (_infra_run(1, repo.first), PASSED),
     )
-    # A job queued behind one that waits for approval waits on the owner, and the line says so.
+    # A job queued behind one that waits on a protection rule waits on it too, and the line says so.
     _waits(
         world,
         capsys,
@@ -2675,7 +2676,7 @@ def test_main_s_history_is_read_from_the_head_the_run_checked_out(
     _refused(world, capsys, f"ran on {d}, not on main's history")
 
 
-def test_a_wait_behind_approval_names_the_waiting_job_past_a_newer_failed_one(
+def test_a_wait_behind_a_protection_rule_names_the_waiting_job_past_a_newer_failed_one(
     world: World, repo: Repo, capsys
 ) -> None:
     d = repo.commit({"host/paper/ithildin-session.service": "session, changed\n"})
@@ -2713,6 +2714,61 @@ def test_the_refusal_names_a_newer_failed_job_over_an_older_one_that_waits(
         "which concluded failure before Apply",
     )
     assert "run 2's" not in out
+
+
+# -- an apply that waits for the next window between sessions -------------------------
+
+
+def _waited() -> dict:
+    """A paper VM attempt that found the window shut, changed nothing and passed."""
+    return {
+        **_vm("completed", "success"),
+        "steps": [
+            {"name": "Check the window between sessions", "status": "completed",
+             "conclusion": "success"},
+            {"name": "Apply", "status": "completed", "conclusion": "skipped"},
+            {"name": "Wait for the next window", "status": "completed", "conclusion": "success"},
+        ],
+    }  # fmt: skip
+
+
+def test_a_vm_attempt_that_waits_for_the_window_is_passed_over_and_waited_for(
+    world: World, repo: Repo, capsys
+) -> None:
+    d = repo.commit({"host/paper/ithildin-session.service": "session, changed\n"})
+    _digest_of(world, repo, d)
+    _built(world, (_infra_run(2, d), [GATE_PASSED, _waited()]), (_infra_run(1, repo.first), PASSED))
+    _waits(
+        world,
+        capsys,
+        "run 2's tofu apply (paper VM) job, attempt 1, which waits for the next window between "
+        "sessions, has not finished",
+    )
+
+
+def test_a_vm_attempt_that_waited_never_names_the_vms_commit(
+    world: World, repo: Repo, capsys
+) -> None:
+    # The digest's own commit waited, so the VM still runs the first commit's files, which
+    # match the digest's: the run passes on run 1, never reading run 2 as the VM's build.
+    d = repo.commit({"src/app.py": "app, changed\n"})
+    _digest_of(world, repo, d)
+    _built(world, (_infra_run(2, d), [GATE_PASSED, _waited()]), (_infra_run(1, repo.first), PASSED))
+    assert world.promote() == 0
+    out = capsys.readouterr().out
+    assert f"pass: paper's VM, built from {repo.first}," in out, out
+
+
+def test_a_paper_apply_that_waits_for_the_window_waits(world: World) -> None:
+    world.files = [{"filename": "infra/paper/routes.json"}]
+    world.jobs = [
+        {
+            "name": "tofu apply (paper)", "status": "completed", "conclusion": "success",
+            "steps": [{"name": "Wait for the next window", "conclusion": "success"}],
+        }
+    ]  # fmt: skip
+    assert world.promote() == 0
+    assert world.reports == [None] and _pin(world) is None
 
 
 # -- with no registered sample open on paper, for #693 ------------------------------------

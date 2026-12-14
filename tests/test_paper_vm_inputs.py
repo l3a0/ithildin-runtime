@@ -1,4 +1,4 @@
-"""Whether a push asks the owner to approve paper's VM job, `infra/ci/paper_vm_inputs.py`."""
+"""Whether a push runs paper's VM job, `infra/ci/paper_vm_inputs.py`."""
 
 from __future__ import annotations
 
@@ -127,7 +127,7 @@ def _commit(folder: Path, path: str) -> str:
     return _git(folder, "rev-parse", "HEAD")
 
 
-def run_step(folder: Path, event: str, before: str, after: str) -> str:
+def run_step(folder: Path, event: str, before: str, after: str, paper_vm: str = "") -> str:
     """The job's own step, under bash, in a history of its own."""
     out = folder / "github_output"
     out.write_text("")
@@ -149,6 +149,7 @@ def run_step(folder: Path, event: str, before: str, after: str) -> str:
             "EVENT": event,
             "BEFORE": before,
             "AFTER": after,
+            "PAPER_VM": paper_vm,
             "GITHUB_OUTPUT": str(out),
             "GITHUB_STEP_SUMMARY": str(folder / "summary"),
         },
@@ -172,10 +173,23 @@ def test_the_step_reads_the_whole_push(tmp_path: Path) -> None:
     assert run_step(tmp_path, "push", last, last) == "false"
 
 
-def test_a_dispatch_always_runs_the_job(tmp_path: Path) -> None:
+def test_a_dispatch_runs_the_job_unless_it_says_false(tmp_path: Path) -> None:
     _git(tmp_path, "init", "-q")
     only = _commit(tmp_path, "docs/a.md")
+    # The owner's dispatch names nothing, or takes the default, and runs the job.
     assert run_step(tmp_path, "workflow_dispatch", "", only) == "true"
+    assert run_step(tmp_path, "workflow_dispatch", "", only, paper_vm="true") == "true"
+    # infra/ci/apply_retry.py says false where paper's VM job does not wait for the window.
+    assert run_step(tmp_path, "workflow_dispatch", "", only, paper_vm="false") == "false"
+    # A push reads the diff, whatever the input says.
+    assert run_step(tmp_path, "push", only, only, paper_vm="true") == "false"
+
+
+def test_the_dispatch_input_defaults_to_running_the_job() -> None:
+    paper_vm = WORKFLOW[True]["workflow_dispatch"]["inputs"]["paper_vm"]
+    assert (paper_vm["type"], paper_vm["default"], paper_vm["required"]) == ("boolean", True, False)
+    step = next(s for s in JOB["steps"] if s.get("name") == STEP)
+    assert step["env"]["PAPER_VM"] == "${{ inputs.paper_vm }}"
 
 
 def test_a_push_whose_earlier_head_the_history_lacks_runs_the_job(tmp_path: Path) -> None:
