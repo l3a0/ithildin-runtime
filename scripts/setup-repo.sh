@@ -54,18 +54,13 @@
 # ruleset JSON and re-running this script, or the required check goes missing
 # and a pull request reports a short rollup rather than a failure.
 #
-# `strict_required_status_checks_policy` is off, so a branch merges without
-# being brought up to date with `main` first. What that setting buys is one
-# thing: a run is computed against one merge ref, a later merge to the base
-# replaces it, and a rollup can read green after the branch underneath it has
-# gone stale. What it costs is charged to every branch rather than to the stale
-# ones, because any merge to `main` sends all the open branches back for another
-# round of checks.
+# `strict_required_status_checks_policy` asks that a branch hold the current
+# `main`, with its required checks passed on that head, before it merges.
+# design.md's `## Decisions` entry of 2026-12-13 says why, what it costs, and
+# that a merge through the admin role's bypass skips it.
 #
-# The staleness is real and is handled by reading rather than by blocking.
-# CLAUDE.md already requires a session to re-read a rollup whenever the base has
-# moved, and that rule does the work this setting was doing, on the branches
-# where it matters rather than on all of them.
+# The live ruleset changes only when this script runs again after the ruleset
+# file changes on `main`.
 
 set -euo pipefail
 
@@ -333,7 +328,7 @@ limit_environment_to_main shadow
 limit_environment_to_main paper
 
 # --- The paper-promotion environment ----------------------------------------
-# promote.yml's scheduled job promotes shadow's healthy release to paper in this
+# promote.yml's scheduled job promotes shadow's release to paper in this
 # environment. The promotion role's trust names it, so only a job on `main` in
 # it reaches the role. It has no reviewer, because the owner's merge is the
 # approval and the job runs on a schedule, up to 56 slots a night that would

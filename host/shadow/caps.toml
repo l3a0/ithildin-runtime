@@ -2,6 +2,8 @@
 # reads, from runtime/units.py.
 deployment = "shadow"
 accounts = ["shadow1"]
+# Execution has no cap. Each instance counts its own restarts, and its start
+# past this many in a session comes up halted.
 execution_halted_past = 3
 console = "No step waits at a broker on shadow, whose broker is the simulated one, with no site to check or cancel at"
 bucket = "ithildin-runtime-shadow"

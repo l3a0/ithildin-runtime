@@ -85,6 +85,7 @@ run "paper_s_promotion_role_is_admitted_once_given" {
           "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/plan.json",
           "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/result.json",
           "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/monitoring/replay/replay.json",
+          "arn:aws:s3:::ithildin-runtime-shadow/release/pin.json",
           "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*",
           "arn:aws:s3:::ithildin-runtime-shadow/release/blocked/*",
         ]

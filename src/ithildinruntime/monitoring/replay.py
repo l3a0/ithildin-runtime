@@ -502,7 +502,7 @@ class ReplayStage:
             alarm = REPLAY_HALT(
                 f"the comparison with the replay stored a halt at the decision of "
                 f"{at:%Y-%m-%dT%H:%M}Z, so no comparison of that session is written and "
-                f"paper's promotion counts none of it: {halt.reason}",
+                f"paper's promotion holds that session's digest once it stops: {halt.reason}",
                 scope=f"replay:{halt_digest(halt.reason)}",
             )
             name = f"replay-halt-{halt_digest(halt.reason)}"
@@ -537,8 +537,8 @@ class ReplayStage:
             first = missed[0]
             alarm = REPLAY_UNCOMPARED(
                 f"the comparison with the replay of {day} did not compare {len(missed)} of "
-                f"{total} decisions, so paper's promotion counts none of that "
-                f"session. The first, at {first.decision_at:%Y-%m-%dT%H:%M}Z: {first.why}",
+                f"{total} decisions, so paper's promotion holds that session's "
+                f"digest. The first, at {first.decision_at:%Y-%m-%dT%H:%M}Z: {first.why}",
                 scope=f"replay:{day}",
             )
             claim = page_claim_key(self._deployment, self._plan_run, f"replay-uncompared-{day}")
@@ -549,7 +549,7 @@ class ReplayStage:
             alarm = REPLAY_DIFFERS(
                 f"the replay of {day} differs from shadow at {len(differing)} of {total} "
                 "decisions, and no record shadow journaled explains it, so paper's promotion "
-                f"counts none of that session. The first, at "
+                f"holds that session's digest. The first, at "
                 f"{first.decision_at:%Y-%m-%dT%H:%M}Z: {first.why}. Read {key}",
                 scope=f"replay-differs:{day}",
             )
