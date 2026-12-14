@@ -243,6 +243,27 @@ def test_the_widest_reading_is_key_reads_own() -> None:
     ]
 
 
+def test_a_widest_policy_over_the_simulators_limit_goes_one_statement_a_document() -> None:
+    # The simulator answers ValidationError to a document over its limit, as it did to
+    # the Support role's policy on shadow on 2026-12-14.
+    statements = [
+        {"Effect": "Allow", "Action": [f"ec2:DescribeThing{n:06d}" for n in range(2_600)]},
+        {"Effect": "Allow", "Action": [f"s3:GetThing{n:06d}" for n in range(3_000)]},
+    ]
+    sim = Simulator(lacking=("aws:TagKeys",), documents=[{"Statement": statements}])
+    assert check(sim).held
+    sent = [json.loads(each) for each in sim.custom[0][0]]
+    assert sent == [{"Version": "2012-10-17", "Statement": [each]} for each in statements]
+
+
+def test_a_widest_statement_over_the_simulators_limit_fails_unsent() -> None:
+    statement = {"Effect": "Allow", "Action": [f"ec2:Thing{n:06d}" for n in range(9_000)]}
+    sim = Simulator(lacking=("aws:TagKeys",), documents=[{"Statement": [statement]}])
+    line = check(sim)
+    assert (line.held, sim.custom) == (False, [])
+    assert line.found.endswith("(a policy statement over the simulator's limit)")
+
+
 def test_a_principal_with_no_policy_holds_on_a_refusal_that_lacks_values() -> None:
     sim = Simulator(lacking=("aws:TagKeys",), documents=[])
     assert check(sim).held

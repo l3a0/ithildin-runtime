@@ -496,6 +496,159 @@ def test_a_service_linked_role_refused_every_read_holds_as_any_other() -> None:
     assert type(line) is Line and line.held
 
 
+# -- A policy over the simulator's limit on one document ------------------------------------
+
+
+def _statement(size: int, *actions: str, effect: str = "Allow") -> dict:
+    """A statement about `size` characters long, made long by actions no read of the key is."""
+    filler = [f"ec2:DescribeThing{n:06d}" for n in range(size // 27)]
+    return {"Effect": effect, "Action": [*filler, *actions], "Resource": "*"}
+
+
+def _support(*statements: dict) -> dict:
+    """An AWS managed policy shaped like the Support role's: a `Version` and long statements."""
+    return {"Version": "2012-10-17", "Statement": list(statements)}
+
+
+class Evaluating:
+    """`IamAnswers` whose `SimulateCustomPolicy` judges the policies it is sent, as IAM does.
+
+    It answers `ValidationError` to any document over `POLICY_LIMIT`, as the simulator
+    did to the Support role's on shadow on 2026-12-14. Otherwise an explicit deny in
+    any statement of any document wins, then an allow in any, then an implicit deny.
+    """
+
+    def __init__(self, documents) -> None:
+        self.documents = documents
+        self.sent: list[list[str]] = []
+
+    def policies(self, role, kind="role"):
+        return list(self.documents)
+
+    def custom_decisions(self, policies, actions, resources):
+        self.sent.append(list(policies))
+        if any(len(each) > key_read.POLICY_LIMIT for each in policies):
+            raise IamUnanswered("ValidationError")
+        statements = [st for each in policies for st in json.loads(each)["Statement"]]
+
+        def said(action):
+            effects = {st["Effect"] for st in statements if action in st["Action"]}
+            return "explicitDeny" if "Deny" in effects else "allowed" if effects else "implicitDeny"
+
+        return [(a, r, said(a), ()) for a in actions for r in resources]
+
+
+def _simulated(iam):
+    return key_read.simulated(iam, "AWSServiceRoleForSupport", "r", ACCOUNT, "shadow", True)
+
+
+def test_a_policy_within_the_limit_goes_to_the_simulator_whole() -> None:
+    document = _support(_statement(50_000), _statement(50_000))
+    assert key_read.inputs([document]) == [json.dumps(document)]
+
+
+def test_a_policy_exactly_at_the_limit_goes_whole_and_one_past_it_splits() -> None:
+    document = _support(_statement(60_000), {"Sid": ""})
+    document["Statement"][1]["Sid"] = "x" * (key_read.POLICY_LIMIT - len(json.dumps(document)))
+    assert len(json.dumps(document)) == key_read.POLICY_LIMIT
+    assert key_read.inputs([document]) == [json.dumps(document)]
+    document["Statement"][1]["Sid"] += "x"
+    assert len(key_read.inputs([document])) == 2
+
+
+def test_a_policy_over_the_limit_goes_one_statement_a_document_keeping_its_version() -> None:
+    statements = [_statement(53_000), _statement(2_500), _statement(53_000), _statement(52_000)]
+    document = {**_support(*statements), "Id": "support"}
+    assert len(json.dumps(document)) > key_read.POLICY_LIMIT
+    sent = key_read.inputs([{"Statement": []}, document])
+    assert sent[0] == json.dumps({"Statement": []})
+    assert [json.loads(each) for each in sent[1:]] == [
+        {"Version": "2012-10-17", "Id": "support", "Statement": [each]} for each in statements
+    ]
+    assert all(len(each) <= key_read.POLICY_LIMIT for each in sent)
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        _support(_statement(10_000), _statement(key_read.POLICY_LIMIT + 1)),
+        {"Statement": _statement(key_read.POLICY_LIMIT + 1)},
+        {"Version": "2012-10-17", "Statement": "x" * key_read.POLICY_LIMIT},
+        {"Statements": [_statement(key_read.POLICY_LIMIT + 1)]},
+        ["x" * key_read.POLICY_LIMIT],
+    ],
+)
+def test_a_policy_over_the_limit_that_cannot_be_split_below_it_raises(document) -> None:
+    with pytest.raises(ValueError, match="simulator's limit"):
+        key_read.inputs([document])
+
+
+def test_the_support_roles_policy_over_the_limit_is_judged_and_holds() -> None:
+    # Shadow on 2026-12-14: the whole policy answered ValidationError, so the row failed.
+    iam = Evaluating([_support(*(_statement(53_000) for _ in range(3)), _statement(2_500))])
+    line = _simulated(iam)
+    assert type(line) is Line and line.held, line
+    assert line.found == "implicitDeny"
+    # One call for the key's reads and one for the reads by path, each with every piece.
+    assert [len(each) for each in iam.sent] == [4, 4]
+
+
+@pytest.mark.parametrize("where", range(4))
+def test_a_grant_in_any_one_piece_of_a_split_policy_shows(where) -> None:
+    # A piece left out of the simulation would read its grant as a refusal.
+    statements = [_statement(53_000) for _ in range(4)]
+    statements[where] = _statement(53_000, "ssm:GetParameter")
+    line = _simulated(Evaluating([_support(*statements)]))
+    assert isinstance(line, key_read.ServiceLinked)
+    assert line.found == f"allowed ssm:GetParameter on {KEY}"
+
+
+def test_a_deny_in_one_piece_still_wins_over_an_allow_in_another() -> None:
+    # The pieces go in one call, so IAM combines them as it combines the statements of one.
+    allow = _statement(60_000, "ssm:GetParameter")
+    deny = _statement(60_000, "ssm:GetParameter", effect="Deny")
+    line = _simulated(Evaluating([_support(allow, deny, _statement(20_000))]))
+    assert type(line) is Line and line.held
+    assert line.found == "explicitDeny, implicitDeny"
+
+
+def test_a_statement_over_the_limit_fails_and_is_never_sent() -> None:
+    iam = Evaluating([_support(_statement(10_000), _statement(key_read.POLICY_LIMIT + 1))])
+    line = _simulated(iam)
+    assert type(line) is Line and not line.held
+    assert line.found == (
+        "its policies could not be read or simulated (a policy statement over the simulator's "
+        "limit)"
+    )
+    assert iam.sent == []
+
+
+def test_a_split_policy_the_simulator_still_refuses_to_judge_fails() -> None:
+    class Refusing(Evaluating):
+        def custom_decisions(self, policies, actions, resources):
+            raise IamUnanswered("ValidationError")
+
+    line = _simulated(Refusing([_support(_statement(70_000), _statement(70_000))]))
+    assert type(line) is Line and not line.held
+    assert line.found == "the simulator gave no answer (ValidationError)"
+
+
+def test_a_widest_policy_over_the_limit_goes_in_pieces_too() -> None:
+    # A role whose denials lacked a value has its policies simulated at their widest,
+    # through the same simulator and its limit.
+    statements = [{**_statement(70_000), "Condition": {"x": 1}}, _statement(70_000)]
+
+    class Lacking(Evaluating):
+        def decisions(self, role, actions, resources):
+            return [(a, r, "implicitDeny", ("aws:SourceVpc",)) for a in actions for r in resources]
+
+    iam = Lacking([_support(*statements)])
+    line = key_read.simulated(iam, "ci", "r", ACCOUNT, "shadow")
+    assert line.held, line
+    assert line.found == "implicitDeny, and its widest policies grant no read"
+    assert [len(each) for each in iam.sent] == [2, 2]
+
+
 def test_a_decision_that_is_no_denial_fails() -> None:
     class Odd(Simulator):
         def decisions(self, role, actions, resources):

@@ -62,7 +62,7 @@ from ithildinruntime.adapters import (
 
 from .deployment import ENVIRONMENTS
 from .drill import FAILED, HELD, UNRUN, Line
-from .key_read import kind, service_linked, widest
+from .key_read import inputs, kind, service_linked, widest
 
 __all__ = ["ACTIONS", "POLICY", "VM_READS", "checked", "main", "resources"]
 
@@ -200,9 +200,9 @@ def checked(
     except IamUnanswered as error:
         return Line(tried, False, unread.format(error))
     try:
-        policies = [json.dumps(widest(each)) for each in documents]
+        policies = inputs([widest(each) for each in documents])
     except ValueError as error:
-        # Only widest's own messages, which hold nothing from the document, reach the line.
+        # Only widest's and inputs' own messages, which hold nothing from a document, reach it.
         return Line(tried, False, unread.format(error))
     widened: list[tuple[str, str, str, tuple[str, ...]]] = []
     try:
