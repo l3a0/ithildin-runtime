@@ -1,6 +1,7 @@
 // The page `ithildin dashboard` serves: it draws what health.json read, and works nothing out
-// a stage stores. What needs a person, and which orders the broker still owes, come from
-// health.py, where tests hold them. Every stored string is escaped before it reaches the page,
+// a stage stores. What needs a person, each decision's worst state and the run's counts of them,
+// and which orders the broker still owes, come from health.py, where tests hold them. Which
+// decisions show their stages, and how a time is labelled, are the page's own. Every stored string is escaped before it reaches the page,
 // and no element carries an inline style or script, so the server's Content-Security-Policy
 // holds.
 'use strict';
@@ -106,40 +107,46 @@ function tiles(a) {
   return `<div class="panel"><h2>Key figures</h2><div class="tiles">${t.map(x => `<div class="tile"><div class="l">${esc(x.l)}</div><div class="fig-n">${esc(x.v)}</div><div class="s">${x.sev ? `<span class="sev ${x.sev}">${ICON[x.sev]}</span> ` : ''}${esc(x.s)}</div></div>`).join('')}</div></div>`;
 }
 
-// A decision's cells, each stage's stored result and then monitoring's status of it, as states.
+// A decision's rows for its stage grid, each stage's stored result and then monitoring's status
+// of it. A stage with no result shows as not finished, and a state the page has no mark for as
+// not read, as health.py's `_worst` reads them.
 function cells(run, d) {
+  const known = s => ICON[s] ? s : 'unread';
   const out = run.stages.map(stage => {
     const c = d.cells[stage];
-    const s = !c ? 'wait' : c.state;
+    const s = !c ? 'wait' : known(c.state);
     const tip = !c ? 'No result stored' : c.state === 'ok' ? 'Stored, no halt' : c.state === 'halt' ? `Halted: ${c.reason}. ${c.command}` : 'Its result could not be read';
     return {row: stage, s, tip};
   });
   const st = d.status.state;
   const tip = st === 'none' ? 'Monitoring has stored no status yet' : st === 'ok' ? 'Succeeded' : st === 'halt' ? `Halted at ${d.status.halted.join(', ')}` : 'Its status could not be read';
-  out.push({row: 'monitoring status', s: st === 'none' ? 'wait' : st, tip});
+  out.push({row: 'monitoring status', s: st === 'none' ? 'wait' : known(st), tip});
   return out;
 }
-// The worst of a decision's cells: a halt, then a result not read, then one not stored yet.
-const RANK = ['halt', 'unread', 'wait', 'ok'];
-const worstCell = cs => RANK.find(r => cs.some(c => c.s === r)) || 'ok';
 const SAID = {ok: 'stored at every stage', halt: 'halted', unread: 'not read', wait: 'not finished'};
 // Which decisions a person opened or closed, by account, run and time, so a refresh keeps them.
-// A decision that is not stored at every stage opens on its own, and one a person closed stays
-// closed.
+// A decision that is not stored at every stage opens on its own. A person's choice holds only
+// while the decision reads as it did when they chose, so a halt that arrives after a person
+// closed the decision opens it again.
 const CHOSEN = new Map();
-const opened = (key, worst) => CHOSEN.has(key) ? CHOSEN.get(key) : worst !== 'ok';
+function opened(key, worst) {
+  const c = CHOSEN.get(key);
+  return c && c.worst === worst ? c.open : worst !== 'ok';
+}
 // Past this many decisions the strip draws each as a small square with its time in its tip, so a
 // day of decisions a minute apart takes a few lines.
 const DENSE = 60;
 // A decision's time without seconds, which a decision's time does not use, in the reader's zone.
-// The panel's title names the run's date, so a time shows its own date only where it falls on
-// another day than the run's first decision.
+// A time shows its date only where, in the reader's zone, it falls on another day than the run's
+// first decision, so a run whose decisions share one day there shows no date.
 function short(iso, first) {
   const d = new Date(iso);
   const o = {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'};
   if (d.toDateString() !== new Date(first).toDateString()) { o.month = 'short'; o.day = 'numeric'; }
   return d.toLocaleString(undefined, o);
 }
+// A decision's date and time in the reader's zone, then its UTC instant, for a tip.
+const full = iso => `${new Date(iso).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short', hourCycle: 'h23'})}, ${utc(iso)}`;
 // A decision at a whole hour carries a marker, so a decision can be found by its time.
 const hour = iso => new Date(iso).getMinutes() === 0 ? ' hr' : '';
 
@@ -152,25 +159,28 @@ function grid(a) {
   const how = run.ended === 'open' ? 'is open' : run.ended;
   if (!n) return `<div class="panel"><h2>Run ${esc(run.name)}</h2><p class="empty">No decision's result is stored in this run. The run ${esc(how)}, and ${plan}. The page does not tell a holiday, or a session's morning before its first decision, from a decision that never ran, which the dead-man check pages.</p></div>`;
   const first = run.decisions[0].at;
+  // Each decision's worst state, and the run's counts of them, come from health.py.
   const ds = run.decisions.map(d => {
-    const cs = cells(run, d);
-    const worst = worstCell(cs);
     const key = `${a.account}|${run.name}|${d.at}`;
-    return {d, cs, worst, key, open: opened(key, worst)};
+    return {d, cs: cells(run, d), worst: d.worst, key, open: opened(key, d.worst)};
   });
-  const count = r => ds.filter(x => x.worst === r).length;
-  const parts = RANK.filter(count).map(r => `${count(r)} ${SAID[r]}`);
-  const sum = count('ok') === n ? `All ${n} decisions stored at every stage, and monitoring's status of each.` : `${n} decisions: ${parts.join(', ')}.`;
+  const counts = run.counts.map(c => `${c.count} ${SAID[c.state] || c.state}`);
+  const sum = run.counts.length === 1 && run.counts[0].state === 'ok'
+    ? (n === 1 ? "The one decision is stored at every stage, with monitoring's status of it." : `All ${n} decisions stored at every stage, and monitoring's status of each.`)
+    : `${n} decision${n === 1 ? '' : 's'}: ${counts.join(', ')}.`;
   const dense = n > DENSE ? ' dense' : '';
   let h = `<p class="lead">${esc(sum)}</p><div class="strip${dense}">`;
   for (const x of ds) {
-    const label = `${short(x.d.at, first)}, ${SAID[x.worst]}`;
-    h += `<button type="button" class="cell c-${esc(x.worst)}${hour(x.d.at)}" data-dec="${esc(x.key)}" aria-expanded="${x.open}" aria-label="${esc(label)}" data-tip="${esc(`${utc(x.d.at)}, ${SAID[x.worst]}. ${x.open ? 'Click to hide its stages.' : 'Click to show its stages.'}`)}">${dense ? '' : `<span>${esc(short(x.d.at, first))}</span>`}${x.worst === 'ok' ? '' : esc(ICON[x.worst])}</button>`;
+    const said = SAID[x.worst] || x.worst;
+    // A halted square names each halted row's reason and command, so its tip says why.
+    const why = x.worst === 'halt' ? ` ${x.cs.filter(c => c.s === 'halt').map(c => `${c.row}: ${c.tip}`).join(' ')}` : '';
+    const tip = `${full(x.d.at)}, ${said}.${why} ${x.open ? 'Click to hide its stages.' : 'Click to show its stages.'}`;
+    h += `<button type="button" class="cell c-${esc(x.worst)}${hour(x.d.at)}" data-dec="${esc(x.key)}" data-worst="${esc(x.worst)}" aria-expanded="${x.open}" aria-label="${esc(`${short(x.d.at, first)}, ${said}`)}" data-tip="${esc(tip)}">${dense ? '' : `<span>${esc(short(x.d.at, first))}</span>`}${x.worst === 'ok' ? '' : esc(ICON[x.worst] || '')}</button>`;
   }
   h += '</div>';
   const shown = ds.filter(x => x.open);
   if (shown.length) {
-    h += `<div class="grid" data-cols="${shown.length}"><div></div>${shown.map(x => `<div class="h${hour(x.d.at)}" data-tip="${esc(utc(x.d.at))}" tabindex="0">${esc(short(x.d.at, first))}</div>`).join('')}`;
+    h += `<div class="grid" data-cols="${shown.length}"><div></div>${shown.map(x => `<div class="h${hour(x.d.at)}" data-tip="${esc(full(x.d.at))}" tabindex="0">${esc(short(x.d.at, first))}</div>`).join('')}`;
     for (const [i, row] of shown[0].cs.map(c => c.row).entries()) {
       h += `<div class="status-row">${esc(row)}</div>`;
       for (const x of shown) {
@@ -180,8 +190,8 @@ function grid(a) {
     }
     h += '</div>';
   }
-  const key = r => `<span><b class="c-${r}">${esc(ICON[r])}</b>${esc(SAID[r][0].toUpperCase() + SAID[r].slice(1))}</span>`;
-  return `<div class="panel"><h2>Run ${esc(run.name)}, decision by stage</h2>${h}<div class="key">${RANK.slice().reverse().map(key).join('')}</div><p class="src">Each square is one decision, coloured by the worst of its stages' stored results and monitoring's stored status of it. A decision not stored at every stage shows its stages below, and a click shows or hides any decision's. The run ${esc(how)}, and ${plan}.</p></div>`;
+  const key = r => `<span><b class="c-${r}">${r === 'ok' ? '' : esc(ICON[r])}</b>${esc(SAID[r][0].toUpperCase() + SAID[r].slice(1))}</span>`;
+  return `<div class="panel"><h2>Run ${esc(run.name)}, decision by stage</h2>${h}<div class="key">${['ok', 'wait', 'unread', 'halt'].map(key).join('')}</div><p class="src">Each square is one decision, coloured by the worst of its stages' stored results and monitoring's stored status of it. A decision not stored at every stage shows its stages below, and a click shows or hides any decision's. The run ${esc(how)}, and ${plan}.</p></div>`;
 }
 
 function checks(a) {
@@ -296,7 +306,7 @@ document.addEventListener('click', e => {
   const d = e.target.closest('button[data-dec]');
   if (d) {
     const k = d.dataset.dec;
-    CHOSEN.set(k, d.getAttribute('aria-expanded') !== 'true');
+    CHOSEN.set(k, {open: d.getAttribute('aria-expanded') !== 'true', worst: d.dataset.worst});
     render();
     const again = [...document.querySelectorAll('button[data-dec]')].find(x => x.dataset.dec === k);
     if (again) again.focus();

@@ -711,6 +711,7 @@ def test_the_verdict_names_the_worst_of_two(worse: str, better: str) -> None:
             elif case == "decision":
                 cell = {"state": "halt", "reason": "r", "command": "c"}
                 newest = {"at": "x", "cells": {"risk": cell}, "status": {"state": "none"}}
+                newest["worst"] = health._worst(["risk"], newest)
                 state["run"] = {**state["run"], "decisions": [newest]}
             elif case == "silent":
                 state["silent"] = "silent"
@@ -1655,8 +1656,8 @@ def test_the_drill_figure_names_the_drills_that_held_on_another_release() -> Non
 
 
 # The page script's run panel, run under Node with the page's own app.js. Each case hands grid()
-# a run, after setting which decisions a person opened or closed, and records the summary line,
-# each decision's square and the decisions whose stages show.
+# a run as health.json carries it, after any clicks on its squares, and records what the panel
+# draws: the summary line, each decision's square and the stage grid of the decisions shown.
 _GRID = r"""
 const vm = require('vm'), fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
@@ -1664,33 +1665,65 @@ const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
 const el = () => ({attrs: {}, getAttribute() { return null; }, setAttribute() {},
   innerHTML: '', textContent: '', style: {}, classList: {toggle() {}},
   querySelectorAll() { return []; }});
-const doc = {title: '', body: el(), getElementById: () => el(), addEventListener() {}};
+const heard = {};
+const doc = {title: '', body: el(), getElementById: () => el(),
+  addEventListener(kind, f) { heard[kind] = f; }, querySelectorAll() { return []; }};
 const ctx = {document: doc, location: {search: '?t=x', hash: ''}, setInterval() {},
   setTimeout() {}, clearTimeout() {}, addEventListener() {}, URLSearchParams, Intl, Date,
   AbortController, innerWidth: 1000, navigator: {}, fetch: async () => { throw new Error(); }};
 vm.createContext(ctx);
 vm.runInContext(src, ctx);
+vm.runInContext('var renders = 0; render = () => { renders += 1; };', ctx);
+const attr = (tag, name) => (tag.match(new RegExp(`${name}="([^"]*)"`)) || [])[1];
+const squares = html => [...html.matchAll(/<button type="button"[^>]*>(.*?)<\/button>/g)].map(m => {
+  const tag = m[0];
+  return {
+    state: attr(tag, 'class').replace(/^cell c-/, ''),
+    open: attr(tag, 'aria-expanded') === 'true', dec: attr(tag, 'data-dec'),
+    worst: attr(tag, 'data-worst'), label: attr(tag, 'aria-label'), tip: attr(tag, 'data-tip'),
+    text: m[1].replace(/<[^>]*>/g, ''),
+  };
+});
+// A click on a square, as the browser sends it, through the page's own click listener.
+const click = sq => heard.click({target: {closest: q => q === 'button[data-dec]' ? {
+  dataset: {dec: sq.dec, worst: sq.worst},
+  getAttribute: k => k === 'aria-expanded' ? String(sq.open) : null} : null}});
 const out = {};
 for (const [name, c] of Object.entries(cases)) {
   ctx.c = c;
-  const html = vm.runInContext(
-    'CHOSEN.clear(); for (const [k, v] of c.chosen) CHOSEN.set(k, v); grid(c.account)', ctx);
+  vm.runInContext('CHOSEN.clear(); renders = 0;', ctx);
+  let html = vm.runInContext('grid(c.account)', ctx);
+  for (const step of c.steps || []) {
+    if (step.click !== undefined) click(squares(html)[step.click]);
+    if (step.then) ctx.c = {account: step.then};
+    html = vm.runInContext('grid(c.account)', ctx);
+  }
+  const grid = html.split('<div class="grid"')[1] || '';
   const strip = html.match(/<div class="strip( dense)?">/);
   out[name] = {
+    renders: vm.runInContext('renders', ctx),
     summary: html.match(/<p class="lead">(.*?)<\/p>/)[1],
     dense: Boolean(strip[1]),
-    squares: [...html.matchAll(/class="cell c-(\w+)( hr)?" data-dec="[^"]*" aria-expanded="(\w+)"/g)
-    ].map(m => `${m[1]}${m[3] === 'true' ? ' open' : ''}`),
-    labels: [...html.matchAll(/<button [^>]*><span>(.*?)<\/span>/g)].map(m => m[1]),
-    hours: [...html.matchAll(/<button type="button" class="cell c-\w+( hr)?"/g)]
-      .map(m => Boolean(m[1])),
-    heads: [...html.matchAll(/<div class="h( hr)?" [^>]*>(.*?)<\/div>/g)].map(m => m[2]),
-    shown: html.includes('<div class="grid"')
-      ? Number(html.match(/<div class="grid" data-cols="(\d+)">/)[1]) : 0,
+    squares: squares(html).map(q => ({state: q.state, open: q.open, label: q.label, tip: q.tip,
+      text: q.text})),
+    heads: [...grid.matchAll(/<div class="h( hr)?" data-tip="([^"]*)"[^>]*>(.*?)<\/div>/g)]
+      .map(m => [m[3], m[2]]),
+    rows: [...grid.matchAll(/<div class="status-row">(.*?)<\/div>/g)].map(m => m[1]),
+    cells: [...grid.matchAll(/<div class="cell c-(\w+)" data-tip="([^"]*)"[^>]*>(.*?)<\/div>/g)]
+      .map(m => [m[1], m[2], m[3]]),
   };
 }
 process.stdout.write(JSON.stringify(out));
 """
+
+
+def _decision(
+    i: int, cells: dict[str, object], status: dict[str, object], step: int, start: datetime
+) -> dict[str, object]:
+    at = (start + timedelta(minutes=step * i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    d: dict[str, object] = {"at": at, "cells": cells, "status": status}
+    d["worst"] = health._worst(["data", "risk"], d)
+    return d
 
 
 def _run_panel(
@@ -1701,56 +1734,30 @@ def _run_panel(
     start: datetime = datetime(2026, 12, 14, 15, 0),
     step: int = 1,
 ) -> dict[str, object]:
+    """A run as health.json carries it, with each decision's worst state and the counts."""
     decisions = []
     for i in range(n):
         cells: dict[str, object] = {"data": {"state": "ok"}, "risk": {"state": "ok"}}
-        status: dict[str, object] = {"state": "ok"}
+        status: dict[str, object] = {"state": "ok", "halted": []}
         if i == halted:
-            cells["risk"] = {"state": "halt", "reason": "too large", "command": "c"}
+            cells["risk"] = {"state": "halt", "reason": "too large", "command": "ithildin x"}
             status = {"state": "halt", "halted": ["risk"]}
         if i == unfinished:
             del cells["risk"]
             status = {"state": "none"}
         if i == unread:
             status = {"state": "unread"}
-        at = (start + timedelta(minutes=step * i)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        decisions.append({"at": at, "cells": cells, "status": status})
+        decisions.append(_decision(i, cells, status, step, start))
+    counts = [
+        {"state": s, "count": k}
+        for s in ("halt", "unread", "wait", "ok")
+        if (k := sum(d["worst"] == s for d in decisions))
+    ]
     run = {"name": "r", "ended": "open", "plan": True, "stages": ["data", "risk"]}
-    return {"account": "a1", "run": {**run, "decisions": decisions}}
+    return {"account": "a1", "run": {**run, "decisions": decisions, "counts": counts}}
 
 
-@pytest.mark.skipif(
-    shutil.which("node") is None and not os.environ.get("CI"),
-    reason="Node is not installed here, and CI runs it",
-)
-def test_the_run_shows_a_square_per_decision_and_the_stages_only_where_one_is_not_stored() -> None:
-    first = "a1|r|2026-12-14T15:00:00Z"
-    second = "a1|r|2026-12-14T15:01:00Z"
-    cases = {
-        "every decision stored": {"account": _run_panel(3), "chosen": []},
-        "a halt, a decision unfinished and a status not read": {
-            "account": _run_panel(4, halted=1, unfinished=3, unread=2),
-            "chosen": [],
-        },
-        "a halt outranks a status not read in the same decision": {
-            "account": _run_panel(2, halted=0, unread=0),
-            "chosen": [],
-        },
-        "a person opened a stored one and closed the halted one": {
-            "account": _run_panel(2, halted=1),
-            "chosen": [[first, True], [second, False]],
-        },
-        "past sixty decisions the squares carry no time": {
-            "account": _run_panel(61),
-            "chosen": [],
-        },
-        "sixty decisions still carry their times": {"account": _run_panel(60), "chosen": []},
-        "a full day of decisions": {"account": _run_panel(18, step=20), "chosen": []},
-        "a decision past midnight": {
-            "account": _run_panel(2, start=datetime(2026, 12, 14, 4, 40), step=20),
-            "chosen": [],
-        },
-    }
+def _grid(cases: dict[str, object]) -> dict[str, dict[str, object]]:
     ran = subprocess.run(
         ["node", "-e", _GRID, str(dashboard._PAGE / "app.js")],
         input=json.dumps(cases),
@@ -1760,61 +1767,154 @@ def test_the_run_shows_a_square_per_decision_and_the_stages_only_where_one_is_no
         check=True,
         env={**os.environ, "TZ": "America/New_York", "LANG": "en_US.UTF-8"},
     )
+    out: dict[str, dict[str, object]] = json.loads(ran.stdout)
+    return out
+
+
+_NODE = pytest.mark.skipif(
+    shutil.which("node") is None and not os.environ.get("CI"),
+    reason="Node is not installed here, and CI runs it",
+)
+
+
+def test_a_decisions_worst_state_ranks_a_halt_then_not_read_then_not_finished() -> None:
+    stages = ["data", "risk"]
+
+    def worst(cells: dict[str, str], status: str) -> str:
+        decision = {
+            "cells": {s: {"state": v} for s, v in cells.items()},
+            "status": {"state": status},
+        }
+        return health._worst(stages, decision)
+
+    assert worst({"data": "ok", "risk": "ok"}, "ok") == "ok"
+    # Monitoring writes its status after the stages, so a status not stored yet is not finished.
+    assert worst({"data": "ok", "risk": "ok"}, "none") == "wait"
+    # A stage with no result is not finished, whatever monitoring says.
+    assert worst({"data": "ok"}, "ok") == "wait"
+    assert worst({"data": "unread", "risk": "ok"}, "none") == "unread"
+    assert worst({"data": "ok", "risk": "halt"}, "unread") == "halt"
+    assert worst({"data": "ok", "risk": "ok"}, "halt") == "halt"
+    # A state added later reads as not read, never as stored.
+    assert worst({"data": "held", "risk": "ok"}, "ok") == "unread"
+    assert worst({"data": "ok", "risk": "ok"}, "later") == "unread"
+
+
+def test_the_newest_run_carries_each_decisions_worst_state_and_the_counts() -> None:
+    store, _ = base()
+    a_run(store)
+    run = shown(store)["run"]
+    assert [d["worst"] for d in run["decisions"]] == ["halt"]
+    assert run["counts"] == [{"state": "halt", "count": 1}]
+
+
+@_NODE
+def test_the_run_shows_a_square_per_decision_and_the_stages_only_where_one_is_not_stored() -> None:
     every = "decisions stored at every stage, and monitoring&#39;s status of each."
-    got = json.loads(ran.stdout)
-    labels = {k: got[k].pop("labels") for k in got}
-    hours = {k: got[k].pop("hours") for k in got}
-    heads = {k: got[k].pop("heads") for k in got}
+    got = _grid(
+        {
+            "three stored": {"account": _run_panel(3)},
+            "one stored": {"account": _run_panel(1)},
+            "one of each": {"account": _run_panel(4, halted=1, unfinished=3, unread=2)},
+            "sixty": {"account": _run_panel(60)},
+            "sixty-one": {"account": _run_panel(61)},
+            "a full day": {"account": _run_panel(18, step=20)},
+            "past midnight": {
+                "account": _run_panel(2, start=datetime(2026, 12, 14, 4, 40), step=20)
+            },
+        }
+    )
+    assert got["three stored"]["summary"] == f"All 3 {every}"
+    assert got["one stored"]["summary"] == (
+        "The one decision is stored at every stage, with monitoring&#39;s status of it."
+    )
+    assert [(q["state"], q["open"]) for q in got["three stored"]["squares"]] == [
+        ("ok hr", False),
+        ("ok", False),
+        ("ok", False),
+    ]
+    assert (got["three stored"]["rows"], got["three stored"]["cells"]) == ([], [])
+
+    one = got["one of each"]
+    assert one["summary"] == (
+        "4 decisions: 1 halted, 1 not read, 1 not finished, 1 stored at every stage."
+    )
+    assert [(q["state"], q["open"], q["text"]) for q in one["squares"]] == [
+        ("ok hr", False, "10:00"),
+        ("halt", True, "10:01■"),
+        ("unread", True, "10:02?"),
+        ("wait", True, "10:03…"),
+    ]
+    assert [q["label"] for q in one["squares"]] == [
+        "10:00, stored at every stage",
+        "10:01, halted",
+        "10:02, not read",
+        "10:03, not finished",
+    ]
+    # A halted square's tip says why it halted and what to run, with the local and UTC times.
+    assert one["squares"][1]["tip"] == (
+        "Dec 14, 2026, 10:01, 2026-12-14 15:01:00 UTC, halted. risk: Halted: too large. "
+        "ithildin x monitoring status: Halted at risk Click to hide its stages."
+    )
+    assert one["squares"][0]["tip"] == (
+        "Dec 14, 2026, 10:00, 2026-12-14 15:00:00 UTC, stored at every stage. "
+        "Click to show its stages."
+    )
+    assert one["heads"] == [
+        ["10:01", "Dec 14, 2026, 10:01, 2026-12-14 15:01:00 UTC"],
+        ["10:02", "Dec 14, 2026, 10:02, 2026-12-14 15:02:00 UTC"],
+        ["10:03", "Dec 14, 2026, 10:03, 2026-12-14 15:03:00 UTC"],
+    ]
+    assert one["rows"] == ["data", "risk", "monitoring status"]
+    stored = ["ok", "Stored, no halt", "✓"]
+    assert one["cells"] == [
+        stored, stored, stored,
+        ["halt", "Halted: too large. ithildin x", "■"], stored, ["wait", "No result stored", "…"],
+        ["halt", "Halted at risk", "■"],
+        ["unread", "Its status could not be read", "?"],
+        ["wait", "Monitoring has stored no status yet", "…"],
+    ]  # fmt: skip
+
+    # Past sixty decisions the squares carry no time, and their tips still name it.
+    assert (got["sixty"]["dense"], got["sixty-one"]["dense"]) == (False, True)
+    assert got["sixty"]["squares"][0]["text"] == "10:00"
+    assert got["sixty-one"]["squares"][0]["text"] == ""
+    assert got["sixty-one"]["squares"][0]["tip"].startswith("Dec 14, 2026, 10:00, ")
+
     # A full day shows each time alone in the reader's zone, with each whole hour marked, and a
     # time on another day than the run's first decision shows its date.
     day = [f"{10 + i // 3}:{i % 3 * 20:02d}" for i in range(18)]
-    assert labels["a full day of decisions"] == day
-    assert hours["a full day of decisions"] == [i % 3 == 0 for i in range(18)]
-    assert labels["a decision past midnight"] == ["23:40", "Dec 14, 00:00"]
-    assert heads["a halt, a decision unfinished and a status not read"] == [
-        "10:01",
-        "10:02",
-        "10:03",
+    assert [q["text"] for q in got["a full day"]["squares"]] == day
+    assert [q["state"].endswith(" hr") for q in got["a full day"]["squares"]] == [
+        i % 3 == 0 for i in range(18)
     ]
-    assert labels["past sixty decisions the squares carry no time"] == []
-    del got["a full day of decisions"], got["a decision past midnight"]
-    assert got == {
-        "every decision stored": {
-            "summary": f"All 3 {every}",
-            "dense": False,
-            "squares": ["ok"] * 3,
-            "shown": 0,
-        },
-        "a halt, a decision unfinished and a status not read": {
-            "summary": (
-                "4 decisions: 1 halted, 1 not read, 1 not finished, 1 stored at every stage."
-            ),
-            "dense": False,
-            "squares": ["ok", "halt open", "unread open", "wait open"],
-            "shown": 3,
-        },
-        "a halt outranks a status not read in the same decision": {
-            "summary": "2 decisions: 1 halted, 1 stored at every stage.",
-            "dense": False,
-            "squares": ["halt open", "ok"],
-            "shown": 1,
-        },
-        "a person opened a stored one and closed the halted one": {
-            "summary": "2 decisions: 1 halted, 1 stored at every stage.",
-            "dense": False,
-            "squares": ["ok open", "halt"],
-            "shown": 1,
-        },
-        "past sixty decisions the squares carry no time": {
-            "summary": f"All 61 {every}",
-            "dense": True,
-            "squares": ["ok"] * 61,
-            "shown": 0,
-        },
-        "sixty decisions still carry their times": {
-            "summary": f"All 60 {every}",
-            "dense": False,
-            "squares": ["ok"] * 60,
-            "shown": 0,
-        },
+    assert [q["text"] for q in got["past midnight"]["squares"]] == ["23:40", "Dec 14, 00:00"]
+
+
+@_NODE
+def test_a_click_shows_or_hides_a_decisions_stages_until_the_decision_reads_otherwise() -> None:
+    running = _run_panel(2, unfinished=1)
+    halted = _run_panel(2, halted=1)
+    got = _grid(
+        {
+            "open a stored one": {"account": running, "steps": [{"click": 0}]},
+            "and close it again": {"account": running, "steps": [{"click": 0}, {"click": 0}]},
+            "close a running one": {"account": running, "steps": [{"click": 1}]},
+            "it then halts": {"account": running, "steps": [{"click": 1}, {"then": halted}]},
+            "close a halted one": {"account": halted, "steps": [{"click": 1}]},
+            "it stays closed": {"account": halted, "steps": [{"click": 1}, {"then": halted}]},
+        }
+    )
+    opened = {k: [q["open"] for q in v["squares"]] for k, v in got.items()}
+    assert opened == {
+        "open a stored one": [True, True],
+        "and close it again": [False, True],
+        "close a running one": [False, False],
+        # A halt that arrives after a person closed the decision opens it again.
+        "it then halts": [False, True],
+        "close a halted one": [False, False],
+        "it stays closed": [False, False],
     }
+    assert [len(v["heads"]) for v in got.values()] == [2, 1, 0, 1, 0, 0]
+    # Each click draws the page again, once.
+    assert [v["renders"] for v in got.values()] == [1, 2, 1, 1, 1, 1]
