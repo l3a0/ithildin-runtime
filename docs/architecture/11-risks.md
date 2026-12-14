@@ -51,6 +51,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [What the containers cost](07-deployment.md#what-the-containers-cost)
 - [Where the VM's image comes from](07-deployment.md#where-the-vms-image-comes-from)
 - [Where the host's files come from](07-deployment.md#where-the-hosts-files-come-from)
+- [What each option costs](07-deployment.md#what-each-option-costs), for why the host's files ship in the release's image
 - [Which other applies wait for the window](07-deployment.md#which-other-applies-wait-for-the-window)
 - [When a session counts as open](07-deployment.md#when-a-session-counts-as-open)
 - [How long the bound is](07-deployment.md#how-long-the-bound-is)
