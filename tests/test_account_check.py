@@ -26,6 +26,7 @@ from ithildinruntime.core import (
     BrokerUnavailable,
     FillsRead,
     Halt,
+    Outage,
     StoreError,
     StoreUnavailable,
     SwitchEntry,
@@ -1220,6 +1221,7 @@ def test_a_halted_start_whose_account_can_send_no_page_still_goes_on_to_its_look
     [
         (Halt("the kind x, which the book does not read"), "the pull halted, with the reason"),
         (RuntimeError("a bug in the read"), "the pull raised RuntimeError, with the traceback"),
+        (Outage("the journal could not be read: 503"), ""),
     ],
 )
 def test_a_halted_start_whose_journal_writes_fail_still_pages_and_looks_up(
@@ -1251,8 +1253,9 @@ def test_a_halted_start_whose_journal_writes_fail_still_pages_and_looks_up(
 
     before = len(made.alarms.alarms)
     _run_start(start, made.account, "step", Loop(), threading.Event(), True)  # type: ignore[arg-type]
-    pulled, looked_up = made.alarms.alarms[before:]
-    assert pulled.reason == pull_fault_page(why)
+    *pulled, looked_up = made.alarms.alarms[before:]
+    # A store that stopped answering has paged already, so its pull sends no page.
+    assert [alarm.reason for alarm in pulled] == ([pull_fault_page(why)] if why else [])
     assert "the start raised RuntimeError" in looked_up.reason
 
 
