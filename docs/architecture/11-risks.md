@@ -54,6 +54,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [What the containers cost](07-deployment.md#what-the-containers-cost)
 - [Where the VM's image comes from](07-deployment.md#where-the-vms-image-comes-from)
 - [Where the host's files come from](07-deployment.md#where-the-hosts-files-come-from)
+- [What each option costs](07-deployment.md#what-each-option-costs), for why the host's files ship in the release's image
 - [Which other applies wait for the window](07-deployment.md#which-other-applies-wait-for-the-window)
 - [When a session counts as open](07-deployment.md#when-a-session-counts-as-open)
 - [How many VMs a refresh replaces at a time](07-deployment.md#how-many-vms-a-refresh-replaces-at-a-time)
@@ -86,6 +87,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [What all of this costs](../what-a-person-runs.md#what-all-of-this-costs)
 - [Set the dead-man check's schedule](../what-a-person-runs.md#set-the-dead-man-checks-schedule)
 - [Where these steps run](../what-a-person-runs.md#where-these-steps-run)
+- [Drill the dead-man check on shadow](../what-a-person-runs.md#drill-the-dead-man-check-on-shadow)
 
 ## Prices in halts-and-drills.md
 
@@ -154,4 +156,5 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [2026-12-08](../design.md#2026-12-08)
 - [2026-12-09](../design.md#2026-12-09)
 - [2026-12-10](../design.md#2026-12-10)
+- [2026-12-13](../design.md#2026-12-13)
 - [Considered and rejected](../design.md#considered-and-rejected)

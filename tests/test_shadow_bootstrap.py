@@ -1819,6 +1819,8 @@ PROMOTION_ROWS = [
         obj(keys.output_key(DEPLOYMENT, SHADOW_RUN, AT, REPLAY_STAGE, REPLAY_OUTPUT)),
         True,
     ),
+    # Step 1, while no registered sample is open on paper: shadow's pin.
+    ("1", "s3:GetObject", obj(keys.release_pin_key()), True),
     # Steps 2, 4, 8 and 10: shadow's deploy records and block records.
     ("2, 4", "s3:GetObject", obj(keys.deploy_record_key(DIGEST)), True),
     ("8, 10", "s3:GetObject", obj(keys.blocked_record_key(DIGEST)), True),
@@ -1843,7 +1845,6 @@ PROMOTION_ROWS = [
     ("none", "s3:GetObject", paper(f"runs/{PAPER.deployment.name}/{SHADOW_RUN}/plan.json"), False),
     ("none", "s3:GetObject", obj(f"heartbeats/{DEPLOYMENT}/x.json"), False),
     ("none", "s3:GetObject", obj(f"journal/{ACCOUNT}/1.json"), False),
-    ("none", "s3:GetObject", obj(keys.release_pin_key()), False),
     (
         "none",
         "s3:GetObject",

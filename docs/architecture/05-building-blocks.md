@@ -1650,7 +1650,7 @@ Two kinds of process call the account on paper.
 | Orders and lookups | 60 a minute | 20 a minute, rounded down | 30 a minute | New orders and every other read and lookup |
 | The contract-suite run | 12 a minute, in one bucket | None | None | Every request of a contract-suite run |
 
-Slice 1's one VM runs two execution instances, and each instance divides the shares by that count, `INSTANCES` in `runtime/units.py`. The table and the first sketch count the cluster's three as well. Each instance reads the count when it starts, so while a layout changes, two instances can divide by different counts. This doc proposes that both divide by the larger count, which nothing builds yet. The price of the suite's share is that it is held back from the instances every minute, though a suite runs only on the days it is scheduled.
+Slice 1's one VM runs two execution instances, and each instance divides the shares by that count. Each instance takes the count from the release's table for its environment, `INSTANCES` in `runtime/units.py`, until [#691](https://github.com/l3a0/ithildin-runtime/issues/691) builds the host's files into the release, and from its deployment's count in the VM's layer after that. The table and the first sketch count the cluster's three as well. Each instance reads the count when it starts, so while a layout changes, two instances can divide by different counts. This doc proposes that both divide by the larger count, which nothing builds yet. The price of the suite's share is that it is held back from the instances every minute, though a suite runs only on the days it is scheduled.
 
 **Table:** Every share and every bucket's tokens a minute, against 75% of the limit
 

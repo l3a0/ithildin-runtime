@@ -423,7 +423,7 @@ def test_3_a_hold_cleared_before_the_decision_explains_nothing_and_pages_once(
     assert pages(made) == [REPLAY_DIFFERS.row]
     reason = made.channel.alarms[0].reason
     assert f"{at:%Y-%m-%dT%H:%M}Z" in reason and "replay.json" in reason
-    assert "promotion counts none" in reason
+    assert "promotion holds that session's digest" in reason
     # The comparison's result stands, so a second run pages nothing more.
     made.compare(at, Changed(made.replayer, on_in_the_replay))
     assert pages(made) == [REPLAY_DIFFERS.row]

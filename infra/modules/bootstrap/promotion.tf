@@ -35,7 +35,7 @@ locals {
     "paper-not-clear" = "${local.environment} holds an open halt, a set kill switch, a fired loss stop, a pending override or a lease held by a lost VM"
     "blocked"         = "a rollback blocked the release in one of the two buckets"
     "read-failed"     = "a read of a bucket, GitHub or healthchecks.io failed"
-    "check-failed"    = "the release's attestation, its deploy record or its apply failed a check, paper's pin naming no digest, paper's promotion record of the digest naming another digest, or shadow's deploy record of the digest or of the pinned one missing, naming another digest or naming no time, the promotion record or pin could not be written, or the job's own code raised"
+    "check-failed"    = "the release's attestation, its deploy record or its apply failed a check, paper's pin naming no digest, shadow's pin missing or naming no digest, paper's promotion record of the digest naming another digest, or shadow's deploy record of the digest or of the pinned one missing, naming another digest or naming no time, the promotion record or pin could not be written, or the job's own code raised"
   }
   promotion_pages = merge(
     {
@@ -142,12 +142,14 @@ resource "aws_iam_role_policy" "promotion" {
         ]
       },
       {
-        # Steps 2, 4, 8 and 10: the source's deploy record, which names the commit the
-        # attestation is checked against, and its block records.
-        Sid    = "ReadTheSourcesDeployAndBlockRecords"
+        # Step 1: the source's pin, which names the digest the job judges while no registered
+        # sample is open. Steps 2, 4, 8 and 10: the source's deploy record, which names the
+        # commit the attestation is checked against, and its block records.
+        Sid    = "ReadTheSourcesPinAndDeployAndBlockRecords"
         Effect = "Allow"
         Action = ["s3:GetObject"]
         Resource = [
+          "${local.source_bucket}/release/pin.json",
           "${local.source_bucket}/release/deploys/*",
           "${local.source_bucket}/release/blocked/*",
         ]
