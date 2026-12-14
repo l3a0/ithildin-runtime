@@ -39,10 +39,13 @@ then stalls, and the next start holds every strategy. Five rules hold.
    only after a found one's blob kept the stop out, and none before. The tick
    that stalls reads them too, so its alarm names their blobs. One that cannot
    be read keeps the stop out and is read again on every tick, as a result is.
+6. **Each halt the stall names comes with the command that shows it.** That is
+   `ithildin halt explain` with the account and the halt's id, which for a
+   waiting instance's halt ends in `core.WAIT_HALT_ID`.
 
-It waits only for what a stored halt names. A loss stop's firing the journal
-never took, for which the latch has not tried `stop.json`, gets no wait, and
-issue 638 tracks it.
+It waits only for what a stored halt names. The latch tries `stop.json` on
+every exit that holds a firing the journal never took, so the halt that comes
+with such a firing names it wherever S3 has not stored it.
 """
 
 from __future__ import annotations
@@ -52,10 +55,13 @@ from datetime import datetime
 
 from ithildinruntime.core import (
     SEND_STAGE,
+    WAIT_HALT_ID,
     BlobRef,
     BlobStore,
     Halt,
     Storage,
+    decision_part,
+    explain_command,
     result_key,
     wait_halt_key,
 )
@@ -66,9 +72,12 @@ __all__ = ["Marks"]
 class Marks:
     """The blobs this run's stored halts name that storage does not hold yet, for one start."""
 
-    def __init__(self, storage: Storage, store: BlobStore, deployment: str, run: str) -> None:
+    def __init__(
+        self, storage: Storage, store: BlobStore, account: str, deployment: str, run: str
+    ) -> None:
         self._storage = storage
         self._store = store
+        self._account = account
         self._deployment = deployment
         self._run = run
         # Each result read whole, which is never read again.
@@ -76,8 +85,9 @@ class Marks:
         # Each result whose read failed or found nothing, and each waiting instance's halt whose
         # read failed, by key, as the stall names it.
         self._unread: dict[str, str] = {}
-        # Each blob a halt names that this start has not found stored, with the halt naming it.
-        self._waiting: dict[BlobRef, str] = {}
+        # Each blob a halt names that this start has not found stored, with the halt naming it
+        # and the command that shows that halt.
+        self._waiting: dict[BlobRef, tuple[str, str]] = {}
         # Each waiting instance's halt whose read failed, by key, with its decision.
         self._unread_waits: dict[str, datetime] = {}
 
@@ -113,8 +123,8 @@ class Marks:
             if self._holds(ref):
                 del self._waiting[ref]
         waiting = [
-            f"{ref.key} with SHA-256 {ref.sha256}, which {named} names"
-            for ref, named in self._waiting.items()
+            f"{ref.key} with SHA-256 {ref.sha256}, which {named} names, and `{shows}` shows"
+            for ref, (named, shows) in self._waiting.items()
         ]
         return [*self._unread.values(), *waiting]
 
@@ -132,8 +142,9 @@ class Marks:
         self._unread.pop(key, None)
         self._read.add(key)
         if result.halt is not None:
+            shows = self._shows(at, stage)
             for ref in result.halt.unstored:
-                self._waiting.setdefault(ref, f"the halt of {named}")
+                self._waiting.setdefault(ref, (f"the halt of {named}", shows))
 
     def _read_wait(self, key: str, at: datetime) -> None:
         """Read the halt an instance waiting on the send at `at` stored, where it stored one."""
@@ -158,8 +169,13 @@ class Marks:
             return
         self._read.add(key)
         if result.halt is not None:
+            shows = self._shows(at, WAIT_HALT_ID)
             for ref in result.halt.unstored:
-                self._waiting.setdefault(ref, named)
+                self._waiting.setdefault(ref, (named, shows))
+
+    def _shows(self, at: datetime, stage: str) -> str:
+        """The command a person pastes to read the halt of `stage` at `at`."""
+        return explain_command(self._account, self._deployment, self._run, decision_part(at), stage)
 
     def _holds(self, ref: BlobRef) -> bool:
         """Whether storage holds `ref` with its own bytes, where any failure says not yet."""

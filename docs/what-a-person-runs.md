@@ -200,7 +200,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
 2. **`ithildin halt explain [--account <a> [<haltid>]]`** with no id lists every open halt, of every account or of the one `--account` names, as `ithildin status` does, and each run's halt from yesterday on in UTC, which stops every new order of its run while its cancels still go out, with each restart cap record beside its run's halt, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says. Its last line names the `ithildin status --account <a>` that shows each stage's latest result in each run and each halt stored after the newest clear within the runs it reads, from yesterday on in UTC. This is the bare command an alarm's second line names, since a page names no halt's id. Given an id, it shows that halt, open or released:
 
-   - for a result's halt, its stage and release, its reason, the halt it passed on, the decision's inputs, and the hold its fault wrote, if any
+   - for a result's halt, its stage and release, its reason, the halt it passed on, the decision's inputs, and the hold its fault wrote, if any. The id `<deployment>/<run>/<decision>/execution/send/wait-halt` names the halt an instance waiting on another's send stored beside the send's result, which the supervisor's stall alarm prints
    - for a halt held in a folder, each field its blob holds, its reason, the halt it passed on, each capture not yet stored, and whether a clear released it and whose
    - for an unmatched entry or a fill in dispute, when it was journaled, why it was kept, and its content
    - for a restart, the exit status and the end of the error output, or that no restart record exists, since no code writes one yet

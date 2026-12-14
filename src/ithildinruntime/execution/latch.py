@@ -205,12 +205,30 @@ class Latch:
     # Completing
 
     def _complete(self, report: Callable[[], None]) -> list[str]:
+        """Complete what is missing, and say what failed.
+
+        Every exit that still holds a firing the journal has not taken has tried
+        its blob, so the halt that comes with it names the blob where S3 has not
+        stored it, and the supervisor's stop waits for it. `_next` tries it on a
+        write or a read that failed. The passes running out, and any exception
+        `_next` raises, try it here.
+        """
         failing: list[str] = []
-        for _ in range(_PASSES):
-            if not self._next(report, failing):
-                return failing
+        try:
+            for _ in range(_PASSES):
+                if not self._next(report, failing):
+                    return failing
+        except Exception:
+            self._create_held(failing)
+            raise
         failing.append(f"other writers took its numbers {_PASSES} times in a row")
+        self._create_held(failing)
         return failing
+
+    def _create_held(self, failing: list[str]) -> None:
+        """Try the blob of each firing still held, as a read of the journal that failed does."""
+        for entry in self.held():
+            self._create(entry, None, failing)
 
     def _next(self, report: Callable[[], None], failing: list[str]) -> bool:
         """Make the one write that comes next, and say whether to look again.

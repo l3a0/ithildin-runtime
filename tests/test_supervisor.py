@@ -522,6 +522,12 @@ def test_a_named_blob_still_not_held_an_hour_after_the_close_stalls_naming_it(
     (alarm,) = world.alarms()
     assert f"{key} with SHA-256 {sha256_of(firing)}" in alarm
     assert "which the halt of execution/send at 2026-10-02T19:40Z names" in alarm
+    # #638: the stall gives the command that shows the halt, by its account and its id.
+    shows = (
+        f"`ithildin halt explain --account {ACCOUNT} "
+        f"{DEPLOYMENT}/{TODAY}/20261002T194000Z/execution/send` shows"
+    )
+    assert shows in alarm
     assert "every blob a stored halt names" in alarm
     assert "has no result for" not in alarm
 
@@ -643,6 +649,11 @@ def test_a_waiting_instances_halt_that_lands_after_its_send_result_was_read_stil
     assert (
         "which the halt the instance waiting on execution/send at 2026-10-02T19:40Z stored" in alarm
     )
+    shows = (
+        f"`ithildin halt explain --account {ACCOUNT} "
+        f"{DEPLOYMENT}/{TODAY}/20261002T194000Z/execution/send/wait-halt` shows"
+    )
+    assert shows in alarm
     assert "has no result for" not in alarm
 
 

@@ -490,8 +490,18 @@ class ExecutionWorker:
     @property
     def beside(self) -> Beside:
         """What the loop runs beside its handlers: the sync's alarm, its wake on a result, and
-        the entries the account keeps for its journal, which the loop's hold names."""
-        return Beside(tick=self._watch.tick, stored=self._stored, owed=self.account.unstored)
+        the entries the account keeps for its journal, which the loop's hold names, with the
+        step to pull the kill switch where one is a loss stop's firing, as `PROCESS_ENDS` gives."""
+        return Beside(
+            tick=self._watch.tick,
+            stored=self._stored,
+            owed=self.account.unstored,
+            step=self._step,
+        )
+
+    def _step(self, owed: tuple[str, ...]) -> str:
+        """The kill-switch step where what the account owes holds a loss stop's firing."""
+        return _hold(self._name) if _fired(owed) else ""
 
     def _stored(self, stage: str, at: datetime) -> None:
         """Wake the sync once the loop has stored a send result, so a fill reaches the journal at

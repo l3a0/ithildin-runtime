@@ -1271,6 +1271,19 @@ def test_10_the_loops_hold_names_what_the_account_keeps_for_its_journal(case: Ca
     assert owed.startswith(f"the loss stop's firing {'c' * 32}")
 
 
+def test_10_the_loops_hold_gives_the_kill_switch_step_for_a_held_firing(case: Case) -> None:
+    """#638: the hold's alarm tells the person to pull, as `PROCESS_ENDS` does."""
+    case.opened()
+    worker = case.worker()
+    assert worker.beside.step(worker.beside.owed()) == ""
+    assert worker.beside.step(("the submit of x, which was sent",)) == ""
+    latch = worker.account._shared.latch
+    latch._pending.append(StopFiredEntry("c" * 32, DEPLOYMENT, RUN, AT[0], None, "no write took"))
+    step = worker.beside.step(worker.beside.owed())
+    assert "pull the account's kill switch at once" in step
+    assert f"`ithildin switch pull --account {ACCOUNT} --name loss-stop-unjournaled`" in step
+
+
 def test_10_a_firing_that_may_end_with_the_process_pages_to_hold_the_account(case: Case) -> None:
     case.opened()
     worker = case.worker()

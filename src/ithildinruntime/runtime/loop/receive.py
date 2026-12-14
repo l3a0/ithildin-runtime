@@ -344,11 +344,17 @@ class Beside:
     - `owed` names each entry the worker keeps for its journal that the
       journal has not taken, which the hold's alarm names beside each blob,
       since a kill loses those too. Execution's names its account's.
+    - `step` is given what `owed` named, and returns what a person does
+      about it, or "" for nothing, which the hold's alarm adds after the
+      entries. Execution's tells the person to pull the account's kill switch
+      where one is a loss stop's firing, since the loop knows no execution's
+      words.
     """
 
     tick: Callable[[float], None]
     stored: Callable[[str, datetime], None]
     owed: Callable[[], tuple[str, ...]] = lambda: ()
+    step: Callable[[tuple[str, ...]], str] = lambda owed: ""
 
 
 class LoopFailed(Exception):
@@ -759,6 +765,17 @@ class ReceiveLoop:
             # A page carries the error's type alone, never its words.
             return (f"what the worker keeps for its journal, unread: {type(error).__name__}",)
 
+    def _step(self, kept: tuple[str, ...]) -> str:
+        """What a person does about the entries the worker keeps, or "" where it cannot say."""
+        if (beside := self._beside) is None:
+            return ""
+        try:
+            return beside.step(kept)
+        except Exception:
+            # The hold's alarm goes out whatever the worker's call raises, and the entries it
+            # names already say what a kill loses.
+            return ""
+
     def _why_stopped(self) -> str:
         """Why receiving stopped, as a clause that reads after "because"."""
         if self._failed_because is None:
@@ -783,6 +800,8 @@ class ReceiveLoop:
                 f"journal has not taken: {', '.join(kept)}. It tries those once more as it "
                 "ends, and a kill loses them too."
             )
+            if step := self._step(kept):
+                also = f"{also} {step}"
         try:
             self._alerts.alarm(
                 HOLDING(
@@ -821,17 +840,33 @@ class ReceiveLoop:
             except BaseException:
                 # No answer from S3 either, so it stays held, and the next is tried.
                 continue
-            if stored != halt:
-                theirs = stored.halt.reason if stored.halt is not None else "an output"
-                found = f"found another result at its key, which stands: {theirs}"
-                self._drop_halt(key, halt, found)
+            if self._found_another(key, halt, stored):
                 continue
             with self._stored_lock:
                 self._unstored_halts.pop(key, None)
 
+    def _found_another(self, key: str, halt: DecisionResult, stored: DecisionResult) -> bool:
+        """Page a halt whose key holds another result, and say whether it did.
+
+        The result that stands is final for the decision, as `Storage.put_result`
+        says, so the halt is dropped, and its page names what it carried.
+        """
+        if halt.halt is None or stored == halt:
+            return False
+        theirs = stored.halt.reason if stored.halt is not None else "an output"
+        self._drop_halt(key, halt, f"found another result at its key, which stands: {theirs}")
+        return True
+
     def _drop_halt(self, key: str, halt: DecisionResult, what: str) -> None:
         reason = halt.halt.reason if halt.halt is not None else ""
-        said = _escaped(f"{self._worker}'s halt for {key} {what}. Its reason: {reason}")
+        unstored = halt.halt.unstored if halt.halt is not None else ()
+        # Each blob the halt names, such as a fired loss stop's stop.json, which the run's stop
+        # waits for only through a halt it can read, so the page names them for a person.
+        names = "".join(
+            f". It names {ref.key} with SHA-256 {ref.sha256}, which S3 had not stored"
+            for ref in unstored
+        )
+        said = _escaped(f"{self._worker}'s halt for {key} {what}. Its reason: {reason}{names}")
         with self._stored_lock:
             self._unstored_halts.pop(key, None)
             # LoopFailed names each, so the host's restart record keeps the
@@ -1412,7 +1447,7 @@ class ReceiveLoop:
             # A key that already holds another result keeps it, such as the
             # supervisor's halt, which is final for the decision, as
             # `Storage.put_result` says. Nothing stored is overwritten.
-            self._storage.put_result(self._key(item), result)
+            stored = self._storage.put_result(self._key(item), result)
         except BaseException as error:
             # Whatever the store raised, a halt already built is held.
             if result.halt is not None:
@@ -1427,10 +1462,13 @@ class ReceiveLoop:
             )
             fallback = self._halt_result(stage, item, halt, self._own_outputs(item, result))
             try:
-                self._storage.put_result(self._key(item), fallback)
+                stored_fallback = self._storage.put_result(self._key(item), fallback)
             except BaseException as second:
                 self._keep_halt(item, fallback)
                 raise _Fatal(f"the halt for {self._key(item)} was not stored") from second
+            self._found_another(self._key(item), fallback, stored_fallback)
+        else:
+            self._found_another(self._key(item), result, stored)
         with self._stored_lock:
             self._stored.add((item.stage, item.decision_at))
         if (beside := self._beside) is not None:
