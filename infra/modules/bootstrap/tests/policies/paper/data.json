@@ -75,7 +75,7 @@
       "Effect": "Allow",
       "Resource": [
         "arn:aws:s3:::example-lake/lake/*",
-        "arn:aws:s3:::example-lake/lake-live/*"
+        "arn:aws:s3:::example-lake/lake-live/journal/*"
       ],
       "Sid": "ReadTheLake"
     },
@@ -87,7 +87,7 @@
         "StringLike": {
           "s3:prefix": [
             "lake/*",
-            "lake-live/*"
+            "lake-live/journal/*"
           ]
         }
       },
