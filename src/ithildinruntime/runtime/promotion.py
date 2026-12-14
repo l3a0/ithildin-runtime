@@ -7,12 +7,14 @@ sample is open. `scripts/promote_paper.py` runs the job's steps in order, and th
 each step that reads or writes a bucket, so the tests drive them over a folder store.
 
 1. **Which digest a run judges.** While a sample is open, the release of shadow's newest
-   finished session, which is a run with a stop record, across every deployment shadow's
-   table lists. Runs from the last `LOOK_BACK` are read, because a listing of a deployment's
-   whole history grows with every decision. While none is open, the digest shadow's pin
-   names, which `shadow_digest` reads, so paper takes shadow's newest deploy without waiting
-   for a session on it. One digest a run, so a night the schedule drops never lets a later
-   run promote an older digest over a newer one paper already runs.
+   finished run, which is a run with a stop record, across every deployment shadow's table
+   lists. Runs from the last `LOOK_BACK` are read, because a listing of a deployment's whole
+   history grows with every decision. A run with no decision, such as a weekday market
+   holiday's, counts here, since its stop names the release shadow ran that day. While none
+   is open, the digest shadow's pin names, which `shadow_digest` reads, so paper takes
+   shadow's newest deploy without waiting for a session on it. One digest a run, so a night
+   the schedule drops never lets a later run promote an older digest over a newer one paper
+   already runs.
 2. **Whether paper has taken it.** Paper's pin never moves to a digest shadow deployed
    before the one the pin names, by shadow's deploy records. So the run ends where the pin
    names the digest and paper holds its record, or names a digest deployed later or at the
@@ -37,6 +39,13 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
      inside the check's grace goes unseen.
    A decision counts toward `DECISIONS` when every result the run stored for it lists no
    halt and the comparison matched it.
+   While a sample is open, a run whose plan holds ping-only entries and no decision is no
+   session, such as a weekday market holiday's run, or an early close's whose decisions all
+   fell at or after its close. It counts toward neither number, and keeps the digest waiting
+   where it has a run halt, its plan names another release than its stop, the session table
+   holds a full trading day on its date or does not cover that date, or the dead-man check
+   fails on its own expected pings. A plan with neither a decision nor a ping keeps the digest
+   waiting.
 4. **Whether a block names it**, in shadow's bucket or paper's. A block read that fails
    refuses, rather than reading as no block.
 5. **Whether paper is clear**, which `runtime.ithildin.clearance.hold` reads, because it reads
@@ -76,6 +85,7 @@ from ithildinruntime.core import (
     decode,
     decode_output,
     deploy_record_key,
+    load_sessions,
     output_key,
     plan_key,
     promotion_record_key,
@@ -250,14 +260,14 @@ def _is_day(run: str) -> bool:
 
 
 def newest_digest(shadow: BlobStore, deployments: Iterable[str], now: datetime) -> str:
-    """The release of shadow's newest finished session, across every deployment."""
+    """The release of shadow's newest finished run, across every deployment."""
     newest: tuple[str, str] | None = None
     for deployment in deployments:
         for run, stop in _stopped(shadow, deployment, now).items():
             if newest is None or run > newest[0]:
                 newest = (run, stop.release)
     if newest is None:
-        raise NotYet(f"shadow has finished no session since {(now - LOOK_BACK).date()}")
+        raise NotYet(f"shadow has finished no run since {(now - LOOK_BACK).date()}")
     return newest[1]
 
 
@@ -364,14 +374,18 @@ def healthy(
             if stop.release == digest
         }
         counted = 0
+        ran = []
         for run in sorted(on):
-            counted += _session(shadow, deployment, run, digest, check, checks)
-        if len(on) < SESSIONS or counted < DECISIONS:
+            decided = _session(shadow, deployment, run, digest, check, checks)
+            if decided is not None:
+                ran.append(run)
+                counted += decided
+        if len(ran) < SESSIONS or counted < DECISIONS:
             raise NotYet(
-                f"{deployment} has {len(on)} finished sessions and {counted} counted decisions "
+                f"{deployment} has {len(ran)} finished sessions and {counted} counted decisions "
                 f"on the digest, short of {SESSIONS} and {DECISIONS}"
             )
-        sessions[deployment] = tuple(sorted(on))
+        sessions[deployment] = tuple(ran)
         decisions[deployment] = counted
     return Health(digest, sessions, decisions, True)
 
@@ -469,8 +483,13 @@ def _stored(shadow: BlobStore, deployment: str, run: str, plan: Plan) -> bool:
 
 def _session(
     shadow: BlobStore, deployment: str, run: str, digest: str, check: Check, checks: Checks
-) -> int:
-    """The decisions one finished session counts, or `NotYet` where the session is not healthy."""
+) -> int | None:
+    """The decisions one finished session counts, or `NotYet` where the session is not healthy.
+
+    A run whose plan holds ping-only entries and no decision, such as a weekday market
+    holiday's, is no session, so it gives None once the session table shows no full trading
+    day on its date and its ping check passes.
+    """
     where = f"{deployment}'s session {run}"
     if _read(shadow, run_halt_key(deployment, run), f"{where}'s run halt") is not None:
         raise NotYet(f"{where} halted its run")
@@ -480,7 +499,11 @@ def _session(
     if plan.release != digest:
         raise NotYet(f"{where}'s plan names another release than its stop")
     if not plan.decisions:
-        raise NotYet(f"{where}'s plan holds no decision")
+        if not plan.pings:
+            raise NotYet(f"{where}'s plan holds no decision")
+        _no_full_session(where, run)
+        _pinged(where, check, checks, plan.pings)
+        return None
     replay = _replay(shadow, deployment, run, plan)
     if replay.release != digest:
         raise NotYet(f"{where}'s comparison names another release")
@@ -495,6 +518,23 @@ def _session(
     _pinged(where, check, checks, [*times, *plan.pings])
     halted = _halted_decisions(shadow, deployment, run, times)
     return len(times) - len(halted)
+
+
+def _no_full_session(where: str, run: str) -> None:
+    """`NotYet` unless the session table holds no session on the run's day, or an early close.
+
+    A plan with no decision on a full trading day means the release dropped that session's
+    decisions, which is what shadow exists to catch, so it never reads as a holiday. The
+    table is this checkout's, so a fault in the table itself that the release shares goes
+    unseen here.
+    """
+    table = load_sessions()
+    day = date.fromisoformat(run)
+    if not table.first <= day <= table.last:
+        raise NotYet(f"{where}'s plan holds no decision, on a day the session table does not cover")
+    found = table.sessions.get(day)
+    if found is not None and (found.close + found.utc_offset).time() >= table.regular_close():
+        raise NotYet(f"{where}'s plan holds no decision, on a full trading day")
 
 
 def _replay(shadow: BlobStore, deployment: str, run: str, plan: Plan) -> ReplayResult:
