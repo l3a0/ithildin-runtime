@@ -727,6 +727,8 @@ Until then only the owner's act bounds the position, and
 
 ### How a drill counts toward a gate
 
+While no registered sample is open on paper, no drill record holds paper back. Paper starts and runs with none, and the drills need not all pass on one release, because releases reach shadow faster than a full round of drills can run on one of them. Each drill's tests still run in CI. What follows binds at two points. The first is the Live step, which leaves paper and is the owner's by hand. The second is a registered sample's opening, for the records this section names for it. The price is that paper's exploratory runs rest on alarms no drill has shown reaching the phone on the release paper runs.
+
 Each deadline that the supervisor enforces is set in
 `runtime/supervisor/deadline.py`, beside the heartbeat's grace period, which
 has to exceed them, and a test holds it there. The unsettled cancel's limit
