@@ -941,7 +941,8 @@ def _dropped(account: str) -> str:
         "it. Pull the account's kill switch at once with "
         f"{pull_step(account, LOSS_ENTRY)}, and clear it "
         f"with {clear_step(account, LOSS_ENTRY)}, once `ithildin status --account {account}`'s "
-        "`loss stop:` line says `entry <n> fired it`."
+        "`loss stop:` line says `entry <n> fired it`, and before `ithildin stop clear`, which "
+        "ends that line."
     )
 
 

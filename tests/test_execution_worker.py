@@ -1283,6 +1283,7 @@ def test_10_the_loops_hold_gives_the_kill_switch_step_for_a_held_firing(case: Ca
     step = worker.beside.step(worker.beside.owed())
     assert "pull the account's kill switch at once" in step
     assert f"`ithildin switch pull --account {ACCOUNT} --name loss-stop-unjournaled`" in step
+    assert "and clear that entry once the journal holds the firing" in step
 
 
 def test_10_a_dropped_halts_stop_json_gets_the_pull_and_the_clear_on_status_words(
@@ -1303,7 +1304,7 @@ def test_10_a_dropped_halts_stop_json_gets_the_pull_and_the_clear_on_status_word
     ) in step
     assert (
         f"once `ithildin status --account {ACCOUNT}`'s `loss stop:` line says `entry <n> fired it`"
-        in step
+        ", and before `ithildin stop clear`, which ends that line." in step
     )
     assert worker.beside.step((f"{loss_stop_key('another')} with SHA-256 {'d' * 64}",)) == ""
     assert worker.beside.step((f"{loss_stop_key(ACCOUNT)}x with SHA-256 {'d' * 64}",)) == ""
