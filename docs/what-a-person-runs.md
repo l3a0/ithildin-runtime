@@ -2328,13 +2328,13 @@ Expect `held` and "no such blob" in each. Record with `--drill absent-switch`.
 
 #### Drill an absent partition
 
-The data worker reads marketlake's bucket under the grant [Who can read marketlake's bucket](architecture/07-deployment.md#who-can-read-marketlakes-bucket) describes. A partition marketlake never wrote must read as "no such blob", and a live segment must read again at the version its first read named. Run it on a weekday while marketlake captures, so its live prefix holds the day's segments.
+The data worker reads marketlake's bucket under the grant [Who can read marketlake's bucket](architecture/07-deployment.md#who-can-read-marketlakes-bucket) describes. A partition marketlake never wrote must read as "no such blob", and a live segment must read again at the version its first read named. Run it on a session day after marketlake's first capture, so the day's folder of live segments, under `<prefix>-live/journal/`, holds segments. It holds after the close too, until the stop timer removes the containers at 17:30 New York time. It fails on a weekday market holiday, when the folder is empty.
 
 ```bash
 sudo docker exec ithildin-data-1 python -m ithildinruntime.runtime.drill partition --container ithildin-data-1
 ```
 
-Expect three lines, each starting `held`: the absent partition, the live listing with its count of segments, and the segment read again at its version. Record with `--drill absent-partition`.
+Expect three lines, each starting `held`: the absent partition, the listing of the day's live segments with its count, and the segment read again at its version. Record with `--drill absent-partition`.
 
 #### Drill the push topic
 
