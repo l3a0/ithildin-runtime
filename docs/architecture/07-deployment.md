@@ -518,7 +518,7 @@ The same nights leave a second fault. After such a night paper's VM runs newer h
 
 A rollback makes the same pair today, on shadow as well as paper. A rollback pin, written by hand until [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds `ithildin pin set`, names only a digest, so a pin back past a host-file change runs the earlier release on the newer files.
 
-Nothing counts either fault today. A wait at the host-file check prints a line, pages nothing, and sends only the promotion's `Ran` metric, so no metric tells a wait from a pass, and no run record names the host files' commit beside the digest. [#505](https://github.com/l3a0/ithildin-runtime/issues/505) would add that commit to a drill record only. Paper's VM group is at a capacity of 0 and paper has never held a pin, as [#574](https://github.com/l3a0/ithildin-runtime/issues/574) says, so on paper neither fault has happened yet.
+Nothing counts either fault today. A wait at the host-file check prints a line, pages nothing, and sends only the promotion's `Ran` metric, so no metric tells a wait from a pass, and no run record names the host files' commit beside the digest. [#505](https://github.com/l3a0/ithildin-runtime/issues/505) would add that commit to a drill record only. Paper's first pin was written on 2026-12-14, before paper's VM had run any session, as [#574](https://github.com/l3a0/ithildin-runtime/issues/574) says, so on paper neither fault had happened by then.
 
 ##### Four options
 
