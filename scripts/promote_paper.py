@@ -8,7 +8,7 @@ a bucket, except step 9's read of paper's controls, which `runtime.ithildin.clea
 makes, and step 7's reads of GitHub and `git`. It takes these in this order.
 
 1. **Shadow names a digest.** While a registered sample is open on paper, which
-   `runtime.sample.sample_open` says, the digest of shadow's newest finished session. While
+   `runtime.sample.sample_open` says, the digest of shadow's newest finished run. While
    none is open, the digest shadow's pin names, which is the newest one shadow deployed, so
    paper takes it without waiting for a session on it. One digest a run.
 2. **Paper has not taken it yet.** The run ends with nothing written where paper's pin names
