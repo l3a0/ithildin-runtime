@@ -1263,9 +1263,10 @@ class StoredBrokers:
 
     Each order sent is acknowledged as working under a replay id, and nothing
     fills it. A call with no stored answer fails as an unanswered call,
-    which the order path turns into a halt, and `missing` names it, so the
-    replay reads the decision as one it could not replay rather than as a
-    difference.
+    which the order path turns into a halt, and `missing` names it. The
+    replayer keeps each one beside the stage that made it, and the comparison
+    decides what it means: a decision it could not replay, or, where shadow's
+    send stage stopped before the broker answered it, a halt set aside.
     """
 
     def __init__(self, answers: StoredAnswers, clock: Clock) -> None:
