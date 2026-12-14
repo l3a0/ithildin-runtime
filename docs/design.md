@@ -1670,7 +1670,7 @@ A stolen broker key can change the account's settings or add a withdrawal addres
 
 **When it runs.** Recover reads the settings at every decision, right after the account's own read, and the read after the close reads them once more after the session's last decision. That covers the session's start and end, as the security quality above asks, and every decision between.
 
-**What it reads.** Two reads, each one request, so a decision spends two more requests of the broker's budget.
+**What it reads.** Two reads, each one request, at each recover and once a session at the read after the close. So on paper and live each spends two more requests of the broker's budget, and on shadow, whose simulated broker answers both in one call, one more, as [How the broker's rate limit is shared](architecture/05-building-blocks.md#how-the-brokers-rate-limit-is-shared) counts.
 
 1. The account's configuration, which on Alpaca is `GET /v2/account/configurations`.
 2. The whitelist of withdrawal addresses, `GET /v2/wallets/whitelists`.
@@ -1699,7 +1699,7 @@ A halt names each setting by name and each whitelist entry by its id, and never 
 
 The price is three things.
 
-1. Two requests a decision, against the budget [#510](https://github.com/l3a0/ithildin-runtime/issues/510) sets.
+1. Two requests at each recover and once a session after the close, on paper and live, against the request budget, which counts them.
 2. Paper's whitelist read is measured only at paper's first session after the change. Alpaca documents it on the paper base URL, and a refusal there halts paper's strategies until the owner rules.
 3. Where paper's console cannot turn crypto off, paper pins what it shows, so paper proves only the empty whitelist toward hard limit 5.
 
