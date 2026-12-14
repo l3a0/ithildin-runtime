@@ -1215,7 +1215,16 @@ def test_a_halted_start_whose_account_can_send_no_page_still_goes_on_to_its_look
     assert "no alias a journal is kept under" in capsys.readouterr().err
 
 
-def test_a_halted_start_whose_journal_writes_fail_still_pages_and_looks_up(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("fault", "why"),
+    [
+        (Halt("the kind x, which the book does not read"), "the pull halted, with the reason"),
+        (RuntimeError("a bug in the read"), "the pull raised RuntimeError, with the traceback"),
+    ],
+)
+def test_a_halted_start_whose_journal_writes_fail_still_pages_and_looks_up(
+    monkeypatch, fault: Exception, why: str
+) -> None:
     import sys
     import threading
 
@@ -1224,7 +1233,7 @@ def test_a_halted_start_whose_journal_writes_fail_still_pages_and_looks_up(monke
     made, _ = owing()
 
     def halted(report) -> None:
-        raise Halt("the kind x, which the book does not read")
+        raise fault
 
     class Broken:
         def write(self, words: str) -> int:
@@ -1243,7 +1252,7 @@ def test_a_halted_start_whose_journal_writes_fail_still_pages_and_looks_up(monke
     before = len(made.alarms.alarms)
     _run_start(start, made.account, "step", Loop(), threading.Event(), True)  # type: ignore[arg-type]
     pulled, looked_up = made.alarms.alarms[before:]
-    assert pulled.reason == pull_fault_page("the pull halted, with the reason")
+    assert pulled.reason == pull_fault_page(why)
     assert "the start raised RuntimeError" in looked_up.reason
 
 
