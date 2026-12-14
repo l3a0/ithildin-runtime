@@ -6,7 +6,8 @@ account, and this module serves what it read. Six rules follow.
 
 1. **It reads and cannot write.** Each account's session is opened under
    `readers`, whose session policy allows only reading and listing the
-   account's bucket, because the page stays open for hours.
+   account's bucket, and refuses the account and settings pages recover and
+   close store, because the page stays open for hours.
    tests/test_ithildin_dashboard.py runs it on a store whose every write raises.
 2. **It asks GitHub nothing.** As `status` does not, so a person whose `gh` is
    signed out can still read during an incident.
