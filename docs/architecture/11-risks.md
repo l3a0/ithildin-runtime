@@ -95,6 +95,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 ## Prices in halts-and-drills.md
 
 - [How a sort runs](../halts-and-drills.md#how-a-sort-runs)
+- [How a drill counts toward a gate](../halts-and-drills.md#how-a-drill-counts-toward-a-gate)
 - [Which shadow record carries each page's path](../halts-and-drills.md#which-shadow-record-carries-each-pages-path)
 
 ## Prices in design.md
@@ -161,4 +162,5 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [2026-12-09](../design.md#2026-12-09)
 - [2026-12-10](../design.md#2026-12-10)
 - [2026-12-13](../design.md#2026-12-13)
+- [2026-12-14](../design.md#2026-12-14)
 - [Considered and rejected](../design.md#considered-and-rejected)

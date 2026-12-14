@@ -731,6 +731,13 @@ Until then only the owner's act bounds the position, and
 
 ### How a drill counts toward a gate
 
+While no registered sample is open on paper, no row on the paper gate's list stops paper starting or running. Paper starts and runs with none of their records, its runs are exploratory, and the drills need not all pass on one release, because releases reach shadow faster than a full round of drills can run on one of them. Each drill's tests still run in CI. The paper gate's list binds at two points.
+
+1. The Live step, which leaves paper and is the owner's by hand.
+2. A registered sample's opening, for every drill that design.md and this page say must fire before a sample opens on Paper, on the release the sample opens on. [#41](https://github.com/l3a0/ithildin-runtime/issues/41) builds what refuses an opening.
+
+A drill tied to a named step still binds as written. That covers the `named-pulls` record, which the owner reads before anyone clears a pull by name on paper, the drills [What shipping the host's files in the image must hold](architecture/07-deployment.md#what-shipping-the-hosts-files-in-the-image-must-hold) names before paper takes option 2's first release and its first confinement fix, and each row below whose Gate names an issue's closing, a merge or the cluster. The price is that paper's exploratory runs rest on alarms no drill has shown reaching the phone on the release paper runs.
+
 Each deadline that the supervisor enforces is set in
 `runtime/supervisor/deadline.py`, beside the heartbeat's grace period, which
 has to exceed them, and a test holds it there. The unsettled cancel's limit
