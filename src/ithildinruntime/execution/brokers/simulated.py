@@ -316,10 +316,12 @@ class SimulatedBroker:
     def settings(self, account: CashRead) -> AccountSettings:
         """No configuration, whitelist or crypto status, which no simulated account holds.
 
-        It reads nothing of the log, so it moves no simulated time, and no drill's fault
-        reaches it.
+        It takes one token, as every call does. It reads nothing of the log, so it
+        moves no simulated time, and no drill's fault reaches it.
         """
         del account
+        if not self._spent("settings"):
+            raise BrokerUnavailable("settings", HeldBack)
         body = encode({"configuration": None, "crypto_status": None, "whitelist": []})
         return AccountSettings(None, None, (), (ReceivedPage(body, self._clock.now()),), True)
 

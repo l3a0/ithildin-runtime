@@ -63,7 +63,19 @@ from ithildinruntime.runtime import units
 from ithildinruntime.runtime.execution_worker import StoredAnswers, StoredBrokers
 from tests.support.fake_broker import accepted, says
 from tests.support.order_world import Alarms, Clock, World, last
-from tests.test_alpaca import AT, BASE, KEY_ID, SECRET, Script, an_order, body, intent, uuid
+from tests.test_alpaca import (
+    AT,
+    BASE,
+    CONFIGURATION,
+    KEY_ID,
+    SECRET,
+    SETTINGS_PAGE,
+    Script,
+    an_order,
+    body,
+    intent,
+    uuid,
+)
 from tests.test_cancel import AT as CANCELLED_AT
 from tests.test_cancel import CLOSES, FIRST, ORDER, PAIR, SECOND
 from tests.test_execution_worker import ACCOUNT as WORKER_ACCOUNT
@@ -178,16 +190,21 @@ def test_2_every_share_and_token_adds_to_at_most_75_percent_of_the_limit_at_two_
 def test_7_drill_rests_busiest_minute_fits_an_instances_share_and_pages_at_three() -> None:
     """05-building-blocks.md quotes this minute: recover, the send stage and one sync pass."""
     account_read = 5
+    # Recover's account check reads the settings, as measured below: 2 on paper, 1 on shadow.
+    paper_check, shadow_check = SETTINGS_REQUESTS
     # Each of the two new orders reads the broker's clock before its submit, as measured below.
     orders = 2 * _new_orders_requests()
-    busiest = account_read + account_read + orders + account_read
-    assert busiest == 19 <= instance_share(3).orders == 20
+    busiest = account_read + paper_check + account_read + orders + account_read
+    assert busiest - paper_check + shadow_check == 20 == instance_share(3).orders
+    # On paper the minute passes the share by one, which the bucket's stored tokens carry.
+    assert instance_share(3).orders < busiest == 21 <= instance_share(3).orders + TOKENS
     # That minute passes 75% of the orders bucket at three instances, and not at two.
     assert NEAR_SHARE * instance_share(3).orders == 15 < busiest
     assert NEAR_SHARE * instance_share(2).orders == 22.5 > busiest
     text = BUILDING_BLOCKS.read_text()
-    assert "which is 19 requests against its 20 a minute at three instances" in text
-    assert "above that minute's 19, so no page fires" in text
+    assert "That is 21 requests on paper against its 20 a minute at three instances" in text
+    assert "and 20 on shadow" in text
+    assert "above that minute's 21, so no page fires" in text
     assert "That minute passes 15, 75% of the orders bucket's 20" in text
     assert "the orders bucket's 30 puts the page at 22.5" in text
     assert "A fourth instance would bring the sum to 156" in text
@@ -633,6 +650,39 @@ def _new_orders_requests() -> int:
 
 def test_7_a_new_order_reads_the_brokers_clock_and_submits_so_takes_two_tokens() -> None:
     assert _new_orders_requests() == 2
+
+
+# The account check's read of the settings, on Alpaca and on the simulated broker.
+SETTINGS_REQUESTS = (2, 1)
+
+
+def test_7_the_account_checks_settings_read_takes_two_tokens_on_alpaca_and_one_on_shadow(
+    case: Case,
+) -> None:
+    clock = Clock(AT)
+    on_paper = budget(clock, Share(60, 0))
+    made, _script = adapter(
+        on_paper,
+        clock,
+        Reply(200, body(SETTINGS_PAGE)),
+        Reply(200, body(CONFIGURATION)),
+        Reply(200, body([])),
+    )
+    cash = made.account()
+    before = on_paper.count()
+    made.settings(cash)
+    worker = shadow(case)
+    broker = worker._brokers(DECIDED[0])._inner  # type: ignore[operator]
+    assert isinstance(broker, simulated.SimulatedBroker)
+    on_shadow = budget(Clock(AT), Share(60, 0))
+    broker._budget = on_shadow
+    broker.settings(cash)
+    assert (on_paper.count() - before, on_shadow.count()) == SETTINGS_REQUESTS
+    # A token the budget does not give holds the read back, as on every other call.
+    broker._budget = budget(Clock(AT), Share(1, 0))
+    with pytest.raises(BrokerUnavailable) as failed:
+        broker.settings(cash)
+    assert failed.value.error == "HeldBack"
 
 
 def test_8_3_a_submit_whose_token_would_come_after_its_last_moment_is_held_back() -> None:
