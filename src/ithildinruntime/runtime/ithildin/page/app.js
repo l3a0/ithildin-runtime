@@ -93,7 +93,8 @@ function grid(a) {
   const run = a.run;
   if (!run) return '<div class="panel"><h2>The newest run</h2><p class="empty">No run of this deployment in the last 7 days.</p></div>';
   const cols = run.decisions.length;
-  if (!cols) return `<div class="panel"><h2>Run ${esc(run.name)}</h2><p class="empty">No decision is stored in this run. A weekday market holiday's plan holds none.</p></div>`;
+  const plan = run.plan ? 'its plan is stored' : 'no plan is stored';
+  if (!cols) return `<div class="panel"><h2>Run ${esc(run.name)}</h2><p class="empty">No decision's result is stored in this run. The run ${esc(run.ended)}, and ${plan}.</p></div>`;
   let h = `<div class="grid" data-cols="${cols}"><div></div>${run.decisions.map(d => `<div class="h" data-tip="${esc(utc(d.at))}" tabindex="0">${esc(local(d.at))}</div>`).join('')}`;
   for (const stage of run.stages) {
     h += `<div class="status-row">${esc(stage)}</div>`;
@@ -111,7 +112,6 @@ function grid(a) {
     h += `<div class="cell c-${esc(s)}" data-tip="${esc(tip)}" tabindex="0">${esc(ICON[s] || '')}</div>`;
   }
   h += '</div>';
-  const plan = run.plan ? 'its plan is stored' : 'no plan is stored';
   return `<div class="panel"><h2>Run ${esc(run.name)}, decision by stage</h2>${h}<div class="key"><span>${state('ok', 'Stored')}</span><span>${state('halt', 'Halted')}</span><span>${state('wait', 'Not yet')}</span><span>${state('unread', 'Not read')}</span></div><p class="src">Each cell is the stage's stored result for that decision, and the last row monitoring's stored status of it. The run ${esc(run.ended)}, and ${plan}.</p></div>`;
 }
 

@@ -623,8 +623,11 @@ def _verdict(shown: Mapping[str, Any]) -> Json:
         return {"state": "warn", "words": "No run in the last 7 days"}
     if run["ended"] != "open":
         return {"state": "ok", "words": "Session ended"}
-    # A weekday market holiday's run, or a session's morning, holds no decision yet.
-    return {"state": "ok", "words": "Trading" if run["decisions"] else "Run open, no decision yet"}
+    # A weekday market holiday's run, a session's morning and a decision that never ran all
+    # hold no decision's result. The page does not read the plan's times, so it cannot tell
+    # them apart, and says only what is stored.
+    words = "Trading" if run["decisions"] else "Run open, no decision stored"
+    return {"state": "ok", "words": words}
 
 
 def _needs(shown: Mapping[str, Any]) -> list[Json]:

@@ -268,7 +268,7 @@ def test_a_weekday_market_holiday_shows_its_own_run_with_no_decision() -> None:
     assert got["run"]["decisions"] == []
     assert got["run"]["plan"] is True
     # The holiday's run is open, and the page does not say it trades.
-    assert got["verdict"] == {"state": "ok", "words": "Run open, no decision yet"}
+    assert got["verdict"] == {"state": "ok", "words": "Run open, no decision stored"}
 
 
 def test_a_halted_run_or_an_open_halt_reads_as_halted() -> None:
