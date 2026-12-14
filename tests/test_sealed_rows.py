@@ -331,6 +331,26 @@ def test_a_session_with_no_plan_and_a_decision_with_no_snapshot_are_owed_nothing
     assert not world.held(FIRST)
 
 
+def test_each_session_of_a_window_says_when_it_is_owed_nothing(world: World) -> None:
+    """A session after one that printed a line still says it is owed nothing."""
+    both(world.lake)
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    later = DAYS[DAYS.index(DAY) + 1]
+    at = AT + (later - DAY)
+    world.plan(later, at)
+    key = output_key(DEPLOYMENT, later.isoformat(), at, DATA_STAGE, SNAPSHOT_OUTPUT)
+    world.snapshot(provisional(at=at, provisional=False, quotes_read_at=None), key=key, day=later)
+    assert world.run(days=(DAY, later)) == (
+        0,
+        [
+            f"{SNAP}: stored {FIRST}",
+            f"{plan_key(DEPLOYMENT, later.isoformat())}: holds no provisional snapshot, "
+            "so the session is owed nothing",
+        ],
+    )
+
+
 def test_a_snapshot_that_is_not_provisional_is_owed_nothing(world: World) -> None:
     both(world.lake)
     world.plan()

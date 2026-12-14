@@ -927,8 +927,10 @@ It prints one line for each provisional snapshot of the session, naming the
 snapshot's key and what happened. A session with no plan, or no provisional
 snapshot, prints one line saying it is owed nothing. A line from docker
 itself, such as "No such container" or "is not running", means the container
-has stopped, and its exit code is docker's, not the command's. Otherwise read
-the exit code with the table below.
+has stopped, and its exit code is docker's, not the command's. An exit code
+other than 0, 1 or 2 means the container stopped during the run, so run it
+again after the next session's last decision. Otherwise read the exit code
+with the table below.
 
 **Table:** What the command's exit code means, and what to do next
 
