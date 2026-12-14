@@ -28,6 +28,7 @@ import pytest
 
 from ithildinruntime.core import (
     RECOVER_STAGE,
+    SEND_STAGE,
     STRATEGIES,
     VALUATION_OUTPUT,
     BlobRef,
@@ -566,14 +567,11 @@ def test_4_a_takeover_journaled_from_the_decision_on_explains_shadows_send_halt(
     assert f"which the takeover at entry {seq} explains" in one.why
 
 
-def test_4_a_send_stage_taken_over_before_any_broker_read_is_not_compared(
-    made: Replaying, tmp_path: Path
-) -> None:
-    """The long wait's drill: a planted claim whose runner is gone, then a pull under claim-wait.
+def _taken_over(made: Replaying, tmp_path: Path) -> datetime:
+    """The long wait's drill: a planted claim whose runner is gone, taken over at close-20.
 
     The send stage claims before it reads the broker, so the call that takes the stage over
-    stores its halt having read nothing. The replay needs shadow's answer to each broker call
-    it makes, so the decision is not compared, whatever pull stands.
+    stores its halt having read nothing. It gives the decision's time.
     """
     from ithildinruntime.core import SEND_STAGE, encode, result_key, sha256_of
     from ithildinruntime.core.keys import claim_key
@@ -622,13 +620,191 @@ def test_4_a_send_stage_taken_over_before_any_broker_read_is_not_compared(
         f"{claim_key(DEPLOYMENT, RUN, at)} holds another call's claim, whose runner is gone, so "
         "this one sends no new order, and its stage was taken over: "
     )
-    pulled = at + timedelta(minutes=2)
+    return at
+
+
+def _claim_wait_pull(made: Replaying, at: datetime, after: timedelta = timedelta(minutes=2)) -> int:
+    """The drill's pull under claim-wait, `after` the decision, giving its entry."""
+    pulled = at + after
     pull = SwitchPullNamedEntry('"p"', pulled, "claim-wait", "0f" * 16, True, "drill", BY)
-    journaled(made, pull, pulled)
+    return journaled(made, pull, pulled)
+
+
+# The words a difference adds where shadow's send stage stopped before the broker answered it.
+UNANSWERED = "and shadow's send stage stored no answer from the broker at this decision"
+
+
+def test_4_a_send_stage_taken_over_before_any_broker_read_reads_as_shadows_stop(
+    made: Replaying, tmp_path: Path
+) -> None:
+    """A standing pull explains the takeover's halt, as it explains any stop on shadow.
+
+    The replay's own send halt, on the broker call shadow never made, is set aside.
+    """
+    at = _taken_over(made, tmp_path)
+    seq = _claim_wait_pull(made, at)
+    result = made.compare(at, made.replayer)
+    one = only(result)
+    assert one.end is Compared.EXPLAINED, one.why
+    assert f"which the kill switch pulled at entry {seq} explains" in one.why
+    assert UNANSWERED in one.why and "taken over" in one.why
+    assert result.matched and pages(made) == []
+
+
+def test_4_a_takeover_before_any_broker_read_with_nothing_standing_differs(
+    made: Replaying, tmp_path: Path
+) -> None:
+    at = _taken_over(made, tmp_path)
+    result = made.compare(at, made.replayer)
+    one = only(result)
+    assert one.end is Compared.DIFFERS, one.why
+    assert one.why.startswith(f"{SEND_STAGE} stored a halt on shadow alone, {UNANSWERED}: ")
+    assert "taken over" in one.why
+    assert not result.matched and pages(made) == [REPLAY_DIFFERS.row]
+    assert UNANSWERED in made.channel.alarms[0].reason
+
+
+def test_4_a_pull_cleared_after_the_close_still_explains_a_takeover(
+    made: Replaying, tmp_path: Path
+) -> None:
+    """A pull explains a difference only while it stands until the session's close."""
+    from ithildinruntime.core import load_sessions
+
+    at = _taken_over(made, tmp_path)
+    nonce, pulled = "0f" * 16, at + timedelta(minutes=2)
+    _claim_wait_pull(made, at)
+    close = load_sessions().opened_by(at).close
+    later = close + timedelta(minutes=1)
+    clear = SwitchClearNamedEntry('"p"', pulled, "claim-wait", nonce, "the drill is done", BY)
+    journaled(made, clear, later)
     one = only(made.compare(at, made.replayer))
+    assert one.end is Compared.EXPLAINED, one.why
+
+
+def test_4_a_pull_cleared_before_the_close_explains_no_takeover(
+    made: Replaying, tmp_path: Path
+) -> None:
+    at = _taken_over(made, tmp_path)
+    nonce, pulled = "0f" * 16, at + timedelta(minutes=2)
+    _claim_wait_pull(made, at)
+    clear = SwitchClearNamedEntry('"p"', pulled, "claim-wait", nonce, "the drill is done", BY)
+    journaled(made, clear, at + timedelta(minutes=5))
+    one = only(made.compare(at, made.replayer))
+    assert one.end is Compared.DIFFERS, one.why
+    assert pages(made) == [REPLAY_DIFFERS.row]
+
+
+def test_4_a_takeover_entry_journaled_from_the_decision_on_explains_a_takeover_before_any_read(
+    made: Replaying, tmp_path: Path
+) -> None:
+    from ithildinruntime.journal import TakeoverEntry
+
+    at = _taken_over(made, tmp_path)
+    takeover = TakeoverEntry("t", 2, None, None, at, BlobRef("orders.json", "0" * 64), ())
+    seq = journaled(made, takeover, at + timedelta(minutes=1))
+    one = only(made.compare(at, made.replayer))
+    assert one.end is Compared.EXPLAINED, one.why
+    assert f"which the takeover at entry {seq} explains" in one.why
+
+
+def test_4_a_broker_call_recover_could_not_answer_is_not_compared_after_a_takeover(
+    made: Replaying, tmp_path: Path
+) -> None:
+    """Every unanswered call must be the send stage's, or the decision is not compared."""
+    at = _taken_over(made, tmp_path)
+    _claim_wait_pull(made, at)
+    result = made.compare(at, Changed(made.replayer, lambda i: replace(i, captures=())))
+    one = only(result)
     assert one.end is Compared.UNCOMPARED, one.why
     assert "shadow stored no answer at this decision to the broker's calls" in one.why
+    assert f"a read of positions by {RECOVER_STAGE}" in one.why
     assert pages(made) == [REPLAY_UNCOMPARED.row]
+
+
+def test_4_a_replayed_risk_halt_still_differs_after_a_takeover(
+    made: Replaying, tmp_path: Path
+) -> None:
+    at = _taken_over(made, tmp_path)
+    _claim_wait_pull(made, at)
+    empty = made.folder.parent / "no_stress_moves.toml"
+    empty.write_text("")
+    one = only(made.compare(at, _replayer(made, stress_moves=empty)))
+    assert one.end is Compared.DIFFERS, one.why
+    assert one.why.startswith("risk stored a halt on the replay alone: "), one.why
+
+
+def _refusing(made: Replaying, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shadow's send stage meets an open breaker once its claim is its own."""
+    from ithildinruntime.execution.breaker import Refused
+
+    send = made.handlers[SEND_STAGE]
+
+    def refuse(*_: object, **__: object) -> None:
+        raise Refused("broker", "the broker's breaker is open, so no new work starts")
+
+    def refused(item, report):
+        with monkeypatch.context() as patched:
+            patched.setattr(made.worker.account, "breakers", refuse)
+            return send(item, report)
+
+    made.handlers[SEND_STAGE] = refused
+
+
+def _clock_faulted(made: Replaying, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shadow's send stage finds its clock past its bound, before its claim and its sync."""
+    from ithildinruntime.execution.order_path import ClockFault
+
+    send = made.handlers[SEND_STAGE]
+
+    def fault() -> datetime:
+        raise ClockFault("the clock is 9 seconds from the time servers, past its bound")
+
+    def faulted(item, report):
+        with monkeypatch.context() as patched:
+            patched.setattr(made.worker.account, "judged", fault)
+            return send(item, report)
+
+    made.handlers[SEND_STAGE] = faulted
+
+
+@pytest.mark.parametrize("pulled", [False, True], ids=["nothing standing", "a pull standing"])
+@pytest.mark.parametrize("kind", ["breaker", "read", "clock"])
+def test_4_a_send_stage_stopped_before_the_broker_answered_reads_as_shadows_stop(
+    every_session, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, pulled: bool
+) -> None:
+    """A breaker's refusal, a failed first read of the sync, or a clock fault, on shadow alone.
+
+    The replay builds no breakers, reads stored answers and reads the decision's own time, so
+    it meets none of them. Each reads as `differs`, and a standing pull explains it.
+    """
+    from ithildinruntime.core import result_key
+    from ithildinruntime.execution.brokers.faults import Faults, ReadFault
+    from tests.support.trading import DEPLOYMENT, RUN
+
+    # Recover reads the positions first, so the send stage's sync makes the second read.
+    faults = Faults(reads={("positions", 2): ReadFault.FAILS}) if kind == "read" else None
+    made = Replaying(every_session, tmp_path, faults=faults)
+    if kind == "breaker":
+        _refusing(made, monkeypatch)
+    if kind == "clock":
+        _clock_faulted(made, monkeypatch)
+    at = made.decide(0)
+    sent = made.made.storage.read_result(result_key(DEPLOYMENT, RUN, at, SEND_STAGE), at)
+    assert sent.halt is not None
+    # The decision is at the session's close, so the pull comes at its own time.
+    seq = _claim_wait_pull(made, at, timedelta(0)) if pulled else None
+    one = only(made.compare(at, made.replayer))
+    assert UNANSWERED in one.why, one.why
+    if pulled:
+        assert one.end is Compared.EXPLAINED, one.why
+        assert f"which the kill switch pulled at entry {seq} explains" in one.why
+        assert pages(made) == []
+    else:
+        assert one.end is Compared.DIFFERS, one.why
+        assert one.why == (
+            f"{SEND_STAGE} stored a halt on shadow alone, {UNANSWERED}: {sent.halt.reason}"
+        )
+        assert pages(made) == [REPLAY_DIFFERS.row]
 
 
 def test_4_a_switch_off_journaled_before_the_decision_explains_no_send_halt(
