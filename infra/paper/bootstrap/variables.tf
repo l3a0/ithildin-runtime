@@ -41,7 +41,7 @@ variable "lake_bucket" {
 }
 
 variable "lake_prefix" {
-  description = "The lake's root in that bucket, runtime/settings.py's lake_prefix. The data worker reads <prefix>/ and the live segments under <prefix>-live/."
+  description = "The lake's root in that bucket, runtime/settings.py's lake_prefix. The data worker reads <prefix>/ and the live segments under <prefix>-live/journal/."
   type        = string
   default     = "lake"
   nullable    = false
