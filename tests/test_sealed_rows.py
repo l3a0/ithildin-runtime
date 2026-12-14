@@ -60,6 +60,9 @@ GLD, USO = InstrumentId("GLD"), InstrumentId("USO")
 BOTH = ("GLD", "USO")
 DEPLOYMENT = "paper-one"
 RUN = DAY.isoformat()
+NOTHING_OWED = (
+    f"{plan_key(DEPLOYMENT, RUN)}: holds no provisional snapshot, so the session is owed nothing"
+)
 HASHES = {"pair": "a" * 64}
 SECOND = timedelta(seconds=1)
 CUT = AT - timedelta(seconds=15)
@@ -321,9 +324,10 @@ def test_a_session_with_no_plan_and_a_decision_with_no_snapshot_are_owed_nothing
     world: World,
 ) -> None:
     both(world.lake)
-    assert world.run() == (0, [])
+    key = plan_key(DEPLOYMENT, RUN)
+    assert world.run() == (0, [f"{key}: holds no plan, so the session is owed nothing"])
     world.plan()
-    assert world.run() == (0, [])
+    assert world.run() == (0, [NOTHING_OWED])
     assert not world.held(FIRST)
 
 
@@ -331,7 +335,7 @@ def test_a_snapshot_that_is_not_provisional_is_owed_nothing(world: World) -> Non
     both(world.lake)
     world.plan()
     world.snapshot(provisional(provisional=False, quotes_read_at=None))
-    assert world.run() == (0, [])
+    assert world.run() == (0, [NOTHING_OWED])
 
 
 def test_a_later_capture_at_its_attempt_key_is_owed_nothing(world: World) -> None:
@@ -341,7 +345,7 @@ def test_a_later_capture_at_its_attempt_key_is_owed_nothing(world: World) -> Non
     world.snapshot(provisional(provisional=False, quotes_read_at=None))
     later = attempt_key(DEPLOYMENT, RUN, AT, DATA_STAGE, SNAPSHOT_OUTPUT, 2)
     world.snapshot(provisional("GLD", "USO"), key=later)
-    assert world.run() == (0, [])
+    assert world.run() == (0, [NOTHING_OWED])
     assert not world.held(FIRST)
 
 
@@ -634,7 +638,11 @@ def test_a_session_past_the_window_is_not_read(world: World) -> None:
     world.snapshot(provisional("GLD", "USO"))
     later = DAYS[DAYS.index(DAY) + 1 :][: command.WINDOW]
     assert command.window(TABLE, TABLE.session(later[-1]).close) == tuple(later)
-    assert world.run(days=tuple(later), end=later[0]) == (0, [])
+    code, lines = world.run(days=tuple(later), end=later[0])
+    assert code == 0 and all(
+        line.endswith(": holds no plan, so the session is owed nothing") for line in lines
+    )
+    assert len(lines) == len(later)
     assert not world.held(FIRST)
 
 
@@ -805,6 +813,22 @@ def test_a_date_that_is_no_session_halts_the_choice() -> None:
         command.chosen(TABLE, NO_SESSION, AT)
 
 
+def test_a_session_table_that_cannot_load_exits_2(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Settings:
+        def release(self) -> str:
+            return "r1"
+
+    def broken() -> SessionTable:
+        raise Halt("the session table fails its check")
+
+    monkeypatch.setattr(command, "read_settings", Settings)
+    monkeypatch.setattr(command, "load_sessions", broken)
+    out, err = io.StringIO(), io.StringIO()
+    assert command.main([], out=out, err=err) == 2
+    assert out.getvalue() == ""
+    assert err.getvalue() == "the command cannot start: the session table fails its check\n"
+
+
 def test_a_date_that_is_no_session_exits_2(monkeypatch: pytest.MonkeyPatch) -> None:
     class Settings:
         def release(self) -> str:
@@ -942,6 +966,25 @@ def test_a_snapshot_file_of_two_entries_exits_1(world: World) -> None:
     assert world.run() == (1, [f"{SNAP}: holds 2 snapshots, not one"])
 
 
+def test_a_snapshot_file_of_no_entries_exits_1(world: World) -> None:
+    both(world.lake)
+    world.plan()
+    header = BlobHeader(
+        format=1,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        stage=DATA_STAGE,
+        kind="capturing",
+        decision_at=AT,
+        inputs={},
+        release="r1",
+        config_hashes=HASHES,
+    )
+    data = encode_output(Snapshot, OutputFile(header, (), True))
+    world.store.create(SNAP, data, sha256_of(data))
+    assert world.run() == (1, [f"{SNAP}: holds 0 snapshots, not one"])
+
+
 def test_a_leg_holds_no_absence_beside_rows_and_no_row_beside_a_reason() -> None:
     with pytest.raises(ValueError, match="is absent holds no used row"):
         SealedLeg("GLD", None, ({"a": "b"},), "said", (), (), None)
@@ -1003,6 +1046,30 @@ def test_a_column_of_another_type_stores_why(world: World) -> None:
     world.plan()
     world.snapshot(provisional("GLD", "USO"))
     assert world.run() == (0, [f"{SNAP}: stored {FIRST}"])
+    reason = world.record().entries[0].legs[GLD].reason
+    assert (
+        reason == f"GLD on {DAY.isoformat()} has bid_size as int32, and marketlake publishes int64"
+    )
+
+
+def test_a_minute_with_both_faults_names_the_column_first_as_the_decision_does(
+    world: World,
+) -> None:
+    from tests.support.sealed import SCHEMA
+
+    place = SCHEMA.get_field_index("bid_size")
+    schema = SCHEMA.set(place, pa.field("bid_size", pa.int32()))
+    partition(
+        world.lake,
+        "GLD",
+        row("GLD", USED_MINUTE, USED_AT),
+        row("USO", USED_MINUTE, USED_AT),
+        schema=schema,
+    )
+    sealed(world.lake, "USO")
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    world.run()
     reason = world.record().entries[0].legs[GLD].reason
     assert (
         reason == f"GLD on {DAY.isoformat()} has bid_size as int32, and marketlake publishes int64"

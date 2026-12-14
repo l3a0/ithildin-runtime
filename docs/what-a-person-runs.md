@@ -913,16 +913,22 @@ left the window.
 
 #### Run it for one session
 
-Run it on the environment's VM, inside the data container, while it runs. The
-stop timer removes the containers at 17:30 New York time. The container's
-release must hold the command.
+Run it on the environment's VM, inside the data container, after the day's
+last decision and before the stop timer removes the containers at 17:30 New
+York time. The command reads whole partitions in the container that serves
+the session's decisions, so it waits until they are done. The container's
+release must hold the command. On paper this is the owner's step.
 
 ```bash
 sudo docker exec ithildin-data-1 python -m ithildinruntime.runtime.sealed_rows --date <YYYY-MM-DD>; echo "exit $?"
 ```
 
 It prints one line for each provisional snapshot of the session, naming the
-snapshot's key and what happened. Read the exit code with the table below.
+snapshot's key and what happened. A session with no plan, or no provisional
+snapshot, prints one line saying it is owed nothing. A line from docker
+itself, such as "No such container" or "is not running", means the container
+has stopped, and its exit code is docker's, not the command's. Otherwise read
+the exit code with the table below.
 
 **Table:** What the command's exit code means, and what to do next
 
@@ -934,8 +940,8 @@ snapshot's key and what happened. Read the exit code with the table below.
 
 A run by date never writes the record that says a day never arrived. Only the
 scheduled run writes it, at the end of its window, for partitions the manifest
-never listed. The command's docstring, `runtime/sealed_rows.py`, lists every
-line it prints.
+never listed. The command's docstring, in `runtime/sealed_rows.py`, lists what
+each exit code covers.
 
 ### The processes a VM runs
 

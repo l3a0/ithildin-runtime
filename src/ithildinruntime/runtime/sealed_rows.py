@@ -36,19 +36,20 @@ How a run goes, in order.
    end writes none either, so a missed run is seen only by #11's check that
    the job ran.
 
-It prints one line for each snapshot owed a record. It exits 0 when every such
+It prints one line for each snapshot owed a record, and one for a session
+with no plan or no provisional snapshot, which is owed nothing. It exits 0 when every such
 snapshot got its record or waits on marketlake, because the manifest does not
 list a partition yet. It exits 1 when the session's plan could not be read or
-was refused, a snapshot could not be read, was refused or held more than one
-snapshot, a record could not be stored, marketlake's manifest or a file it
+was refused, a snapshot could not be read, was refused or did not hold exactly
+one snapshot, a record could not be stored, marketlake's manifest or a file it
 lists for every read could not be read, or a listed partition's download
 failed or differed from the manifest. None of those stores a record, the last
 two because the fault may be the runtime's own, so the session stays owed and
 the next run, or a run by `--date`, reads it again. A plan or snapshot of a
 format this release's codec refuses stays owed until a step runs the release
-that wrote it. A setting it cannot
-read, a `--date` that is no session, a session table or security master it
-cannot load, or a mirror folder it cannot make exits 2.
+that wrote it. A setting it cannot read, a `--date` that is no session, a
+session table or security master it cannot load, or a mirror folder it cannot
+make exits 2.
 """
 
 from __future__ import annotations
@@ -131,10 +132,12 @@ class Owed:
     def __init__(self, out: TextIO) -> None:
         self._out = out
         self.failed = False
+        self.lines = 0
 
     def say(self, key: str, what: str, *, failed: bool = False) -> None:
         print(f"{key}: {what}", file=self._out, flush=True)
         self.failed = self.failed or failed
+        self.lines += 1
 
 
 def store_sealed_rows(
@@ -222,8 +225,10 @@ def _session(
         )
         return
     if plan is None:
+        owed.say(key, "holds no plan, so the session is owed nothing")
         return
     session = sessions.session(day)
+    before = owed.lines
     for decision in plan.decisions:
         snap_key = output_key(deployment, run, decision.at, DATA_STAGE, SNAPSHOT_OUTPUT)
         try:
@@ -285,6 +290,8 @@ def _session(
             config_hashes=file.header.config_hashes,
         )
         _store(storage, deployment, run, snapshot.decision_at, snap_key, header, answer, owed)
+    if owed.lines == before:
+        owed.say(key, "holds no provisional snapshot, so the session is owed nothing")
 
 
 def _store(
