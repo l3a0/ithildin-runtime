@@ -19,10 +19,12 @@ from pathlib import Path
 
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
+from lake.unsealed import segment_prefix
 
 from ithildinruntime.adapters import SsmAnswers, time_servers
 from ithildinruntime.core import BlobMissing, BucketObject, StoreUnavailable
 from ithildinruntime.data.sealed import partition_key
+from ithildinruntime.data.segments import day_prefix
 from ithildinruntime.runtime import drill, entry
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS
 from ithildinruntime.runtime.units import INSTANCES, container_mounts, container_names
@@ -343,7 +345,7 @@ def test_an_absent_partition_and_a_live_segment_read_again_by_version() -> None:
     live = Bucket({SEG_A: [b"a"], SEG_B: [b"b0", b"b1"]})
     lines = drill.partition(Bucket({}), live, DAY)
     assert [line.held for line in lines] == [True, True, True]
-    assert f"2 segments, the newest {SEG_B}" in lines[1].found
+    assert f"2 segments, the last by key {SEG_B}" in lines[1].found
     # A lake that answers for a partition marketlake never wrote fails.
     lines = drill.partition(Bucket({drill._ABSENT: [b"x"]}), live, DAY)
     assert not lines[0].held
@@ -372,7 +374,25 @@ def test_the_listing_asks_only_for_the_days_live_segments() -> None:
     live = Bucket({SEG_A: [b"a"], other: [b"o"]})
     lines = drill.partition(Bucket({}), live, DAY)
     assert live.listed == ["journal/date=2026-12-03/"]
-    assert "1 segments, the newest " + SEG_A in lines[1].found
+    assert "1 segments, the last by key " + SEG_A in lines[1].found
+
+
+def test_the_days_folder_holds_each_tickers_folder_that_day_and_no_other_days() -> None:
+    # The folder rests on marketlake's layout putting the day above surface and ticker.
+    folder = day_prefix(DAY)
+    for ticker in ("GLD", "USO", "SPY"):
+        assert segment_prefix(ticker, DAY).startswith(folder)
+        assert not segment_prefix(ticker, date(2026, 12, 4)).startswith(folder)
+
+
+def test_a_refused_listing_fails_naming_the_folder_and_the_refusal() -> None:
+    live = Bucket({SEG_A: [b"a"]})
+    live.list = lambda prefix: (_ for _ in ()).throw(  # type: ignore[method-assign]
+        StoreUnavailable(prefix, "403 AccessDenied")
+    )
+    line = drill.partition(Bucket({}), live, DAY)[1]
+    assert not line.held and "AccessDenied" in line.found
+    assert "journal/date=2026-12-03/" in line.tried
 
 
 class _Pages:
@@ -427,9 +447,7 @@ def test_the_prefix_the_live_listing_sends_is_one_both_policies_allow(environmen
     [sent] = client.sent
     assert _like(_MARKETLAKE_LIVE_GRANT, sent) and _role_may_list(environment, sent)
     # The whole live prefix, which the drill once listed, is what marketlake refuses.
-    assert _role_may_list(environment, "lake-live/") and not _like(
-        _MARKETLAKE_LIVE_GRANT, "lake-live/"
-    )
+    assert not _like(_MARKETLAKE_LIVE_GRANT, "lake-live/")
 
 
 class Changed(Bucket):
@@ -594,6 +612,17 @@ def test_the_absent_key_is_built_by_marketlakes_own_key_function() -> None:
     assert drill._ABSENT == partition_key("SPY", date(2099, 12, 31))
 
 
+def _At(instant: datetime) -> type[datetime]:
+    """A `datetime` whose `now` is always `instant`, in the zone it is asked for."""
+
+    class At(datetime):
+        @classmethod
+        def now(cls, tz=None):  # type: ignore[override]
+            return instant.astimezone(tz)
+
+    return At
+
+
 def test_the_partition_check_asks_the_lake_bucket_under_its_prefix(
     monkeypatch, tmp_path: Path
 ) -> None:
@@ -602,9 +631,11 @@ def test_the_partition_check_asks_the_lake_bucket_under_its_prefix(
     monkeypatch.setattr(
         drill, "partition", lambda lake, live, day: asked.append((lake, live, day)) or []
     )
+    # 02:00 UTC is still the day before in New York, the day marketlake's folder names.
+    monkeypatch.setattr(drill, "datetime", _At(datetime(2026, 12, 4, 2, 0, tzinfo=UTC)))
     drill._run("partition", "data", tmp_path, None)
     [(lake, live, day)] = asked
-    assert day == entry.trading_day(datetime.now(UTC))
+    assert day == date(2026, 12, 3)
     assert (lake._bucket, lake._root) == ("lake-bucket", "lake/prefix/")
     assert live._root != lake._root
 

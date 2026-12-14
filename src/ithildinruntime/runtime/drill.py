@@ -375,9 +375,12 @@ def partition(lake: Any, live: Any, day: date) -> list[Line]:
     except StoreError as error:
         return [*lines, Line(tried, False, f"{type(error).__name__}: {error.answer}")]
     if not keys:
-        found = "no segment, so run it during a weekday's capture"
+        found = (
+            "no segment in the day's folder. marketlake writes the first at a session's first "
+            "capture and none on a weekend or a market holiday, so run it after that"
+        )
         return [*lines, Line(tried, False, found)]
-    lines.append(Line(tried, True, f"{len(keys)} segments, the newest {keys[-1]}"))
+    lines.append(Line(tried, True, f"{len(keys)} segments, the last by key {keys[-1]}"))
     tried = f"read {keys[-1]}, then read it again at the version that answer named"
     try:
         first = live.read(keys[-1])

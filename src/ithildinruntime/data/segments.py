@@ -70,9 +70,14 @@ def day_prefix(day: date) -> str:
     """The folder of one day's live segments, every surface and ticker, ending in `/`.
 
     It is the folder two above the one `segment_prefix` gives a ticker that day, so it holds
-    every folder the data worker lists, and falls under the `<prefix>-live/journal/` that
-    marketlake's bucket policy lets the runtime list. A listing of the whole live prefix
-    falls outside it, and S3 refuses it.
+    every folder the data worker lists. marketlake's README, under "Read the bucket from
+    another AWS account", lets a reader list only with a prefix under the keys it publishes,
+    and publishes `<prefix>-live/journal/*` as the live segments. This folder falls under
+    that key, and a listing of the whole live prefix does not, so S3 refuses it.
+
+    marketlake publishes `segment_prefix` and not this folder, so the folder rests on its
+    layout putting the day above the surface and the ticker. `tests/test_drill.py` fails
+    where a layout change moves the day below them.
     """
     return f"{PurePosixPath(segment_prefix('SPY', day)).parent.parent}/"
 
