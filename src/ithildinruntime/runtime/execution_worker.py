@@ -103,9 +103,11 @@ from ithildinruntime.core import (
     Retry,
     StageKind,
     Storage,
+    clear_step,
     drill_faults_key,
     encode,
     error_name,
+    loss_stop_key,
     pull_step,
     read_records,
     sha256_of,
@@ -490,8 +492,24 @@ class ExecutionWorker:
     @property
     def beside(self) -> Beside:
         """What the loop runs beside its handlers: the sync's alarm, its wake on a result, and
-        the entries the account keeps for its journal, which the loop's hold names."""
-        return Beside(tick=self._watch.tick, stored=self._stored, owed=self.account.unstored)
+        the entries the account keeps for its journal, which the loop's hold names, with the
+        step to pull the kill switch where one is a loss stop's firing, as `PROCESS_ENDS` gives."""
+        return Beside(
+            tick=self._watch.tick,
+            stored=self._stored,
+            owed=self.account.unstored,
+            step=self._step,
+        )
+
+    def _step(self, named: tuple[str, ...]) -> str:
+        """The kill-switch step where a page names a loss stop's firing or this account's
+        `stop.json`, which a dropped halt's page names by its key."""
+        if _fired(named):
+            return _hold(self._name)
+        key = loss_stop_key(self._name)
+        if any(one.startswith(f"{key} ") for one in named):
+            return _dropped(self._name)
+        return ""
 
     def _stored(self, stage: str, at: datetime) -> None:
         """Wake the sync once the loop has stored a send result, so a fill reaches the journal at
@@ -910,6 +928,21 @@ def _hold(account: str) -> str:
         f"at once with {pull_step(account, LOSS_ENTRY)}, and clear that entry once the journal "
         "holds the firing: the host restarts execution on its own, and only stop.json may hold "
         "the firing."
+    )
+
+
+def _dropped(account: str) -> str:
+    """What the owner does where a dropped halt named the account's `stop.json`.
+
+    The step says only what must hold: pull now, and clear on words `ithildin status` prints.
+    """
+    return (
+        "The halt named the account's stop.json, and no longer keeps the run's stop waiting for "
+        "it. Pull the account's kill switch at once with "
+        f"{pull_step(account, LOSS_ENTRY)}, and clear it "
+        f"with {clear_step(account, LOSS_ENTRY)}, once `ithildin status --account {account}`'s "
+        "`loss stop:` line says `entry <n> fired it`, and before `ithildin stop clear`, which "
+        "ends that line."
     )
 
 

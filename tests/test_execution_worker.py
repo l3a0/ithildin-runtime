@@ -50,6 +50,7 @@ from ithildinruntime.core import (
     drill_faults_key,
     encode,
     encode_output,
+    loss_stop_key,
     order_id,
     output_key,
     result_key,
@@ -1269,6 +1270,58 @@ def test_10_the_loops_hold_names_what_the_account_keeps_for_its_journal(case: Ca
     latch._pending.append(StopFiredEntry("c" * 32, DEPLOYMENT, RUN, AT[0], None, "no write took"))
     (owed,) = worker.beside.owed()
     assert owed.startswith(f"the loss stop's firing {'c' * 32}")
+
+
+def test_10_the_loops_hold_gives_the_kill_switch_step_for_a_held_firing(case: Case) -> None:
+    """#638: the hold's alarm tells the person to pull, as `PROCESS_ENDS` does."""
+    case.opened()
+    worker = case.worker()
+    assert worker.beside.step(worker.beside.owed()) == ""
+    assert worker.beside.step(("the submit of x, which was sent",)) == ""
+    latch = worker.account._shared.latch
+    latch._pending.append(StopFiredEntry("c" * 32, DEPLOYMENT, RUN, AT[0], None, "no write took"))
+    step = worker.beside.step(worker.beside.owed())
+    assert "pull the account's kill switch at once" in step
+    assert f"`ithildin switch pull --account {ACCOUNT} --name loss-stop-unjournaled`" in step
+    assert "and clear that entry once the journal holds the firing" in step
+
+
+def test_10_a_dropped_halts_stop_json_gets_the_pull_and_the_clear_on_status_words(
+    case: Case,
+) -> None:
+    """#638: a dropped halt names stop.json as S3 had it then, so its step claims nothing about
+    the journal now, pulls at once, and clears on the words `ithildin status` prints for a
+    firing the journal holds."""
+    case.opened()
+    worker = case.worker()
+    named = f"{loss_stop_key(ACCOUNT)} with SHA-256 {'d' * 64}"
+    step = worker.beside.step((named,))
+    assert "the journal has not taken it" not in step
+    assert (
+        f"Pull the account's kill switch at once with `ithildin switch pull --account {ACCOUNT} "
+        "--name loss-stop-unjournaled`, and clear it with `ithildin switch clear --account "
+        f"{ACCOUNT} --name loss-stop-unjournaled --reason <why>`"
+    ) in step
+    assert (
+        f"once `ithildin status --account {ACCOUNT}`'s `loss stop:` line says `entry <n> fired it`"
+        ", and before `ithildin stop clear`, which ends that line." in step
+    )
+    assert worker.beside.step((f"{loss_stop_key('another')} with SHA-256 {'d' * 64}",)) == ""
+    assert worker.beside.step((f"{loss_stop_key(ACCOUNT)}x with SHA-256 {'d' * 64}",)) == ""
+
+
+def test_10_the_hold_alarm_carries_the_workers_own_kill_switch_step(case: Case) -> None:
+    """#638: the HOLDING page carries the step from the worker's own `Beside`, wired here by hand
+    as `entry.py` wires it."""
+    case.opened()
+    worker = case.worker()
+    latch = worker.account._shared.latch
+    latch._pending.append(StopFiredEntry("c" * 32, DEPLOYMENT, RUN, AT[0], None, "no write took"))
+    made = case.loop(worker.handlers)
+    made._beside = worker.beside
+    assert made._alarm_holding([loss_stop_key(ACCOUNT)])
+    (holding,) = [r for r in case.alarms.reasons if "S3 has not stored" in r]
+    assert f"`ithildin switch pull --account {ACCOUNT} --name loss-stop-unjournaled`" in holding
 
 
 def test_10_a_firing_that_may_end_with_the_process_pages_to_hold_the_account(case: Case) -> None:

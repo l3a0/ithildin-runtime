@@ -351,3 +351,15 @@ def test_a_stamp_takes_a_decision_time(at: object) -> None:
 def test_a_malformed_stamp_is_refused(bad: object) -> None:
     with pytest.raises(core.Halt, match="is not an order id the platform writes"):
         core.read_order_id(bad)  # type: ignore[arg-type]
+
+
+def test_explain_command_quotes_an_id_a_shell_would_split_and_leaves_a_plain_one() -> None:
+    """#638: the stall alarm and `ithildin status` print this line for a person to paste."""
+    from ithildinruntime.core import explain_command
+
+    plain = explain_command("a", "shadow", "r", "20261201T194000Z", "execution/send/wait-halt")
+    assert plain == (
+        "ithildin halt explain --account a shadow/r/20261201T194000Z/execution/send/wait-halt"
+    )
+    odd = explain_command("a", "shadow", "r", "20261201T194000Z", "x; rm -rf ~")
+    assert odd.endswith(" 'shadow/r/20261201T194000Z/x; rm -rf ~'")

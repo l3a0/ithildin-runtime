@@ -12,6 +12,7 @@ yet.
 from __future__ import annotations
 
 import re
+import shlex
 from datetime import UTC, date, datetime, timedelta
 
 from .halt import Halt
@@ -51,6 +52,7 @@ __all__ = [
     "execution_boot_key",
     "execution_instance_prefix",
     "execution_start_key",
+    "explain_command",
     "flag_claim_key",
     "flag_sent_key",
     "flags_prefix",
@@ -109,6 +111,7 @@ __all__ = [
     "utc_time_part",
     "valuation_key",
     "wait_halt_key",
+    "WAIT_HALT_ID",
 ]
 
 # A part that sits beside another inside one segment, joined by `-`, holds no
@@ -524,6 +527,24 @@ def wait_halt_key(deployment: str, run: str, decision_at: datetime) -> str:
     as a fired loss stop's. The supervisor's stop waits for each of them.
     """
     return f"{_stage_prefix(deployment, run, decision_at, SEND_STAGE)}/wait-halt.json"
+
+
+# The stage part of the id `ithildin halt explain` reads a waiting instance's halt by, as
+# `<deployment>/<run>/<decision>/execution/send/wait-halt`. It ends in no `result.json`, so
+# it names the halt at `wait_halt_key` rather than a stage's result.
+WAIT_HALT_ID = f"{SEND_STAGE}/wait-halt"
+
+
+def explain_command(account: str, deployment: str, run: str, decision: str, stage: str) -> str:
+    """The command that shows the halt a stage's result, or `WAIT_HALT_ID`, holds.
+
+    `decision` is a decision's part, as `decision_part` writes it. The stage
+    comes from a key any writer of the bucket names, so the id is quoted for a
+    shell, and a person who pastes the line runs no other command. A name a key
+    may hold needs no quoting, so the usual line is unchanged.
+    """
+    named = shlex.quote(f"{deployment}/{run}/{decision}/{stage}")
+    return f"ithildin halt explain --account {account} {named}"
 
 
 def capture_claim_key(

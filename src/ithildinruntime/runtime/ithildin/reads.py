@@ -45,6 +45,7 @@ from datetime import UTC, datetime, timedelta
 
 from ithildinruntime.core import (
     NO_CLEAR,
+    WAIT_HALT_ID,
     Account,
     BlobMissing,
     BlobStore,
@@ -68,6 +69,7 @@ from ithildinruntime.core import (
     account_lease_key,
     decode,
     encode,
+    explain_command,
     heartbeat_key,
     heartbeats_prefix,
     is_firing,
@@ -87,6 +89,7 @@ from ithildinruntime.core import (
     sha256_of,
     starts_prefix,
     strategy_halts_prefix,
+    wait_halt_key,
 )
 from ithildinruntime.journal import (
     ClearEntry,
@@ -899,14 +902,8 @@ def _outcome(result: DecisionResult, account: Account, run: str, decision: str, 
 
 
 def _explain_result(account: Account, run: str, decision: str, stage: str) -> str:
-    """The command that shows a stage's halted result of a decision.
-
-    The stage comes from a key any writer of the bucket names, so the id is
-    quoted for a shell, and a person who pastes the line runs no other command.
-    A name a key may hold needs no quoting, so the usual line is unchanged.
-    """
-    named = shlex.quote(f"{account.deployment}/{run}/{decision}/{stage}")
-    return f"ithildin halt explain --account {account.name} {named}"
+    """The command that shows a stage's halted result of a decision, as `core` builds it."""
+    return explain_command(account.name, account.deployment, run, decision, stage)
 
 
 def _after_clear(
@@ -1166,7 +1163,11 @@ def _result(
         raise Refused(f"{given} names the deployment {deployment}, not {account.deployment}")
     try:
         at = datetime.strptime(decision, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
-        key = result_key(deployment, run, at, stage)
+        # A waiting instance's halt sits beside the send's result, as `core.wait_halt_key` says.
+        if stage == WAIT_HALT_ID:
+            key = wait_halt_key(deployment, run, at)
+        else:
+            key = result_key(deployment, run, at, stage)
     except ValueError as error:
         raise Refused(f"{given} is no decision's result key: {error}") from None
     data = read.get(key, f"result {given}")

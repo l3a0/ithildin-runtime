@@ -118,10 +118,12 @@ class Latch:
         with self._lock:
             self._pending.append(entry)
             self._count += 1
+        failing: list[str] = []
         try:
-            failing = self._complete(report)
+            self._complete(report, failing)
         except Exception as error:
-            failing = [f"completing it raised {type(error).__name__}"]
+            # What `_complete` tried before it raised stays named, such as a blob it holds.
+            failing = [f"completing it raised {type(error).__name__}", *failing]
         if not failing:
             return ""
         return f". The loss stop's firing is held, and not wholly stored: {'; '.join(failing)}"
@@ -204,13 +206,32 @@ class Latch:
 
     # Completing
 
-    def _complete(self, report: Callable[[], None]) -> list[str]:
-        failing: list[str] = []
-        for _ in range(_PASSES):
-            if not self._next(report, failing):
-                return failing
+    def _complete(self, report: Callable[[], None], failing: list[str] | None = None) -> list[str]:
+        """Complete what is missing, and say what failed.
+
+        Every exit that still holds a firing the journal has not taken has tried
+        its blob, so the halt that comes with it names the blob where S3 has not
+        stored it, and the supervisor's stop waits for it. `_next` tries it on a
+        write or a read that failed. The passes running out, and any exception
+        `_next` raises, try it here.
+        """
+        if failing is None:
+            failing = []
+        try:
+            for _ in range(_PASSES):
+                if not self._next(report, failing):
+                    return failing
+        except Exception:
+            self._create_held(failing)
+            raise
         failing.append(f"other writers took its numbers {_PASSES} times in a row")
+        self._create_held(failing)
         return failing
+
+    def _create_held(self, failing: list[str]) -> None:
+        """Try the blob of each firing still held, as a read of the journal that failed does."""
+        for entry in self.held():
+            self._create(entry, None, failing)
 
     def _next(self, report: Callable[[], None], failing: list[str]) -> bool:
         """Make the one write that comes next, and say whether to look again.
