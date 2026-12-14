@@ -358,10 +358,14 @@ def test_the_drill_figure_is_out_of_the_drills_with_a_record_of_this_deployment(
     # A drill of this deployment that failed is listed and counted, but not held.
     failed = dataclasses.replace(drill(at, held=False), drill="dead-man")
     put(store, drill_record_key("dead-man", at), encode(failed))
+    # One that held on another release is listed and counted, but not held on the pin.
+    off_pin = dataclasses.replace(drill(at), drill="push-topic", digest="sha256:" + "b" * 64)
+    put(store, drill_record_key("push-topic", at), encode(off_pin))
     got = shown(store)
-    assert [d["drill"] for d in got["drills"]["items"]] == ["dead-man", "stored-halt"]
+    items = [d["drill"] for d in got["drills"]["items"]]
+    assert items == ["dead-man", "push-topic", "stored-halt"]
     assert set(got["drills"]) == {"known", "items"}
-    assert (got["tiles"]["drills_held"], got["tiles"]["drills_total"]) == (1, 2)
+    assert (got["tiles"]["drills_held"], got["tiles"]["drills_total"]) == (1, 3)
 
 
 def test_the_heartbeats_show_the_supervisors_and_the_newest_ping() -> None:
