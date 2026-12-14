@@ -223,8 +223,9 @@ class _Leg:
         finally:
             self._report()
         kept = captured(table, by, self._key, where)
-        held_by(kept, self._ticker, self._key, where)
+        # The decision's read checks columns before the ticker, so this names the same fault first.
         check_columns(kept, f"{self._ticker} on {self._session.day.isoformat()}")
+        held_by(kept, self._ticker, self._key, where)
         rows = table_rows(kept)
         if any(instant(r.get("fetch_end_ts")) is None for r in rows):
             # marketlake's cut placed the row, and this read cannot, so it is named, not dropped.

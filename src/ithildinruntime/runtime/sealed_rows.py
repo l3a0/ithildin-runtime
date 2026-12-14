@@ -38,15 +38,17 @@ How a run goes, in order.
 
 It prints one line for each snapshot owed a record. It exits 0 when every such
 snapshot got its record or waits on marketlake, because the manifest does not
-list a partition yet. It exits 1 when any snapshot could not be read, its
-format was refused, a record could not be stored, the manifest could not be
-read, or a listed partition's download failed or differed from the manifest.
-None of those stores a record, the last two because the fault may be the
-runtime's own, so the session stays owed and the next run, or a run by
-`--date`, reads it again. A snapshot of a format this release's codec refuses
-stays owed until a step runs the release that wrote it. A setting it cannot
-read, a `--date` that is no session, a security master it cannot load, or a
-mirror folder it cannot make exits 2.
+list a partition yet. It exits 1 when the session's plan could not be read or
+was refused, a snapshot could not be read, was refused or held more than one
+snapshot, a record could not be stored, marketlake's manifest or a file it
+lists for every read could not be read, or a listed partition's download
+failed or differed from the manifest. None of those stores a record, the last
+two because the fault may be the runtime's own, so the session stays owed and
+the next run, or a run by `--date`, reads it again. A plan or snapshot of a
+format this release's codec refuses stays owed until a step runs the release
+that wrote it. A setting it cannot
+read, a `--date` that is no session, a session table or security master it
+cannot load, or a mirror folder it cannot make exits 2.
 """
 
 from __future__ import annotations
@@ -212,7 +214,12 @@ def _session(
         owed.say(key, f"could not be read: {halt.reason}", failed=True)
         return
     except CodecError as error:
-        owed.say(key, f"holds no plan this release's codec reads: {error}", failed=True)
+        owed.say(
+            key,
+            f"holds no plan this release's codec reads, {error}, so the session stays owed "
+            "until a step runs the release that wrote it",
+            failed=True,
+        )
         return
     if plan is None:
         return
@@ -408,8 +415,8 @@ def main(
     except SettingError as error:
         print(f"a setting stops the command: {error}", file=err)
         return SETTING
-    sessions = load_sessions()
     try:
+        sessions = load_sessions()
         master = load_master()
         days, end = chosen(sessions, args.date, timer.now())
     except Halt as halt:

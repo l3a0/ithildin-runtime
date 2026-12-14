@@ -711,7 +711,8 @@ def test_a_plan_blob_that_holds_no_plan_exits_1(world: World) -> None:
     key = plan_key(DEPLOYMENT, RUN)
     world.store.create(key, b'{"format": 0}', sha256_of(b'{"format": 0}'))
     code, (line,) = world.run()
-    assert code == 1 and line.startswith(f"{key}: holds no plan this release's codec reads: ")
+    assert code == 1 and line.startswith(f"{key}: holds no plan this release's codec reads, ")
+    assert line.endswith("so the session stays owed until a step runs the release that wrote it")
 
 
 def test_a_record_s3_refuses_exits_nonzero_and_the_next_run_stores_it(world: World) -> None:

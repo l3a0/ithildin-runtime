@@ -863,36 +863,35 @@ says. A command in the data worker's role reads those rows and stores them
 beside the snapshot. [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 schedules it over a window of recent sessions, which stands at five until the
 comparison bound of [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
-sets it. A person runs it by date to read one session again, after a run that
-exited 1 left a snapshot of it owed and its cause is fixed, once that session
-has left the window.
+sets it. A person runs it for one date once a run that exited 1 has left a
+session owed and the cause its line names is fixed, after that session has
+left the window.
 
 #### Run it for one session
 
-Run it on the environment's VM.
+Run it on the environment's VM, inside the data container, while it runs. The
+stop timer removes the containers at 17:30 New York time. The container's
+release must hold the command.
 
 ```bash
-python -m ithildinruntime.runtime.sealed_rows --date <YYYY-MM-DD>
+sudo docker exec ithildin-data-1 python -m ithildinruntime.runtime.sealed_rows --date <YYYY-MM-DD>; echo "exit $?"
 ```
 
-1. It prints one line for each provisional snapshot of the session: its key and
-   what happened, such as the record stored, a record already holding the same
-   answer, or that it waits on marketlake because the manifest does not list a
-   partition yet.
-2. It exits 0 when every snapshot got its record or waits on marketlake.
-3. It exits 1 when a snapshot could not be read, its format was refused, a
-   record could not be stored, marketlake's manifest could not be read, or a
-   listed partition's download failed or differed from the manifest. None of
-   these stores a record, so the snapshot stays owed. Fix the cause the line
-   names, then run it again. A second run writes nothing over a record that
-   holds the same answer.
-4. A snapshot of a format the pinned release refuses stays owed until a step
-   runs the release that wrote it, and no such step exists yet.
-5. It exits 2 when a setting cannot be read, the date is no session, the
-   security master cannot be loaded, or the mirror's folder cannot be made.
-6. A run by date never writes the record that says a day never arrived. Only
-   the scheduled run writes it, at the end of its window, for partitions the
-   manifest never listed.
+It prints one line for each provisional snapshot of the session, naming the
+snapshot's key and what happened. Read the exit code with the table below.
+
+**Table:** What the command's exit code means, and what to do next
+
+| Exit | What happened | What to do |
+| --- | --- | --- |
+| 0 | Every snapshot got its record, or waits because marketlake's manifest does not list a partition yet | Nothing. If the session has left the window and still waits, no later run reads it, and the page for a missing record that [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds stands |
+| 1 | A line names a fault, and nothing was stored for that snapshot | Fix the cause the line names, then run it again. A plan or snapshot of a format this release refuses stays owed until a step runs the release that wrote it, and none exists yet |
+| 2 | A setting, the date, the session table, the security master or the mirror's folder stopped the command before it read anything | Fix what the one line on standard error names |
+
+A run by date never writes the record that says a day never arrived. Only the
+scheduled run writes it, at the end of its window, for partitions the manifest
+never listed. The command's docstring, `runtime/sealed_rows.py`, lists every
+line it prints.
 
 ### The processes a VM runs
 
