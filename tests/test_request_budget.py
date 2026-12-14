@@ -685,6 +685,26 @@ def test_7_the_account_checks_settings_read_takes_two_tokens_on_alpaca_and_one_o
     assert failed.value.error == "HeldBack"
 
 
+def test_7_a_settings_read_the_budget_holds_back_sends_nothing_and_a_429_on_it_pages() -> None:
+    clock = Clock(AT)
+    made, script = adapter(budget(clock, Share(60, 0)), clock, Reply(200, body(SETTINGS_PAGE)))
+    cash = made.account()
+    made._budget = budget(clock, Share(1, 0))
+    with pytest.raises(BrokerUnavailable) as failed:
+        made.settings(cash)
+    assert failed.value.error == "HeldBack" and len(script.asked) == 1
+    for answers in ((Reply(429, b""),), (Reply(200, body(CONFIGURATION)), Reply(429, b""))):
+        alarms = Alarms()
+        made, script = adapter(
+            budget(clock, Share(60, 0), alarms), clock, Reply(200, body(SETTINGS_PAGE)), *answers
+        )
+        with pytest.raises(BrokerUnavailable) as failed:
+            made.settings(made.account())
+        assert failed.value.error == "RateLimited"
+        (alarm,) = alarms.alarms
+        assert alarm.cause == f"{RATE_LIMITED.cause}:{PROCESS}" and "settings" in alarm.reason
+
+
 def test_8_3_a_submit_whose_token_would_come_after_its_last_moment_is_held_back() -> None:
     """A wait for the submit's token never carries an order past the moment its checks read."""
     world = World()
