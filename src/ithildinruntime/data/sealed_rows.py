@@ -193,7 +193,8 @@ class _Leg:
                 continue
             for row in rows:
                 when = instant(row.get("fetch_end_ts"))
-                assert when is not None, "_load names a row it cannot place"
+                if when is None:  # _load names such a row first, so this stands guard alone.
+                    raise _Unread(f"{self._key} holds a fetch_end_ts this read cannot place")
                 if when <= self._cut:
                     by_cut.append((when, row))
                     if hit is None:
