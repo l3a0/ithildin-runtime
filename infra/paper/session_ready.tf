@@ -1,6 +1,6 @@
 # Paper's session-ready check, which pages a VM that is not ready by each weekday's due time.
-# It pages each weekday while paper's VM group keeps no VM, as it does until the first
-# promotion writes paper's pin, #574.
+# It pages each weekday while paper's VM group keeps no VM, such as after a rollback to a
+# capacity of 0.
 
 data "aws_caller_identity" "current" {}
 
