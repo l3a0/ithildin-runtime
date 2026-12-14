@@ -1149,9 +1149,13 @@ def test_a_halted_start_whose_pull_raises_goes_on_to_its_lookups(capsys, monkeyp
         looked.append(True)
         return ()
 
+    before = len(made.alarms.sent)
     _run_start(start, made.account, "step", Loop(), threading.Event(), True)  # type: ignore[arg-type]
     assert looked == [True]
     assert "| RuntimeError: a bug in the pull" in capsys.readouterr().err
+    (page,) = made.alarms.sent[before:]
+    assert "did not make each pull of the kill switch still owed" in page
+    assert "RuntimeError" in page and "outside-<n>" in page and "The owner's step: step" in page
 
 
 def refusing(made: RecoverWorld):

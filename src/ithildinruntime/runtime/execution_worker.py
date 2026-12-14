@@ -559,11 +559,12 @@ class ExecutionWorker:
         _settle(self.account, self._name, self._owner_step)
 
 
-def _pull_owed(account: Account) -> None:
+def _pull_owed(account: Account, owner_step: str) -> None:
     """Make each pull of the kill switch still owed, where no recover or sync pass will.
 
     A pull that does not land pages on its own. No halt follows to carry its words, so
-    they go to the host's journal, as does any fault of the pull, and the caller goes on.
+    they go to the host's journal. Any other fault of the pull goes there too, and pages
+    as a start's fault does, and the caller goes on.
     """
     try:
         words = account.pull_owed(account.view(lambda: None), lambda: None)
@@ -572,6 +573,17 @@ def _pull_owed(account: Account) -> None:
     except Exception as error:
         told = "".join(traceback.format_exception(error))
         sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
+        account.alarm(
+            START_FAULT(
+                f"execution did not make each pull of the kill switch still owed for an "
+                f"order or fill the platform did not send, since the pull raised "
+                f"{error_name(error)}, whose traceback is in the host's journal, under "
+                "execution's unit. `ithildin status` shows whether the switch stands, and "
+                "each such entry pulls it under its own name, `outside-<n>`. "
+                f"The owner's step: {owner_step}"
+            ),
+            lambda: None,
+        )
         return
     if words:
         sys.stderr.write(f"execution made no pull still owed: {words.strip()}\n")
@@ -598,7 +610,7 @@ def _run_start(
     if ending.is_set():
         return
     if pulls_first:
-        _pull_owed(account)
+        _pull_owed(account, owner_step)
     if start is None:
         return
     try:
@@ -649,8 +661,8 @@ class SwitchWorker:
     stage, and none is built. Where the deployment's files do not load, the
     start's lookups of what an earlier session left are left out too,
     because the supervisor that would page an order they leave unsettled is
-    down as well, so nothing runs beside the loop. The pass's own lookup of
-    each order in doubt still runs.
+    down as well, so only the pull of each kill switch still owed runs beside
+    the loop. The pass's own lookup of each order in doubt still runs.
 
     A start halted past its restarts, `runtime.restarts` says, passes
     `settles`. Its supervisor runs, and a send stage whose result is already
@@ -658,12 +670,14 @@ class SwitchWorker:
     not accepted, which only a start reaches. So it runs the start's lookups
     and takeover, as `ExecutionWorker` does, beside the loop once it serves
     the kill switch, and starts no step once the loop has ended. The takeover
-    sends no new order, and its only cancel keeps a pair whole. No recover
-    or sync pass runs beside it, so once its loop serves the kill switch it
-    makes each pull of the kill switch still owed for an order or fill the
-    platform did not send, before any lookups. `caller` is as
-    `ExecutionWorker` takes it, and only a process given one pulls, as
-    `execution.outside_pull` says.
+    sends no new order, and its only cancel keeps a pair whole.
+
+    Either kind runs no recover or sync pass, so once its loop serves the
+    kill switch it makes each pull of the kill switch still owed for an order
+    or fill the platform did not send, before any lookups. It makes that try
+    once, so a pull that finds another switch standing waits for the next
+    trading recover. `caller` is as `ExecutionWorker` takes it, and only a
+    process given one pulls, as `execution.outside_pull` says.
     """
 
     def __init__(
