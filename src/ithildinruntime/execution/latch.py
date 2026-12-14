@@ -118,10 +118,12 @@ class Latch:
         with self._lock:
             self._pending.append(entry)
             self._count += 1
+        failing: list[str] = []
         try:
-            failing = self._complete(report)
+            self._complete(report, failing)
         except Exception as error:
-            failing = [f"completing it raised {type(error).__name__}"]
+            # What `_complete` tried before it raised stays named, such as a blob it holds.
+            failing = [f"completing it raised {type(error).__name__}", *failing]
         if not failing:
             return ""
         return f". The loss stop's firing is held, and not wholly stored: {'; '.join(failing)}"
@@ -204,7 +206,7 @@ class Latch:
 
     # Completing
 
-    def _complete(self, report: Callable[[], None]) -> list[str]:
+    def _complete(self, report: Callable[[], None], failing: list[str] | None = None) -> list[str]:
         """Complete what is missing, and say what failed.
 
         Every exit that still holds a firing the journal has not taken has tried
@@ -213,7 +215,8 @@ class Latch:
         write or a read that failed. The passes running out, and any exception
         `_next` raises, try it here.
         """
-        failing: list[str] = []
+        if failing is None:
+            failing = []
         try:
             for _ in range(_PASSES):
                 if not self._next(report, failing):

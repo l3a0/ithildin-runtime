@@ -37,6 +37,7 @@ from ithildinruntime.core import (
     account_lease_key,
     caps_key,
     encode,
+    explain_command,
     heartbeat_key,
     journal_entry_key,
     kill_switch_key,
@@ -550,6 +551,24 @@ def test_halt_explain_shows_a_waiting_instances_halt_by_the_id_the_stall_gives()
     )
     assert "reason: the day's loss could not be read" in out
     assert any(mark.key in line and mark.sha256 in line for line in out)
+
+
+def test_the_command_the_stall_prints_runs_as_pasted() -> None:
+    """#638: `core.explain_command`'s line, split as a shell splits it, shows the halt."""
+    import shlex
+
+    store, _ = base()
+    mark = BlobRef(loss_stop_key(NAME), "4" * 64)
+    halt = record("the day's loss could not be read", unstored=(mark,))
+    put(store, wait_halt_key("shadow", RUN, DECISION), result("execution/send", halt))
+    put(store, result_key("shadow", RUN, DECISION, "data"), result("data", halt))
+    for stage in ("data", "execution/send/wait-halt"):
+        line = explain_command(NAME, "shadow", RUN, "20261201T194000Z", stage)
+        argv = shlex.split(line)
+        assert argv[:2] == ["ithildin", "halt"]
+        code, out, _ = run(store, *argv[1:])
+        assert code == ithildin.DONE, out
+        assert any(mark.key in one and mark.sha256 in one for one in out)
 
 
 def test_halt_explain_shows_an_unmatched_entrys_content() -> None:

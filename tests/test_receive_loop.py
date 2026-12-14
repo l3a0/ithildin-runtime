@@ -3326,10 +3326,20 @@ def _theirs(made) -> DecisionResult:
 
 
 def test_a_dropped_halt_names_each_blob_it_names(tmp_path) -> None:
-    *_, made, _, alarms = _stub_loop(tmp_path, decisions=1)
+    seen: list[tuple[str, ...]] = []
+
+    def step(named: tuple[str, ...]) -> str:
+        seen.append(named)
+        return "Pull the switch."
+
+    beside = Beside(tick=lambda now: None, stored=lambda stage, at: None, step=step)
+    *_, made, _, alarms = _stub_loop(tmp_path, decisions=1, beside=beside)
     made._drop_halt(_key("alpha"), _marked_halt(made, "broken"), "could not be stored: x")
     (dropped,) = [r for r in alarms.reasons if "could not be stored" in r]
     assert f"It names {_MARK.key} with SHA-256 {_MARK.sha256}, which S3 had not stored" in dropped
+    # The worker's step for what the halt named closes the page.
+    assert seen == [(f"{_MARK.key} with SHA-256 {_MARK.sha256}",)]
+    assert dropped.endswith(". Pull the switch.")
 
 
 def test_a_halt_that_finds_another_result_at_its_key_pages_and_names_its_blobs(tmp_path) -> None:
@@ -3401,9 +3411,14 @@ def test_the_hold_adds_the_step_the_worker_gives_for_what_it_keeps(tmp_path, giv
     *_, made, _, alarms = _stub_loop(tmp_path, decisions=1, beside=beside)
     assert made._alarm_holding(["accounts/paper-1/stop.json"])
     (holding,) = [r for r in alarms.reasons if "S3 has not stored" in r]
-    assert seen == [kept] and "a kill loses them too." in holding
-    assert ("a kill loses them too. a step It keeps retrying" in holding) is (given == "a step")
-    assert "the worker's words" not in holding
+    assert seen == [kept]
+    after = (
+        "a kill loses them too. a step It keeps retrying"
+        if given == "a step"
+        else ("a kill loses them too. It keeps retrying")
+    )
+    # A step that raises leaves the page exactly as one that gives no step.
+    assert after in holding and holding.count("a kill loses them too.") == 1
 
 
 def test_a_worker_with_no_step_adds_none() -> None:

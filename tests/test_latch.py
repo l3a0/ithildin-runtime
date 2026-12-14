@@ -725,7 +725,7 @@ def test_a_completion_that_raises_is_named_and_stops_nothing_else() -> None:
     account = world.account()
     latch = account._shared.latch
 
-    def broken(report):  # type: ignore[no-untyped-def]
+    def broken(report, *_):  # type: ignore[no-untyped-def]
         raise RuntimeError("x")
 
     latch._complete = broken  # type: ignore[method-assign]
@@ -988,7 +988,10 @@ def test_a_firing_whose_completion_raises_in_fire_still_tries_its_blob() -> None
     latch, storage = account._shared.latch, account._shared.storage
     _record_raising(latch, RuntimeError("a fault no store answer names"))
     world.store.refuse(("create", KEY))
-    assert "completing it raised RuntimeError" in fire_in(world, account)
+    added = fire_in(world, account)
+    assert "completing it raised RuntimeError" in added
+    # What the completion tried before it raised stays named for the person reading the halt.
+    assert f"{KEY} was not stored, and is held" in added
     assert latch.held() and [ref.key for ref in storage.unstored()] == [KEY]
 
 

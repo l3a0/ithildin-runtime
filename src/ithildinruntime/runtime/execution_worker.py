@@ -106,6 +106,7 @@ from ithildinruntime.core import (
     drill_faults_key,
     encode,
     error_name,
+    loss_stop_key,
     pull_step,
     read_records,
     sha256_of,
@@ -499,9 +500,13 @@ class ExecutionWorker:
             step=self._step,
         )
 
-    def _step(self, owed: tuple[str, ...]) -> str:
-        """The kill-switch step where what the account owes holds a loss stop's firing."""
-        return _hold(self._name) if _fired(owed) else ""
+    def _step(self, named: tuple[str, ...]) -> str:
+        """The kill-switch step where a page names a loss stop's firing or this account's
+        `stop.json`, which a dropped halt's page names by its key."""
+        key = loss_stop_key(self._name)
+        if _fired(named) or any(one.startswith(f"{key} ") for one in named):
+            return _hold(self._name)
+        return ""
 
     def _stored(self, stage: str, at: datetime) -> None:
         """Wake the sync once the loop has stored a send result, so a fill reaches the journal at

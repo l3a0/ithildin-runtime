@@ -344,11 +344,12 @@ class Beside:
     - `owed` names each entry the worker keeps for its journal that the
       journal has not taken, which the hold's alarm names beside each blob,
       since a kill loses those too. Execution's names its account's.
-    - `step` is given what `owed` named, and returns what a person does
-      about it, or "" for nothing, which the hold's alarm adds after the
-      entries. Execution's tells the person to pull the account's kill switch
-      where one is a loss stop's firing, since the loop knows no execution's
-      words.
+    - `step` is given what a page names, and returns what a person does
+      about it, or "" for nothing, which the page adds. The hold's alarm gives
+      it the entries `owed` named, and a dropped halt's alarm each blob the
+      halt named, by its key and SHA-256. Execution's tells the person to pull
+      the account's kill switch where one is a loss stop's firing or its
+      `stop.json`, since the loop knows no execution's words.
     """
 
     tick: Callable[[float], None]
@@ -577,8 +578,9 @@ class ReceiveLoop:
         try:
             asyncio.run(self._main())
         except Exception as error:
-            # A halt is dropped only after a failure, so a bug alone is raised
-            # as it is.
+            # A held halt is dropped only after a failure, so a bug alone is
+            # raised as it is. A halt stored at once that finds another result
+            # at its key is dropped with no failure, and its page is its record.
             if self._failure is None:
                 raise
             # A bug and a failure both end as LoopFailed naming each in the
@@ -766,14 +768,14 @@ class ReceiveLoop:
             return (f"what the worker keeps for its journal, unread: {type(error).__name__}",)
 
     def _step(self, kept: tuple[str, ...]) -> str:
-        """What a person does about the entries the worker keeps, or "" where it cannot say."""
+        """What a person does about what a page names, or "" where the worker cannot say."""
         if (beside := self._beside) is None:
             return ""
         try:
             return beside.step(kept)
         except Exception:
-            # The hold's alarm goes out whatever the worker's call raises, and the entries it
-            # names already say what a kill loses.
+            # The page goes out whatever the worker's call raises, and what it names already
+            # says what is at stake.
             return ""
 
     def _why_stopped(self) -> str:
@@ -866,7 +868,11 @@ class ReceiveLoop:
             f". It names {ref.key} with SHA-256 {ref.sha256}, which S3 had not stored"
             for ref in unstored
         )
-        said = _escaped(f"{self._worker}'s halt for {key} {what}. Its reason: {reason}{names}")
+        step = self._step(tuple(f"{ref.key} with SHA-256 {ref.sha256}" for ref in unstored))
+        said = _escaped(
+            f"{self._worker}'s halt for {key} {what}. Its reason: {reason}{names}"
+            + (f". {step}" if step else "")
+        )
         with self._stored_lock:
             self._unstored_halts.pop(key, None)
             # LoopFailed names each, so the host's restart record keeps the

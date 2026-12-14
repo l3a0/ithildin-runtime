@@ -156,7 +156,8 @@ class Marks:
             # A read that fails cannot say whether a halt is there, so the alarm names the key.
             self._unread[key] = (
                 f"{key}, where the instance waiting on {SEND_STAGE} at {at:%Y-%m-%dT%H:%M}Z may "
-                f"have stored a halt, which cannot be read: {said}"
+                f"have stored a halt, which cannot be read: {said}. "
+                f"`{self._shows(at, WAIT_HALT_ID)}` reads it"
             )
             self._unread_waits[key] = at
             return

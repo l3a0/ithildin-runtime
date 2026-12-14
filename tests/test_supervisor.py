@@ -698,6 +698,12 @@ def test_a_waiting_instances_halt_that_never_reads_stalls_naming_it(world: World
         f"stored a halt, which cannot be read: {key} holds no decision result the codec reads"
         in alarm
     ), alarm
+    # #638: the page gives the command that reads it, by the id `halt explain` takes.
+    shows = (
+        f"`ithildin halt explain --account {ACCOUNT} "
+        f"{DEPLOYMENT}/{TODAY}/20261002T194000Z/execution/send/wait-halt` reads it"
+    )
+    assert shows in alarm
 
 
 def test_a_restart_stalls_on_an_unreadable_waiting_halt_and_stores_the_stop_once_it_is_gone(

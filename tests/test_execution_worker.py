@@ -50,6 +50,7 @@ from ithildinruntime.core import (
     drill_faults_key,
     encode,
     encode_output,
+    loss_stop_key,
     order_id,
     output_key,
     result_key,
@@ -1282,6 +1283,23 @@ def test_10_the_loops_hold_gives_the_kill_switch_step_for_a_held_firing(case: Ca
     step = worker.beside.step(worker.beside.owed())
     assert "pull the account's kill switch at once" in step
     assert f"`ithildin switch pull --account {ACCOUNT} --name loss-stop-unjournaled`" in step
+    # A dropped halt's page names the account's stop.json by its key, and gets the same step.
+    named = f"{loss_stop_key(ACCOUNT)} with SHA-256 {'d' * 64}"
+    assert worker.beside.step((named,)) == step
+    assert worker.beside.step((f"{loss_stop_key('another')} with SHA-256 {'d' * 64}",)) == ""
+
+
+def test_10_the_hold_alarm_a_real_worker_sends_carries_the_kill_switch_step(case: Case) -> None:
+    """#638: the HOLDING page the loop sends through the worker's own `Beside`."""
+    case.opened()
+    worker = case.worker()
+    latch = worker.account._shared.latch
+    latch._pending.append(StopFiredEntry("c" * 32, DEPLOYMENT, RUN, AT[0], None, "no write took"))
+    made = case.loop(worker.handlers)
+    made._beside = worker.beside
+    assert made._alarm_holding([loss_stop_key(ACCOUNT)])
+    (holding,) = [r for r in case.alarms.reasons if "S3 has not stored" in r]
+    assert f"`ithildin switch pull --account {ACCOUNT} --name loss-stop-unjournaled`" in holding
 
 
 def test_10_a_firing_that_may_end_with_the_process_pages_to_hold_the_account(case: Case) -> None:
