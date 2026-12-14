@@ -1,0 +1,392 @@
+"""The command that stores the sealed rows of each quote a provisional snapshot used.
+
+    python -m ithildinruntime.runtime.sealed_rows [--date YYYY-MM-DD]
+
+It runs in the data worker's role, as a job apart from any decision, so it
+stops none and needs no next run. #11 schedules it, and its comparison reads
+what it stores. `data.sealed_rows` reads marketlake, and this only wires it.
+How a run goes, in order.
+
+1. **It reads each session of its window.** The window is the last `WINDOW`
+   sessions whose close has passed, or the one session `--date` names. For each,
+   the run is the session's date, and its plan is at `plan_key`. A session with
+   no plan ran nothing.
+2. **It reads each decision's first capture of data's snapshot**, at its
+   `output_key`, whatever data's result says, because a snapshot can sit under
+   a result with no output or under no result at all. A later capture at
+   `attempt_key` traded on nothing, so it is owed nothing, and so is a snapshot
+   that is not provisional. One snapshot that cannot be read stops no other.
+3. **It stores marketlake's answer** as a `core.SealedRows` at
+   `output_key(..., "data", "sealed")`, beside the snapshot, under a header that
+   names the snapshot by key and SHA-256, the snapshot's own configuration
+   hashes and the command's own release. A day whose partitions are not all
+   listed and linked has no answer yet, so nothing is stored, and the next run
+   reads it again.
+4. **No stored answer is final.** marketlake publishes no time by which its
+   battery's verdict exists, so a later read whose answer differs from the
+   newest stored record lands at the next `attempt_key`, counting from 2, and
+   never over one. `SealedRows.same_answer` says what counts, and the release
+   and the read time do not, so a run after a release writes nothing new. A
+   later record pages nothing of its own, since #11's comparison pages on what
+   it finds.
+5. **At the window's end**, a session whose partitions never arrived gets a
+   record naming each, with the manifest's SHA-256, so a day that never
+   arrived reads apart from a command that never ran. A run by `--date` has no
+   window, so it writes no such record.
+
+It prints one line for each snapshot owed a record. It exits 0 when every such
+snapshot got its record or waits on marketlake, and 1 when any snapshot could
+not be read, its format was refused, or a record could not be stored. A record
+not stored is not held, because the next run reads marketlake again. A
+snapshot of a format this release's codec refuses stays owed, and a person runs
+`--date` under the release that wrote it. A setting it cannot read exits 2.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from collections.abc import Callable, Sequence
+from datetime import date, datetime
+from typing import TextIO
+
+from ithildinruntime.adapters import LogAlerts, S3Store, SystemTimer
+from ithildinruntime.core import (
+    DATA_STAGE,
+    SEALED_OUTPUT,
+    SNAPSHOT_OUTPUT,
+    BlobHeader,
+    BlobStore,
+    CodecError,
+    Halt,
+    Mode,
+    OutputFile,
+    SealedRows,
+    SessionTable,
+    Snapshot,
+    StageKind,
+    Storage,
+    Timer,
+    attempt_key,
+    decode,
+    decode_output,
+    encode_output,
+    load_sessions,
+    output_key,
+    plan_key,
+    run_part,
+    sha256_of,
+)
+from ithildinruntime.core.records import Plan
+from ithildinruntime.data import Mirror
+from ithildinruntime.data.mirror import LakeRoot
+from ithildinruntime.data.reference import SecurityMaster, load_master
+from ithildinruntime.data.sealed_rows import NotYet, read_sealed_rows
+
+from .data_worker import data_buckets
+from .settings import SettingError, Settings, read_settings
+
+__all__ = ["SEALED_FORMAT", "WINDOW", "Owed", "main", "store_sealed_rows", "window"]
+
+# The format of the record's header.
+SEALED_FORMAT = 1
+
+# How many sessions a scheduled run reads, newest first. #11's comparison bound
+# sets it once written: a day is read again until #11 would page for it. Until
+# then it stands at a week of sessions.
+WINDOW = 5
+
+# What a run exits with.
+OK, FAILED, SETTING = 0, 1, 2
+
+
+def window(sessions: SessionTable, now: datetime, size: int = WINDOW) -> tuple[date, ...]:
+    """The last `size` sessions whose close is at or before `now`, oldest first."""
+    days = sorted(d for d, s in sessions.sessions.items() if s.close <= now)
+    return tuple(days[-size:])
+
+
+class Owed:
+    """One run's lines and whether any snapshot failed, written to `out` as they come."""
+
+    def __init__(self, out: TextIO) -> None:
+        self._out = out
+        self.failed = False
+
+    def say(self, key: str, what: str, *, failed: bool = False) -> None:
+        print(f"{key}: {what}", file=self._out, flush=True)
+        self.failed = self.failed or failed
+
+
+def store_sealed_rows(
+    *,
+    storage: Storage,
+    mirror: Mirror,
+    deployment: str,
+    mode: Mode,
+    release: str,
+    sessions: SessionTable,
+    master: SecurityMaster,
+    days: Sequence[date],
+    window_end: date | None,
+    out: TextIO,
+    report: Callable[[], None] = lambda: None,
+) -> int:
+    """Store the sealed rows each provisional snapshot of `days` is owed, and give the exit code.
+
+    `window_end` is the oldest session of a scheduled run's window, whose
+    partitions that never arrived get a record of their own, and `None` for a
+    run by date.
+    """
+    owed = Owed(out)
+    roots: list[LakeRoot | Halt] = []
+
+    def root() -> LakeRoot | Halt:
+        if not roots:
+            try:
+                roots.append(mirror.open())
+            except Halt as halt:
+                roots.append(halt)
+        return roots[0]
+
+    try:
+        for day in days:
+            _session(
+                storage,
+                mirror,
+                root,
+                deployment,
+                mode,
+                release,
+                sessions,
+                master,
+                day,
+                day == window_end,
+                owed,
+                report,
+            )
+    finally:
+        for made in roots:
+            if isinstance(made, LakeRoot):
+                made.remove()
+    return FAILED if owed.failed else OK
+
+
+def _session(
+    storage: Storage,
+    mirror: Mirror,
+    root: Callable[[], LakeRoot | Halt],
+    deployment: str,
+    mode: Mode,
+    release: str,
+    sessions: SessionTable,
+    master: SecurityMaster,
+    day: date,
+    at_end: bool,
+    owed: Owed,
+    report: Callable[[], None],
+) -> None:
+    run = run_part(mode, day, day)
+    key = plan_key(deployment, run)
+    try:
+        data = storage.find_blob(key)
+        plan = None if data is None else decode(data, Plan)
+    except Halt as halt:
+        owed.say(key, f"could not be read: {halt.reason}", failed=True)
+        return
+    except CodecError as error:
+        owed.say(key, f"holds no plan this release's codec reads: {error}", failed=True)
+        return
+    if plan is None:
+        return
+    session = sessions.session(day)
+    for decision in plan.decisions:
+        snap_key = output_key(deployment, run, decision.at, DATA_STAGE, SNAPSHOT_OUTPUT)
+        try:
+            found = storage.find_blob(snap_key)
+        except Halt as halt:
+            owed.say(snap_key, f"could not be read: {halt.reason}", failed=True)
+            continue
+        if found is None:
+            continue
+        try:
+            file = decode_output(found, Snapshot)
+        except CodecError as error:
+            owed.say(
+                snap_key,
+                f"is of a format this release's codec refuses, {error}, so it stays owed. Run "
+                f"this command with --date {day.isoformat()} under the release that wrote it",
+                failed=True,
+            )
+            continue
+        if len(file.entries) != 1:
+            owed.say(snap_key, f"holds {len(file.entries)} snapshots, not one", failed=True)
+            continue
+        (snapshot,) = file.entries
+        if not snapshot.provisional:
+            continue
+        made = root()
+        answer: SealedRows | NotYet
+        if isinstance(made, Halt):
+            answer = NotYet((made.reason,), ("manifest.jsonl",))
+        else:
+            answer = read_sealed_rows(mirror, made, snapshot, session, master, report)
+        if isinstance(answer, NotYet):
+            if not at_end:
+                owed.say(snap_key, f"waits on marketlake, since {'; '.join(answer.reasons)}")
+                continue
+            answer = SealedRows(
+                decision_at=snapshot.decision_at,
+                day=day,
+                quarantine=None,
+                legs={},
+                never=answer.never,
+                manifest=made.manifest.sha256 if isinstance(made, LakeRoot) else None,
+            )
+        header = BlobHeader(
+            format=SEALED_FORMAT,
+            deployment=deployment,
+            run=run,
+            stage=DATA_STAGE,
+            kind=str(StageKind.CAPTURING),
+            decision_at=snapshot.decision_at,
+            inputs={snap_key: sha256_of(found)},
+            release=release,
+            config_hashes=file.header.config_hashes,
+        )
+        _store(storage, deployment, run, snapshot.decision_at, snap_key, header, answer, owed)
+
+
+def _store(
+    storage: Storage,
+    deployment: str,
+    run: str,
+    at: datetime,
+    snap_key: str,
+    header: BlobHeader,
+    answer: SealedRows,
+    owed: Owed,
+) -> None:
+    """Store `answer` at the first free key, unless the newest record already holds it."""
+    data = encode_output(SealedRows, OutputFile(header, (answer,), False))
+
+    def key_for(n: int) -> str:
+        if n == 1:
+            return output_key(deployment, run, at, DATA_STAGE, SEALED_OUTPUT)
+        return attempt_key(deployment, run, at, DATA_STAGE, SEALED_OUTPUT, n)
+
+    try:
+        n, newest = 1, None
+        while (held := storage.find_blob(key_for(n))) is not None:
+            newest, n = held, n + 1
+        if newest is not None:
+            if answer.never:
+                owed.say(snap_key, f"never arrived, and {key_for(n - 1)} already holds a record")
+                return
+            if _same(newest, answer):
+                owed.say(snap_key, f"{key_for(n - 1)} already holds this answer")
+                return
+        stood = storage.keep(key_for(n), data)
+    except Halt as halt:
+        owed.say(snap_key, f"its record could not be stored: {halt.reason}", failed=True)
+        return
+    if stood.sha256 != sha256_of(data):
+        owed.say(
+            snap_key,
+            f"another run stored {key_for(n)} first, so the next run compares with it",
+        )
+        return
+    said = "never arrived, so " if answer.never else ""
+    owed.say(snap_key, f"{said}stored {key_for(n)}")
+
+
+def _same(data: bytes, answer: SealedRows) -> bool:
+    """Whether a stored record holds `answer`. One this release cannot read never does."""
+    try:
+        file = decode_output(data, SealedRows)
+    except CodecError:
+        return False
+    return len(file.entries) == 1 and file.entries[0].same_answer(answer)
+
+
+def _storage(store: BlobStore, mode: Mode, timer: Timer) -> Storage:
+    from .entry import RETRY, owner_step
+
+    return Storage(
+        store,
+        timer=timer,
+        pause=time.sleep,
+        retry=RETRY,
+        alerts=LogAlerts("data"),
+        owner_step=owner_step(mode),
+    )
+
+
+def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="python -m ithildinruntime.runtime.sealed_rows",
+        description="Store the sealed rows of each quote a provisional snapshot used.",
+    )
+    parser.add_argument("--date", type=date.fromisoformat, help="read this one session alone")
+    return parser.parse_args(argv)
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    settings: Settings | None = None,
+    clients: object | None = None,
+    timer: Timer | None = None,
+    out: TextIO = sys.stdout,
+    err: TextIO = sys.stderr,
+) -> int:
+    """Read the machine's settings, wire the data role's adapters, and store what is owed."""
+    from .entry import _clients, _path
+
+    args = _arguments(argv)
+    timer = timer or SystemTimer()
+    try:
+        settings = settings or read_settings()
+        release = settings.release()
+    except SettingError as error:
+        print(f"a setting stops the command: {error}", file=err)
+        return SETTING
+    place = settings.environment
+    if place.machine is not None:
+        from ithildinruntime.adapters import FolderStore
+
+        store: BlobStore = FolderStore(_path(settings.store, "store"), bucket=place.bucket)
+        lake = data_buckets(place.mode, folder=_path(settings.lake, "lake"), on_one_machine=True)
+    else:
+        made = clients or _clients(settings, "data")
+        store = S3Store(made.s3(), place.bucket)  # type: ignore[attr-defined]
+        lake = data_buckets(
+            place.mode,
+            client=made.s3(),  # type: ignore[attr-defined]
+            bucket=settings.lake_bucket,
+            prefix=settings.lake_prefix,
+        )
+    sessions = load_sessions()
+    if args.date is not None:
+        sessions.session(args.date)
+        days, end = (args.date,), None
+    else:
+        days = window(sessions, timer.now())
+        end = days[0] if len(days) == WINDOW else None
+    return store_sealed_rows(
+        storage=_storage(store, place.mode, timer),
+        mirror=Mirror(lake.lake, settings.mirror),
+        deployment=place.deployment.name,
+        mode=place.mode,
+        release=release,
+        sessions=sessions,
+        master=load_master(),
+        days=days,
+        window_end=end,
+        out=out,
+    )
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

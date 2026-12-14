@@ -13,6 +13,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Write a row of the record of splits](#write-a-row-of-the-record-of-splits)
   - [Count how often quotes would be refused](#count-how-often-quotes-would-be-refused)
   - [Measure the capture lag](#measure-the-capture-lag)
+  - [Store the sealed rows of a session](#store-the-sealed-rows-of-a-session)
   - [The processes a VM runs](#the-processes-a-vm-runs)
   - [Set up the test environment](#set-up-the-test-environment)
   - [Set up the shadow environment](#set-up-the-shadow-environment)
@@ -853,6 +854,33 @@ python -m lake.live_upload lag --date <YYYY-MM-DD>
 
 Nothing runs this on a schedule. [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 is asked for the alarm.
+
+### Store the sealed rows of a session
+
+Monitoring compares each quote a provisional snapshot used with its sealed row,
+as [Who reads and who compares after the seal](architecture/03-context-and-scope.md#who-reads-and-who-compares-after-the-seal)
+says. A command in the data worker's role reads those rows and stores them
+beside the snapshot. [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
+schedules it over the last five sessions. A person runs it by date for one
+case: a snapshot the current release cannot read.
+
+#### Run it for one session
+
+Run it on the environment's VM, under the release that wrote the snapshot, best
+in the evening before the next session's release is pinned.
+
+```bash
+python -m ithildinruntime.runtime.sealed_rows --date <YYYY-MM-DD>
+```
+
+1. It prints one line for each provisional snapshot of the session: its key and
+   what happened, such as the record stored, a record already holding the same
+   answer, or that it waits on marketlake because the day is not sealed yet.
+2. It exits 0 when every snapshot got its record or waits on marketlake, and 1
+   when a snapshot could not be read, its format was refused, or a record could
+   not be stored. Run it again after a 1, since it writes nothing over a record.
+3. A run by date never writes the record that says a day never arrived. Only
+   the scheduled run writes it, at the end of its window.
 
 ### The processes a VM runs
 

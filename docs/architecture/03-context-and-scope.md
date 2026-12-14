@@ -156,8 +156,8 @@ sequenceDiagram
     Note over M: seals at close+15
     M->>B: uploads the sealed day
     Note over B: each segment stays readable for seven days after upload,<br/>and its old versions about 90 days more
-    D->>B: next session's run reads the sealed rows
-    D->>O: stores the sealed rows
+    D->>B: a command in data's role reads the sealed rows
+    D->>O: stores them beside the snapshot
     O->>O: compares each quote used with its sealed row<br/>and stores the result
     O->>O: alarms on a difference, reports the price gaps
 ```
@@ -687,8 +687,12 @@ Two roles share the work, so data stays the one reader of marketlake, as
 [#11](https://github.com/l3a0/ithildin-runtime/issues/11) and [#173](https://github.com/l3a0/ithildin-runtime/issues/173) hold. Three steps
 follow the seal.
 
-1. The data worker's role, in the next session's run, reads the sealed row and
-   stores it.
+1. A command in the data worker's role, `python -m ithildinruntime.runtime.sealed_rows`,
+   reads the sealed rows of each quote a provisional snapshot used and stores
+   them beside the snapshot. It runs apart from any decision, so it stops none,
+   and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) schedules it.
+   A day not yet sealed stores nothing and is read again at the next run, and a
+   later answer of marketlake's lands beside the first and never over it.
 2. Monitoring's role compares each quote the snapshot used with the sealed row
    of the same ticker and minute, by bid, ask and last as received.
 3. Monitoring stores the result. Each provisional snapshot gets a stored
