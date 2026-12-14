@@ -862,6 +862,10 @@ READERS = {
     # clear released the halt goes through `ReleaseTest.why_held`, as `halt clear` asks it.
     ("runtime/ithildin/reads.py", "_result"): False,
     ("runtime/ithildin/reads.py", "_halt"): False,
+    # `ithildin dashboard` names each open firing an account halt or a strategy halt by its key's
+    # folder. The firings come from `_open_firings`, which reads as `core.open_firings` does, so
+    # what stands has already gone through the test, and the label reads no store.
+    ("runtime/ithildin/health.py", "_kind"): False,
 }
 # Each function that builds a halt's own key to write it, and whether it reuses a firing only
 # where `ReleaseTest.proves_held` says so. The absent lease's halt counts by the journal's entry

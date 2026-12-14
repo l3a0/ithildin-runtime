@@ -2,6 +2,7 @@
 
     uv run --locked --extra ithildin ithildin status [--account <a>]
     uv run --locked --extra ithildin ithildin halt explain [--account <a> [<haltid>]]
+    uv run --locked --extra ithildin ithildin dashboard [--port <p>]
     uv run --locked --extra ithildin ithildin halt clear --account <a> <haltid> --reason <why>
     uv run --locked --extra ithildin ithildin stop clear --account <a> --fired <entry> \
         --reason <why>
@@ -20,7 +21,8 @@
 
 docs/what-a-person-runs.md's `### The commands` says what each command is for
 and who may run it. This package holds the tool, its two reading commands in
-`reads.py`, its two clears in `clears.py`, its four switch commands in
+`reads.py`, the page `ithildin dashboard` serves in `dashboard.py` from what
+`health.py` reads, its two clears in `clears.py`, its four switch commands in
 `switches.py`, the opening of a shadow or paper account in `accounts.py` and a drill's
 record in `drills.py`, and the
 commands #354 to #356 add join it here. The two stops in
@@ -38,7 +40,10 @@ waits on no caller lookup, GitHub or the journal.
    role is assumed under a session policy, `_policy`, that allows the four S3
    actions `adapters.S3Store` needs on the account's own bucket and denies every
    `ssm:`, `kms:` and `sts:` action, so a fault in the tool cannot read the
-   broker key, write a parameter or reach IAM. The profile itself stays the
+   broker key, write a parameter or reach IAM. `ithildin dashboard` assumes it
+   under `_read_policy`, which allows only getting and listing and denies every
+   other action, because its page stays open for hours.
+   The profile itself stays the
    role's, so code in the tool's process can still open a session of its own. It
    may import only `core`, `adapters`, `journal` and `runtime.opening`, the
    opening a backtest calls too, so a backtest and shadow open an account the
@@ -57,7 +62,9 @@ waits on no caller lookup, GitHub or the journal.
    and tests/test_ithildin.py fails any other module under `src` that calls it.
 5. **It answers in one line.** A reading command prints one line an item, and
    says each item it could not read in a line of its own while the rest still
-   prints. Each refusal, each answer the store refuses and
+   prints. `dashboard` is the one reading command that serves a page in place
+   of lines, and it shows each item it could not read in its panel, while the
+   rest still shows. Each refusal, each answer the store refuses and
    each store, STS or GitHub it cannot reach prints one line on stderr naming
    what it found and what it wrote before it stopped, never a trace, and ends
    with one of the exit codes below. They are the tool's own, apart from
@@ -88,6 +95,7 @@ from ithildinruntime.core import ACCOUNTS, Account, StoreError, account
 
 from .accounts import account_open
 from .clears import Tools, halt_clear, stop_clear
+from .dashboard import Board, Unservable, serve
 from .drills import drill_record
 from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
@@ -137,6 +145,8 @@ def _parser() -> argparse.ArgumentParser:
     groups = parser.add_subparsers(dest="group", required=True, parser_class=_Parser)
     shown = groups.add_parser("status", allow_abbrev=False)
     shown.add_argument("--account")
+    served = groups.add_parser("dashboard", allow_abbrev=False)
+    served.add_argument("--port", type=_port, default=0)
     halt = groups.add_parser("halt").add_subparsers(dest="command", required=True)
     explain = halt.add_parser("explain", allow_abbrev=False)
     explain.add_argument("--account")
@@ -205,6 +215,13 @@ def _cash(text: str) -> Decimal:
     return cash
 
 
+def _port(text: str) -> int:
+    """The page's port on 127.0.0.1, where 0 lets the system pick a free one."""
+    if not text.isdigit() or int(text) > 65535:
+        raise argparse.ArgumentTypeError(f"{text!r} is no port")
+    return int(text)
+
+
 def _entry(text: str) -> int:
     """A journal entry's number, as the loss stop's page names its firing."""
     if not text.isdigit() or int(text) < 1:
@@ -236,7 +253,31 @@ def _policy(bucket: str) -> str:
     return json.dumps({"Version": "2012-10-17", "Statement": [objects, listing, deny]})
 
 
-def _tools(place: Account) -> Tools:
+def _read_policy(bucket: str) -> str:
+    """The session policy of the dashboard's session: reading and listing its bucket alone.
+
+    The dashboard stays open for hours, so its session cannot write or delete,
+    which `_policy` allows the writing commands. It denies every action but
+    those two, `ssm:`, `kms:` and `sts:` included. An explicit deny wins over any
+    allow, so a bucket's policy that names the session cannot grant it a write
+    either.
+    """
+    objects = {
+        "Effect": "Allow",
+        "Action": ["s3:GetObject"],
+        "Resource": f"arn:aws:s3:::{bucket}/*",
+    }
+    listing = {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": f"arn:aws:s3:::{bucket}"}
+    deny = {"Effect": "Deny", "NotAction": ["s3:GetObject", "s3:ListBucket"], "Resource": "*"}
+    return json.dumps({"Version": "2012-10-17", "Statement": [objects, listing, deny]})
+
+
+def _readers(place: Account) -> Tools:
+    """The tools the dashboard reads an account with, whose session can only read its bucket."""
+    return _tools(place, _read_policy)
+
+
+def _tools(place: Account, policy: Callable[[str], str] = _policy) -> Tools:
     """The tools a command runs with on a laptop: the account's AWS profile, and `gh`.
 
     The profile is the account's environment's, `PROFILE`. Its role is assumed
@@ -250,7 +291,7 @@ def _tools(place: Account) -> Tools:
     signed = profile
     try:
         signed = profile_source(profile) or profile
-        clients = of_profile(profile, place.region, _policy(place.bucket), SESSION)
+        clients = of_profile(profile, place.region, policy(place.bucket), SESSION)
     except NoProfile as error:
         raise Unreachable(
             f"no AWS profile {error.profile} was found. Add it to ~/.aws/config as {_SETUP} "
@@ -292,6 +333,8 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     tools: Callable[[Account], Tools] = _tools,
+    readers: Callable[[Account], Tools] = _readers,
+    serving: Callable[[Board, int, Callable[[str], None]], None] = serve,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
@@ -308,6 +351,22 @@ def main(
             return _each(
                 places, tools, lambda made, place: status(made.store, place, made.now(), say), err
             )
+        if given.group == "dashboard":
+
+            def shown(line: str) -> None:
+                # Flushed, so the page's address reaches a person whose output is a pipe or a
+                # file while the server runs.
+                say(line)
+                out.flush()
+
+            try:
+                serving(Board(readers, SystemTimer().now), given.port, shown)
+            except Unservable as error:
+                raise Refused(
+                    f"the page could not be served on 127.0.0.1 port {given.port} ({error}). "
+                    "Give another with --port"
+                ) from None
+            return DONE
         if given.group == "halt" and given.command == "explain":
             if given.haltid is not None and not given.account:
                 raise _Usage(
