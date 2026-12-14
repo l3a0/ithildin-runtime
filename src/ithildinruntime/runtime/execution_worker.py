@@ -77,6 +77,7 @@ from ithildinruntime.core import (
     SEND_STAGE,
     SHADOW_NO_BROKER,
     AccountRead,
+    AccountSettings,
     Ack,
     Alarm,
     Alerts,
@@ -96,6 +97,7 @@ from ithildinruntime.core import (
     OrderIntent,
     OrderLookup,
     OrdersRead,
+    Outage,
     Outcome,
     PositionsRead,
     ReceivedPage,
@@ -206,6 +208,9 @@ class ExecutionWorker:
     stage's claim and the account's lease name, and `stops` the folder of each
     execution instance's stop records. A process built with neither, such as
     a replay, has a send stage that never waits on another call's claim.
+    `caller` gives the ARN STS names the login by, and only a process given
+    one, and no replay, pulls the kill switch for an order or fill it did not
+    send, as `execution.outside_pull` says.
     """
 
     def __init__(
@@ -233,6 +238,7 @@ class ExecutionWorker:
         key: Callable[[], str] | None = None,
         runner: Runner | None = None,
         stops: Path | None = None,
+        caller: Callable[[], str] | None = None,
     ) -> None:
         if brokers is not None and (
             Mode(mode) is not Mode.SHADOW or type(brokers) is not StoredBrokers
@@ -290,6 +296,8 @@ class ExecutionWorker:
             mode=mode,
             runner=runner,
             breakers=self.breakers,
+            # A replay pulls no switch, since its answers are a past decision's.
+            caller=caller if brokers is None else None,
         )
         self._wait = wait
         self._runner = runner
@@ -328,6 +336,7 @@ class ExecutionWorker:
             run=run,
             release=release,
             config_hashes=table.hashes_for(stage.name),
+            holds_settings=_holds_settings(mode),
         )
 
         self.send: SendStage | None = None
@@ -357,6 +366,7 @@ class ExecutionWorker:
                 run=run,
                 release=release,
                 config_hashes=table.hashes_for(close.name),
+                holds_settings=_holds_settings(mode),
                 # Recover pages the worker's own halt at every decision, so the read does not.
                 reported=self._brokers if isinstance(self._brokers, Halt) else None,
             )
@@ -590,21 +600,88 @@ class ExecutionWorker:
         _settle(self.account, self._name, self._owner_step)
 
 
+def _tell(words: str) -> None:
+    """Write `words` to the host's journal, and go on where the write itself fails."""
+    try:
+        sys.stderr.write(words)
+    except OSError:
+        pass
+
+
+def _pull_owed(account: Account, owner_step: str) -> None:
+    """Make each pull of the kill switch still owed, where no recover or sync pass will.
+
+    A pull that does not land pages on its own. No halt follows to carry its words, so
+    they go to the host's journal. A store that stopped answering has paged already.
+    Any other halt or fault of the pull goes to the host's journal too, and pages under
+    `START_FAULT` with the scope `outside-pull`, so a fault page of the start's lookups
+    that follows it is not held back behind it. The caller goes on.
+    """
+    try:
+        words = account.pull_owed(account.view(lambda: None), lambda: None)
+    except Outage as outage:
+        words = outage.reason
+    except Halt as halt:
+        _tell(f"execution made no pull still owed: {halt.reason.strip()}\n")
+        _pull_fault(account, "the pull halted, with the reason", owner_step)
+        return
+    except Exception as error:
+        told = "".join(traceback.format_exception(error))
+        _tell(textwrap.indent(told, "| ", lambda line: True))
+        _pull_fault(account, f"the pull raised {error_name(error)}, with the traceback", owner_step)
+        return
+    if words:
+        _tell(f"execution made no pull still owed: {words.strip()}\n")
+
+
+def _pull_fault(account: Account, why: str, owner_step: str) -> None:
+    """Page that the pull of each kill switch still owed did not run, under its own cause."""
+    alias = account.alias
+    try:
+        account.alarm(
+            START_FAULT(
+                f"execution did not make each pull of the kill switch still owed for an "
+                f"order or fill the platform did not send, since {why} in the host's "
+                f"journal, under execution's unit. Run `ithildin status --account {alias}`. "
+                "Each such entry pulls the switch under its own name, `outside-<n>`, and "
+                f"where no `kill switch entry outside-<n>` line stands, run "
+                f"{pull_step(alias, 'outside-<n>')}. Where `ithildin status` cannot read the "
+                f"journal, run {pull_step(alias, 'outside-unread')}, and clear it once each "
+                "entry's own pull stands. "
+                f"The owner's step: {owner_step}",
+                scope="outside-pull",
+            ),
+            lambda: None,
+        )
+    except Halt:
+        # An account with no journal can send no page. `_pull_owed` has already written
+        # its halt to the host's journal, and the start's lookups still run.
+        pass
+
+
 def _run_start(
-    start: StartSettle,
+    start: StartSettle | None,
     account: Account,
     owner_step: str,
     loop: ReceiveLoop,
     ending: threading.Event,
+    pulls_first: bool = False,
 ) -> None:
     """Run a start's lookups and takeovers once the loop has started, and page any fault.
 
-    Both `ExecutionWorker` and a halted `SwitchWorker` run it, so the rule lives once.
+    Both `ExecutionWorker` and `SwitchWorker` run it, so the rule lives once. A
+    `SwitchWorker` passes `pulls_first`, so each pull of the kill switch still owed is
+    made before any lookups, since no recover or sync pass runs beside it, and passes
+    no start where it was built with none.
     """
     while not loop.wait_started(1.0):
         if ending.is_set():
             return
     if ending.is_set():
+        return
+    if pulls_first:
+        _pull_owed(account, owner_step)
+    if start is None:
         return
     try:
         faults = start(ending.is_set, ending.wait)
@@ -612,7 +689,7 @@ def _run_start(
         # Its traceback goes to the host's journal, each line behind a mark, as the kill
         # switch's does, since a page carries no error's own words.
         told = "".join(traceback.format_exception(error))
-        sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
+        _tell(textwrap.indent(told, "| ", lambda line: True))
         faults = (
             f"the start raised {error_name(error)}, whose traceback is in the host's "
             "journal, under execution's unit",
@@ -654,8 +731,8 @@ class SwitchWorker:
     stage, and none is built. Where the deployment's files do not load, the
     start's lookups of what an earlier session left are left out too,
     because the supervisor that would page an order they leave unsettled is
-    down as well, so nothing runs beside the loop. The pass's own lookup of
-    each order in doubt still runs.
+    down as well, so only the pull of each kill switch still owed runs beside
+    the loop. The pass's own lookup of each order in doubt still runs.
 
     A start halted past its restarts, `runtime.restarts` says, passes
     `settles`. Its supervisor runs, and a send stage whose result is already
@@ -664,6 +741,13 @@ class SwitchWorker:
     and takeover, as `ExecutionWorker` does, beside the loop once it serves
     the kill switch, and starts no step once the loop has ended. The takeover
     sends no new order, and its only cancel keeps a pair whole.
+
+    Either kind runs no recover or sync pass, so once its loop serves the
+    kill switch it makes each pull of the kill switch still owed for an order
+    or fill the platform did not send, before any lookups. It makes that try
+    once, so a pull that finds another switch standing waits for the next
+    trading recover. `caller` is as `ExecutionWorker` takes it, and only a
+    process given one pulls, as `execution.outside_pull` says.
     """
 
     def __init__(
@@ -690,6 +774,7 @@ class SwitchWorker:
         settles: bool = False,
         stops: Path | None = None,
         strategies: tuple[StrategyConfig, ...] | None = None,
+        caller: Callable[[], str] | None = None,
     ) -> None:
         self._owner_step = storage.owner_step
         self._name = account
@@ -709,6 +794,7 @@ class SwitchWorker:
             run=run,
             mode=mode,
             runner=runner,
+            caller=caller,
         )
         # The kill switch alone still calls the account in an instance's place, so it holds an
         # instance's share, and a 429 on its cancels pages as on any instance's.
@@ -781,17 +867,17 @@ class SwitchWorker:
     def run(self, loop: ReceiveLoop) -> None:
         """Run the loop to its end, then store what the journal still lacks, as execution does.
 
-        Where the start is built, it runs on a thread of its own once the loop
-        serves the kill switch, and starts no step once the loop has ended.
+        Once the loop serves the kill switch, a thread of its own makes each
+        pull still owed and then, where the start is built, runs the start,
+        which starts no step once the loop has ended.
         """
         ending = threading.Event()
-        if self.start is not None:
-            threading.Thread(
-                target=_run_start,
-                args=(self.start, self.account, self._owner_step, loop, ending),
-                name="execution-start",
-                daemon=True,
-            ).start()
+        threading.Thread(
+            target=_run_start,
+            args=(self.start, self.account, self._owner_step, loop, ending, True),
+            name="execution-start",
+            daemon=True,
+        ).start()
         try:
             loop.run()
         finally:
@@ -812,6 +898,16 @@ def _lenient(
     return brokers
 
 
+def _holds_settings(mode: Mode | str) -> bool:
+    """Whether the deployment's broker can hold a configuration, which #659's account check reads.
+
+    Paper and live trade through Alpaca, whose account holds one. Shadow and a
+    backtest trade through the simulated broker, which holds none, and so does
+    a replay of shadow.
+    """
+    return mode in (Mode.PAPER, Mode.LIVE)
+
+
 def _account(
     *,
     store: BlobStore,
@@ -829,6 +925,7 @@ def _account(
     mode: Mode | str,
     runner: Runner | None,
     breakers: Breakers | None = None,
+    caller: Callable[[], str] | None = None,
 ) -> Account:
     """One execution process's `Account`, which both workers build the same way.
 
@@ -851,6 +948,7 @@ def _account(
         mode=mode,
         runner=runner,
         breakers=breakers,
+        caller=caller,
     )
 
 
@@ -1230,6 +1328,12 @@ class StoredAnswers:
       name begins with the time of the start or the pass, as
       `core.start_lookup_key`, `core.switch_capture_key` and
       `core.sync_capture_key` build it.
+    - `settings` is recover's `settings.json`, the account's settings that #659's
+      account check judged, or `None` where recover stored none.
+    - `predates` says recover's result is of a format before that check, so
+      its decision read no settings, and the replay answers the read as the
+      simulated broker does, with none. A decision of a later format with no
+      stored settings has no answer, so it is not compared rather than passed.
     - `clocks` holds the read of the broker's clock each new order of the
       send stage was judged on, in the order the orders were read. It is empty
       for a decision whose send stage stored its files under a format before
@@ -1239,6 +1343,8 @@ class StoredAnswers:
     account: str
     reads: tuple[AccountRead, ...]
     lookups: tuple[OrderLookup, ...]
+    settings: AccountSettings | None = None
+    predates: bool = False
     clocks: tuple[ClockRead, ...] = ()
 
 
@@ -1314,6 +1420,16 @@ class StoredBrokers:
 
     def activities(self, since: datetime) -> RecordsRead:
         return self._stored("a read of activities", since).records
+
+    def settings(self, account: CashRead) -> AccountSettings:
+        stored = self._answers.settings
+        if stored is not None:
+            return stored
+        if not self._answers.predates:
+            raise self._missed("a read of the account's settings")
+        del account
+        body = encode({"configuration": None, "crypto_status": None, "whitelist": []})
+        return AccountSettings(None, None, (), (ReceivedPage(body, self._clock.now()),), True)
 
     def fills(self, since: datetime) -> FillsRead:
         return self._stored("a read of fills", since).fills

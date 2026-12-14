@@ -27,6 +27,8 @@ import re
 
 __all__ = [
     "ACCOUNT_OUTPUT",
+    "SETTINGS_OUTPUT",
+    "RECOVER_SETTINGS_FORMAT",
     "AFTER_CLOSE_OUTPUT",
     "ALPHA_COMPONENT",
     "BOOK_OUTPUT",
@@ -94,6 +96,11 @@ SYNC_STAGE = "execution/sync"
 SUITE = "suite"
 SUITE_STAGE = "execution/suite"
 ACCOUNT_OUTPUT = "account"
+# The account's settings, which recover and the read after the close store beside `account`.
+SETTINGS_OUTPUT = "settings"
+# The first format of recover's files whose decision reads the account's settings, which a
+# replay reads to tell a decision from before #659's account check.
+RECOVER_SETTINGS_FORMAT = 3
 BOOK_OUTPUT = "book"
 VALUATION_OUTPUT = "valuation"
 CAPS_OUTPUT = "caps"

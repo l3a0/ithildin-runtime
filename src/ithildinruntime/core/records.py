@@ -32,6 +32,7 @@ from .names import is_name, is_sha256
 
 __all__ = [
     "AccountRead",
+    "AccountSettings",
     "AfterClose",
     "Ack",
     "Bar",
@@ -1118,6 +1119,33 @@ class CashRead(_BrokerRead):
     """The account's cash, which `Broker.account` gives."""
 
     cash: Money
+    received: tuple[ReceivedPage, ...]
+    whole: bool
+
+
+@dataclass(frozen=True)
+class AccountSettings(_BrokerRead):
+    """What bears on moving value out of the account, which `Broker.settings` gives.
+
+    #659's account check judges it against the pins of the hard caps blob, at
+    each recover and at the read after the close.
+
+    - `crypto` is the account's crypto status as the broker words it, read from
+      the account page the cash came from, or `None` where that page holds none.
+    - `configuration` maps each setting of the account's configuration to its
+      value as canonical JSON text, or is `None` where the broker answered none.
+    - `whitelist` holds each whitelisted withdrawal address by its entry's id,
+      never the address, with an empty id for an entry whose id cannot be read.
+      It is `None` where the broker's answer was not a list.
+
+    `received` holds the configuration's page and then the whitelist's, as they
+    came. A broker that holds no configuration, as the simulated one, answers
+    `None`, an empty whitelist and no crypto status, on one page of its own.
+    """
+
+    crypto: str | None
+    configuration: Mapping[str, str] | None
+    whitelist: tuple[str, ...] | None
     received: tuple[ReceivedPage, ...]
     whole: bool
 

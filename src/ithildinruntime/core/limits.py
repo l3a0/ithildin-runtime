@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import ROUND_DOWN, Decimal
 
@@ -30,15 +31,19 @@ from .sessions import load_sessions, require_utc
 from .strategy import StrategyConfig
 
 __all__ = [
+    "ACCOUNT_SECTION",
     "RISK_SECTION",
+    "AccountPins",
     "caps_alone",
     "check_constraints",
+    "parse_account_pins",
     "parse_caps",
     "parse_holding_causes",
     "parse_loss_stop",
     "parse_release_needs_blob",
     "require_current",
     "require_valued",
+    "setting_text",
     "smaller_stop",
     "tighten",
     "written_loss_stop",
@@ -48,6 +53,11 @@ __all__ = [
 # whole and `written_loss_stop` reads one field of.
 RISK_SECTION = "risk"
 
+# The top-level section of the caps blob that pins the broker account's settings, which #659's
+# account check reads. It sits beside `limits` rather than in it, because `parse_caps` halts on a
+# field of `limits` it does not know, and a rollback would then halt on the pins.
+ACCOUNT_SECTION = "broker_account"
+_PINS = frozenset({"crypto_status", "configuration"})
 _FORMAT = 1
 # A caps blob is written by hand and read before every order, so one far past
 # any a person would write is refused before it is parsed.
@@ -166,6 +176,77 @@ def parse_holding_causes(data: bytes, account: str) -> frozenset[str] | None:
     if not all(isinstance(w, str) and _CAUSE.fullmatch(w) for w in written):
         return None
     return frozenset(written)
+
+
+@dataclass(frozen=True)
+class AccountPins:
+    """What the caps blob's `broker_account` section pins of the broker account.
+
+    `crypto` is every crypto status the account may report, and `configuration`
+    each setting of its configuration with its value as `setting_text` gives it.
+    """
+
+    crypto: frozenset[str]
+    configuration: Mapping[str, str]
+
+
+def parse_account_pins(data: bytes, account: str) -> AccountPins | None:
+    """The caps' `broker_account` section, or `None` where the blob holds none.
+
+    The owner writes it by hand, and the platform never writes it. It is a JSON
+    object of exactly two fields: `crypto_status`, a list of one or more
+    distinct strings, and `configuration`, an object of each setting and its
+    value as the broker answers it. Anything else halts naming the field, as a
+    blob of another format or account does. A value is never shown, since it is
+    the account's own.
+    """
+    _limits(data, account)
+    if ACCOUNT_SECTION not in (blob := _json(data)):
+        return None
+    section = blob[ACCOUNT_SECTION]
+    where = f"the caps blob's {ACCOUNT_SECTION}"
+    if not isinstance(section, dict):
+        raise Halt(f"{where} is no JSON object")
+    if absent := sorted(_PINS - set(section)):
+        raise Halt(f"{where} holds no {absent[0]}")
+    if unknown := sorted(set(section) - _PINS):
+        raise Halt(f"{where} holds {shown(unknown[0])}, which this release does not read")
+    crypto = section["crypto_status"]
+    if (
+        not isinstance(crypto, list)
+        or not crypto
+        or not all(isinstance(c, str) for c in crypto)
+        or len(set(crypto)) != len(crypto)
+    ):
+        raise Halt(f"{where}'s crypto_status is not a list of one or more distinct strings")
+    configuration = section["configuration"]
+    if not isinstance(configuration, dict):
+        raise Halt(f"{where}'s configuration is no JSON object")
+    pinned = {name: setting_text(value) for name, value in configuration.items()}
+    return AccountPins(frozenset(crypto), pinned)
+
+
+def setting_text(value: object) -> str:
+    """A JSON value as one text, so a pinned setting and the broker's answer compare as equal.
+
+    A number reads by its value, so `4` and `4.0` give the same text. An
+    object's keys are sorted, and a string keeps its own characters, quoted.
+    """
+    match value:
+        case None:
+            return "null"
+        case bool():
+            return "true" if value else "false"
+        case int() | float() | Decimal():
+            return format(Decimal(str(value)).normalize(), "f")
+        case str():
+            return json.dumps(value, ensure_ascii=False)
+        case list():
+            return "[" + ",".join(setting_text(v) for v in value) + "]"
+        case dict():
+            pairs = sorted(value.items())
+            return "{" + ",".join(f"{json.dumps(k)}:{setting_text(v)}" for k, v in pairs) + "}"
+    raise TypeError(f"{type(value).__name__} is no JSON value")
 
 
 def written_loss_stop(strategy: StrategyConfig) -> Decimal:

@@ -664,6 +664,10 @@ class StandInClients:
     def secret(self, name: str):
         return self._real.secret(name)
 
+    def caller(self) -> str:
+        # STS's answer, made up, because the stand-in sends nothing.
+        return "arn:aws:sts::000000000000:assumed-role/stand-in/session"
+
 
 class FixedTimer:
     def __init__(self, at) -> None:
@@ -775,6 +779,24 @@ def test_paper_hands_execution_alone_a_reader_of_its_broker_key(
     config = reader._client.meta.config
     assert config.retries["total_max_attempts"] == 2
     assert config.connect_timeout == config.read_timeout == SECRET_TIMEOUT == 2
+
+
+@pytest.mark.parametrize("component", WORKERS)
+def test_execution_alone_is_handed_the_login_sts_names_for_its_kill_switch_pulls(
+    tmp_path: Path, boot: Path, component: str
+) -> None:
+    """#659: execution journals each pull of the switch it makes by the ARN STS gives."""
+    import threading
+    from datetime import UTC, datetime
+
+    clients = StandInClients()
+    timer = FixedTimer(datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
+    settings = _settings_of(tmp_path, boot)
+    parts = entry.parts_for(settings, component, threading.Event(), clients=clients, timer=timer)
+    if component != "execution":
+        assert parts.caller is None
+        return
+    assert parts.caller is not None and parts.caller() == clients.caller()
 
 
 def test_shadow_hands_execution_no_reader_of_a_broker_key(tmp_path: Path, boot: Path) -> None:

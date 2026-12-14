@@ -68,6 +68,16 @@
     },
     {
       "Action": [
+        "s3:PutObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/switch.json"
+      ],
+      "Sid": "CreateTheKillSwitch"
+    },
+    {
+      "Action": [
         "ssm:GetParameter"
       ],
       "Effect": "Allow",

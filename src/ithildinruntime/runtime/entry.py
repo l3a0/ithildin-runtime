@@ -553,6 +553,7 @@ def run_execution(
     key: Callable[[], str] | None = None,
     runner: Runner | None = None,
     stops: Path | None = None,
+    caller: Callable[[], str] | None = None,
     started: datetime | None = None,
 ) -> int:
     """Execution's worker, which settles its account once the loop has ended.
@@ -560,8 +561,8 @@ def run_execution(
     `measured` says whether the clock is judged, and the send stage waits up to
     `SERVERS_WAIT` for `servers`' first answers before each decision where it
     is. `servers` is started before the loop and stopped after it. `runner` and
-    `stops` are what the worker's claim and lease name and read, as
-    `ExecutionWorker` says.
+    `stops` are what the worker's claim and lease name and read, and `caller`
+    what its pull of the kill switch journals, as `ExecutionWorker` says.
 
     Where a host's unit runs it, the start asks `runtime.restarts.start_halt`
     whether it comes up halted, once it has the plan and before it builds
@@ -633,6 +634,7 @@ def run_execution(
                 key=key,
                 runner=runner,
                 stops=stops,
+                caller=caller,
             )
         )
         return made[0].handlers
@@ -675,6 +677,7 @@ def run_execution(
             closed=closed[plan.run],
             record=lambda loop: record(loop, plan.run),
             stops=stops,
+            caller=caller,
         )
 
     def beside() -> Beside:
@@ -708,6 +711,7 @@ def _run_halted(
     closed: bool,
     record: Callable[[ReceiveLoop], None],
     stops: Path | None = None,
+    caller: Callable[[], str] | None = None,
 ) -> int:
     """Execution's start that came up halted past its restarts: the kill switch's pass.
 
@@ -715,7 +719,8 @@ def _run_halted(
     new order and no plan's own cancel, on `deployment.switch_table`. Beside
     its loop runs the start's lookups and its takeover, as a trading start's
     does, which reaches a send stage only where its result is already stored,
-    as `runtime/restarts.py` says. Its loop
+    as `runtime/restarts.py` says, after each pull of the kill switch still
+    owed. Its loop
     reads no queue, through `runtime.restarts.WatchQueue`, which hears the
     account's kill switch and the run's stop by reading their blobs, because a
     loop with no stage would delete every event of execution's queue that the
@@ -749,6 +754,7 @@ def _run_halted(
         settles=True,
         stops=stops,
         strategies=worker.table.strategies if SEND_STAGE in stages else None,
+        caller=caller,
     )
     stop_key = run_stop_key(worker.deployment, plan.run)
     loop = ReceiveLoop(
@@ -788,6 +794,7 @@ def run_switch(
     servers: TimeServers | None,
     key: Callable[[], str] | None = None,
     runner: Runner | None = None,
+    caller: Callable[[], str] | None = None,
 ) -> int:
     """Execution where the deployment's strategy files do not load: the kill switch alone.
 
@@ -859,6 +866,7 @@ def run_switch(
         closed=closed,
         key=key,
         runner=runner,
+        caller=caller,
     )
 
     def serve_switch() -> int:
@@ -1117,6 +1125,9 @@ class Parts:
     # `core.load_strategies`' refusal of the deployment's strategy files, where no stage table
     # builds. `worker.table` is then `deployment.switch_table`, which holds no stage.
     unloaded: Halt | None = None
+    # The ARN STS names execution's login by, which its pull of the kill switch for an order
+    # it did not send journals, for execution in AWS alone.
+    caller: Callable[[], str] | None = None
 
 
 # The workers whose clock is the machine's, judged against the time servers.
@@ -1206,6 +1217,7 @@ def parts_for(
         # Read at each build of the broker, so a rotated key needs no restart.
         key = clients.secret(key_name(place.name)).read
     runner, stops = (settings.runner, STOPS) if component == "execution" else (None, None)
+    caller = clients.caller if component == "execution" and clients is not None else None
     return Parts(
         worker,
         clock,
@@ -1218,6 +1230,7 @@ def parts_for(
         runner,
         stops,
         unloaded,
+        caller,
     )
 
 
@@ -1340,6 +1353,7 @@ def serve(
             key=parts.key,
             runner=parts.runner,
             stops=parts.stops,
+            caller=parts.caller,
             started=settings.unit_started,
         )
     cores = {"alpha": run_alpha, "cost": run_cost, "risk": run_risk, "portfolio": run_portfolio}
@@ -1374,6 +1388,7 @@ def _unloaded(settings: Settings, component: str, parts: Parts, unloaded: Halt) 
             servers=parts.servers,
             key=parts.key,
             runner=parts.runner,
+            caller=parts.caller,
         )
     scope = f"{component}@{worker.deployment}"
     worker.alerts.alarm(

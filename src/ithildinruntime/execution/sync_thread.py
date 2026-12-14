@@ -8,7 +8,8 @@ order within minutes of its decision, so the fill has to reach the journal
 sooner. `OrderPath` is the only holder of a broker, so the thread lives in
 execution, beside the receive loop, as execution's start does.
 
-One pass goes in these steps, and a pass that finds nothing new writes nothing.
+One pass goes in these steps, and a pass that finds nothing new writes nothing
+but a pull of the kill switch still owed, as `outside_pull` says.
 
 1. **It finds its span.** It reads the newest decision whose time has passed,
    and runs only once that decision's send result is stored, and only before
@@ -26,9 +27,10 @@ One pass goes in these steps, and a pass that finds nothing new writes nothing.
    `PASS_LIMIT` on the monotonic clock. A lookup comes after every fill is
    journaled and takes up to `LOOKUP_LIMIT`, so it starts only where that much
    remains before the next decision, and `PASS_LIMIT` does not bound it. A
-   pass that looks up orders on a slow broker can run long enough to page. So
-   every write but two starts and ends before the next decision, a write
-   retried to its limit included.
+   pass that looks up orders on a slow broker can run long enough to page. A
+   pull of the kill switch makes two reads and two writes, so it starts only
+   where `PULL_LIMIT` remains. So every write but four starts and ends before
+   the next decision, a write retried to its limit included.
    1. A lookup's own two entries, its `read` and its end, try again with no
       check when another writer takes their number, so one may land just
       after the next decision. Each append still claims its number, so the
@@ -37,6 +39,13 @@ One pass goes in these steps, and a pass that finds nothing new writes nothing.
       again the same way, so a release can land late too. It moves no book,
       and the send stage's check for another writer's entries lets it
       through.
+   3. A lookup that keeps an order as unmatched pulls the kill switch right
+      after its entry, as `outside_pull` says, outside the lookup's limit, so
+      that pull may land late too. It is a stop, and the send stage lets its
+      `switch_pull_named` through.
+   4. A pull's own entry tries again when another writer takes its number,
+      and a pass that owes several pulls makes each after the first with no
+      check of its own, so one may land late too, as the third does.
 
    A pass that meets the next decision stops, and the next reader reads the
    rest.
@@ -54,7 +63,10 @@ One pass goes in these steps, and a pass that finds nothing new writes nothing.
    gives, and takes the journal's view after that read, so a cancel journaled
    between the two does not halt it.
 7. **It journals nothing where the read changes nothing**, as `sync.changes`
-   says. It looks up no `CancelSent` order and no cancel by the broker's id,
+   says, beyond a pull still owed. That pull is made on every pass that reads
+   the broker, before the pass skips or halts on the read, and its own failure
+   pages while the pass's halt still says why it stopped. It
+   looks up no `CancelSent` order and no cancel by the broker's id,
    which keep their own deadline and which recover, the kill switch's pass and
    execution's start look up. Otherwise it stores the read under `SYNC_STAGE` at the pass's own
    time, as `core.sync_capture_key` builds the key, and journals it through
@@ -63,29 +75,34 @@ One pass goes in these steps, and a pass that finds nothing new writes nothing.
    replay counts none of them as a decision's own. It compares no holdings.
 
 A pass that skips, finds nothing new, stops near the next decision, or is
-refused by a breaker has finished. So has one whose only halt is a hold the
-journal already holds, such as an unmatched entry. The thread sends no page for
-it, and the next recover or the read after the close meets the hold, halts and
-pages. Any other halt has not finished. A fill in dispute is journaled as a
-`disputed_fill`, which halts every reader of the book until a person settles
-it. A broker or a store that did not answer leaves nothing stored or journaled
-past what the pass had written, and the next pass reads again. A lookup whose
-own stored answer halts it, as `sync.Answered` marks, ends the thread's writes
-until the next decision. Each later pass of that span halts on it and writes
-nothing, so the journal does not gain the same lookup each minute, and the next
-recover reads it. An answer that shows more shares filled than the journal
-holds, on the order's side and within its size, may only be ahead of the
-broker's fills, so the first such halt at a decision leaves the next pass free
-to read again, and a second ends the writes the same way. Any other ends them
-at once. The thread keeps this in memory, so an instance started again looks
-the order up once more before its writes stop, or twice more where the answer
-is ahead.
-`SyncWatch` pages once no pass has finished for `ALARM_AFTER` seconds, on the
-receive loop's ticker. The page names a pass still running, with how long it
-has run, once it has run `PASS_LIMIT` or where no pass halted before it.
-Otherwise it names the last pass's halt, the thread's death among them, or says
-no pass is running. Every page carries one restart step for a stuck pass or a
-dead thread, taken only before the close and while no send can run.
+refused by a breaker has finished, unless the pull it still owes meets the
+store's outage or the pass's own limit first. So has one whose only halt is a
+hold the journal already holds, such as an unmatched entry. The thread sends no
+page for the hold, and the next recover or the read after the close meets it,
+halts and pages. A pull of the kill switch an unmatched order or fill owes is
+made in the pass, and one that does not land pages until its page is sent, as
+`outside_pull` says. Its words may join the pass's halt on what it read, and a
+pass stopped at its own limit just before its writes or its pull names each
+pull it still owes. Any other halt has not finished. A fill in dispute is
+journaled as a `disputed_fill`, which halts every reader of the book until a
+person settles it. A broker or a store that did not answer leaves nothing
+stored or journaled past what the pass had written, and the next pass reads
+again. A lookup whose own stored answer halts it, as `sync.Answered` marks,
+ends the thread's writes until the next decision. Each later pass of that span
+halts on it and writes nothing, so the journal does not gain the same lookup
+each minute, and the next recover reads it. An answer that shows more shares
+filled than the journal holds, on the order's side and within its size, may
+only be ahead of the broker's fills, so the first such halt at a decision
+leaves the next pass free to read again, and a second ends the writes the same
+way. Any other ends them at once. The thread keeps this in memory, so an
+instance started again looks the order up once more before its writes stop, or
+twice more where the answer is ahead. `SyncWatch` pages once no pass has
+finished for `ALARM_AFTER` seconds, on the receive loop's ticker. The page
+names a pass still running, with how long it has run, once it has run
+`PASS_LIMIT` or where no pass halted before it. Otherwise it names the last
+pass's halt, the thread's death among them, or says no pass is running. Every
+page carries one restart step for a stuck pass or a dead thread, taken only
+before the close and while no send can run.
 
 Two instances of execution run all day on shadow and paper, so two threads run
 at once. They journal nothing twice, because a writer that finds an entry's
@@ -122,12 +139,14 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import DOUBTFUL, View
 
-from .account import Account, broker_at
+from .account import Account, broker_at, joined
 from .alarms import SYNC_LATE
 from .breaker import Refused
+from .outside_pull import owed
 from .recover import fills_since
 from .sync import (
     LOOKUP_LIMIT,
+    PULL_LIMIT,
     WRITE_LIMIT,
     Answered,
     Keep,
@@ -203,7 +222,8 @@ class _Guard:
         now = self._clock.now()
         if now + max(limit, NEAR) > self._bound:
             raise _Near(
-                f"the sync thread stopped within {NEAR.total_seconds():.0f} seconds of "
+                f"the sync thread stopped within {max(limit, NEAR).total_seconds():.0f} "
+                "seconds of "
                 f"{self._bound.isoformat()}, and the next reader reads the rest"
             )
         if limit >= LOOKUP_LIMIT:
@@ -212,8 +232,8 @@ class _Guard:
         if elapsed + limit.total_seconds() > PASS_LIMIT.total_seconds():
             raise Halt(
                 f"the sync thread's pass reached its limit of {PASS_LIMIT.total_seconds():.0f} "
-                "seconds before it journaled what it read, so the reads of the broker or the "
-                "store are slow, and the next pass reads again"
+                "seconds before its next step, so the reads of the broker or the store are "
+                "slow, and the next pass reads again"
             )
 
 
@@ -309,19 +329,63 @@ class SyncPass:
         path = account.path(broker_at(self._brokers, at, decision.names), report)
         read = read_broker(path, fills_since(before))
         view = account.view(report)
+
+        def pull_owed() -> str:
+            # A pull still owed, such as one whose entry landed with its answer lost, is made on
+            # every pass that reads the broker until the journal names it, before the pass skips
+            # or halts, as `outside_pull` says, and gives the words of one that did not land.
+            # With none owed it makes no call. A stop at the pass's own limit names the pull.
+            if not owed(view):
+                return ""
+            naming(PULL_LIMIT)
+            return account.pull_owed(view, report)
+
+        def naming(limit: timedelta) -> None:
+            # A stop at the pass's own limit names each pull still owed, which the late page
+            # quotes, so a person learns of it where its own page was not sent.
+            try:
+                guard(limit)
+            except Halt as halt:
+                names = ", ".join(name for _, name in owed(view))
+                if type(halt) is not Halt or not names:
+                    raise
+                raise Halt(
+                    f"{halt.reason}. The kill switch pull still owed under {names} is not made, "
+                    "so the next pass or recover makes it"
+                ) from None
+
+        def halting(halt: Halt) -> Halt:
+            # The pull's own failure pages, and its words join the pass's halt, which still
+            # says why the pass stopped.
+            try:
+                words = pull_owed()
+            except _Near:
+                words = ""
+            except Halt as failed:
+                words = f". {failed.reason}"
+            joined(halt, words)
+            return halt
+
         if doubtful := _doubtful(view):
+            pull_owed()
             return f"skipped: the order {doubtful} may be with the broker under no id"
         if short := read.short:
-            raise Halt(
-                f"the broker's {', '.join(short)} did not come whole, so the sync thread "
-                "journaled nothing"
+            raise halting(
+                Halt(
+                    f"the broker's {', '.join(short)} did not come whole, so the sync thread "
+                    "journaled nothing it read"
+                )
             )
         if view.disputes:
             # A fill in dispute halts every reader of the book, and no pass finishes past it.
-            _ = view.book
+            try:
+                _ = view.book
+            except Halt as halt:
+                raise halting(halt) from None
         if not changes(view, read):
+            pull_owed()
             return "quiet"
-        guard(2 * WRITE_LIMIT)
+        naming(2 * WRITE_LIMIT)
 
         def key_of(name: str) -> Callable[[int], str]:
             return lambda n: sync_capture_key(

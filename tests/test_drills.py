@@ -285,13 +285,20 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
     # too. A misspelt drill, or another path's drill, sends whoever checks paper's gate to a
     # record that never showed this page's route. A row names its path only in plain words, so
     # each row's drills are pinned in doc order against a typed list, and each must be a drill
-    # the table gives. The map test pins which path carries which drill, so a change to
-    # the table means reading this list again.
-    rows = [
-        (line[2:].split(" | ")[0], re.findall(r"`([a-z]+(?:-[a-z]+)+)`", line))
+    # the table gives. A row names a drill as "`<drill>`'s", and every other hyphenated name in
+    # it must be a drill already pinned for that row or one of the names below that is no drill,
+    # so a drill named in other words, or misspelt, still fails. The map test pins which path
+    # carries which drill, so a change to the table means reading this list again.
+    not_drills = {"outside-pull", "outside-unread"}  # a page's scope and a kill switch's name
+    lines = [
+        line
         for line in DOC.read_text().splitlines()
         if line.startswith("| ") and "#which-shadow-record-carries-each-pages-path" in line
     ]
+    rows = [
+        (line[2:].split(" | ")[0], re.findall(r"`([a-z]+(?:-[a-z]+)+)`'s", line)) for line in lines
+    ]
+    named = [set(re.findall(r"`([a-z]+(?:-[a-z]+)+)`", line)) for line in lines]
     expected = [
         ("A takeover of a dead runner's send stage leaves", ["switch-cancel-late"]),
         ("A send that answers anything but `Acknowledged`", ["switch-cancel-late", "stored-halt"]),
@@ -314,6 +321,8 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
     for (first, drills), (start, pinned) in zip(rows, expected, strict=True):
         assert first.startswith(start), first[:60]
         assert drills == pinned, start
+    for (first, drills), names in zip(rows, named, strict=True):
+        assert names - not_drills == set(drills), first[:60]
     given = {name for _path, _pages, drill in _paths() for name in re.findall(r"`([^`]+)`", drill)}
     assert {name for _first, drills in rows for name in drills} <= given
 
