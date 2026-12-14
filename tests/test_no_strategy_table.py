@@ -705,9 +705,7 @@ def test_execution_with_no_table_checks_one_storage_starts_its_servers_and_runs_
             self.storage = kwargs["storage"]
 
         def wait_started(self, timeout: float | None = None) -> bool:
-            # It never serves, so the start's thread makes no pull of a kill switch, whose
-            # read of a store that cannot answer would outlive the test.
-            return False
+            return True
 
         def run(self) -> None:
             calls.append("the loop ran alone")
