@@ -2,8 +2,9 @@
 
 The tool runs from a person's checkout, while the VM runs the image its pin
 names, and `journal.record_of` halts every fold of an account on a kind its
-release does not read. So before it appends, a writing command takes four steps,
-and refuses unless each passes.
+release does not read. So before it appends the entry it is named for, a writing
+command takes four steps, and refuses unless each passes. `account open` takes
+none, because every release reads its `opening`.
 
 1. **The releases still running.** It reads the environment's pin at
    `release/pin.json`, which the next session takes, and the `release` of each
@@ -12,9 +13,20 @@ and refuses unless each passes.
    digest only for its session. Only runs from yesterday on are listed, because
    a full listing of a deployment's runs grows with every decision.
 2. **The commit of each.** Nothing in the image records its commit, so the
-   deploy record at `release/deploys/<digest>.json` that `scripts/deploy_shadow.py`
-   writes is the one link from a digest to its code. A digest with no record is
-   refused.
+   record that admitted the digest to the account's bucket is the one link from a
+   digest to its code. Shadow holds the deploy record at
+   `release/deploys/<digest>.json` that `scripts/deploy_shadow.py` writes. Paper
+   holds the promotion record at `release/promotions/<digest>.json`, whose
+   `commit` the promotion job copied from shadow's deploy record after checking
+   the digest's attestation. The check reads the deploy record first and the
+   promotion record second, in the order the VM's start check in
+   `host/ithildin_provision.py` reads them, so it never asks which environment an
+   account is in, and the commit it compares is the one the record that let the
+   digest run names. A digest with neither record, or whose record is not a JSON
+   object or names another digest, no digest or no commit, is refused, as the
+   start check refuses all but the last.
+   The host's script imports nothing from this package, so it keeps its own copy
+   of this order, as it does of the digest's pattern.
 3. **The commit that first reads the kind.** `core.READERS` names the pull
    request, because this repository squash-merges and a pull request cannot
    name its own merge commit. GitHub gives that pull request's merge commit, and
@@ -24,9 +36,10 @@ and refuses unless each passes.
 
 The check asks GitHub through the `gh` command, under the person's own login,
 and a GitHub that cannot answer refuses, because a write it let through could
-halt every fold of the account. The price is a GitHub call per write and a
-refusal while a session still runs an older release. A tool older than the
-journal halts on the newer kind when it views the journal, as any release does.
+halt every fold of the account. The price is one GitHub call for the kind and
+one for each release still running, and a refusal while a session still runs an
+older release. A tool older than the journal halts on the newer kind when it
+views the journal, as any release does.
 """
 
 from __future__ import annotations
@@ -49,6 +62,7 @@ from ithildinruntime.core import (
     SupervisorStart,
     decode,
     deploy_record_key,
+    promotion_record_key,
     release_pin_key,
 )
 
@@ -208,11 +222,7 @@ def check(
     releases = running(store, account, now)
     commits: dict[str, str] = {}
     for digest, where in releases.items():
-        record = _json(store, deploy_record_key(digest), f"the deploy record of {where}")
-        commit = record.get("commit")
-        if not isinstance(commit, str) or _COMMIT.fullmatch(commit) is None:
-            raise Refused(f"the deploy record of {where}, {digest}, names no commit")
-        commits[digest] = commit
+        commits[digest] = _commit(store, digest, where)
     for kind in kinds:
         pull_request = READERS.get(kind)
         if not pull_request:
@@ -232,11 +242,59 @@ def check(
                 )
 
 
+def _commit(store: BlobStore, digest: str, where: str) -> str:
+    """The commit the record that admitted `digest` names: its deploy record, else its promotion's.
+
+    Shadow's deploy job writes a deploy record and paper's promotion job a promotion record,
+    each in its own environment's bucket, so the account's own store holds whichever admitted
+    the digest there. Both are read from that store, and neither from another environment's.
+    A record that cannot be read stops the check as `Unreachable` rather than reading as
+    missing, so a fault on the deploy record never falls through to the promotion record.
+    """
+    for key, what in (
+        (deploy_record_key(digest), "deploy record"),
+        (promotion_record_key(digest), "promotion record"),
+    ):
+        record = _stored(store, key, f"the {what} of {where}", cure=_BY_HAND)
+        if record is None:
+            continue
+        if record.get("digest") != digest:
+            raise Refused(
+                f"the {what} of {where} at {key} names another digest or none. {_BY_HAND}"
+            )
+        commit = record.get("commit")
+        if not isinstance(commit, str) or _COMMIT.fullmatch(commit) is None:
+            raise Refused(f"the {what} of {where} at {key} names no commit. {_BY_HAND}")
+        return commit
+    raise Refused(
+        f"neither a deploy record nor a promotion record of {where} is stored, at "
+        f"{deploy_record_key(digest)} or {promotion_record_key(digest)}. {_BY_HAND}"
+    )
+
+
+# What a person does about a release record that is missing or wrong, which only a hand write
+# or a hand delete leaves. A record written by hand would also pass the VM's start check.
+_BY_HAND = (
+    "Tell the owner, and write no record by hand, because the VM's start check would accept it"
+)
+
+
 def _json(store: BlobStore, key: str, what: str) -> Mapping[str, object]:
+    found = _stored(store, key, what)
+    if found is None:
+        raise Refused(f"{what} at {key} is not stored")
+    return found
+
+
+def _stored(store: BlobStore, key: str, what: str, cure: str = "") -> Mapping[str, object] | None:
+    """The JSON object at `key`, or `None` where nothing is stored there.
+
+    `cure` follows the refusal of a blob that is not a JSON object, where the caller has one.
+    """
     try:
         data = store.get(key)
     except BlobMissing:
-        raise Refused(f"{what} at {key} is not stored") from None
+        return None
     except StoreError as error:
         raise Unreachable(f"{what} at {key} could not be read: {error.answer}") from None
     try:
@@ -244,5 +302,5 @@ def _json(store: BlobStore, key: str, what: str) -> Mapping[str, object]:
     except ValueError:
         found = None
     if not isinstance(found, dict):
-        raise Refused(f"{what} at {key} is not a JSON object")
+        raise Refused(f"{what} at {key} is not a JSON object" + (f". {cure}" if cure else ""))
     return found
