@@ -484,11 +484,13 @@ def _drills(read: _Reader, account: Account) -> Json:
     """Each drill's newest record of this account's deployment.
 
     One bucket can hold several deployments' records, so a drill's records are
-    read newest first until one names this deployment.
+    read newest first until one names this deployment. Each drill the tool
+    records with no record of this deployment is listed under "never", so a
+    drill not yet run shows rather than dropping out of the count.
     """
     keys = read.list(_DRILLS, None, "drill records")
     if isinstance(keys, _Unread):
-        return {"known": False, "items": []}
+        return {"known": False, "items": [], "never": []}
     by_drill: dict[str, list[str]] = {}
     for key in keys:
         by_drill.setdefault(key.removeprefix(_DRILLS).partition("/")[0], []).append(key)
@@ -511,7 +513,13 @@ def _drills(read: _Reader, account: Account) -> Json:
                 "email": record.email,
             }
         )
-    return {"known": True, "items": items}
+    recorded = {item["drill"] for item in items}
+    never = [
+        {"drill": name, "row": known.row, "gate": known.gate}
+        for name, known in sorted(DRILLS.items())
+        if name not in recorded
+    ]
+    return {"known": True, "items": items, "never": never}
 
 
 def _newest_drill(

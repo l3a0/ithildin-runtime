@@ -21,6 +21,7 @@ from decimal import Decimal
 import pytest
 
 from ithildinruntime.core import (
+    DRILLS,
     MONITORING_STAGE,
     BlobHeader,
     BlobRef,
@@ -336,6 +337,32 @@ def test_each_drill_shows_its_newest_record_of_this_deployment() -> None:
         DIGEST,
         True,
     )
+    # The row is the one the tool records for the drill now, not the record's own.
+    assert got["row"] == DRILLS["stored-halt"].row != "r"
+
+
+def test_each_drill_with_no_record_of_this_deployment_is_listed_as_never_drilled() -> None:
+    store, _ = base()
+    at = NOW - timedelta(days=1)
+    put(store, drill_record_key("stored-halt", at), encode(drill(at)))
+    put(store, drill_record_key("kill-switch", at), encode(drill(at, "other")))
+    got = shown(store)["drills"]
+    assert [d["drill"] for d in got["items"]] == ["stored-halt"]
+    # A drill run only by another deployment counts as never drilled here.
+    assert got["never"] == [
+        {"drill": name, "row": known.row, "gate": known.gate}
+        for name, known in sorted(DRILLS.items())
+        if name != "stored-halt"
+    ]
+    assert "kill-switch" in {d["drill"] for d in got["never"]}
+
+
+def test_no_drill_is_listed_as_never_drilled_where_the_records_could_not_be_listed() -> None:
+    store, _ = base()
+    failing = Failing(store.blobs, "503 SlowDown", lists={"drills/"})
+    got = account_health(failing, SHADOW, NOW)
+    assert got["drills"] == {"known": False, "items": [], "never": []}
+    assert got["unread"]
 
 
 def test_the_heartbeats_show_the_supervisors_and_the_newest_ping() -> None:
