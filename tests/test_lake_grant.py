@@ -44,12 +44,28 @@ def _statement(environment: str, sid: str) -> dict:
     return found[0]
 
 
+def _each(value: str | list[str] | None) -> list[str]:
+    """A policy element as a list, since IAM takes one string or a list of them."""
+    return [value] if isinstance(value, str) else list(value or [])
+
+
+# What a statement must match, by IAM's wildcards, to read or list marketlake's bucket.
+_READS = ("s3:getobject", "s3:getobjectversion", "s3:listbucket")
+_LAKE = (BUCKET, BUCKET + "/lake/x", BUCKET + "/lake-live/x", BUCKET + "/lake-live/journal/x")
+
+
 def _on_the_lake(environment: str) -> list[dict]:
-    """Every statement that allows anything on marketlake's bucket, under whatever Sid."""
+    """Every statement that allows a read or a list of marketlake's bucket, under whatever Sid.
+
+    It matches actions and resources by IAM's wildcards, so `s3:*` on `*` counts. Actions
+    compare without case, as IAM's do.
+    """
     return [
         s
         for s in _statements(environment)
-        if s["Effect"] == "Allow" and any(r.startswith(BUCKET) for r in s.get("Resource", []))
+        if s["Effect"] == "Allow"
+        and any(_like(a.lower(), r) for a in _each(s.get("Action")) for r in _READS)
+        and any(_like(p, r) for p in _each(s.get("Resource")) for r in _LAKE)
     ]
 
 
@@ -74,9 +90,14 @@ def test_the_role_grants_no_more_of_the_live_prefix_than_marketlake(environment,
 
 @pytest.mark.parametrize("environment", ["shadow", "paper"])
 def test_no_statement_under_another_name_grants_more_of_the_live_prefix(environment) -> None:
+    # An Allow with NotAction or NotResource grants what it does not name, which no check
+    # here can bound, so the data role holds none.
+    for statement in _statements(environment):
+        if statement["Effect"] == "Allow":
+            assert "NotAction" not in statement and "NotResource" not in statement
     granted = []
     for statement in _on_the_lake(environment):
-        granted += [r.removeprefix(BUCKET + "/") for r in statement["Resource"]]
+        granted += [r.removeprefix(BUCKET + "/") for r in _each(statement["Resource"])]
         granted += statement.get("Condition", {}).get("StringLike", {}).get("s3:prefix", [])
     assert sorted(p for p in granted if p.startswith(LIVE)) == [MARKETLAKE_LIVE_GRANT] * 2
     assert {s["Sid"] for s in _on_the_lake(environment)} == {"ReadTheLake", "ListTheLake"}
@@ -90,9 +111,11 @@ def test_the_two_statements_allow_the_reads_the_worker_makes(environment) -> Non
         ["s3:ListBucket"],
         [BUCKET],
     )
+    assert listing["Condition"] == {"StringLike": {"s3:prefix": ["lake/*", MARKETLAKE_LIVE_GRANT]}}
     reading = _statement(environment, "ReadTheLake")
     assert reading["Effect"] == "Allow"
     assert set(reading["Action"]) == {"s3:GetObject", "s3:GetObjectVersion"}
+    assert reading["Resource"] == [f"{BUCKET}/lake/*", f"{BUCKET}/{MARKETLAKE_LIVE_GRANT}"]
 
 
 @pytest.mark.parametrize("environment", ["shadow", "paper"])
