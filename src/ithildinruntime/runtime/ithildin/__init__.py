@@ -260,7 +260,9 @@ def _read_policy(bucket: str) -> str:
     which `_policy` allows the writing commands. It denies every action but
     those two, `ssm:`, `kms:` and `sts:` included. An explicit deny wins over any
     allow, so a bucket's policy that names the session cannot grant it a write
-    either.
+    either. It also refuses the broker's stored pages, the account's settings
+    among them, whose whitelist holds withdrawal addresses, as the stage roles'
+    `RefuseTheBrokersPages` does, since the page reads none of them.
     """
     objects = {
         "Effect": "Allow",
@@ -269,7 +271,26 @@ def _read_policy(bucket: str) -> str:
     }
     listing = {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": f"arn:aws:s3:::{bucket}"}
     deny = {"Effect": "Deny", "NotAction": ["s3:GetObject", "s3:ListBucket"], "Resource": "*"}
-    return json.dumps({"Version": "2012-10-17", "Statement": [objects, listing, deny]})
+    pages = {
+        "Effect": "Deny",
+        "Action": ["s3:GetObject"],
+        "Resource": [f"arn:aws:s3:::{bucket}/runs/*/execution/{page}" for page in BROKER_PAGES],
+    }
+    return json.dumps({"Version": "2012-10-17", "Statement": [objects, listing, deny, pages]})
+
+
+# The broker's stored pages under a run, which the dashboard's session may not read.
+BROKER_PAGES = (
+    "recover/account.json",
+    "recover/account.attempt-*.json",
+    "recover/settings.json",
+    "recover/settings.attempt-*.json",
+    "send/broker-read-*.json",
+    "close/account.json",
+    "close/account.attempt-*.json",
+    "close/settings.json",
+    "close/settings.attempt-*.json",
+)
 
 
 def _readers(place: Account) -> Tools:
