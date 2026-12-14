@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 from lake.unsealed import segment_prefix
 
+from ithildinruntime.data.sealed import partition_key
+
 POLICIES = Path(__file__).resolve().parents[1] / "infra/modules/bootstrap/tests/policies"
 # The pinned policies grant the lake under the prefix `lake` in the bucket `example-lake`.
 LIVE = "lake-live/"
@@ -32,10 +34,23 @@ def _like(pattern: str, value: str) -> bool:
     return re.fullmatch(body, value) is not None
 
 
+def _statements(environment: str) -> list[dict]:
+    return json.loads((POLICIES / environment / "data.json").read_text())["Statement"]
+
+
 def _statement(environment: str, sid: str) -> dict:
-    policy = json.loads((POLICIES / environment / "data.json").read_text())
-    [statement] = [s for s in policy["Statement"] if s.get("Sid") == sid]
-    return statement
+    found = [s for s in _statements(environment) if s.get("Sid") == sid]
+    assert len(found) == 1, f"{environment}'s data policy holds {len(found)} {sid} statements"
+    return found[0]
+
+
+def _on_the_lake(environment: str) -> list[dict]:
+    """Every statement that allows anything on marketlake's bucket, under whatever Sid."""
+    return [
+        s
+        for s in _statements(environment)
+        if s["Effect"] == "Allow" and any(r.startswith(BUCKET) for r in s.get("Resource", []))
+    ]
 
 
 def _listed(environment: str) -> list[str]:
@@ -58,8 +73,36 @@ def test_the_role_grants_no_more_of_the_live_prefix_than_marketlake(environment,
 
 
 @pytest.mark.parametrize("environment", ["shadow", "paper"])
+def test_no_statement_under_another_name_grants_more_of_the_live_prefix(environment) -> None:
+    granted = []
+    for statement in _on_the_lake(environment):
+        granted += [r.removeprefix(BUCKET + "/") for r in statement["Resource"]]
+        granted += statement.get("Condition", {}).get("StringLike", {}).get("s3:prefix", [])
+    assert sorted(p for p in granted if p.startswith(LIVE)) == [MARKETLAKE_LIVE_GRANT] * 2
+    assert {s["Sid"] for s in _on_the_lake(environment)} == {"ReadTheLake", "ListTheLake"}
+
+
+@pytest.mark.parametrize("environment", ["shadow", "paper"])
+def test_the_two_statements_allow_the_reads_the_worker_makes(environment) -> None:
+    listing = _statement(environment, "ListTheLake")
+    assert (listing["Effect"], listing["Action"], listing["Resource"]) == (
+        "Allow",
+        ["s3:ListBucket"],
+        [BUCKET],
+    )
+    reading = _statement(environment, "ReadTheLake")
+    assert reading["Effect"] == "Allow"
+    assert set(reading["Action"]) == {"s3:GetObject", "s3:GetObjectVersion"}
+
+
+@pytest.mark.parametrize("environment", ["shadow", "paper"])
 def test_the_data_workers_listing_and_reads_still_fall_inside_the_role(environment) -> None:
     prefix = LIVE + segment_prefix("GLD", date(2026, 12, 3))
     assert any(_like(p, prefix) for p in _listed(environment))
     key = prefix + "segment.parquet"
     assert any(_like(p, key) for p in _read(environment))
+    # The sealed lake, which this change leaves alone, still reads and lists.
+    sealed = "lake/" + partition_key("GLD", date(2026, 12, 3))
+    assert any(_like(p, sealed) for p in _read(environment))
+    assert any(_like(p, sealed.rpartition("/")[0] + "/") for p in _listed(environment))
+    assert not _like("lake-live/journal/*", "LAKE-LIVE/journal/x")
