@@ -77,7 +77,6 @@ function needs(a) {
 }
 
 function tiles(a) {
-  const drills = a.drills.items;
   const held = a.tiles.drills_held;
   const halts = a.tiles.halts;
   const stop = a.stop.state === 'not fired' && !a.stop.known ? 'not known, the journal was not read' : 'the day\'s loss itself is not stored before the close';
@@ -85,7 +84,7 @@ function tiles(a) {
     {l: 'Orders in the newest run', v: a.orders.known ? a.orders.items.length : '?', s: a.orders.known ? `${a.tiles.working} waiting on the broker` : 'journal not read'},
     {l: 'Open halts', v: halts, sev: halts ? 'halt' : 'ok', s: a.halts.missed.length ? 'a halts folder was not listed' : halts ? 'see Needs you' : 'none stand'},
     {l: 'Loss stop', v: a.stop.state === 'fired' ? 'Fired' : a.stop.state === 'unread' ? 'Read as fired' : 'Not fired', sev: a.tiles.stop, s: stop},
-    {l: 'Drills held on the pin', v: a.drills.known && held !== null ? `${held} of ${drills.length + a.drills.never.length}` : '?', s: held !== null ? 'each drill\'s newest record' : a.pin.state === 'unread' ? 'the pin was not read' : a.pin.state === 'none' ? 'no pin is stored' : 'the pin names no digest'},
+    {l: 'Drills held on the pin', v: a.drills.known && held !== null ? `${held} of ${a.tiles.drills_total}` : '?', s: held !== null ? 'of the drills with a record here' : a.pin.state === 'unread' ? 'the pin was not read' : a.pin.state === 'none' ? 'no pin is stored' : 'the pin names no digest'},
   ];
   return `<div class="panel"><h2>Key figures</h2><div class="tiles">${t.map(x => `<div class="tile"><div class="l">${esc(x.l)}</div><div class="fig-n">${esc(x.v)}</div><div class="s">${x.sev ? `<span class="sev ${x.sev}">${ICON[x.sev]}</span> ` : ''}${esc(x.s)}</div></div>`).join('')}</div></div>`;
 }
@@ -160,9 +159,8 @@ function drills(a) {
   const d = a.drills;
   if (!d.known) return '<div class="panel"><h2>Drills</h2><p class="empty">The drill records could not be listed.</p></div>';
   const yn = v => v === true ? 'arrived' : v === false ? 'missing' : 'none sent';
-  const rows = d.items.map(x => [esc(x.row), esc(x.gate), esc(x.session), state(x.held ? 'ok' : 'halt', x.held ? 'Held' : 'Failed'), x.on_pin === null ? 'not known' : x.on_pin ? 'the pin\'s' : 'another', esc(yn(x.push)), esc(yn(x.email)), `${time(x.at)}, ${esc(ago(x.at))}`])
-    .concat(d.never.map(x => [esc(x.row), esc(x.gate), '', state('off', 'Never drilled'), '', '', '', '<span class="empty">no record of this deployment</span>']));
-  return `<div class="panel"><h2>Drills</h2>${rows.length ? table(['Drill', 'Gate', 'Session', 'Outcome', 'Digest', 'Push', 'Email', 'Recorded'], rows) : '<p class="empty">No drill record of this deployment.</p>'}<p class="src">Each drill's newest record. Whether a record counts toward a gate is the gate's rule, which no code reads yet, so the page shows the record's age and marks none expired. The next gate's rows with no passing record ${gap}</p></div>`;
+  const rows = d.items.map(x => [esc(x.row), esc(x.gate), esc(x.session), state(x.held ? 'ok' : 'halt', x.held ? 'Held' : 'Failed'), x.on_pin === null ? 'not known' : x.on_pin ? 'the pin\'s' : 'another', esc(yn(x.push)), esc(yn(x.email)), `${time(x.at)}, ${esc(ago(x.at))}`]);
+  return `<div class="panel"><h2>Drills</h2>${rows.length ? table(['Drill', 'Gate', 'Session', 'Outcome', 'Digest', 'Push', 'Email', 'Recorded'], rows) : '<p class="empty">No drill record of this deployment.</p>'}<p class="src">Each drill's newest record of this deployment. A drill with no record here is not listed. Whether a record counts toward a gate is the gate's rule, which no code reads yet, so the page shows the record's age and marks none expired. The next gate's rows with no passing record ${gap}</p></div>`;
 }
 
 function render() {

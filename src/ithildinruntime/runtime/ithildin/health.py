@@ -484,13 +484,13 @@ def _drills(read: _Reader, account: Account) -> Json:
     """Each drill's newest record of this account's deployment.
 
     One bucket can hold several deployments' records, so a drill's records are
-    read newest first until one names this deployment. Each drill the tool
-    records with no record of this deployment is listed under "never", so a
-    drill not yet run shows rather than dropping out of the count.
+    read newest first until one names this deployment. A drill with no record of
+    this deployment is not listed, since `DRILLS` does not say which
+    environments run each drill's steps.
     """
     keys = read.list(_DRILLS, None, "drill records")
     if isinstance(keys, _Unread):
-        return {"known": False, "items": [], "never": []}
+        return {"known": False, "items": []}
     by_drill: dict[str, list[str]] = {}
     for key in keys:
         by_drill.setdefault(key.removeprefix(_DRILLS).partition("/")[0], []).append(key)
@@ -513,13 +513,7 @@ def _drills(read: _Reader, account: Account) -> Json:
                 "email": record.email,
             }
         )
-    recorded = {item["drill"] for item in items}
-    never = [
-        {"drill": name, "row": known.row, "gate": known.gate}
-        for name, known in sorted(DRILLS.items())
-        if name not in recorded
-    ]
-    return {"known": True, "items": items, "never": never}
+    return {"known": True, "items": items}
 
 
 def _newest_drill(
@@ -763,6 +757,8 @@ def _tiles(shown: Mapping[str, Any]) -> Json:
         "drills_held": None
         if _pin_digest(shown) is None
         else sum(1 for d in shown["drills"]["items"] if d["held"] and d["on_pin"]),
+        # What that count is out of: the drills with a record of this deployment.
+        "drills_total": len(shown["drills"]["items"]),
     }
 
 
