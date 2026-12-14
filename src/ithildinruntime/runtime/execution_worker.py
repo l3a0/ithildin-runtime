@@ -103,6 +103,7 @@ from ithildinruntime.core import (
     Retry,
     StageKind,
     Storage,
+    clear_step,
     drill_faults_key,
     encode,
     error_name,
@@ -933,15 +934,14 @@ def _hold(account: str) -> str:
 def _dropped(account: str) -> str:
     """What the owner does where a dropped halt named the account's `stop.json`.
 
-    The halt named it as S3 had not stored it when the halt was made, so the journal may
-    have taken the firing since, and the step says how to tell.
+    The step says only what must hold: pull now, and clear on words `ithildin status` prints.
     """
     return (
-        "The halt named the account's stop.json, which S3 had not stored when the halt was "
-        "made, and the run's stop no longer waits for it. Unless `ithildin status --account "
-        f"{account}`'s `loss stop:` line says the journal holds the firing, pull the account's "
-        f"kill switch at once with {pull_step(account, LOSS_ENTRY)}, and clear that entry once "
-        "it does: the host restarts execution on its own, and only stop.json may hold the firing."
+        "The halt named the account's stop.json, and no longer keeps the run's stop waiting for "
+        "it. Pull the account's kill switch at once with "
+        f"{pull_step(account, LOSS_ENTRY)}, and clear it "
+        f"with {clear_step(account, LOSS_ENTRY)}, once `ithildin status --account {account}`'s "
+        "`loss stop:` line says `entry <n> fired it`."
     )
 
 

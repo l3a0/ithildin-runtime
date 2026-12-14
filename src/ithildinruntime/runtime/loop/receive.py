@@ -188,7 +188,9 @@ How the loop runs, in order.
     either raises goes to standard error and stops neither the ticker nor the
     handler that stored the result. Its `owed` names each entry the worker
     keeps for its journal that the journal has not taken, which item 9's
-    alarm names beside each blob.
+    alarm names beside each blob. Its `step` is given what a page names and
+    returns what a person does about it, which the hold's page and a dropped
+    halt's page add.
 
 Every limit is measured on the timer's monotonic reading.
 """
@@ -349,7 +351,8 @@ class Beside:
       it the entries `owed` named, and a dropped halt's alarm each blob the
       halt named, by its key and SHA-256. Execution's tells the person to pull
       the account's kill switch where one is a loss stop's firing or its
-      `stop.json`, since the loop knows no execution's words.
+      `stop.json`, and when to clear it, since the loop knows no execution's
+      words.
     """
 
     tick: Callable[[float], None]

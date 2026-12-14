@@ -1285,25 +1285,25 @@ def test_10_the_loops_hold_gives_the_kill_switch_step_for_a_held_firing(case: Ca
     assert f"`ithildin switch pull --account {ACCOUNT} --name loss-stop-unjournaled`" in step
 
 
-def test_10_a_dropped_halts_stop_json_gets_the_step_that_checks_the_journal_first(
+def test_10_a_dropped_halts_stop_json_gets_the_pull_and_the_clear_on_status_words(
     case: Case,
 ) -> None:
-    """#638: a dropped halt names stop.json as S3 had it then, so its step claims nothing
-    about the journal now, and clears on the condition the hold's step clears on."""
+    """#638: a dropped halt names stop.json as S3 had it then, so its step claims nothing about
+    the journal now, pulls at once, and clears on the words `ithildin status` prints for a
+    firing the journal holds."""
     case.opened()
     worker = case.worker()
     named = f"{loss_stop_key(ACCOUNT)} with SHA-256 {'d' * 64}"
     step = worker.beside.step((named,))
     assert "the journal has not taken it" not in step
     assert (
-        f"Unless `ithildin status --account {ACCOUNT}`'s `loss stop:` line says the journal "
-        "holds the firing, pull the account's kill switch at once with "
-        f"`ithildin switch pull --account {ACCOUNT} --name loss-stop-unjournaled`, and clear "
-        "that entry once it does"
+        f"Pull the account's kill switch at once with `ithildin switch pull --account {ACCOUNT} "
+        "--name loss-stop-unjournaled`, and clear it with `ithildin switch clear --account "
+        f"{ACCOUNT} --name loss-stop-unjournaled --reason <why>`"
     ) in step
-    # The hold's step clears on the same condition.
-    assert "clear that entry once the journal holds the firing" in worker.beside.step(
-        ("the loss stop's firing abc, which the journal has not taken",)
+    assert (
+        f"once `ithildin status --account {ACCOUNT}`'s `loss stop:` line says `entry <n> fired it`"
+        in step
     )
     assert worker.beside.step((f"{loss_stop_key('another')} with SHA-256 {'d' * 64}",)) == ""
     assert worker.beside.step((f"{loss_stop_key(ACCOUNT)}x with SHA-256 {'d' * 64}",)) == ""
