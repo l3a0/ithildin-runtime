@@ -314,6 +314,20 @@ ROWS = [
     ("vm", "s3:PutObject", obj(keys.blocked_record_key("sha256:" + SHA)), False),
     ("vm", "s3:GetObject", obj(keys.plan_key(DEPLOYMENT, RUN)), True),
     ("vm", "s3:GetObject", obj(keys.journal_entry_key(ACCOUNT, 7)), False),
+    # The host's failure handler creates a run's halt and its restart cap records, as
+    # host/ithildin_host.py's restart_cap does, and puts nothing else under a run.
+    ("vm", "s3:PutObject", obj(keys.run_halt_key(DEPLOYMENT, RUN)), True),
+    ("vm", "s3:PutObject", obj(keys.run_cap_key(DEPLOYMENT, RUN, "alpha")), True),
+    ("vm", "s3:PutObject", obj(keys.run_cap_key(DEPLOYMENT, RUN, "supervisor")), True),
+    ("vm", "s3:PutObject", obj(keys.run_halt_key(PAPER.deployment.name, RUN)), False),
+    ("vm", "s3:PutObject", obj(keys.run_cap_key(PAPER.deployment.name, RUN, "alpha")), False),
+    ("vm", "s3:PutObject", obj(keys.wait_halt_key(DEPLOYMENT, RUN, AT)), False),
+    ("vm", "s3:PutObject", obj(keys.plan_key(DEPLOYMENT, RUN)), False),
+    ("vm", "s3:PutObject", obj(keys.run_stop_key(DEPLOYMENT, RUN)), False),
+    ("vm", "s3:PutObject", stage("data"), False),
+    ("vm", "s3:PutObject", obj(keys.journal_entry_key(ACCOUNT, 7)), False),
+    ("vm", "s3:DeleteObject", obj(keys.run_halt_key(DEPLOYMENT, RUN)), False),
+    ("vm", "s3:DeleteObject", obj(keys.run_cap_key(DEPLOYMENT, RUN, "alpha")), False),
     # Nothing deletes a blob in shadow's bucket.
     *[
         (role, "s3:DeleteObject", obj(keys.journal_entry_key(ACCOUNT, 7)), False)
