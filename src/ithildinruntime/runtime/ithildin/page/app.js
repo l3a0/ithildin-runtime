@@ -131,13 +131,17 @@ const opened = (key, worst) => CHOSEN.has(key) ? CHOSEN.get(key) : worst !== 'ok
 // Past this many decisions the strip draws each as a small square with its time in its tip, so a
 // day of decisions a minute apart takes a few lines.
 const DENSE = 60;
-// A decision's time without seconds, which a decision's time does not use.
-function short(iso) {
+// A decision's time without seconds, which a decision's time does not use, in the reader's zone.
+// The panel's title names the run's date, so a time shows its own date only where it falls on
+// another day than the run's first decision.
+function short(iso, first) {
   const d = new Date(iso);
   const o = {hour: '2-digit', minute: '2-digit', hourCycle: 'h23'};
-  if (d.toDateString() !== NOW.toDateString()) { o.month = 'short'; o.day = 'numeric'; }
+  if (d.toDateString() !== new Date(first).toDateString()) { o.month = 'short'; o.day = 'numeric'; }
   return d.toLocaleString(undefined, o);
 }
+// A decision at a whole hour carries a marker, so a decision can be found by its time.
+const hour = iso => new Date(iso).getMinutes() === 0 ? ' hr' : '';
 
 function grid(a) {
   const run = a.run;
@@ -147,6 +151,7 @@ function grid(a) {
   // How the run ended reads "open", "stopped cleanly" or "halted: <reason>".
   const how = run.ended === 'open' ? 'is open' : run.ended;
   if (!n) return `<div class="panel"><h2>Run ${esc(run.name)}</h2><p class="empty">No decision's result is stored in this run. The run ${esc(how)}, and ${plan}. The page does not tell a holiday, or a session's morning before its first decision, from a decision that never ran, which the dead-man check pages.</p></div>`;
+  const first = run.decisions[0].at;
   const ds = run.decisions.map(d => {
     const cs = cells(run, d);
     const worst = worstCell(cs);
@@ -159,13 +164,13 @@ function grid(a) {
   const dense = n > DENSE ? ' dense' : '';
   let h = `<p class="lead">${esc(sum)}</p><div class="strip${dense}">`;
   for (const x of ds) {
-    const label = `${short(x.d.at)}, ${SAID[x.worst]}`;
-    h += `<button type="button" class="cell c-${esc(x.worst)}" data-dec="${esc(x.key)}" aria-expanded="${x.open}" aria-label="${esc(label)}" data-tip="${esc(`${utc(x.d.at)}, ${SAID[x.worst]}. ${x.open ? 'Click to hide its stages.' : 'Click to show its stages.'}`)}">${dense ? '' : `<span>${esc(short(x.d.at))}</span>`}${x.worst === 'ok' ? '' : esc(ICON[x.worst])}</button>`;
+    const label = `${short(x.d.at, first)}, ${SAID[x.worst]}`;
+    h += `<button type="button" class="cell c-${esc(x.worst)}${hour(x.d.at)}" data-dec="${esc(x.key)}" aria-expanded="${x.open}" aria-label="${esc(label)}" data-tip="${esc(`${utc(x.d.at)}, ${SAID[x.worst]}. ${x.open ? 'Click to hide its stages.' : 'Click to show its stages.'}`)}">${dense ? '' : `<span>${esc(short(x.d.at, first))}</span>`}${x.worst === 'ok' ? '' : esc(ICON[x.worst])}</button>`;
   }
   h += '</div>';
   const shown = ds.filter(x => x.open);
   if (shown.length) {
-    h += `<div class="grid" data-cols="${shown.length}"><div></div>${shown.map(x => `<div class="h" data-tip="${esc(utc(x.d.at))}" tabindex="0">${esc(short(x.d.at))}</div>`).join('')}`;
+    h += `<div class="grid" data-cols="${shown.length}"><div></div>${shown.map(x => `<div class="h${hour(x.d.at)}" data-tip="${esc(utc(x.d.at))}" tabindex="0">${esc(short(x.d.at, first))}</div>`).join('')}`;
     for (const [i, row] of shown[0].cs.map(c => c.row).entries()) {
       h += `<div class="status-row">${esc(row)}</div>`;
       for (const x of shown) {

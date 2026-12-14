@@ -1679,8 +1679,12 @@ for (const [name, c] of Object.entries(cases)) {
   out[name] = {
     summary: html.match(/<p class="lead">(.*?)<\/p>/)[1],
     dense: Boolean(strip[1]),
-    squares: [...html.matchAll(/class="cell c-(\w+)" data-dec="[^"]*" aria-expanded="(\w+)"/g)]
-      .map(m => `${m[1]}${m[2] === 'true' ? ' open' : ''}`),
+    squares: [...html.matchAll(/class="cell c-(\w+)( hr)?" data-dec="[^"]*" aria-expanded="(\w+)"/g)
+    ].map(m => `${m[1]}${m[3] === 'true' ? ' open' : ''}`),
+    labels: [...html.matchAll(/<button [^>]*><span>(.*?)<\/span>/g)].map(m => m[1]),
+    hours: [...html.matchAll(/<button type="button" class="cell c-\w+( hr)?"/g)]
+      .map(m => Boolean(m[1])),
+    heads: [...html.matchAll(/<div class="h( hr)?" [^>]*>(.*?)<\/div>/g)].map(m => m[2]),
     shown: html.includes('<div class="grid"')
       ? Number(html.match(/<div class="grid" data-cols="(\d+)">/)[1]) : 0,
   };
@@ -1690,7 +1694,12 @@ process.stdout.write(JSON.stringify(out));
 
 
 def _run_panel(
-    n: int, halted: int | None = None, unfinished: int | None = None, unread: int | None = None
+    n: int,
+    halted: int | None = None,
+    unfinished: int | None = None,
+    unread: int | None = None,
+    start: datetime = datetime(2026, 12, 14, 15, 0),
+    step: int = 1,
 ) -> dict[str, object]:
     decisions = []
     for i in range(n):
@@ -1704,7 +1713,7 @@ def _run_panel(
             status = {"state": "none"}
         if i == unread:
             status = {"state": "unread"}
-        at = (datetime(2026, 12, 14, 15, 0) + timedelta(minutes=i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        at = (start + timedelta(minutes=step * i)).strftime("%Y-%m-%dT%H:%M:%SZ")
         decisions.append({"at": at, "cells": cells, "status": status})
     run = {"name": "r", "ended": "open", "plan": True, "stages": ["data", "risk"]}
     return {"account": "a1", "run": {**run, "decisions": decisions}}
@@ -1736,6 +1745,11 @@ def test_the_run_shows_a_square_per_decision_and_the_stages_only_where_one_is_no
             "chosen": [],
         },
         "sixty decisions still carry their times": {"account": _run_panel(60), "chosen": []},
+        "a full day of decisions": {"account": _run_panel(18, step=20), "chosen": []},
+        "a decision past midnight": {
+            "account": _run_panel(2, start=datetime(2026, 12, 14, 4, 40), step=20),
+            "chosen": [],
+        },
     }
     ran = subprocess.run(
         ["node", "-e", _GRID, str(dashboard._PAGE / "app.js")],
@@ -1744,9 +1758,27 @@ def test_the_run_shows_a_square_per_decision_and_the_stages_only_where_one_is_no
         text=True,
         timeout=30,
         check=True,
+        env={**os.environ, "TZ": "America/New_York", "LANG": "en_US.UTF-8"},
     )
     every = "decisions stored at every stage, and monitoring&#39;s status of each."
-    assert json.loads(ran.stdout) == {
+    got = json.loads(ran.stdout)
+    labels = {k: got[k].pop("labels") for k in got}
+    hours = {k: got[k].pop("hours") for k in got}
+    heads = {k: got[k].pop("heads") for k in got}
+    # A full day shows each time alone in the reader's zone, with each whole hour marked, and a
+    # time on another day than the run's first decision shows its date.
+    day = [f"{10 + i // 3}:{i % 3 * 20:02d}" for i in range(18)]
+    assert labels["a full day of decisions"] == day
+    assert hours["a full day of decisions"] == [i % 3 == 0 for i in range(18)]
+    assert labels["a decision past midnight"] == ["23:40", "Dec 14, 00:00"]
+    assert heads["a halt, a decision unfinished and a status not read"] == [
+        "10:01",
+        "10:02",
+        "10:03",
+    ]
+    assert labels["past sixty decisions the squares carry no time"] == []
+    del got["a full day of decisions"], got["a decision past midnight"]
+    assert got == {
         "every decision stored": {
             "summary": f"All 3 {every}",
             "dense": False,

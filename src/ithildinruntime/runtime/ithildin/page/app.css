@@ -50,6 +50,7 @@ button{font:inherit;font-size:13px;min-height:36px;padding:4px 12px;border-radiu
 .strip{display:flex;flex-wrap:wrap;gap:4px;margin-top:10px}
 .strip .cell{border:0;font:inherit;font-size:13px;font-variant-numeric:tabular-nums;min-width:58px;padding:0 8px;cursor:pointer}
 .strip .cell[aria-expanded=true]{box-shadow:inset 0 -3px 0 currentColor}
+.strip .cell.hr,.grid .h.hr{font-weight:800}.strip .cell.hr{outline:1px solid currentColor;outline-offset:-1px}
 .strip.dense{gap:3px}.strip.dense .cell{min-width:0;min-height:0;width:16px;height:16px;padding:0;border-radius:3px;font-size:9px}
 .tip{position:fixed;z-index:5;max-width:280px;background:var(--ink);color:var(--bg);font-size:13px;padding:8px 10px;border-radius:6px;pointer-events:none;display:none}
 .scroll{overflow-x:auto}
