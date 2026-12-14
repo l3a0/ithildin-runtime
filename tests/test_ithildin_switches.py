@@ -52,7 +52,21 @@ from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.release_check import Unreachable
 from ithildinruntime.runtime.ithildin.switches import STOP_REASON
 from tests.support.journals import AT, BY, Memory, add, decision, opening, planned, read
-from tests.test_ithildin import COMMIT, NAME, NOW, WHO, WRITER, Hub, caps, put, released
+from tests.test_ithildin import (
+    COMMIT,
+    HALT,
+    NAME,
+    NOW,
+    PROMOTED,
+    WHO,
+    WRITER,
+    Hub,
+    caps,
+    fired,
+    promoted,
+    put,
+    released,
+)
 
 SWITCH = kill_switch_key(NAME)
 CHAN = "drill_rest"
@@ -3046,3 +3060,65 @@ def test_a_clear_whose_write_and_reread_get_no_answer_never_says_it_deleted() ->
     assert (code, err) == (ithildin.DONE, "")
     assert "the clear's delete of accounts/shadow1/switch.json landed" in out
     assert set(body(store)) == {"other"}
+
+
+# Each clear on paper, whose bucket holds a promotion record and no deploy record
+
+
+PAPER1 = "paper1"
+
+
+def _halt(store: Memory) -> tuple[str, ...]:
+    put(store, f"accounts/{PAPER1}/halts/{HALT}.json", b'{"halt":{"unstored":[]}}')
+    return ("halt", "clear", "--account", PAPER1, HALT, "--reason", "looked")
+
+
+def _stop(store: Memory) -> tuple[str, ...]:
+    fired(store, name=PAPER1)
+    return ("stop", "clear", "--account", PAPER1, "--fired", "2", "--reason", "confirmed")
+
+
+def _switch(store: Memory) -> tuple[str, ...]:
+    pull = ("switch", "pull", "--account", PAPER1, "--name", "drill-a", "--reason", "drill")
+    code, _, err = run(store, *pull, hub=Hub(holds={COMMIT: False, PROMOTED: True}))
+    # The `no_wait` fixture runs paper as if it built no broker, so the pull owes no wait.
+    assert (code, err) == (ithildin.DONE, "")
+    assert type(persons(store, PAPER1)[-1]) is SwitchPullNamedEntry
+    return ("switch", "clear", "--account", PAPER1, "--name", "drill-a", "--reason", "over")
+
+
+def _on(store: Memory) -> tuple[str, ...]:
+    off = ("strategy", "off", "--account", PAPER1, "--strategy", CHAN)
+    code, _, err = run(store, *off, hub=Hub(holds={COMMIT: False, PROMOTED: True}))
+    assert (code, err) == (ithildin.DONE, "")
+    assert type(persons(store, PAPER1)[-1]) is StrategyOffEntry
+    return ("strategy", "on", "--account", PAPER1, "--strategy", CHAN, "--reason", "checked")
+
+
+@pytest.mark.parametrize(
+    ("stand", "cleared"),
+    [
+        (_halt, "ClearEntry"),
+        (_stop, "StopClearedEntry"),
+        (_switch, "SwitchClearNamedEntry"),
+        (_on, "StrategyOnEntry"),
+    ],
+)
+def test_each_clear_on_paper_reads_the_promotion_records_commit_and_journals(
+    stand, cleared: str
+) -> None:
+    store = Memory()
+    promoted(store)
+    put(store, f"accounts/{PAPER1}/caps.json", caps(name=PAPER1))
+    if stand is not _stop:
+        journal = Journal(store, PAPER1, WRITER)
+        journal.record(journal.view(), opening(account=PAPER1), NOW)
+    argv = stand(store)
+    before = len(persons(store, PAPER1))
+    hub = Hub(holds={COMMIT: False, PROMOTED: True})
+    code, out, err = run(store, *argv, hub=hub)
+    assert (code, err) == (ithildin.DONE, ""), out
+    assert not [k for k in store.blobs if k.startswith("release/deploys/")]
+    assert "compare 1111" in hub.asked
+    made = persons(store, PAPER1)
+    assert len(made) == before + 1 and type(made[-1]).__name__ == cleared
