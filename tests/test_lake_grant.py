@@ -49,25 +49,37 @@ def _each(value: str | list[str] | None) -> list[str]:
     return [value] if isinstance(value, str) else list(value or [])
 
 
-def _s3(action: str) -> bool:
-    """Whether an action is an S3 action or a wildcard that reaches one, such as `*`."""
-    return action.lower().startswith("s3:") or _like(action.lower(), "s3:x")
+def _may_be_s3(action: str) -> bool:
+    """Whether an action is an S3 action, or carries a wildcard that could reach one."""
+    action = action.lower()
+    return action.startswith("s3:") or "*" in action or "?" in action
 
 
-def _bucket(resource: str) -> bool:
-    """Whether a resource names the lake's bucket or a key in it, or a wildcard reaches them."""
-    return resource.startswith(BUCKET) or _like(resource, BUCKET + "/x")
+def _may_reach_the_lake(resource: str) -> bool:
+    """Whether a resource names the lake's bucket, or carries a wildcard that could reach it.
+
+    An S3 resource reaches the bucket through its bucket name, the part before the first
+    slash, so a wildcard there, or the lake's own name, counts whatever the key says. Any
+    other resource with a wildcard counts too, since `*` can stand for an S3 ARN.
+    """
+    resource = resource.lower()
+    if resource.startswith("arn:aws:s3:::"):
+        name = resource.removeprefix("arn:aws:s3:::").split("/", 1)[0]
+        return name == BUCKET.removeprefix("arn:aws:s3:::") or "*" in name or "?" in name
+    return "*" in resource or "?" in resource
+
+
+def _reaches_the_lake(statement: dict) -> bool:
+    return (
+        statement["Effect"] == "Allow"
+        and any(_may_be_s3(a) for a in _each(statement.get("Action")))
+        and any(_may_reach_the_lake(r) for r in _each(statement.get("Resource")))
+    )
 
 
 def _on_the_lake(environment: str) -> list[dict]:
-    """Every statement that allows any S3 action on marketlake's bucket, under whatever Sid."""
-    return [
-        s
-        for s in _statements(environment)
-        if s["Effect"] == "Allow"
-        and any(_s3(a) for a in _each(s.get("Action")))
-        and any(_bucket(r) for r in _each(s.get("Resource")))
-    ]
+    """Every statement that could allow an S3 action on marketlake's bucket, under any Sid."""
+    return [s for s in _statements(environment) if _reaches_the_lake(s)]
 
 
 def _listed(environment: str) -> list[str]:
@@ -102,6 +114,34 @@ def test_no_statement_under_another_name_grants_more_of_the_live_prefix(environm
         granted += statement.get("Condition", {}).get("StringLike", {}).get("s3:prefix", [])
     assert sorted(p for p in granted if p.startswith(LIVE)) == [MARKETLAKE_LIVE_GRANT] * 2
     assert {s["Sid"] for s in _on_the_lake(environment)} == {"ReadTheLake", "ListTheLake"}
+
+
+def _allow(action: str, resource: str) -> dict:
+    return {"Effect": "Allow", "Action": action, "Resource": resource}
+
+
+@pytest.mark.parametrize(
+    ("statement", "counts"),
+    [
+        (_allow("s3:GetObject", f"{BUCKET}/lake-live/*"), True),
+        (_allow("s3:GetObject", "arn:aws:s3:::*/lake-live/*"), True),
+        (_allow("s3:ListBucket", "arn:aws:s3:::*-lake"), True),
+        (_allow("s3:ListBucket", "arn:aws:s3:::example-lak?"), True),
+        (_allow("s3:ListBucketVersions", BUCKET), True),
+        (_allow("S3:GetObject", f"{BUCKET}/other/*"), True),
+        (_allow("s3:Get*", "arn:aws:s3:::example-*"), True),
+        (_allow("s*:GetObject", f"{BUCKET}/x"), True),
+        (_allow("*:GetObject", f"{BUCKET}/x"), True),
+        (_allow("*", "*"), True),
+        (_allow("s3:*", "arn:aws:s3:::*"), True),
+        ({"Effect": "Deny", "Action": "s3:*", "Resource": "*"}, False),
+        (_allow("sqs:ReceiveMessage", "arn:aws:sqs:us-east-1:000000000000:q"), False),
+        (_allow("s3:GetObject", "arn:aws:s3:::ithildin-runtime-shadow/runs/*"), False),
+        (_allow("s3:ListBucket", "arn:aws:s3:::example-lake-other"), False),
+    ],
+)
+def test_the_check_counts_every_statement_that_could_reach_the_lake(statement, counts) -> None:
+    assert _reaches_the_lake(statement) is counts
 
 
 @pytest.mark.parametrize("environment", ["shadow", "paper"])
