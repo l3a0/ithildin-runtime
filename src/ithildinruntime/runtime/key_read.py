@@ -64,9 +64,9 @@ characters, and answers `ValidationError` to one, as it did to the AWS managed
 policy of shadow's `AWSServiceRoleForSupport` on 2026-12-14. So a document over
 that limit goes to it as one document per statement, all in the same call, and
 the simulator combines them as IAM combines a principal's policies, which is
-how it combines the statements of one. A statement still over the limit is not
-sent, and the principal fails, because leaving it out would read its grants as
-refusals.
+how it combines the statements of one. A statement still over the limit, or a
+document over it with no statements, is not sent, and the principal fails,
+because leaving it out would read its grants as refusals.
 
 Each read sends `WithDecryption` false. AWS decides whether a request is
 authorized before the service acts on it, so a session refused a read answers

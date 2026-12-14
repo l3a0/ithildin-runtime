@@ -32,7 +32,9 @@ one overall answer for each action over all the resources one call names.
    condition removed, and only the denies that carry none. No missing value can
    grant more than that reading. Where it refuses every read the principal must
    not make and lacks no value on one, the principal holds, and its line names
-   the values. Otherwise it fails.
+   the values. Otherwise it fails. A widest document over `SimulateCustomPolicy`'s
+   limit goes as one document per statement, by `key_read.inputs`, and one that
+   cannot be split below it fails the principal.
 
 It prints one line for each role and user, starting `held` or `FAILED`, then
 `held: every IAM user is simulated: <n> listed`. It ends with 0 only where every

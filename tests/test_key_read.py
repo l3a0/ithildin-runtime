@@ -516,6 +516,8 @@ class Evaluating:
     It answers `ValidationError` to any document over `POLICY_LIMIT`, as the simulator
     did to the Support role's on shadow on 2026-12-14. Otherwise an explicit deny in
     any statement of any document wins, then an allow in any, then an implicit deny.
+    It reads only `Effect` and a list `Action`, which every test here keeps to, and
+    ignores `Resource`, `NotAction` and `Condition`.
     """
 
     def __init__(self, documents) -> None:
@@ -547,6 +549,23 @@ def test_a_policy_within_the_limit_goes_to_the_simulator_whole() -> None:
     assert key_read.inputs([document]) == [json.dumps(document)]
 
 
+def test_the_limit_is_the_one_aws_publishes() -> None:
+    # SimulateCustomPolicy's API reference: each PolicyInputList member is at most 131072 long.
+    assert key_read.POLICY_LIMIT == 131_072
+
+
+def test_a_statement_exactly_at_the_limit_is_sent_and_one_past_it_raises() -> None:
+    padded = {**_statement(60_000), "Sid": ""}
+    document = _support(_statement(60_000), padded)
+    piece = {"Version": "2012-10-17", "Statement": [padded]}
+    padded["Sid"] = "x" * (key_read.POLICY_LIMIT - len(json.dumps(piece)))
+    assert len(json.dumps(piece)) == key_read.POLICY_LIMIT
+    assert key_read.inputs([document])[1] == json.dumps(piece)
+    padded["Sid"] += "x"
+    with pytest.raises(ValueError, match="statement over"):
+        key_read.inputs([document])
+
+
 def test_a_policy_exactly_at_the_limit_goes_whole_and_one_past_it_splits() -> None:
     document = _support(_statement(60_000), {"Sid": ""})
     document["Statement"][1]["Sid"] = "x" * (key_read.POLICY_LIMIT - len(json.dumps(document)))
@@ -569,18 +588,24 @@ def test_a_policy_over_the_limit_goes_one_statement_a_document_keeping_its_versi
 
 
 @pytest.mark.parametrize(
-    "document",
+    ("document", "said"),
     [
-        _support(_statement(10_000), _statement(key_read.POLICY_LIMIT + 1)),
-        {"Statement": _statement(key_read.POLICY_LIMIT + 1)},
-        {"Version": "2012-10-17", "Statement": "x" * key_read.POLICY_LIMIT},
-        {"Statements": [_statement(key_read.POLICY_LIMIT + 1)]},
-        ["x" * key_read.POLICY_LIMIT],
+        (_support(_statement(10_000), _statement(key_read.POLICY_LIMIT + 1)), "statement"),
+        # One statement not in a list is a statement too, and IAM allows the form.
+        ({"Statement": _statement(key_read.POLICY_LIMIT + 1)}, "statement"),
+        ({"Version": "2012-10-17", "Statement": "x" * key_read.POLICY_LIMIT}, "no statements"),
+        ({"Statements": [_statement(key_read.POLICY_LIMIT + 1)]}, "no statements"),
+        (["x" * key_read.POLICY_LIMIT], "no statements"),
     ],
 )
-def test_a_policy_over_the_limit_that_cannot_be_split_below_it_raises(document) -> None:
-    with pytest.raises(ValueError, match="simulator's limit"):
+def test_a_policy_over_the_limit_that_cannot_be_split_below_it_raises(document, said) -> None:
+    message = {
+        "statement": "a policy statement over the simulator's limit",
+        "no statements": "a policy document over the simulator's limit with no statements",
+    }[said]
+    with pytest.raises(ValueError) as raised:
         key_read.inputs([document])
+    assert str(raised.value) == message
 
 
 def test_the_support_roles_policy_over_the_limit_is_judged_and_holds() -> None:
