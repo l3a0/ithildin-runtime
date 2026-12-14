@@ -243,6 +243,27 @@ def test_the_widest_reading_is_key_reads_own() -> None:
     ]
 
 
+def test_a_widest_policy_over_the_simulators_limit_goes_one_statement_a_document() -> None:
+    # The simulator answers ValidationError to a document over its limit, as it did to
+    # the Support role's policy on shadow on 2026-12-14.
+    statements = [
+        {"Effect": "Allow", "Action": [f"ec2:DescribeThing{n:06d}" for n in range(2_600)]},
+        {"Effect": "Allow", "Action": [f"s3:GetThing{n:06d}" for n in range(3_000)]},
+    ]
+    sim = Simulator(lacking=("aws:TagKeys",), documents=[{"Statement": statements}])
+    assert check(sim).held
+    sent = [json.loads(each) for each in sim.custom[0][0]]
+    assert sent == [{"Version": "2012-10-17", "Statement": [each]} for each in statements]
+
+
+def test_a_widest_statement_over_the_simulators_limit_fails_unsent() -> None:
+    statement = {"Effect": "Allow", "Action": [f"ec2:Thing{n:06d}" for n in range(9_000)]}
+    sim = Simulator(lacking=("aws:TagKeys",), documents=[{"Statement": [statement]}])
+    line = check(sim)
+    assert (line.held, sim.custom) == (False, [])
+    assert line.found.endswith("(a policy statement over the simulator's limit)")
+
+
 def test_a_principal_with_no_policy_holds_on_a_refusal_that_lacks_values() -> None:
     sim = Simulator(lacking=("aws:TagKeys",), documents=[])
     assert check(sim).held
@@ -623,14 +644,17 @@ def test_the_runbook_runs_the_check_and_quotes_its_lines() -> None:
         "reading the broker key](#drill-reading-the-broker-key): every allow with its "
         "condition removed, and only the denies that carry none. No missing value can grant "
         "more than that. The line holds only where that reading refuses every read the "
-        "principal must not make, and lacks no value on one.\n"
+        "principal must not make, and lacks no value on one. A policy longer than the simulator"
+        " takes goes to it one statement per document, by the same rule as that drill.\n"
         "   - **A line starting `FAILED` fails the run, which ends `exit 1`.** A line that "
         "names what the role or user may read, what the VM's role may not read, or that the "
         "widest reading grants a read or still lacks a value, is a finding. A finding ends "
         "step 5, and the drill is recorded failed then, whatever a later run prints. A line "
         "that says the simulator gave no answer, `no decision on` a read, the simulation of "
         "its widest policies left out a decision, or its policies could not be read or "
-        "simulated, checked nothing for that principal, so run the step again.\n"
+        "simulated, checked nothing for that principal, so run the step again. A line whose "
+        "policies could not be read or simulated because `a policy statement over the "
+        "simulator's limit` comes back the same on every run, so it is a finding.\n"
         "   - **A line starting `unrun` checked nothing, and the run ends `exit 2`.** The "
         "line names the cause, such as an expired sign-in, a throttled listing of roles "
         "(`IamUnanswered: Throttling`) or of users (`the listing of IAM users answered "
