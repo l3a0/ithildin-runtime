@@ -1149,13 +1149,116 @@ def test_a_halted_start_whose_pull_raises_goes_on_to_its_lookups(capsys, monkeyp
         looked.append(True)
         return ()
 
-    before = len(made.alarms.sent)
+    before = len(made.alarms.alarms)
     _run_start(start, made.account, "step", Loop(), threading.Event(), True)  # type: ignore[arg-type]
     assert looked == [True]
     assert "| RuntimeError: a bug in the pull" in capsys.readouterr().err
-    (page,) = made.alarms.sent[before:]
-    assert "did not make each pull of the kill switch still owed" in page
-    assert "RuntimeError" in page and "outside-<n>" in page and "The owner's step: step" in page
+    (alarm,) = made.alarms.alarms[before:]
+    assert alarm.reason == pull_fault_page("the pull raised RuntimeError, with the traceback")
+    assert alarm.cause.startswith("execution.start-fault:outside-pull")
+
+
+def test_a_halted_start_whose_journal_store_is_down_sends_no_page_of_its_own(
+    capsys, monkeypatch
+) -> None:
+    import threading
+
+    from ithildinruntime.core import Outage
+    from ithildinruntime.runtime.execution_worker import _run_start
+
+    made, _ = owing()
+
+    def down(report) -> None:
+        raise Outage("the journal could not be read: 503")
+
+    monkeypatch.setattr(made.account, "view", down)
+
+    class Loop:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
+    before = len(made.alarms.alarms)
+    _run_start(None, made.account, "step", Loop(), threading.Event(), True)  # type: ignore[arg-type]
+    assert made.alarms.alarms[before:] == []
+    assert (
+        "execution made no pull still owed: the journal could not be read"
+        in capsys.readouterr().err
+    )
+
+
+def test_a_halted_start_whose_account_can_send_no_page_still_goes_on_to_its_lookups(
+    capsys, monkeypatch
+) -> None:
+    import threading
+
+    from ithildinruntime.runtime.execution_worker import _run_start
+
+    made, _ = owing()
+
+    def no_journal(*args: object) -> None:
+        raise Halt("the account 'x' is no alias a journal is kept under")
+
+    monkeypatch.setattr(made.account, "view", no_journal)
+    monkeypatch.setattr(made.account, "alarm", no_journal)
+    looked: list[bool] = []
+
+    class Loop:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
+    def start(ending, wait) -> tuple[str, ...]:
+        looked.append(True)
+        return ()
+
+    _run_start(start, made.account, "step", Loop(), threading.Event(), True)  # type: ignore[arg-type]
+    assert looked == [True]
+    assert "no alias a journal is kept under" in capsys.readouterr().err
+
+
+def pull_fault_page(why: str) -> str:
+    """The whole page a halted start sends where its pull still owed did not run."""
+    return (
+        f"account {ACCOUNT}: execution did not make each pull of the kill switch still owed for "
+        "an order or fill "
+        f"the platform did not send, since {why} in the host's journal, under execution's "
+        f"unit. Run `ithildin status --account {ACCOUNT}`. Each such entry pulls the switch "
+        "under its own name, `outside-<n>`, and where no `kill switch entry outside-<n>` line "
+        f"stands, run `ithildin switch pull --account {ACCOUNT} --name outside-<n>`. "
+        "The owner's step: step"
+    )
+
+
+def test_a_halted_start_whose_journal_halts_pages_and_goes_on_to_its_lookups(
+    capsys, monkeypatch
+) -> None:
+    import threading
+
+    from ithildinruntime.runtime.execution_worker import _run_start
+
+    made, _ = owing()
+
+    def halted(report) -> None:
+        raise Halt("the kind x, which the book does not read")
+
+    monkeypatch.setattr(made.account, "view", halted)
+    looked: list[bool] = []
+
+    class Loop:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
+    def start(ending, wait) -> tuple[str, ...]:
+        looked.append(True)
+        return ("a lookup failed",)
+
+    before = len(made.alarms.alarms)
+    _run_start(start, made.account, "step", Loop(), threading.Event(), True)  # type: ignore[arg-type]
+    assert looked == [True] and pulls(made) == []
+    assert "the book does not read" in capsys.readouterr().err
+    pulled, looked_up = made.alarms.alarms[before:]
+    assert pulled.reason == pull_fault_page("reading the journal halted, with the reason")
+    assert "the book does not read" not in pulled.reason
+    assert pulled.cause != looked_up.cause and looked_up.cause.startswith("execution.start-fault")
 
 
 def refusing(made: RecoverWorld):

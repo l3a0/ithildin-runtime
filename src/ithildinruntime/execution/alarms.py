@@ -218,7 +218,8 @@ PROCESS_ENDS = Kind(
 START_FAULT = Kind(
     "execution.start-fault",
     _ORDER,
-    "Execution's start met a fault looking up what an earlier session left unsettled",
+    "Execution's start met a fault looking up what an earlier session left unsettled, "
+    "or making a pull of the kill switch still owed",
     STATUS,
     Clears.BY_MODE,
 )

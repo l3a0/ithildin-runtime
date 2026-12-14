@@ -97,6 +97,7 @@ from ithildinruntime.core import (
     OrderIntent,
     OrderLookup,
     OrdersRead,
+    Outage,
     Outcome,
     PositionsRead,
     ReceivedPage,
@@ -559,34 +560,61 @@ class ExecutionWorker:
         _settle(self.account, self._name, self._owner_step)
 
 
+def _tell(words: str) -> None:
+    """Write `words` to the host's journal, and go on where the write itself fails."""
+    try:
+        sys.stderr.write(words)
+    except OSError:
+        pass
+
+
 def _pull_owed(account: Account, owner_step: str) -> None:
     """Make each pull of the kill switch still owed, where no recover or sync pass will.
 
     A pull that does not land pages on its own. No halt follows to carry its words, so
-    they go to the host's journal. Any other fault of the pull goes there too, and pages
-    as a start's fault does, and the caller goes on.
+    they go to the host's journal. A store that stopped answering has paged already.
+    Any other halt or fault of the pull goes to the host's journal too, and pages under
+    `START_FAULT` with the scope `outside-pull`, so a fault page of the start's lookups
+    that follows it is not held back behind it. The caller goes on.
     """
     try:
         words = account.pull_owed(account.view(lambda: None), lambda: None)
+    except Outage as outage:
+        words = outage.reason
     except Halt as halt:
-        words = halt.reason
+        _tell(f"execution made no pull still owed: {halt.reason.strip()}\n")
+        _pull_fault(account, "reading the journal halted, with the reason", owner_step)
+        return
     except Exception as error:
         told = "".join(traceback.format_exception(error))
-        sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
+        _tell(textwrap.indent(told, "| ", lambda line: True))
+        _pull_fault(account, f"the pull raised {error_name(error)}, with the traceback", owner_step)
+        return
+    if words:
+        _tell(f"execution made no pull still owed: {words.strip()}\n")
+
+
+def _pull_fault(account: Account, why: str, owner_step: str) -> None:
+    """Page that the pull of each kill switch still owed did not run, under its own cause."""
+    alias = account.alias
+    try:
         account.alarm(
             START_FAULT(
                 f"execution did not make each pull of the kill switch still owed for an "
-                f"order or fill the platform did not send, since the pull raised "
-                f"{error_name(error)}, whose traceback is in the host's journal, under "
-                "execution's unit. `ithildin status` shows whether the switch stands, and "
-                "each such entry pulls it under its own name, `outside-<n>`. "
-                f"The owner's step: {owner_step}"
+                f"order or fill the platform did not send, since {why} in the host's "
+                f"journal, under execution's unit. Run `ithildin status --account {alias}`. "
+                "Each such entry pulls the switch under its own name, `outside-<n>`, and "
+                f"where no `kill switch entry outside-<n>` line stands, run "
+                f"{pull_step(alias, 'outside-<n>')}. "
+                f"The owner's step: {owner_step}",
+                scope="outside-pull",
             ),
             lambda: None,
         )
-        return
-    if words:
-        sys.stderr.write(f"execution made no pull still owed: {words.strip()}\n")
+    except Halt:
+        # An account with no journal can send no page. `_pull_owed` has already written
+        # its halt to the host's journal, and the start's lookups still run.
+        pass
 
 
 def _run_start(
