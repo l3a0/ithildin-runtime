@@ -33,12 +33,12 @@ stops it nor loses what it found:
    whatever else the read says: an id that either read holds twice, or rows a
    read cut short kept that are not the first rows of the other read. The
    second can also be a row booked between the two reads, and its line says
-   so. Otherwise a read cut short,
-   by the call's deadline or its size limit, leaves its list unmeasured and
-   fails the step. The list's line then names how many rows each read kept
-   and a `--page` of at most 100 to rerun with. It names none where the whole
-   read was cut short, since the list's length is then unknown, or where the
-   list holds one row or none, which no page measures.
+   so. Otherwise a read cut short, by the call's deadline, its size limit or
+   the run's own request budget, leaves its list unmeasured and fails the
+   step. The list's line then names how many rows each read kept and a
+   `--page` of at most 100 to rerun with. It names none where the whole read
+   was cut short, since the list's length is then unknown, or where the list
+   holds one row or none, which no page measures.
 4. **`release`** ends a run that left no record of its end, once each of its
    orders is settled. It looks each order a crash left unsettled up, through
    `OrderPath.settle`, which sends nothing, and journals the end once however
@@ -125,6 +125,9 @@ def _built(out: Any) -> tuple[Suite, Any]:
     import threading
     import time
 
+    from ithildinruntime.core.budget import SUITE, Budget, Share
+    from ithildinruntime.execution.alarms import BUDGET_NEAR, RATE_LIMITED
+
     from .entry import RETRY, parts_for
     from .execution_worker import paper_brokers
     from .settings import read_settings
@@ -158,11 +161,21 @@ def _built(out: Any) -> tuple[Suite, Any]:
         account.alarm(alarm, _quiet)
 
     key = parts.key
+    # The run's own share of the account's requests, in one bucket its cancels draw on too.
+    budget = Budget(
+        clock,
+        Share(SUITE, 0),
+        process="the contract-suite run",
+        pause=time.sleep,
+        alarm=alarm,
+        near=BUDGET_NEAR,
+        refused=RATE_LIMITED,
+    )
     suite = Suite(
         mode=worker.mode,
         account=account,
-        brokers=paper_brokers(worker.account, clock, key, alarm),
-        paged=lambda page: paper_brokers(worker.account, clock, key, alarm, page)(
+        brokers=paper_brokers(worker.account, clock, key, alarm, budget=budget),
+        paged=lambda page: paper_brokers(worker.account, clock, key, alarm, page, budget=budget)(
             datetime.now(UTC)
         ),
         storage=worker.storage,
