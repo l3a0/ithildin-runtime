@@ -315,7 +315,7 @@ ROWS = [
     ("vm", "s3:GetObject", obj(keys.plan_key(DEPLOYMENT, RUN)), True),
     ("vm", "s3:GetObject", obj(keys.journal_entry_key(ACCOUNT, 7)), False),
     # The host's failure handler creates a run's halt and its restart cap records, as
-    # host/ithildin_host.py's restart_cap does, and puts nothing else under a run.
+    # host/ithildin_host.py's restart_cap does, and puts nothing else.
     ("vm", "s3:PutObject", obj(keys.run_halt_key(DEPLOYMENT, RUN)), True),
     ("vm", "s3:PutObject", obj(keys.run_cap_key(DEPLOYMENT, RUN, "alpha")), True),
     ("vm", "s3:PutObject", obj(keys.run_cap_key(DEPLOYMENT, RUN, "supervisor")), True),
@@ -328,6 +328,41 @@ ROWS = [
     ("vm", "s3:PutObject", obj(keys.journal_entry_key(ACCOUNT, 7)), False),
     ("vm", "s3:DeleteObject", obj(keys.run_halt_key(DEPLOYMENT, RUN)), False),
     ("vm", "s3:DeleteObject", obj(keys.run_cap_key(DEPLOYMENT, RUN, "alpha")), False),
+    # A halt deeper under the run, and a cap record that is not JSON, stay out of reach.
+    (
+        "vm",
+        "s3:PutObject",
+        obj(keys.run_halt_key(DEPLOYMENT, RUN).replace("/halt.json", "/data/halt.json")),
+        False,
+    ),
+    (
+        "vm",
+        "s3:PutObject",
+        obj(keys.run_cap_key(DEPLOYMENT, RUN, "alpha").removesuffix(".json")),
+        False,
+    ),
+    *[
+        ("vm", "s3:PutObject", obj(key), False)
+        for key in (
+            keys.supervisor_start_key(DEPLOYMENT, RUN, "boot1", 1),
+            keys.comparison_key(DEPLOYMENT, RUN),
+            keys.drill_faults_key(DEPLOYMENT, RUN),
+            keys.drill_move_key(DEPLOYMENT, RUN),
+        )
+    ],
+    ("vm", "s3:PutObjectAcl", obj(keys.run_halt_key(DEPLOYMENT, RUN)), False),
+    ("vm", "s3:PutObjectRetention", obj(keys.run_halt_key(DEPLOYMENT, RUN)), False),
+    ("vm", "s3:DeleteObjectVersion", obj(keys.run_halt_key(DEPLOYMENT, RUN)), False),
+    # Nor may it write or delete the kill switch, a fired loss stop or a strategy's off switch.
+    *[
+        ("vm", action, obj(key), False)
+        for action in ("s3:PutObject", "s3:DeleteObject")
+        for key in (
+            keys.kill_switch_key(ACCOUNT),
+            keys.loss_stop_key(ACCOUNT),
+            keys.off_switch_key(ACCOUNT, "chan_bollinger"),
+        )
+    ],
     # Nothing deletes a blob in shadow's bucket.
     *[
         (role, "s3:DeleteObject", obj(keys.journal_entry_key(ACCOUNT, 7)), False)

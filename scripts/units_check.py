@@ -70,10 +70,11 @@ Then it checks, in order, and stops at the first that fails.
     run's halt and the cap's record, and pages that trading halts.
 13. The supervisor, whose one instance is the whole component, is crashed until its
     unit stays down. With no instance running the handler stores the run's halt.
-14. The supervisor is started again, with step 13's halt taken away, and a person's
-    `systemctl stop` of it during the session ends it on 7. Its unit restarts on 7 only
-    after a SIGTERM from outside systemd, so the handler reads it as down, stores the
-    run's halt and a cap record whose last exit is 7, and pages once that trading halts.
+14. The supervisor is started again, with step 13's halt taken away. Once it stores its
+    start record, a person's `systemctl stop` of it during the session ends it on 7. Its
+    unit restarts on 7 only after a SIGTERM from outside systemd, so the handler reads it
+    as down, stores the run's halt and a cap record whose last exit is 7, and pages once
+    that trading halts.
 
 Usage: sudo python3 scripts/units_check.py
 """
@@ -651,13 +652,29 @@ def a_persons_stop_of_the_supervisor_halts_the_run(push: PushServer) -> None:
     counted(paged, 0)
     # Step 13's halt, its cap record and the record that holds back a second halt in this
     # run are taken away, so this step shows the stop's own.
-    halt_of().unlink()
-    cap_record("supervisor").unlink()
-    (RUN / "host" / "alarms" / "cap-supervisor.json").unlink()
+    for path in (
+        halt_of(),
+        cap_record("supervisor"),
+        RUN / "host" / "alarms" / "cap-supervisor.json",
+    ):
+        if not path.exists():
+            raise CheckFailed(f"step 13 left no {path}")
+        path.unlink()
     unit, container = "ithildin-supervisor.service", "ithildin-supervisor"
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    starts = STORE / "runs" / "ci" / the_run() / "starts" / boot
+    known = len(list(starts.glob("*.json")))
     sh("systemctl", "reset-failed", unit)
     sh("systemctl", "start", unit)
-    wait("the supervisor to run again", lambda: active(unit) and running(container), 90)
+    # The supervisor sets its SIGTERM handling before it records its start, so a stop sent
+    # once the new record is stored ends it on 7 rather than by the signal's default.
+    wait(
+        "the restarted supervisor's start record",
+        lambda: len(list(starts.glob("*.json"))) > known and active(unit) and running(container),
+        90,
+    )
+    # The handler names the run from this boot's release file, and counts only while the
+    # session's target is active.
     if not active("ithildin.target") or not (RUN / "release" / "release").exists():
         raise CheckFailed("the session's target or this boot's release file is gone")
     before, said = len(push.pages), len(handler_said())
