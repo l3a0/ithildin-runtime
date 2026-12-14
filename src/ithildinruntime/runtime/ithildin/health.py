@@ -325,6 +325,17 @@ def _newest_run(read: _Reader, account: Account, now: datetime) -> Json | None:
                 }
             cells.setdefault(decision, {})[stage] = cell
     monitoring = results.get(MONITORING_STAGE, {})
+    stages = sorted(results)
+    shown = [
+        {
+            "at": iso(_decision_time(d)),
+            "cells": cells.get(d, {}),
+            "status": _status(read, account, run, d, monitoring.get(d)),
+        }
+        for d in decisions
+    ]
+    for decision in shown:
+        decision["worst"] = _worst(stages, decision)
     return {
         "name": run,
         # Whether `ithildin halt explain` with no id reads this run, which it does from
@@ -345,16 +356,33 @@ def _newest_run(read: _Reader, account: Account, now: datetime) -> Json | None:
         ],
         "releases": _releases(read, account, run, keys),
         "plan": plan_key(account.deployment, run) in keys,
-        "stages": sorted(results),
-        "decisions": [
-            {
-                "at": iso(_decision_time(d)),
-                "cells": cells.get(d, {}),
-                "status": _status(read, account, run, d, monitoring.get(d)),
-            }
-            for d in decisions
+        "stages": stages,
+        "decisions": shown,
+        "counts": [
+            {"state": state, "count": n}
+            for state in _WORST
+            if (n := sum(d["worst"] == state for d in shown))
         ],
     }
+
+
+# A decision's states, worst first: a halt, a result or status not read, one not stored yet,
+# and stored.
+_WORST = ("halt", "unread", "wait", "ok")
+
+
+def _worst(stages: list[str], decision: Json) -> str:
+    """The worst of a decision's stage results and monitoring's status of it.
+
+    A stage with no result, and a status not stored yet, read as not finished. A state outside
+    `_WORST` reads as not read, so a state added later never reads as stored.
+    """
+    cells = decision["cells"]
+    status = decision["status"]["state"]
+    states = [cells[s]["state"] if s in cells else "wait" for s in stages]
+    states.append("wait" if status == "none" else status)
+    known = {s if s in _WORST else "unread" for s in states}
+    return next(w for w in _WORST if w in known)
 
 
 def _status(read: _Reader, account: Account, run: str, decision: str, result: str | None) -> Json:
@@ -573,18 +601,27 @@ def _newest_halted(run: Json | None) -> Json | None:
     if run is None or not run["decisions"]:
         return None
     newest = run["decisions"][-1]
+    # Whether it halted is the same judgement the run panel draws, from `_worst`.
+    if newest["worst"] != "halt":
+        return None
     halted = [stage for stage, cell in sorted(newest["cells"].items()) if cell["state"] == "halt"]
     if newest["status"]["state"] == "halt":
         halted = sorted(set(halted) | set(newest["status"]["halted"]))
-    if not halted:
-        return None
-    cell = next((newest["cells"][s] for s in halted if s in newest["cells"]), None)
+    # The reason and command come from a stage whose own result halted. Monitoring's status can
+    # name a stage whose result now reads otherwise, such as one this read could not read.
+    cells = newest["cells"]
+    cell = next((cells[s] for s in halted if cells.get(s, {}).get("state") == "halt"), None)
     return {
         "at": newest["at"],
         "stages": halted,
         "reason": None if cell is None else cell["reason"],
         "command": None if cell is None else cell["command"],
     }
+
+
+def _where(halted: Json) -> str:
+    """Where the newest decision halted: its stages, or that monitoring's status names none."""
+    return ", ".join(halted["stages"]) or "a stage monitoring's status of it does not name"
 
 
 def _verdict(shown: Mapping[str, Any]) -> Json:
@@ -607,7 +644,7 @@ def _verdict(shown: Mapping[str, Any]) -> Json:
     if halted is not None:
         return {
             "state": "warn",
-            "words": f"The newest decision halted at {', '.join(halted['stages'])}",
+            "words": f"The newest decision halted at {_where(halted)}",
         }
     if shown["silent"] is not None:
         return {"state": "warn", "words": shown["silent"]}
@@ -689,7 +726,7 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
             halt.append(_need(what, explain, cap["at"]))
     halted = _newest_halted(run)
     if halted is not None:
-        what = f"The newest decision halted at {', '.join(halted['stages'])}"
+        what = f"The newest decision halted at {_where(halted)}"
         if halted["reason"] is not None:
             what += f": {halted['reason']}"
         warn.append(_need(what, halted["command"], halted["at"]))
