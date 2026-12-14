@@ -205,7 +205,7 @@ def test_7_drill_rests_busiest_minute_fits_an_instances_share_and_pages_at_three
     assert "That is 21 requests on paper against its 20 a minute at three instances" in text
     assert "and 20 on shadow" in text
     assert "above that minute's 21, so no page fires" in text
-    assert "That minute passes 15, 75% of the orders bucket's 20" in text
+    assert "The busiest minute passes 15, 75% of the orders bucket's 20" in text
     assert "the orders bucket's 30 puts the page at 22.5" in text
     assert "A fourth instance would bring the sum to 156" in text
 
