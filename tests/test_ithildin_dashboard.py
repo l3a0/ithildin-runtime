@@ -1224,6 +1224,8 @@ def test_each_tab_icon_is_served_with_the_token_and_its_own_bytes(
         assert answer.read() == (dashboard._PAGE / name).read_bytes()
     page = ask(port, f"/?t={token}").read().decode()
     assert f'<link rel="icon" href="icon.ico?t={token}" id="icon">' in page
+    # The title is plain until the first reading arrives.
+    assert f"<title>{TITLE}</title>" in page
 
 
 def test_the_plain_tab_icon_is_the_build_boards() -> None:
@@ -1237,9 +1239,9 @@ def _frames(data: bytes) -> dict[int, list[bytes]]:
     """Each frame of an icon file, by size, as rows of RGBA bytes, read with the standard library.
 
     The script writes each frame as an 8-bit RGBA PNG, which is all this reads. A filter byte
-    outside PNG's five refuses. No pixel the tests read depends on the Average or Paeth branch,
-    so a fault there would pass them. Every pixel of the committed icons matched Pillow's reading
-    when this was written.
+    outside PNG's five refuses, though no committed icon holds one, so no test reaches that. No
+    pixel the tests read depends on the Average or Paeth branch, so a fault there would pass
+    them. Every pixel of the committed icons matched Pillow's reading when this was written.
     """
     out: dict[int, list[bytes]] = {}
     assert data[:4] == b"\x00\x00\x01\x00"
@@ -1306,7 +1308,8 @@ def test_each_committed_icons_dot_is_the_colour_the_page_gives_its_verdict_in_da
 
 
 # What the page script picks for the tab, run under Node with the page's own app.js. Each case
-# hands mark() a reading and records the icon's address and the title it set.
+# sets a reading, or what a refresh's fetch answers, runs one of the page's entry points, and
+# records the icon's address and the title.
 _HARNESS = r"""
 const vm = require('vm'), fs = require('fs');
 const src = fs.readFileSync(process.argv[1], 'utf8');
@@ -1396,6 +1399,11 @@ def test_the_tab_shows_the_worst_verdict_across_every_environment() -> None:
             "old": False,
             "via": "mark, then refresh",
         },
+        "a failed refresh on a stale reading marks the tab": {
+            "data": _reading("unopened", None, read_at="2000-01-01T00:00:00Z"),
+            "old": False,
+            "via": "refresh",
+        },
         "a refresh that answers marks the tab": {
             "data": None,
             "old": False,
@@ -1425,6 +1433,10 @@ def test_the_tab_shows_the_worst_verdict_across_every_environment() -> None:
         "a reading turning stale marks the tab": ("icon-warn.ico", f"Needs a look · {TITLE}"),
         "a first refresh that failed": ("icon.ico", f"Not read · {TITLE}"),
         "a later refresh that failed keeps the verdict": ("icon-ok.ico", f"Healthy · {TITLE}"),
+        "a failed refresh on a stale reading marks the tab": (
+            "icon-warn.ico",
+            f"Needs a look · {TITLE}",
+        ),
         "a refresh that answers marks the tab": ("icon-warn.ico", f"Needs a look · {TITLE}"),
     }
     assert got == {k: {"href": f + token, "title": t} for k, (f, t) in expected.items()}

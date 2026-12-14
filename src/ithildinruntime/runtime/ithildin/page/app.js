@@ -57,8 +57,9 @@ function tabs(current) {
 // The browser tab's icon carries a dot in the colour of the worst verdict across every
 // environment, so a person sees it from another tab. Until a reading arrives, and where the
 // tool's table names no account in any environment, it is the board's icon unchanged. An
-// icon is a file the server sends, so once the server stops the icon stays as last drawn,
-// and the title, which needs no server, carries the verdict too.
+// icon is a file the server sends, so once the server stops the page cannot load another and
+// the icon may stay as last drawn, while the title, which needs no server, carries the verdict
+// too.
 const ICONS = {ok: 'icon-ok.ico', warn: 'icon-warn.ico', halt: 'icon-halt.ico', off: 'icon.ico'};
 const TITLE = 'Ithildin Environment Health';
 function mark() {
