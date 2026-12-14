@@ -50,7 +50,8 @@ HALT_UNSTORED = Kind(
 HALT_DROPPED = Kind(
     "loop.halt-dropped",
     _OPERATIONS,
-    "A halt a worker held was answered by S3 and not stored",
+    "A halt a worker held was answered by S3 and not stored, or a halt it stored at once "
+    "found another result at its key",
     EXPLAIN,
     Clears.BY_MODE,
 )

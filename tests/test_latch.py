@@ -725,7 +725,7 @@ def test_a_completion_that_raises_is_named_and_stops_nothing_else() -> None:
     account = world.account()
     latch = account._shared.latch
 
-    def broken(report):  # type: ignore[no-untyped-def]
+    def broken(report, *_):  # type: ignore[no-untyped-def]
         raise RuntimeError("x")
 
     latch._complete = broken  # type: ignore[method-assign]
@@ -940,3 +940,84 @@ def test_a_stop_blob_read_that_raises_any_error_reads_as_unreadable() -> None:
         raise error
 
     assert read_stop(Latched(), read) == (StopState.UNREADABLE, error)
+
+
+# Every exit that holds a firing has tried its blob, #638
+
+
+def _record_raising(latch, error: Exception) -> None:  # type: ignore[no-untyped-def]
+    """Make every journal write of `latch` raise `error`, as a store or journal fault would."""
+
+    def raising(*_: object, **__: object) -> object:
+        raise error
+
+    latch._journal.record = raising
+
+
+def test_a_firing_whose_numbers_other_writers_take_every_pass_still_tries_its_blob() -> None:
+    from ithildinruntime.journal import NumberTaken
+
+    world = World()
+    account = world.account()
+    latch, storage = account._shared.latch, account._shared.storage
+    _record_raising(latch, NumberTaken(ACCOUNT, 1))
+    added = fire_in(world, account)
+    assert "other writers took its numbers 8 times in a row" in added
+    assert latch.held() and KEY in world.store.blobs
+    assert blob(world).firing == latch.held()[0].firing
+    # A halt raised now names nothing held, since the blob is stored.
+    assert storage.unstored() == ()
+
+
+def test_a_firing_whose_numbers_are_taken_while_s3_refuses_its_blob_names_it_held() -> None:
+    from ithildinruntime.journal import NumberTaken
+
+    world = World()
+    account = world.account()
+    latch, storage = account._shared.latch, account._shared.storage
+    _record_raising(latch, NumberTaken(ACCOUNT, 1))
+    world.store.refuse(("create", KEY))
+    added = fire_in(world, account)
+    assert f"{KEY} was not stored, and is held" in added
+    assert [ref.key for ref in storage.unstored()] == [KEY]
+
+
+def test_a_firing_whose_completion_raises_in_fire_still_tries_its_blob() -> None:
+    world = World()
+    account = world.account()
+    latch, storage = account._shared.latch, account._shared.storage
+    _record_raising(latch, RuntimeError("a fault no store answer names"))
+    world.store.refuse(("create", KEY))
+    added = fire_in(world, account)
+    assert "completing it raised RuntimeError" in added
+    # What the completion tried before it raised stays named for the person reading the halt.
+    assert f"{KEY} was not stored, and is held" in added
+    assert latch.held() and [ref.key for ref in storage.unstored()] == [KEY]
+
+
+def test_a_settle_whose_completion_raises_still_tries_the_held_firings_blob() -> None:
+    world = World()
+    account = world.account()
+    latch, storage = account._shared.latch, account._shared.storage
+    latch._pending.append(fired())
+    _record_raising(latch, RuntimeError("a fault no store answer names"))
+    world.store.refuse(("create", KEY))
+    with pytest.raises(RuntimeError, match="a fault no store answer names"):
+        latch.complete(world.report)
+    assert [ref.key for ref in storage.unstored()] == [KEY]
+
+
+def test_a_completion_that_raises_with_no_firing_held_tries_no_blob() -> None:
+    world = World()
+    account = world.account()
+    latch = account._shared.latch
+    world.record(fired())
+    world.store.refuse(("head", KEY))
+
+    def broken(*_: object, **__: object) -> object:
+        raise RuntimeError("x")
+
+    latch._tag = broken
+    with pytest.raises(RuntimeError):
+        latch.complete(world.report)
+    assert KEY not in world.store.blobs and account._shared.storage.unstored() == ()
