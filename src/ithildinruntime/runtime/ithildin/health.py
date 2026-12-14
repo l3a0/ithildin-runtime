@@ -766,7 +766,12 @@ def _tiles(shown: Mapping[str, Any]) -> Json:
         "drills_held": None
         if _pin_digest(shown) is None
         else sum(1 for d in shown["drills"]["items"] if d["held"] and d["on_pin"]),
-        # What that count is out of: the drills with a record of this deployment.
+        # Drills whose newest record held on another release. A gate does not count them,
+        # since it counts a drill only on the release it reads, yet each one held when it ran.
+        "drills_other": None
+        if _pin_digest(shown) is None
+        else sum(1 for d in shown["drills"]["items"] if d["held"] and d["on_pin"] is False),
+        # What drills_held is out of: the drills with a record of this deployment.
         "drills_total": len(shown["drills"]["items"]),
     }
 
