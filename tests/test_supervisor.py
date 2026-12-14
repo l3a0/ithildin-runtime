@@ -504,6 +504,26 @@ def test_the_stop_waits_for_a_loss_stop_a_halt_names_until_storage_holds_it(worl
     assert world.alarms() == []
 
 
+def test_a_stall_gives_each_stages_own_command_for_the_halt_naming_a_blob(world: World) -> None:
+    """#638: a stage other than the send names its own result in the command it prints."""
+    world.opened()
+    world.ran()
+    key, firing, halt = _unstored_firing(world)
+    stage = STAGES[0]
+    assert stage != "execution/send"
+    world.results(stages=[s for s in STAGES if s != stage])
+    world.result(TODAY.isoformat(), DECIDED[TODAY], stage, halt)
+    world.timer.at = CLOSE
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    (alarm,) = world.alarms()
+    shows = (
+        f"`ithildin halt explain --account {ACCOUNT} "
+        f"{DEPLOYMENT}/{TODAY}/20261002T194000Z/{stage}` shows"
+    )
+    assert f"{key} with SHA-256 {sha256_of(firing)}" in alarm and shows in alarm
+
+
 @pytest.mark.parametrize("stored", [None, b'{"firing": "another writer"}'], ids=["none", "other"])
 def test_a_named_blob_still_not_held_an_hour_after_the_close_stalls_naming_it(
     world: World, stored: bytes | None
@@ -522,6 +542,12 @@ def test_a_named_blob_still_not_held_an_hour_after_the_close_stalls_naming_it(
     (alarm,) = world.alarms()
     assert f"{key} with SHA-256 {sha256_of(firing)}" in alarm
     assert "which the halt of execution/send at 2026-10-02T19:40Z names" in alarm
+    # #638: the stall gives the command that shows the halt, by its account and its id.
+    shows = (
+        f"`ithildin halt explain --account {ACCOUNT} "
+        f"{DEPLOYMENT}/{TODAY}/20261002T194000Z/execution/send` shows"
+    )
+    assert shows in alarm
     assert "every blob a stored halt names" in alarm
     assert "has no result for" not in alarm
 
@@ -643,6 +669,11 @@ def test_a_waiting_instances_halt_that_lands_after_its_send_result_was_read_stil
     assert (
         "which the halt the instance waiting on execution/send at 2026-10-02T19:40Z stored" in alarm
     )
+    shows = (
+        f"`ithildin halt explain --account {ACCOUNT} "
+        f"{DEPLOYMENT}/{TODAY}/20261002T194000Z/execution/send/wait-halt` shows"
+    )
+    assert shows in alarm
     assert "has no result for" not in alarm
 
 
@@ -687,6 +718,13 @@ def test_a_waiting_instances_halt_that_never_reads_stalls_naming_it(world: World
         f"stored a halt, which cannot be read: {key} holds no decision result the codec reads"
         in alarm
     ), alarm
+    # #638: the page gives the command that reads it, by the id `halt explain` takes.
+    shows = (
+        f"`ithildin halt explain --account {ACCOUNT} "
+        f"{DEPLOYMENT}/{TODAY}/20261002T194000Z/execution/send/wait-halt` reads it again, "
+        "and fails the same way where its bytes are not a halt"
+    )
+    assert shows in alarm
 
 
 def test_a_restart_stalls_on_an_unreadable_waiting_halt_and_stores_the_stop_once_it_is_gone(

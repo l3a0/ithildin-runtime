@@ -37,6 +37,7 @@ from ithildinruntime.core import (
     account_lease_key,
     caps_key,
     encode,
+    explain_command,
     heartbeat_key,
     journal_entry_key,
     kill_switch_key,
@@ -50,6 +51,7 @@ from ithildinruntime.core import (
     run_halt_key,
     sha256_of,
     supervisor_start_key,
+    wait_halt_key,
 )
 from ithildinruntime.execution.holds import HoldBlob
 from ithildinruntime.execution.lease import AbsentHalt
@@ -535,6 +537,40 @@ def test_halt_explain_shows_a_results_halt_its_inputs_and_the_hold_its_fault_wro
     ]
 
 
+def test_halt_explain_shows_a_waiting_instances_halt_by_the_id_the_stall_gives() -> None:
+    """#638: the stall alarm prints this id for a halt stored at `core.wait_halt_key`."""
+    store, _ = base()
+    mark = BlobRef(loss_stop_key(NAME), "4" * 64)
+    halt = dataclasses.replace(record("the day's loss could not be read"), unstored=(mark,))
+    put(store, wait_halt_key("shadow", RUN, DECISION), result("execution/send", halt))
+    given = f"shadow/{RUN}/20261201T194000Z/execution/send/wait-halt"
+    code, out, _ = run(store, "halt", "explain", "--account", NAME, given)
+    assert code == ithildin.DONE
+    assert out[0] == (
+        f"result {given}: stage execution/send, release {DIGEST}, decision 2026-12-01T19:40:00Z"
+    )
+    assert "reason: the day's loss could not be read" in out
+    assert any(mark.key in line and mark.sha256 in line for line in out)
+
+
+def test_the_command_the_stall_prints_runs_as_pasted() -> None:
+    """#638: `core.explain_command`'s line, split as a shell splits it, shows the halt."""
+    import shlex
+
+    store, _ = base()
+    mark = BlobRef(loss_stop_key(NAME), "4" * 64)
+    halt = record("the day's loss could not be read", unstored=(mark,))
+    put(store, wait_halt_key("shadow", RUN, DECISION), result("execution/send", halt))
+    put(store, result_key("shadow", RUN, DECISION, "data"), result("data", halt))
+    for stage in ("data", "execution/send/wait-halt"):
+        line = explain_command(NAME, "shadow", RUN, "20261201T194000Z", stage)
+        argv = shlex.split(line)
+        assert argv[:2] == ["ithildin", "halt"]
+        code, out, _ = run(store, *argv[1:])
+        assert code == ithildin.DONE, out
+        assert any(mark.key in one and mark.sha256 in one for one in out)
+
+
 def test_halt_explain_shows_an_unmatched_entrys_content() -> None:
     store, journal = base()
     add(journal, read())
@@ -555,6 +591,10 @@ def test_halt_explain_shows_an_unmatched_entrys_content() -> None:
         ("9", "entry 9 is no unmatched entry or fill in dispute"),
         (f"paper/{RUN}/20261201T194000Z/data", "names the deployment paper, not shadow"),
         (f"shadow/{RUN}/20261201T194000Z/data", "no result is stored at"),
+        (
+            f"shadow/{RUN}/20261201T194000Z/execution/send/wait-halt",
+            "/execution/send/wait-halt.json",
+        ),
     ],
 )
 def test_halt_explain_refuses_an_id_that_names_nothing_stored(given: str, said: str) -> None:

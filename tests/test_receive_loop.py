@@ -3306,3 +3306,128 @@ def test_the_exits_last_wait_on_its_pages_is_its_own_not_the_stop_timeout(
         assert time.monotonic() - began < 10
     finally:
         alarms.go.set()
+
+
+# A halt that does not reach its key names its blobs, #638
+
+_MARK = BlobRef("accounts/paper-1/stop.json", "c" * 64)
+
+
+def _marked_halt(made, reason: str) -> DecisionResult:
+    """A halt of alpha's first decision that names a blob S3 has not stored."""
+    stage = made._table.stage("alpha")
+    result = made._halt_result(stage, Item(FIRST, "alpha"), Halt(reason))
+    return dataclasses.replace(result, halt=dataclasses.replace(result.halt, unstored=(_MARK,)))
+
+
+def _theirs(made) -> DecisionResult:
+    stage = made._table.stage("alpha")
+    return made._halt_result(stage, Item(FIRST, "alpha"), Halt("the supervisor halted it"))
+
+
+def test_a_dropped_halt_names_each_blob_it_names(tmp_path) -> None:
+    seen: list[tuple[str, ...]] = []
+
+    def step(named: tuple[str, ...]) -> str:
+        seen.append(named)
+        return "Pull the switch."
+
+    beside = Beside(tick=lambda now: None, stored=lambda stage, at: None, step=step)
+    *_, made, _, alarms = _stub_loop(tmp_path, decisions=1, beside=beside)
+    # A capture beside the loss stop's blob, so the page must name every blob, not the first.
+    capture = BlobRef("runs/d/r/20261201T194000Z/alpha/capture.json", "e" * 64)
+    marked = _marked_halt(made, "broken")
+    halt = dataclasses.replace(
+        marked, halt=dataclasses.replace(marked.halt, unstored=(capture, _MARK))
+    )
+    made._drop_halt(_key("alpha"), halt, "could not be stored: x")
+    (dropped,) = [r for r in alarms.reasons if "could not be stored" in r]
+    for ref in (capture, _MARK):
+        assert f"It names {ref.key} with SHA-256 {ref.sha256}, which S3 had not stored" in dropped
+    # The worker's step for what the halt named closes the page.
+    assert seen == [tuple(f"{ref.key} with SHA-256 {ref.sha256}" for ref in (capture, _MARK))]
+    assert dropped.endswith(". Pull the switch.")
+
+
+def test_a_halt_that_finds_another_result_at_its_key_pages_and_names_its_blobs(tmp_path) -> None:
+    from ithildinruntime.runtime.loop.receive import _Running
+
+    *_, store, made, _, alarms = _stub_loop(tmp_path, decisions=1)
+    store.put_result(_key("alpha"), _theirs(made))
+    made._store(_Running(Item(FIRST, "alpha"), 0.0, 0.0), _marked_halt(made, "broken"))
+    (found,) = [r for r in alarms.reasons if "found another result" in r]
+    assert "which stands: the supervisor halted it" in found and "broken" in found
+    assert _MARK.key in found and _MARK.sha256 in found
+
+
+def test_a_result_that_finds_another_at_its_key_pages_nothing(tmp_path) -> None:
+    from ithildinruntime.runtime.loop.receive import _Running
+
+    *_, store, made, _, alarms = _stub_loop(tmp_path, decisions=1)
+    store.put_result(_key("alpha"), _theirs(made))
+    mine = _marked_halt(made, "broken")
+    made._store(_Running(Item(FIRST, "alpha"), 0.0, 0.0), dataclasses.replace(mine, halt=None))
+    assert not [r for r in alarms.reasons if "found another result" in r]
+
+
+def test_a_stored_halt_that_lands_pages_nothing(tmp_path) -> None:
+    from ithildinruntime.runtime.loop.receive import _Running
+
+    *_, store, made, _, alarms = _stub_loop(tmp_path, decisions=1)
+    made._store(_Running(Item(FIRST, "alpha"), 0.0, 0.0), _marked_halt(made, "broken"))
+    assert store.read_result(_key("alpha"), FIRST).halt.reason == "broken"
+    assert not [r for r in alarms.reasons if "found another result" in r]
+
+
+def test_a_fallback_halt_that_finds_another_result_at_its_key_pages(tmp_path) -> None:
+    from ithildinruntime.runtime.loop.receive import _Running
+
+    *_, made, _, alarms = _stub_loop(tmp_path, decisions=1)
+    theirs = _theirs(made)
+    calls: list[DecisionResult] = []
+
+    def put_result(key, result, **_):  # type: ignore[no-untyped-def]
+        calls.append(result)
+        if len(calls) == 1:
+            raise RuntimeError("the first write failed")
+        return theirs
+
+    made._storage.put_result = put_result
+    mine = dataclasses.replace(_marked_halt(made, "broken"), halt=None)
+    made._store(_Running(Item(FIRST, "alpha"), 0.0, 0.0), mine)
+    (found,) = [r for r in alarms.reasons if "found another result" in r]
+    assert "could not store the result of stage alpha" in found
+    assert "which stands: the supervisor halted it" in found
+
+
+@pytest.mark.parametrize("given", ["a step", "", "raises"])
+def test_the_hold_adds_the_step_the_worker_gives_for_what_it_keeps(tmp_path, given) -> None:
+    """#638: the worker says what a person does about an entry, such as pulling the switch."""
+    kept = ("the loss stop's firing abc, which the journal has not taken",)
+    seen: list[tuple[str, ...]] = []
+
+    def step(owed: tuple[str, ...]) -> str:
+        seen.append(owed)
+        if given == "raises":
+            raise RuntimeError("the worker's words")
+        return given
+
+    beside = Beside(
+        tick=lambda now: None, stored=lambda stage, at: None, owed=lambda: kept, step=step
+    )
+    *_, made, _, alarms = _stub_loop(tmp_path, decisions=1, beside=beside)
+    assert made._alarm_holding(["accounts/paper-1/stop.json"])
+    (holding,) = [r for r in alarms.reasons if "S3 has not stored" in r]
+    assert seen == [kept]
+    after = (
+        "a kill loses them too. a step It keeps retrying"
+        if given == "a step"
+        else ("a kill loses them too. It keeps retrying")
+    )
+    # A step that raises leaves the page exactly as one that gives no step.
+    assert after in holding and holding.count("a kill loses them too.") == 1
+
+
+def test_a_worker_with_no_step_adds_none() -> None:
+    beside = Beside(tick=lambda now: None, stored=lambda stage, at: None)
+    assert beside.step(("anything",)) == ""

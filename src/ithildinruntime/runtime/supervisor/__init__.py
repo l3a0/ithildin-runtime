@@ -607,7 +607,7 @@ class Supervisor:
         # decision. A request still in flight then is left for a later run, as `match` says.
         last = None if close is None else close + IN_FLIGHT_AFTER_CLOSE
         first_open = dict.fromkeys(stages, 0)
-        marks = Marks(self._storage, self._store, self._deployment, plan.run)
+        marks = Marks(self._storage, self._store, self._account, self._deployment, plan.run)
         unrecorded = list(plan.pings)
         journal = Journal(self._store, self._account)
         # Until when an earlier session's unsettled order waits for execution's start, or `None`.
