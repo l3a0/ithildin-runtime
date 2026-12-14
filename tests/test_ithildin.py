@@ -69,7 +69,7 @@ from ithildinruntime.journal import (
     SwitchClearEntry,
     SwitchPullEntry,
 )
-from ithildinruntime.runtime import ithildin
+from ithildinruntime.runtime import ithildin, promotion
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.release_check import GhCli, Refused, Unreachable, check
@@ -131,20 +131,12 @@ def released(store: Memory, digest: str = DIGEST, commit: str = COMMIT) -> None:
 def promoted(store: Memory, digest: str = DIGEST, commit: str = PROMOTED) -> None:
     """A paper store whose pin names `digest`, with the promotion record naming `commit`.
 
-    The record's fields are those `runtime.promotion.promotion_record` writes, and the store
-    holds no deploy record, as paper's bucket holds none.
+    `runtime.promotion.promotion_record` writes the record, so it holds what the promotion
+    job writes, and the store holds no deploy record, as paper's bucket holds none.
     """
     store.blobs[release_pin_key()] = json.dumps({"digest": digest}).encode()
-    record = {
-        "format": 1,
-        "digest": digest,
-        "commit": commit,
-        "sessions": {"shadow": ["2026-11-30"]},
-        "decisions": {"shadow": 1},
-        "run": "1",
-        "at": "2026-11-30T23:00:00Z",
-    }
-    store.blobs[promotion_record_key(digest)] = json.dumps(record).encode()
+    store._keys = sorted(store.blobs)
+    assert promotion.promotion_record(store, promotion.unwaited(digest), commit, "1", NOW)
     store._keys = sorted(store.blobs)
 
 
