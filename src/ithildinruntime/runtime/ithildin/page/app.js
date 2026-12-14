@@ -108,8 +108,8 @@ function tiles(a) {
 }
 
 // A decision's rows for its stage grid, each stage's stored result and then monitoring's status
-// of it. A stage with no result shows as not finished, and a state the page has no mark for as
-// not read, as health.py's `_worst` reads them.
+// of it. A stage with no result shows as not finished, and a state outside the four health.py's
+// `_worst` ranks, stored, not finished, not read and halted, shows as not read, as `_worst` reads it.
 function cells(run, d) {
   const known = s => SAID[s] ? s : 'unread';
   const out = run.stages.map(stage => {

@@ -111,7 +111,6 @@ HEADER = BlobHeader(
     DIGEST,
     {"drill_rest": "c" * 64},
 )
-STATUS = output_key("shadow", RUN, DECISION, MONITORING_STAGE, STATUS_OUTPUT)
 
 
 def shown(store: Memory, now: datetime = NOW, **kept: object) -> dict:
@@ -1762,7 +1761,7 @@ def _run_panel(
 
 
 def _odd_states(status: dict[str, object] | None = None) -> dict[str, object]:
-    """One decision whose stages, and by default its status, hold states with no mark."""
+    """One decision whose stages, and by default its status, hold states health.py does not rank."""
     panel = _run_panel(1)
     cells = {"data": {"state": "held"}, "risk": {"state": "warn"}}
     at = datetime(2026, 12, 14, 15, 0)
@@ -1857,7 +1856,7 @@ def test_the_run_shows_a_square_per_decision_and_the_stages_only_where_one_is_no
             "three stored": {"account": _run_panel(3)},
             "one stored": {"account": _run_panel(1)},
             "one halted": {"account": _run_panel(1, halted=0)},
-            "states it has no mark for": {"account": _odd_states()},
+            "states outside the four ranked": {"account": _odd_states()},
             "a halt naming no stage": {"account": _odd_states({"state": "halt", "halted": []})},
             "one of each": {"account": _run_panel(4, halted=1, unfinished=3, unread=2)},
             "sixty": {"account": _run_panel(60)},
@@ -1873,8 +1872,8 @@ def test_the_run_shows_a_square_per_decision_and_the_stages_only_where_one_is_no
         "The one decision is stored at every stage, with monitoring&#39;s status of it."
     )
     assert got["one halted"]["summary"] == "1 decision: 1 halted."
-    # A state the page has no mark for draws as not read, as health.py ranks it.
-    assert got["states it has no mark for"]["cells"] == [
+    # A state outside the four health.py ranks draws as not read, as health.py ranks it.
+    assert got["states outside the four ranked"]["cells"] == [
         ["unread", "Its result could not be read", "?"],
         ["unread", "Its result could not be read", "?"],
         ["unread", "Its status could not be read", "?"],
