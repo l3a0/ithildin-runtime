@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -61,6 +62,7 @@ from ithildinruntime.core import (
     StoredBlob,
     StoreError,
     SupervisorStart,
+    SwitchEntry,
     SwitchUnreadable,
     account_halts_prefix,
     account_lease_key,
@@ -316,9 +318,14 @@ def halt_explain(
 # What status reads, item by item.
 
 
-def _journal(read: _Reader, account: Account) -> View | None:
+def _journal(read: _Reader, account: Account, kept: Journal | None = None) -> View | None:
+    """The account's journal read whole, or `None` where it could not be, said in one line.
+
+    `kept` is a `Journal` the dashboard keeps across its refreshes, which reads
+    forward from the newest entry it checked, since an entry is written once.
+    """
     try:
-        return Journal(read.store, account.name).view()
+        return (kept or Journal(read.store, account.name)).view()
     except Halt as halt:
         read.code = max(read.code, _REFUSED)
         read.say(
@@ -349,24 +356,8 @@ def _switch(read: _Reader, account: Account, view: View | None, now: datetime) -
         read.say("kill switch: not pulled")
         return
     read.say(f"kill switch: pulled, stored {_when(pulled.stored_at, now)}")
-    data = read.get(pulled.ref.key, "kill switch's entries, while the switch reads as pulled,")
-    if data is UNREAD:
-        return
-    if data is None or sha256_of(data) != pulled.ref.sha256:
-        read.code = max(read.code, _UNREACHABLE)
-        read.say(
-            "kill switch's entries changed while they were read, so the switch reads as pulled. "
-            "Run the command again"
-        )
-        return
-    try:
-        entries = read_body(data, account.name)
-    except BodyUnreadable as error:
-        read.code = max(read.code, _REFUSED)
-        read.say(
-            f"kill switch: pulled, entries cannot be read ({error}). The switch stays pulled, and "
-            f"no clear by name ends it. {NO_CLEAR}"
-        )
+    entries = _switch_entries(read, account, pulled)
+    if entries is None:
         return
     journaled: dict[tuple[str, str], tuple[int, datetime]] = {}
     old: dict[tuple[str, datetime], int] = {}
@@ -405,6 +396,37 @@ def _switch(read: _Reader, account: Account, view: View | None, now: datetime) -
         )
 
 
+def _switch_entries(
+    read: _Reader, account: Account, pulled: StoredBlob
+) -> Mapping[str, SwitchEntry] | None:
+    """The entries of a pulled switch's body, or `None` where they could not be read, said."""
+    data = read.get(pulled.ref.key, "kill switch's entries, while the switch reads as pulled,")
+    if data is UNREAD:
+        return None
+    if data is None or sha256_of(data) != pulled.ref.sha256:
+        read.code = max(read.code, _UNREACHABLE)
+        read.say(
+            "kill switch's entries changed while they were read, so the switch reads as pulled. "
+            "Run the command again"
+        )
+        return None
+    try:
+        return read_body(data, account.name)
+    except BodyUnreadable as error:
+        read.code = max(read.code, _REFUSED)
+        read.say(
+            f"kill switch: pulled, entries cannot be read ({error}). The switch stays pulled, and "
+            f"no clear by name ends it. {NO_CLEAR}"
+        )
+        return None
+
+
+def _off_switch(read: _Reader, account: Account, strategy: str) -> bytes | None | _Unread:
+    """A strategy's off switch as execution reads it, with a `get`, or `UNREAD` where it failed."""
+    what = f"strategy {strategy}'s off switch, which execution then reads as halting,"
+    return read.get(off_switch_key(account.name, strategy), what)
+
+
 def _strategies(read: _Reader, account: Account, view: View | None, now: datetime) -> None:
     offs: dict[str, StrategyOffEntry] = {}
     if view is not None:
@@ -413,8 +435,7 @@ def _strategies(read: _Reader, account: Account, view: View | None, now: datetim
                 offs[entry.strategy] = entry
     for strategy in account.strategies:
         key = off_switch_key(account.name, strategy)
-        what = f"strategy {strategy}'s off switch, which execution then reads as halting,"
-        if isinstance(found := read.get(key, what), _Unread):
+        if isinstance(found := _off_switch(read, account, strategy), _Unread):
             continue
         if found is None:
             read.say(f"strategy {strategy}: on, since no off switch is stored")
@@ -432,9 +453,8 @@ def _stop(read: _Reader, account: Account, view: View | None, now: datetime) -> 
     """The loss stop as execution reads it, through `journal.read_stop`, in the latch's words."""
     key = loss_stop_key(account.name)
     latch = view.stop if view is not None else Latched()
-    state, error = read_stop(latch, lambda: read.store.get(key))
-    if error is not None:
-        read.failed("loss stop's blob, which execution then reads as fired,", error)
+    state = _stop_state(read, account, latch)
+    if state is None:
         return
     if state is StopState.ABSENT:
         read.say(
@@ -444,6 +464,7 @@ def _stop(read: _Reader, account: Account, view: View | None, now: datetime) -> 
             "the journal could not be read"
         )
         return
+    fired, what = _stop_firing(view, latch, key)
     blob = read.head(key, "loss stop's blob")
     stored = (
         f" Its blob was stored {_when(blob.stored_at, now)}."
@@ -452,21 +473,6 @@ def _stop(read: _Reader, account: Account, view: View | None, now: datetime) -> 
         if blob is None
         else ""
     )
-    fired = "<entry>"
-    if view is None:
-        what = f"{key} stands, and the journal could not be read to say which firing"
-    elif latch.standing is not None:
-        fired = str(latch.standing.seq)
-        done = "" if latch.standing.stored is None else ", completed by its stop_stored"
-        what = f"entry {fired} fired it, because {latch.standing.entry.reason}{done}"
-    elif latch.alone:
-        what = f"the verdict at entry {latch.alone[-1][0]} read the loss past it"
-    else:
-        what = f"{key} stands, and the journal holds no firing of it" + (
-            ". It may be a cleared firing's blob a clear's delete did not remove"
-            if latch.covered
-            else ""
-        )
     step = (
         "Run the command again once the journal can be read, which names the entry to clear"
         if view is None
@@ -476,18 +482,51 @@ def _stop(read: _Reader, account: Account, view: View | None, now: datetime) -> 
     read.say(f"loss stop: fired: {what}.{stored} {step}")
 
 
-def _lease(read: _Reader, account: Account, now: datetime) -> None:
-    key = account_lease_key(account.name)
-    data = read.get(key, "account's lease")
-    if data is UNREAD:
-        return
-    if data is None:
-        read.say("lease: none stored, so the first send takes it")
-        return
+def _stop_state(read: _Reader, account: Account, latch: Latched) -> StopState | None:
+    """The loss stop's state as execution reads it, or `None` where its blob failed, said."""
+    key = loss_stop_key(account.name)
+    state, error = read_stop(latch, lambda: read.store.get(key))
+    if error is not None:
+        read.failed("loss stop's blob, which execution then reads as fired,", error)
+        return None
+    return state
+
+
+def _stop_firing(view: View | None, latch: Latched, key: str) -> tuple[str, str]:
+    """A fired stop's entry to clear, `<entry>` where none is known, and what fired it."""
+    if view is None:
+        return "<entry>", f"{key} stands, and the journal could not be read to say which firing"
+    if latch.standing is not None:
+        fired = str(latch.standing.seq)
+        done = "" if latch.standing.stored is None else ", completed by its stop_stored"
+        return fired, f"entry {fired} fired it, because {latch.standing.entry.reason}{done}"
+    if latch.alone:
+        return "<entry>", f"the verdict at entry {latch.alone[-1][0]} read the loss past it"
+    return "<entry>", f"{key} stands, and the journal holds no firing of it" + (
+        ". It may be a cleared firing's blob a clear's delete did not remove"
+        if latch.covered
+        else ""
+    )
+
+
+def _read_lease(read: _Reader, account: Account) -> Lease | None | _Unread:
+    """The account's lease, `None` where none is stored, or `UNREAD` where it failed, said."""
+    data = read.get(account_lease_key(account.name), "account's lease")
+    if not isinstance(data, bytes):
+        return data
     try:
-        lease = decode(data, Lease)
+        return decode(data, Lease)
     except CodecError as error:
         read.failed("account's lease", error)
+        return UNREAD
+
+
+def _lease(read: _Reader, account: Account, now: datetime) -> None:
+    lease = _read_lease(read, account)
+    if lease is None:
+        read.say("lease: none stored, so the first send takes it")
+        return
+    if not isinstance(lease, Lease):
         return
     owed = (
         f". A takeover from {lease.owed_from or 'a person'} is owed, so its next taker journals it"
@@ -509,29 +548,12 @@ def _firings(
     read: _Reader, account: Account, view: View | None, now: datetime
 ) -> tuple[OpenFiring, ...] | None:
     """Say each open firing with its halt's reason and age, and return them, or `None` unread."""
-
-    missed: list[str] = []
-
-    def keys(prefix: str) -> list[str]:
-        # One folder that cannot be listed is said, and the others still are.
-        found = read.list(prefix, None, f"halts under {prefix}")
-        if isinstance(found, _Unread):
-            missed.append(prefix)
-            return []
-        return found
-
     if view is None:
-        clears, unmatched = None, {}
         read.say(
             "open halts: the journal could not be read, so no clear is counted and every halt "
             "stored is listed as standing. Each unmatched entry is unknown"
         )
-    else:
-        clears = view.clears
-        unmatched = {u.seq: view.clears_after(u.seq) for u in view.unmatched}
-    # `keys` says each folder it cannot list, and the release test words each read it cannot
-    # make, so the list raises on neither.
-    found = open_firings(keys, read.find, account.name, clears, unmatched)
+    found, missed = _open_firings(read, account, view)
     if not found:
         read.say(
             "open halts: none"
@@ -546,6 +568,52 @@ def _firings(
     return found
 
 
+def _open_firings(
+    read: _Reader, account: Account, view: View | None
+) -> tuple[tuple[OpenFiring, ...], list[str]]:
+    """Every open firing as execution reads it, and each halts folder that could not be listed.
+
+    A journal that could not be read counts no clear, so every halt stored reads
+    as standing.
+    """
+    missed: list[str] = []
+
+    def keys(prefix: str) -> list[str]:
+        # One folder that cannot be listed is said, and the others still are.
+        found = read.list(prefix, None, f"halts under {prefix}")
+        if isinstance(found, _Unread):
+            missed.append(prefix)
+            return []
+        return found
+
+    if view is None:
+        clears, unmatched = None, {}
+    else:
+        clears = view.clears
+        unmatched = {u.seq: view.clears_after(u.seq) for u in view.unmatched}
+    # `keys` says each folder it cannot list, and the release test words each read it cannot
+    # make, so the list raises on neither.
+    return open_firings(keys, read.find, account.name, clears, unmatched), missed
+
+
+def _firing_facts(
+    read: _Reader, account: Account, view: View | None, firing: OpenFiring
+) -> tuple[str, datetime | None]:
+    """An open firing's reason and when its halt was stored or its entry journaled.
+
+    The time is `None` where it could not be read.
+    """
+    if firing.key is None:
+        seq = int(str(firing.firing))
+        held = next((u for u in (view.unmatched if view else ()) if u.seq == seq), None)
+        reason = f"an unmatched {held.kind} {held.name}: {held.reason}" if held else "unmatched"
+        return reason, _entry_built(read, account, seq)
+    body = read.object(firing.key, f"halt {firing.key}")
+    reason = _reason(body) if isinstance(body, dict) else "unknown, since its blob was not read"
+    blob = read.head(firing.key, f"halt {firing.key}")
+    return reason, blob.stored_at if isinstance(blob, StoredBlob) else None
+
+
 def _firing(
     read: _Reader, account: Account, view: View | None, firing: OpenFiring, now: datetime
 ) -> None:
@@ -554,20 +622,14 @@ def _firing(
         if firing.firing is not None
         else "`aws s3 cp`, since no command can name it"
     )
+    reason, at = _firing_facts(read, account, view, firing)
+    age = _when(at, now) if at is not None else "at an unknown time"
     if firing.key is None:
-        seq = int(str(firing.firing))
-        held = next((u for u in (view.unmatched if view else ()) if u.seq == seq), None)
-        reason = f"an unmatched {held.kind} {held.name}: {held.reason}" if held else "unmatched"
-        age = _entry_time(read, account, seq, now)
         read.say(
             f"open halt {firing.firing}: {reason}. Journaled {age}. It holds because "
             f"{firing.why}. Read it with {explain}"
         )
         return
-    body = read.object(firing.key, f"halt {firing.key}")
-    reason = _reason(body) if isinstance(body, dict) else "unknown, since its blob was not read"
-    blob = read.head(firing.key, f"halt {firing.key}")
-    age = _when(blob.stored_at, now) if isinstance(blob, StoredBlob) else "at an unknown time"
     named = firing.firing or firing.key
     read.say(
         f"open halt {named}: {reason}. Stored {age}. It holds because {firing.why}. "
@@ -617,7 +679,7 @@ def _runs(read: _Reader, account: Account, now: datetime) -> _Stages | None:
     Returns each stage's results across those runs, oldest first, or `None` where the runs
     could not be listed.
     """
-    pin = read.object(release_pin_key(), "pin")
+    pin = _pin(read)
     if pin is None:
         read.say(f"pin: none stored at {release_pin_key()}")
     elif not isinstance(pin, _Unread):
@@ -626,7 +688,7 @@ def _runs(read: _Reader, account: Account, now: datetime) -> _Stages | None:
     if isinstance(runs, _Unread):
         return None
     if not runs:
-        since = (now - _WINDOW).date().isoformat()
+        since = _since(now)
         read.say(f"runs: none of deployment {account.deployment} since {since}")
     stages: _Stages = {}
     for run, keys in sorted(runs.items()):
@@ -637,14 +699,31 @@ def _runs(read: _Reader, account: Account, now: datetime) -> _Stages | None:
     return stages
 
 
-def _recent_runs(read: _Reader, account: Account, now: datetime) -> dict[str, list[str]] | _Unread:
-    """Every key of each run from yesterday on in UTC, by run, as `release_check.running` lists.
+def _pin(read: _Reader) -> Mapping[str, object] | None | _Unread:
+    """The release pin as stored, `None` where none is, or `UNREAD`."""
+    return read.object(release_pin_key(), "pin")
+
+
+def _since(now: datetime, window: timedelta = _WINDOW) -> str:
+    """The first run day a read `window` back from `now` takes, in UTC, as `YYYY-MM-DD`.
+
+    `status` and `halt explain` with no id read runs from this day on, so the
+    dashboard asks the same question of a run it shows.
+    """
+    return (now - window).date().isoformat()
+
+
+def _recent_runs(
+    read: _Reader, account: Account, now: datetime, window: timedelta = _WINDOW
+) -> dict[str, list[str]] | _Unread:
+    """Every key of each run from `window` ago on in UTC, by run, as `release_check.running`
+    lists.
 
     `running` stops at its first fault, which a reading command must not, so
     this lists the same prefix with the same bound and reads nothing more.
     """
     prefix = f"runs/{account.deployment}/"
-    since = (now - _WINDOW).date().isoformat()
+    since = _since(now, window)
     keys = read.list(prefix, f"{prefix}{since}", f"runs since {since}")
     if isinstance(keys, _Unread):
         return keys
@@ -679,18 +758,37 @@ def _run_halt(
     return f"halted: {halted.reason}"
 
 
+def _caps(
+    read: _Reader, account: Account, run: str, keys: list[str]
+) -> list[tuple[str, CapReached]]:
+    """Each restart cap the run's components reached, by its key, as the host stores it."""
+    found = [(key, _cap(read, run, key, prefix)) for key, prefix in _cap_keys(account, run, keys)]
+    return [(key, cap) for key, cap in found if cap is not None]
+
+
+def _cap_keys(account: Account, run: str, keys: list[str]) -> list[tuple[str, str]]:
+    prefix = run_caps_prefix(account.deployment, run)
+    return [(k, prefix) for k in sorted(keys) if k.startswith(prefix)]
+
+
+def _cap(read: _Reader, run: str, key: str, prefix: str) -> CapReached | None:
+    """The restart cap record at `key`, or `None` where it could not be read, said once."""
+    what = f"run {run}'s restart cap record {key.removeprefix(prefix)}"
+    data = read.get(key, what)
+    if not isinstance(data, bytes):
+        return None
+    try:
+        return decode(data, CapReached)
+    except CodecError as error:
+        read.failed(what, error)
+        return None
+
+
 def _run_caps(read: _Reader, account: Account, run: str, keys: list[str], now: datetime) -> None:
     """Say each restart cap the run's components reached, which the host stores beside its halt."""
-    prefix = run_caps_prefix(account.deployment, run)
-    for key in sorted(k for k in keys if k.startswith(prefix)):
-        what = f"run {run}'s restart cap record {key.removeprefix(prefix)}"
-        data = read.get(key, what)
-        if not isinstance(data, bytes):
-            continue
-        try:
-            record = decode(data, CapReached)
-        except CodecError as error:
-            read.failed(what, error)
+    for key, prefix in _cap_keys(account, run, keys):
+        record = _cap(read, run, key, prefix)
+        if record is None:
             continue
         live = (
             f"{record.running} of its {record.instances} instances still ran"
@@ -713,26 +811,12 @@ def _run(
     Each latest result's line gives when the store stored it, from its `head`, because an
     outage page's window runs in clock time and a decision's time is not when its result landed.
     """
-    deployment = account.deployment
-    ended = _run_halt(read, account, run, keys, now, say=False) or (
-        "stopped cleanly" if run_stop_key(deployment, run) in keys else "open"
+    ended = _ended(read, account, run, keys, now)
+    used = ", ".join(_releases(read, account, run, keys)) or (
+        "none, since no supervisor start is stored"
     )
-    digests: dict[str, None] = {}
-    for key in keys:
-        if key.startswith(starts_prefix(deployment, run)):
-            data = read.get(key, f"run {run}'s supervisor start")
-            if isinstance(data, bytes):
-                try:
-                    digests[decode(data, SupervisorStart).release] = None
-                except CodecError as error:
-                    read.failed(f"supervisor start {key}", error)
-    used = ", ".join(digests) or "none, since no supervisor start is stored"
     read.say(f"run {run}: {ended}. Its supervisor's starts used {used}")
-    results: dict[str, dict[str, str]] = {}
-    for key in keys:
-        named = read_result_key(key)
-        if named is not None:
-            results.setdefault(named[1], {})[named[0]] = key
+    results = _results_by_stage(keys)
     if not results:
         read.say(f"run {run}: no stage has stored a result yet")
     for stage, named in sorted(results.items()):
@@ -746,6 +830,37 @@ def _run(
             f"run {run} stage {stage}: decision {decision}, stored {stored}, "
             + _outcome(result, account, run, decision, stage)
         )
+    return results
+
+
+def _ended(read: _Reader, account: Account, run: str, keys: list[str], now: datetime) -> str:
+    """How a run ended: its halt, stopped cleanly, or open."""
+    return _run_halt(read, account, run, keys, now, say=False) or (
+        "stopped cleanly" if run_stop_key(account.deployment, run) in keys else "open"
+    )
+
+
+def _releases(read: _Reader, account: Account, run: str, keys: list[str]) -> list[str]:
+    """Each release digest the run's supervisor starts used, in the order first seen."""
+    digests: dict[str, None] = {}
+    for key in keys:
+        if key.startswith(starts_prefix(account.deployment, run)):
+            data = read.get(key, f"run {run}'s supervisor start")
+            if isinstance(data, bytes):
+                try:
+                    digests[decode(data, SupervisorStart).release] = None
+                except CodecError as error:
+                    read.failed(f"supervisor start {key}", error)
+    return list(digests)
+
+
+def _results_by_stage(keys: Iterable[str]) -> dict[str, dict[str, str]]:
+    """Each stage's result keys among a run's keys, by stage and then by decision."""
+    results: dict[str, dict[str, str]] = {}
+    for key in keys:
+        named = read_result_key(key)
+        if named is not None:
+            results.setdefault(named[1], {})[named[0]] = key
     return results
 
 
@@ -778,9 +893,20 @@ def _outcome(result: DecisionResult, account: Account, run: str, decision: str, 
     if result.halt is None:
         return "succeeded"
     return (
-        f"which halted: {result.halt.reason}. Read it with `ithildin halt explain --account "
-        f"{account.name} {account.deployment}/{run}/{decision}/{stage}`"
+        f"which halted: {result.halt.reason}. Read it with "
+        f"`{_explain_result(account, run, decision, stage)}`"
     )
+
+
+def _explain_result(account: Account, run: str, decision: str, stage: str) -> str:
+    """The command that shows a stage's halted result of a decision.
+
+    The stage comes from a key any writer of the bucket names, so the id is
+    quoted for a shell, and a person who pastes the line runs no other command.
+    A name a key may hold needs no quoting, so the usual line is unchanged.
+    """
+    named = shlex.quote(f"{account.deployment}/{run}/{decision}/{stage}")
+    return f"ithildin halt explain --account {account.name} {named}"
 
 
 def _after_clear(
@@ -818,7 +944,7 @@ def _after_clear(
         read.say(f"newest clear: {named}, stored at a time unread, so no result after it is named")
         return
     at = blob.stored_at
-    since = datetime.combine((now - _WINDOW).date(), datetime.min.time(), UTC)
+    since = datetime.fromisoformat(_since(now)).replace(tzinfo=UTC)
     if at < since:
         read.say(
             f"newest clear: {named}, stored {_when(at, now)}, before the runs read here, which "
@@ -947,48 +1073,86 @@ def _beats(read: _Reader, account: Account, now: datetime) -> None:
         (_SUPERVISOR, "supervisor's last heartbeat"),
         (_MONITORING, "newest ping record"),
     ):
-        prefix = heartbeats_prefix(account.deployment, writer)
-        after = heartbeat_key(account.deployment, writer, now - _WINDOW)
-        keys = read.list(prefix, after, what)
-        if keys is UNREAD:
-            continue
-        if not keys:
+        key = _newest_beat(read, account, writer, now, what)
+        if key is None:
             read.say(f"{what}: none stored since {_at(now - _WINDOW)}")
             continue
-        key = max(keys)
-        if writer == _SUPERVISOR:
-            data = read.get(key, what)
-            if not isinstance(data, bytes):
-                continue
-            try:
-                beat = decode(data, Heartbeat)
-            except CodecError as error:
-                read.failed(what, error)
-                continue
-            read.say(f"{what}: {_when(beat.at, now)}, from {beat.writer}")
+        if not isinstance(key, str):
             continue
-        body = read.object(key, what)
-        if isinstance(body, dict):
+        if writer == _SUPERVISOR:
+            beat = _supervisor_beat(read, key, what)
+            if beat is not None:
+                read.say(f"{what}: {_when(beat.at, now)}, from {beat.writer}")
+            continue
+        body = _ping(read, key, what)
+        if body is not None:
             withheld = "the ping was withheld" if body.get("withheld") else "not withheld"
             at = _time(body.get("at"))
             when = _when(at, now) if at is not None else f"at {body.get('at')}"
             read.say(f"{what}: {when}, from {body.get('writer')}, {withheld}")
 
 
+def _supervisor_beat(read: _Reader, key: str, what: str) -> Heartbeat | None:
+    """The supervisor's heartbeat at `key`, or `None` where it could not be read."""
+    data = read.get(key, what)
+    if not isinstance(data, bytes):
+        return None
+    try:
+        return decode(data, Heartbeat)
+    except CodecError as error:
+        read.failed(what, error)
+        return None
+
+
+def _ping(read: _Reader, key: str, what: str) -> Mapping[str, object] | None:
+    """Monitoring's ping record at `key`, read as JSON, or `None` where it could not be read."""
+    body = read.object(key, what)
+    return body if isinstance(body, dict) else None
+
+
+def _newest_beat(
+    read: _Reader, account: Account, writer: str, now: datetime, what: str
+) -> str | None | _Unread:
+    """The key of `writer`'s newest heartbeat since a day ago, `None` where none, or `UNREAD`."""
+    prefix = heartbeats_prefix(account.deployment, writer)
+    after = heartbeat_key(account.deployment, writer, now - _WINDOW)
+    keys = read.list(prefix, after, what)
+    if isinstance(keys, _Unread):
+        return keys
+    return max(keys) if keys else None
+
+
 def _load(read: _Reader) -> None:
-    keys = read.list(load_prefix(), None, "load claims")
-    if keys is UNREAD:
-        return
-    claims = [k for k in keys if k.endswith("/claim.json")]
-    if not claims:
+    def said(claim: tuple[str, str, datetime | None]) -> None:
+        parameter, level, stored = claim
+        when = f"on {stored:%Y-%m-%d}" if stored is not None else "at a time unread"
+        read.say(f"load: {parameter} reached its {level} level {when}, no issue filed")
+
+    claims = _load_claims(read, said)
+    if claims == []:
         read.say("load: no level claimed")
-    for key in claims:
+
+
+def _load_claims(
+    read: _Reader, each: Callable[[tuple[str, str, datetime | None]], None] = lambda claim: None
+) -> list[tuple[str, str, datetime | None]] | None:
+    """Each load level monitoring claimed, as (parameter, level, when it was stored), or `None`
+    where the claims could not be listed.
+
+    `each` is called with each claim as soon as it is read, so a line a failed
+    read prints falls between the claims around it, as `status` says them.
+    """
+    keys = read.list(load_prefix(), None, "load claims")
+    if isinstance(keys, _Unread):
+        return None
+    claims = []
+    for key in (k for k in keys if k.endswith("/claim.json")):
         parameter, _, level = key.removeprefix(load_prefix()).split("/")[0].partition("-")
         blob = read.head(key, f"load claim {key}")
-        when = (
-            f"on {blob.stored_at:%Y-%m-%d}" if isinstance(blob, StoredBlob) else "at a time unread"
-        )
-        read.say(f"load: {parameter} reached its {level} level {when}, no issue filed")
+        claim = (parameter, level, blob.stored_at if isinstance(blob, StoredBlob) else None)
+        claims.append(claim)
+        each(claim)
+    return claims
 
 
 # What halt explain reads, by the kind of halt the id names.
@@ -1038,7 +1202,7 @@ def _result(
         if re.fullmatch(rf"execution-[^/]+-{decision}-[0-9]+", name):
             read.say(
                 f"hold: its fault wrote {name}, which holds the account. Read it with "
-                f"`ithildin halt explain --account {account.name} {name}`"
+                f"`ithildin halt explain --account {account.name} {shlex.quote(name)}`"
             )
 
 
@@ -1152,19 +1316,25 @@ def _released(read: _Reader, account: Account, view: View | None, firing: str) -
 
 
 def _entry_time(read: _Reader, account: Account, seq: int, now: datetime) -> str:
+    """When entry `seq` was built, and how long ago, or that it is not known."""
+    built = _entry_built(read, account, seq)
+    return _when(built, now) if built is not None else "at an unknown time"
+
+
+def _entry_built(read: _Reader, account: Account, seq: int) -> datetime | None:
     """When entry `seq` was built, read through the journal's own walk, which checks its link."""
     try:
         entry = next(Journal(read.store, account.name).read(seq - 1), None)
     except StoreError as error:
         read.failed(f"entry {seq}", error)
-        return "at an unknown time"
+        return None
     except Halt as halt:
         read.code = max(read.code, _REFUSED)
         read.say(f"entry {seq} could not be read: {halt.reason}")
-        return "at an unknown time"
+        return None
     if entry is None or entry.seq != seq:
-        return "at an unknown time"
-    return _when(entry.built_at, now)
+        return None
+    return entry.built_at
 
 
 def _reason(body: Mapping[str, object]) -> str:
