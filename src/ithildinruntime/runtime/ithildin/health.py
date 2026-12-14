@@ -616,6 +616,11 @@ def _newest_halted(run: Json | None) -> Json | None:
     }
 
 
+def _where(halted: Json) -> str:
+    """Where the newest decision halted: its stages, or that monitoring's status names none."""
+    return ", ".join(halted["stages"]) or "a stage monitoring's status of it does not name"
+
+
 def _verdict(shown: Mapping[str, Any]) -> Json:
     """The page's one-line reading of what stops trading, worst first, from what it read."""
     run = shown["run"]
@@ -636,7 +641,7 @@ def _verdict(shown: Mapping[str, Any]) -> Json:
     if halted is not None:
         return {
             "state": "warn",
-            "words": f"The newest decision halted at {', '.join(halted['stages'])}",
+            "words": f"The newest decision halted at {_where(halted)}",
         }
     if shown["silent"] is not None:
         return {"state": "warn", "words": shown["silent"]}
@@ -718,7 +723,7 @@ def _needs(shown: Mapping[str, Any]) -> list[Json]:
             halt.append(_need(what, explain, cap["at"]))
     halted = _newest_halted(run)
     if halted is not None:
-        what = f"The newest decision halted at {', '.join(halted['stages'])}"
+        what = f"The newest decision halted at {_where(halted)}"
         if halted["reason"] is not None:
             what += f": {halted['reason']}"
         warn.append(_need(what, halted["command"], halted["at"]))

@@ -1,9 +1,9 @@
 // The page `ithildin dashboard` serves: it draws what health.json read, and works nothing out
 // a stage stores. What needs a person, each decision's worst state and the run's counts of them,
 // and which orders the broker still owes, come from health.py, where tests hold them. Which
-// decisions show their stages, and how a time is labelled, are the page's own. Every stored string is escaped before it reaches the page,
-// and no element carries an inline style or script, so the server's Content-Security-Policy
-// holds.
+// decisions show their stages, and how a time is labelled, are the page's own. Every stored
+// string is escaped before it reaches the page, and no element carries an inline style or
+// script, so the server's Content-Security-Policy holds.
 'use strict';
 
 const TOKEN = new URLSearchParams(location.search).get('t') || '';
@@ -111,7 +111,7 @@ function tiles(a) {
 // of it. A stage with no result shows as not finished, and a state the page has no mark for as
 // not read, as health.py's `_worst` reads them.
 function cells(run, d) {
-  const known = s => ICON[s] ? s : 'unread';
+  const known = s => SAID[s] ? s : 'unread';
   const out = run.stages.map(stage => {
     const c = d.cells[stage];
     const s = !c ? 'wait' : known(c.state);
@@ -119,7 +119,7 @@ function cells(run, d) {
     return {row: stage, s, tip};
   });
   const st = d.status.state;
-  const tip = st === 'none' ? 'Monitoring has stored no status yet' : st === 'ok' ? 'Succeeded' : st === 'halt' ? `Halted at ${d.status.halted.join(', ')}` : 'Its status could not be read';
+  const tip = st === 'none' ? 'Monitoring has stored no status yet' : st === 'ok' ? 'Succeeded' : st === 'halt' ? `Halted at ${d.status.halted.join(', ') || 'a stage it does not name'}` : 'Its status could not be read';
   out.push({row: 'monitoring status', s: st === 'none' ? 'wait' : known(st), tip});
   return out;
 }

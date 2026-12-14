@@ -125,21 +125,24 @@ def monitored(
     status: MonitoringStatus,
     halt: HaltRecord | None = None,
     listed: bytes | None = None,
+    decision: datetime = DECISION,
 ) -> None:
-    """Monitoring's status of `DECISION`, and its result listing it, as monitoring stores both.
+    """Monitoring's status of `decision`, and its result listing it, as monitoring stores both.
 
     `listed` names other bytes for the result to list, as a status left by an
     attempt whose result then listed another. A result with `halt` lists the
     status too, as a halted result lists what its stage captured.
     """
-    data = encode_output(MonitoringStatus, OutputFile(HEADER, (status,), False))
-    put(store, STATUS, data)
+    header = dataclasses.replace(HEADER, decision_at=decision)
+    key = output_key("shadow", RUN, decision, MONITORING_STAGE, STATUS_OUTPUT)
+    data = encode_output(MonitoringStatus, OutputFile(header, (status,), False))
+    put(store, key, data)
     made = DecisionResult(
-        dataclasses.replace(HEADER, kind="result"),
-        (BlobRef(STATUS, sha256_of(listed or data)),),
+        dataclasses.replace(header, kind="result"),
+        (BlobRef(key, sha256_of(listed or data)),),
         halt,
     )
-    put(store, result_key("shadow", RUN, DECISION, MONITORING_STAGE), encode(made))
+    put(store, result_key("shadow", RUN, decision, MONITORING_STAGE), encode(made))
 
 
 def a_run(store: Memory) -> None:
@@ -1709,6 +1712,7 @@ for (const [name, c] of Object.entries(cases)) {
     heads: [...grid.matchAll(/<div class="h( hr)?" data-tip="([^"]*)"[^>]*>(.*?)<\/div>/g)]
       .map(m => [m[3], m[2]]),
     rows: [...grid.matchAll(/<div class="status-row">(.*?)<\/div>/g)].map(m => m[1]),
+    key: [...html.matchAll(/<b class="c-(\w+)">(.*?)<\/b>/g)].map(m => [m[1], m[2]]),
     cells: [...grid.matchAll(/<div class="cell c-(\w+)" data-tip="([^"]*)"[^>]*>(.*?)<\/div>/g)]
       .map(m => [m[1], m[2], m[3]]),
   };
@@ -1757,6 +1761,16 @@ def _run_panel(
     return {"account": "a1", "run": {**run, "decisions": decisions, "counts": counts}}
 
 
+def _odd_states(status: dict[str, object] | None = None) -> dict[str, object]:
+    """One decision whose stages, and by default its status, hold states with no mark."""
+    panel = _run_panel(1)
+    cells = {"data": {"state": "held"}, "risk": {"state": "warn"}}
+    at = datetime(2026, 12, 14, 15, 0)
+    decision = _decision(0, cells, status or {"state": "later"}, 1, at)
+    run = {**panel["run"], "decisions": [decision], "counts": [{"state": "unread", "count": 1}]}  # type: ignore[dict-item]
+    return {**panel, "run": run}
+
+
 def _grid(cases: dict[str, object]) -> dict[str, dict[str, object]]:
     ran = subprocess.run(
         ["node", "-e", _GRID, str(dashboard._PAGE / "app.js")],
@@ -1802,10 +1816,37 @@ def test_a_decisions_worst_state_ranks_a_halt_then_not_read_then_not_finished() 
 
 def test_the_newest_run_carries_each_decisions_worst_state_and_the_counts() -> None:
     store, _ = base()
-    a_run(store)
+    stored, short, halted, unread = (DECISION + timedelta(minutes=m) for m in (-60, -40, -20, 0))
+    for at in (stored, short, halted, unread):
+        put(store, result_key("shadow", RUN, at, "data"), result("data", None))
+    for at in (stored, unread):
+        put(store, result_key("shadow", RUN, at, "risk"), result("risk", None))
+    put(store, result_key("shadow", RUN, halted, "risk"), result("risk", record("too large")))
+    # Each decision but the halted one carries monitoring's status that it succeeded, so the one
+    # missing its risk result reads as not finished only through that missing stage.
+    for at in (stored, short):
+        monitored(store, MonitoringStatus(at, True, at, ()), decision=at)
+    monitored(store, MonitoringStatus(unread, True, unread, ()), listed=b"other", decision=unread)
     run = shown(store)["run"]
-    assert [d["worst"] for d in run["decisions"]] == ["halt"]
-    assert run["counts"] == [{"state": "halt", "count": 1}]
+    assert [d["worst"] for d in run["decisions"]] == ["ok", "wait", "halt", "unread"]
+    assert run["counts"] == [
+        {"state": "halt", "count": 1},
+        {"state": "unread", "count": 1},
+        {"state": "wait", "count": 1},
+        {"state": "ok", "count": 1},
+    ]
+
+
+def test_a_halt_whose_status_names_no_stage_says_so() -> None:
+    store, _ = base()
+    put(store, plan_key("shadow", RUN), b"{}")
+    put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
+    monitored(store, MonitoringStatus(DECISION, False, None, ()))
+    got = shown(store)
+    assert got["run"]["decisions"][0]["worst"] == "halt"
+    words = "The newest decision halted at a stage monitoring's status of it does not name"
+    assert got["verdict"]["words"] == words
+    assert any(n["what"] == words for n in got["needs"])
 
 
 @_NODE
@@ -1815,6 +1856,9 @@ def test_the_run_shows_a_square_per_decision_and_the_stages_only_where_one_is_no
         {
             "three stored": {"account": _run_panel(3)},
             "one stored": {"account": _run_panel(1)},
+            "one halted": {"account": _run_panel(1, halted=0)},
+            "states it has no mark for": {"account": _odd_states()},
+            "a halt naming no stage": {"account": _odd_states({"state": "halt", "halted": []})},
             "one of each": {"account": _run_panel(4, halted=1, unfinished=3, unread=2)},
             "sixty": {"account": _run_panel(60)},
             "sixty-one": {"account": _run_panel(61)},
@@ -1828,6 +1872,19 @@ def test_the_run_shows_a_square_per_decision_and_the_stages_only_where_one_is_no
     assert got["one stored"]["summary"] == (
         "The one decision is stored at every stage, with monitoring&#39;s status of it."
     )
+    assert got["one halted"]["summary"] == "1 decision: 1 halted."
+    # A state the page has no mark for draws as not read, as health.py ranks it.
+    assert got["states it has no mark for"]["cells"] == [
+        ["unread", "Its result could not be read", "?"],
+        ["unread", "Its result could not be read", "?"],
+        ["unread", "Its status could not be read", "?"],
+    ]
+    assert got["a halt naming no stage"]["cells"][-1] == [
+        "halt",
+        "Halted at a stage it does not name",
+        "■",
+    ]
+    assert got["one halted"]["key"] == [["ok", ""], ["wait", "…"], ["unread", "?"], ["halt", "■"]]
     assert [(q["state"], q["open"]) for q in got["three stored"]["squares"]] == [
         ("ok hr", False),
         ("ok", False),
