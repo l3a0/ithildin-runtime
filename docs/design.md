@@ -1699,7 +1699,7 @@ A halt names each setting by name and each whitelist entry by its id, and never 
 
 The price is three things.
 
-1. Two requests at each recover and once a session after the close, on paper and live, against the request budget, which counts them.
+1. Two requests at each recover and once a session after the close, on paper and live, against the request budget, which [How the broker's rate limit is shared](architecture/05-building-blocks.md#how-the-brokers-rate-limit-is-shared) counts.
 2. Paper's whitelist read is measured only at paper's first session after the change. Alpaca documents it on the paper base URL, and a refusal there halts paper's strategies until the owner rules.
 3. Where paper's console cannot turn crypto off, paper pins what it shows, so paper proves only the empty whitelist toward hard limit 5.
 
