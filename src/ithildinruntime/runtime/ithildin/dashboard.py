@@ -73,6 +73,12 @@ _FILES = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/app.js": ("app.js", "text/javascript; charset=utf-8"),
     "/app.css": ("app.css", "text/css; charset=utf-8"),
+    # The tab icons, the board's with a dot in the worst verdict's colour, which app.js picks
+    # from and scripts/dashboard_icons.py draws.
+    "/icon.ico": ("icon.ico", "image/x-icon"),
+    "/icon-ok.ico": ("icon-ok.ico", "image/x-icon"),
+    "/icon-warn.ico": ("icon-warn.ico", "image/x-icon"),
+    "/icon-halt.ico": ("icon-halt.ico", "image/x-icon"),
 }
 _HEADERS = {
     "Content-Security-Policy": (
