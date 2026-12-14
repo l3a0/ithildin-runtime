@@ -49,23 +49,24 @@ def _each(value: str | list[str] | None) -> list[str]:
     return [value] if isinstance(value, str) else list(value or [])
 
 
-# What a statement must match, by IAM's wildcards, to read or list marketlake's bucket.
-_READS = ("s3:getobject", "s3:getobjectversion", "s3:listbucket")
-_LAKE = (BUCKET, BUCKET + "/lake/x", BUCKET + "/lake-live/x", BUCKET + "/lake-live/journal/x")
+def _s3(action: str) -> bool:
+    """Whether an action is an S3 action or a wildcard that reaches one, such as `*`."""
+    return action.lower().startswith("s3:") or _like(action.lower(), "s3:x")
+
+
+def _bucket(resource: str) -> bool:
+    """Whether a resource names the lake's bucket or a key in it, or a wildcard reaches them."""
+    return resource.startswith(BUCKET) or _like(resource, BUCKET + "/x")
 
 
 def _on_the_lake(environment: str) -> list[dict]:
-    """Every statement that allows a read or a list of marketlake's bucket, under whatever Sid.
-
-    It matches actions and resources by IAM's wildcards, so `s3:*` on `*` counts. Actions
-    compare without case, as IAM's do.
-    """
+    """Every statement that allows any S3 action on marketlake's bucket, under whatever Sid."""
     return [
         s
         for s in _statements(environment)
         if s["Effect"] == "Allow"
-        and any(_like(a.lower(), r) for a in _each(s.get("Action")) for r in _READS)
-        and any(_like(p, r) for p in _each(s.get("Resource")) for r in _LAKE)
+        and any(_s3(a) for a in _each(s.get("Action")))
+        and any(_bucket(r) for r in _each(s.get("Resource")))
     ]
 
 
