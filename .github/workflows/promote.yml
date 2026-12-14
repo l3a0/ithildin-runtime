@@ -1,6 +1,7 @@
 # The promotion job: on a schedule each night, or when the owner dispatches it, promote
-# shadow's healthy release to paper, or refuse to, through scripts/promote_paper.py, whose
-# docstring lists its steps.
+# shadow's release to paper, or refuse to, through scripts/promote_paper.py, whose docstring
+# lists its steps. It waits for shadow to be healthy on the release only while paper has a
+# registered sample open.
 #
 # It takes no input, so it can name no digest, and a digest reaches paper only through an
 # owner's merge, as docs/architecture/07-deployment.md's environment rule 1 says. The script
@@ -96,7 +97,7 @@ jobs:
       # gh reads the image's manifest from the registry to verify its attestation, and the
       # package is private until the owner makes it public, so the step logs in first, as
       # publish.yml's deploy does, and the next step logs out whatever happened.
-      - name: Promote shadow's healthy release to paper
+      - name: Promote shadow's release to paper
         env:
           GH_TOKEN: ${{ github.token }}
           ACTOR: ${{ github.actor }}

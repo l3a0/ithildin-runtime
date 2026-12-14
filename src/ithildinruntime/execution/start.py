@@ -10,10 +10,11 @@ bound the supervisor gives this start, `START_SETTLE_LIMIT`.
 
 One start runs in six steps.
 
-1. **It waits for the receive loop.** `ExecutionWorker.run` starts it on a
-   thread of its own once `ReceiveLoop.wait_started` returns, so the loop has
-   already started the handler it keeps for the kill switch and beats beside
-   it. No lookup here holds back a cancel or the heartbeat.
+1. **It waits for the receive loop.** `ExecutionWorker.run`, or a halted
+   start's `SwitchWorker.run`, starts it on a thread of its own once
+   `ReceiveLoop.wait_started` returns, so the loop has already started the
+   handler it keeps for the kill switch and beats beside it. No lookup here
+   holds back a cancel or the heartbeat.
 2. **It finds what an earlier session left.** That is each order the journal
    holds `Sending`, `InDoubt` or `CancelSent`, and each cancel by the broker's id
    still pending, planned before `core.day_start` of the run's day. An order's

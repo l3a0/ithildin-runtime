@@ -401,12 +401,23 @@ def test_execution_with_no_table_serves_the_switch_alone_from_its_start(
             seen["ran"] = True
 
     monkeypatch.setattr(entry, "ReceiveLoop", Recorder)
+    built: list[object] = []
+
+    class Switch(entry.SwitchWorker):  # type: ignore[misc, valid-type]
+        def __init__(self, **given) -> None:
+            super().__init__(**given)
+            built.append(self)
+
+    monkeypatch.setattr(entry, "SwitchWorker", Switch)
     settings = _settings_of(tmp_path, boot)
     alarms = Alarms()
     code = entry.serve(
         settings, "execution", threading.Event(), StandInClients(), NOON, alerts=alarms
     )
     assert code == 0 and seen["ran"] is True
+    # The supervisor is down too, so no start's lookups or takeover run beside the pass.
+    (worker,) = built
+    assert worker.start is None  # type: ignore[attr-defined]
     (alarm,) = alarms.alarms
     assert alarm.cause == f"{STRATEGY_UNLOADED.cause}:execution@shadow"
     assert f"strategies/{DRILL}.toml is not TOML" in alarm.reason

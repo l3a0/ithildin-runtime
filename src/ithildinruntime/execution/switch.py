@@ -169,7 +169,7 @@ from ithildinruntime.core import (
     read_kill_switch,
     switch_capture_key,
 )
-from ithildinruntime.core.broker_step import leg_name, pulled_step
+from ithildinruntime.core.broker_step import CONSOLE_STEP, leg_name, pulled_step
 from ithildinruntime.journal import ENDED, ReadEntry, RowCancel, SwitchDoneEntry, View
 
 from .account import Account, StageRecord, broker_at
@@ -192,10 +192,7 @@ _ACCEPTED = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED})
 _SERVED = _ACCEPTED | {OrderState.CANCEL_SENT} | ENDED
 
 # Where a person cancels when the platform cannot.
-_CONSOLE = (
-    "Cancel each order still open in the account at the broker's own site, and leave the "
-    "kill switch pulled"
-)
+_CONSOLE = CONSOLE_STEP
 
 
 class KillSwitch:

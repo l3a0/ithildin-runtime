@@ -136,11 +136,32 @@ def test_the_tool_records_exactly_the_drills_the_runbook_gives_steps_for() -> No
     text = RUNBOOK.read_text()
     table = text.split("**Table:** Each drill's short name and the row it records", 1)[1]
     rows = re.findall(
-        r"^\| `([a-z-]+)` \| ([^|]+?) \| (Yes|No) \|$", table.split("\n\n", 2)[1], re.M
+        r"^\| `([a-z-]+)` \| ([^|]+?) \| ([^|]+?) \| (Yes|No) \|$",
+        table.split("\n\n", 2)[1],
+        re.M,
     )
-    assert {name: (row, push == "Yes") for name, row, push in rows} == {
-        name: (drill.row, drill.push) for name, drill in DRILLS.items()
+    # The gate is compared too, since a row such as "Dead-man" stands under two gates.
+    assert {name: (row, gate, push == "Yes") for name, row, gate, push in rows} == {
+        name: (drill.row, drill.gate, drill.push) for name, drill in DRILLS.items()
     }
+
+
+def test_each_record_line_of_the_runbook_names_a_drill_the_tool_records() -> None:
+    # Every `--drill <name>` the runbook tells a person to record is one the tool takes, and
+    # every drill but `named-pulls`, whose steps live in its row, has a line that records it.
+    named = set(re.findall(r"--drill ([a-z][a-z-]*)", RUNBOOK.read_text()))
+    assert named == set(DRILLS) - {"named-pulls"}
+
+
+def test_the_kill_switch_drill_records_its_push_as_missing_until_its_page_is_built() -> None:
+    # No code pages a pull whose cancels finish yet, so the line that records the kill
+    # switch's drill says the push was missing, and says nowhere that it arrived.
+    section = RUNBOOK.read_text().split("#### Drill the kill switch on shadow", 1)[1]
+    section = section.split("\n#### ", 1)[0]
+    lines = [line for line in section.splitlines() if "--outcome" in line]
+    assert lines
+    for line in lines:
+        assert "--push missing" in line and "--push arrived" not in line, line
 
 
 def _tables() -> dict[tuple[str, str], str]:
@@ -747,3 +768,170 @@ def test_a_record_is_never_written_over() -> None:
 def test_an_outcome_other_than_held_or_failed_is_a_usage_error() -> None:
     code, _, err = run(planned(), *record("absent-switch", "--outcome", "passed", "--note", "x"))
     assert code == ithildin.USAGE and "--outcome" in err
+
+
+def _startup_drill() -> str:
+    """The runbook's steps for the drill of a release that fails a Startup check."""
+    text = RUNBOOK.read_text()
+    section = text.split("### Drill a release that fails a Startup check on paper\n", 1)[1]
+    return section.split("\n### ", 1)[0]
+
+
+def test_the_startup_drill_expects_the_halt_the_restart_check_writes(tmp_path: Path) -> None:
+    # The drill kills each execution container until the next start comes up halted, then
+    # reads the reason only the start's check writes, in its page and its start record. A
+    # change to the written number or to the words would leave the owner expecting a halt that
+    # never comes, so the reason is the one the check gives for the start the drill makes.
+    from ithildinruntime.adapters import FolderStore
+    from ithildinruntime.core.runs import ExecutionStart
+    from ithildinruntime.runtime.restarts import halted_words
+    from ithildinruntime.runtime.units import EXECUTION_HALTED_PAST
+    from tests.support.queues import Alarms, storage
+    from tests.test_execution_restarts import halt, runner
+
+    section = _startup_drill()
+    assert EXECUTION_HALTED_PAST == 3
+    # The loop kills until the count passes 3, so the start after the fourth restart halts.
+    assert 'NRestarts ithildin-execution@$1)" -le 3 ]' in section
+    # A start at the limit still trades, so the loop must pass it, not reach it.
+    assert halt(storage(FolderStore(tmp_path / "limit"), Alarms()), runner(3)) is None
+    held = storage(FolderStore(tmp_path / "store"), Alarms())
+    reason = halt(held, runner(4))
+    assert reason == "it restarted 4 times in this session, past its limit of 3"
+    # The page's own words, built by the code that sends it, frame the reason the runbook quotes.
+    quoted = f"came up halted, with 4 restarts this session: {reason}"
+    assert quoted in halted_words("command.execution-halted", runner(4), reason)
+    assert quoted in section
+    # The start's record is read for these fields, and a renamed one prints null.
+    read = re.search(r"jq -r '\"([^']+)\"'", section)
+    assert read
+    fields = set(re.findall(r"\\\(\.([a-z_]+)\)", read.group(1)))
+    assert fields == {"count", "halted", "serving_at"}
+    assert fields <= set(ExecutionStart.__dataclass_fields__)
+
+
+def test_the_startup_drill_expects_the_page_the_pin_check_sends() -> None:
+    # The digest case points paper's pin at a digest with no record and expects the pin unit to
+    # refuse it with these words, under the page title the host's failure handler builds.
+    from types import SimpleNamespace
+
+    from tests.test_host_script import host
+    from tests.test_provision import MACHINE, Commands, Fake, aws, provision
+
+    section = _startup_drill()
+    zeros = "sha256:" + "0" * 64
+    assert f'{{"digest": "{zeros}"}}' in section
+    nothing = SimpleNamespace(get_object=lambda bucket, key: None)
+    with pytest.raises(provision.Untrusted) as refused:
+        provision.recorded(SimpleNamespace(bucket="ithildin-runtime-paper"), nothing, zeros)
+    said = str(refused.value)
+    assert said == f"release pin not trusted: {zeros}: no deploy or promotion record"
+    assert "`release pin not trusted: sha256:`" in section
+    # The record check runs before the attestation, so that refusal is the one the page quotes.
+    fake, commands = Fake(), Commands()
+    fake.objects["release/pin.json"] = (200, json.dumps({"digest": zeros}).encode())
+    with pytest.raises(provision.Untrusted, match="no deploy or promotion record"):
+        provision.checked(MACHINE, aws(fake), commands)
+    assert commands.ran == []
+    assert "`no deploy or promotion record`" in section
+    # A oneshot unit that failed, which systemd does not restart.
+    state = {
+        "Result": "exit-code",
+        "ActiveState": "failed",
+        "NRestarts": "0",
+        "ExecMainStatus": "1",
+    }
+    title, body = host.alarm_text("ithildin-pin.service", "paper", state, said=said)
+    assert f"`{title}`" in section
+    assert said in body
+    # The undo runs the two units the page names, in its order.
+    stop, start = "systemctl start ithildin-stop.service", "systemctl start ithildin-start.service"
+    assert body.index(stop) < body.index(start)
+    assert section.index(f"sudo {stop}") < section.index(f"sudo {start}")
+
+
+_STUBS = {
+    # Each kill stops the container; systemd counts the restart two ticks later and the
+    # container runs three ticks after that, so a function that returns on the count alone
+    # returns with the container down. A kill of a stopped container fails and counts nothing,
+    # as docker's does. `never` names the stage that stops: `run`, where the container never
+    # runs again after a kill, `count`, where systemd never counts a restart, and `final`, where
+    # the start after the fourth restart never runs.
+    "sudo": 'exec "$@"\n',
+    "systemctl": 'cat "$S/count"\n',
+    "docker": (
+        'case "$1" in\n'
+        '  inspect) cat "$S/running";;\n'
+        '  kill) [ "$(cat "$S/running")" = true ] || exit 1; echo false > "$S/running";'
+        ' echo $(( $(cat "$S/tick") + 2 )) > "$S/counted";'
+        ' echo $(( $(cat "$S/tick") + 5 )) > "$S/runs";;\n'
+        "esac\n"
+    ),
+    "sleep": (
+        't=$(( $(cat "$S/tick") + 1 )); echo $t > "$S/tick"; never=$(cat "$S/never")\n'
+        'if [ "$t" = "$(cat "$S/counted")" ] && [ "$never" != count ]; then'
+        ' echo $(( $(cat "$S/count") + 1 )) > "$S/count"; fi\n'
+        'if [ "$t" = "$(cat "$S/runs")" ]; then\n'
+        '  case "$never" in\n'
+        '    no) echo true > "$S/running";;\n'
+        '    final) [ "$(cat "$S/count")" -ge 4 ] || echo true > "$S/running";;\n'
+        "  esac\n"
+        "fi\n"
+        "exit 0\n"
+    ),
+}
+
+
+def _kill_past(tmp_path: Path, never: str) -> tuple[int, str, str]:
+    import subprocess
+
+    command = re.search(r"^   (kill_past\(\) \{.*\})$", _startup_drill(), re.M)
+    assert command
+    bin_, state = tmp_path / "bin", tmp_path / "state"
+    bin_.mkdir()
+    state.mkdir()
+    for name, body in _STUBS.items():
+        (bin_ / name).write_text("#!/bin/sh\n" + body)
+        (bin_ / name).chmod(0o755)
+    start = {"count": "0", "running": "true", "tick": "0", "counted": "-1", "runs": "-1"}
+    for name, value in {**start, "never": never}.items():
+        (state / name).write_text(value + "\n")
+    env = {"PATH": f"{bin_}:/usr/bin:/bin", "S": str(state)}
+    done = subprocess.run(
+        ["/bin/sh", "-c", command.group(1) + "\nkill_past 1"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    return done.returncode, done.stdout, (state / "running").read_text().strip()
+
+
+def test_the_startup_drill_kill_loop_returns_once_the_halted_start_runs(tmp_path: Path) -> None:
+    # The loop returns only once the start past the count runs, so the halted instance serves
+    # the kill switch before the other instance is killed.
+    code, said, running = _kill_past(tmp_path, never="no")
+    assert (code, said.strip(), running) == (0, "execution@1: 4 restarts", "true")
+
+
+@pytest.mark.parametrize("never", ["run", "count", "final"])
+def test_the_startup_drill_kill_loop_stops_at_each_wait(tmp_path: Path, never: str) -> None:
+    # Each of the three waits stops with `stuck` where its event never comes.
+    code, said, _ = _kill_past(tmp_path, never=never)
+    assert (code, said.strip()) == (1, "execution@1 stuck")
+
+
+def test_the_startup_drill_kill_loop_waits_two_minutes() -> None:
+    # Each wait gives up after the 2 minutes the step names.
+    section = _startup_drill()
+    assert section.count("[ $t -lt 120 ] || { echo") == 3
+    assert "Where a wait passes 2 minutes" in section
+
+
+def test_the_startup_drill_timing_follows_the_unit() -> None:
+    # The step's timing reads the restart delay execution's unit starts from.
+    unit = (DOCS.parent / "host" / "paper" / "systemd" / "ithildin-execution@.service").read_text()
+    for setting in ("RestartSec=5s", "RestartSteps=6", "RestartMaxDelaySec=30s"):
+        assert f"\n{setting}\n" in unit
+    assert "the restart's delay grows from 5 seconds" in _startup_drill()

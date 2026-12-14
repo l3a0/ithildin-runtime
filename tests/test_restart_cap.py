@@ -806,9 +806,11 @@ def test_every_capped_component_has_a_written_class_and_its_units() -> None:
     for name in sorted(ENVIRONMENTS):
         files = units.host_files(ENVIRONMENTS[name])
         read = tomllib.loads(files["caps.toml"])
-        assert set(read) - {"deployment", "accounts", "bucket", "region", "folder"} == set(
-            units.RESTARTS
-        )
+        tops = {"deployment", "accounts", "bucket", "region", "folder"}
+        # The restarts of one execution instance past which its start comes up halted,
+        # and the step at the broker.
+        tops |= {"execution_halted_past", "console"}
+        assert set(read) - tops == set(units.RESTARTS)
         for component, cap in units.RESTARTS.items():
             entry = read[component]
             assert entry["cap"] == cap
