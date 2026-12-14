@@ -964,7 +964,7 @@ def test_the_drill_figure_counts_on_the_pin_only_where_the_pin_was_read() -> Non
     # Only a drill that held, on the pin, counts, and only one that held on another release is
     # named apart.
     assert got["tiles"]["drills_held"] == 1
-    assert got["tiles"]["drills_earlier"] == 1
+    assert got["tiles"]["drills_other"] == 1
     # No pin stored, and a pin that names no digest or a value that is no digest, leave the
     # count unknown too.
     for pin in (
@@ -980,13 +980,13 @@ def test_the_drill_figure_counts_on_the_pin_only_where_the_pin_was_read() -> Non
             put(store, release_pin_key(), pin)
         got = shown(store)
         assert got["tiles"]["drills_held"] is None, pin
-        assert got["tiles"]["drills_earlier"] is None, pin
+        assert got["tiles"]["drills_other"] is None, pin
         assert {d["on_pin"] for d in got["drills"]["items"]} == {None}
     unread = account_health(
         Failing(store.blobs, "503 SlowDown", gets={release_pin_key()}), SHADOW, NOW
     )
     assert unread["tiles"]["drills_held"] is None
-    assert unread["tiles"]["drills_earlier"] is None
+    assert unread["tiles"]["drills_other"] is None
     assert {d["on_pin"] for d in unread["drills"]["items"]} == {None}
 
 
@@ -1036,7 +1036,7 @@ def test_a_drill_whose_record_names_no_digest_is_not_known_to_be_on_the_pin() ->
     assert [d["on_pin"] for d in got["drills"]["items"]] == [None]
     assert got["tiles"]["drills_held"] == 0
     # Nor is it known to be on an earlier release.
-    assert got["tiles"]["drills_earlier"] == 0
+    assert got["tiles"]["drills_other"] == 0
 
 
 def test_the_release_line_says_whether_the_newest_run_ran_the_pin() -> None:
@@ -1610,7 +1610,7 @@ def _drill_tile(held: int | None, earlier: int | None, total: int, pin: str = "s
             "stop": "ok",
             "working": 0,
             "drills_held": held,
-            "drills_earlier": earlier,
+            "drills_other": earlier,
             "drills_total": total,
         },
         "stop": {"state": "not fired", "known": True},
@@ -1625,11 +1625,12 @@ def _drill_tile(held: int | None, earlier: int | None, total: int, pin: str = "s
     shutil.which("node") is None and not os.environ.get("CI"),
     reason="Node is not installed here, and CI runs it",
 )
-def test_the_drill_figure_names_the_drills_that_held_on_an_earlier_release() -> None:
+def test_the_drill_figure_names_the_drills_that_held_on_another_release() -> None:
     cases = {
-        "every drill on an earlier release": _drill_tile(0, 4, 4),
-        "some on the pin, some earlier": _drill_tile(1, 2, 4),
-        "none earlier": _drill_tile(3, 0, 4),
+        "every drill on another release": _drill_tile(0, 4, 4),
+        "some on the pin, some on another": _drill_tile(1, 2, 4),
+        "one on another release": _drill_tile(2, 1, 4),
+        "none on another release": _drill_tile(3, 0, 4),
         "no pin stored": _drill_tile(None, None, 4, pin="none"),
     }
     ran = subprocess.run(
@@ -1640,10 +1641,14 @@ def test_the_drill_figure_names_the_drills_that_held_on_an_earlier_release() -> 
         timeout=30,
         check=True,
     )
-    earlier = "more held on an earlier release, which a gate does not count"
+    # The line keeps saying the count is of the drills with a record, since a gate's row with no
+    # record here is missing from both counts.
+    here = "of the drills with a record here"
+    other = "more held on another release, which a gate does not count"
     assert json.loads(ran.stdout) == {
-        "every drill on an earlier release": {"figure": "0 of 4", "line": f"4 {earlier}"},
-        "some on the pin, some earlier": {"figure": "1 of 4", "line": f"2 {earlier}"},
-        "none earlier": {"figure": "3 of 4", "line": "of the drills with a record here"},
+        "every drill on another release": {"figure": "0 of 4", "line": f"{here}, and 4 {other}"},
+        "some on the pin, some on another": {"figure": "1 of 4", "line": f"{here}, and 2 {other}"},
+        "one on another release": {"figure": "2 of 4", "line": f"{here}, and 1 {other}"},
+        "none on another release": {"figure": "3 of 4", "line": here},
         "no pin stored": {"figure": "?", "line": "no pin is stored"},
     }

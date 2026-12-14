@@ -101,7 +101,7 @@ function tiles(a) {
     {l: 'Orders in the newest run', v: a.orders.known ? a.orders.items.length : '?', s: a.orders.known ? `${a.tiles.working} waiting on the broker` : 'journal not read'},
     {l: 'Open halts', v: halts, sev: halts ? 'halt' : 'ok', s: a.halts.missed.length ? 'a halts folder was not listed' : halts ? 'see Needs you' : 'none stand'},
     {l: 'Loss stop', v: a.stop.state === 'fired' ? 'Fired' : a.stop.state === 'unread' ? 'Read as fired' : 'Not fired', sev: a.tiles.stop, s: stop},
-    {l: 'Drills held on the pin', v: a.drills.known && held !== null ? `${held} of ${a.tiles.drills_total}` : '?', s: held !== null ? (a.tiles.drills_earlier ? `${a.tiles.drills_earlier} more held on an earlier release, which a gate does not count` : 'of the drills with a record here') : a.pin.state === 'unread' ? 'the pin was not read' : a.pin.state === 'none' ? 'no pin is stored' : 'the pin names no digest'},
+    {l: 'Drills held on the pin', v: a.drills.known && held !== null ? `${held} of ${a.tiles.drills_total}` : '?', s: held !== null ? `of the drills with a record here${a.tiles.drills_other ? `, and ${a.tiles.drills_other} more held on another release, which a gate does not count` : ''}` : a.pin.state === 'unread' ? 'the pin was not read' : a.pin.state === 'none' ? 'no pin is stored' : 'the pin names no digest'},
   ];
   return `<div class="panel"><h2>Key figures</h2><div class="tiles">${t.map(x => `<div class="tile"><div class="l">${esc(x.l)}</div><div class="fig-n">${esc(x.v)}</div><div class="s">${x.sev ? `<span class="sev ${x.sev}">${ICON[x.sev]}</span> ` : ''}${esc(x.s)}</div></div>`).join('')}</div></div>`;
 }
