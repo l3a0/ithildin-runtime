@@ -504,6 +504,26 @@ def test_the_stop_waits_for_a_loss_stop_a_halt_names_until_storage_holds_it(worl
     assert world.alarms() == []
 
 
+def test_a_stall_gives_each_stages_own_command_for_the_halt_naming_a_blob(world: World) -> None:
+    """#638: a stage other than the send names its own result in the command it prints."""
+    world.opened()
+    world.ran()
+    key, firing, halt = _unstored_firing(world)
+    stage = STAGES[0]
+    assert stage != "execution/send"
+    world.results(stages=[s for s in STAGES if s != stage])
+    world.result(TODAY.isoformat(), DECIDED[TODAY], stage, halt)
+    world.timer.at = CLOSE
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    (alarm,) = world.alarms()
+    shows = (
+        f"`ithildin halt explain --account {ACCOUNT} "
+        f"{DEPLOYMENT}/{TODAY}/20261002T194000Z/{stage}` shows"
+    )
+    assert f"{key} with SHA-256 {sha256_of(firing)}" in alarm and shows in alarm
+
+
 @pytest.mark.parametrize("stored", [None, b'{"firing": "another writer"}'], ids=["none", "other"])
 def test_a_named_blob_still_not_held_an_hour_after_the_close_stalls_naming_it(
     world: World, stored: bytes | None

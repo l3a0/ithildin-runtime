@@ -3334,11 +3334,18 @@ def test_a_dropped_halt_names_each_blob_it_names(tmp_path) -> None:
 
     beside = Beside(tick=lambda now: None, stored=lambda stage, at: None, step=step)
     *_, made, _, alarms = _stub_loop(tmp_path, decisions=1, beside=beside)
-    made._drop_halt(_key("alpha"), _marked_halt(made, "broken"), "could not be stored: x")
+    # A capture beside the loss stop's blob, so the page must name every blob, not the first.
+    capture = BlobRef("runs/d/r/20261201T194000Z/alpha/capture.json", "e" * 64)
+    marked = _marked_halt(made, "broken")
+    halt = dataclasses.replace(
+        marked, halt=dataclasses.replace(marked.halt, unstored=(capture, _MARK))
+    )
+    made._drop_halt(_key("alpha"), halt, "could not be stored: x")
     (dropped,) = [r for r in alarms.reasons if "could not be stored" in r]
-    assert f"It names {_MARK.key} with SHA-256 {_MARK.sha256}, which S3 had not stored" in dropped
+    for ref in (capture, _MARK):
+        assert f"It names {ref.key} with SHA-256 {ref.sha256}, which S3 had not stored" in dropped
     # The worker's step for what the halt named closes the page.
-    assert seen == [(f"{_MARK.key} with SHA-256 {_MARK.sha256}",)]
+    assert seen == [tuple(f"{ref.key} with SHA-256 {ref.sha256}" for ref in (capture, _MARK))]
     assert dropped.endswith(". Pull the switch.")
 
 
