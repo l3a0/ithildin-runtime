@@ -94,8 +94,16 @@ class CallerUnknown(Exception):
     """STS did not say who the clients' credential belongs to, with why in words of its own."""
 
 
+# How many times the drills' IAM client tries one call before it gives up as throttled.
+IAM_ATTEMPTS = 10
+
+
 class IamUnanswered(Exception):
     """IAM gave no complete answer, named by its error's code alone, which names no account."""
+
+
+class DestinationUnread(Exception):
+    """EventBridge did not describe an API destination, named by its error's code alone."""
 
 
 class NoProfile(Exception):
@@ -247,8 +255,27 @@ class AwsClients:
         return SecretParameter(self._session.client("ssm", config=config), name)
 
     def iam(self) -> IamAnswers:
-        """What IAM answers the key-read drill: roles, users, their policies and simulated reads."""
-        return IamAnswers(self._session.client("iam"))
+        """What IAM answers the drills on the broker key and the push topic: roles, users, policies.
+
+        IAM's policy simulator throttles a run of a few hundred calls, which the two
+        drills make, and a throttled call prints a line that checked nothing. So the
+        client waits and retries in botocore's adaptive mode, which slows its own rate
+        once a call is throttled.
+        """
+        config = Config(retries={"mode": "adaptive", "total_max_attempts": IAM_ATTEMPTS})
+        return IamAnswers(self._session.client("iam", config=config))
+
+    def destination(self, name: str) -> str:
+        """The ARN of EventBridge's API destination `name`, which the push topic's drill asks about.
+
+        A call that fails raises `DestinationUnread` naming the error's code alone,
+        because the message can name the account.
+        """
+        client = self._session.client("events", config=Config(retries={"total_max_attempts": 3}))
+        try:
+            return str(client.describe_api_destination(Name=name)["ApiDestinationArn"])
+        except (BotoCoreError, ClientError, KeyError, TypeError) as error:
+            raise DestinationUnread(_code(error)) from None
 
     def sqs(self) -> Any:
         return self._session.client(
@@ -412,7 +439,8 @@ class SecretParameter:
 
 
 class IamAnswers:
-    """What IAM answers `runtime/key_read.py`'s drill: roles, users, policies and simulations.
+    """What IAM answers the drills on the broker key and the push topic, `runtime/key_read.py`
+    and `runtime/address_read.py`: roles, users, policies and simulations.
 
     Each answer is complete or raises `IamUnanswered`, because a role or a user
     left out of the listing, a policy left out of one's, or an action left out of
