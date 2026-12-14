@@ -1035,7 +1035,7 @@ def test_a_drill_whose_record_names_no_digest_is_not_known_to_be_on_the_pin() ->
     got = shown(store)
     assert [d["on_pin"] for d in got["drills"]["items"]] == [None]
     assert got["tiles"]["drills_held"] == 0
-    # Nor is it known to be on an earlier release.
+    # Nor is it known to be on another release.
     assert got["tiles"]["drills_other"] == 0
 
 
