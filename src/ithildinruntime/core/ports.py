@@ -21,6 +21,7 @@ from typing import Protocol
 from .alarms import Alarm
 from .queue import Event
 from .records import (
+    AccountSettings,
     Ack,
     Book,
     BucketObject,
@@ -218,6 +219,15 @@ class Broker(Protocol):
 
     def account(self) -> CashRead:
         """The account's cash."""
+        ...
+
+    def settings(self, account: CashRead) -> AccountSettings:
+        """What bears on moving value out of the account, beside `account`, a read of its cash.
+
+        The crypto status comes from `account`'s own page, so the read asks
+        the broker only for the configuration and the whitelisted withdrawal
+        addresses. A broker that holds neither answers none of either.
+        """
         ...
 
     def activities(self, since: datetime) -> RecordsRead: ...
