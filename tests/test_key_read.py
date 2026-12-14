@@ -1995,7 +1995,7 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert len(re.findall(r"^   \d\. ", routes, re.M)) == 4
     assert "Closing all four needs" in deployment
     assert (
-        "the approval of a VM change run, admin over the `paper-vm` environment and over "
+        "VM changes, the merge, admin over the `paper-vm` environment and over "
         "`main`'s ruleset, moved to an identity" in deployment
     )
     assert (
@@ -2008,10 +2008,9 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "until the move off it that [#32](https://github.com/l3a0/ithildin-runtime/issues/32) "
         "defers.",
         "      - The owner alone merges, as [CLAUDE.md](../../CLAUDE.md#hard-limits)'s hard limits",
-        "      - No session approves a run, as [Which credentials each runtime account holds]"
-        "(#which-credentials-each-runtime-account-holds) says.",
         "      - No login an agent session holds changes the `paper-vm` environment, such as by "
-        "ticking its administrator bypass, or bypasses or changes `main`'s ruleset, as [A release "
+        "letting another branch deploy from it, or bypasses or changes `main`'s ruleset, as "
+        "[A release "
         "is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-"
         "heals-by-hiding-a-fault)",
     ):
@@ -2079,7 +2078,10 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "the same from it." in deployment
     )
     assert "let `infra.yml`'s `tofu apply (paper VM)` job boot it" in deployment
-    assert "approve its run in the `paper-vm` GitHub environment" in deployment
+    assert "with no approval, because the `paper-vm` GitHub environment names no reviewer" in (
+        deployment
+    )
+    assert "the owner's merge is the only step between a change to paper's VM" in deployment
     assert (
         "or while every agent on the laptop is stopped for the owner's root sign-in to the "
         "management account" in charter
