@@ -471,10 +471,10 @@ Each release's container image carries the host files that change with it, each 
 
 A release reaches a VM through the pin, at a session's start. The host's files reach it only through a `tofu apply` of the VM and an instance refresh, as [Where the host's files come from](#where-the-hosts-files-come-from) says. The two move at different times. So the promotion checks that paper's VM runs the host files of the digest's commit, and holds the digest back where they differ, as [The rules that keep the environments apart](#the-rules-that-keep-the-environments-apart) says. From 2026-12-11 that check held back paper's first promotion every night, because paper's VM apply waited for the owner, and paper has still taken no release.
 
-Two changes in progress would remove the wait for a person.
+Two changes remove the wait for a person.
 
-1. [#687](https://github.com/l3a0/ithildin-runtime/issues/687), the part of [#11](https://github.com/l3a0/ithildin-runtime/issues/11) that writes the window's bound, proposes that an apply refused outside [the window between sessions](#when-a-refresh-may-run) runs again in the next window. The bound is how far ahead of a session's start the last change to paper's VM may begin.
-2. A separate change in progress drops the `paper-vm` environment's required reviewer. Until it lands, a change to paper's VM still waits for an approval on the owner's GitHub login. Agent sessions use that login too, so the approval does not stop an agent, and a merged change to paper's VM stays one of the routes to paper's broker key under [What guards the key inside each environment's account](#what-guards-the-key-inside-each-environments-account).
+1. [#687](https://github.com/l3a0/ithildin-runtime/issues/687), the part of [#11](https://github.com/l3a0/ithildin-runtime/issues/11) that writes the window's bound, runs an apply refused outside [the window between sessions](#when-a-refresh-may-run) again in the next window, with no person starting it, as [What a refused apply does](#what-a-refused-apply-does) says. The bound is how far ahead of a session's start the last change to paper's VM may begin.
+2. The `paper-vm` environment names no required reviewer, so a change to paper's VM waits for no approval once the owner merges it. A reviewer would not stop an agent, because agent sessions use the owner's GitHub login, and a merged change to paper's VM stays one of the routes to paper's broker key under [What guards the key inside each environment's account](#what-guards-the-key-inside-each-environments-account).
 
 What they leave is measured below.
 
@@ -527,7 +527,7 @@ The options keep the numbers [#691](https://github.com/l3a0/ithildin-runtime/iss
 1. **Fetch the host's files at the pinned commit when a session starts.** The VM reads the digest's commit from its deploy or promotion record, and fetches each file from GitHub at that commit.
 2. **Ship the host's files in the release's container image.** The image carries the files that change with the release, and the pin step installs them from the verified image at each session's start. This differs from baking them into the VM's machine image, which [Where the host's files come from](#where-the-hosts-files-come-from) turns down, because the container image is built on every merge already.
 3. **Apply each VM at the digest its pin runs next.** Paper's VM job applies the host files of the digest the promotion takes next, or of a rollback written to paper's pin, and shadow's applies those of the digest its pin names, never `main`'s head, so the promotion finds the two equal.
-4. **Leave things as they are.** The host's files keep following the VM apply at `main`'s head, and the two changes in progress would keep that apply from waiting on a person once they land.
+4. **Leave things as they are.** The host's files keep following the VM apply at `main`'s head, and the two changes above keep that apply from waiting on a person.
 
 ##### What shipping the host's files in the image must hold
 
@@ -639,13 +639,11 @@ The first metric is how many of the replayed weekday nights paper's promotion lo
 | 2, ship in the image, with units and code in it | 2 or 3: 2026-12-10, 2026-12-11, possibly 2026-12-09, or 2 on GitHub's schedule as it fired | `81b24de5`, `b486f896` |
 | 2, with each container's confinement kept on the VM | 3 on either schedule, the same as option 4 | `9dc61a1f`, `8a7f3b70`, `81b24de5` |
 
-Under option 4 the replay loses 3 of the 5 weekday nights while a sample is open, even once both changes have landed, so leaving things as they are does not remove the wait, and a failed publish costs nights before then too.
+Under option 4 the replay loses 3 of the 5 weekday nights while a sample is open, even with both changes in place, so leaving things as they are does not remove the wait, and a failed publish costs nights before then too.
 
 Option 3 would have lost none of those three, because paper's VM would have applied the host files of the digest the promotion took, on each night its job ran between two runs of the promotion. A night the job does not run between two runs of the promotion pages and is counted. On GitHub's schedule as it fired, the promotion ran only once in the windows of 2026-12-10 and 2026-12-11, at 11:57 and 12:13 UTC, so option 3 would have lost those two nights as well unless something other than that schedule started its second run. Option 3 would have lost a different night, 2026-12-08, because `f0fe6242` changed paper's `vm.tf` at 09:59 New York time, during the session that ran `1e7e4cf3`'s digest. The rule that a launch file differing from `main`'s head stops the apply then holds it, so option 3 loses 1 of the 5 once the promotion's second run starts outside GitHub's schedule, and at least 3 on GitHub's schedule as it fired, more if paper's job also missed the window, since when it would have fired on that schedule is unmeasured.
 
 Option 2 with code in the image would have lost 2 for certain and possibly 2026-12-09, because `81b24de5` and `b486f896` changed the failure handler or its unit, which stay on the VM. `81b24de5` merged at 22:48 UTC on 2026-12-10 and its publish run failed, which costs 2026-12-10 and 2026-12-11. `b486f896` merged at 01:14 UTC on 2026-12-10, inside the window of 2026-12-09. On GitHub's schedule as it fired, that window's first promotion run came at 01:03 UTC, before the merge, so option 2 would not have lost 2026-12-09, and loses 2 nights in all on that schedule. With each container's confinement kept on the VM, option 2 loses the same 3 nights as option 4.
-
-Until the reviewer change lands, every VM apply still waits for an approval.
 
 The second metric separates options 2 and 3: what a compromised image reaches, and what a pin write chooses. Under option 3 a compromised image reaches what it reaches today, its own containers' roles, execution's among them. Under option 2 with code in the image it also reaches root, the VM's role and every worker's credential. Both options widen what a pin write chooses, because whoever writes a pin, an operator session among them, also chooses which host files root runs. Option 3 bounds the choice to attested commits on `main` no older than the floor, which each fix to the host's confinement raises in its own pull request. Option 2 bounds it to attested digests the environment holds a deploy or promotion record for, whose image carries a release's layer the VM's layer reads, and no pin written after a fix to a container's confinement raises the floor names a digest older than it.
 
