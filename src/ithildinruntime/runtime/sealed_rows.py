@@ -30,16 +30,22 @@ How a run goes, in order.
    later record pages nothing of its own, since #11's comparison pages on what
    it finds.
 5. **At the window's end**, a session whose partitions never arrived gets a
-   record naming each, with the manifest's SHA-256, so a day that never
+   record naming each, why, and the manifest's SHA-256, so a day that never
    arrived reads apart from a command that never ran. A run by `--date` has no
-   window, so it writes no such record.
+   window, so it writes no such record. A run that never reached the window's
+   end writes none either, so a missed run is seen only by #11's check that
+   the job ran.
 
 It prints one line for each snapshot owed a record. It exits 0 when every such
-snapshot got its record or waits on marketlake, and 1 when any snapshot could
-not be read, its format was refused, or a record could not be stored. A record
-not stored is not held, because the next run reads marketlake again. A
-snapshot of a format this release's codec refuses stays owed, and a person runs
-`--date` under the release that wrote it. A setting it cannot read exits 2.
+snapshot got its record or waits on marketlake. It exits 1 when any snapshot
+could not be read, its format was refused, a record could not be stored, the
+manifest could not be read, or a listed partition's download failed or
+differed from the manifest, even where a record of it was stored. A manifest
+that cannot be read stores no record at all, since the fault may be the
+runtime's own. A snapshot of a format this release's codec refuses stays owed,
+and a person runs `--date` under the release that wrote it. A setting it cannot
+read, a `--date` that is no session, or a security master it cannot load exits
+2.
 """
 
 from __future__ import annotations
@@ -84,10 +90,19 @@ from ithildinruntime.data.mirror import LakeRoot
 from ithildinruntime.data.reference import SecurityMaster, load_master
 from ithildinruntime.data.sealed_rows import NotYet, read_sealed_rows
 
-from .data_worker import data_buckets
+from .data_worker import DataBuckets, data_buckets
 from .settings import SettingError, Settings, read_settings
 
-__all__ = ["SEALED_FORMAT", "WINDOW", "Owed", "main", "store_sealed_rows", "window"]
+__all__ = [
+    "SEALED_FORMAT",
+    "WINDOW",
+    "Owed",
+    "chosen",
+    "main",
+    "store_sealed_rows",
+    "window",
+    "wire",
+]
 
 # The format of the record's header.
 SEALED_FORMAT = 1
@@ -227,22 +242,25 @@ def _session(
         if not snapshot.provisional:
             continue
         made = root()
-        answer: SealedRows | NotYet
         if isinstance(made, Halt):
-            answer = NotYet((made.reason,), ("manifest.jsonl",))
-        else:
-            answer = read_sealed_rows(mirror, made, snapshot, session, master, report)
+            owed.say(snap_key, f"marketlake could not be read: {made.reason}", failed=True)
+            continue
+        answer = read_sealed_rows(mirror, made, snapshot, session, master, report)
         if isinstance(answer, NotYet):
+            since = "; ".join(answer.reasons)
             if not at_end:
-                owed.say(snap_key, f"waits on marketlake, since {'; '.join(answer.reasons)}")
+                owed.say(snap_key, f"waits on marketlake, since {since}", failed=answer.unread)
                 continue
+            if answer.unread:
+                owed.say(snap_key, f"was read at the window's end, since {since}", failed=True)
             answer = SealedRows(
                 decision_at=snapshot.decision_at,
                 day=day,
                 quarantine=None,
                 legs={},
                 never=answer.never,
-                manifest=made.manifest.sha256 if isinstance(made, LakeRoot) else None,
+                why=answer.reasons,
+                manifest=made.manifest.sha256,
             )
         header = BlobHeader(
             format=SEALED_FORMAT,
@@ -282,7 +300,7 @@ def _store(
             newest, n = held, n + 1
         if newest is not None:
             if answer.never:
-                owed.say(snap_key, f"never arrived, and {key_for(n - 1)} already holds a record")
+                owed.say(snap_key, f"{key_for(n - 1)} already holds a record, so nothing is added")
                 return
             if _same(newest, answer):
                 owed.say(snap_key, f"{key_for(n - 1)} already holds this answer")
@@ -323,6 +341,44 @@ def _storage(store: BlobStore, mode: Mode, timer: Timer) -> Storage:
     )
 
 
+def chosen(
+    sessions: SessionTable, when: date | None, now: datetime
+) -> tuple[tuple[date, ...], date | None]:
+    """The sessions a run reads, and the window's end, which a run by date has none of.
+
+    A scheduled run's window ends on its oldest session only once it holds
+    `WINDOW` of them, so a table too short for a whole window records nothing as
+    never arrived. A date the session table holds no session on halts.
+    """
+    if when is not None:
+        sessions.session(when)
+        return (when,), None
+    days = window(sessions, now)
+    return days, days[0] if len(days) == WINDOW else None
+
+
+def wire(settings: Settings, clients: object | None = None) -> tuple[BlobStore, DataBuckets]:
+    """The runtime's store and marketlake's buckets, in the environment `settings` names."""
+    from .entry import _clients, _path
+
+    place = settings.environment
+    if place.machine is not None:
+        from ithildinruntime.adapters import FolderStore
+
+        store: BlobStore = FolderStore(_path(settings.store, "store"), bucket=place.bucket)
+        lake = data_buckets(place.mode, folder=_path(settings.lake, "lake"), on_one_machine=True)
+        return store, lake
+    made = clients or _clients(settings, "data")
+    store = S3Store(made.s3(), place.bucket)  # type: ignore[attr-defined]
+    lake = data_buckets(
+        place.mode,
+        client=made.s3(),  # type: ignore[attr-defined]
+        bucket=settings.lake_bucket,
+        prefix=settings.lake_prefix,
+    )
+    return store, lake
+
+
 def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m ithildinruntime.runtime.sealed_rows",
@@ -342,8 +398,6 @@ def main(
     err: TextIO = sys.stderr,
 ) -> int:
     """Read the machine's settings, wire the data role's adapters, and store what is owed."""
-    from .entry import _clients, _path
-
     args = _arguments(argv)
     timer = timer or SystemTimer()
     try:
@@ -352,28 +406,15 @@ def main(
     except SettingError as error:
         print(f"a setting stops the command: {error}", file=err)
         return SETTING
-    place = settings.environment
-    if place.machine is not None:
-        from ithildinruntime.adapters import FolderStore
-
-        store: BlobStore = FolderStore(_path(settings.store, "store"), bucket=place.bucket)
-        lake = data_buckets(place.mode, folder=_path(settings.lake, "lake"), on_one_machine=True)
-    else:
-        made = clients or _clients(settings, "data")
-        store = S3Store(made.s3(), place.bucket)  # type: ignore[attr-defined]
-        lake = data_buckets(
-            place.mode,
-            client=made.s3(),  # type: ignore[attr-defined]
-            bucket=settings.lake_bucket,
-            prefix=settings.lake_prefix,
-        )
     sessions = load_sessions()
-    if args.date is not None:
-        sessions.session(args.date)
-        days, end = (args.date,), None
-    else:
-        days = window(sessions, timer.now())
-        end = days[0] if len(days) == WINDOW else None
+    try:
+        master = load_master()
+        days, end = chosen(sessions, args.date, timer.now())
+    except Halt as halt:
+        print(f"the command cannot start: {halt.reason}", file=err)
+        return SETTING
+    place = settings.environment
+    store, lake = wire(settings, clients)
     return store_sealed_rows(
         storage=_storage(store, place.mode, timer),
         mirror=Mirror(lake.lake, settings.mirror),
@@ -381,7 +422,7 @@ def main(
         mode=place.mode,
         release=release,
         sessions=sessions,
-        master=load_master(),
+        master=master,
         days=days,
         window_end=end,
         out=out,

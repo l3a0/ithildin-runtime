@@ -641,10 +641,10 @@ class SealedRows(_Record):
     - `quarantine` is the SHA-256 of the `quarantine.jsonl` the read relied on, and
       `legs` holds each instrument's answer.
     - `never` names each partition the manifest never listed, or whose download
-      never passed its check, by the end of the window the command reads, and
-      `manifest` is then the SHA-256 of the manifest that lacked them, or `None`
-      where no manifest could be read. Such a record holds no leg, and every
-      other record holds no `never` and no `manifest`.
+      never passed its check, by the end of the window the command reads. `why`
+      then says why, in the words of that last read, and `manifest` is the
+      SHA-256 of the manifest it read. Such a record holds no leg, and every
+      other record holds no `never`, no `why` and no `manifest`.
 
     `same_answer` says when two records hold the same answer of marketlake's.
     """
@@ -654,26 +654,27 @@ class SealedRows(_Record):
     quarantine: str | None
     legs: Mapping[InstrumentId, SealedLeg]
     never: tuple[str, ...]
+    why: tuple[str, ...]
     manifest: str | None
 
     def __post_init__(self) -> None:
         super().__post_init__()
         if self.never and self.legs:
             raise ValueError("a record of partitions that never arrived holds no leg")
-        if self.manifest is not None and not self.never:
-            raise ValueError("a manifest is named only where partitions never arrived")
+        if not self.never and (self.manifest is not None or self.why):
+            raise ValueError("a manifest and a reason go only with partitions that never arrived")
+        if self.never and (self.manifest is None or not self.why):
+            raise ValueError("partitions that never arrived are named with a manifest and a reason")
 
     def same_answer(self, other: SealedRows) -> bool:
-        """Whether `other` holds the same answer: every field but the manifest's SHA-256.
+        """Whether `other` holds the same answer: every field but the manifest and the reasons.
 
-        The manifest changes with each upload of marketlake's, so it does not
-        count, and neither does anything a header holds, such as the release.
+        The manifest changes with each upload of marketlake's, and the reasons
+        name what the last read met, so neither counts, and neither does
+        anything a header holds, such as the release.
         """
-        return (
-            dataclasses.replace(self, manifest=None, never=())
-            == dataclasses.replace(other, manifest=None, never=())
-            and self.never == other.never
-        )
+        names = ("decision_at", "day", "quarantine", "legs", "never")
+        return all(getattr(self, name) == getattr(other, name) for name in names)
 
 
 @dataclass(frozen=True)

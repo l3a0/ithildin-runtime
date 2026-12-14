@@ -10,19 +10,24 @@ in order.
 1. **Its instruments are its own**, every one in its `status` or its `quotes`,
    each by the ticker the security master gives for its day, so no settings are
    built and a table that changed since drops no quote.
-2. **Every instrument's partition must be listed and linked.** A partition the
-   manifest does not list, or whose download fails or differs from the
-   manifest, is no answer of marketlake's, so the read gives `NotYet` naming
-   each, and the command tries again at its next run. Each can pass on its own.
-3. **Each instrument is read through `lake.loader.load_quotes`**, a minute at a
-   time, as marketlake's README publishes under `### Which row is the newest`.
+2. **Every instrument's partition must be listed and linked**, through
+   `data.sealed.link_partition`, the link a decision's sealed read makes. A
+   partition the manifest does not list, or whose download fails or differs
+   from the manifest, is no answer of marketlake's, so the read gives `NotYet`
+   naming each and why, and the command tries again at its next run.
+3. **Each instrument is read a minute at a time** through
+   `data.sealed.load_minute`, cut through `data.sealed.captured`, and checked
+   through `data.sealed.held_by`, the three a decision's sealed read takes, as
+   marketlake's README publishes under `### Which row is the newest`.
    - `used` is read at the minute of the quote's own `snap_ts`, and holds every
      row captured at the quote's `captured_at`.
    - `newest` and `late` come from a walk back from the decision's own minute,
      which goes on `cycles.BATCH` minutes past the first minute that holds a
      row captured by the cut, since a cycle can land after a later minute's.
-   - A day the battery withholds is marketlake's answer, so it is stored as
-     the instrument's reason, and so is any other error of the reader's.
+   - Anything the decision's read would fault on, such as a day the battery
+     withholds, a row of another ticker or a data row whose `fetch_end_ts`
+     names no instant, is stored as the instrument's reason, so no row leaves
+     the record unremarked.
 4. **No check that the partition holds its equity close** is made, unlike a
    decision's sealed read, because a day whose close was lost is one the
    comparison matters on. No maximum age applies either.
@@ -33,14 +38,12 @@ column as text.
 
 from __future__ import annotations
 
-import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
-import pyarrow as pa
-from lake.loader import PartitionQuarantined, SnapAbsent, load_quotes
+from lake.loader import NoSpotClose, SnapAbsent
 
 from ithildinruntime.core import (
     Halt,
@@ -52,26 +55,28 @@ from ithildinruntime.core import (
     Snapshot,
 )
 
-from .cycles import BATCH, CAPTURE_LAG, _instant, _received, _values
-from .mirror import QUARANTINE, LakeRoot, Mirror, vintage_id
+from .cycles import BATCH, CAPTURE_LAG, Fault, instant, received, table_rows
+from .mirror import QUARANTINE, LakeRoot, Mirror
 from .reference import SecurityMaster
-from .sealed import minutes, partition_key
+from .sealed import captured, held_by, link_partition, load_minute, minutes, partition_key
 
 __all__ = ["NotYet", "read_sealed_rows"]
-
-log = logging.getLogger(__name__)
-
-_MINUTE = timedelta(minutes=1)
 
 Row = Mapping[str, str | None]
 
 
 @dataclass(frozen=True)
 class NotYet:
-    """No answer of marketlake's yet: why, and each partition key that is not listed or linked."""
+    """No answer of marketlake's yet: why, and each partition key not listed or not linked.
+
+    `unread` is true where a listed partition's download failed or differed from
+    the manifest, which the runtime's own access can cause, and false where the
+    manifest does not list a partition.
+    """
 
     reasons: tuple[str, ...]
     never: tuple[str, ...]
+    unread: bool = False
 
 
 def read_sealed_rows(
@@ -93,32 +98,22 @@ def read_sealed_rows(
         except Halt as halt:
             legs[instrument] = SealedLeg(None, None, None, None, (), (), halt.reason)
     keys = {i: partition_key(t, day) for i, t in tickers.items()}
-    if unlisted := sorted(k for k in keys.values() if k not in root.entries):
-        return NotYet(
-            (f"the manifest does not list {', '.join(unlisted)}",),
-            tuple(unlisted),
-        )
+    if unlisted := sorted({k for k in keys.values() if k not in root.entries}):
+        return NotYet((f"the manifest does not list {', '.join(unlisted)}",), tuple(unlisted))
+    linked: dict[str, str] = {}
     reasons, failed = [], []
     for key in sorted(set(keys.values())):
         try:
-            mirror.partitions(root, [key])
-        except Halt as halt:
-            reasons.append(halt.reason)
+            linked[key] = link_partition(mirror, root, key, report)
+        except Fault as fault:
+            reasons.append(str(fault))
             failed.append(key)
-        except MemoryError:
-            raise
-        except Exception as error:
-            log.error("data's link of %s failed", key, exc_info=error)
-            reasons.append(f"{key} could not be linked: {type(error).__name__}")
-            failed.append(key)
-        finally:
-            report()
     if failed:
-        return NotYet(tuple(reasons), tuple(failed))
+        return NotYet(tuple(reasons), tuple(failed), unread=True)
     for instrument, ticker in tickers.items():
         key = keys[instrument]
-        reader = _Leg(root, session, ticker, key, snapshot.decision_at, report)
-        legs[instrument] = reader.read(snapshot.quotes.get(instrument), root.files[key])
+        leg = _Leg(root, session, ticker, key, snapshot.decision_at, report)
+        legs[instrument] = leg.read(snapshot.quotes.get(instrument), linked[key])
     ledger = root.files.get(QUARANTINE)
     return SealedRows(
         decision_at=snapshot.decision_at,
@@ -126,6 +121,7 @@ def read_sealed_rows(
         quarantine=None if ledger is None else ledger.sha256,
         legs=dict(sorted(legs.items())),
         never=(),
+        why=(),
         manifest=None,
     )
 
@@ -154,12 +150,11 @@ class _Leg:
         self._cut = at - CAPTURE_LAG
         self._report = report
 
-    def read(self, quote: Quote | None, checked: Any) -> SealedLeg:
-        partition = vintage_id(checked)
+    def read(self, quote: Quote | None, partition: str) -> SealedLeg:
         try:
             used, absent = self._used(quote)
             newest, late = self._walk()
-        except _Unread as unread:
+        except (Fault, _Unread) as unread:
             return SealedLeg(self._ticker, partition, None, None, (), (), str(unread))
         return SealedLeg(self._ticker, partition, used, absent, newest, late, None)
 
@@ -167,75 +162,63 @@ class _Leg:
         """The rows of the quote's capture in its own minute, and what `SnapAbsent` said."""
         if quote is None:
             return None, None
-        stamp = _instant(quote.received.get("snap_ts"))
+        stamp = instant(quote.received.get("snap_ts"))
         if stamp is None:
             raise _Unread(
                 f"the quote's snap_ts {quote.received.get('snap_ts')!r} is no time, so its "
                 "minute cannot be read"
             )
-        minute = stamp.replace(second=0, microsecond=0)
+        minute = stamp.replace(second=0, microsecond=0).isoformat()
         try:
-            rows = self._load(minute)
+            rows = self._load(minute, self._at)
         except SnapAbsent as absent:
             return (), str(absent)
         at = quote.captured_at
-        held = tuple(_received(r) for r in rows if _instant(r.get("fetch_end_ts")) == at)
-        return held, None
+        return tuple(received(r) for r in rows if instant(r.get("fetch_end_ts")) == at), None
 
     def _walk(self) -> tuple[tuple[Row, ...], tuple[Row, ...]]:
         """The rows at the newest instant by the cut, and those after it by the decision."""
-        found: list[tuple[datetime, dict[str, Any]]] = []
+        by_cut: list[tuple[datetime, dict[str, Any]]] = []
+        after: list[dict[str, Any]] = []
         hit: int | None = None
         for n, minute in enumerate(minutes(self._session, self._at)):
             if hit is not None and n > hit + BATCH:
                 break
             try:
-                rows = self._load(datetime.fromisoformat(minute))
+                rows = self._load(minute, self._at)
             except SnapAbsent:
                 continue
             for row in rows:
-                when = _instant(row.get("fetch_end_ts"))
-                if when is None or when > self._at:
+                when = instant(row.get("fetch_end_ts"))
+                if when is None:
                     continue
-                found.append((when, row))
-                if when <= self._cut and hit is None:
-                    hit = n
-        newest = max((w for w, _ in found if w <= self._cut), default=None)
+                if when <= self._cut:
+                    by_cut.append((when, row))
+                    if hit is None:
+                        hit = n
+                else:
+                    after.append(row)
+        newest = max((w for w, _ in by_cut), default=None)
         return (
-            tuple(_received(r) for w, r in found if w == newest),
-            tuple(_received(r) for w, r in found if w > self._cut),
+            tuple(received(r) for w, r in by_cut if w == newest),
+            tuple(received(r) for r in after),
         )
 
-    def _load(self, minute: datetime) -> Iterable[dict[str, Any]]:
-        """Every row of one ticker the minute holds, or `SnapAbsent` where it holds no data row."""
-        hhmm = (minute + self._session.utc_offset).strftime("%H:%M")
-        where = f"{self._key} at {minute.isoformat()}"
+    def _load(self, minute: str, by: datetime) -> list[dict[str, Any]]:
+        """Every row the minute holds captured by `by`, or `SnapAbsent` where it holds no data row.
+
+        Each fault of the decision's own read is a `Fault`, and so is a
+        `NoSpotClose`, which no read of a minute expects.
+        """
+        where = f"at {minute}"
         try:
-            table = load_quotes(self._ticker, self._session.day, hhmm, lake_root=self._root.path)
-            rows = _rows(table)
-        except SnapAbsent as error:
-            if error.unreadable:
-                raise _Unread(
-                    f"{where} has no data row, and {len(error.unreadable)} snap_ts values in "
-                    "it cannot be read"
-                ) from None
-            raise
-        except PartitionQuarantined as error:
-            entries = ", ".join(repr(e) for e in error.entries)
-            raise _Unread(f"{self._key} is quarantined in marketlake by {entries}") from None
-        except MemoryError:
-            raise
-        except Exception as error:
-            log.error("data's read of %s failed", where, exc_info=error)
-            raise _Unread(f"{where} could not be read: {type(error).__name__}") from None
+            table = load_minute(self._root, self._session, self._ticker, self._key, minute, where)
+        except NoSpotClose as error:
+            raise _Unread(
+                f"{self._key} could not be read {where}: {type(error).__name__}"
+            ) from None
         finally:
             self._report()
-        return [r for r in rows if r.get("ticker") == self._ticker]
-
-
-def _rows(table: pa.Table) -> list[dict[str, Any]]:
-    names = table.schema.names
-    return [
-        dict(zip(names, values, strict=True))
-        for values in zip(*(_values(column) for column in table.columns), strict=True)
-    ]
+        kept = captured(table, by, self._key, where)
+        held_by(kept, self._ticker, self._key, where)
+        return table_rows(kept)

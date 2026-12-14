@@ -7,7 +7,9 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+import pyarrow as pa
 import pytest
+from lake import journal
 from lake.battery import build_entry
 from lake.manifest import append_quarantine
 
@@ -19,14 +21,20 @@ from ithildinruntime.core import (
     SNAPSHOT_OUTPUT,
     BarStatus,
     BlobHeader,
+    BlobRef,
     ClockReading,
+    DecisionResult,
+    Halt,
+    HaltRecord,
     InstrumentId,
     Mode,
     OutputFile,
     Plan,
     PlanDecision,
     Retry,
+    SealedLeg,
     SealedRows,
+    SessionTable,
     Snapshot,
     Storage,
     StoreUnavailable,
@@ -61,6 +69,11 @@ USED_AT = USED_MINUTE + SECOND
 SNAP = output_key(DEPLOYMENT, RUN, AT, DATA_STAGE, SNAPSHOT_OUTPUT)
 FIRST = output_key(DEPLOYMENT, RUN, AT, DATA_STAGE, SEALED_OUTPUT)
 SECOND_RECORD = attempt_key(DEPLOYMENT, RUN, AT, DATA_STAGE, SEALED_OUTPUT, 2)
+GLD_KEY = part_key("GLD")
+# The first day after DAY that is no session, such as a Saturday.
+NO_SESSION = next(
+    DAY + timedelta(days=n) for n in range(1, 8) if DAY + timedelta(days=n) not in TABLE.sessions
+)
 
 
 class Alarms:
@@ -89,14 +102,36 @@ class _Timer:
 
 
 class Refusing(FolderStore):
-    """A folder that refuses every create while `refuse` is set, as S3 refusing a write."""
+    """A folder that refuses as S3 can.
+
+    It refuses every create while `refuse` is set, refuses to read each key in
+    `unreadable`, and lets another run store the bytes in `race` at their key
+    just before this one's create.
+    """
 
     refuse = False
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        super().__init__(*args, **kwargs)  # type: ignore[arg-type]
+        self.unreadable: set[str] = set()
+        self.race: dict[str, bytes] = {}
 
     def create(self, key: str, data: bytes, sha256: str) -> str:
         if self.refuse:
             raise StoreUnavailable(key, "planted refusal")
+        if (first := self.race.pop(key, None)) is not None:
+            super().create(key, first, sha256_of(first))
         return super().create(key, data, sha256)
+
+    def get(self, key: str) -> bytes:
+        if key in self.unreadable:
+            raise StoreUnavailable(key, "planted refusal")
+        return super().get(key)
+
+    def head(self, key: str):  # noqa: ANN201
+        if key in self.unreadable:
+            raise StoreUnavailable(key, "planted refusal")
+        return super().head(key)
 
 
 @pytest.fixture
@@ -267,14 +302,17 @@ def test_a_provisional_snapshot_with_no_quote_is_owed_a_record(world: World) -> 
         assert [r["fetch_end_ts"] for r in leg.newest] == [USED_AT.isoformat()]
 
 
-@pytest.mark.parametrize("result", [None, b"a halt", b"a result with no output"])
+@pytest.mark.parametrize("result", [None, "halted", "no output"])
 def test_data_s_result_does_not_decide_which_snapshot_is_read(world: World, result) -> None:
     both(world.lake)
     world.plan()
-    world.snapshot(provisional("GLD", "USO"))
+    data = world.snapshot(provisional("GLD", "USO"))
     if result is not None:
-        key = result_key(DEPLOYMENT, RUN, AT, DATA_STAGE)
-        world.store.create(key, result, sha256_of(result))
+        header = decode_output(data, Snapshot).header
+        ref = BlobRef(SNAP, sha256_of(data))
+        halt = HaltRecord("planted", ref, (), (), ()) if result == "halted" else None
+        made = encode(DecisionResult(header, (), halt))
+        world.store.create(result_key(DEPLOYMENT, RUN, AT, DATA_STAGE), made, sha256_of(made))
     assert world.run() == (0, [f"{SNAP}: stored {FIRST}"])
 
 
@@ -329,8 +367,19 @@ def test_the_instruments_are_the_snapshot_s_own_whatever_the_table_holds(world: 
     assert world.run() == (0, [f"{SNAP}: stored {FIRST}"])
     legs = world.record().entries[0].legs
     assert set(legs) == {GLD, gone}
+    assert [r["fetch_end_ts"] for r in legs[GLD].used] == [USED_AT.isoformat()]
     assert legs[gone].ticker is None and legs[gone].used is None
     assert legs[gone].reason is not None and "GONE" in legs[gone].reason
+
+
+def test_a_quote_of_an_instrument_its_status_does_not_name_is_read(world: World) -> None:
+    both(world.lake)
+    world.plan()
+    world.snapshot(provisional("GLD", "USO", status={GLD: BarStatus.FRESH}))
+    assert world.run() == (0, [f"{SNAP}: stored {FIRST}"])
+    legs = world.record().entries[0].legs
+    assert set(legs) == {GLD, USO}
+    assert [r["fetch_end_ts"] for r in legs[USO].used] == [USED_AT.isoformat()]
 
 
 # 2. What is read of each instrument.
@@ -358,14 +407,18 @@ def test_a_minute_with_no_row_of_the_quote_s_capture_stores_none_found(world: Wo
 
 
 def test_a_gap_minute_stores_what_marketlake_said_of_it(world: World) -> None:
-    partition(world.lake, "GLD", row("GLD", AT - 3 * MINUTE))
+    batch = journal.gap_batch(
+        journal.QUOTES_SURFACE, ticker="GLD", snap_ts=USED_MINUTE, error_class="daemon_dead"
+    )
+    gap = pa.Table.from_batches([batch]).to_pylist()[0]
+    partition(world.lake, "GLD", row("GLD", AT - 3 * MINUTE), gap)
     sealed(world.lake, "USO")
     world.plan()
     world.snapshot(provisional("GLD", "USO"))
     world.run()
     leg = world.record().entries[0].legs[GLD]
-    assert leg.used == ()
-    assert leg.absent is not None and "has no data row at" in leg.absent
+    assert leg.used == () and leg.reason is None
+    assert leg.absent is not None and leg.absent.endswith("1 gap rows record the attempt.")
     assert [r["snap_ts"] for r in leg.newest] == [(AT - 3 * MINUTE).isoformat()]
 
 
@@ -379,8 +432,9 @@ def test_a_row_stamped_off_its_minute_is_not_found_at_the_quote_s_minute(world: 
     world.snapshot(provisional("GLD", "USO"))
     world.run()
     leg = world.record().entries[0].legs[GLD]
-    assert leg.used == ()
-    assert leg.reason is None
+    assert leg.used == () and leg.reason is None
+    assert leg.absent is not None and leg.absent.endswith("no cycle recorded the attempt.")
+    assert [r["snap_ts"] for r in leg.newest] == [(USED_MINUTE + MINUTE).isoformat()]
 
 
 def test_an_unreadable_stamp_stores_why_nothing_was_read(world: World) -> None:
@@ -409,6 +463,61 @@ def test_newest_is_by_the_cut_and_late_rows_land_between_it_and_the_decision(
     assert [r["bid"] for r in leg.late] == ["170.0"]
 
 
+@pytest.mark.parametrize("landed", [CUT, CUT + SECOND])
+def test_a_row_landing_at_the_cut_is_newest_and_one_after_it_is_late(
+    world: World, landed: datetime
+) -> None:
+    sealed(world.lake, "GLD", row("GLD", USED_MINUTE, landed, bid=170.0))
+    sealed(world.lake, "USO")
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    world.run()
+    leg = world.record().entries[0].legs[GLD]
+    newest, late = ([r["bid"] for r in rows] for rows in (leg.newest, leg.late))
+    assert (newest, late) == ((["170.0"], []) if landed == CUT else (["160.0"], ["170.0"]))
+
+
+def test_a_cycle_of_an_earlier_minute_that_landed_later_is_the_newest(world: World) -> None:
+    """A cycle can land after a later minute's, so the walk reads on past the first row it finds."""
+    slow = row("GLD", AT - 3 * MINUTE, CUT - SECOND, bid=150.0)
+    partition(world.lake, "GLD", slow, row("GLD", USED_MINUTE, USED_AT))
+    sealed(world.lake, "USO")
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    world.run()
+    leg = world.record().entries[0].legs[GLD]
+    assert [r["bid"] for r in leg.newest] == ["150.0"] and leg.late == ()
+
+
+@pytest.mark.parametrize("stamp", ["not a time", "2012-04-10T15:30:00"])
+@pytest.mark.parametrize("minute", [USED_MINUTE, AT - 2 * MINUTE])
+def test_a_row_whose_fetch_end_names_no_instant_stores_why(
+    world: World, stamp: str, minute: datetime
+) -> None:
+    """The decision's own read faults on such a row, so the record says so rather than drop it."""
+    sealed(world.lake, "GLD", row("GLD", minute, fetch_end_ts=stamp))
+    sealed(world.lake, "USO")
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    assert world.run() == (0, [f"{SNAP}: stored {FIRST}"])
+    legs = world.record().entries[0].legs
+    assert legs[GLD].used is None and legs[GLD].newest == () and legs[GLD].late == ()
+    assert (
+        legs[GLD].reason == f"{GLD_KEY} could not be read at {minute.isoformat()}: UnsealedRefused"
+    )
+    assert legs[USO].reason is None
+
+
+def test_a_row_of_another_ticker_stores_why(world: World) -> None:
+    sealed(world.lake, "GLD", row("USO", AT - 2 * MINUTE))
+    sealed(world.lake, "USO")
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    world.run()
+    reason = world.record().entries[0].legs[GLD].reason
+    assert reason is not None and "holds a row of ticker 'USO'" in reason
+
+
 def test_a_day_with_no_equity_close_is_read_all_the_same(world: World) -> None:
     """`both` seals no close row, which a decision's own sealed read would refuse."""
     both(world.lake)
@@ -425,7 +534,7 @@ def test_a_withheld_day_is_marketlake_s_answer_and_is_stored(world: World) -> No
     world.snapshot(provisional("GLD", "USO"))
     assert world.run() == (0, [f"{SNAP}: stored {FIRST}"])
     leg = world.record().entries[0].legs[GLD]
-    assert leg.used is None and "is quarantined in marketlake by" in leg.reason
+    assert leg.used is None and leg.reason == f"{GLD_KEY} is quarantined in marketlake"
 
 
 # 3. A day with no answer yet.
@@ -455,7 +564,7 @@ def test_bytes_that_differ_from_the_manifest_store_nothing_until_they_match(
     world.plan()
     world.snapshot(provisional("GLD", "USO"))
     code, (line,) = world.run()
-    assert code == 0 and line.startswith(f"{SNAP}: waits on marketlake, since ")
+    assert code == 1 and line.startswith(f"{SNAP}: waits on marketlake, since {GLD_KEY}")
     assert not world.held(FIRST)
     sealed(world.lake, "GLD")
     world.mirror = Mirror(FolderBucket(world.lake), world.lake.parent / "mirror-2")
@@ -469,9 +578,48 @@ def test_the_window_s_last_session_records_what_never_arrived(world: World) -> N
     assert world.run(end=DAY) == (0, [f"{SNAP}: never arrived, so stored {FIRST}"])
     (made,) = world.record().entries
     assert made.never == (part_key("USO"),) and made.legs == {}
+    assert made.why == (f"the manifest does not list {part_key('USO')}",)
     assert made.manifest == sha256_of((world.lake / "manifest.jsonl").read_bytes())
     code, (line,) = world.run(end=DAY)
-    assert code == 0 and line == f"{SNAP}: never arrived, and {FIRST} already holds a record"
+    assert code == 0 and line == f"{SNAP}: {FIRST} already holds a record, so nothing is added"
+
+
+def test_a_download_that_fails_its_check_at_the_window_s_end_is_recorded_and_exits_1(
+    world: World,
+) -> None:
+    both(world.lake)
+    lakes.rewrite(world.lake, part_key("GLD"), b"not the listed bytes")
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    code, lines = world.run(end=DAY)
+    assert code == 1
+    assert lines[0].startswith(f"{SNAP}: was read at the window's end, since {GLD_KEY}")
+    assert lines[1] == f"{SNAP}: never arrived, so stored {FIRST}"
+    (made,) = world.record().entries
+    assert made.never == (GLD_KEY,) and len(made.why) == 1 and made.why[0].startswith(GLD_KEY)
+
+
+@pytest.mark.parametrize("end", [None, DAY])
+def test_a_manifest_that_cannot_be_read_stores_nothing_and_exits_1(
+    world: World, monkeypatch: pytest.MonkeyPatch, end: date | None
+) -> None:
+    """The runtime's own access can be at fault, so nothing blames marketlake."""
+    both(world.lake)
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+
+    def refused() -> None:
+        raise Halt("manifest.jsonl could not be downloaded: AccessDenied")
+
+    monkeypatch.setattr(world.mirror, "open", refused)
+    assert world.run(end=end) == (
+        1,
+        [
+            f"{SNAP}: marketlake could not be read: manifest.jsonl could not be downloaded: "
+            "AccessDenied"
+        ],
+    )
+    assert not world.held(FIRST)
 
 
 def test_a_session_past_the_window_is_not_read(world: World) -> None:
@@ -531,6 +679,35 @@ def test_a_partition_restated_between_two_runs_lands_beside_the_first(world: Wor
     assert one != two
 
 
+def test_a_record_another_run_stored_first_stands(world: World) -> None:
+    both(world.lake)
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    world.store.race[FIRST] = b"another run's record"
+    line = f"{SNAP}: another run stored {FIRST} first, so the next run compares with it"
+    assert world.run() == (0, [line])
+    assert world.store.get(FIRST) == b"another run's record"
+
+
+@pytest.mark.parametrize("what", ["plan", "snapshot"])
+def test_a_plan_or_snapshot_s3_will_not_read_exits_1(world: World, what: str) -> None:
+    both(world.lake)
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    key = plan_key(DEPLOYMENT, RUN) if what == "plan" else SNAP
+    world.store.unreadable.add(key)
+    code, (line,) = world.run()
+    assert code == 1 and line.startswith(f"{key}: could not be read: ")
+    assert not world.held(FIRST)
+
+
+def test_a_plan_blob_that_holds_no_plan_exits_1(world: World) -> None:
+    key = plan_key(DEPLOYMENT, RUN)
+    world.store.create(key, b'{"format": 0}', sha256_of(b'{"format": 0}'))
+    code, (line,) = world.run()
+    assert code == 1 and line.startswith(f"{key}: holds no plan this release's codec reads: ")
+
+
 def test_a_record_s3_refuses_exits_nonzero_and_the_next_run_stores_it(world: World) -> None:
     both(world.lake)
     world.plan()
@@ -558,21 +735,30 @@ def test_the_read_gives_not_yet_naming_each_unlisted_partition(world: World) -> 
 # 6. The record.
 
 
-def test_same_answer_ignores_the_manifest_and_nothing_else() -> None:
-    made = SealedRows(AT, DAY, "b" * 64, {}, ("k",), "c" * 64)
-    assert made.same_answer(replace(made, manifest="d" * 64))
+def test_same_answer_ignores_the_manifest_and_the_reasons_and_nothing_else() -> None:
+    made = SealedRows(AT, DAY, "b" * 64, {}, ("k",), ("why",), "c" * 64)
+    assert made.same_answer(replace(made, manifest="d" * 64, why=("other",)))
     assert not made.same_answer(replace(made, quarantine="e" * 64))
     assert not made.same_answer(replace(made, never=("j",)))
+    assert not made.same_answer(replace(made, decision_at=AT + SECOND))
+    assert not made.same_answer(replace(made, day=DAY + timedelta(days=1)))
+    leg = SealedLeg("GLD", None, None, None, (), (), "why")
+    held = SealedRows(AT, DAY, None, {GLD: leg}, (), (), None)
+    assert not held.same_answer(replace(held, legs={GLD: replace(leg, reason="other")}))
 
 
 def test_a_record_of_partitions_that_never_arrived_holds_no_leg() -> None:
-    from ithildinruntime.core import SealedLeg
-
     leg = SealedLeg("GLD", None, None, None, (), (), "why")
     with pytest.raises(ValueError, match="holds no leg"):
-        SealedRows(AT, DAY, None, {GLD: leg}, ("k",), None)
-    with pytest.raises(ValueError, match="only where partitions never arrived"):
-        SealedRows(AT, DAY, None, {}, (), "c" * 64)
+        SealedRows(AT, DAY, None, {GLD: leg}, ("k",), ("why",), "c" * 64)
+    with pytest.raises(ValueError, match="only with partitions that never arrived"):
+        SealedRows(AT, DAY, None, {}, (), (), "c" * 64)
+    with pytest.raises(ValueError, match="only with partitions that never arrived"):
+        SealedRows(AT, DAY, None, {}, (), ("why",), None)
+    with pytest.raises(ValueError, match="named with a manifest and a reason"):
+        SealedRows(AT, DAY, None, {}, ("k",), (), "c" * 64)
+    with pytest.raises(ValueError, match="named with a manifest and a reason"):
+        SealedRows(AT, DAY, None, {}, ("k",), ("why",), None)
     with pytest.raises(ValueError, match="holds no row"):
         SealedLeg("GLD", None, (), None, (), (), "why")
     with pytest.raises(ValueError, match="is absent holds no used row"):
@@ -593,3 +779,36 @@ def test_a_setting_it_cannot_read_exits_2_and_says_which(
     assert command.main(["--date", DAY.isoformat()], out=out, err=err) == 2
     assert out.getvalue() == ""
     assert err.getvalue() == "a setting stops the command: the settings name no environment\n"
+
+
+def test_a_run_by_date_reads_that_session_and_records_nothing_as_never_arrived() -> None:
+    assert command.chosen(TABLE, DAY, AT) == ((DAY,), None)
+
+
+def test_a_scheduled_run_ends_its_window_on_its_oldest_session_only_when_whole() -> None:
+    now = TABLE.session(DAY).close
+    days, end = command.chosen(TABLE, None, now)
+    assert len(days) == command.WINDOW and days[-1] == DAY and end == days[0]
+    short = SessionTable(days[1], TABLE.last, {d: TABLE.session(d) for d in days[1:]})
+    assert command.chosen(short, None, now) == (days[1:], None)
+
+
+def test_a_date_that_is_no_session_halts_the_choice() -> None:
+    with pytest.raises(Halt, match="holds no session"):
+        command.chosen(TABLE, NO_SESSION, AT)
+
+
+def test_a_date_that_is_no_session_exits_2(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Settings:
+        def release(self) -> str:
+            return "r1"
+
+    monkeypatch.setattr(command, "read_settings", Settings)
+    monkeypatch.setattr(command, "load_sessions", lambda: TABLE)
+    out, err = io.StringIO(), io.StringIO()
+    saturday = NO_SESSION.isoformat()
+    assert command.main(["--date", saturday], out=out, err=err) == 2
+    assert out.getvalue() == ""
+    assert err.getvalue() == (
+        f"the command cannot start: the session table holds no session on {saturday}\n"
+    )

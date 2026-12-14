@@ -743,6 +743,20 @@ def test_each_command_wires_its_environments_adapters(
         assert parts.lake is None
 
 
+def test_the_sealed_rows_command_wires_the_runtime_s_bucket_and_marketlake_s(
+    tmp_path: Path, boot: Path
+) -> None:
+    """#173: the command stores in the environment's bucket and reads marketlake's."""
+    from ithildinruntime.adapters import S3Bucket, S3Store
+    from ithildinruntime.runtime import sealed_rows
+
+    store, lake = sealed_rows.wire(_settings_of(tmp_path, boot), StandInClients())
+    assert isinstance(store, S3Store) and store._bucket == "ithildin-runtime-shadow"
+    assert isinstance(lake.lake, S3Bucket) and isinstance(lake.live, S3Bucket)
+    assert (lake.lake._bucket, lake.lake._root) == ("lake-bucket", "lake/")
+    assert lake.live._root == "lake-live/"
+
+
 @pytest.mark.parametrize("component", WORKERS)
 def test_paper_hands_execution_alone_a_reader_of_its_broker_key(
     tmp_path: Path, boot: Path, component: str
