@@ -40,6 +40,8 @@ from ithildinruntime.core import (
     load_strategies,
     run_stop_key,
 )
+from ithildinruntime.core.budget import instance_share
+from ithildinruntime.execution.alarms import RATE_LIMITED
 from ithildinruntime.execution.switch import KillSwitch
 from ithildinruntime.runtime import deployment, entry
 from ithildinruntime.runtime.alarms import PLAN_UNRUN, STRATEGY_UNLOADED
@@ -52,6 +54,7 @@ from ithildinruntime.runtime.deployment import (
 )
 from ithildinruntime.runtime.execution_worker import SwitchWorker
 from ithildinruntime.runtime.loop import Hears, Kept, ReceiveLoop, Stage, Table, routes
+from ithildinruntime.runtime.units import INSTANCES
 from tests.support.queues import Alarms, Folder, SharedQueue, SystemTimer, plan, storage
 from tests.support.send_world import CHAN, SendWorld
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
@@ -255,6 +258,14 @@ def test_a_malformed_strategy_file_halts_new_orders_and_its_switch_still_cancels
 
     assert _until(done)
     assert made.states() == {first: "Cancelled", second: "Cancelled"}
+    # The kill switch alone holds an instance's share, and its pass drew on the reserve (#510).
+    assert worker.budget is not None
+    assert worker.budget.share == instance_share(len(INSTANCES))
+    assert worker.budget.reserve is not None and worker.budget.reserve.sent
+    # A 429 on its cancels pages as on any instance's.
+    worker.budget.rate_limited("cancel_order")
+    assert made.alarms.alarms[-1].cause.startswith(f"{RATE_LIMITED.cause}:")
+    assert "answered" in made.alarms.sent[-1] and "with a 429" in made.alarms.sent[-1]
     loop.stop()
     thread.join(10)
     assert not thread.is_alive() and failures == []
