@@ -45,12 +45,29 @@ function shown(a) {
   const words = `${a.verdict.words}, as read at ${a.read_at}. Nothing has been read since`;
   return {state: a.verdict.state === 'halt' ? 'halt' : 'warn', words};
 }
+// The worst of the accounts' verdicts as shown, where an account not reached needs a look and
+// a tab with no account reads as off.
+function worst(accounts) {
+  const s = accounts.map(a => a.verdict ? shown(a).state : a.unopened ? 'warn' : 'off');
+  return s.includes('halt') ? 'halt' : s.includes('warn') ? 'warn' : s.includes('ok') ? 'ok' : 'off';
+}
 function tabs(current) {
-  document.getElementById('tabs').innerHTML = DATA.environments.map(e => {
-    const s = e.accounts.map(a => a.verdict ? shown(a).state : a.unopened ? 'warn' : 'off');
-    const worst = s.includes('halt') ? 'halt' : s.includes('warn') ? 'warn' : s.includes('ok') ? 'ok' : 'off';
-    return `<a href="#${esc(e.environment)}" class="${worst}"${e.environment === current ? ' aria-current="page"' : ''}><span class="dot"></span>${esc(e.environment)}</a>`;
-  }).join('');
+  document.getElementById('tabs').innerHTML = DATA.environments.map(e => `<a href="#${esc(e.environment)}" class="${worst(e.accounts)}"${e.environment === current ? ' aria-current="page"' : ''}><span class="dot"></span>${esc(e.environment)}</a>`).join('');
+}
+// The browser tab's icon carries a dot in the colour of the worst verdict across every
+// environment, so a person sees it from another tab. Until a reading arrives, and where the
+// tool's table names no account in any environment, it is the board's icon unchanged. An
+// icon is a file the server sends, so once the server stops the page cannot load another and
+// the icon may stay as last drawn, while the title, which needs no server, carries the verdict
+// too.
+const ICONS = {ok: 'icon-ok.ico', warn: 'icon-warn.ico', halt: 'icon-halt.ico', off: 'icon.ico'};
+const TITLE = 'Ithildin Environment Health';
+function mark() {
+  const s = worst(DATA.environments.flatMap(e => e.accounts));
+  const link = document.getElementById('icon');
+  const href = `${ICONS[s]}?t=${encodeURIComponent(TOKEN)}`;
+  if (link.getAttribute('href') !== href) link.setAttribute('href', href);
+  document.title = s === 'off' ? TITLE : `${WORD[s]} · ${TITLE}`;
 }
 
 function verdict(a) {
@@ -168,6 +185,7 @@ function drills(a) {
 
 function render() {
   if (!DATA) return;
+  mark();
   const names = DATA.environments.map(e => e.environment);
   const k = names.includes(location.hash.slice(1)) ? location.hash.slice(1) : names[0];
   tabs(k);
@@ -217,6 +235,7 @@ async function refresh() {
     const why = error.name === 'AbortError' ? `no answer in ${TIMEOUT / 1000} seconds` : error.message;
     const old = age();
     document.getElementById('stamp').textContent = DATA ? `The last refresh failed: ${why}. The page shows the reading of ${DATA.read_at}${old ? ', which is stale' : ''}.` : `The first refresh failed: ${why}.`;
+    if (!DATA) document.title = `Not read · ${TITLE}`;
   } finally {
     clearTimeout(late);
     setTimeout(refresh, ((DATA && DATA.refresh) || 60) * 1000);

@@ -12,8 +12,13 @@ import dataclasses
 import http.client
 import io
 import json
+import os
+import re
 import shlex
+import shutil
+import subprocess
 import threading
+import zlib
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -1170,7 +1175,7 @@ def test_every_answer_carries_the_content_policy(served: tuple[int, str]) -> Non
         "Referrer-Policy": "no-referrer",
         "Cache-Control": "no-store",
     }
-    for path in ("/", "/app.js", "/app.css", "/health.json", "/nothing"):
+    for path in ("/", "/app.js", "/app.css", *(f"/{n}" for n in ICONS), "/health.json", "/nothing"):
         answer = ask(port, f"{path}?t={token}")
         assert {name: answer.getheader(name) for name in want} == want
     refused = ask(port, "/")
@@ -1195,6 +1200,246 @@ def test_the_page_loads_nothing_from_another_address() -> None:
         assert "http://" not in text and "https://" not in text and "//cdn" not in text
         assert " style=" not in text and "onclick" not in text
     assert "<script>" not in page.joinpath("index.html").read_text()
+
+
+# The tab icon
+
+
+ICONS = ("icon.ico", "icon-ok.ico", "icon-warn.ico", "icon-halt.ico")
+ROOT = dashboard._PAGE.parents[4]
+TITLE = "Ithildin Environment Health"
+# A reading time no run of these tests reaches, so a reading made at it never turns stale.
+LATER = "2999-01-01T00:00:00Z"
+
+
+def test_each_tab_icon_is_served_with_the_token_and_its_own_bytes(
+    served: tuple[int, str],
+) -> None:
+    port, token = served
+    for name in ICONS:
+        assert ask(port, f"/{name}").status == 403
+        assert ask(port, f"/{name}?t={token}", host=f"evil.example:{port}").status == 403
+        answer = ask(port, f"/{name}?t={token}")
+        assert (answer.status, answer.getheader("Content-Type")) == (200, "image/x-icon")
+        assert answer.read() == (dashboard._PAGE / name).read_bytes()
+    page = ask(port, f"/?t={token}").read().decode()
+    assert f'<link rel="icon" href="icon.ico?t={token}" id="icon">' in page
+    # The title is plain until the first reading arrives.
+    assert f"<title>{TITLE}</title>" in page
+
+
+def test_the_plain_tab_icon_is_the_build_boards() -> None:
+    board = ROOT / ".github" / "board" / "favicon.ico"
+    assert (dashboard._PAGE / "icon.ico").read_bytes() == board.read_bytes(), (
+        "the board's icon changed: run `uv run scripts/dashboard_icons.py`"
+    )
+
+
+def _frames(data: bytes) -> dict[int, list[bytes]]:
+    """Each frame of an icon file, by size, as rows of RGBA bytes, read with the standard library.
+
+    The script writes each frame as an 8-bit RGBA PNG, which is all this reads. A filter byte
+    outside PNG's five refuses, though no committed icon holds one, so no test reaches that. No
+    pixel the tests read depends on the Average or Paeth branch, so a fault there would pass
+    them. Every pixel of the committed icons matched Pillow's reading when this was written.
+    """
+    out: dict[int, list[bytes]] = {}
+    assert data[:4] == b"\x00\x00\x01\x00"
+    for i in range(int.from_bytes(data[4:6], "little")):
+        entry = data[6 + 16 * i : 22 + 16 * i]
+        size, at = int.from_bytes(entry[8:12], "little"), int.from_bytes(entry[12:16], "little")
+        png = data[at : at + size]
+        assert png[:8] == b"\x89PNG\r\n\x1a\n"
+        pos, packed, width, height = 8, b"", 0, 0
+        while pos < len(png):
+            n = int.from_bytes(png[pos : pos + 4], "big")
+            kind, body = png[pos + 4 : pos + 8], png[pos + 8 : pos + 8 + n]
+            pos += 12 + n
+            if kind == b"IHDR":
+                width, height = int.from_bytes(body[:4], "big"), int.from_bytes(body[4:8], "big")
+                assert (body[8], body[9], body[12]) == (8, 6, 0)
+            elif kind == b"IDAT":
+                packed += body
+        raw, stride, rows, prev, p = zlib.decompress(packed), width * 4, [], bytearray(width * 4), 0
+        for _ in range(height):
+            kind_of, line = raw[p], bytearray(raw[p + 1 : p + 1 + stride])
+            p += 1 + stride
+            for x in range(stride):
+                a, b = line[x - 4] if x >= 4 else 0, prev[x]
+                c = prev[x - 4] if x >= 4 else 0
+                if kind_of == 1:
+                    line[x] = (line[x] + a) & 255
+                elif kind_of == 2:
+                    line[x] = (line[x] + b) & 255
+                elif kind_of == 3:
+                    line[x] = (line[x] + (a + b) // 2) & 255
+                elif kind_of == 4:
+                    pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                    near = a if pa <= pb and pa <= pc else b if pb <= pc else c
+                    line[x] = (line[x] + near) & 255
+                else:
+                    assert kind_of == 0, f"filter {kind_of} is not a PNG filter"
+            rows.append(bytes(line))
+            prev = line
+        out[width] = rows
+    return out
+
+
+def _dark(variable: str) -> tuple[int, int, int]:
+    css = dashboard._PAGE.joinpath("app.css").read_text()
+    found = re.search(rf"--{variable}:light-dark\(#[0-9a-f]{{6}},#([0-9a-f]{{6}})\)", css)
+    assert found is not None
+    return tuple(bytes.fromhex(found.group(1)))  # type: ignore[return-value]
+
+
+def test_each_committed_icons_dot_is_the_colour_the_page_gives_its_verdict_in_dark_mode() -> None:
+    colours = {"ok": _dark("good"), "warn": _dark("warn"), "halt": _dark("crit")}
+    for name, want in [("icon.ico", None)] + [(f"icon-{v}.ico", c) for v, c in colours.items()]:
+        frames = _frames((dashboard._PAGE / name).read_bytes())
+        assert sorted(frames) == [16, 32, 48]
+        for size, rows in frames.items():
+            # The dot's centre sits at 0.78 of each side, in the lower right corner.
+            at = int(size * 0.78)
+            pixel = tuple(rows[at][4 * at : 4 * at + 3])
+            if want is None:
+                assert pixel not in colours.values(), (name, size)
+            else:
+                assert pixel == want, (name, size)
+
+
+# What the page script picks for the tab, run under Node with the page's own app.js. Each case
+# sets a reading, or what a refresh's fetch answers, runs one of the page's entry points, and
+# records the icon's address and the title.
+_HARNESS = r"""
+const vm = require('vm'), fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
+const el = () => ({attrs: {}, getAttribute(k) { return this.attrs[k] ?? null; },
+  setAttribute(k, v) { this.attrs[k] = v; }, innerHTML: '', textContent: '', style: {},
+  classList: {toggle() {}}, querySelectorAll() { return []; }});
+const els = {icon: el(), tabs: el(), view: el(), stamp: el(), tip: el()};
+const doc = {title: '', body: el(), getElementById: id => els[id], addEventListener() {}};
+const ctx = {document: doc, location: {search: '?t=tok%20en', hash: ''}, setInterval() {},
+  setTimeout() {}, clearTimeout() {}, addEventListener() {}, URLSearchParams, Intl, Date,
+  AbortController, innerWidth: 1000, navigator: {},
+  fetch: async () => { throw new Error('down'); }};
+vm.createContext(ctx);
+vm.runInContext(src, ctx);
+vm.runInContext('var realRender = render;', ctx);
+(async () => {
+  const out = {};
+  for (const [name, c] of Object.entries(cases)) {
+    els.icon.attrs.href = 'icon.ico?t=tok%20en';
+    doc.title = '';
+    ctx.c = c;
+    ctx.fetch = c.answer
+      ? async () => ({ok: true, json: async () => c.answer})
+      : async () => { throw new Error('down'); };
+    await vm.runInContext(`(async () => {
+      DATA = c.data; OLD = c.old;
+      if (c.via === 'refresh') await refresh();
+      else if (c.via === 'mark, then refresh') { mark(); await refresh(); }
+      else if (c.via === 'render') render();
+      else if (c.via === 'age') { render = () => mark(); age(); render = realRender; }
+      else mark();
+    })()`, ctx);
+    out[name] = {href: els.icon.getAttribute('href'), title: doc.title};
+  }
+  process.stdout.write(JSON.stringify(out));
+})();
+"""
+
+
+def _account(environment: str, state: str | None) -> dict[str, object]:
+    if state is None:
+        return {"environment": environment, "account": None}
+    if state == "unopened":
+        return {"environment": environment, "account": "a1", "unopened": "not reached: x"}
+    return {
+        "environment": environment,
+        "account": "a1",
+        "verdict": {"state": state, "words": "w"},
+        "read_at": "2026-12-14T00:00:00Z",
+    }
+
+
+def _reading(
+    shadow: str | None, paper: str | None, read_at: str = "2026-12-14T00:00:00Z"
+) -> object:
+    places = (("shadow", shadow), ("paper", paper), ("live", None))
+    return {
+        "read_at": read_at,
+        "refresh": 60,
+        "environments": [{"environment": e, "accounts": [_account(e, s)]} for e, s in places],
+    }
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None and not os.environ.get("CI"),
+    reason="Node is not installed here, and CI runs it",
+)
+def test_the_tab_shows_the_worst_verdict_across_every_environment() -> None:
+    cases = {
+        "healthy": {"data": _reading("ok", None), "old": False},
+        "a look beats healthy": {"data": _reading("ok", "warn"), "old": False},
+        "a halt on paper beats a look on shadow": {"data": _reading("warn", "halt"), "old": False},
+        "an account not reached needs a look": {"data": _reading("unopened", "ok"), "old": False},
+        "a stale healthy reading needs a look": {"data": _reading("ok", "ok"), "old": True},
+        "a stale halt stays halted": {"data": _reading("halt", "ok"), "old": True},
+        "no account anywhere": {"data": _reading(None, None), "old": False},
+        "render marks the tab": {"data": _reading("unopened", None), "old": False, "via": "render"},
+        "a reading turning stale marks the tab": {
+            "data": _reading("ok", None, read_at="2000-01-01T00:00:00Z"),
+            "old": False,
+            "via": "age",
+        },
+        "a first refresh that failed": {"data": None, "old": False, "via": "refresh"},
+        "a later refresh that failed keeps the verdict": {
+            "data": _reading("ok", None, read_at=LATER),
+            "old": False,
+            "via": "mark, then refresh",
+        },
+        "a failed refresh on a stale reading marks the tab": {
+            "data": _reading("unopened", None, read_at="2000-01-01T00:00:00Z"),
+            "old": False,
+            "via": "refresh",
+        },
+        "a refresh that answers marks the tab": {
+            "data": None,
+            "old": False,
+            "via": "refresh",
+            "answer": _reading("unopened", None, read_at=LATER),
+        },
+    }
+    ran = subprocess.run(
+        ["node", "-e", _HARNESS, str(dashboard._PAGE / "app.js")],
+        input=json.dumps(cases),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    got = json.loads(ran.stdout)
+    token = "?t=tok%20en"
+    expected = {
+        "healthy": ("icon-ok.ico", f"Healthy · {TITLE}"),
+        "a look beats healthy": ("icon-warn.ico", f"Needs a look · {TITLE}"),
+        "a halt on paper beats a look on shadow": ("icon-halt.ico", f"Halted · {TITLE}"),
+        "an account not reached needs a look": ("icon-warn.ico", f"Needs a look · {TITLE}"),
+        "a stale healthy reading needs a look": ("icon-warn.ico", f"Needs a look · {TITLE}"),
+        "a stale halt stays halted": ("icon-halt.ico", f"Halted · {TITLE}"),
+        "no account anywhere": ("icon.ico", TITLE),
+        "render marks the tab": ("icon-warn.ico", f"Needs a look · {TITLE}"),
+        "a reading turning stale marks the tab": ("icon-warn.ico", f"Needs a look · {TITLE}"),
+        "a first refresh that failed": ("icon.ico", f"Not read · {TITLE}"),
+        "a later refresh that failed keeps the verdict": ("icon-ok.ico", f"Healthy · {TITLE}"),
+        "a failed refresh on a stale reading marks the tab": (
+            "icon-warn.ico",
+            f"Needs a look · {TITLE}",
+        ),
+        "a refresh that answers marks the tab": ("icon-warn.ico", f"Needs a look · {TITLE}"),
+    }
+    assert got == {k: {"href": f + token, "title": t} for k, (f, t) in expected.items()}
 
 
 # The command
