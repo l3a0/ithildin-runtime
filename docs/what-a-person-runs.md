@@ -1635,7 +1635,7 @@ While paper has no registered sample open, the promotion job takes the digest sh
 
 #### Run the promotion job now
 
-The promotion job runs on its own each night from 23:00 UTC. Dispatch it by hand to try a fix to the promotion, or to give paper a release it is waiting for, without waiting for the night. A dispatch takes no input, so it promotes only what a night's run would, once every check passes: the digest shadow's pin names, or while a registered sample is open on paper, the digest of shadow's newest finished session. The owner dispatches it. No agent session does, the operator's included, because agents run on the owner's login and nothing but this instruction stops them.
+The promotion job runs on its own each night from 23:00 UTC. Dispatch it by hand to try a fix to the promotion, or to give paper a release it is waiting for, without waiting for the night. A dispatch takes no input, so it promotes only what a night's run would, once every check passes: the digest shadow's pin names, or while a registered sample is open on paper, the digest of shadow's newest finished run. The owner dispatches it. No agent session does, the operator's included, because agents run on the owner's login and nothing but this instruction stops them.
 
 1. **Check the time.** A run promotes nothing between 09:00 and 17:30 New York time on a weekday, the span from the host's session timer to its stop timer. A dispatch that starts inside it fails with "inside paper's session hours". One that starts just before 09:00 and reaches its record or pin write after it waits, writes nothing more, and leaves the promotion to the night.
 2. **Dispatch it** from the laptop:
