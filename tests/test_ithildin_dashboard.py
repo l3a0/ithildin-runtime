@@ -949,7 +949,8 @@ def test_the_order_figures_count_working_orders_and_each_state() -> None:
 def test_the_drill_figure_counts_on_the_pin_only_where_the_pin_was_read() -> None:
     store, _ = base()
     other = "sha256:" + "b" * 64
-    for days, digest, held in ((1, DIGEST, True), (2, DIGEST, False), (3, other, True)):
+    four = ((1, DIGEST, True), (2, DIGEST, False), (3, other, True), (4, other, False))
+    for days, digest, held in four:
         at = NOW - timedelta(days=days)
         record = dataclasses.replace(drill(at, held=held), drill=f"d{days}", digest=digest)
         put(store, drill_record_key(f"d{days}", at), encode(record))
@@ -958,9 +959,12 @@ def test_the_drill_figure_counts_on_the_pin_only_where_the_pin_was_read() -> Non
         ("d1", True),
         ("d2", True),
         ("d3", False),
+        ("d4", False),
     ]
-    # Only a drill that held, on the pin, counts.
+    # Only a drill that held, on the pin, counts, and only one that held on another release is
+    # named apart.
     assert got["tiles"]["drills_held"] == 1
+    assert got["tiles"]["drills_other"] == 1
     # No pin stored, and a pin that names no digest or a value that is no digest, leave the
     # count unknown too.
     for pin in (
@@ -976,11 +980,13 @@ def test_the_drill_figure_counts_on_the_pin_only_where_the_pin_was_read() -> Non
             put(store, release_pin_key(), pin)
         got = shown(store)
         assert got["tiles"]["drills_held"] is None, pin
+        assert got["tiles"]["drills_other"] is None, pin
         assert {d["on_pin"] for d in got["drills"]["items"]} == {None}
     unread = account_health(
         Failing(store.blobs, "503 SlowDown", gets={release_pin_key()}), SHADOW, NOW
     )
     assert unread["tiles"]["drills_held"] is None
+    assert unread["tiles"]["drills_other"] is None
     assert {d["on_pin"] for d in unread["drills"]["items"]} == {None}
 
 
@@ -1029,6 +1035,8 @@ def test_a_drill_whose_record_names_no_digest_is_not_known_to_be_on_the_pin() ->
     got = shown(store)
     assert [d["on_pin"] for d in got["drills"]["items"]] == [None]
     assert got["tiles"]["drills_held"] == 0
+    # Nor is it known to be on another release.
+    assert got["tiles"]["drills_other"] == 0
 
 
 def test_the_release_line_says_whether_the_newest_run_ran_the_pin() -> None:
@@ -1563,4 +1571,84 @@ def test_the_dashboards_session_can_only_read_and_list_its_bucket() -> None:
         "Effect": "Deny",
         "NotAction": ["s3:GetObject", "s3:ListBucket"],
         "Resource": "*",
+    }
+
+
+# The page script's drill figure, run under Node with the page's own app.js. Each case hands
+# tiles() an account's counts and records the drill tile's figure and its line beneath.
+_TILES = r"""
+const vm = require('vm'), fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
+const el = () => ({attrs: {}, getAttribute() { return null; }, setAttribute() {},
+  innerHTML: '', textContent: '', style: {}, classList: {toggle() {}},
+  querySelectorAll() { return []; }});
+const doc = {title: '', body: el(), getElementById: () => el(), addEventListener() {}};
+const ctx = {document: doc, location: {search: '?t=x', hash: ''}, setInterval() {},
+  setTimeout() {}, clearTimeout() {}, addEventListener() {}, URLSearchParams, Intl, Date,
+  AbortController, innerWidth: 1000, navigator: {}, fetch: async () => { throw new Error(); }};
+vm.createContext(ctx);
+vm.runInContext(src, ctx);
+const out = {};
+for (const [name, c] of Object.entries(cases)) {
+  ctx.c = c;
+  const html = vm.runInContext('tiles(c)', ctx);
+  const tile = html.split('<div class="tile">').find(t => t.includes('Drills held on the pin'));
+  out[name] = {
+    figure: tile.match(/<div class="fig-n">(.*?)<\/div>/)[1],
+    line: tile.match(/<div class="s">(.*?)<\/div>/)[1],
+  };
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def _drill_tile(held: int | None, other: int | None, total: int, pin: str = "stored") -> object:
+    return {
+        "tiles": {
+            "halts": 0,
+            "stop": "ok",
+            "working": 0,
+            "drills_held": held,
+            "drills_other": other,
+            "drills_total": total,
+        },
+        "stop": {"state": "not fired", "known": True},
+        "orders": {"known": True, "items": []},
+        "halts": {"missed": []},
+        "drills": {"known": True},
+        "pin": {"state": pin},
+    }
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None and not os.environ.get("CI"),
+    reason="Node is not installed here, and CI runs it",
+)
+def test_the_drill_figure_names_the_drills_that_held_on_another_release() -> None:
+    cases = {
+        "every drill on another release": _drill_tile(0, 4, 4),
+        "some on the pin, some on another": _drill_tile(1, 2, 4),
+        "one on another release": _drill_tile(2, 1, 4),
+        "none on another release": _drill_tile(3, 0, 4),
+        "no pin stored": _drill_tile(None, None, 4, pin="none"),
+    }
+    ran = subprocess.run(
+        ["node", "-e", _TILES, str(dashboard._PAGE / "app.js")],
+        input=json.dumps(cases),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    # The line keeps saying the count is of the drills with a record, since a gate's row with no
+    # record here is missing from both counts.
+    here = "of the drills with a record here"
+    other = "more held on another release, which a gate does not count"
+    assert json.loads(ran.stdout) == {
+        "every drill on another release": {"figure": "0 of 4", "line": f"{here}, and 4 {other}"},
+        "some on the pin, some on another": {"figure": "1 of 4", "line": f"{here}, and 2 {other}"},
+        "one on another release": {"figure": "2 of 4", "line": f"{here}, and 1 {other}"},
+        "none on another release": {"figure": "3 of 4", "line": here},
+        "no pin stored": {"figure": "?", "line": "no pin is stored"},
     }
