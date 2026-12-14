@@ -1652,3 +1652,137 @@ def test_the_drill_figure_names_the_drills_that_held_on_another_release() -> Non
         "none on another release": {"figure": "3 of 4", "line": here},
         "no pin stored": {"figure": "?", "line": "no pin is stored"},
     }
+
+
+# The page script's run panel, run under Node with the page's own app.js. Each case hands grid()
+# a run, after setting which decisions a person opened or closed, and records the summary line,
+# each decision's square and the decisions whose stages show.
+_GRID = r"""
+const vm = require('vm'), fs = require('fs');
+const src = fs.readFileSync(process.argv[1], 'utf8');
+const cases = JSON.parse(fs.readFileSync(0, 'utf8'));
+const el = () => ({attrs: {}, getAttribute() { return null; }, setAttribute() {},
+  innerHTML: '', textContent: '', style: {}, classList: {toggle() {}},
+  querySelectorAll() { return []; }});
+const doc = {title: '', body: el(), getElementById: () => el(), addEventListener() {}};
+const ctx = {document: doc, location: {search: '?t=x', hash: ''}, setInterval() {},
+  setTimeout() {}, clearTimeout() {}, addEventListener() {}, URLSearchParams, Intl, Date,
+  AbortController, innerWidth: 1000, navigator: {}, fetch: async () => { throw new Error(); }};
+vm.createContext(ctx);
+vm.runInContext(src, ctx);
+const out = {};
+for (const [name, c] of Object.entries(cases)) {
+  ctx.c = c;
+  const html = vm.runInContext(
+    'CHOSEN.clear(); for (const [k, v] of c.chosen) CHOSEN.set(k, v); grid(c.account)', ctx);
+  const strip = html.match(/<div class="strip( dense)?">/);
+  out[name] = {
+    summary: html.match(/<p class="lead">(.*?)<\/p>/)[1],
+    dense: Boolean(strip[1]),
+    squares: [...html.matchAll(/class="cell c-(\w+)" data-dec="[^"]*" aria-expanded="(\w+)"/g)]
+      .map(m => `${m[1]}${m[2] === 'true' ? ' open' : ''}`),
+    shown: html.includes('<div class="grid"')
+      ? Number(html.match(/<div class="grid" data-cols="(\d+)">/)[1]) : 0,
+  };
+}
+process.stdout.write(JSON.stringify(out));
+"""
+
+
+def _run_panel(
+    n: int, halted: int | None = None, unfinished: int | None = None, unread: int | None = None
+) -> dict[str, object]:
+    decisions = []
+    for i in range(n):
+        cells: dict[str, object] = {"data": {"state": "ok"}, "risk": {"state": "ok"}}
+        status: dict[str, object] = {"state": "ok"}
+        if i == halted:
+            cells["risk"] = {"state": "halt", "reason": "too large", "command": "c"}
+            status = {"state": "halt", "halted": ["risk"]}
+        if i == unfinished:
+            del cells["risk"]
+            status = {"state": "none"}
+        if i == unread:
+            status = {"state": "unread"}
+        at = (datetime(2026, 12, 14, 15, 0) + timedelta(minutes=i)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        decisions.append({"at": at, "cells": cells, "status": status})
+    run = {"name": "r", "ended": "open", "plan": True, "stages": ["data", "risk"]}
+    return {"account": "a1", "run": {**run, "decisions": decisions}}
+
+
+@pytest.mark.skipif(
+    shutil.which("node") is None and not os.environ.get("CI"),
+    reason="Node is not installed here, and CI runs it",
+)
+def test_the_run_shows_a_square_per_decision_and_the_stages_only_where_one_is_not_stored() -> None:
+    first = "a1|r|2026-12-14T15:00:00Z"
+    second = "a1|r|2026-12-14T15:01:00Z"
+    cases = {
+        "every decision stored": {"account": _run_panel(3), "chosen": []},
+        "a halt, a decision unfinished and a status not read": {
+            "account": _run_panel(4, halted=1, unfinished=3, unread=2),
+            "chosen": [],
+        },
+        "a halt outranks a status not read in the same decision": {
+            "account": _run_panel(2, halted=0, unread=0),
+            "chosen": [],
+        },
+        "a person opened a stored one and closed the halted one": {
+            "account": _run_panel(2, halted=1),
+            "chosen": [[first, True], [second, False]],
+        },
+        "past sixty decisions the squares carry no time": {
+            "account": _run_panel(61),
+            "chosen": [],
+        },
+        "sixty decisions still carry their times": {"account": _run_panel(60), "chosen": []},
+    }
+    ran = subprocess.run(
+        ["node", "-e", _GRID, str(dashboard._PAGE / "app.js")],
+        input=json.dumps(cases),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    every = "decisions stored at every stage, and monitoring&#39;s status of each."
+    assert json.loads(ran.stdout) == {
+        "every decision stored": {
+            "summary": f"All 3 {every}",
+            "dense": False,
+            "squares": ["ok"] * 3,
+            "shown": 0,
+        },
+        "a halt, a decision unfinished and a status not read": {
+            "summary": (
+                "4 decisions: 1 halted, 1 not read, 1 not finished, 1 stored at every stage."
+            ),
+            "dense": False,
+            "squares": ["ok", "halt open", "unread open", "wait open"],
+            "shown": 3,
+        },
+        "a halt outranks a status not read in the same decision": {
+            "summary": "2 decisions: 1 halted, 1 stored at every stage.",
+            "dense": False,
+            "squares": ["halt open", "ok"],
+            "shown": 1,
+        },
+        "a person opened a stored one and closed the halted one": {
+            "summary": "2 decisions: 1 halted, 1 stored at every stage.",
+            "dense": False,
+            "squares": ["ok open", "halt"],
+            "shown": 1,
+        },
+        "past sixty decisions the squares carry no time": {
+            "summary": f"All 61 {every}",
+            "dense": True,
+            "squares": ["ok"] * 61,
+            "shown": 0,
+        },
+        "sixty decisions still carry their times": {
+            "summary": f"All 60 {every}",
+            "dense": False,
+            "squares": ["ok"] * 60,
+            "shown": 0,
+        },
+    }
