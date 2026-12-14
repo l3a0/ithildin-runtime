@@ -431,14 +431,16 @@ locals {
       merge(local.receives, { Resource = ["arn:aws:sqs:us-east-1:${local.account_id}:${local.queue_prefix}-data"] }),
       {
         # 07-deployment.md's "Who can read marketlake's bucket": the sealed lake and the
-        # live segments, each read by its S3 version. marketlake's bucket policy narrows
-        # this to the keys it lists, under l3a0/marketlake#1051.
+        # live segments, each read by its S3 version. The live segments are only those under
+        # journal/, the key marketlake's README publishes for them, so this role holds no
+        # more of the live prefix than marketlake grants. marketlake's bucket policy narrows
+        # the sealed lake further, to the keys it lists, under l3a0/marketlake#1051.
         Sid    = "ReadTheLake"
         Effect = "Allow"
         Action = ["s3:GetObject", "s3:GetObjectVersion"]
         Resource = [
           "arn:aws:s3:::${var.lake_bucket}/${var.lake_prefix}/*",
-          "arn:aws:s3:::${var.lake_bucket}/${var.lake_prefix}-live/*",
+          "arn:aws:s3:::${var.lake_bucket}/${var.lake_prefix}-live/journal/*",
         ]
       },
       {
@@ -446,7 +448,7 @@ locals {
         Effect    = "Allow"
         Action    = ["s3:ListBucket"]
         Resource  = ["arn:aws:s3:::${var.lake_bucket}"]
-        Condition = { StringLike = { "s3:prefix" = ["${var.lake_prefix}/*", "${var.lake_prefix}-live/*"] } }
+        Condition = { StringLike = { "s3:prefix" = ["${var.lake_prefix}/*", "${var.lake_prefix}-live/journal/*"] } }
       },
     ]
     execution = concat([
