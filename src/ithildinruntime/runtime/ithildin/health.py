@@ -25,7 +25,9 @@ follow, which `reads.py`'s rules for `status` carry over to a page.
    so the page shows the newest run of the last `_RUN_WINDOW`, labelled with its
    date. An evening after 00:00 UTC and a weekend still show the session that
    ended last. A weekday market holiday starts a run of its own, whose plan
-   holds no decision, so the page shows that run with an empty grid.
+   holds no decision, so the page shows that run with a line saying no
+   decision's result is stored, which it does not tell from a decision that
+   never ran.
 6. **What stops trading reads as halted, as execution reads it.** A kill
    switch or loss stop that cannot be read is read as pulled or fired, and a
    strategy's off switch that cannot be read as halting each decision, because
