@@ -1711,7 +1711,8 @@ for (const [name, c] of Object.entries(cases)) {
     heads: [...grid.matchAll(/<div class="h( hr)?" data-tip="([^"]*)"[^>]*>(.*?)<\/div>/g)]
       .map(m => [m[3], m[2]]),
     rows: [...grid.matchAll(/<div class="status-row">(.*?)<\/div>/g)].map(m => m[1]),
-    key: [...html.matchAll(/<b class="c-(\w+)">(.*?)<\/b>/g)].map(m => [m[1], m[2]]),
+    key: [...html.matchAll(/<b class="c-(\w+)">(.*?)<\/b>(.*?)<\/span>/g)]
+      .map(m => [m[1], m[2], m[3]]),
     cells: [...grid.matchAll(/<div class="cell c-(\w+)" data-tip="([^"]*)"[^>]*>(.*?)<\/div>/g)]
       .map(m => [m[1], m[2], m[3]]),
   };
@@ -1836,6 +1837,32 @@ def test_the_newest_run_carries_each_decisions_worst_state_and_the_counts() -> N
     ]
 
 
+def test_only_the_newest_decision_halting_names_its_stages() -> None:
+    def decision(cells: dict[str, object], status: dict[str, object]) -> dict[str, object]:
+        d: dict[str, object] = {"at": "x", "cells": cells, "status": status}
+        d["worst"] = health._worst(["data", "risk"], d)
+        return d
+
+    halt = {"state": "halt", "reason": "too large", "command": "c"}
+    ok = {"state": "ok"}
+    stored = decision({"data": ok, "risk": ok}, {"state": "ok", "halted": []})
+    halted = decision({"data": ok, "risk": halt}, {"state": "halt", "halted": ["risk"]})
+    # Monitoring's status names a stage whose own result did not halt, and it is named too.
+    named = decision({"data": halt, "risk": ok}, {"state": "halt", "halted": ["data", "risk"]})
+    unread = decision({"data": ok, "risk": ok}, {"state": "unread"})
+    run = lambda *ds: {"decisions": list(ds)}  # noqa: E731
+    assert health._newest_halted(run(stored, halted)) == {
+        "at": "x",
+        "stages": ["risk"],
+        "reason": "too large",
+        "command": "c",
+    }
+    assert health._newest_halted(run(halted, stored)) is None
+    assert health._newest_halted(run(stored, named))["stages"] == ["data", "risk"]  # type: ignore[index]
+    # A result that could not be read is not a halt.
+    assert health._newest_halted(run(stored, unread)) is None
+
+
 def test_a_halt_whose_status_names_no_stage_says_so() -> None:
     store, _ = base()
     put(store, plan_key("shadow", RUN), b"{}")
@@ -1843,6 +1870,7 @@ def test_a_halt_whose_status_names_no_stage_says_so() -> None:
     monitored(store, MonitoringStatus(DECISION, False, None, ()))
     got = shown(store)
     assert got["run"]["decisions"][0]["worst"] == "halt"
+    assert got["run"]["counts"] == [{"state": "halt", "count": 1}]
     words = "The newest decision halted at a stage monitoring's status of it does not name"
     assert got["verdict"]["words"] == words
     assert any(n["what"] == words for n in got["needs"])
@@ -1883,7 +1911,12 @@ def test_the_run_shows_a_square_per_decision_and_the_stages_only_where_one_is_no
         "Halted at a stage it does not name",
         "■",
     ]
-    assert got["one halted"]["key"] == [["ok", ""], ["wait", "…"], ["unread", "?"], ["halt", "■"]]
+    assert got["one halted"]["key"] == [
+        ["ok", "", "Stored at every stage"],
+        ["wait", "…", "Not finished"],
+        ["unread", "?", "Not read"],
+        ["halt", "■", "Halted"],
+    ]
     assert [(q["state"], q["open"]) for q in got["three stored"]["squares"]] == [
         ("ok hr", False),
         ("ok", False),
