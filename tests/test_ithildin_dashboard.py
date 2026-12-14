@@ -1208,6 +1208,8 @@ def test_the_page_loads_nothing_from_another_address() -> None:
 ICONS = ("icon.ico", "icon-ok.ico", "icon-warn.ico", "icon-halt.ico")
 ROOT = dashboard._PAGE.parents[4]
 TITLE = "Ithildin Environment Health"
+# A reading time no run of these tests reaches, so a reading made at it never turns stale.
+LATER = "2999-01-01T00:00:00Z"
 
 
 def test_each_tab_icon_is_served_with_the_token_and_its_own_bytes(
@@ -1234,7 +1236,10 @@ def test_the_plain_tab_icon_is_the_build_boards() -> None:
 def _frames(data: bytes) -> dict[int, list[bytes]]:
     """Each frame of an icon file, by size, as rows of RGBA bytes, read with the standard library.
 
-    The script writes each frame as an 8-bit RGBA PNG, which is all this reads.
+    The script writes each frame as an 8-bit RGBA PNG, which is all this reads. A filter byte
+    outside PNG's five refuses. No pixel the tests read depends on the Average or Paeth branch,
+    so a fault there would pass them. Every pixel of the committed icons matched Pillow's reading
+    when this was written.
     """
     out: dict[int, list[bytes]] = {}
     assert data[:4] == b"\x00\x00\x01\x00"
@@ -1270,6 +1275,8 @@ def _frames(data: bytes) -> dict[int, list[bytes]]:
                     pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
                     near = a if pa <= pb and pa <= pc else b if pb <= pc else c
                     line[x] = (line[x] + near) & 255
+                else:
+                    assert kind_of == 0, f"filter {kind_of} is not a PNG filter"
             rows.append(bytes(line))
             prev = line
         out[width] = rows
@@ -1315,17 +1322,22 @@ const ctx = {document: doc, location: {search: '?t=tok%20en', hash: ''}, setInte
   fetch: async () => { throw new Error('down'); }};
 vm.createContext(ctx);
 vm.runInContext(src, ctx);
+vm.runInContext('var realRender = render;', ctx);
 (async () => {
   const out = {};
   for (const [name, c] of Object.entries(cases)) {
     els.icon.attrs.href = 'icon.ico?t=tok%20en';
     doc.title = '';
     ctx.c = c;
+    ctx.fetch = c.answer
+      ? async () => ({ok: true, json: async () => c.answer})
+      : async () => { throw new Error('down'); };
     await vm.runInContext(`(async () => {
       DATA = c.data; OLD = c.old;
       if (c.via === 'refresh') await refresh();
+      else if (c.via === 'mark, then refresh') { mark(); await refresh(); }
       else if (c.via === 'render') render();
-      else if (c.via === 'age') { render = () => mark(); age(); }
+      else if (c.via === 'age') { render = () => mark(); age(); render = realRender; }
       else mark();
     })()`, ctx);
     out[name] = {href: els.icon.getAttribute('href'), title: doc.title};
@@ -1379,6 +1391,17 @@ def test_the_tab_shows_the_worst_verdict_across_every_environment() -> None:
             "via": "age",
         },
         "a first refresh that failed": {"data": None, "old": False, "via": "refresh"},
+        "a later refresh that failed keeps the verdict": {
+            "data": _reading("ok", None, read_at=LATER),
+            "old": False,
+            "via": "mark, then refresh",
+        },
+        "a refresh that answers marks the tab": {
+            "data": None,
+            "old": False,
+            "via": "refresh",
+            "answer": _reading("unopened", None, read_at=LATER),
+        },
     }
     ran = subprocess.run(
         ["node", "-e", _HARNESS, str(dashboard._PAGE / "app.js")],
@@ -1401,6 +1424,8 @@ def test_the_tab_shows_the_worst_verdict_across_every_environment() -> None:
         "render marks the tab": ("icon-warn.ico", f"Needs a look · {TITLE}"),
         "a reading turning stale marks the tab": ("icon-warn.ico", f"Needs a look · {TITLE}"),
         "a first refresh that failed": ("icon.ico", f"Not read · {TITLE}"),
+        "a later refresh that failed keeps the verdict": ("icon-ok.ico", f"Healthy · {TITLE}"),
+        "a refresh that answers marks the tab": ("icon-warn.ico", f"Needs a look · {TITLE}"),
     }
     assert got == {k: {"href": f + token, "title": t} for k, (f, t) in expected.items()}
 
