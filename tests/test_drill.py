@@ -15,7 +15,7 @@ import json
 import re
 import urllib.request
 from datetime import UTC, date, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
@@ -380,6 +380,8 @@ def test_the_listing_asks_only_for_the_days_live_segments() -> None:
 def test_the_days_folder_holds_each_tickers_folder_that_day_and_no_other_days() -> None:
     # The folder rests on marketlake's layout putting the day above surface and ticker.
     folder = day_prefix(DAY)
+    # It ends at the day's own folder, so it holds every surface's, not only the quotes'.
+    assert PurePosixPath(folder).name == "date=2026-12-03" and folder.endswith("/")
     for ticker in ("GLD", "USO", "SPY"):
         assert segment_prefix(ticker, DAY).startswith(folder)
         assert not segment_prefix(ticker, date(2026, 12, 4)).startswith(folder)
