@@ -12,6 +12,7 @@ import dataclasses
 import http.client
 import io
 import json
+import re
 import shlex
 import threading
 from collections.abc import Iterator
@@ -1170,7 +1171,7 @@ def test_every_answer_carries_the_content_policy(served: tuple[int, str]) -> Non
         "Referrer-Policy": "no-referrer",
         "Cache-Control": "no-store",
     }
-    for path in ("/", "/app.js", "/app.css", "/health.json", "/nothing"):
+    for path in ("/", "/app.js", "/app.css", "/icon-ok.ico", "/health.json", "/nothing"):
         answer = ask(port, f"{path}?t={token}")
         assert {name: answer.getheader(name) for name in want} == want
     refused = ask(port, "/")
@@ -1195,6 +1196,54 @@ def test_the_page_loads_nothing_from_another_address() -> None:
         assert "http://" not in text and "https://" not in text and "//cdn" not in text
         assert " style=" not in text and "onclick" not in text
     assert "<script>" not in page.joinpath("index.html").read_text()
+
+
+# The tab icon
+
+
+ICONS = ("icon.ico", "icon-ok.ico", "icon-warn.ico", "icon-halt.ico")
+ROOT = dashboard._PAGE.parents[4]
+
+
+def test_each_tab_icon_is_served_with_the_token_as_an_icon_of_three_sizes(
+    served: tuple[int, str],
+) -> None:
+    port, token = served
+    for name in ICONS:
+        assert ask(port, f"/{name}").status == 403
+        answer = ask(port, f"/{name}?t={token}")
+        assert (answer.status, answer.getheader("Content-Type")) == (200, "image/x-icon")
+        body = answer.read()
+        # An icon file opens with a reserved zero, its type 1 and its count of images.
+        assert body[:4] == b"\x00\x00\x01\x00" and int.from_bytes(body[4:6], "little") == 3
+    page = ask(port, f"/?t={token}").read().decode()
+    assert f'<link rel="icon" href="icon.ico?t={token}" id="icon">' in page
+
+
+def test_the_plain_tab_icon_is_the_build_boards() -> None:
+    board = ROOT / ".github" / "board" / "favicon.ico"
+    assert (dashboard._PAGE / "icon.ico").read_bytes() == board.read_bytes()
+
+
+def test_the_page_marks_its_tab_with_the_worst_verdicts_icon() -> None:
+    script = dashboard._PAGE.joinpath("app.js").read_text()
+    want = (
+        "const ICONS = {ok: 'icon-ok.ico', warn: 'icon-warn.ico', halt: 'icon-halt.ico', "
+        "off: 'icon.ico'};"
+    )
+    assert want in script
+    assert {f"/{name}" for name in ICONS} <= set(dashboard._FILES)
+    assert "ICONS[worst(DATA.environments.flatMap(e => e.accounts))]" in script
+    assert "  mark();\n  const names" in script
+
+
+def test_each_icons_dot_is_the_colour_the_page_gives_its_verdict_in_dark_mode() -> None:
+    css = dashboard._PAGE.joinpath("app.css").read_text()
+    drawn = (ROOT / "scripts" / "dashboard_icons.py").read_text()
+    for verdict, variable in (("ok", "good"), ("warn", "warn"), ("halt", "crit")):
+        dark = re.search(rf"--{variable}:light-dark\(#[0-9a-f]{{6}},(#[0-9a-f]{{6}})\)", css)
+        assert dark is not None
+        assert f'"{verdict}": "{dark.group(1)}"' in drawn
 
 
 # The command
