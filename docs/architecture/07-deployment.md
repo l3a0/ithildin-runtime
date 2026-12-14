@@ -749,12 +749,21 @@ flowchart TB
 
 #### How a failure reaches the owner
 
-An `OnFailure` handler on the host sends its alarm, with the reason, to the environment's push topic when any unit, or the Docker daemon itself, fails or reaches its limit, so a failure no container can see still reaches the owner. systemd starts the handler on every failure, a restarted one included, because no unit sets `RestartMode=direct`. The page's title says which of five outcomes it is: the unit failed and restarts, failed and stays down, did not start and stays down, reached its start limit, or failed and its state could not be read. A unit did not start where a unit it requires failed, so systemd ran nothing of it and left it inactive rather than failed. Its page names the unit it requires that failed, and quotes no line or result of its earlier run.
+An `OnFailure` handler on the host sends its alarm, with the reason, to the environment's push topic when any unit, or the Docker daemon itself, fails or reaches its limit, so a failure no container can see still reaches the owner. systemd starts the handler on every failure, a restarted one included, because no unit sets `RestartMode=direct`. The page's title says which outcome it is.
+
+1. The unit failed and restarts.
+2. It failed and stays down.
+3. It did not start and stays down.
+4. It reached its start limit.
+5. It failed and its state could not be read.
+6. For the credential writer, it failed, or did not start, and its timer runs it again.
+
+A unit did not start where a unit it requires failed or did not start itself, so systemd ran nothing of it and left it inactive rather than failed. The handler calls a unit that reads inactive one that did not start only where it finds such a unit it requires. Its page names that unit and quotes no line or result of the earlier run. The pin check, and the supervisor and forwarder that require it, give the run's stop and start as the remedy, since starting one alone starts no run.
 
 A crash loop pages once an hour while each read of its state gets the same answer, by the host's own rule, so it cannot spend the push server's daily limit. The rule is the host's own, beside the forwarder's pager, because the handler must page when the image or the forwarder is what failed, and it times on the monotonic clock.
 
 1. The first failure of a unit in a run pages.
-2. A unit that fails and restarts again pages again only an hour after its last page, so execution's crash loop pages once an hour for each instance rather than once a restart. A unit whose state could not be read is held the same way, since it may be restarting. Only an exact repeat of the last page is held, so a unit whose reads switch between answered and unread pages on each switch. A unit that stays down, did not start or reached its limit is never held, because it fails again only after a person or the timer starts it, and each such failure is news.
+2. A unit that fails and restarts again pages again only an hour after its last page, so execution's crash loop pages once an hour for each instance rather than once a restart. A unit whose state could not be read is held the same way, since it may be restarting. Only an exact repeat of the last page is held, so a unit whose reads switch between answered and unread pages on each switch. A unit that stays down, did not start or reached its limit is never held, except the credential writer, whose timer runs it again, because it fails again only after a person or the timer starts it, and each such failure is news.
 3. A new outcome pages at once, such as a unit that restarted and then reached its start limit. The handler reads the unit's state again after each page and pages once more where it changed meanwhile, because systemd merges a failure that comes while the handler still runs into the run already going.
 4. The morning start clears what was paged, so the next run's first failure of each unit pages again.
 

@@ -1539,7 +1539,7 @@ def test_a_page_at_the_broker_goes_at_once_and_its_repeat_is_held(tmp_path: Path
 
 # The hook's state as systemd left it on shadow on 2026-12-14, when its start failed because
 # the clock step it requires failed: inactive, with its run at boot's result and status.
-HOOK_UNSTARTED = (
+UNSTARTED = (
     "ActiveState=inactive\nSubState=dead\nResult=success\nNRestarts=0\n"
     "ExecMainCode=1\nExecMainStatus=0\n"
 )
@@ -1548,66 +1548,166 @@ HOOK_NEEDS = (
 )
 
 
-def unstarted_page(
-    tmp_path: Path, needs: str = HOOK_NEEDS, failed: str = "ithildin-clock.service"
+def dependency_pages(
+    tmp_path: Path,
+    unit: str,
+    needs: str,
+    states: dict[str, str],
+    own: str = UNSTARTED,
+    times: tuple[float, ...] = (1000.0,),
+    fails: tuple[str, ...] = (),
 ) -> list[tuple[str, str]]:
-    """Page the hook whose start failed on a unit it requires, and return each page."""
+    """Page `unit` at each of `times`, with the units it requires in `states`.
+
+    `fails` names the `systemctl show` reads that fail: `requires` or `states`.
+    """
     pages: list[tuple[str, str]] = []
 
     def runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
-        hook = argv[:3] == ["systemctl", "show", "ithildin-hook.service"]
-        if hook and "--property=Requires" in argv:
-            return subprocess.CompletedProcess(argv, 0, needs + "\n", "")
-        if hook and "--property=InvocationID" in argv:
+        if argv[:3] == ["systemctl", "show", unit] and "--property=Requires" in argv:
+            if "requires" in fails:
+                # A failed read is never trusted, whatever it printed.
+                return subprocess.CompletedProcess(argv, 1, needs + "\n", "no bus")
+            # Without --value systemd prints the property's name too.
+            text = needs if "--value" in argv else f"Requires={needs}"
+            return subprocess.CompletedProcess(argv, 0, text + "\n", "")
+        if argv[:3] == ["systemctl", "show", unit] and "--property=InvocationID" in argv:
             return subprocess.CompletedProcess(argv, 0, "boot\n", "")
-        if hook:
-            return subprocess.CompletedProcess(argv, 0, HOOK_UNSTARTED, "")
+        if argv[:3] == ["systemctl", "show", unit]:
+            return subprocess.CompletedProcess(argv, 0, own, "")
         if argv[:2] == ["systemctl", "show"] and "--property=Id" in argv:
-            blocks = [
-                f"Id={name}\nActiveState={'failed' if name == failed else 'active'}\n"
-                for name in argv[4:]
-            ]
-            return subprocess.CompletedProcess(argv, 0, "\n".join(blocks), "")
+            blocks = [f"Id={name}\nActiveState={states.get(name, 'active')}\n" for name in argv[4:]]
+            code = 1 if "states" in fails else 0
+            return subprocess.CompletedProcess(argv, code, "\n".join(blocks), "")
         if argv[0] == "journalctl":
             line = "ithildin-provision: completed the launch hook on sha256:old, from the pin\n"
             return subprocess.CompletedProcess(argv, 0, line, "")
         raise AssertionError(argv)
 
-    host.alarm(
-        "ithildin-hook.service",
-        runner=runner,
-        settings=_host_settings(tmp_path),
-        send=lambda address, title, body: pages.append((title, body)) or 200,
-        alarms=tmp_path / "alarms",
-        clock=lambda: 1000.0,
-    )
+    for now in times:
+        host.alarm(
+            unit,
+            runner=runner,
+            settings=_host_settings(tmp_path),
+            send=lambda address, title, body: pages.append((title, body)) or 200,
+            alarms=tmp_path / "alarms",
+            clock=lambda now=now: now,
+        )
     return pages
 
 
 def test_a_start_whose_required_unit_failed_pages_that_it_did_not_start(tmp_path: Path) -> None:
-    ((title, body),) = unstarted_page(tmp_path)
-    assert title == "ithildin shadow: ithildin-hook.service did not start and stays down"
+    hook = "ithildin-hook.service"
+    states = {"ithildin-clock.service": "failed"}
+    ((title, body),) = dependency_pages(tmp_path, hook, HOOK_NEEDS, states)
+    assert title == f"ithildin shadow: {hook} did not start and stays down"
     assert "systemd does not restart it" in body
-    assert (
-        "No run of it started, because ithildin-clock.service, which it requires, failed." in body
+    assert "No run of it started, because ithildin-clock.service, which it requires, failed." in (
+        body
     )
     # The last run's line and result are from the run at boot, so the page quotes neither.
     assert "completed the launch hook" not in body and "sha256:old" not in body
     assert "Its result is" not in body and "status 0" not in body
     assert "left from its last run" in body
-    assert "`systemctl start ithildin-hook.service`" in body
+    assert f"`journalctl -u {hook}`" in body
+    assert f"then run `systemctl start {hook}`." in body
 
 
-def test_an_unstarted_unit_whose_required_units_read_well_says_so(tmp_path: Path) -> None:
-    ((_, body),) = unstarted_page(tmp_path, failed="none")
-    assert "No run of it started, and no unit it requires reads as failed now." in body
-    (tmp_path / "x").mkdir()
-    ((_, body),) = unstarted_page(tmp_path / "x", needs="")
-    assert "No run of it started, and the units it requires could not be read." in body
+def test_every_required_unit_not_running_is_named(tmp_path: Path) -> None:
+    states = {
+        "ithildin-settings.service": "failed",
+        "ithildin-firewall.service": "inactive",
+        "ithildin-clock.service": "failed",
+    }
+    ((_, body),) = dependency_pages(tmp_path, "ithildin-hook.service", HOOK_NEEDS, states)
+    assert (
+        "because ithildin-settings.service, which it requires, failed, "
+        "ithildin-firewall.service, which it requires, did not start, "
+        "ithildin-clock.service, which it requires, failed." in body
+    )
+    assert "docker.service" not in body
 
 
-def test_an_inactive_unit_is_unstarted_and_each_repeat_pages() -> None:
-    assert host.outcome({"ActiveState": "inactive", "SubState": "dead"}) == "unstarted"
-    assert host.outcome({"ActiveState": "activating", "SubState": "auto-restart"}) == "restarts"
-    # Nothing restarts it, so a repeat comes only after a person or a timer starts it.
+@pytest.mark.parametrize(
+    "fails", [(), ("requires",), ("states",)], ids=["all running", "requires", "states"]
+)
+def test_an_inactive_unit_nothing_shows_was_held_back_keeps_its_own_page(
+    tmp_path: Path, fails: tuple[str, ...]
+) -> None:
+    """A unit stopped after its own failure reads inactive too, with that failure's state."""
+    own = "ActiveState=inactive\nSubState=dead\nResult=exit-code\nExecMainStatus=137\n"
+    # Where a read fails, what it printed names a failed unit, which is never believed.
+    states = {"ithildin-clock.service": "failed"} if fails else {}
+    ((title, body),) = dependency_pages(
+        tmp_path, "ithildin-hook.service", HOOK_NEEDS, states, own=own, fails=fails
+    )
+    assert "did not start" not in title
+    assert "status 137" in body and "ithildin-watchdog" in body
+
+
+def test_a_unit_that_runs_again_is_never_unstarted() -> None:
+    blocked = ["ithildin-clock.service, which it requires, failed"]
+    for active in ("active", "activating", "deactivating", "reloading"):
+        state = {"ActiveState": active}
+        assert host.outcome_of("ithildin-hook.service", state, blocked) == "restarts"
+    assert host.outcome_of("ithildin-hook.service", {"ActiveState": "inactive"}, blocked) == (
+        "unstarted"
+    )
+
+
+def test_the_credential_writer_held_back_pages_once_an_hour_and_says_its_timer_runs_it(
+    tmp_path: Path,
+) -> None:
+    pages = dependency_pages(
+        tmp_path,
+        "ithildin-credentials.service",
+        "ithildin-settings.service ithildin-firewall.service",
+        {"ithildin-firewall.service": "failed"},
+        times=(1000.0, 1900.0, 2800.0, 3700.0, 4600.0),
+    )
+    titles = [title for title, _ in pages]
+    assert titles == ["ithildin shadow: ithildin-credentials.service did not start"] * 2
+    assert "its timer runs it again within 15 minutes" in pages[0][1]
+    assert "let its timer run it again." in pages[0][1]
+    assert "systemd does not restart it" not in pages[0][1]
+
+
+@pytest.mark.parametrize(
+    ("unit", "needs", "states", "named"),
+    [
+        (
+            "ithildin-pin.service",
+            "ithildin-settings.service ithildin-firewall.service docker.service",
+            {"ithildin-firewall.service": "failed"},
+            "ithildin-firewall.service, which it requires, failed",
+        ),
+        (
+            "ithildin-supervisor.service",
+            "ithildin-pin.service",
+            {"ithildin-pin.service": "inactive"},
+            "ithildin-pin.service, which it requires, did not start",
+        ),
+        (
+            "ithildin-forwarder.service",
+            "ithildin-pin.service",
+            {"ithildin-pin.service": "failed"},
+            "ithildin-pin.service, which it requires, failed",
+        ),
+    ],
+    ids=["pin check", "supervisor", "forwarder"],
+)
+def test_a_held_back_run_unit_pages_the_runs_stop_and_start(
+    tmp_path: Path, unit: str, needs: str, states: dict[str, str], named: str
+) -> None:
+    ((title, body),) = dependency_pages(tmp_path, unit, needs, states)
+    assert title == f"ithildin shadow: {unit} did not start and stays down"
+    assert named in body
+    # Starting one of these alone starts no run.
+    assert "`systemctl start ithildin-stop.service`, then `systemctl start ithildin-start" in body
+    assert f"systemctl start {unit}`" not in body
+
+
+def test_each_repeat_of_a_unit_that_did_not_start_pages() -> None:
+    # Nothing restarts it, so a repeat comes only after a person starts it.
     assert host.due({"outcome": "unstarted", "at": 1000.0}, "unstarted", 1001.0)
+    assert not host.due({"outcome": "timer unstarted", "at": 1000.0}, "timer unstarted", 1001.0)
