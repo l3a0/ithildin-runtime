@@ -46,6 +46,13 @@ class BrokerUnavailable(Exception):
         # A subclass is an adapter's own, whose word could be a key.
         own = type(error) is BrokerUnavailable
         self.error = _word(getattr(error, "error", None)) if own else error_name(error)
+        if self.error == "HeldBack":
+            # The request budget's, `core.budget`: no byte left, so no page sends a person to
+            # the broker.
+            super().__init__(
+                f"the request budget held back the broker's {self.call}, so nothing was sent"
+            )
+            return
         super().__init__(f"the broker's {self.call} failed with {self.error}")
 
 
