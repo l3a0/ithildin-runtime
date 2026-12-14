@@ -607,7 +607,10 @@ def _newest_halted(run: Json | None) -> Json | None:
     halted = [stage for stage, cell in sorted(newest["cells"].items()) if cell["state"] == "halt"]
     if newest["status"]["state"] == "halt":
         halted = sorted(set(halted) | set(newest["status"]["halted"]))
-    cell = next((newest["cells"][s] for s in halted if s in newest["cells"]), None)
+    # The reason and command come from a stage whose own result halted. Monitoring's status can
+    # name a stage whose result now reads otherwise, such as one this read could not read.
+    cells = newest["cells"]
+    cell = next((cells[s] for s in halted if cells.get(s, {}).get("state") == "halt"), None)
     return {
         "at": newest["at"],
         "stages": halted,

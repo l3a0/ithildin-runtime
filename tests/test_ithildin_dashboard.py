@@ -1839,8 +1839,10 @@ def test_the_newest_run_carries_each_decisions_worst_state_and_the_counts() -> N
 
 def test_only_the_newest_decision_halting_names_its_stages() -> None:
     def decision(cells: dict[str, object], status: dict[str, object]) -> dict[str, object]:
+        # Every stored decision carries monitoring's own result beside the stages it watched.
+        cells = {**cells, MONITORING_STAGE: {"state": "ok"}}
         d: dict[str, object] = {"at": "x", "cells": cells, "status": status}
-        d["worst"] = health._worst(["data", "risk"], d)
+        d["worst"] = health._worst(["data", MONITORING_STAGE, "risk"], d)
         return d
 
     halt = {"state": "halt", "reason": "too large", "command": "c"}
@@ -1858,7 +1860,30 @@ def test_only_the_newest_decision_halting_names_its_stages() -> None:
         "command": "c",
     }
     assert health._newest_halted(run(halted, stored)) is None
-    assert health._newest_halted(run(stored, named))["stages"] == ["data", "risk"]  # type: ignore[index]
+    assert health._newest_halted(run(stored, named)) == {
+        "at": "x",
+        "stages": ["data", "risk"],
+        "reason": "too large",
+        "command": "c",
+    }
+    # The reason comes from the stage that halted, whichever order the stages sort in.
+    swapped = decision({"data": ok, "risk": halt}, {"state": "halt", "halted": ["data", "risk"]})
+    assert health._newest_halted(run(stored, swapped)) == {
+        "at": "x",
+        "stages": ["data", "risk"],
+        "reason": "too large",
+        "command": "c",
+    }
+    # Monitoring saw a stage halt whose result this read could not read: no reason to quote.
+    lost = decision(
+        {"data": ok, "risk": {"state": "unread"}}, {"state": "halt", "halted": ["risk"]}
+    )
+    assert health._newest_halted(run(stored, lost)) == {
+        "at": "x",
+        "stages": ["risk"],
+        "reason": None,
+        "command": None,
+    }
     # A result that could not be read is not a halt.
     assert health._newest_halted(run(stored, unread)) is None
 
