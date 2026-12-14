@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 import traceback
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from types import ModuleType
 
@@ -33,6 +33,7 @@ from ithildinruntime.core import (
     BlobRef,
     DecisionResult,
     ExchangeTime,
+    Halt,
     HaltRecord,
     KeyExists,
     Lease,
@@ -45,6 +46,7 @@ from ithildinruntime.core import (
     StoreUnavailable,
     account_lease_key,
     blocked_record_key,
+    build_plan,
     deploy_record_key,
     encode,
     encode_output,
@@ -64,7 +66,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core import keys as core_keys
 from ithildinruntime.monitoring.replay import Compared, DecisionCompared, ReplayResult
 from ithildinruntime.runtime import promotion
-from ithildinruntime.runtime.deployment import stop_calendar, timer_calendar
+from ithildinruntime.runtime.deployment import ENVIRONMENTS, stop_calendar, timer_calendar
 from ithildinruntime.runtime.promotion import Check, Reason, Refused
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -667,6 +669,234 @@ def test_an_unhealthy_session_on_the_digest_keeps_it_waiting(
     assert world.promote() == 0
     assert "waits" in capsys.readouterr().out
     assert world.reports == [None] and _pin(world) is None
+
+
+THANKSGIVING = date(2026, 11, 26)
+HALF_DAY = date(2026, 11, 27)
+CHRISTMAS = date(2026, 12, 25)
+
+
+def holiday_pings(day: date) -> tuple[datetime, ...]:
+    """The ping-only entries shadow's own schedules give a weekday market holiday."""
+    built = build_plan(
+        deployment="shadow", mode=Mode.SHADOW, release=DIGEST,
+        schedules=ENVIRONMENTS["shadow"].deployment.schedules, first=day, last=day,
+    )  # fmt: skip
+    assert built.plan.decisions == ()
+    return built.plan.pings
+
+
+def write_holiday(
+    shadow: FolderStore,
+    day: date,
+    pings: tuple[datetime, ...] | None = None,
+    *,
+    plan_release: str = DIGEST,
+    halted: bool = False,
+) -> tuple[datetime, ...]:
+    """A run whose plan holds ping-only entries and no decision, and its stop.
+
+    `pings` defaults to the day's entries as shadow's schedules give a holiday. With
+    `plan_release` or `halted` it stores records the supervisor never writes together, a
+    stop naming another release than its plan or a stop beside a run halt, to pin the guards.
+    """
+    run = day.isoformat()
+    pings = holiday_pings(day) if pings is None else pings
+    plan = Plan(
+        format=1, deployment="shadow", run=run, mode=Mode.SHADOW, release=plan_release,
+        decisions=(), pings=pings,
+    )  # fmt: skip
+    _put(shadow, plan_key("shadow", run), encode(plan))
+    if halted:
+        halt = RunHalt(format=1, deployment="shadow", run=run, reason="x", halted_at=pings[-1])
+        _put(shadow, run_halt_key("shadow", run), encode(halt))
+    stop = RunStop(
+        format=1, deployment="shadow", run=run, release=DIGEST,
+        stopped_at=pings[-1] + timedelta(hours=1),
+    )  # fmt: skip
+    _put(shadow, run_stop_key("shadow", run), encode(stop))
+    return pings
+
+
+def _decides(day: date, close: time = time(21)) -> datetime:
+    """A session's decision at close−20, in UTC, for a December or November close."""
+    return datetime.combine(day, close, UTC) - timedelta(minutes=20)
+
+
+def _healthy(shadow: FolderStore, checks: Checks, now: datetime) -> promotion.Health:
+    return promotion.healthy(shadow, "shadow", ["shadow"], DIGEST, checks, now)
+
+
+def test_a_holiday_s_run_before_the_session_lets_the_digest_promote(world: World) -> None:
+    write_holiday(world.shadow, THANKSGIVING)
+    assert world.promote() == 0
+    assert world.reports == [None] and _pin(world) == DIGEST
+    record = json.loads(world.paper.get(promotion_record_key(DIGEST)))
+    assert record["sessions"] == {"shadow": [RUN]} and record["decisions"] == {"shadow": 1}
+
+
+@pytest.mark.parametrize("days", [3, 10, 12])
+def test_a_holiday_s_run_between_sessions_neither_counts_nor_keeps_the_digest_waiting(
+    tmp_path: Path, days: int
+) -> None:
+    # Healthy sessions on 24 and 28 December, and Christmas's run between them, judged the
+    # given days after the job's usual time on the night of Christmas: 3 is the first night
+    # both sessions are stored, and 12 the last on which 24 December is inside LOOK_BACK.
+    shadow = FolderStore(tmp_path / "holiday")
+    eve, monday = date(2026, 12, 24), date(2026, 12, 28)
+    write_session(shadow, run=eve.isoformat(), at=_decides(eve, time(18)))
+    write_holiday(shadow, CHRISTMAS)
+    write_session(shadow, run=monday.isoformat(), at=_decides(monday))
+    checks = Checks()
+    checks.last_ping = _decides(monday) + timedelta(seconds=5)
+    now = datetime(2026, 12, 26, 2, tzinfo=UTC) + timedelta(days=days)
+    health = _healthy(shadow, checks, now)
+    assert health.sessions == {"shadow": (eve.isoformat(), monday.isoformat())}
+    assert health.decisions == {"shadow": 2}
+
+
+def test_a_holiday_s_run_alone_is_no_session(tmp_path: Path) -> None:
+    shadow = FolderStore(tmp_path / "holiday")
+    write_holiday(shadow, THANKSGIVING)
+    with pytest.raises(promotion.NotYet, match="has 0 finished sessions and 0 counted"):
+        _healthy(shadow, Checks(), NOW)
+
+
+def test_a_holiday_s_run_counts_toward_no_session_where_two_are_needed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Slice 1 needs one session, which the decision count alone would also hold to, so a
+    # count of two shows the holiday's run is left out of the sessions.
+    monkeypatch.setattr(promotion, "SESSIONS", 2)
+    shadow = FolderStore(tmp_path / "holiday")
+    write_holiday(shadow, THANKSGIVING)
+    write_session(shadow)
+    with pytest.raises(promotion.NotYet, match="has 1 finished sessions and 1 counted"):
+        _healthy(shadow, Checks(), NOW)
+
+
+def test_a_session_whose_every_decision_halted_still_counts_as_a_session(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # It counts no decision, and still counts as a session, unlike a holiday's run.
+    monkeypatch.setattr(promotion, "SESSIONS", 2)
+    shadow = FolderStore(tmp_path / "halted")
+    write_session(shadow, run="2026-12-02", at=AT - timedelta(days=1), halted=True)
+    write_session(shadow)
+    health = _healthy(shadow, Checks(), NOW)
+    assert health.sessions == {"shadow": ("2026-12-02", RUN)}
+    assert health.decisions == {"shadow": 1}
+
+
+def test_an_early_close_s_run_with_no_decision_is_no_session(tmp_path: Path) -> None:
+    # An early close whose decisions all fell at or after its close pings through the full day.
+    shadow = FolderStore(tmp_path / "half")
+    afternoon = tuple(at + timedelta(days=1) for at in holiday_pings(THANKSGIVING)[9:])
+    write_holiday(shadow, HALF_DAY, afternoon)
+    write_session(shadow)
+    assert _healthy(shadow, Checks(), NOW).sessions == {"shadow": (RUN,)}
+
+
+@pytest.mark.parametrize("day", [date(2026, 11, 25), date(2026, 11, 30)])
+def test_a_run_with_no_decision_on_a_full_trading_day_keeps_the_digest_waiting(
+    tmp_path: Path, day: date
+) -> None:
+    # A release that dropped a trading day's decisions is what shadow exists to catch, so its
+    # run never reads as a holiday's. Each day sits beside a holiday, a half day or a weekend,
+    # so a check that read the next or the day before would pass it.
+    shadow = FolderStore(tmp_path / "open")
+    pings = tuple(at + (day - THANKSGIVING) for at in holiday_pings(THANKSGIVING))
+    write_holiday(shadow, day, pings)
+    write_session(shadow)
+    with pytest.raises(promotion.NotYet, match=f"{day}'s plan holds no decision, on a full"):
+        _healthy(shadow, Checks(), NOW)
+
+
+def test_a_session_table_the_job_cannot_read_refuses_rather_than_reading_as_a_holiday(
+    world: World, monkeypatch
+) -> None:
+    def unreadable():
+        raise Halt("the session table's bytes do not match its SHA-256")
+
+    monkeypatch.setattr(promotion, "load_sessions", unreadable)
+    write_holiday(world.shadow, THANKSGIVING)
+    assert world.promote() == 1
+    assert world.reports == [Reason.CHECK_FAILED] and _pin(world) is None
+
+
+@pytest.mark.parametrize(
+    ("day", "session"),
+    [(date(2028, 1, 4), date(2028, 1, 5)), (date(1992, 12, 30), date(1993, 1, 4))],
+    ids=["after", "before"],
+)
+def test_a_run_with_no_decision_outside_the_session_table_keeps_the_digest_waiting(
+    tmp_path: Path, day: date, session: date
+) -> None:
+    shadow = FolderStore(tmp_path / "outside")
+    write_holiday(shadow, day, (datetime.combine(day, time(15), UTC),))
+    write_session(shadow, run=session.isoformat(), at=_decides(session))
+    checks = Checks()
+    checks.last_ping = _decides(session) + timedelta(seconds=5)
+    now = datetime.combine(session + timedelta(days=1), time(2), UTC)
+    with pytest.raises(promotion.NotYet, match="on a day the session table does not cover"):
+        _healthy(shadow, checks, now)
+
+
+def test_a_plan_with_neither_a_decision_nor_a_ping_waits_beside_a_healthy_session(
+    tmp_path: Path,
+) -> None:
+    shadow = FolderStore(tmp_path / "neither")
+    write_session(shadow, run="2026-12-02", at=AT - timedelta(days=1), no_decisions=True)
+    write_session(shadow)
+    with pytest.raises(promotion.NotYet, match="2026-12-02's plan holds no decision$"):
+        _healthy(shadow, Checks(), NOW)
+
+
+# Each case writes a holiday's run and a healthy session on the digest, sets the dead-man
+# check, and gives the start of the wait line. Thanksgiving's run comes before the half
+# day's session where its check reads from its own first ping, so the session's own check
+# from 17:40 on 27 November sees nothing, and after the 25 November session where its
+# check reads its own last ping, which the session's check also passes.
+def _holiday_down(shadow: FolderStore, checks: Checks) -> str:
+    pings = write_holiday(shadow, THANKSGIVING)
+    write_session(shadow, run=HALF_DAY.isoformat(), at=_decides(HALF_DAY, time(18)))
+    checks.down.append(pings[0] + timedelta(minutes=30))
+    checks.last_ping = _decides(HALF_DAY, time(18)) + timedelta(seconds=5)
+    return "session 2026-11-26's dead-man check went down"
+
+
+def _holiday_late(shadow: FolderStore, checks: Checks) -> str:
+    write_session(shadow, run="2026-11-25", at=_decides(date(2026, 11, 25)))
+    pings = write_holiday(shadow, THANKSGIVING)
+    checks.last_ping = pings[-1] - timedelta(seconds=1)
+    return "session 2026-11-26's dead-man check has no ping at or after"
+
+
+def _holiday_halted(shadow: FolderStore, checks: Checks) -> str:
+    write_holiday(shadow, THANKSGIVING, halted=True)
+    write_session(shadow, run=HALF_DAY.isoformat(), at=_decides(HALF_DAY, time(18)))
+    checks.last_ping = _decides(HALF_DAY, time(18)) + timedelta(seconds=5)
+    return "session 2026-11-26 halted its run"
+
+
+def _holiday_other_plan(shadow: FolderStore, checks: Checks) -> str:
+    write_holiday(shadow, THANKSGIVING, plan_release=OLDER)
+    write_session(shadow, run=HALF_DAY.isoformat(), at=_decides(HALF_DAY, time(18)))
+    checks.last_ping = _decides(HALF_DAY, time(18)) + timedelta(seconds=5)
+    return "session 2026-11-26's plan names another release than its stop"
+
+
+@pytest.mark.parametrize(
+    "holiday",
+    [_holiday_down, _holiday_late, _holiday_halted, _holiday_other_plan],
+    ids=["ping-down", "ping-missed", "run-halt", "plan-names-another"],
+)
+def test_an_unhealthy_holiday_s_run_keeps_the_digest_waiting(tmp_path: Path, holiday) -> None:
+    shadow = FolderStore(tmp_path / "holiday")
+    checks = Checks()
+    said = holiday(shadow, checks)
+    with pytest.raises(promotion.NotYet, match=re.escape(said)):
+        _healthy(shadow, checks, datetime(2026, 11, 28, 2, tzinfo=UTC))
 
 
 def test_a_halted_comparison_reads_as_no_comparison(world: World, capsys) -> None:
