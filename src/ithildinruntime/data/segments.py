@@ -33,8 +33,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from datetime import datetime
-from pathlib import Path
+from datetime import date, datetime
+from pathlib import Path, PurePosixPath
 
 import pyarrow as pa
 from lake.unsealed import (
@@ -61,9 +61,20 @@ from ithildinruntime.core import (
 from .cycles import BATCH, CAPTURE_LAG, COLUMNS, Fault, Leg, QuoteLimits, QuoteRead, Walk, Words
 from .reference import QuoteKinds, SecurityMaster
 
-__all__ = ["BATCH", "COLUMNS", "QuoteLimits", "QuoteRead", "read_quotes"]
+__all__ = ["BATCH", "COLUMNS", "QuoteLimits", "QuoteRead", "day_prefix", "read_quotes"]
 
 log = logging.getLogger(__name__)
+
+
+def day_prefix(day: date) -> str:
+    """The folder of one day's live segments, every surface and ticker, ending in `/`.
+
+    It is the folder two above the one `segment_prefix` gives a ticker that day, so it holds
+    every folder the data worker lists, and falls under the `<prefix>-live/journal/` that
+    marketlake's bucket policy lets the runtime list. A listing of the whole live prefix
+    falls outside it, and S3 refuses it.
+    """
+    return f"{PurePosixPath(segment_prefix('SPY', day)).parent.parent}/"
 
 
 def read_quotes(

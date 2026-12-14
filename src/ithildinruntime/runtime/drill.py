@@ -38,9 +38,12 @@ settings and credential:
 4. **`partition`**, an absent partition, in a data container. A read of a
    partition marketlake cannot have written yet, one ticker's sealed quotes
    for a day in 2099 at the key marketlake's layout gives it, must answer "no
-   such blob". The listing
-   of the live prefix must hold segments, and a segment read again at the
-   version its first read named must return the same bytes.
+   such blob". The listing of
+   the session day's live segments must hold segments, and a segment read
+   again at the version its first read named must return the same bytes. It
+   lists the day's folder, which `data.segments.day_prefix` gives, because
+   marketlake's bucket policy lets the runtime list only under
+   `<prefix>-live/journal/`, and refuses a listing of the whole live prefix.
 5. **`clock`**, the time servers' reach, in each container that measures the
    clock: data's, execution's and monitoring's. It asks each time server the
    environment names once, through `adapters.time_servers.exchange`, as the
@@ -79,9 +82,11 @@ from ithildinruntime.adapters import AwsClients, S3Store
 from ithildinruntime.adapters.time_servers import TIME_SERVERS, AskFailed, TimeServer, exchange
 from ithildinruntime.core import BlobMissing, StoreError, kill_switch_key
 from ithildinruntime.data.sealed import partition_key
+from ithildinruntime.data.segments import day_prefix
 
 from .data_worker import data_buckets
 from .deployment import ENVIRONMENTS, WORKERS, broker_path, key_name
+from .entry import trading_day
 from .settings import SETTINGS_VARIABLE, SettingError, read_monitoring_settings, read_settings
 from .units import container_mounts, container_names, execution_files
 
@@ -351,8 +356,8 @@ def switch(store: Any, account: str) -> list[Line]:
     return [Line(tried, False, found)]
 
 
-def partition(lake: Any, live: Any) -> list[Line]:
-    """An absent partition answers "no such blob", and a live segment reads again by version."""
+def partition(lake: Any, live: Any, day: date) -> list[Line]:
+    """An absent partition answers "no such blob", and a live segment of `day` reads again."""
     lines = []
     tried = f"read {_ABSENT}, which marketlake never writes"
     try:
@@ -363,9 +368,10 @@ def partition(lake: Any, live: Any) -> list[Line]:
         lines.append(Line(tried, False, f"{type(error).__name__}: {error.answer}"))
     else:
         lines.append(Line(tried, False, "it came back"))
-    tried = "list the live prefix"
+    folder = day_prefix(day)
+    tried = f"list the live segments under {folder}"
     try:
-        keys = sorted(live.list(""))
+        keys = sorted(live.list(folder))
     except StoreError as error:
         return [*lines, Line(tried, False, f"{type(error).__name__}: {error.answer}")]
     if not keys:
@@ -468,7 +474,7 @@ def _run(check: str, component: str, root: Path, instance: str | None) -> Iterab
     buckets = data_buckets(
         place.mode, client=clients.s3(), bucket=settings.lake_bucket, prefix=settings.lake_prefix
     )
-    return partition(buckets.lake, buckets.live)
+    return partition(buckets.lake, buckets.live, trading_day(datetime.now(UTC)))
 
 
 def _environment() -> str:

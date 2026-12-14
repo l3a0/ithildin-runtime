@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import inspect
 import io
+import json
+import re
 import urllib.request
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -290,6 +292,11 @@ def test_an_absent_switch_answers_no_such_blob_and_access_denied_fails() -> None
     assert "clear" not in line.found
 
 
+DAY = date(2026, 12, 3)
+SEG_A = "journal/date=2026-12-03/surface=quotes/ticker=SPY/a.parquet"
+SEG_B = "journal/date=2026-12-03/surface=quotes/ticker=SPY/b.parquet"
+
+
 class Bucket:
     """A bucket whose objects keep each version's bytes, the newest last.
 
@@ -310,9 +317,11 @@ class Bucket:
         self.written = written
         self.refuse = refuse
         self.asked: list[str | None] = []
+        self.listed: list[str] = []
 
     def list(self, prefix: str) -> list[str]:
-        return sorted(self.objects)
+        self.listed.append(prefix)
+        return sorted(key for key in self.objects if key.startswith(prefix))
 
     def read(self, key: str, version: str | None = None) -> BucketObject:
         self.asked.append(version)
@@ -331,38 +340,103 @@ class Bucket:
 
 
 def test_an_absent_partition_and_a_live_segment_read_again_by_version() -> None:
-    live = Bucket({"2026-12-03/a.parquet": [b"a"], "2026-12-03/b.parquet": [b"b0", b"b1"]})
-    lines = drill.partition(Bucket({}), live)
+    live = Bucket({SEG_A: [b"a"], SEG_B: [b"b0", b"b1"]})
+    lines = drill.partition(Bucket({}), live, DAY)
     assert [line.held for line in lines] == [True, True, True]
-    assert "2 segments, the newest 2026-12-03/b.parquet" in lines[1].found
+    assert f"2 segments, the newest {SEG_B}" in lines[1].found
     # A lake that answers for a partition marketlake never wrote fails.
-    lines = drill.partition(Bucket({drill._ABSENT: [b"x"]}), live)
+    lines = drill.partition(Bucket({drill._ABSENT: [b"x"]}), live, DAY)
     assert not lines[0].held
     # No segment listed, and a read that names no version, each fail.
-    assert not drill.partition(Bucket({}), Bucket({}))[-1].held
-    unversioned = Bucket({"2026-12-03/a.parquet": [b"a"]}, versions=False)
-    assert not drill.partition(Bucket({}), unversioned)[-1].held
+    assert not drill.partition(Bucket({}), Bucket({}), DAY)[-1].held
+    unversioned = Bucket({SEG_A: [b"a"]}, versions=False)
+    assert not drill.partition(Bucket({}), unversioned, DAY)[-1].held
 
 
 def test_a_lake_that_refuses_the_absent_partition_fails() -> None:
-    live = Bucket({"2026-12-03/a.parquet": [b"a"]})
+    live = Bucket({SEG_A: [b"a"]})
     lake = Bucket({}, refuse=StoreUnavailable(drill._ABSENT, "403 AccessDenied"))
-    first = drill.partition(lake, live)[0]
+    first = drill.partition(lake, live, DAY)[0]
     assert not first.held and "AccessDenied" in first.found
 
 
 def test_the_second_read_names_the_first_reads_version() -> None:
     # The segment is written again between the reads, so only a read at the version holds.
-    live = Bucket({"2026-12-03/a.parquet": [b"a0"]}, written=b"a1")
-    lines = drill.partition(Bucket({}), live)
+    live = Bucket({SEG_A: [b"a0"]}, written=b"a1")
+    lines = drill.partition(Bucket({}), live, DAY)
     assert lines[-1].held and live.asked == [None, "0"]
+
+
+def test_the_listing_asks_only_for_the_days_live_segments() -> None:
+    other = "journal/date=2026-12-02/surface=quotes/ticker=SPY/a.parquet"
+    live = Bucket({SEG_A: [b"a"], other: [b"o"]})
+    lines = drill.partition(Bucket({}), live, DAY)
+    assert live.listed == ["journal/date=2026-12-03/"]
+    assert "1 segments, the newest " + SEG_A in lines[1].found
+
+
+class _Pages:
+    """A boto3 client whose list_objects_v2 paginator records the prefix each listing sends.
+
+    Its one read answers as a refusal, since the read after the listing is another test's.
+    """
+
+    def __init__(self, keys: list[str]) -> None:
+        self.keys, self.sent = keys, []
+
+    def get_paginator(self, name: str) -> _Pages:
+        assert name == "list_objects_v2"
+        return self
+
+    def paginate(self, *, Bucket: str, Prefix: str) -> list[dict]:  # noqa: N803
+        self.sent.append(Prefix)
+        return [{"Contents": [{"Key": key} for key in self.keys if key.startswith(Prefix)]}]
+
+    def get_object(self, **asked: object) -> dict:
+        raise ClientError({"Error": {"Code": "AccessDenied", "Message": ""}}, "GetObject")
+
+
+# marketlake's README, under "Read the bucket from another AWS account", lets a reader list
+# only with a prefix under one of the keys it publishes, and the live segments' key is
+# `<prefix>-live/journal/*`. A listing that both the role and the bucket policy do not allow
+# is refused, because the bucket is in marketlake's account.
+_MARKETLAKE_LIVE_GRANT = "lake-live/journal/*"
+
+
+def _like(pattern: str, value: str) -> bool:
+    """IAM's StringLike: `*` matches any run of characters, slashes included, and `?` one."""
+    body = "".join(".*" if c == "*" else "." if c == "?" else re.escape(c) for c in pattern)
+    return re.fullmatch(body, value) is not None
+
+
+def _role_may_list(environment: str, prefix: str) -> bool:
+    policy = Path(f"infra/modules/bootstrap/tests/policies/{environment}/data.json")
+    [statement] = [
+        s for s in json.loads(policy.read_text())["Statement"] if s["Sid"] == "ListTheLake"
+    ]
+    return any(_like(p, prefix) for p in statement["Condition"]["StringLike"]["s3:prefix"])
+
+
+@pytest.mark.parametrize("environment", ["shadow", "paper"])
+def test_the_prefix_the_live_listing_sends_is_one_both_policies_allow(environment: str) -> None:
+    # The pinned policies grant the lake under the prefix `lake`, which the buckets name here too.
+    client = _Pages([f"lake-live/{SEG_A}"])
+    buckets = drill.data_buckets("shadow", client=client, bucket="example-lake", prefix="lake")
+    lines = drill.partition(Bucket({}), buckets.live, DAY)
+    assert lines[1].held
+    [sent] = client.sent
+    assert _like(_MARKETLAKE_LIVE_GRANT, sent) and _role_may_list(environment, sent)
+    # The whole live prefix, which the drill once listed, is what marketlake refuses.
+    assert _role_may_list(environment, "lake-live/") and not _like(
+        _MARKETLAKE_LIVE_GRANT, "lake-live/"
+    )
 
 
 class Changed(Bucket):
     """A bucket whose read at a named version answers other bytes, or another version."""
 
     def __init__(self, data: bytes, version: str) -> None:
-        super().__init__({"2026-12-03/a.parquet": [b"a"]})
+        super().__init__({SEG_A: [b"a"]})
         self.data, self.version = data, version
 
     def read(self, key: str, version: str | None = None) -> BucketObject:
@@ -373,7 +447,7 @@ class Changed(Bucket):
 
 @pytest.mark.parametrize(("data", "version"), [(b"other", "0"), (b"a", "1")])
 def test_a_second_read_with_other_bytes_or_another_version_fails(data: bytes, version: str) -> None:
-    last = drill.partition(Bucket({}), Changed(data, version))[-1]
+    last = drill.partition(Bucket({}), Changed(data, version), DAY)[-1]
     assert not last.held and last.found == "other bytes or another version"
 
 
@@ -525,9 +599,12 @@ def test_the_partition_check_asks_the_lake_bucket_under_its_prefix(
 ) -> None:
     _stub(monkeypatch, tmp_path)
     asked: list[tuple[object, object]] = []
-    monkeypatch.setattr(drill, "partition", lambda lake, live: asked.append((lake, live)) or [])
+    monkeypatch.setattr(
+        drill, "partition", lambda lake, live, day: asked.append((lake, live, day)) or []
+    )
     drill._run("partition", "data", tmp_path, None)
-    [(lake, live)] = asked
+    [(lake, live, day)] = asked
+    assert day == entry.trading_day(datetime.now(UTC))
     assert (lake._bucket, lake._root) == ("lake-bucket", "lake/prefix/")
     assert live._root != lake._root
 
