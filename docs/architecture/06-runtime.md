@@ -949,7 +949,7 @@ sequenceDiagram
     Rep->>Dir: writes the earlier recover results and the files of the session's valuation
     Rep->>St: runs each model, recover, risk, portfolio construction and send
     St->>Dir: write results and journal entries here alone
-    Rep->>Cmp: hands the comparison the folder and each stage's halt
+    Rep->>Cmp: hands the comparison the folder, each stage's halt and each broker call no stored answer met
     Cmp->>Dir: reads the replay's orders and verdicts
     Rep->>Dir: removes the folder
 ```
@@ -1023,14 +1023,15 @@ A send stage can halt before its broker answers anything. The replay then reache
 2. Shadow holds no answer from the broker to its send stage at the decision: no `read` entry of the send stage, and its result lists no `broker-read-<n>.json`, no lookup and no read of the broker's clock. A call that failed, or a breaker's probe, stores no answer, so it passes this test too.
 3. Every broker call the replay could not answer is its send stage's. A call recover could not answer still leaves the decision not compared.
 
-Four kinds of halt meet all three.
+Every send halt shadow stored before its sync journaled a `read` entry meets all three, whatever its cause, where the replay goes on to call the broker. These are the usual causes.
 
-1. A takeover of a claim whose runner is gone, which halts at the claim, before the sync.
-2. A clock fault, which halts before the claim and the sync.
-3. A breaker's refusal, which the send stage meets once its claim is its own. The replay builds no breakers, so it never refuses.
-4. A sync whose broker read failed, or that the request budget held back before it was sent.
+- A takeover of a claim whose runner is gone, which halts at the claim, before the sync.
+- A clock fault, which halts before the claim and the sync.
+- A breaker's refusal, which the send stage meets once its claim is its own. The replay builds no breakers, so it never refuses. Where the account's caps hold it on the broker's breaker, the refusal first journals a hold, which explains the refusal while the hold stands.
+- A sync whose broker read failed, or that the request budget held back before it was sent.
+- A store fault before the sync, or a broker that could not be built.
 
-The replay still runs every stage, and each stage's halt other than the send stage's is compared as usual, so a halt on the replay alone in recover, risk or portfolio construction still reads as `differs`. The replay's own send halt, on the call it could not answer, is set aside. Shadow's send halt becomes a difference on shadow's side at the send stage, and its reason says shadow's send stage stored no answer from the broker at that decision. Only a record that stops shadow explains it: a hold, a standing pull, a loss stop fired, a strategy switched off from the decision on, or a takeover or a broker's own record journaled from the decision on. With none standing, the decision reads as `differs`, so a send stage that dies at its claim every session still fails shadow.
+The replay still runs every stage, and each stage's halt other than the send stage's is compared as usual, so a halt on the replay alone in recover, risk or portfolio construction still reads as `differs`. The replay's own send halt, on the call it could not answer, is set aside. Shadow's send halt becomes a difference on shadow's side at the send stage, and its reason says shadow's send stage stored no answer from the broker at that decision. Only a record that stops shadow explains it: a hold, a standing pull, a loss stop fired, a strategy switched off from the decision on, or a takeover or a broker's own record journaled from the decision on. With none standing, the decision reads as `differs`, so a send stage that dies at its claim every session still fails shadow. The long wait's page tells a person to clear its pull once the decision's send result is stored. Paper and live need that quick clear, and on shadow a pull cleared before the next decision or the close explains nothing, so a real takeover then reads as `differs` and holds the digest.
 
 ### The outcome match and the retiring check
 

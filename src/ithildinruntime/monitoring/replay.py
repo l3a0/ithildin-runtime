@@ -372,7 +372,7 @@ class Replayed:
     halts: tuple[tuple[str, str | None], ...]
     used: int
     limit: int
-    unanswered: tuple[tuple[str, str], ...] = ()
+    unanswered: tuple[tuple[str, str], ...]
 
 
 class Replayer(Protocol):
@@ -778,6 +778,8 @@ def _before_any_answer(
     Three things must all hold.
 
     1. Shadow's send stage stored a halt, and no input of it that the replay ran did.
+       `compared` already reads such an input's halt as a match before any replay, so
+       this check only guards that order.
     2. Shadow holds no answer from the broker to its send stage at the decision:
        no `read` entry of it, and its result lists no capture, lookup or read of
        the clock. A call that failed, or a breaker's probe, stores no answer.
