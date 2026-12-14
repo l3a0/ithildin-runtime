@@ -96,7 +96,7 @@ function grid(a) {
   const plan = run.plan ? 'its plan is stored' : 'no plan is stored';
   // How the run ended reads "open", "stopped cleanly" or "halted: <reason>".
   const how = run.ended === 'open' ? 'is open' : run.ended;
-  if (!cols) return `<div class="panel"><h2>Run ${esc(run.name)}</h2><p class="empty">No decision's result is stored in this run. The run ${esc(how)}, and ${plan}. The page does not tell a holiday from a decision that never ran, which the dead-man check pages.</p></div>`;
+  if (!cols) return `<div class="panel"><h2>Run ${esc(run.name)}</h2><p class="empty">No decision's result is stored in this run. The run ${esc(how)}, and ${plan}. The page does not tell a holiday, or a session's morning before its first decision, from a decision that never ran, which the dead-man check pages.</p></div>`;
   let h = `<div class="grid" data-cols="${cols}"><div></div>${run.decisions.map(d => `<div class="h" data-tip="${esc(utc(d.at))}" tabindex="0">${esc(local(d.at))}</div>`).join('')}`;
   for (const stage of run.stages) {
     h += `<div class="status-row">${esc(stage)}</div>`;
