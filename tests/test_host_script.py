@@ -1556,10 +1556,12 @@ def dependency_pages(
     own: str = UNSTARTED,
     times: tuple[float, ...] = (1000.0,),
     fails: tuple[str, ...] = (),
+    after_page: dict[str, str] | None = None,
 ) -> list[tuple[str, str]]:
     """Page `unit` at each of `times`, with the units it requires in `states`.
 
-    `fails` names the `systemctl show` reads that fail: `requires` or `states`.
+    A state is `ActiveState` or `ActiveState/SubState`. `fails` names the `systemctl show`
+    reads that fail: `requires` or `states`. `after_page` updates `states` once a page went.
     """
     pages: list[tuple[str, str]] = []
 
@@ -1576,7 +1578,10 @@ def dependency_pages(
         if argv[:3] == ["systemctl", "show", unit]:
             return subprocess.CompletedProcess(argv, 0, own, "")
         if argv[:2] == ["systemctl", "show"] and "--property=Id" in argv:
-            blocks = [f"Id={name}\nActiveState={states.get(name, 'active')}\n" for name in argv[4:]]
+            blocks = []
+            for name in argv[5:]:
+                active, _, sub = states.get(name, "active").partition("/")
+                blocks.append(f"Id={name}\nActiveState={active}\nSubState={sub or 'running'}\n")
             code = 1 if "states" in fails else 0
             return subprocess.CompletedProcess(argv, code, "\n".join(blocks), "")
         if argv[0] == "journalctl":
@@ -1589,7 +1594,9 @@ def dependency_pages(
             unit,
             runner=runner,
             settings=_host_settings(tmp_path),
-            send=lambda address, title, body: pages.append((title, body)) or 200,
+            send=lambda address, title, body: (
+                pages.append((title, body)) or states.update(after_page or {}) or 200
+            ),
             alarms=tmp_path / "alarms",
             clock=lambda now=now: now,
         )
@@ -1631,11 +1638,32 @@ def test_every_required_unit_not_running_is_named(tmp_path: Path) -> None:
 
 def test_a_required_unit_restarting_after_a_failure_holds_the_start_back(tmp_path: Path) -> None:
     """Docker's own unit restarts 2 seconds after a failed start, while the handler looks."""
-    states = {"docker.service": "activating"}
+    # The clock step in its first start reads activating too, and held nothing back.
+    states = {
+        "docker.service": "activating/auto-restart",
+        "ithildin-clock.service": "activating/start",
+    }
     ((title, body),) = dependency_pages(tmp_path, "ithildin-hook.service", HOOK_NEEDS, states)
     assert title == "ithildin shadow: ithildin-hook.service did not start and stays down"
     assert "because docker.service, which it requires, failed and is restarting." in body
+    assert "ithildin-clock.service" not in body
     assert "completed the launch hook" not in body
+
+
+def test_a_required_unit_that_recovers_before_the_second_look_brings_no_second_page(
+    tmp_path: Path,
+) -> None:
+    """Docker can restart while the first page goes out, and starts no run of the unit."""
+    pages = dependency_pages(
+        tmp_path,
+        "ithildin-hook.service",
+        HOOK_NEEDS,
+        {"docker.service": "activating/auto-restart"},
+        after_page={"docker.service": "active"},
+    )
+    assert [title for title, _ in pages] == [
+        "ithildin shadow: ithildin-hook.service did not start and stays down"
+    ]
 
 
 @pytest.mark.parametrize(

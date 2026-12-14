@@ -510,20 +510,30 @@ def blocked_by(unit: str, runner: Run = run) -> list[str]:
     needs = shown.stdout.split() if shown.returncode == 0 else []
     if not needs:
         return []
-    states = runner(["systemctl", "show", "--property=Id", "--property=ActiveState", *needs])
+    states = runner(
+        [
+            "systemctl",
+            "show",
+            "--property=Id",
+            "--property=ActiveState",
+            "--property=SubState",
+            *needs,
+        ]
+    )
     if states.returncode != 0:
         return []
     named: list[str] = []
     for block in states.stdout.split("\n\n"):
         fields = dict(line.partition("=")[::2] for line in block.splitlines())
-        name, active = fields.get("Id"), fields.get("ActiveState")
+        name, active, sub = fields.get("Id"), fields.get("ActiveState"), fields.get("SubState")
         if name and active == "failed":
             named.append(f"{name}, which it requires, failed")
         elif name and active == "inactive":
             named.append(f"{name}, which it requires, did not start")
-        elif name and active == "activating":
-            # Docker's own unit restarts 2 seconds after a failed start, so it reads
-            # activating while this handler looks.
+        elif name and sub in ("auto-restart", "auto-restart-queued"):
+            # Docker's own unit restarts 2 seconds after a failed start, so it waits there
+            # while this handler looks. A unit in its first start reads activating too, and
+            # held nothing back, so only the wait for a restart names it.
             named.append(f"{name}, which it requires, failed and is restarting")
     return named
 
@@ -657,6 +667,10 @@ def alarm(
         # The page goes on, and an execution unit's gives the general step at the broker.
         caps = None
     paged: str | None = None
+    # What held the start back, as the first look found it. The second look keeps it while
+    # the unit still reads inactive, since a unit it requires that recovered meanwhile
+    # starts no run of this one.
+    held_back: list[str] = []
     # Once the supervisor ended the session, execution's restarts neither count nor halt.
     after_stop = (
         caps is not None and EXECUTION_UNIT.fullmatch(unit) is not None and ended(caps, runner)
@@ -664,7 +678,9 @@ def alarm(
     for _ in range(2):
         state = unit_state(unit, runner)
         # Only an inactive unit can be one whose start a unit it requires held back.
-        blocked = blocked_by(unit, runner) if state.get("ActiveState") == "inactive" else []
+        inactive = state.get("ActiveState") == "inactive"
+        blocked = (held_back or blocked_by(unit, runner)) if inactive else []
+        held_back = blocked
         step = execution_step(unit, state, caps, after_stop=after_stop)
         # A page that gives the step at the broker is an outcome of its own, so an earlier
         # page of a start that served cancels does not hold it back for an hour.
