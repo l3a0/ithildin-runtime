@@ -50,12 +50,16 @@ in a folder of its own. It works in this order.
    history clock with no time server, so each reads the decision's own time
    and waits for nothing.
    The broker answers each call from what shadow stored, through
-   `StoredBrokers`, and a call it has no answer for leaves the decision not
-   compared. Each stage is handed the row's own `report`, and the copies above
-   report between their reads, because the receive loop stops the heartbeat
+   `StoredBrokers`. A call it has no answer for halts the stage that made it,
+   and the replayer keeps the call beside that stage's name. Each stage is
+   handed the row's own `report`, and the copies above report between their
+   reads, because the receive loop stops the heartbeat
    once a handler goes 30 seconds without reporting.
-7. **The comparison's `judge`**, handed the folder and each stage's halt while
-   the folder still exists.
+7. **The comparison's `judge`**, handed the folder, each stage's halt and each
+   broker call no stored answer met, by stage, while the folder still exists.
+   The judge decides what an unanswered call means: in most cases the decision
+   is not compared, and where shadow's send stage stopped before the broker
+   answered it, the replay's send halt on that call is set aside.
 
 Nothing here writes to shadow's bucket. The replayer reads it through the
 store it is handed, and builds every writer over its own folder alone.
@@ -211,19 +215,14 @@ class Replayer:
                 why = f"the replay's folder refused {error.key}: {type(error).__name__}"
                 raise ReplayUnreadable(why) from None
             answers = self._answers(inputs, report)
-            halts, missing = self._replay(store, inputs.decision_at, answers, report)
+            halts, unanswered = self._replay(store, inputs.decision_at, answers, report)
             # A stage halted on the refused write, which says nothing of the code.
             if store.past:
                 raise full
             if store.fault is not None:
                 why = f"the replay's folder failed during a stage: {store.fault}"
                 raise ReplayUnreadable(why)
-            if missing:
-                raise ReplayUnreadable(
-                    f"shadow stored no answer at this decision to the broker's calls: "
-                    f"{', '.join(missing)}, so the replay could not read an input"
-                )
-            return judge(Replayed(store, halts, store.used, self._limit))
+            return judge(Replayed(store, halts, store.used, self._limit, unanswered))
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
@@ -368,8 +367,9 @@ class Replayer:
 
     def _replay(
         self, store: _Bounded, at: datetime, answers: StoredAnswers, report: Progress
-    ) -> tuple[tuple[tuple[str, str | None], ...], tuple[str, ...]]:
-        """Run each stage the replay runs, in the table's order, and give each one's halt."""
+    ) -> tuple[tuple[tuple[str, str | None], ...], tuple[tuple[str, str], ...]]:
+        """Run each stage the replay runs, in the table's order, and give each one's halt, then
+        each broker call no stored answer met, beside the stage that made it."""
         storage = Storage(
             store,
             timer=self._timer,
@@ -416,6 +416,7 @@ class Replayer:
             handlers[SEND_STAGE] = worker.send
         needed = read_by_send(self._table)
         halts: list[tuple[str, str | None]] = []
+        unanswered: list[tuple[str, str]] = []
         for row in self._table.stages:
             if row.name not in needed or row.name == DATA_STAGE:
                 # Data's result is copied, and a stage the send stage never reads changes nothing.
@@ -426,9 +427,12 @@ class Replayer:
                     f"the replay runs no {row.name}, which the send stage reads, so it cannot "
                     "run the decision again"
                 )
+            # The stages run one at a time, so each call `missing` gains while one runs is its own.
+            before = len(brokers.missing)
             halts.append((row.name, _ran(storage, handler, row.name, at, report)))
+            unanswered += [(row.name, call) for call in brokers.missing[before:]]
             report()
-        return tuple(halts), tuple(brokers.missing)
+        return tuple(halts), tuple(unanswered)
 
 
 def read_by_send(table: Table) -> frozenset[str]:

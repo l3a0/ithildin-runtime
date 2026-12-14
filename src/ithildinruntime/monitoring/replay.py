@@ -25,11 +25,22 @@ in this order.
      each replayed stage's halt. A decision with no difference is `matched`.
      A difference a record of shadow's explains is `explained`, and one
      nothing explains `differs`.
-   - A decision is not compared where the replay cannot run it: a broker call
-     with no stored answer, a caps blob rewritten since, a release blob that
-     cannot be read, a folder past its size or at fault, or a stage the send
-     stage reads that the replay has no handler for. So is one whose result or
-     journal cannot be read. A decision not compared never reads as a match.
+   - A decision where shadow's send stage stopped before the broker answered
+     it is replayed and compared too. Three things mark it: shadow's send
+     stage stored a halt and no input of it did, shadow holds no answer from
+     the broker to its send stage at the decision, and every broker call the
+     replay could not answer is its send stage's. A takeover of a gone
+     runner's claim, a clock fault, a breaker's refusal and a sync whose
+     broker read failed each stop it there. The replay's own send halt, on
+     the call shadow never made, is set aside, and shadow's send halt is a
+     difference on shadow's side, which only a record that stops shadow can
+     explain.
+   - A decision is not compared where the replay cannot run it: any other
+     broker call with no stored answer, a caps blob rewritten since, a release
+     blob that cannot be read, a folder past its size or at fault, or a stage
+     the send stage reads that the replay has no handler for. So is one whose
+     result or journal cannot be read. A decision not compared never reads as
+     a match.
 3. It writes the result, created once, so a redelivered event or a second
    attempt finds the first one's and writes nothing new.
 4. It pages, once per session, each decision not compared, each that differs,
@@ -38,13 +49,16 @@ in this order.
    monitoring's stage never reads this row's result.
 
 A difference is explained, under the owner's ruling of 2026-12-02 on #372, by
-a record of shadow's that stands at the decision and can cause that difference.
-Standing means journaled no later than the earlier of the plan's next decision
-and the decision's session close, and not cleared by then. Every difference
-the decision shows needs one, or the decision `differs`, and each order and
-each verdict that differs is a difference of its own. A difference has a side.
-A side stopped where one of its stages halted alone, it planned fewer orders,
-or its gate refused or never judged an order the other side's gate passed.
+a record of shadow's that stands at the decision and can cause that
+difference. Standing means journaled no later than the earlier of the plan's
+next decision and the decision's session close, and not cleared by then. Each
+run of the comparison reads the journal once, right after the session's last
+decision's send result is stored, so for that decision a record journaled or
+cleared after the read and before the close goes unseen. Every difference the
+decision shows needs one, or the decision `differs`, and each order and each
+verdict that differs is a difference of its own. A difference has a side. A
+side stopped where one of its stages halted alone, it planned fewer orders, or
+its gate refused or never judged an order the other side's gate passed.
 Otherwise both went on and planned differently, or a stage halted on both
 sides for different reasons. Two halts agree where their words do once the
 times they read, a quote's age and whether their alarm went out are set aside,
@@ -75,10 +89,13 @@ carries. These explain one.
    replay's reads that time.
 
 A halt on the replay alone is never explained, nor is a stage that halted on
-both sides for different reasons. Shadow's records hold one cause of
+both sides for different reasons, with one exception: the replay's send halt
+on a broker call shadow's send stage never made, which is set aside as above.
+Shadow's records hold one cause of
 a halt on the replay alone, a clear journaled between the decision's time and
 shadow's send, and it reads as `differs` too. So does a clock fault or a late
-order on shadow, which the replay, on the decision's own time, cannot raise.
+order on shadow, which the replay, on the decision's own time, cannot raise,
+unless a record that stops shadow explains it.
 The comparison reads no drill's own record, the file `ithildin drill record`
 writes outside the journal, so a drill explains a difference only through a
 journaled record of the kinds listed above. This stage writes its result once a
@@ -186,6 +203,11 @@ ORDER_FIELDS = ("client_order_id", "strategy", "instrument", "qty", "type", "tim
 _LOOKUP = re.compile(r"lookup-[0-9]+\.json")
 # A read of the broker's clock the send stage stored before one of its new orders.
 _CLOCK = re.compile(r"clock-(ith-.+)-([0-9]+)\.json")
+# Each file of a send stage's result that holds an answer from the broker: its sync's capture,
+# a lookup, or a read of the clock.
+_ANSWER = re.compile(rf"broker-read-[0-9]+\.json|{_LOOKUP.pattern}|{_CLOCK.pattern}")
+# The words a difference adds where shadow's send stage stopped before the broker answered it.
+UNANSWERED = "and shadow's send stage stored no answer from the broker at this decision"
 # What a halt's words hold that differs between shadow and its replay, which `_plain` sets
 # aside: the alarm's fate, which only shadow sends, each time read, and a quote's age.
 _NOISE = (
@@ -353,19 +375,24 @@ class Replayed:
     """What one replay left: its own store, and each stage it ran with the halt it stored.
 
     `used` is the bytes its folder took, in whole pages, and `limit` the most it may take.
+    `unanswered` holds each broker call that no answer shadow stored met, as the stage that
+    made it and the call, in the order they were made.
     """
 
     store: BlobStore
     halts: tuple[tuple[str, str | None], ...]
     used: int
     limit: int
+    unanswered: tuple[tuple[str, str], ...]
 
 
 class Replayer(Protocol):
     """Runs one decision's stages again, and hands `judge` what they left.
 
     It raises `ReplayUnreadable` for an input it cannot read, and removes its
-    folder before it returns or raises.
+    folder before it returns or raises. A broker call with no stored answer is
+    no such input: it halts the stage that made it, and the replayer hands it
+    to `judge` in `Replayed.unanswered`, which decides what it means.
     """
 
     def __call__(
@@ -686,17 +713,37 @@ class _Comparing:
         """Compare what the replay left with what shadow stored, and explain what differs."""
         self.fullest = _fuller(self.fullest, made.used, made.limit)
         stage = self._stage
-        differences: list[_Difference] = []
-        halts: dict[str, tuple[str | None, str | None]] = {}
-        for name, theirs in made.halts:
+        stored: dict[str, DecisionResult] = {}
+        for name, _ in made.halts:
             found = self._read(at, name)
             if isinstance(found, DecisionCompared):
                 return found
+            stored[name] = found
+        records = [record for _, record in shadow.entries]
+        # Shadow's send stage stopped before the broker answered it, so the replay's send halt
+        # on the call shadow never made is set aside, and shadow's halt is its own stop.
+        before = bool(made.unanswered) and _before_any_answer(
+            at, stage.send, stage.send_inputs, stored, records, made.unanswered
+        )
+        if made.unanswered and not before:
+            calls = ", ".join(f"{call} by {name}" for name, call in made.unanswered)
+            raise ReplayUnreadable(
+                f"shadow stored no answer at this decision to the broker's calls: {calls}, so "
+                "the replay could not read an input"
+            )
+        differences: list[_Difference] = []
+        halts: dict[str, tuple[str | None, str | None]] = {}
+        for name, theirs in made.halts:
+            found = stored[name]
             ours = found.halt.reason if found.halt is not None else None
+            if before and name == stage.send:
+                halts[name] = ours, None
+                said = f"{name} stored a halt on shadow alone, {UNANSWERED}: {ours}"
+                differences.append(_Difference(said, _Side.SHADOW, stage=name))
+                continue
             halts[name] = ours, theirs
             if (difference := _halts_differ(name, ours, theirs)) is not None:
                 differences.append(difference)
-        records = [record for _, record in shadow.entries]
         through = _through(shadow, at)
         try:
             replayed = [
@@ -737,6 +784,38 @@ def _fuller(fullest: tuple[int, int] | None, used: int, limit: int) -> tuple[int
     if fullest is None or used * fullest[1] > fullest[0] * limit:
         return used, limit
     return fullest
+
+
+def _before_any_answer(
+    at: datetime,
+    send: str,
+    send_inputs: Iterable[str],
+    stored: Mapping[str, DecisionResult],
+    records: Sequence[Record],
+    unanswered: Sequence[tuple[str, str]],
+) -> bool:
+    """Whether shadow's send stage stopped before the broker answered it at the decision at `at`.
+
+    Three things must all hold.
+
+    1. Shadow's send stage stored a halt, and no input of it that the replay ran did.
+       `compared` already reads such an input's halt as a match before any replay, so
+       this check only guards that order.
+    2. Shadow holds no answer from the broker to its send stage at the decision:
+       no `read` entry of it, and its result lists no capture, lookup or read of
+       the clock. A call that failed, or a breaker's probe, stores no answer.
+    3. Every call the replay could not answer is the send stage's.
+    """
+    sent = stored.get(send)
+    if sent is None or sent.halt is None:
+        return False
+    if any((found := stored.get(name)) is not None and found.halt for name in send_inputs):
+        return False
+    if any(isinstance(r, ReadEntry) and r.stage == send and r.decision_at == at for r in records):
+        return False
+    if any(_ANSWER.fullmatch(ref.key.rpartition("/")[2]) for ref in sent.outputs):
+        return False
+    return all(name == send for name, _ in unanswered)
 
 
 def _halts_differ(name: str, ours: str | None, theirs: str | None) -> _Difference | None:
