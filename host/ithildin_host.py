@@ -375,7 +375,7 @@ def execution_step(
 
     A start that ends with 2 could not confirm its image's digest, so it ran
     nothing and served neither a cancel nor the kill switch. A start past
-    `execution_halted_past` had come up halted, sending no new order,
+    `execution_halted_past` restarts of its own instance had come up halted, sending no new order,
     and fails too. Both leave no instance's cancel to count on, so the page
     gives the step at the broker, which caps.toml words for this environment.
     Where caps.toml cannot be read, the count is not judged and the step is
