@@ -771,7 +771,7 @@ def _tiles(shown: Mapping[str, Any]) -> Json:
         "drills_other": None
         if _pin_digest(shown) is None
         else sum(1 for d in shown["drills"]["items"] if d["held"] and d["on_pin"] is False),
-        # What that count is out of: the drills with a record of this deployment.
+        # What drills_held is out of: the drills with a record of this deployment.
         "drills_total": len(shown["drills"]["items"]),
     }
 

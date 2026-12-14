@@ -1603,14 +1603,14 @@ process.stdout.write(JSON.stringify(out));
 """
 
 
-def _drill_tile(held: int | None, earlier: int | None, total: int, pin: str = "stored") -> object:
+def _drill_tile(held: int | None, other: int | None, total: int, pin: str = "stored") -> object:
     return {
         "tiles": {
             "halts": 0,
             "stop": "ok",
             "working": 0,
             "drills_held": held,
-            "drills_other": earlier,
+            "drills_other": other,
             "drills_total": total,
         },
         "stop": {"state": "not fired", "known": True},
