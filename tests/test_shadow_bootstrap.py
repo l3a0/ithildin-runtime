@@ -225,10 +225,17 @@ ROWS = [
         (role, "s3:GetObject", key, False)
         for role in ("supervisor", "data", "alpha", "cost", "risk", "portfolio")
         for captured in ("execution/recover", "execution/close")
+        for name in ("account", "settings")
         for key in (
-            stage(captured, "account"),
-            obj(keys.attempt_key(DEPLOYMENT, RUN, AT, captured, "account", 2)),
+            stage(captured, name),
+            obj(keys.attempt_key(DEPLOYMENT, RUN, AT, captured, name, 2)),
         )
+    ],
+    # The account's settings, which the account check reads (#659), are kept the same way.
+    *[
+        (role, action, stage(captured, "settings"), True)
+        for role, action in (("execution", "s3:PutObject"), ("monitoring", "s3:GetObject"))
+        for captured in ("execution/recover", "execution/close")
     ],
     # Monitoring's pages are its own.
     ("monitoring", "s3:PutObject", obj(keys.page_claim_key(DEPLOYMENT, RUN, "late")), True),
@@ -278,9 +285,18 @@ ROWS = [
     # The account's lease is execution's, and the plans' leases nobody's here.
     ("execution", "s3:PutObject", obj(keys.account_lease_key(ACCOUNT)), True),
     ("execution", "s3:PutObject", obj(keys.plan_lease_key(DEPLOYMENT, RUN)), False),
-    # Controls: execution creates a fired loss stop, and no runtime role pulls the switch.
+    # Controls: execution creates a fired loss stop, and the kill switch for an order or fill
+    # the platform did not send (#659), which the bucket lets it only create. No other runtime
+    # role pulls the switch, and execution pulls no other account's.
     ("execution", "s3:PutObject", obj(keys.loss_stop_key(ACCOUNT)), True),
-    *[(role, "s3:PutObject", obj(keys.kill_switch_key(ACCOUNT)), False) for role in PROCESSES],
+    ("execution", "s3:PutObject", obj(keys.kill_switch_key(ACCOUNT)), True),
+    ("execution", "s3:PutObject", obj(keys.kill_switch_key(OTHER_ACCOUNT)), False),
+    ("execution", "s3:DeleteObject", obj(keys.kill_switch_key(ACCOUNT)), False),
+    *[
+        (role, "s3:PutObject", obj(keys.kill_switch_key(ACCOUNT)), False)
+        for role in PROCESSES
+        if role != "execution"
+    ],
     ("execution", "s3:GetObject", obj(keys.kill_switch_key(ACCOUNT)), True),
     ("execution", "s3:GetObject", obj(keys.off_switch_key(ACCOUNT, "chan_bollinger")), True),
     # The hard caps and the releases: read by every reader of the release test, written by none.
@@ -1434,9 +1450,10 @@ def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
     # Paper's execution role reads paper's broker key, and its refusal of the broker path is
     # the narrower pair in place of RefuseTheBrokerKey.
     key = "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/paper/broker/key"
-    journal = [s["Sid"] for s in execution].index("CreateJournalEntriesHaltsAndTheLossStop")
+    # Its grant follows the last of the grants both environments hold, the switch's create.
+    switch = [s["Sid"] for s in execution].index("CreateTheKillSwitch")
     execution.insert(
-        journal + 1,
+        switch + 1,
         {
             "Sid": "ReadTheBrokerKey",
             "Effect": "Allow",
