@@ -17,7 +17,8 @@ in order.
    naming each and why, and the command tries again at its next run.
 3. **Each instrument is read a minute at a time** through
    `data.sealed.load_minute`, cut through `data.sealed.captured`, and checked
-   through `data.sealed.held_by`, the three a decision's sealed read takes, as
+   through `data.sealed.held_by` and `data.cycles.check_columns`, the four a
+   decision's sealed read takes, as
    marketlake's README publishes under `### Which row is the newest`.
    - `used` is read at the minute of the quote's own `snap_ts`, and holds every
      row captured at the quote's `captured_at`.
@@ -55,7 +56,7 @@ from ithildinruntime.core import (
     Snapshot,
 )
 
-from .cycles import BATCH, CAPTURE_LAG, Fault, instant, received, table_rows
+from .cycles import BATCH, CAPTURE_LAG, Fault, check_columns, instant, received, table_rows
 from .mirror import QUARANTINE, LakeRoot, Mirror
 from .reference import SecurityMaster
 from .sealed import captured, held_by, link_partition, load_minute, minutes, partition_key
@@ -99,7 +100,9 @@ def read_sealed_rows(
             legs[instrument] = SealedLeg(None, None, None, None, (), (), halt.reason)
     keys = {i: partition_key(t, day) for i, t in tickers.items()}
     if unlisted := sorted({k for k in keys.values() if k not in root.entries}):
-        return NotYet((f"the manifest does not list {', '.join(unlisted)}",), tuple(unlisted))
+        names = ", ".join(sorted(tickers.values()))
+        said = f"the manifest does not list {', '.join(unlisted)}, so none of {names} is read"
+        return NotYet((said,), tuple(unlisted))
     linked: dict[str, str] = {}
     reasons, failed = [], []
     for key in sorted(set(keys.values())):
@@ -190,8 +193,7 @@ class _Leg:
                 continue
             for row in rows:
                 when = instant(row.get("fetch_end_ts"))
-                if when is None:
-                    continue
+                assert when is not None, "_load names a row it cannot place"
                 if when <= self._cut:
                     by_cut.append((when, row))
                     if hit is None:
@@ -221,4 +223,9 @@ class _Leg:
             self._report()
         kept = captured(table, by, self._key, where)
         held_by(kept, self._ticker, self._key, where)
-        return table_rows(kept)
+        check_columns(kept, f"{self._ticker} on {self._session.day.isoformat()}")
+        rows = table_rows(kept)
+        if any(instant(r.get("fetch_end_ts")) is None for r in rows):
+            # marketlake's cut placed the row, and this read cannot, so it is named, not dropped.
+            raise _Unread(f"{self._key} holds a fetch_end_ts this read cannot place {where}")
+        return rows

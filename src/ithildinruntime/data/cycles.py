@@ -63,6 +63,7 @@ __all__ = [
     "QuoteLimits",
     "QuoteRead",
     "Walk",
+    "check_columns",
     "Words",
     "instant",
     "received",
@@ -258,10 +259,7 @@ class Walk:
         rows = table_rows(table)
         first = len(leg.rows)
         leg.rows.extend(rows)
-        for name, kind in COLUMNS.items():
-            place = table.schema.get_field_index(name)
-            if place >= 0 and (found := table.schema.field(place).type) != kind:
-                raise Fault(f"{where} has {name} as {found}, and marketlake publishes {kind}")
+        check_columns(table, where)
         captured = []
         for n, row in enumerate(rows, first):
             when = instant(row["fetch_end_ts"])
@@ -321,6 +319,14 @@ class Walk:
             f"no capture by {self._words.by.isoformat()} holds a row of every instrument: "
             + "; ".join(each)
         )
+
+
+def check_columns(table: pa.Table, where: str) -> None:
+    """Fault on a column whose type differs from the one marketlake publishes."""
+    for name, kind in COLUMNS.items():
+        place = table.schema.get_field_index(name)
+        if place >= 0 and (found := table.schema.field(place).type) != kind:
+            raise Fault(f"{where} has {name} as {found}, and marketlake publishes {kind}")
 
 
 def table_rows(table: pa.Table) -> list[dict[str, Any]]:

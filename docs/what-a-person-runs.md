@@ -863,36 +863,36 @@ says. A command in the data worker's role reads those rows and stores them
 beside the snapshot. [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 schedules it over a window of recent sessions, which stands at five until the
 comparison bound of [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
-sets it. A person runs it by date for one case: a snapshot the current release
-cannot read.
+sets it. A person runs it by date to read one session again, after a run that
+exited 1 left a snapshot of it owed and its cause is fixed, once that session
+has left the window.
 
 #### Run it for one session
 
-Run it on the environment's VM, under the release that wrote the snapshot, best
-in the evening before the next session's release is pinned.
+Run it on the environment's VM.
 
 ```bash
 python -m ithildinruntime.runtime.sealed_rows --date <YYYY-MM-DD>
 ```
 
-No step yet runs an older release's image on the VM, so the command runs under
-the pinned release, and it can read a snapshot of an older format only once
-such a step exists. The command exists from this release on, so a snapshot
-written before it has no record to read by date either way.
-
 1. It prints one line for each provisional snapshot of the session: its key and
    what happened, such as the record stored, a record already holding the same
-   answer, or that it waits on marketlake because the day is not sealed yet.
-2. It exits 0 when every snapshot got its record or waits on marketlake. It
-   exits 1 when a snapshot could not be read, its format was refused, a record
-   could not be stored, marketlake's manifest could not be read, or a
-   partition's download failed or differed from the manifest. Each line says
-   which. Run it again after a 1 whose line says nothing was stored, once the
-   cause is fixed. A second run writes nothing over a record.
-3. It exits 2 when a setting cannot be read, the date is no session, or the
-   security master cannot be loaded.
-4. A run by date never writes the record that says a day never arrived. Only
-   the scheduled run writes it, at the end of its window.
+   answer, or that it waits on marketlake because the manifest does not list a
+   partition yet.
+2. It exits 0 when every snapshot got its record or waits on marketlake.
+3. It exits 1 when a snapshot could not be read, its format was refused, a
+   record could not be stored, marketlake's manifest could not be read, or a
+   listed partition's download failed or differed from the manifest. None of
+   these stores a record, so the snapshot stays owed. Fix the cause the line
+   names, then run it again. A second run writes nothing over a record that
+   holds the same answer.
+4. A snapshot of a format the pinned release refuses stays owed until a step
+   runs the release that wrote it, and no such step exists yet.
+5. It exits 2 when a setting cannot be read, the date is no session, the
+   security master cannot be loaded, or the mirror's folder cannot be made.
+6. A run by date never writes the record that says a day never arrived. Only
+   the scheduled run writes it, at the end of its window, for partitions the
+   manifest never listed.
 
 ### The processes a VM runs
 

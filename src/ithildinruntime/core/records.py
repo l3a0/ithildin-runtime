@@ -640,8 +640,8 @@ class SealedRows(_Record):
     - `decision_at` is the snapshot's decision, and `day` its session.
     - `quarantine` is the SHA-256 of the `quarantine.jsonl` the read relied on, and
       `legs` holds each instrument's answer.
-    - `never` names each partition the manifest never listed, or whose download
-      never passed its check, by the end of the window the command reads. `why`
+    - `never` names each partition the manifest never listed by the end of the
+      window the command reads, and no instrument of that day is read. `why`
       then says why, in the words of that last read, and `manifest` is the
       SHA-256 of the manifest it read. Such a record holds no leg, and every
       other record holds no `never`, no `why` and no `manifest`.

@@ -1189,17 +1189,7 @@ def parts_for(
     asked = place.machine.time_servers if place.machine is not None else TIME_SERVERS
     servers = TimeServers(asked, now=timer.now) if component in _TIMED else None
     clock = WallClock(timer, servers=servers) if servers is not None else None
-    lake = None
-    if component == "data" and place.machine is not None:
-        lake = data_buckets(place.mode, folder=_path(settings.lake, "lake"), on_one_machine=True)
-    elif component == "data":
-        assert clients is not None
-        lake = data_buckets(
-            place.mode,
-            client=clients.s3(),
-            bucket=settings.lake_bucket,
-            prefix=settings.lake_prefix,
-        )
+    lake = data_lake(settings, clients) if component == "data" else None
     host = ProcHost() if component == "monitoring" else None
     key = None
     if component == "execution" and place.mode is Mode.PAPER and clients is not None:
@@ -1281,6 +1271,25 @@ def _path(value: Path | None, key: str) -> Path:
     if value is None:
         raise SettingError(f"the settings name no {key}")
     return value
+
+
+def data_lake(settings: Settings, clients: AwsClients | None) -> DataBuckets:
+    """The buckets of marketlake's that data reads, in the environment `settings` names.
+
+    A machine of its own reads folders, and every other environment reads S3
+    through `clients`, which it then needs.
+    """
+    place = settings.environment
+    if place.machine is not None:
+        return data_buckets(place.mode, folder=_path(settings.lake, "lake"), on_one_machine=True)
+    if clients is None:
+        raise ValueError("an environment in AWS reads marketlake's bucket through its clients")
+    return data_buckets(
+        place.mode,
+        client=clients.s3(),
+        bucket=settings.lake_bucket,
+        prefix=settings.lake_prefix,
+    )
 
 
 def _folder(settings: Settings, table: Table) -> FolderStore:

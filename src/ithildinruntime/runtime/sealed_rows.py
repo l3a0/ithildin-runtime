@@ -29,23 +29,24 @@ How a run goes, in order.
    and the read time do not, so a run after a release writes nothing new. A
    later record pages nothing of its own, since #11's comparison pages on what
    it finds.
-5. **At the window's end**, a session whose partitions never arrived gets a
-   record naming each, why, and the manifest's SHA-256, so a day that never
+5. **At the window's end**, a session whose partitions the manifest never
+   listed gets a record naming each, why, and the manifest's SHA-256, so a day that never
    arrived reads apart from a command that never ran. A run by `--date` has no
    window, so it writes no such record. A run that never reached the window's
    end writes none either, so a missed run is seen only by #11's check that
    the job ran.
 
 It prints one line for each snapshot owed a record. It exits 0 when every such
-snapshot got its record or waits on marketlake. It exits 1 when any snapshot
-could not be read, its format was refused, a record could not be stored, the
-manifest could not be read, or a listed partition's download failed or
-differed from the manifest, even where a record of it was stored. A manifest
-that cannot be read stores no record at all, since the fault may be the
-runtime's own. A snapshot of a format this release's codec refuses stays owed,
-and a person runs `--date` under the release that wrote it. A setting it cannot
-read, a `--date` that is no session, or a security master it cannot load exits
-2.
+snapshot got its record or waits on marketlake, because the manifest does not
+list a partition yet. It exits 1 when any snapshot could not be read, its
+format was refused, a record could not be stored, the manifest could not be
+read, or a listed partition's download failed or differed from the manifest.
+None of those stores a record, the last two because the fault may be the
+runtime's own, so the session stays owed and the next run, or a run by
+`--date`, reads it again. A snapshot of a format this release's codec refuses
+stays owed until a step runs the release that wrote it. A setting it cannot
+read, a `--date` that is no session, a security master it cannot load, or a
+mirror folder it cannot make exits 2.
 """
 
 from __future__ import annotations
@@ -90,7 +91,7 @@ from ithildinruntime.data.mirror import LakeRoot
 from ithildinruntime.data.reference import SecurityMaster, load_master
 from ithildinruntime.data.sealed_rows import NotYet, read_sealed_rows
 
-from .data_worker import DataBuckets, data_buckets
+from .data_worker import DataBuckets
 from .settings import SettingError, Settings, read_settings
 
 __all__ = [
@@ -230,8 +231,8 @@ def _session(
         except CodecError as error:
             owed.say(
                 snap_key,
-                f"is of a format this release's codec refuses, {error}, so it stays owed. Run "
-                f"this command with --date {day.isoformat()} under the release that wrote it",
+                f"is of a format this release's codec refuses, {error}, so it stays owed "
+                "until a step runs the release that wrote it",
                 failed=True,
             )
             continue
@@ -243,16 +244,19 @@ def _session(
             continue
         made = root()
         if isinstance(made, Halt):
-            owed.say(snap_key, f"marketlake could not be read: {made.reason}", failed=True)
+            said = f"marketlake could not be read, so nothing is stored: {made.reason}"
+            owed.say(snap_key, said, failed=True)
             continue
         answer = read_sealed_rows(mirror, made, snapshot, session, master, report)
         if isinstance(answer, NotYet):
             since = "; ".join(answer.reasons)
-            if not at_end:
-                owed.say(snap_key, f"waits on marketlake, since {since}", failed=answer.unread)
-                continue
             if answer.unread:
-                owed.say(snap_key, f"was read at the window's end, since {since}", failed=True)
+                said = f"a listed partition could not be downloaded, so nothing is stored: {since}"
+                owed.say(snap_key, said, failed=True)
+                continue
+            if not at_end:
+                owed.say(snap_key, f"waits on marketlake, since {since}")
+                continue
             answer = SealedRows(
                 decision_at=snapshot.decision_at,
                 day=day,
@@ -358,25 +362,23 @@ def chosen(
 
 
 def wire(settings: Settings, clients: object | None = None) -> tuple[BlobStore, DataBuckets]:
-    """The runtime's store and marketlake's buckets, in the environment `settings` names."""
-    from .entry import _clients, _path
+    """The runtime's store and marketlake's buckets, in the environment `settings` names.
+
+    marketlake's buckets are the ones the data worker reads, from
+    `entry.data_lake`. On a machine of its own the store is the environment's
+    folder with no routes or pipes, because no worker waits on the record this
+    command writes.
+    """
+    from .entry import _clients, _path, data_lake
 
     place = settings.environment
     if place.machine is not None:
         from ithildinruntime.adapters import FolderStore
 
         store: BlobStore = FolderStore(_path(settings.store, "store"), bucket=place.bucket)
-        lake = data_buckets(place.mode, folder=_path(settings.lake, "lake"), on_one_machine=True)
-        return store, lake
+        return store, data_lake(settings, None)
     made = clients or _clients(settings, "data")
-    store = S3Store(made.s3(), place.bucket)  # type: ignore[attr-defined]
-    lake = data_buckets(
-        place.mode,
-        client=made.s3(),  # type: ignore[attr-defined]
-        bucket=settings.lake_bucket,
-        prefix=settings.lake_prefix,
-    )
-    return store, lake
+    return S3Store(made.s3(), place.bucket), data_lake(settings, made)  # type: ignore[attr-defined,arg-type]
 
 
 def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -415,9 +417,14 @@ def main(
         return SETTING
     place = settings.environment
     store, lake = wire(settings, clients)
+    try:
+        mirror = Mirror(lake.lake, settings.mirror)
+    except OSError as error:
+        print(f"the mirror's folder {settings.mirror} cannot be made: {error.strerror}", file=err)
+        return SETTING
     return store_sealed_rows(
         storage=_storage(store, place.mode, timer),
-        mirror=Mirror(lake.lake, settings.mirror),
+        mirror=mirror,
         deployment=place.deployment.name,
         mode=place.mode,
         release=release,

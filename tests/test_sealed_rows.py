@@ -70,6 +70,7 @@ SNAP = output_key(DEPLOYMENT, RUN, AT, DATA_STAGE, SNAPSHOT_OUTPUT)
 FIRST = output_key(DEPLOYMENT, RUN, AT, DATA_STAGE, SEALED_OUTPUT)
 SECOND_RECORD = attempt_key(DEPLOYMENT, RUN, AT, DATA_STAGE, SEALED_OUTPUT, 2)
 GLD_KEY = part_key("GLD")
+NOT_DOWNLOADED = "a listed partition could not be downloaded, so nothing is stored: "
 # The first day after DAY that is no session, such as a Saturday.
 NO_SESSION = next(
     DAY + timedelta(days=n) for n in range(1, 8) if DAY + timedelta(days=n) not in TABLE.sessions
@@ -354,7 +355,7 @@ def test_a_snapshot_of_an_earlier_format_stays_owed_beside_a_good_one(world: Wor
     code, lines = world.run()
     assert code == 1
     assert lines[0].startswith(f"{bad}: is of a format this release's codec refuses")
-    assert f"--date {DAY.isoformat()} under the release that wrote it" in lines[0]
+    assert lines[0].endswith("so it stays owed until a step runs the release that wrote it")
     assert lines[1:] == [f"{SNAP}: stored {FIRST}"]
 
 
@@ -564,7 +565,9 @@ def test_bytes_that_differ_from_the_manifest_store_nothing_until_they_match(
     world.plan()
     world.snapshot(provisional("GLD", "USO"))
     code, (line,) = world.run()
-    assert code == 1 and line.startswith(f"{SNAP}: waits on marketlake, since {GLD_KEY}")
+    assert code == 1 and line.startswith(
+        f"{SNAP}: a listed partition could not be downloaded, so nothing is stored: {GLD_KEY}"
+    )
     assert not world.held(FIRST)
     sealed(world.lake, "GLD")
     world.mirror = Mirror(FolderBucket(world.lake), world.lake.parent / "mirror-2")
@@ -578,25 +581,27 @@ def test_the_window_s_last_session_records_what_never_arrived(world: World) -> N
     assert world.run(end=DAY) == (0, [f"{SNAP}: never arrived, so stored {FIRST}"])
     (made,) = world.record().entries
     assert made.never == (part_key("USO"),) and made.legs == {}
-    assert made.why == (f"the manifest does not list {part_key('USO')}",)
+    assert made.why == (
+        f"the manifest does not list {part_key('USO')}, so none of GLD, USO is read",
+    )
     assert made.manifest == sha256_of((world.lake / "manifest.jsonl").read_bytes())
     code, (line,) = world.run(end=DAY)
     assert code == 0 and line == f"{SNAP}: {FIRST} already holds a record, so nothing is added"
 
 
-def test_a_download_that_fails_its_check_at_the_window_s_end_is_recorded_and_exits_1(
+def test_a_download_that_fails_its_check_at_the_window_s_end_stores_nothing_and_exits_1(
     world: World,
 ) -> None:
+    """The runtime's own access can fail a download, so nothing blames marketlake."""
     both(world.lake)
     lakes.rewrite(world.lake, part_key("GLD"), b"not the listed bytes")
     world.plan()
     world.snapshot(provisional("GLD", "USO"))
-    code, lines = world.run(end=DAY)
-    assert code == 1
-    assert lines[0].startswith(f"{SNAP}: was read at the window's end, since {GLD_KEY}")
-    assert lines[1] == f"{SNAP}: never arrived, so stored {FIRST}"
-    (made,) = world.record().entries
-    assert made.never == (GLD_KEY,) and len(made.why) == 1 and made.why[0].startswith(GLD_KEY)
+    code, (line,) = world.run(end=DAY)
+    assert code == 1 and line.startswith(
+        f"{SNAP}: a listed partition could not be downloaded, so nothing is stored: {GLD_KEY}"
+    )
+    assert not world.held(FIRST)
 
 
 @pytest.mark.parametrize("end", [None, DAY])
@@ -615,7 +620,8 @@ def test_a_manifest_that_cannot_be_read_stores_nothing_and_exits_1(
     assert world.run(end=end) == (
         1,
         [
-            f"{SNAP}: marketlake could not be read: manifest.jsonl could not be downloaded: "
+            f"{SNAP}: marketlake could not be read, so nothing is stored: manifest.jsonl could "
+            "not be downloaded: "
             "AccessDenied"
         ],
     )
@@ -852,15 +858,15 @@ def test_a_row_landing_at_the_decision_is_late(world: World) -> None:
     assert [r["bid"] for r in world.record().entries[0].legs[GLD].late] == ["172.0"]
 
 
-def test_every_partition_that_fails_its_check_is_named_at_the_window_s_end(world: World) -> None:
+def test_every_partition_that_fails_its_check_is_named(world: World) -> None:
     both(world.lake)
     for t in BOTH:
         lakes.rewrite(world.lake, part_key(t), b"not the listed bytes")
     world.plan()
     world.snapshot(provisional("GLD", "USO"))
-    assert world.run(end=DAY)[0] == 1
-    (made,) = world.record().entries
-    assert made.never == tuple(sorted(part_key(t) for t in BOTH)) and len(made.why) == 2
+    code, (line,) = world.run(end=DAY)
+    assert code == 1 and all(part_key(t) in line for t in BOTH)
+    assert not world.held(FIRST)
 
 
 def test_a_link_that_raises_waits_and_exits_1(
@@ -875,7 +881,9 @@ def test_a_link_that_raises_waits_and_exits_1(
 
     monkeypatch.setattr(world.mirror, "partitions", boom)
     code, (line,) = world.run()
-    assert code == 1 and line.startswith(f"{SNAP}: waits on marketlake, since {GLD_KEY}")
+    assert code == 1 and line.startswith(
+        f"{SNAP}: a listed partition could not be downloaded, so nothing is stored: {GLD_KEY}"
+    )
     assert "RuntimeError" in line and "planted" not in line
 
 
@@ -954,3 +962,113 @@ def test_the_read_reports_once_per_link(world: World) -> None:
     finally:
         root.remove()
     assert isinstance(found, NotYet) and found.unread and len(calls) == 2
+
+
+# 9. Round 2.
+
+
+def test_the_walk_reads_a_cycle_landing_batch_minutes_past_the_first_row(world: World) -> None:
+    """The first row by the cut is in the quote's minute, so the walk reads BATCH minutes more."""
+    from ithildinruntime.data.cycles import BATCH
+
+    last = USED_MINUTE - BATCH * MINUTE
+    partition(
+        world.lake,
+        "GLD",
+        row("GLD", last, CUT - SECOND, bid=150.0),
+        row("GLD", USED_MINUTE, USED_AT),
+    )
+    sealed(world.lake, "USO")
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    world.run()
+    leg = world.record().entries[0].legs[GLD]
+    assert [r["bid"] for r in leg.newest] == ["150.0"]
+
+
+def test_a_column_of_another_type_stores_why(world: World) -> None:
+    from tests.support.sealed import SCHEMA
+
+    place = SCHEMA.get_field_index("bid_size")
+    schema = SCHEMA.set(place, pa.field("bid_size", pa.int32()))
+    partition(
+        world.lake,
+        "GLD",
+        row("GLD", AT - 3 * MINUTE),
+        row("GLD", USED_MINUTE, USED_AT),
+        schema=schema,
+    )
+    sealed(world.lake, "USO")
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    assert world.run() == (0, [f"{SNAP}: stored {FIRST}"])
+    reason = world.record().entries[0].legs[GLD].reason
+    assert (
+        reason == f"GLD on {DAY.isoformat()} has bid_size as int32, and marketlake publishes int64"
+    )
+
+
+def test_a_stamp_marketlake_places_and_this_read_cannot_stores_why(world: World) -> None:
+    sealed(world.lake, "GLD", row("GLD", AT - 2 * MINUTE, fetch_end_ts="0001-01-01T00:30:00+01:00"))
+    sealed(world.lake, "USO")
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    world.run()
+    reason = world.record().entries[0].legs[GLD].reason
+    at = (AT - 2 * MINUTE).isoformat()
+    assert reason == f"{GLD_KEY} holds a fetch_end_ts this read cannot place at {at}"
+
+
+def test_on_one_machine_the_command_wires_folders(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from ithildinruntime.adapters import FolderBucket
+    from ithildinruntime.runtime.deployment import ENVIRONMENTS
+
+    place = next(e for e in ENVIRONMENTS.values() if e.machine is not None)
+    settings = SimpleNamespace(
+        environment=place, store=str(tmp_path / "store"), lake=str(tmp_path / "lake")
+    )
+    store, lake = command.wire(settings)  # type: ignore[arg-type]
+    assert isinstance(store, FolderStore) and isinstance(lake.lake, FolderBucket)
+    assert isinstance(lake.live, FolderBucket)
+
+
+def test_a_security_master_that_cannot_load_exits_2(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Settings:
+        def release(self) -> str:
+            return "r1"
+
+    def refused() -> None:
+        raise Halt("the security master holds a bad row")
+
+    monkeypatch.setattr(command, "read_settings", Settings)
+    monkeypatch.setattr(command, "load_master", refused)
+    out, err = io.StringIO(), io.StringIO()
+    assert command.main([], out=out, err=err) == 2
+    assert out.getvalue() == ""
+    assert err.getvalue() == "the command cannot start: the security master holds a bad row\n"
+
+
+def test_a_mirror_folder_that_cannot_be_made_exits_2(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from types import SimpleNamespace
+
+    from ithildinruntime.runtime.deployment import ENVIRONMENTS
+
+    place = next(e for e in ENVIRONMENTS.values() if e.machine is not None)
+    blocked = tmp_path / "a file"
+    blocked.write_text("")
+    settings = SimpleNamespace(
+        environment=place,
+        store=str(tmp_path / "store"),
+        lake=str(tmp_path / "lake"),
+        mirror=blocked / "mirror",
+        release=lambda: "r1",
+    )
+    monkeypatch.setattr(command, "load_sessions", lambda: TABLE)
+    out, err = io.StringIO(), io.StringIO()
+    code = command.main(["--date", DAY.isoformat()], settings=settings, out=out, err=err)  # type: ignore[arg-type]
+    assert code == 2 and out.getvalue() == ""
+    assert err.getvalue().startswith(f"the mirror's folder {blocked / 'mirror'} cannot be made: ")
