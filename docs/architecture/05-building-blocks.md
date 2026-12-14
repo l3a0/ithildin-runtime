@@ -1636,7 +1636,7 @@ Alpaca's trading API [allows 200 requests a minute](https://alpaca.markets/suppo
 | The reserve | A quarter, 50 a minute | 16 a minute, rounded down | Cancels, and every read and lookup a cancel, a sort or a pair-keeping cancel needs, the kill switch's included |
 | Orders and lookups | The rest | 50 a minute | New orders and other lookups, which never draw on the reserve |
 
-Slice 1's one VM runs two execution instances, so each takes half of each share, 25 a minute of the reserve and 75 of the rest, and their shares together reach the limit. The table and the first sketch count the cluster's three. Each instance takes the count of execution instances from the release's table for its environment.
+Slice 1's one VM runs two execution instances, so each takes half of each share, 25 a minute of the reserve and 75 of the rest, and their shares together reach the limit. The table and the first sketch count the cluster's three. Each instance takes the count of execution instances from the release's table for its environment until [#691](https://github.com/l3a0/ithildin-runtime/issues/691) builds the host's files into the release, and from its deployment's count in the VM's layer after that.
 
 The first sketch draws that table to scale, for three instances.
 
