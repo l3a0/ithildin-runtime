@@ -1,18 +1,19 @@
 # /// script
 # requires-python = ">=3.12"
-# dependencies = ["pillow==12.0.0"]
+# dependencies = ["pillow==13.0.0"]
 # ///
 """Draw the tab icons `ithildin dashboard` serves, one for each verdict the page shows.
 
 Each icon is the build board's, `.github/board/favicon.ico`, with a dot in its lower
 right corner in the colour the page gives that verdict in dark mode, so a person sees
 the worst verdict from a background tab. `icon.ico` is the board's icon unchanged,
-which the page shows before its first reading and where no account is read.
+which the page shows until a reading arrives and where the tool's table names no
+account in any environment.
 
 Run it with `uv run scripts/dashboard_icons.py` after the board's icon or a verdict's
 colour changes. Pillow is named in the block above, so neither the platform nor its
-tests install it. tests/test_ithildin_dashboard.py checks that each colour here is
-the page's.
+tests install it. tests/test_ithildin_dashboard.py reads each committed icon's dot
+and checks it is the page's colour for that verdict.
 """
 
 from __future__ import annotations

@@ -55,14 +55,18 @@ function tabs(current) {
   document.getElementById('tabs').innerHTML = DATA.environments.map(e => `<a href="#${esc(e.environment)}" class="${worst(e.accounts)}"${e.environment === current ? ' aria-current="page"' : ''}><span class="dot"></span>${esc(e.environment)}</a>`).join('');
 }
 // The browser tab's icon carries a dot in the colour of the worst verdict across every
-// environment, so a person sees it from another tab. With no account read it is the board's
-// icon unchanged.
+// environment, so a person sees it from another tab. Until a reading arrives, and where the
+// tool's table names no account in any environment, it is the board's icon unchanged. An
+// icon is a file the server sends, so once the server stops the icon stays as last drawn,
+// and the title, which needs no server, carries the verdict too.
 const ICONS = {ok: 'icon-ok.ico', warn: 'icon-warn.ico', halt: 'icon-halt.ico', off: 'icon.ico'};
+const TITLE = 'Ithildin Environment Health';
 function mark() {
-  const file = ICONS[worst(DATA.environments.flatMap(e => e.accounts))];
+  const s = worst(DATA.environments.flatMap(e => e.accounts));
   const link = document.getElementById('icon');
-  const href = `${file}?t=${encodeURIComponent(TOKEN)}`;
+  const href = `${ICONS[s]}?t=${encodeURIComponent(TOKEN)}`;
   if (link.getAttribute('href') !== href) link.setAttribute('href', href);
+  document.title = s === 'off' ? TITLE : `${WORD[s]} · ${TITLE}`;
 }
 
 function verdict(a) {
@@ -230,6 +234,7 @@ async function refresh() {
     const why = error.name === 'AbortError' ? `no answer in ${TIMEOUT / 1000} seconds` : error.message;
     const old = age();
     document.getElementById('stamp').textContent = DATA ? `The last refresh failed: ${why}. The page shows the reading of ${DATA.read_at}${old ? ', which is stale' : ''}.` : `The first refresh failed: ${why}.`;
+    if (!DATA) document.title = `Not read · ${TITLE}`;
   } finally {
     clearTimeout(late);
     setTimeout(refresh, ((DATA && DATA.refresh) || 60) * 1000);
