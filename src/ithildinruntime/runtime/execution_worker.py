@@ -583,7 +583,7 @@ def _pull_owed(account: Account, owner_step: str) -> None:
         words = outage.reason
     except Halt as halt:
         _tell(f"execution made no pull still owed: {halt.reason.strip()}\n")
-        _pull_fault(account, "reading the journal halted, with the reason", owner_step)
+        _pull_fault(account, "the pull halted, with the reason", owner_step)
         return
     except Exception as error:
         told = "".join(traceback.format_exception(error))
@@ -605,7 +605,9 @@ def _pull_fault(account: Account, why: str, owner_step: str) -> None:
                 f"journal, under execution's unit. Run `ithildin status --account {alias}`. "
                 "Each such entry pulls the switch under its own name, `outside-<n>`, and "
                 f"where no `kill switch entry outside-<n>` line stands, run "
-                f"{pull_step(alias, 'outside-<n>')}. "
+                f"{pull_step(alias, 'outside-<n>')}. Where `ithildin status` cannot read the "
+                f"journal, run {pull_step(alias, 'outside-unread')}, and clear it once each "
+                "entry's own pull stands. "
                 f"The owner's step: {owner_step}",
                 scope="outside-pull",
             ),
@@ -647,7 +649,7 @@ def _run_start(
         # Its traceback goes to the host's journal, each line behind a mark, as the kill
         # switch's does, since a page carries no error's own words.
         told = "".join(traceback.format_exception(error))
-        sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
+        _tell(textwrap.indent(told, "| ", lambda line: True))
         faults = (
             f"the start raised {error_name(error)}, whose traceback is in the host's "
             "journal, under execution's unit",

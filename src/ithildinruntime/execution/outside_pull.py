@@ -25,7 +25,8 @@ platform did not send` and #659 give the rules, in five parts.
    makes a pull still owed, and its halt may carry the words. The kill
    switch's own worker, which runs where execution came up halted or its
    strategy files do not load, makes each pull still owed before any lookups,
-   and pages any halt or fault of that pull under its own cause.
+   and pages any halt or fault of that pull under its own cause, other than
+   a store that stopped answering, which has paged already.
    Where an entry's own write met an outage, its answer may
    be lost with the entry landed, so `lost` pages the pull by hand under the
    pull's own name.

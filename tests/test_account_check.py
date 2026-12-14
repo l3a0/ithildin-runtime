@@ -1215,6 +1215,38 @@ def test_a_halted_start_whose_account_can_send_no_page_still_goes_on_to_its_look
     assert "no alias a journal is kept under" in capsys.readouterr().err
 
 
+def test_a_halted_start_whose_journal_writes_fail_still_pages_and_looks_up(monkeypatch) -> None:
+    import sys
+    import threading
+
+    from ithildinruntime.runtime.execution_worker import _run_start
+
+    made, _ = owing()
+
+    def halted(report) -> None:
+        raise Halt("the kind x, which the book does not read")
+
+    class Broken:
+        def write(self, words: str) -> int:
+            raise BrokenPipeError("the host's journal is restarting")
+
+    monkeypatch.setattr(made.account, "view", halted)
+    monkeypatch.setattr(sys, "stderr", Broken())
+
+    class Loop:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
+    def start(ending, wait) -> tuple[str, ...]:
+        raise RuntimeError("a bug in the lookups")
+
+    before = len(made.alarms.alarms)
+    _run_start(start, made.account, "step", Loop(), threading.Event(), True)  # type: ignore[arg-type]
+    pulled, looked_up = made.alarms.alarms[before:]
+    assert pulled.reason == pull_fault_page("the pull halted, with the reason")
+    assert "the start raised RuntimeError" in looked_up.reason
+
+
 def pull_fault_page(why: str) -> str:
     """The whole page a halted start sends where its pull still owed did not run."""
     return (
@@ -1223,7 +1255,9 @@ def pull_fault_page(why: str) -> str:
         f"the platform did not send, since {why} in the host's journal, under execution's "
         f"unit. Run `ithildin status --account {ACCOUNT}`. Each such entry pulls the switch "
         "under its own name, `outside-<n>`, and where no `kill switch entry outside-<n>` line "
-        f"stands, run `ithildin switch pull --account {ACCOUNT} --name outside-<n>`. "
+        f"stands, run `ithildin switch pull --account {ACCOUNT} --name outside-<n>`. Where "
+        f"`ithildin status` cannot read the journal, run `ithildin switch pull --account "
+        f"{ACCOUNT} --name outside-unread`, and clear it once each entry's own pull stands. "
         "The owner's step: step"
     )
 
@@ -1256,7 +1290,7 @@ def test_a_halted_start_whose_journal_halts_pages_and_goes_on_to_its_lookups(
     assert looked == [True] and pulls(made) == []
     assert "the book does not read" in capsys.readouterr().err
     pulled, looked_up = made.alarms.alarms[before:]
-    assert pulled.reason == pull_fault_page("reading the journal halted, with the reason")
+    assert pulled.reason == pull_fault_page("the pull halted, with the reason")
     assert "the book does not read" not in pulled.reason
     assert pulled.cause != looked_up.cause and looked_up.cause.startswith("execution.start-fault")
 
