@@ -29,7 +29,9 @@ for it, and keeps the plan's order. Its handler works in this order.
    the claim, because a halt would leave the day unchecked until the next
    recover. A later capture of `account.json` therefore means a crash, a
    holder slower than the handoff, or such an outage, and pages.
-3. The answers this process still owes the journal, and a view of it. An order
+3. The answers this process still owes the journal, the kill switch pulls an
+   earlier unmatched entry still owes, as `execution/outside_pull.py` says,
+   and a view of the journal. An order
    whose send no answer settled halts, since this read settles nothing and the
    next recover settles it.
 4. Five reads of the broker, from the time recover's next read asks from, as
@@ -38,14 +40,19 @@ for it, and keeps the plan's order. Its handler works in this order.
    second attempt goes on from the first one's capture and halts where the
    account moved between the two, as recover's does.
 6. `sync.journal_read`, as recover journals a read. An order or fill the
-   platform did not send is kept as unmatched and holds the account, and a fill
-   in dispute halts, so both halt here too.
+   platform did not send is kept as unmatched and holds the account, and
+   owes a pull of the kill switch, which `execution/outside_pull.py` makes. A
+   fill in dispute halts, so both halt here too.
 7. `core.reconcile`, with each late order a takeover of the lease named. A
    difference halts and pages and holds nothing, as the owner ruled on
    2026-12-01, because the next recover reads the same fills before any order
    and holds the account where the difference still stands.
-8. An alarm for each lone leg, which halts nothing.
-9. `after_close.json`, naming each order of the session's decisions as settled
+8. The account check of `execution/account_check.py`, its read stored as
+   `settings.json` before it is judged. A difference halts and pages and holds
+   nothing, as step 7's does, since the next recover runs the same check before
+   any order.
+9. An alarm for each lone leg, which halts nothing.
+10. `after_close.json`, naming each order of the session's decisions as settled
    or still open, and the result.
 
 It does not sort what it finds, because the sort is deferred until the Live
@@ -88,14 +95,17 @@ from ithildinruntime.core import (
 from ithildinruntime.journal import ENDED, lone_legs, planned_orders
 
 from .account import Account, broker_at
+from .account_check import checked_settings
 from .alarms import CLOSE_READ, LONE_LEG
 from .recover import fills_since
 from .sync import UNSETTLED, checked_read, same_cause
 
 __all__ = ["HANDOFF", "READ_AFTER", "CloseStage", "lone_legs"]
 
-# The format of the stage's files and of its result header.
-_FORMAT = 1
+# The format of the stage's files and of its result header. Format 2's read stores and judges
+# the account's settings, which format 1's does not. #658 raises the send stage's number, never
+# this one, so the two merge in either order.
+_FORMAT = 2
 # How long after a session's close the read waits, so a closing auction's fills have posted.
 READ_AFTER = timedelta(minutes=5)
 # How long past the close and `READ_AFTER` a call that finds another's claim stands by before it
@@ -124,7 +134,8 @@ class CloseStage:
     already pages it, as a run with no broker's does, so this stage pages it no
     more. Any other halt pages. `decisions` is every decision time of the plan,
     which tells a session's last decision from the others. An empty one makes
-    every decision its session's last.
+    every decision its session's last. `holds_settings` says whether the
+    deployment's broker can hold a configuration, which the account check reads.
     """
 
     def __init__(
@@ -141,12 +152,14 @@ class CloseStage:
         run: str,
         release: str,
         config_hashes: Mapping[str, str],
+        holds_settings: bool,
         reported: Halt | None = None,
     ) -> None:
         if not release:
             raise ValueError("the read after the close names its release, which an attempt checks")
         self._account = account
         self._brokers = brokers
+        self._holds_settings = holds_settings
         self._reported = reported
         self._clock = clock
         self._decisions = tuple(decisions)
@@ -206,40 +219,66 @@ class CloseStage:
         self, decision: StageDecision, day: date, at: datetime, report: Callable[[], None]
     ) -> BlobRef:
         account, brokers = self._account, self._brokers
-        if isinstance(brokers, Halt):
-            raise Halt(brokers.reason)
-        account.settle(report)
+        try:
+            if isinstance(brokers, Halt):
+                raise Halt(brokers.reason)
+            account.settle(report)
+        except Halt as halt:
+            # A pull still owed is made before a halt here stops the read, and the words of one
+            # that did not land join the halt, as `outside_pull` says.
+            account.pull_first(halt, report)
+            raise
         view = account.view(report)
-        if view.opened_at is None:
-            # A journal with no entry has no book, whose own halt says so.
-            _ = view.book
-        if unsettled := [o for o in view.live.values() if o.state in UNSETTLED]:
-            said = "; ".join(_unsettled(o, view.late) for o in unsettled)
-            raise Halt(
-                f"account {account.alias}: the read after the close of {day.isoformat()} "
-                f"settles nothing, and the next recover settles each order no answer settled: "
-                f"{said}"
+        pulled = ""
+        try:
+            if view.unmatched:
+                # A pull an unmatched entry still owes, such as one a crash left, is made
+                # first, as `outside_pull` says. The read below makes it again where it did not
+                # land. A halt before that read's own reads the journal again and gives a pull
+                # still owed by hand, or this pull's words where the journal cannot be read.
+                pulled = account.pull_owed(view, report)
+                view = account.view(report)
+            if view.opened_at is None:
+                # A journal with no entry has no book, whose own halt says so.
+                _ = view.book
+            if unsettled := [o for o in view.live.values() if o.state in UNSETTLED]:
+                said = "; ".join(_unsettled(o, view.late) for o in unsettled)
+                raise Halt(
+                    f"account {account.alias}: the read after the close of {day.isoformat()} "
+                    f"settles nothing, and the next recover settles each order no answer settled: "
+                    f"{said}"
+                )
+            path = account.path(broker_at(brokers, at, decision.names), report)
+            read, _, view, seq = checked_read(
+                account,
+                path,
+                view,
+                decision,
+                fills_since(view),
+                deployment=self._run.deployment,
+                run=self._run.run,
+                stage=self._run.stage,
+                at=at,
+                clock=self._clock,
+                report=report,
+                attempts="the read after the close",
+                when=f"after the close of {day.isoformat()}, ",
+                # The owner's ruling of 2026-12-01: a difference here holds nothing, and the next
+                # recover, which reads the same fills before any order, holds it where it stands.
+                holds=False,
+                standby=True,
             )
-        path = account.path(broker_at(brokers, at, decision.names), report)
-        _, _, view, seq = checked_read(
-            account,
-            path,
-            view,
-            decision,
-            fills_since(view),
-            deployment=self._run.deployment,
-            run=self._run.run,
-            stage=self._run.stage,
-            at=at,
-            clock=self._clock,
-            report=report,
-            attempts="the read after the close",
-            when=f"after the close of {day.isoformat()}, ",
-            # The owner's ruling of 2026-12-01: a difference here holds nothing, and the next
-            # recover, which reads the same fills before any order, holds it where it stands.
-            holds=False,
-            standby=True,
-        )
+        except Halt as halt:
+            # Only a pull that did not land is read for again, so a halt with none owed costs no
+            # more calls.
+            if pulled:
+                account.pull_first(halt, report, pulled)
+            raise
+        if why := checked_settings(
+            path, decision, read.cash, account=account.alias, holds_settings=self._holds_settings
+        ):
+            # Like a difference of step 7, it holds nothing, since the next recover checks again.
+            raise Halt(f"after the close of {day.isoformat()}, {why}")
         planned = planned_orders(view, day)
         for scope, reason in lone_legs(view, planned, day):
             self._alarm(LONE_LEG, reason, scope, report)

@@ -20,9 +20,11 @@ from ithildinruntime.core import (
     DATA_STAGE,
     RECOVER_STAGE,
     RISK_STAGE,
+    SETTINGS_OUTPUT,
     SNAPSHOT_OUTPUT,
     VALUATION_OUTPUT,
     AccountRead,
+    AccountSettings,
     BlobRef,
     Book,
     Broker,
@@ -59,6 +61,7 @@ FILES = {
     ACCOUNT_OUTPUT: AccountRead,
     BOOK_OUTPUT: Book,
     CAPS_OUTPUT: HardCaps,
+    SETTINGS_OUTPUT: AccountSettings,
     VALUATION_OUTPUT: Valuation,
 }
 
@@ -135,6 +138,7 @@ class RecoverWorld(SimWorld):
         self,
         account: Account | None = None,
         brokers: Callable[[datetime], Broker] | Halt | None = None,
+        holds_settings: bool = False,
     ) -> RecoverStage:
         return RecoverStage(
             account or self.account,
@@ -149,6 +153,7 @@ class RecoverWorld(SimWorld):
             run=self.run,
             release=self.release,
             config_hashes=self.hashes,
+            holds_settings=holds_settings,
         )
 
     def attempt(self, stage: RecoverStage | None = None) -> DecisionResult:

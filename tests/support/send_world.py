@@ -200,6 +200,7 @@ class SendWorld(RecoverWorld):
             measured=self.measured,
             mode=self.mode,
             runner=runner,
+            caller=self.caller,
         )
         return made
 

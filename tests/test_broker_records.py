@@ -19,6 +19,7 @@ import pytest
 
 from ithildinruntime.core import (
     ACCOUNT_OUTPUT,
+    RECOVER_SETTINGS_FORMAT,
     AccountRead,
     BrokerRecord,
     DecisionResult,
@@ -495,11 +496,11 @@ def test_only_the_sort_builds_an_entry_that_moves_cash_from_a_record() -> None:
     assert renamed == set()
 
 
-def test_recovers_files_are_of_format_2_whose_capture_holds_the_records_read() -> None:
+def test_recovers_files_are_of_the_settings_format_whose_capture_holds_the_records_read() -> None:
     world, brokers = booked(made())
     assert attempt(world, brokers).halt is None
     for name in FILES:
-        assert world.file(name).header.format == 2, name
+        assert world.file(name).header.format == RECOVER_SETTINGS_FORMAT == 3, name
 
 
 # The send stage reads the broker through the same sort

@@ -22,6 +22,7 @@ import zlib
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -1569,12 +1570,21 @@ def test_the_dashboards_session_can_only_read_and_list_its_bucket() -> None:
     assert sorted(a for s in allowed for a in s["Action"]) == ["s3:GetObject", "s3:ListBucket"]
     assert {s["Resource"] for s in allowed} == {"arn:aws:s3:::b/*", "arn:aws:s3:::b"}
     # Every other action is denied outright, which no bucket's policy can grant past.
-    (deny,) = [s for s in policy["Statement"] if s["Effect"] == "Deny"]
+    deny, pages = [s for s in policy["Statement"] if s["Effect"] == "Deny"]
     assert deny == {
         "Effect": "Deny",
         "NotAction": ["s3:GetObject", "s3:ListBucket"],
         "Resource": "*",
     }
+    # It may not read the broker's pages, the settings' whitelist among them, which are the
+    # keys the stage roles' RefuseTheBrokersPages names.
+    roles = (Path(__file__).parents[1] / "infra/modules/bootstrap/roles.tf").read_text()
+    block = roles[roles.index('Sid    = "RefuseTheBrokersPages"') :]
+    refused = re.findall(
+        r'"\$\{local\.runs\}/\*/execution/([^"]+)"', block[: block.index("\n    ]")]
+    )
+    assert pages["Action"] == ["s3:GetObject"] and refused
+    assert pages["Resource"] == [f"arn:aws:s3:::b/runs/*/execution/{page}" for page in refused]
 
 
 # The page script's drill figure, run under Node with the page's own app.js. Each case hands
