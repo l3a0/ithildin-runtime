@@ -32,27 +32,37 @@ the apply, and the owner's hand apply runs it the same way.
    table, the same code the platform reads, so the two never disagree across a change of
    daylight saving time.
 4. **The bound.** The window holds while no session is open and the next start is more than
-   `BOUND` away. #11 sets `BOUND`. Until it does, no time counts as inside the window, under
-   hard limit 3, so every apply that touches one of those refuses unless the owner overrides
-   it.
+   `BOUND` away. A `BOUND` of `None` counts no time as inside the window, under hard limit 3.
 
-A session state it cannot read, a plan it cannot parse, a next start it cannot work out, or
-any other failure counts as outside the window too, and each refusal names what it found.
-A refusal fails the job, and the owner learns of it as of any failed apply job, from
-GitHub's notice of a failed run. The page for an apply that runs past the bound is #11's.
+What it does with what it found:
+
+- **Inside the window**, it exits 0.
+- **Outside it, on what it read**, because a session is open or the next start is within the
+  bound, it exits 75 and prints each reason as a warning. The job then changes nothing, runs
+  its `Wait for the next window` step in place of the apply and passes, and
+  infra/ci/apply_retry.py runs the job again in the next window.
+- **Outside it because something could not be read**, such as a session state, a plan, a
+  next start or a timer, or a bound that is not written, or on any other failure, it exits 1
+  and prints each reason as an error. The job fails, and the owner learns of it from GitHub's
+  notice of a failed run.
+
+An apply that runs past the bound holds its state's lock for longer than infra/ci/drift.py's
+`LOCK_AGE`, and the drift check pages the owner on that lock, which tests/test_apply_window.py
+holds inside the bound.
 
 The owner's override is ``--override "<reason>"``, one printable line with no ``::`` or
-``%``. It lifts the unwritten bound and nothing else: a next start within four hours while no
-bound is written, or within the bound once one is, a session that is open, or one whose state
-cannot be worked out still refuses unless ``--during-session`` is given too, for an incident's
-apply that must run during a session. The workflow passes both from the inputs the owner gives
-a manual run, with ``--actor`` and ``--owner``, and refuses them from any actor but the
-repository's owner. Agent sessions run on the owner's login too, so that check stops other
-logins and not an agent, and no agent passes it. An accepted override prints the reason, the
-lifted bound, the next start, any other reason the window gave, and what the plan touches, as
-warnings in the run's public log, and exits 0. The reason is checked before the plan is read.
-It does not pull the kill switch, which an emergency rollback of a VM image does first,
-under #11.
+``%``, for an emergency. Once the bound is written it lifts nothing on its own: a next start
+within the bound, a session that is open, or one whose state cannot be worked out still
+refuses, with exit 1, unless ``--during-session`` is given too, for an incident's apply that
+must run during a session. Were `BOUND` `None`, the override would lift that alone, and the
+next start would still have to be more than four hours away. The workflow passes both from
+the inputs the owner gives a manual run, with ``--actor`` and ``--owner``, and refuses them
+from any actor but the repository's owner. Agent sessions run on the owner's login too, so
+that check stops other logins and not an agent, and no agent passes it. An accepted override
+prints the reason, the lifted bound, the next start, any other reason the window gave, and
+what the plan touches, as warnings in the run's public log, and exits 0. The reason is
+checked before the plan is read. It does not pull the kill switch, which an emergency
+rollback of a VM image does first, under #11.
 
 The store is read through the `aws` command, under the job's or the person's credentials,
 which the apply role and the VM change role hold for these keys alone. Nothing printed
@@ -93,11 +103,26 @@ ENVIRONMENTS: Mapping[str, tuple[str, tuple[str, ...]]] = {
     "paper": ("ithildin-runtime-paper", ("paper",)),
 }
 
-# How long before the next start the window closes. It covers the longest apply that waits
-# for the window, the five minutes its `tofu apply -lock-timeout=5m` may wait for the state's
-# lock after the second check, and the longest refresh, AWS's hour of automatic rollback
-# included. #11 sets it, and until then no time is inside the window.
-BOUND: timedelta | None = None
+# How long before the next start the window closes, measured from the check just before
+# `Apply`. It covers the longest apply that waits for the window and the refresh it starts,
+# which the limits set rather than past runs, and the drift check's page on an apply that runs
+# past it:
+# - up to 55 minutes of apply: a lock wait of 5, an image build of 45, which
+#   infra/modules/vm/vm_image.tf waits for, and a few for the other resources;
+# - AWS's hour of automatic rollback, which keeps trying replacements after GitHub ends the
+#   job at its 155 minutes, and up to an hour more for the rollback's own VM to pass its launch
+#   hook, about 175 minutes from the check in all;
+# - infra/ci/drift.py's `LOCK_AGE` of 3 hours, its 15-minute schedule and its 30-minute job,
+#   by which the drift check pages a lock an apply still holds, 3 hours 45 minutes in all.
+# Past runs stayed far inside these limits: from 2026-12-01 to 2026-12-13 the longest shadow
+# or paper VM apply that passed took 17.7 minutes from `Apply` to its job's end. The longest
+# that failed reached them, as three image builds cut at the 30-minute job limit of
+# 2026-12-01 and a paper rollout that failed at its 75-minute wait on 2026-12-07 did.
+# tests/test_apply_window.py holds the bound above each figure.
+BOUND: timedelta | None = timedelta(hours=4)
+# What the check exits with when the window is shut on what it read, so the job waits for the
+# next window rather than failing. 75 is EX_TEMPFAIL, as infra/ci/vm_rollout.py uses it.
+WAIT = 75
 
 # The supervisor's wait past the run's end before it stalls the run, `STALL_AFTER_CLOSE` in
 # runtime/supervisor/deadline.py, which tests/test_apply_window.py holds equal.
@@ -120,14 +145,8 @@ ROUTES = frozenset(
         "aws_sqs_queue_redrive_allow_policy",
     }
 )
-# Under the owner's override, while no bound is written, the next start must be more than this
-# far away. It covers the longest change a refresh makes after the second check, which is about
-# 170 minutes, with an hour to spare:
-# - up to 50 minutes of apply, an image build of 45 and a lock wait of 5;
-# - AWS's hour of automatic rollback, which keeps running after GitHub ends the job;
-# - up to an hour for a late replacement VM to pass its launch hook.
-# The check runs again right before `Apply`, so the margin holds when the owner approves paper's
-# VM job, and after any wait in a queue. Once #11 writes the bound, the bound applies instead.
+# Under the owner's override, were no bound written, the next start would still have to be more
+# than this far away, for the reasons the bound gives.
 OVERRIDE_MARGIN = timedelta(hours=4)
 # The changes that change nothing.
 UNCHANGED = frozenset({"no-op", "read"})
@@ -326,13 +345,25 @@ def outside(
     now: datetime,
     bound: timedelta | None,
     notes: list[str] | None = None,
+    faults: list[str] | None = None,
 ) -> list[str]:
-    """Each reason `now` is outside the window between sessions, none when it is inside."""
+    """Each reason `now` is outside the window between sessions, none when it is inside.
+
+    `faults` gains each reason that is something the check could not read or work out, or a
+    bound that is not written, as against a session that is open or a start that is near.
+    """
     reasons = []
+    faults = [] if faults is None else faults
+
+    def fault(reason: str) -> None:
+        reasons.append(reason)
+        faults.append(reason)
+
     try:
         clock = clock() if callable(clock) else clock
     except Unreadable as error:
-        return [f"the session's times cannot be worked out: {error}"]
+        fault(f"the session's times cannot be worked out: {error}")
+        return reasons
     try:
         for deployment in deployments:
             for back in range(LOOKBACK_DAYS, -1, -1):
@@ -344,17 +375,17 @@ def outside(
                         f"{until.isoformat()}"
                     )
     except Unreadable as error:
-        reasons.append(f"whether a session is open cannot be read: {error}")
+        fault(f"whether a session is open cannot be read: {error}")
     try:
         start = next_start(clock, now)
     except Unreadable as error:
-        reasons.append(f"the next start cannot be worked out: {error}")
+        fault(f"the next start cannot be worked out: {error}")
         start = None
     if notes is not None and start is not None:
         notes.append(f"the next start is {start.isoformat()}")
     if bound is None:
-        reasons.append(
-            "no bound is written, so no time counts as inside the window until #11 writes it; "
+        fault(
+            "no bound is written, so no time counts as inside the window until one is; "
             f"the next start is {start.isoformat() if start else 'unknown'}"
         )
     elif start is not None and start - now <= bound:
@@ -404,6 +435,7 @@ def main(
         return 0
     bucket, deployments = ENVIRONMENTS[args.environment]
     notes: list[str] = []
+    faults: list[str] = []
     try:
         reasons = outside(
             store or AwsStore(bucket),
@@ -416,9 +448,10 @@ def main(
             now or datetime.now(UTC),
             OVERRIDE_MARGIN if reason is not None and bound is None else bound,
             notes,
+            faults,
         )
     except Exception as error:  # noqa: BLE001 - any failure counts as outside the window
-        reasons = [f"the window could not be worked out: {type(error).__name__}"]
+        reasons = faults = [f"the window could not be worked out: {type(error).__name__}"]
     if reason is not None:
         # While no bound is written, an override measures the next start against a margin of
         # four hours in its place. A next start within it, a session that is open, or one whose
@@ -458,6 +491,23 @@ def main(
             f"the apply runs inside the window between sessions on {args.environment}", file=stdout
         )
         return 0
+    if not faults:
+        # A session is open or the next start is near, both read and worked out. The job
+        # changes nothing, and infra/ci/apply_retry.py runs it again in the next window.
+        print(
+            f"::warning::the apply touches what waits for the window between sessions on "
+            f"{args.environment}, so it changes nothing now. A job of infra.yml runs again in the "
+            "next window with no one starting it, and an apply run by hand is run again by hand "
+            'then, as docs/architecture/07-deployment.md\'s "What a refused apply does" says',
+            file=stdout,
+        )
+        for found in reasons:
+            print(f"::warning::{found}", file=stdout)
+        for note in notes:
+            print(f"::warning::{note}", file=stdout)
+        for line in lines:
+            print(line, file=stdout)
+        return WAIT
     print(
         f"::error::the apply touches what waits for the window between sessions on "
         f"{args.environment}, and changes nothing outside it, as docs/design.md's "

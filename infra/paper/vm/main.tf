@@ -1,6 +1,6 @@
 # Paper's VM and the VM's image, which vm.tf makes from infra/modules/vm. .github/workflows/
 # infra.yml's `tofu apply (paper VM)` job applies this, in the `paper-vm` GitHub environment,
-# whose one required reviewer is the owner, with the VM change role
+# which admits only main and names no reviewer, with the VM change role
 # ithildin-paper-vm-change, which infra/paper/bootstrap creates. It runs after a merge to
 # main that changes a file paper's VM reads, and on a manual dispatch from main, and applies
 # nothing unless its commit is main's head.

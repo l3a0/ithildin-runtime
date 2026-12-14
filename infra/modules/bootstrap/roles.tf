@@ -17,7 +17,7 @@
 #    environment's GitHub environment. Only an environment with a deploy_workflow has one.
 # 3. The VM change role, where apply_changes_vm is false, as on paper, for the job of
 #    .github/workflows/infra.yml that changes the VM in the <environment>-vm GitHub
-#    environment, behind the owner's approval. Where apply_changes_vm is set, as on shadow,
+#    environment, after the owner's merge. Where apply_changes_vm is set, as on shadow,
 #    the apply role changes the VM and there is no VM change role.
 # 4. The VM's role, which the environment's VM holds through its instance profile, and the
 #    image build's role, which EC2 Image Builder's build instance holds through its own
@@ -44,8 +44,8 @@ locals {
   apply_subject  = "${local.github_subject_prefix}:environment:${local.environment}:job_workflow_ref:${local.workflows}/infra.yml@refs/heads/main"
   deploy_subject = "${local.github_subject_prefix}:environment:${local.environment}:job_workflow_ref:${local.workflows}/${coalesce(var.deploy_workflow, "none")}@refs/heads/main"
 
-  # The VM change role's GitHub environment is the environment's name and -vm, whose one
-  # required reviewer is the owner, as scripts/setup-repo.sh sets it.
+  # The VM change role's GitHub environment is the environment's name and -vm, which admits
+  # only main, as scripts/setup-repo.sh sets it. Live's names the owner as its reviewer.
   vm_change_subject = "${local.github_subject_prefix}:environment:${local.environment}-vm:job_workflow_ref:${local.workflows}/infra.yml@refs/heads/main"
 
   # The one account alias runtime/deployment.py's deployment for the environment names.
@@ -1065,7 +1065,7 @@ resource "aws_iam_policy" "apply_vm" {
 
 # Where the apply role is no VM change credential, as on paper, this role changes the VM. Reach
 # to the VM is reach to the environment's broker key, so it trusts only infra.yml on main in
-# the <environment>-vm GitHub environment, whose one required reviewer is the owner, as
+# the <environment>-vm GitHub environment, which admits only main, as
 # 07-deployment.md's "Which credentials each runtime account holds" says. It plans and applies
 # infra/<environment>/vm alone, whose state sits under its own key.
 resource "aws_iam_role" "vm_change" {
