@@ -812,3 +812,145 @@ def test_a_date_that_is_no_session_exits_2(monkeypatch: pytest.MonkeyPatch) -> N
     assert err.getvalue() == (
         f"the command cannot start: the session table holds no session on {saturday}\n"
     )
+
+
+# 8. Mutants that survived round 1's tests.
+
+
+def test_used_holds_only_rows_at_the_quote_s_own_instant(world: World) -> None:
+    sealed(world.lake, "GLD", row("GLD", USED_MINUTE, USED_MINUTE, bid=150.0))
+    sealed(world.lake, "USO")
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    world.run()
+    used = world.record().entries[0].legs[GLD].used
+    assert [r["fetch_end_ts"] for r in used] == [USED_AT.isoformat()]
+
+
+def test_a_late_row_does_not_end_the_walk_for_newest(world: World) -> None:
+    partition(
+        world.lake,
+        "GLD",
+        row("GLD", AT - 10 * MINUTE),
+        row("GLD", USED_MINUTE, CUT + 5 * SECOND, bid=170.0),
+    )
+    sealed(world.lake, "USO")
+    world.plan()
+    world.snapshot(provisional("USO"))
+    world.run()
+    leg = world.record().entries[0].legs[GLD]
+    assert [r["snap_ts"] for r in leg.newest] == [(AT - 10 * MINUTE).isoformat()]
+    assert [r["bid"] for r in leg.late] == ["170.0"]
+
+
+def test_a_row_landing_at_the_decision_is_late(world: World) -> None:
+    sealed(world.lake, "GLD", row("GLD", USED_MINUTE, AT, bid=172.0))
+    sealed(world.lake, "USO")
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    world.run()
+    assert [r["bid"] for r in world.record().entries[0].legs[GLD].late] == ["172.0"]
+
+
+def test_every_partition_that_fails_its_check_is_named_at_the_window_s_end(world: World) -> None:
+    both(world.lake)
+    for t in BOTH:
+        lakes.rewrite(world.lake, part_key(t), b"not the listed bytes")
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    assert world.run(end=DAY)[0] == 1
+    (made,) = world.record().entries
+    assert made.never == tuple(sorted(part_key(t) for t in BOTH)) and len(made.why) == 2
+
+
+def test_a_link_that_raises_waits_and_exits_1(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    both(world.lake)
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("planted")
+
+    monkeypatch.setattr(world.mirror, "partitions", boom)
+    code, (line,) = world.run()
+    assert code == 1 and line.startswith(f"{SNAP}: waits on marketlake, since {GLD_KEY}")
+    assert "RuntimeError" in line and "planted" not in line
+
+
+@pytest.mark.parametrize("raised", ["error", "unreadable"])
+def test_a_minute_read_that_raises_is_the_leg_s_reason(
+    world: World, monkeypatch: pytest.MonkeyPatch, raised: str
+) -> None:
+    from lake.loader import SnapAbsent
+
+    from ithildinruntime.data import sealed as reader
+
+    both(world.lake)
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+
+    def boom(ticker: str, day: date, snap: str, **kwargs: object) -> None:
+        if raised == "error":
+            raise RuntimeError("planted")
+        raise SnapAbsent(ticker, str(day), snap, 0, ("bad",))
+
+    monkeypatch.setattr(reader, "load_quotes", boom)
+    assert world.run() == (0, [f"{SNAP}: stored {FIRST}"])
+    leg = world.record().entries[0].legs[GLD]
+    said = "could not be read" if raised == "error" else "snap_ts values in it cannot be read"
+    assert leg.used is None and leg.reason is not None and said in leg.reason
+
+
+def test_a_stored_record_this_release_cannot_read_gets_a_new_one_beside_it(
+    world: World,
+) -> None:
+    both(world.lake)
+    world.plan()
+    world.snapshot(provisional("GLD", "USO"))
+    world.store.create(FIRST, b"{}", sha256_of(b"{}"))
+    assert world.run() == (0, [f"{SNAP}: stored {SECOND_RECORD}"])
+
+
+def test_a_snapshot_file_of_two_entries_exits_1(world: World) -> None:
+    both(world.lake)
+    world.plan()
+    snap = provisional("GLD", "USO")
+    header = BlobHeader(
+        format=1,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        stage=DATA_STAGE,
+        kind="capturing",
+        decision_at=AT,
+        inputs={},
+        release="r1",
+        config_hashes=HASHES,
+    )
+    data = encode_output(Snapshot, OutputFile(header, (snap, snap), False))
+    world.store.create(SNAP, data, sha256_of(data))
+    assert world.run() == (1, [f"{SNAP}: holds 2 snapshots, not one"])
+
+
+def test_a_leg_holds_no_absence_beside_rows_and_no_row_beside_a_reason() -> None:
+    with pytest.raises(ValueError, match="is absent holds no used row"):
+        SealedLeg("GLD", None, ({"a": "b"},), "said", (), (), None)
+    with pytest.raises(ValueError, match="holds no row"):
+        SealedLeg("GLD", None, None, None, ({"a": "b"},), (), "why")
+    with pytest.raises(ValueError, match="holds no row"):
+        SealedLeg("GLD", None, None, None, (), ({"a": "b"},), "why")
+
+
+def test_the_read_reports_once_per_link(world: World) -> None:
+    both(world.lake)
+    lakes.rewrite(world.lake, part_key("GLD"), b"not the listed bytes")
+    root = world.mirror.open()
+    calls: list[int] = []
+    try:
+        found = read_sealed_rows(
+            world.mirror, root, provisional(), SESSION, load_master(), lambda: calls.append(1)
+        )
+    finally:
+        root.remove()
+    assert isinstance(found, NotYet) and found.unread and len(calls) == 2
