@@ -50,36 +50,34 @@ def _each(value: str | list[str] | None) -> list[str]:
 
 
 def _may_be_s3(action: str) -> bool:
-    """Whether an action is an S3 action, or carries a wildcard that could reach one."""
-    action = action.lower()
-    return action.startswith("s3:") or "*" in action or "?" in action
+    """Whether an action's service could be S3: one starting `s3`, or holding a wildcard."""
+    service = action.lower().partition(":")[0]
+    return service.startswith("s3") or "*" in service or "?" in service
 
 
-def _may_reach_the_lake(resource: str) -> bool:
-    """Whether a resource names the lake's bucket, or carries a wildcard that could reach it.
+def _own_bucket(resource: str, environment: str) -> bool:
+    """Whether a resource is the runtime's own bucket for the environment, or a key in it."""
+    own = f"arn:aws:s3:::ithildin-runtime-{environment}"
+    return "$" not in resource and (resource == own or resource.startswith(own + "/"))
 
-    An S3 resource reaches the bucket through its bucket name, the part before the first
-    slash, so a wildcard there, or the lake's own name, counts whatever the key says. Any
-    other resource with a wildcard counts too, since `*` can stand for an S3 ARN.
+
+def _reaches_the_lake(statement: dict, environment: str) -> bool:
+    """Whether a statement could allow S3 on anything but the runtime's own bucket.
+
+    Every such grant is counted, rather than those that name marketlake's bucket, because
+    a wildcard, a policy variable, an access point or object lambda can each reach the lake
+    under a name of its own.
     """
-    resource = resource.lower()
-    if resource.startswith("arn:aws:s3:::"):
-        name = resource.removeprefix("arn:aws:s3:::").split("/", 1)[0]
-        return name == BUCKET.removeprefix("arn:aws:s3:::") or "*" in name or "?" in name
-    return "*" in resource or "?" in resource
-
-
-def _reaches_the_lake(statement: dict) -> bool:
     return (
-        statement["Effect"] == "Allow"
+        statement["Effect"].lower() == "allow"
         and any(_may_be_s3(a) for a in _each(statement.get("Action")))
-        and any(_may_reach_the_lake(r) for r in _each(statement.get("Resource")))
+        and not all(_own_bucket(r, environment) for r in _each(statement.get("Resource")))
     )
 
 
 def _on_the_lake(environment: str) -> list[dict]:
-    """Every statement that could allow an S3 action on marketlake's bucket, under any Sid."""
-    return [s for s in _statements(environment) if _reaches_the_lake(s)]
+    """Every statement that could allow S3 beyond the runtime's own bucket, under any Sid."""
+    return [s for s in _statements(environment) if _reaches_the_lake(s, environment)]
 
 
 def _listed(environment: str) -> list[str]:
@@ -134,14 +132,24 @@ def _allow(action: str, resource: str) -> dict:
         (_allow("*:GetObject", f"{BUCKET}/x"), True),
         (_allow("*", "*"), True),
         (_allow("s3:*", "arn:aws:s3:::*"), True),
+        (_allow("s3:ListBucket", "arn:aws:s3:::example-lake-other"), True),
+        (_allow("s3:GetObject", "arn:aws:s3:::${aws:PrincipalTag/lake}/lake-live/*"), True),
+        (_allow("s3:GetObject", "arn:aws:s3:::ithildin-runtime-shadow/${aws:username}"), True),
+        (_allow("s3:ListBucket", "arn:aws:s3:us-east-1:000000000000:accesspoint/lake"), True),
+        (_allow("s3-object-lambda:GetObject", "arn:aws:s3-object-lambda:::x"), True),
+        (_allow("s3:ListBucket", "arn:aws:s3:::ithildin-runtime-shadow*"), True),
+        (_allow("s3:GetObject", "arn:aws:s3:::ithildin-runtime-paper/runs/*"), True),
+        ({"Effect": "allow", "Action": "s3:GetObject", "Resource": f"{BUCKET}/x"}, True),
         ({"Effect": "Deny", "Action": "s3:*", "Resource": "*"}, False),
         (_allow("sqs:ReceiveMessage", "arn:aws:sqs:us-east-1:000000000000:q"), False),
+        (_allow("logs:Put*", "arn:aws:logs:us-east-1:000000000000:log-group:x:*"), False),
+        (_allow("ec2:Describe*", "*"), False),
         (_allow("s3:GetObject", "arn:aws:s3:::ithildin-runtime-shadow/runs/*"), False),
-        (_allow("s3:ListBucket", "arn:aws:s3:::example-lake-other"), False),
+        (_allow("s3:ListBucket", "arn:aws:s3:::ithildin-runtime-shadow"), False),
     ],
 )
 def test_the_check_counts_every_statement_that_could_reach_the_lake(statement, counts) -> None:
-    assert _reaches_the_lake(statement) is counts
+    assert _reaches_the_lake(statement, "shadow") is counts
 
 
 @pytest.mark.parametrize("environment", ["shadow", "paper"])
