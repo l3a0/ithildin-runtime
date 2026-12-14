@@ -70,6 +70,11 @@ Then it checks, in order, and stops at the first that fails.
     run's halt and the cap's record, and pages that trading halts.
 13. The supervisor, whose one instance is the whole component, is crashed until its
     unit stays down. With no instance running the handler stores the run's halt.
+14. The supervisor is started again, with step 13's halt taken away. Once it stores its
+    start record, a person's `systemctl stop` of it during the session ends it on 7. Its
+    unit restarts on 7 only after a SIGTERM from outside systemd, so the handler reads it
+    as down, stores the run's halt and a cap record whose last exit is 7, and pages once
+    that trading halts.
 
 Usage: sudo python3 scripts/units_check.py
 """
@@ -641,6 +646,58 @@ def the_supervisor_down_halts_the_run() -> None:
     say("13. the supervisor's unit stayed down, and the handler halted the run")
 
 
+def a_persons_stop_of_the_supervisor_halts_the_run(push: PushServer) -> None:
+    paged = "paged: ithildin ci: supervisor reached its restart cap, and trading halts"
+    # Step 13's run of the handler ends first, so its page is counted before this step's.
+    counted(paged, 0)
+    # Step 13's halt, its cap record and the record that holds back a second halt in this
+    # run are taken away, so this step shows the stop's own.
+    for path in (
+        halt_of(),
+        cap_record("supervisor"),
+        RUN / "host" / "alarms" / "cap-supervisor.json",
+    ):
+        if not path.exists():
+            raise CheckFailed(f"step 13 left no {path}")
+        path.unlink()
+    unit, container = "ithildin-supervisor.service", "ithildin-supervisor"
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    starts = STORE / "runs" / "ci" / the_run() / "starts" / boot
+    known = len(list(starts.glob("*.json")))
+    sh("systemctl", "reset-failed", unit)
+    sh("systemctl", "start", unit)
+    # The supervisor sets its SIGTERM handling before it records its start, so a stop sent
+    # once the new record is stored ends it on 7 rather than by the signal's default.
+    wait(
+        "the restarted supervisor's start record",
+        lambda: len(list(starts.glob("*.json"))) > known and active(unit) and running(container),
+        90,
+    )
+    # The handler names the run from this boot's release file, and counts only while the
+    # session's target is active.
+    if not active("ithildin.target") or not (RUN / "release" / "release").exists():
+        raise CheckFailed("the session's target or this boot's release file is gone")
+    before, said = len(push.pages), len(handler_said())
+    # A person's stop: systemd's own SIGTERM, which ends the supervisor on 7.
+    sh("systemctl", "stop", unit)
+    got = state(unit)
+    if (got["ActiveState"], got["ExecMainStatus"]) != ("failed", "7"):
+        raise CheckFailed(f"a person's stop did not end the supervisor on 7: {got}")
+    wait("the run's halt after a person's stop", halt_of().exists, 120)
+    record = json.loads(cap_record("supervisor").read_text())
+    if record["running"] != 0 or not record["last_exit"].endswith("status 7"):
+        raise CheckFailed(f"the supervisor's cap record does not name its stop on 7: {record}")
+    halt = json.loads(halt_of().read_text())
+    if not halt["reason"].startswith("supervisor reached its restart cap"):
+        raise CheckFailed(f"the run's halt does not name the supervisor's cap: {halt}")
+    title = "ithildin ci: supervisor reached its restart cap, and trading halts"
+    wait("the cap's page", lambda: any(p["title"] == title for p in push.pages[before:]), 60)
+    counted(paged, said)
+    if [p["title"] for p in push.pages[before:]].count(title) != 1:
+        raise CheckFailed("a person's stop of the supervisor paged its cap more than once")
+    say("14. a person's stop of the supervisor ended it on 7, and the handler halted the run")
+
+
 def runner_facts(container: str) -> dict[str, str]:
     """The four facts of its runner the unit handed `container`, by their variables' names."""
     names = ("ITHILDIN_VM", "ITHILDIN_CONTAINER", "INVOCATION_ID", "ITHILDIN_RESTARTS")
@@ -1005,6 +1062,7 @@ def main() -> int:
         lambda: the_stop_leaves_nothing_and_the_next_morning_starts_again(push),
         lambda: a_component_past_its_cap_halts_the_run(push),
         the_supervisor_down_halts_the_run,
+        lambda: a_persons_stop_of_the_supervisor_halts_the_run(push),
     ]
     try:
         for check in checks:
