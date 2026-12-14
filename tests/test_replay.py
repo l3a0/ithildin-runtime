@@ -760,6 +760,31 @@ def test_4_a_broker_call_recover_could_not_answer_is_not_compared_after_a_takeov
     assert pages(made) == [REPLAY_UNCOMPARED.row]
 
 
+class _AlsoUnanswered(Changed):
+    """A replayer whose judge also sees a call recover left unanswered, beside send's own."""
+
+    def __call__(self, inputs, report, judge):
+        def also(made: Replayed) -> DecisionCompared:
+            extra = ((RECOVER_STAGE, "a read of positions"),)
+            return judge(replace(made, unanswered=extra + made.unanswered))
+
+        return super().__call__(inputs, report, also)
+
+
+def test_4_a_send_call_beside_one_recover_could_not_answer_is_not_compared(
+    made: Replaying, tmp_path: Path
+) -> None:
+    """A takeover's send call sets nothing aside while another stage's call is unanswered."""
+    at = _taken_over(made, tmp_path)
+    _claim_wait_pull(made, at)
+    seen: list[Replayed] = []
+    one = only(made.compare(at, _AlsoUnanswered(made.replayer, look=lambda i, m: seen.append(m))))
+    assert any(name == SEND_STAGE for name, _ in seen[0].unanswered), seen[0].unanswered
+    assert one.end is Compared.UNCOMPARED, one.why
+    assert f"a read of positions by {RECOVER_STAGE}" in one.why
+    assert pages(made) == [REPLAY_UNCOMPARED.row]
+
+
 def test_4_a_replayed_risk_halt_still_differs_after_a_takeover(
     made: Replaying, tmp_path: Path
 ) -> None:
@@ -802,7 +827,7 @@ def _caps_of(monkeypatch: pytest.MonkeyPatch, top: dict) -> None:
     import tests.support.trading as trading
     from tests.support.order_world import caps_blob as written
 
-    monkeypatch.setattr(trading, "caps_blob", lambda caps, at: written(caps, at, top))
+    monkeypatch.setattr(trading, "caps_blob", lambda caps, account: written(caps, account, top))
 
 
 def _clock_faulted(made: Replaying, monkeypatch: pytest.MonkeyPatch) -> None:
