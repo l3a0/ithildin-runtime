@@ -23,8 +23,9 @@ follow, which `reads.py`'s rules for `status` carry over to a page.
    it with the same SHA-256, as monitoring itself reads it back.
 5. **The newest run of the last week.** A run is named by its session date,
    so the page shows the newest run of the last `_RUN_WINDOW`, labelled with its
-   date. An evening after 00:00 UTC, a weekend and a holiday still show the
-   session that ended last.
+   date. An evening after 00:00 UTC and a weekend still show the session that
+   ended last. A weekday market holiday starts a run of its own, whose plan
+   holds no decision, so the page shows that run with an empty grid.
 6. **What stops trading reads as halted, as execution reads it.** A kill
    switch or loss stop that cannot be read is read as pulled or fired, and a
    strategy's off switch that cannot be read as halting each decision, because
@@ -105,7 +106,7 @@ _DRILLS = "drills/"
 # names it. tests/test_ithildin_dashboard.py holds this to that name, since the tool may not
 # import monitoring.
 _STATUS = "status"
-# How far back the page looks for the newest run, past a long weekend with a holiday on it.
+# How far back the page looks for the newest run, past a long weekend.
 _RUN_WINDOW = timedelta(days=7)
 # How old the supervisor's newest heartbeat may be in an open run before the page says it is
 # silent: monitoring's own `SUPERVISOR_LIMIT`, which tests/test_ithildin_dashboard.py holds this

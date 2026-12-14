@@ -15,7 +15,7 @@ import json
 import shlex
 import threading
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -249,10 +249,21 @@ def test_the_newest_run_of_the_last_week_shows_with_its_own_date() -> None:
     )
     assert shown(store)["run"]["name"] == RUN
     # An evening after 00:00 UTC still shows the session that just ended, by its own date, and
-    # so do a weekend and a holiday after it.
+    # so does a weekend after it.
     assert shown(store, NOW + timedelta(hours=5))["run"]["name"] == RUN
     assert shown(store, NOW + timedelta(days=4))["run"]["name"] == RUN
     assert shown(store, NOW + timedelta(days=9))["run"] is None
+
+
+def test_a_weekday_market_holiday_shows_its_own_run_with_no_decision() -> None:
+    store, _ = base()
+    a_run(store)
+    # The holiday's run stores a plan of ping-only entries and no decision's result.
+    holiday = (date.fromisoformat(RUN) + timedelta(days=1)).isoformat()
+    put(store, plan_key("shadow", holiday), b"{}")
+    got = shown(store, NOW + timedelta(days=1))
+    assert got["run"]["name"] == holiday
+    assert got["run"]["decisions"] == []
 
 
 def test_a_halted_run_or_an_open_halt_reads_as_halted() -> None:
