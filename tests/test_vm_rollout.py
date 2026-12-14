@@ -424,8 +424,11 @@ def test_the_plan_is_read_before_the_apply_and_the_rollout_after() -> None:
     assert names.index("Plan") < read < names.index("Apply") < names.index("Roll the VM out")
     assert "vm_rollout.py classify" in step("Read what the plan does to the VM")["run"]
     roll = step("Roll the VM out")
-    # It runs after every apply, so a version left unrolled fails the next job too.
-    assert "if" not in roll
+    # It runs after every apply that ran, so a version left unrolled fails the next job too.
+    # It skips only where a window check left the job to change nothing.
+    assert roll["if"] == (
+        "steps.window.outputs.wait != 'true' && steps.window_again.outputs.wait != 'true'"
+    )
     for command in ("wait-create", "refresh", "check"):
         assert f"vm_rollout.py {command}" in roll["run"]
     assert '--before "$BEFORE"' in roll["run"]
@@ -1359,7 +1362,11 @@ def test_papers_vm_job_runs_shadows_rollout_steps_with_papers_names() -> None:
         s
         for s in JOB["steps"][names.index("Initialise") :]
         if s.get("name")
-        != "Refuse a plan that removes or disables a queue, rule, target or queue policy"
+        not in (
+            "Refuse a plan that removes or disables a queue, rule, target or queue policy",
+            # Paper's VM job reads main's head on every run, earlier, as HEAD_STEP below.
+            "Refuse a re-run that is not main's head",
+        )
     ]
 
     def as_paper(value: object) -> object:
@@ -1376,7 +1383,7 @@ def test_papers_vm_job_runs_shadows_rollout_steps_with_papers_names() -> None:
     assert not any("shadow" in json.dumps(s).lower() for s in PAPER_JOB["steps"])
 
 
-def test_papers_vm_job_waits_for_the_owner_and_asks_only_when_the_push_reaches_the_vm() -> None:
+def test_papers_vm_job_runs_in_paper_vm_only_when_the_push_reaches_the_vm() -> None:
     assert PAPER_JOB["name"] == "tofu apply (paper VM)"
     assert PAPER_JOB["environment"] == "paper-vm"
     assert PAPER_JOB["concurrency"] == {"group": "infra-paper-vm", "cancel-in-progress": False}
@@ -1420,7 +1427,7 @@ def test_a_run_of_mains_head_goes_on(tmp_path: Path) -> None:
     assert run_head_step(tmp_path, "a" * 40 + "\\trefs/heads/main\\n").returncode == 0
 
 
-def test_an_approval_of_an_older_run_applies_nothing(tmp_path: Path) -> None:
+def test_an_older_run_applies_nothing(tmp_path: Path) -> None:
     done = run_head_step(tmp_path, "b" * 40 + "\\trefs/heads/main\\n")
     assert done.returncode == 1
     assert "not main's head, so it applies nothing" in done.stdout
@@ -1436,9 +1443,9 @@ def test_a_head_that_cannot_be_read_applies_nothing_and_says_why(tmp_path: Path,
     assert "Apply paper's VM from main's head" in done.stdout
 
 
-def test_an_older_run_is_told_to_approve_the_newest_or_dispatch(tmp_path: Path) -> None:
+def test_an_older_run_is_told_to_rerun_the_newest_or_dispatch(tmp_path: Path) -> None:
     said = run_head_step(tmp_path, "b" * 40 + "\\trefs/heads/main\\n").stdout
-    assert "Approve the newest run's paper VM job, or dispatch a run from main" in said
+    assert "Re-run the newest run's paper VM job, or dispatch a run from main" in said
 
 
 def test_the_cli_classifies_for_the_environment_it_is_given(monkeypatch, capsys) -> None:
@@ -1549,3 +1556,130 @@ def test_a_refresh_of_a_group_of_no_vm_passes_only_once_the_group_names_the_new_
     assert rollout.check("g", "lt-1", moved, environment="paper") == 0
     left = described("3", "4", capacity=0, healthy=0)
     assert rollout.check("g", "lt-1", left, environment="paper") == 1
+
+
+RERUN_STEP = "Refuse a re-run that is not main's head"
+
+
+# The session table infra/ci/apply_window.py reads through core/sessions.py, which no push
+# run watches, so a later change to it must stop an older run's apply too. halt.py is left
+# out: sessions.py takes only its Halt exception, and halt.py changes most days.
+WINDOW_INPUTS = (
+    "src/ithildinruntime/core/sessions.py",
+    "src/ithildinruntime/core/sessions-xnys.csv",
+)
+
+
+def test_the_head_check_reads_every_file_the_window_check_loads_from_core() -> None:
+    # Load core the way apply_window.py does, and list what it brought in.
+    script = (
+        "import sys; sys.path.insert(0, 'infra/ci'); import apply_window as w; "
+        "m = w.core_sessions(); "
+        "print(sorted(n for n in sys.modules if n.startswith('_ithildin_core.'))); "
+        "print(m.TABLE.name)"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, check=True
+    )
+    assert done.stdout.split("\n")[:2] == [
+        "['_ithildin_core.halt', '_ithildin_core.sessions']",
+        "sessions-xnys.csv",
+    ]
+    sessions = (ROOT / WINDOW_INPUTS[0]).read_text()
+    # One file read beside it, and only the Halt exception from halt.py.
+    assert sessions.count("Path(__file__)") == 1
+    assert re.findall(r"^from \.\w* import .*$", sessions, re.MULTILINE) == [
+        "from .halt import Halt"
+    ]
+
+
+def _watched_pathspec() -> str:
+    """on.push.paths as a git pathspec, `x/**` as `x` and `!x/**/*.md` as an exclude glob,
+    with the window check's inputs before the excludes."""
+    triggers = WORKFLOW.get("on", WORKFLOW.get(True))
+    spec = []
+    for path in triggers["push"]["paths"]:
+        if path.startswith("!"):
+            # Only `x/**/*.md` translates to a git exclude.
+            assert re.fullmatch(r"![\w.-]+/\*\*/\*\.md", path), path
+            spec.append(f":(exclude,glob){path[1:]}")
+        else:
+            # A positive pattern after a `!` one would undo it on GitHub for what both match.
+            excluded = [
+                p.removeprefix(":(exclude,glob)").split("/")[0] for p in spec if p[0] == ":"
+            ]
+            assert path.split("/")[0] not in excluded, path
+            assert re.fullmatch(r"[\w./-]+?(/\*\*)?", path) and "*" not in path.removesuffix(
+                "/**"
+            ), path
+            spec.append(path.removesuffix("/**"))
+    plain = [p for p in spec if not p.startswith(":")]
+    return " ".join([*plain, *WINDOW_INPUTS, *(p for p in spec if p.startswith(":"))])
+
+
+@pytest.mark.parametrize("job", ["apply-shadow", "apply-paper"])
+def test_every_run_of_shadow_or_paper_reads_main_s_head_before_the_window(
+    tmp_path: Path, job: str
+) -> None:
+    # A push's first attempt included: an older merge's run can join the job's
+    # concurrency group after a newer one applied, once its validate jobs finish.
+    steps = WORKFLOW["jobs"][job]["steps"]
+    names = [s.get("name") for s in steps]
+    step = steps[names.index(RERUN_STEP)]
+    assert names.index(RERUN_STEP) < names.index("Check the window between sessions")
+    assert "if" not in step
+    environment = job.removeprefix("apply-")
+    same, other = "a" * 40, "b" * 40
+    for head, fetched, differs, code, said in [
+        (same, 0, 0, 0, ""),
+        # An answer that exits 0 but names no commit refuses too.
+        ("not-a-commit", 0, 0, 1, "did not say which commit is main's head"),
+        # A later merge outside the watched paths starts no run, so this one applies.
+        (other, 0, 0, 0, ""),
+        (
+            other,
+            0,
+            1,
+            1,
+            "since this run's commit, so it applies nothing to " + environment,
+        ),
+        (other, 1, 0, 1, f"could not be fetched, so this run applies nothing to {environment}"),
+        # A diff that fails, such as on a commit git does not hold, refuses as a change does.
+        (other, 0, 128, 1, f"since this run's commit, so it applies nothing to {environment}"),
+        ("", 0, 0, 1, "did not say which commit is main's head"),
+    ]:
+        answer = head + "\\trefs/heads/main\\n" if head else ""
+        bin_ = tmp_path / f"bin-{head[:1]}-{fetched}-{differs}"
+        bin_.mkdir()
+        log = bin_ / "calls"
+        (bin_ / "git").write_text(
+            "#!/bin/bash\n"
+            f'echo "$*" >> {log}\n'
+            'case "$1" in\n'
+            f"  ls-remote) printf '{answer}'; exit {0 if head else 2} ;;\n"
+            f"  fetch) exit {fetched} ;;\n"
+            f"  diff) exit {differs} ;;\n"
+            "esac\nexit 9\n"
+        )
+        (bin_ / "git").chmod(0o755)
+        done = subprocess.run(
+            ["bash", "-e", "-o", "pipefail", "-c", step["run"]],
+            env={"PATH": f"{bin_}:/usr/bin:/bin", "COMMIT": same},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert done.returncode == code and said in done.stdout, (head, fetched, differs, done)
+        calls = log.read_text() if log.exists() else ""
+        if differs:
+            # A bare dispatch would also start paper's VM job, which names no reviewer.
+            assert (
+                "gh workflow run infra.yml --ref main -f paper_vm=false, leaving out" in done.stdout
+            )
+            assert (
+                "re-run it in the newest push's run that started an Infra run, and where no such"
+                " run is newer than this one, or that re-run refuses too," in done.stdout
+            )
+        if head == other and fetched == 0:
+            # The diff reads exactly the paths a push run watches, as on.push.paths names them.
+            assert f"diff --quiet {same} {other} -- {_watched_pathspec()}" in calls
