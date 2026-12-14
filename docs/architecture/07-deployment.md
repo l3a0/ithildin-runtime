@@ -858,7 +858,7 @@ The statement grants three actions.
 
 1. `s3:GetObject`.
 2. `s3:GetObjectVersion`, since the snapshot names each segment by its S3 version, and a second download of a segment asks for that version.
-3. `s3:ListBucket`, limited by prefix to those keys, which include `<prefix>-live/`. The read of an unsealed day lists, so without it every decision inside a session halts on the 403. Without it S3 also answers a missing partition with "access denied" rather than "no such blob".
+3. `s3:ListBucket`, limited by prefix to those keys, which include `<prefix>-live/journal/` and not the rest of `<prefix>-live/`. So every listing of the live segments names a folder under `journal/`, as the data worker's listing of one ticker's day does. The read of an unsealed day lists, so without it every decision inside a session halts on the 403. Without it S3 also answers a missing partition with "access denied" rather than "no such blob".
 
 A [drill](../halts-and-drills.md#drills-with-no-alarm) checks
 each of the three, and the data worker reads "no such blob" as "data not ready".
