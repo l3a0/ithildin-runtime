@@ -1626,6 +1626,16 @@ def test_every_required_unit_not_running_is_named(tmp_path: Path) -> None:
         "ithildin-clock.service, which it requires, failed." in body
     )
     assert "docker.service" not in body
+    assert "fix each unit named here as its own page says" in body
+
+
+def test_a_required_unit_restarting_after_a_failure_holds_the_start_back(tmp_path: Path) -> None:
+    """Docker's own unit restarts 2 seconds after a failed start, while the handler looks."""
+    states = {"docker.service": "activating"}
+    ((title, body),) = dependency_pages(tmp_path, "ithildin-hook.service", HOOK_NEEDS, states)
+    assert title == "ithildin shadow: ithildin-hook.service did not start and stays down"
+    assert "because docker.service, which it requires, failed and is restarting." in body
+    assert "completed the launch hook" not in body
 
 
 @pytest.mark.parametrize(

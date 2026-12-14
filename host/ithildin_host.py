@@ -484,7 +484,7 @@ def alarm_text(
             f"{unit} {headline}, {then}. No run of it started, because "
             f"{', '.join(blocked)}. Its result, status and restart count are left from its "
             f"last run, so they say nothing of this start. Read `journalctl -u {unit}`, fix "
-            f"the unit it requires as that unit's own page says, then {again}{step}"
+            f"each unit named here as its own page says, then {again}{step}"
         )
         return title, body
     body = (
@@ -499,11 +499,12 @@ def alarm_text(
 def blocked_by(unit: str, runner: Run = run) -> list[str]:
     """Each unit `unit` requires that is not running, as a clause naming it, or none.
 
-    A unit it requires that failed held back its start, and so does one that itself did
-    not start, such as the pin check the supervisor requires when the firewall step
-    failed. Every unit a unit here requires is a step that stays active once it ran, or
-    Docker, so a healthy one reads `active`. Where either read fails, nothing is named,
-    since nothing then shows that a unit it requires held its start back.
+    A unit it requires that failed held back its start. So does one that failed and is
+    restarting, such as Docker, and one that itself did not start, such as the pin check
+    the supervisor requires when the firewall step failed. Every unit a unit here requires
+    is a step that stays active once it ran, or Docker, so a healthy one reads `active`.
+    Where either read fails, nothing is named, since nothing then shows that a unit it
+    requires held its start back.
     """
     shown = runner(["systemctl", "show", unit, "--property=Requires", "--value"])
     needs = shown.stdout.split() if shown.returncode == 0 else []
@@ -520,6 +521,10 @@ def blocked_by(unit: str, runner: Run = run) -> list[str]:
             named.append(f"{name}, which it requires, failed")
         elif name and active == "inactive":
             named.append(f"{name}, which it requires, did not start")
+        elif name and active == "activating":
+            # Docker's own unit restarts 2 seconds after a failed start, so it reads
+            # activating while this handler looks.
+            named.append(f"{name}, which it requires, failed and is restarting")
     return named
 
 
