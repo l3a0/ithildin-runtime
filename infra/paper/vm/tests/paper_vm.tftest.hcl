@@ -110,11 +110,10 @@ run "papers_vm_is_a_group_named_for_paper" {
     error_message = "Paper's group is not ithildin-paper-vm with the hook ithildin-paper-launch, on a numbered template version."
   }
 
-  # No VM until the first promotion writes paper's pin, #574. Then one VM, and 0 is the
-  # rollback.
+  # One VM, since the first promotion has written paper's pin, #574. 0 is the rollback.
   assert {
-    condition     = output.vm.capacity == 0
-    error_message = "Paper's group keeps a VM before the first promotion wrote its pin."
+    condition     = output.vm.capacity == 1
+    error_message = "Paper's group does not keep one VM, though the first promotion has written its pin."
   }
 
   assert {
