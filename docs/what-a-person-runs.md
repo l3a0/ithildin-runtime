@@ -2654,7 +2654,7 @@ Each block is a rule in Docker's `DOCKER-USER` chain, which the traffic of every
    sudo systemctl start ithildin-hook.service
    ```
 
-   Expect, within 430 seconds, the clock unit's page naming `its reference is none`, then the hook's page for the dependency that failed, which is what holds a new VM out of service. Then delete only that rule, never by flushing the chain or by position, because the firewall step's rule that keeps the instance metadata service to root sits in the same chain, and then stop its timer. List the chain and expect that rule still there, put back as above where it is not. Restart chrony, clear the clock unit's failure and restart the hook, as the clock unit's page says, and expect both units active.
+   Expect, within 430 seconds, the clock unit's page naming `its reference is none`, then the hook's page for the dependency that failed, titled `ithildin shadow: ithildin-hook.service did not start and stays down`, which names `ithildin-clock.service` as the unit it requires that failed. That failure is what holds a new VM out of service. Then delete only that rule, never by flushing the chain or by position, because the firewall step's rule that keeps the instance metadata service to root sits in the same chain, and then stop its timer. List the chain and expect that rule still there, put back as above where it is not. Restart chrony, clear the clock unit's failure and restart the hook, as the clock unit's page says, and expect both units active.
 
    ```bash
    sudo iptables -w 30 -D OUTPUT -d 169.254.169.123 -p udp --dport 123 -j DROP
