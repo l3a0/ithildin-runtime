@@ -285,10 +285,11 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
     # too. A misspelt drill, or another path's drill, sends whoever checks paper's gate to a
     # record that never showed this page's route. A row names its path only in plain words, so
     # each row's drills are pinned in doc order against a typed list, and each must be a drill
-    # the table gives. The map test pins which path carries which drill, so a change to
-    # the table means reading this list again.
+    # the table gives. A row names a drill as "`<drill>`'s", so a kill switch's name or a page's
+    # scope in the same row, such as `outside-unread`, is not read as one. The map test pins
+    # which path carries which drill, so a change to the table means reading this list again.
     rows = [
-        (line[2:].split(" | ")[0], re.findall(r"`([a-z]+(?:-[a-z]+)+)`", line))
+        (line[2:].split(" | ")[0], re.findall(r"`([a-z]+(?:-[a-z]+)+)`'s", line))
         for line in DOC.read_text().splitlines()
         if line.startswith("| ") and "#which-shadow-record-carries-each-pages-path" in line
     ]

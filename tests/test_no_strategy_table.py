@@ -334,7 +334,9 @@ def test_execution_with_no_table_settles_its_account_once_its_loop_ends(monkeypa
 
     class Ends:
         def wait_started(self, timeout: float | None = None) -> bool:
-            return True
+            # It never serves, so the start's thread makes no pull of a kill switch, whose
+            # read of a store that cannot answer would outlive the test.
+            return False
 
         def run(self) -> None:
             raise RuntimeError("the loop failed")
@@ -401,7 +403,9 @@ def test_execution_with_no_table_serves_the_switch_alone_from_its_start(
             self.storage = kwargs["storage"]
 
         def wait_started(self, timeout: float | None = None) -> bool:
-            return True
+            # It never serves, so the start's thread makes no pull of a kill switch, whose
+            # read of a store that cannot answer would outlive the test.
+            return False
 
         def run(self) -> None:
             seen["ran"] = True
@@ -460,7 +464,9 @@ def test_execution_with_no_table_on_paper_gives_the_owners_step_at_the_broker(
             self.storage = kwargs["storage"]
 
         def wait_started(self, timeout: float | None = None) -> bool:
-            return True
+            # It never serves, so the start's thread makes no pull of a kill switch, whose
+            # read of a store that cannot answer would outlive the test.
+            return False
 
         def run(self) -> None:
             pass
@@ -498,7 +504,9 @@ def test_execution_with_no_table_names_no_bytes_for_a_missing_file(
             self.storage = kwargs["storage"]
 
         def wait_started(self, timeout: float | None = None) -> bool:
-            return True
+            # It never serves, so the start's thread makes no pull of a kill switch, whose
+            # read of a store that cannot answer would outlive the test.
+            return False
 
         def run(self) -> None:
             pass
@@ -522,7 +530,9 @@ def test_execution_with_no_table_on_a_holiday_tells_its_switch_the_day_is_closed
             self.storage = kwargs["storage"]
 
         def wait_started(self, timeout: float | None = None) -> bool:
-            return True
+            # It never serves, so the start's thread makes no pull of a kill switch, whose
+            # read of a store that cannot answer would outlive the test.
+            return False
 
         def run(self) -> None:
             pass
@@ -684,7 +694,9 @@ def test_execution_with_no_table_checks_one_storage_starts_its_servers_and_runs_
             self.storage = kwargs["storage"]
 
         def wait_started(self, timeout: float | None = None) -> bool:
-            return True
+            # It never serves, so the start's thread makes no pull of a kill switch, whose
+            # read of a store that cannot answer would outlive the test.
+            return False
 
         def run(self) -> None:
             calls.append("the loop ran alone")
