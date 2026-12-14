@@ -157,7 +157,8 @@ class Marks:
             self._unread[key] = (
                 f"{key}, where the instance waiting on {SEND_STAGE} at {at:%Y-%m-%dT%H:%M}Z may "
                 f"have stored a halt, which cannot be read: {said}. "
-                f"`{self._shows(at, WAIT_HALT_ID)}` reads it"
+                f"`{self._shows(at, WAIT_HALT_ID)}` reads it again, and fails the same way where "
+                "its bytes are not a halt"
             )
             self._unread_waits[key] = at
             return

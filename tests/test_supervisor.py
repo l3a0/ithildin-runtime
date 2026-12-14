@@ -721,7 +721,8 @@ def test_a_waiting_instances_halt_that_never_reads_stalls_naming_it(world: World
     # #638: the page gives the command that reads it, by the id `halt explain` takes.
     shows = (
         f"`ithildin halt explain --account {ACCOUNT} "
-        f"{DEPLOYMENT}/{TODAY}/20261002T194000Z/execution/send/wait-halt` reads it"
+        f"{DEPLOYMENT}/{TODAY}/20261002T194000Z/execution/send/wait-halt` reads it again, "
+        "and fails the same way where its bytes are not a halt"
     )
     assert shows in alarm
 

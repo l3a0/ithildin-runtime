@@ -503,9 +503,11 @@ class ExecutionWorker:
     def _step(self, named: tuple[str, ...]) -> str:
         """The kill-switch step where a page names a loss stop's firing or this account's
         `stop.json`, which a dropped halt's page names by its key."""
-        key = loss_stop_key(self._name)
-        if _fired(named) or any(one.startswith(f"{key} ") for one in named):
+        if _fired(named):
             return _hold(self._name)
+        key = loss_stop_key(self._name)
+        if any(one.startswith(f"{key} ") for one in named):
+            return _dropped(self._name)
         return ""
 
     def _stored(self, stage: str, at: datetime) -> None:
@@ -925,6 +927,21 @@ def _hold(account: str) -> str:
         f"at once with {pull_step(account, LOSS_ENTRY)}, and clear that entry once the journal "
         "holds the firing: the host restarts execution on its own, and only stop.json may hold "
         "the firing."
+    )
+
+
+def _dropped(account: str) -> str:
+    """What the owner does where a dropped halt named the account's `stop.json`.
+
+    The halt named it as S3 had not stored it when the halt was made, so the journal may
+    have taken the firing since, and the step says how to tell.
+    """
+    return (
+        "The halt named the account's stop.json, which S3 had not stored when the halt was "
+        "made, and the run's stop no longer waits for it. Unless `ithildin status --account "
+        f"{account}`'s `loss stop:` line says the journal holds the firing, pull the account's "
+        f"kill switch at once with {pull_step(account, LOSS_ENTRY)}, and clear that entry once "
+        "it does: the host restarts execution on its own, and only stop.json may hold the firing."
     )
 
 

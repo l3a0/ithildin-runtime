@@ -1283,14 +1283,35 @@ def test_10_the_loops_hold_gives_the_kill_switch_step_for_a_held_firing(case: Ca
     step = worker.beside.step(worker.beside.owed())
     assert "pull the account's kill switch at once" in step
     assert f"`ithildin switch pull --account {ACCOUNT} --name loss-stop-unjournaled`" in step
-    # A dropped halt's page names the account's stop.json by its key, and gets the same step.
+
+
+def test_10_a_dropped_halts_stop_json_gets_the_step_that_checks_the_journal_first(
+    case: Case,
+) -> None:
+    """#638: a dropped halt names stop.json as S3 had it then, so its step claims nothing
+    about the journal now, and clears on the condition the hold's step clears on."""
+    case.opened()
+    worker = case.worker()
     named = f"{loss_stop_key(ACCOUNT)} with SHA-256 {'d' * 64}"
-    assert worker.beside.step((named,)) == step
+    step = worker.beside.step((named,))
+    assert "the journal has not taken it" not in step
+    assert (
+        f"Unless `ithildin status --account {ACCOUNT}`'s `loss stop:` line says the journal "
+        "holds the firing, pull the account's kill switch at once with "
+        f"`ithildin switch pull --account {ACCOUNT} --name loss-stop-unjournaled`, and clear "
+        "that entry once it does"
+    ) in step
+    # The hold's step clears on the same condition.
+    assert "clear that entry once the journal holds the firing" in worker.beside.step(
+        ("the loss stop's firing abc, which the journal has not taken",)
+    )
     assert worker.beside.step((f"{loss_stop_key('another')} with SHA-256 {'d' * 64}",)) == ""
+    assert worker.beside.step((f"{loss_stop_key(ACCOUNT)}x with SHA-256 {'d' * 64}",)) == ""
 
 
-def test_10_the_hold_alarm_a_real_worker_sends_carries_the_kill_switch_step(case: Case) -> None:
-    """#638: the HOLDING page the loop sends through the worker's own `Beside`."""
+def test_10_the_hold_alarm_carries_the_workers_own_kill_switch_step(case: Case) -> None:
+    """#638: the HOLDING page carries the step from the worker's own `Beside`, wired here by hand
+    as `entry.py` wires it."""
     case.opened()
     worker = case.worker()
     latch = worker.account._shared.latch
