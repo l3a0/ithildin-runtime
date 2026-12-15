@@ -28,6 +28,12 @@ SHA-256, and installs them with item 6.
    worker's file and the forwarder's names `heartbeat`, because runtime/settings.py
    makes the key optional and a worker without it never beats. The supervisor's names
    none, because its unit mounts no heartbeat folder and it beats to the bucket.
+   It also reads the group's scaling activities for the one that launched this VM, and
+   writes the supervisor's own folder a `launch` file of two lines: the instance id and
+   `refresh` where the activity's cause says an instance refresh launched it, `other`
+   for any other cause, `unfound` where no activity names this VM's launch, or `unread`
+   where the read failed. The supervisor counts every word but `refresh` as an
+   unplanned replacement, so a failed read never fails this step.
 2. `credentials` assumes each process's role through the VM's role and writes that
    process's user a `[default]` credential file only that user reads. Its timer runs
    it every `INTERVAL`, and it refuses a credential that expires too soon, because
@@ -172,6 +178,11 @@ PULL_TIMEOUT = 240
 # The longest one iptables call may take, past its own 30-second wait for the table's lock.
 FIREWALL_TIMEOUT = 40
 
+# Why Auto Scaling launched this VM: words its scaling activity's cause holds on a launch by an
+# instance refresh, as the owner read them in shadow's group, and how far back the read looks.
+REFRESH_CAUSE = "in response to an instance refresh"
+LAUNCH_RECORDS = 100
+LAUNCH_PAGES = 5
 METADATA = "http://169.254.169.254"
 METADATA_V6 = "fd00:ec2::254"
 
@@ -493,6 +504,36 @@ class Aws:
         except (KeyError, ValueError):
             raise Failed("sts answered AssumeRole with no whole credential") from None
 
+    def launch_cause(self, group: str, instance: str) -> str:
+        """Why Auto Scaling launched `instance`: `refresh`, `other` or `unfound`.
+
+        It reads the group's scaling activities, newest first, a page of
+        `LAUNCH_RECORDS` at a time for up to `LAUNCH_PAGES` pages, and takes the one
+        whose description is the launch of `instance`. A refresh is a cause that
+        says the instance was launched in response to an instance refresh.
+        """
+        token = ""
+        for _ in range(LAUNCH_PAGES):
+            fields = {"AutoScalingGroupName": group, "MaxRecords": str(LAUNCH_RECORDS)}
+            if token:
+                fields["NextToken"] = token
+            tree = self._query("autoscaling", "2011-01-01", "DescribeScalingActivities", **fields)
+            launched = re.compile(
+                rf"Launching a new EC2 instance: {re.escape(instance)}(?![0-9a-f])"
+            )
+            for member in tree.iter():
+                if _local(member.tag) != "member":
+                    continue
+                said = {_local(field.tag): field.text or "" for field in member}
+                if launched.match(said.get("Description", "")):
+                    return "refresh" if REFRESH_CAUSE in said.get("Cause", "").lower() else "other"
+            token = next(
+                (e.text or "" for e in tree.iter() if _local(e.tag) == "NextToken" and e.text), ""
+            )
+            if not token:
+                break
+        return "unfound"
+
     def complete_hook(
         self,
         group: str,
@@ -517,6 +558,11 @@ class Aws:
                 return False
             raise
         return True
+
+
+def _local(tag: str) -> str:
+    """An XML element's name without its namespace."""
+    return tag.rsplit("}", 1)[-1]
 
 
 def _code(body: bytes) -> str:
@@ -628,6 +674,8 @@ INSIDE = {
     "journal": "/run/ithildin/journal",
 }
 OWN = "/run/ithildin/own"
+# Where the supervisor's container sees the launch file, runtime/settings.py's LAUNCH.
+LAUNCH = OWN + "/launch"
 
 
 def settings_of(
@@ -719,12 +767,28 @@ def write_settings(
     )
     for component, uid in users.items():
         own = root / "own" / component
+        if component == "supervisor":
+            write_file(
+                own / "launch", f"{instance}\n{launch_word(machine, aws, instance)}\n", uid=uid
+            )
         if component in ("forwarder", "monitoring"):
             write_file(own / "push_topic", topic + "\n", uid=uid)
         if component == "monitoring":
             write_file(own / "dead_man", dead_man + "\n", uid=uid)
         write_file(own / "settings.toml", toml(settings_of(machine, component, counts)), uid=uid)
     say(f"wrote the host's settings and {len(users)} units' settings")
+
+
+def launch_word(machine: Machine, aws: Aws, instance: str) -> str:
+    """The word the supervisor's launch file names, which a failed read makes `unread`."""
+    try:
+        return aws.launch_cause(machine.group, instance)
+    except Failed as error:
+        say(
+            "the group's scaling activities could not be read, so the launch reads as "
+            f"unplanned: {error}"
+        )
+        return "unread"
 
 
 # -- 2. credentials ---------------------------------------------------------------------

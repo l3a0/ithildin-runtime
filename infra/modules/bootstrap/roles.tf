@@ -1290,6 +1290,18 @@ resource "aws_iam_role_policy" "vm" {
         Resource = ["arn:aws:autoscaling:us-east-1:${local.account_id}:autoScalingGroup:*:autoScalingGroupName/${local.vm_group}"]
       },
       {
+        # The settings step reads why the group launched this VM, so the supervisor can tell
+        # a deploy from an unplanned replacement, as #744 asks. The service authorization
+        # reference lists no resource type and no condition key of its own for this action,
+        # so it takes no resource but "*", and the global key aws:RequestedRegion holds it
+        # to the region the group runs in. It only reads, and the answer names no secret.
+        Sid       = "ReadWhyItsGroupLaunchedIt"
+        Effect    = "Allow"
+        Action    = ["autoscaling:DescribeScalingActivities"]
+        Resource  = ["*"]
+        Condition = { StringEquals = { "aws:RequestedRegion" = "us-east-1" } }
+      },
+      {
         Sid      = "RegisterWithSessionManager"
         Effect   = "Allow"
         Action   = ["ssm:UpdateInstanceInformation"]

@@ -2438,7 +2438,7 @@ An arrow means "may import". The diagram draws four rules.
    - The table that declares each stage's kind and inputs, and the function that generates the routes from it, live in `runtime.loop` beside the loop, because the supervisor reads the table too. Each worker's file declares its own stage's row, and `runtime.deployment` puts every row into one table for the strategies a deployment names, so every worker and the routes read the same one. The `Route` type and its key matcher live in `core`, because the folder adapter matches routes to deliver its events.
    - The supervisor starts no worker itself. The host's path unit starts each worker's unit once the supervisor writes the local release file. It writes nothing but these, which `core`'s storage contract and queue and the `journal` package cover, apart from that file:
      - the local release file, in memory-backed storage on its VM;
-     - its start record, under the run, which names its machine's boot, so a later start tells a restart the host supervised from a machine that changed mid-session, which pages and holds nothing;
+     - its start record, under the run, which names its machine's boot, so a later start tells a restart the host supervised from a machine that changed mid-session, which pages. It also names its VM's instance and, on a changed machine, whether an instance refresh launched it, so a later start counts the session's unplanned replacements, and the second holds every strategy;
      - the plan's lease, whose conditional writes carry the run's status;
      - the plan;
      - the journal entry for each lease it clears or takes over;

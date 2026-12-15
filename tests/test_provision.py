@@ -28,11 +28,13 @@ from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 
 from ithildinruntime.adapters import clients, time_servers
-from ithildinruntime.core import Mode, Plan, PlanDecision, keys
+from ithildinruntime.core import LAUNCH_REFRESH, Mode, Plan, PlanDecision, keys
 from ithildinruntime.core.codec import encode
 from ithildinruntime.execution.runner import Runner
 from ithildinruntime.runtime import deployment, entry, settings, units
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
+from ithildinruntime.runtime.settings import LAUNCH
+from ithildinruntime.runtime.supervisor.hold import Launch, read_launch
 
 ROOT = Path(__file__).resolve().parent.parent
 _SPEC = importlib.util.spec_from_file_location(
@@ -65,6 +67,23 @@ OWN = provision.Credential("AKIDVM", "vm-secret", "vm-token", NOW + dt.timedelta
 USERS = dict(units.USERS)
 
 
+# A scaling activity's description and cause on this VM's launch. The description is the form
+# AWS's documentation shows, and the cause holds the words the owner read in shadow's group on a
+# launch by an instance refresh, with illustrative text around them.
+LAUNCHED = f"Launching a new EC2 instance: {INSTANCE}"
+REFRESHED = (
+    "At 2026-12-03T15:02:11Z an instance was launched in response to an instance refresh. "
+    "At 2026-12-03T15:02:13Z an instance was started in response to a difference between "
+    "desired and actual capacity, increasing the capacity from 0 to 1."
+)
+HEALTH = (
+    "At 2026-12-03T15:02:11Z an instance was taken out of service in response to an EC2 "
+    "health check indicating it has been terminated or stopped. At 2026-12-03T15:02:13Z an "
+    "instance was started in response to a difference between desired and actual capacity, "
+    "increasing the capacity from 0 to 1."
+)
+
+
 def xml(tag: str, body: str) -> bytes:
     return f'<{tag} xmlns="https://example.amazonaws.com/doc/">{body}</{tag}>'.encode()
 
@@ -84,6 +103,12 @@ class Fake:
         self.lasts = dt.timedelta(hours=1)
         self.refused: set[str] = set()
         self.hook: tuple[int, bytes] = (200, xml("CompleteLifecycleActionResponse", ""))
+        # The group's scaling activities, one page of (description, cause) pairs per call, in
+        # the shape AWS's API reference gives DescribeScalingActivities. By default the first
+        # names this VM's launch by an instance refresh.
+        self.activities: list[list[tuple[str, str]]] = [[(LAUNCHED, REFRESHED)]]
+        self.activities_status = 200
+        self.pages: list[dict[str, str]] = []
         # Statuses a service answers first, before its usual answer, such as a 503.
         self.first: dict[str, list[int]] = {}
         self.asked: list[urllib.request.Request] = []
@@ -132,9 +157,32 @@ class Fake:
                 f"<Expiration>{expires}</Expiration></Credentials></AssumeRoleResult>",
             )
         if host == "autoscaling.us-east-1.amazonaws.com":
+            if form["Action"] == "DescribeScalingActivities":
+                return self.scaling_activities(form)
             assert form["Action"] == "CompleteLifecycleAction"
             return self.hook
         raise AssertionError(f"no stand-in for {host}")
+
+    def scaling_activities(self, form: dict[str, str]) -> tuple[int, bytes]:
+        """One page of the group's scaling activities, with a NextToken where more follow."""
+        self.pages.append(form)
+        if self.activities_status != 200:
+            return self.activities_status, b"<ErrorResponse><Error><Code>AccessDenied</Code>"
+        page = int(form.get("NextToken", "0") or 0)
+        members = "".join(
+            f"<member><ActivityId>a-{page}-{n}</ActivityId>"
+            f"<AutoScalingGroupName>{form['AutoScalingGroupName']}</AutoScalingGroupName>"
+            f"<Description>{description}</Description><Cause>{cause}</Cause>"
+            "<StatusCode>Successful</StatusCode></member>"
+            for n, (description, cause) in enumerate(self.activities[page])
+        )
+        more = page + 1 < len(self.activities)
+        token = f"<NextToken>{page + 1}</NextToken>" if more else ""
+        return 200, (
+            '<DescribeScalingActivitiesResponse xmlns="https://ec2.amazonaws.com/doc/2011-01-01/">'
+            f"<DescribeScalingActivitiesResult><Activities>{members}</Activities>{token}"
+            "</DescribeScalingActivitiesResult></DescribeScalingActivitiesResponse>"
+        ).encode()
 
     def metadata(self, request: urllib.request.Request, path: str) -> tuple[int, bytes]:
         if path == "/latest/api/token":
@@ -248,6 +296,7 @@ def test_the_paths_it_writes_are_the_ones_each_container_sees() -> None:
     for key, inside in provision.INSIDE.items():
         assert units.CONTAINER_PATHS[key] == inside, key
     assert provision.OWN == str(Path(units.CONTAINER_PATHS["settings"]).parent)
+    assert provision.LAUNCH == str(LAUNCH)
 
 
 def test_each_role_it_assumes_is_one_the_bootstrap_creates() -> None:
@@ -364,6 +413,76 @@ def test_the_settings_step_writes_the_vms_execution_count_where_it_runs_the_laye
         written = tomllib.loads((root / "own" / component / "settings.toml").read_text())
         named = (written.get("layer"), written.get("executions"))
         assert named == ((None, None) if component == "forwarder" else ("release", "3")), component
+
+
+def launch_file(root: Path) -> str:
+    return (root / "own" / "supervisor" / "launch").read_text()
+
+
+def test_a_vm_an_instance_refresh_launched_hands_the_supervisor_refresh(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    fake = Fake()
+    provision.write_settings(MACHINE, aws(fake), USERS, root, instance=INSTANCE)
+    assert launch_file(root) == f"{INSTANCE}\nrefresh\n"
+    assert read_launch(root / "own" / "supervisor" / "launch") == Launch(INSTANCE, LAUNCH_REFRESH)
+    (asked,) = fake.pages
+    assert asked["AutoScalingGroupName"] == MACHINE.group
+    assert asked["MaxRecords"] == str(provision.LAUNCH_RECORDS)
+    # Only the supervisor's folder holds the launch.
+    assert [c for c in USERS if (root / "own" / c / "launch").exists()] == ["supervisor"]
+
+
+def test_a_vm_launched_for_another_cause_hands_the_supervisor_other(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    fake = Fake()
+    other = "i-0aaaaaaaaaaaaaaaa"
+    fake.activities = [
+        [
+            # Another VM's launch by a refresh, and a launch whose id this VM's id begins.
+            (f"Launching a new EC2 instance: {other}", REFRESHED),
+            (f"Launching a new EC2 instance: {INSTANCE}f", REFRESHED),
+            (f"Terminating EC2 instance: {INSTANCE}", REFRESHED),
+            (LAUNCHED, HEALTH),
+        ]
+    ]
+    provision.write_settings(MACHINE, aws(fake), USERS, root, instance=INSTANCE)
+    assert launch_file(root) == f"{INSTANCE}\nother\n"
+
+
+def test_the_read_follows_next_token_to_this_vms_launch(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    fake = Fake()
+    fake.activities = [
+        [("Launching a new EC2 instance: i-0bbbbbbbbbbbbbbbb", REFRESHED)],
+        [(LAUNCHED, REFRESHED)],
+    ]
+    provision.write_settings(MACHINE, aws(fake), USERS, root, instance=INSTANCE)
+    assert launch_file(root) == f"{INSTANCE}\nrefresh\n"
+    assert [page.get("NextToken") for page in fake.pages] == [None, "1"]
+
+
+def test_no_activity_naming_this_vms_launch_hands_the_supervisor_unfound(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    fake = Fake()
+    fake.activities = [[("Launching a new EC2 instance: i-0bbbbbbbbbbbbbbbb", REFRESHED)]] * (
+        provision.LAUNCH_PAGES + 1
+    )
+    provision.write_settings(MACHINE, aws(fake), USERS, root, instance=INSTANCE)
+    assert launch_file(root) == f"{INSTANCE}\nunfound\n"
+    assert len(fake.pages) == provision.LAUNCH_PAGES
+
+
+@pytest.mark.parametrize("status", [403, 503])
+def test_a_read_that_fails_hands_the_supervisor_unread_and_the_step_goes_on(
+    tmp_path: Path, status: int
+) -> None:
+    root = provisioned(tmp_path)
+    fake = Fake()
+    fake.activities_status = status
+    provision.write_settings(MACHINE, aws(fake), USERS, root, instance=INSTANCE)
+    assert launch_file(root) == f"{INSTANCE}\nunread\n"
+    # The rest of the step still wrote every settings file.
+    assert all((root / "own" / c / "settings.toml").exists() for c in USERS)
 
 
 @pytest.mark.parametrize("component", [c for c in USERS if c not in ("forwarder", "monitoring")])
@@ -863,6 +982,11 @@ def test_each_machine_file_names_its_values_and_nothing_else(
         provision.read_machine()
 
 
+def _actions(statement: Mapping[str, object]) -> list[str]:
+    action = statement.get("Action", [])
+    return [action] if isinstance(action, str) else list(action)  # type: ignore[arg-type]
+
+
 @pytest.mark.parametrize("name", ["shadow", "paper"])
 def test_the_environments_values_come_from_the_releases_table(name: str) -> None:
     """The committed file holds what the table, the bootstrap and the parameters' path say."""
@@ -881,6 +1005,18 @@ def test_the_environments_values_come_from_the_releases_table(name: str) -> None
     vm = json.loads((policies / "vm.json").read_text())["Statement"]
     (hook,) = [s for s in vm if s["Sid"] == "CompleteItsGroupsLaunchHook"]
     assert [r.rsplit("/", 1)[1] for r in hook["Resource"]] == [read["group"]]
+    # The one read of why the group launched this VM: AWS's service authorization reference
+    # lists no resource type or condition key for it, so only the region narrows it, and no
+    # other statement of the VM's role grants it.
+    (launch,) = [s for s in vm if s["Sid"] == "ReadWhyItsGroupLaunchedIt"]
+    assert (launch["Effect"], launch["Action"], launch["Resource"]) == (
+        "Allow",
+        ["autoscaling:DescribeScalingActivities"],
+        ["*"],
+    )
+    assert launch["Condition"] == {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}
+    granting = [s["Sid"] for s in vm if any("autoscaling:Describe" in a for a in _actions(s))]
+    assert granting == ["ReadWhyItsGroupLaunchedIt"]
     (reads,) = [s for s in vm if s["Sid"] == "ReadThePingAndPushAddresses"]
     assert [r.split(":parameter", 1)[1] for r in reads["Resource"]] == [f"{read['parameters']}/*"]
     assert "ci" not in {p.name for p in (ROOT / "host").iterdir() if (p / "machine.toml").exists()}
@@ -1001,6 +1137,8 @@ def test_each_file_belongs_to_its_own_user_and_the_hosts_to_root(
     provision.write_pin(MACHINE, aws(Fake()), Commands(), root)
     for component, uid in USERS.items():
         assert owners[f"own/{component}/settings.toml"] == uid
+        if component == "supervisor":
+            assert owners[f"own/{component}/launch"] == uid
         if component != "forwarder":
             assert owners[f"own/{component}/credentials"] == uid
     assert owners["host/settings.toml"] == owners["host/push_topic"] == owners["pin/pin"] == 0
@@ -1015,6 +1153,7 @@ def test_each_folder_holds_exactly_its_own_files(tmp_path: Path) -> None:
         expected = {"settings.toml"} | ({"credentials"} if component != "forwarder" else set())
         expected |= {"push_topic"} if component in ("forwarder", "monitoring") else set()
         expected |= {"dead_man"} if component == "monitoring" else set()
+        expected |= {"launch"} if component == "supervisor" else set()
         assert names == sorted(expected), component
 
 

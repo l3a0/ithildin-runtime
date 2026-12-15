@@ -207,6 +207,7 @@ from .restarts import (
 )
 from .risk_worker import risk_handler
 from .settings import (
+    LAUNCH,
     STOPS,
     ForwarderSettings,
     MonitoringSettings,
@@ -225,6 +226,7 @@ from .supervisor.deadline import (
     PAGES_A_DAY,
     PAGES_WARN_AT,
 )
+from .supervisor.hold import read_launch
 
 __all__ = [
     "EXIT_PLAN",
@@ -1277,6 +1279,9 @@ def supervisor_for(
         release_file=settings.release_file,
         wait=stop.wait,
         ready=ready,
+        # Only a VM's provisioning step writes the launch file, so a machine with no AWS hands
+        # in none, and a change of machine there counts as unplanned.
+        launch=read_launch(LAUNCH) if place.machine is None else None,
     )
 
 

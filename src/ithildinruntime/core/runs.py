@@ -14,10 +14,14 @@ format 1.
    on reaches its restart cap.
 3. **`SupervisorStart`** records one start of the supervisor on one boot of
    its machine, at `supervisor_start_key`. A start on another boot of the same
-   run is a machine that changed mid-session, which pages and holds nothing,
-   and one on the same boot is a restart the host supervised. `RestartRecord`
-   is the host's record of an exit and names no boot, so it cannot tell the
-   two apart.
+   run is a machine that changed mid-session, which pages, and one on the same
+   boot is a restart the host supervised. `RestartRecord` is the host's record
+   of an exit and names no boot, so it cannot tell the two apart. From format
+   `SUPERVISOR_START_FORMAT`, 2, it also names the VM's instance id and, on a
+   machine that changed, whether an instance refresh launched it, so a later
+   start counts the session's unplanned replacements, as the supervisor's `hold`
+   says. `read_start` reads a format 1 record, written before #744, as one that
+   names neither.
 4. **`StrategyHalt`** is one halt of one strategy on one account, in the
    strategy's halts folder. Execution's controls refuse every new order of a
    strategy while its folder holds a firing the release test in `release.py`
@@ -79,7 +83,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
-from .codec import decode
+from .codec import CodecError, decode
 from .keys import match_keys, match_prefix, run_part
 from .ports import BlobStore
 from .records import Mode, _Record
@@ -92,10 +96,13 @@ __all__ = [
     "ExecutionStart",
     "IN_DOUBT_LIMIT",
     "KILL_SWITCH_CANCELS",
+    "LAUNCH_REFRESH",
+    "LAUNCH_UNPLANNED",
     "MATCH_EVERY",
     "MATCH_LOOK_BACK",
     "MATCH_BOUND",
     "RUN_RECORD_FORMAT",
+    "SUPERVISOR_START_FORMAT",
     "MatchRecord",
     "RunHalt",
     "RunStop",
@@ -105,9 +112,12 @@ __all__ = [
     "cancel_deadline",
     "day_start",
     "newest_match",
+    "read_start",
 ]
 
 RUN_RECORD_FORMAT = 1
+# The format of a supervisor start record that names its instance and its launch, from #744.
+SUPERVISOR_START_FORMAT = 2
 CANCEL_CUTOFF = 10
 CANCEL_LIMIT = timedelta(minutes=2)
 # How long an order may stay in doubt, from its `sending`, before the supervisor halts the run:
@@ -205,7 +215,14 @@ class CapReached(_Record):
 
 @dataclass(frozen=True)
 class SupervisorStart(_Record):
-    """One start of the supervisor on one boot of its machine, counted from 1 on that boot."""
+    """One start of the supervisor on one boot of its machine, counted from 1 on that boot.
+
+    - `instance` is the VM's instance id the provisioning step handed the
+      start, or `None` where it handed none or the record is of format 1.
+    - `launch` is `None` on a start that found no machine changed. On one that
+      did, it is `LAUNCH_REFRESH` where an instance refresh, a deploy, launched this
+      VM, and `LAUNCH_UNPLANNED` otherwise, which counts toward the session's limit.
+    """
 
     format: int
     deployment: str
@@ -214,6 +231,41 @@ class SupervisorStart(_Record):
     count: int
     release: str
     started_at: datetime
+    instance: str | None = None
+    launch: str | None = None
+
+
+# The two values of `SupervisorStart.launch` on a start that found its machine changed.
+LAUNCH_REFRESH = "refresh"
+LAUNCH_UNPLANNED = "unplanned"
+
+
+@dataclass(frozen=True)
+class _SupervisorStartBefore744(_Record):
+    """A supervisor start record of format 1, which names no instance and no launch."""
+
+    format: int
+    deployment: str
+    run: str
+    boot: str
+    count: int
+    release: str
+    started_at: datetime
+
+
+def read_start(data: bytes) -> SupervisorStart:
+    """A supervisor start record of either format, refusing bytes that are neither.
+
+    A format 1 record reads with no instance and no launch, so it never counts
+    toward the session's unplanned replacements.
+    """
+    try:
+        return decode(data, SupervisorStart)
+    except CodecError:
+        old = decode(data, _SupervisorStartBefore744)
+        return SupervisorStart(
+            old.format, old.deployment, old.run, old.boot, old.count, old.release, old.started_at
+        )
 
 
 @dataclass(frozen=True)

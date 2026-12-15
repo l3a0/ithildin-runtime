@@ -27,9 +27,12 @@ import pytest
 
 from ithildinruntime.adapters import FolderStore, LogAlerts, SystemTimer
 from ithildinruntime.core import (
+    LAUNCH_REFRESH,
+    LAUNCH_UNPLANNED,
     PLAN_FORMAT,
     RUN_RECORD_FORMAT,
     SUITE,
+    SUPERVISOR_START_FORMAT,
     Alarm,
     BeforeClose,
     BlobHeader,
@@ -68,6 +71,7 @@ from ithildinruntime.core import (
     order_id,
     ping_entry_key,
     plan_key,
+    read_start,
     result_key,
     run_halt_key,
     run_stop_key,
@@ -114,7 +118,15 @@ from ithildinruntime.runtime.supervisor.deadline import (
     STOP_AFTER_CLOSE,
     past_deadline,
 )
-from ithildinruntime.runtime.supervisor.hold import CAUSE, COMPARE_STEP, COMPONENT, book_steps
+from ithildinruntime.runtime.supervisor.hold import (
+    CAUSE,
+    COMPARE_STEP,
+    COMPONENT,
+    UNPLANNED_LIMIT,
+    Launch,
+    book_steps,
+    read_launch,
+)
 from ithildinruntime.runtime.supervisor.marks import Marks
 from tests.support.journals import (
     ACCOUNT,
@@ -214,6 +226,9 @@ class World:
             "wait": self.wait,
             "tick": TICK,
             "sessions": SESSIONS,
+            # Each boot on a VM of its own, which an instance refresh launched, unless a test
+            # says otherwise.
+            "launch": Launch(_instance(boot), LAUNCH_REFRESH),
         }
         return Supervisor(**(made | changes))
 
@@ -284,6 +299,11 @@ class World:
     def pauses(self) -> list[PauseEntry]:
         found = [record_of(entry) for entry in Journal(self.store, ACCOUNT).read()]
         return [entry for entry in found if isinstance(entry, PauseEntry)]
+
+
+def _instance(boot: str) -> str:
+    """A made-up instance id of EC2's form, one per boot name."""
+    return "i-" + sha256_of(boot.encode())[:17]
 
 
 def _plan(day: date) -> Plan:
@@ -1958,6 +1978,256 @@ def test_a_machine_changed_on_shadow_gives_no_step_at_a_broker(world: World) -> 
     (page,) = _changed_pages(world)
     assert NO_SITE[0].upper() + NO_SITE[1:] in page
     assert "Confirm each position" not in page
+
+
+# -- #744: a second unplanned replacement in one session holds every strategy ------------
+
+
+def _replaced_on(world: World, boot: str, launch: str | None, instance: str | None = None) -> None:
+    """A start record of today's run on `boot`, naming its VM and why the VM was launched."""
+    run = TODAY.isoformat()
+    record = SupervisorStart(
+        SUPERVISOR_START_FORMAT,
+        DEPLOYMENT,
+        run,
+        boot,
+        1,
+        RELEASE,
+        OPEN,
+        instance=instance or _instance(boot),
+        launch=launch,
+    )
+    world.put(supervisor_start_key(DEPLOYMENT, run, boot, 1), encode(record))
+
+
+def _a_session_on(world: World) -> None:
+    """An account that traded yesterday and stopped cleanly, with today's plan stored."""
+    world.opened()
+    world.ran()
+    world.results()
+    world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(_plan(TODAY)))
+
+
+def _own_record(world: World, boot: str) -> SupervisorStart:
+    data = world.blob(supervisor_start_key(DEPLOYMENT, TODAY.isoformat(), boot, 1))
+    assert data is not None
+    return read_start(data)
+
+
+def _today_held(world: World) -> list[str]:
+    """Every strategy a halt of today's run holds, across both strategies."""
+    return [s for s in (CHAN, OTHER) for name in world.held(s)]
+
+
+def test_the_limit_is_one_unplanned_replacement_a_session() -> None:
+    assert UNPLANNED_LIMIT == 1
+
+
+def test_a_refresh_launch_pages_holds_nothing_and_counts_toward_no_limit(world: World) -> None:
+    _a_session_on(world)
+    _replaced_on(world, "boot-old", None)
+    # An earlier replacement in the session was unplanned, and this one is a deploy.
+    _replaced_on(world, "boot-mid", LAUNCH_UNPLANNED)
+    outcome = world.supervisor(boot="boot-new").run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert _today_held(world) == [] and world.pauses() == []
+    (page,) = _changed_pages(world)
+    assert "An instance refresh, a deploy, launched it, so it counts toward no limit" in page
+    assert "No strategy is held." in page
+    record = _own_record(world, "boot-new")
+    assert (record.format, record.instance, record.launch) == (
+        SUPERVISOR_START_FORMAT,
+        _instance("boot-new"),
+        LAUNCH_REFRESH,
+    )
+
+
+@pytest.mark.parametrize(
+    ("launch", "why"),
+    [
+        (Launch("i-0aaaaaaaaaaaaaaaa", "other"), "for a cause other than an instance refresh"),
+        (Launch("i-0aaaaaaaaaaaaaaaa", "unread"), "could not read the group's scaling activities"),
+        (Launch("i-0aaaaaaaaaaaaaaaa", "unfound"), "name no launch of it"),
+        (Launch(None, "missing"), "no launch file was handed to the supervisor"),
+        (Launch(None, "unreadable"), "its launch file could not be read"),
+        (Launch("i-0aaaaaaaaaaaaaaaa", "sideways"), "a cause this release does not know"),
+        (None, "this machine names no launch of its own"),
+        # A refresh with no instance to check against earlier records is no deploy.
+        (Launch(None, LAUNCH_REFRESH), "a cause this release does not know"),
+    ],
+)
+def test_one_unplanned_replacement_pages_and_holds_nothing(
+    world: World, launch: Launch | None, why: str
+) -> None:
+    _a_session_on(world)
+    _replaced_on(world, "boot-old", None)
+    outcome = world.supervisor(boot="boot-new", launch=launch).run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert _today_held(world) == [] and world.pauses() == []
+    (page,) = _changed_pages(world)
+    assert "It is no deploy" in page and why in page
+    assert f"unplanned replacement 1 of the {UNPLANNED_LIMIT} a session takes" in page
+    assert _own_record(world, "boot-new").launch == LAUNCH_UNPLANNED
+
+
+def test_a_second_unplanned_replacement_holds_every_strategy(world: World) -> None:
+    _a_session_on(world)
+    _replaced_on(world, "boot-old", None)
+    _replaced_on(world, "boot-mid", LAUNCH_UNPLANNED)
+    outcome = world.supervisor(boot="boot-new", launch=Launch(_instance("x"), "other")).run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert world.held()
+    (pause,) = world.pauses()
+    assert pause.run == TODAY.isoformat() and pause.boots == ("boot-new",)
+    (page,) = _changed_pages(world)
+    assert f"unplanned replacement 2 this session, past the limit of {UNPLANNED_LIMIT}" in page
+    assert "every strategy is held" in page and "supervisor.unclean-hold" in page
+    hold = [a for a in world.raised() if a.cause.startswith("supervisor.unclean-hold")]
+    assert hold, world.alarms()
+    assert _own_record(world, "boot-new").launch == LAUNCH_UNPLANNED
+    # A restart on the same boot, before the run's stop, holds no second time and pages no more.
+    (world.root / run_stop_key(DEPLOYMENT, TODAY.isoformat())).unlink()
+    before = len(world.raised())
+    world.supervisor(boot="boot-new", launch=Launch(_instance("x"), "other")).run(TODAY)
+    assert len(world.pauses()) == 1 and len(_changed_pages(world)) == 1
+    assert not [a for a in world.raised()[before:] if a.cause.startswith("supervisor.unclean-hold")]
+
+
+def test_earlier_refreshes_count_nothing_toward_the_limit(world: World) -> None:
+    _a_session_on(world)
+    _replaced_on(world, "boot-old", None)
+    _replaced_on(world, "boot-a", LAUNCH_REFRESH)
+    _replaced_on(world, "boot-b", LAUNCH_REFRESH)
+    world.supervisor(boot="boot-new", launch=Launch(_instance("x"), "other")).run(TODAY)
+    assert _today_held(world) == []
+    (page,) = _changed_pages(world)
+    assert "unplanned replacement 1 of the" in page
+
+
+def test_a_refresh_past_two_unplanned_replacements_holds_nothing_more(world: World) -> None:
+    """The limit counts unplanned replacements, so a deploy after them is no reason to hold."""
+    _a_session_on(world)
+    _replaced_on(world, "boot-old", None)
+    _replaced_on(world, "boot-a", LAUNCH_UNPLANNED)
+    _replaced_on(world, "boot-b", LAUNCH_UNPLANNED)
+    world.supervisor(boot="boot-new").run(TODAY)
+    assert world.pauses() == []
+    (page,) = _changed_pages(world)
+    assert "counts toward no limit" in page
+
+
+def test_a_hold_past_the_limit_is_journaled_once_for_its_boot(world: World) -> None:
+    """A start past the limit whose record was lost runs the hold again, and its pause covers it."""
+    _a_session_on(world)
+    _replaced_on(world, "boot-old", None)
+    _replaced_on(world, "boot-mid", LAUNCH_UNPLANNED)
+    launch = Launch(_instance("x"), "other")
+    world.supervisor(boot="boot-new", launch=launch).run(TODAY)
+    (world.root / supervisor_start_key(DEPLOYMENT, TODAY.isoformat(), "boot-new", 1)).unlink()
+    (world.root / run_stop_key(DEPLOYMENT, TODAY.isoformat())).unlink()
+    world.supervisor(boot="boot-new", launch=launch).run(TODAY)
+    # The second start judged the change again, and the pause already covered its boot, so it
+    # wrote no second halt and raised no second hold.
+    assert len(_changed_pages(world)) == 2
+    assert len(world.pauses()) == 1 and len(world.held()) == 1
+    holds = [a for a in world.raised() if a.cause.startswith("supervisor.unclean-hold")]
+    assert len(holds) == 1
+
+
+def test_a_second_unplanned_replacement_on_a_journal_never_traded_holds_nothing(
+    world: World,
+) -> None:
+    world.results()
+    world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(_plan(TODAY)))
+    _replaced_on(world, "boot-old", LAUNCH_UNPLANNED)
+    world.supervisor(boot="boot-new", launch=Launch(_instance("x"), "other")).run(TODAY)
+    assert _today_held(world) == [] and world.pauses() == []
+    (page,) = _changed_pages(world)
+    assert "past the limit" in page and "the account has no journal entry" in page
+
+
+def test_a_failed_read_counts_as_unplanned_and_a_second_one_holds(world: World) -> None:
+    _a_session_on(world)
+    _replaced_on(world, "boot-old", None)
+    world.supervisor(boot="boot-b", launch=Launch(_instance("b"), "unread")).run(TODAY)
+    assert _today_held(world) == []
+    world.supervisor(boot="boot-c", launch=Launch(_instance("c"), "unread")).run(TODAY)
+    assert world.held()
+
+
+def test_a_plan_with_no_start_record_counts_as_unplanned(world: World) -> None:
+    """A stored plan with no start record means the store lost one, which no launch explains."""
+    _a_session_on(world)
+    world.supervisor(boot="boot-b").run(TODAY)
+    assert _today_held(world) == []
+    (page,) = _changed_pages(world)
+    assert "no start record names any machine, so the store lost one" in page
+    assert _own_record(world, "boot-b").launch == LAUNCH_UNPLANNED
+    # A refresh after it counts nothing, and another unplanned launch is the second.
+    world.supervisor(boot="boot-c").run(TODAY)
+    assert _today_held(world) == []
+    world.supervisor(boot="boot-d", launch=Launch(_instance("d"), "other")).run(TODAY)
+    assert world.held()
+
+
+def test_a_reboot_of_a_vm_that_ran_the_run_is_unplanned_whatever_its_launch(
+    world: World,
+) -> None:
+    """A rebooted VM keeps the launch it booted from first, so its instance gives it away."""
+    _a_session_on(world)
+    _replaced_on(world, "boot-old", None, instance="i-0aaaaaaaaaaaaaaaa")
+    world.supervisor(boot="boot-new", launch=Launch("i-0aaaaaaaaaaaaaaaa", LAUNCH_REFRESH)).run(
+        TODAY
+    )
+    (page,) = _changed_pages(world)
+    assert "VM i-0aaaaaaaaaaaaaaaa ran this run on an earlier boot, so it rebooted" in page
+    assert _own_record(world, "boot-new").launch == LAUNCH_UNPLANNED
+
+
+def test_a_start_record_written_before_744_reads_and_counts_nothing(world: World) -> None:
+    _a_session_on(world)
+    _start_on(world, "boot-old")
+    _start_on(world, "boot-mid")
+    world.supervisor(boot="boot-new", launch=Launch(_instance("x"), "other")).run(TODAY)
+    assert _today_held(world) == []
+    old = read_start(world.blob(supervisor_start_key(DEPLOYMENT, TODAY.isoformat(), "boot-old", 1)))
+    assert (old.format, old.instance, old.launch) == (RUN_RECORD_FORMAT, None, None)
+
+
+def test_another_boots_record_that_cannot_be_read_holds_every_strategy(world: World) -> None:
+    _a_session_on(world)
+    world.put(supervisor_start_key(DEPLOYMENT, TODAY.isoformat(), "boot-old", 1), b"not a record")
+    world.supervisor(boot="boot-new").run(TODAY)
+    assert world.held()
+    assert any(a.cause.startswith("supervisor.starts-unread") for a in world.raised()), (
+        world.alarms()
+    )
+
+
+@pytest.mark.parametrize(
+    ("text", "launch"),
+    [
+        ("i-0123456789abcdef0\nrefresh\n", Launch("i-0123456789abcdef0", LAUNCH_REFRESH)),
+        ("i-0123456789abcdef0\nother\n", Launch("i-0123456789abcdef0", "other")),
+        ("i-0123456789abcdef0\nrefresh", Launch(None, "unreadable")),
+        ("i-0123456789abcdef0\nrefresh\nmore\n", Launch(None, "unreadable")),
+        ("i-0123456789abcdef0\nrefresh\nmore", Launch(None, "unreadable")),
+        ("i-0; touch x\nrefresh\n", Launch(None, "unreadable")),
+        ("", Launch(None, "unreadable")),
+    ],
+)
+def test_the_launch_file_reads_only_in_its_own_form(
+    tmp_path: Path, text: str, launch: Launch
+) -> None:
+    path = tmp_path / "launch"
+    path.write_text(text)
+    assert read_launch(path) == launch
+
+
+def test_a_missing_or_unreadable_launch_file_reads_as_unplanned(tmp_path: Path) -> None:
+    assert read_launch(tmp_path / "none") == Launch(None, "missing")
+    (tmp_path / "bytes").write_bytes(b"\xff\xfe")
+    assert read_launch(tmp_path / "bytes") == Launch(None, "unreadable")
 
 
 def test_a_journal_that_cannot_be_read_holds_every_strategy_and_starts_nothing(

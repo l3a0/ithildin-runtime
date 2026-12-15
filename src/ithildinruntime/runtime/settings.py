@@ -93,6 +93,7 @@ from .deployment import ENVIRONMENTS, Environment, environment
 
 __all__ = [
     "BOOT_ID",
+    "LAUNCH",
     "LAYERED",
     "RUNNER_VARIABLES",
     "STOPS",
@@ -123,6 +124,10 @@ BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 # Where execution's container sees each execution instance's folder of stop records, which
 # `runtime/units.py`'s `CONTAINER_PATHS` names too and a test holds equal.
 STOPS = Path("/run/ithildin/stops")
+# Where the supervisor's container sees the launch file the provisioning step writes into its own
+# folder at boot: the VM's instance id and why Auto Scaling launched it, which
+# host/ithildin_provision.py's `LAUNCH` names too and a test holds equal.
+LAUNCH = Path("/run/ithildin/own/launch")
 _REQUIRED = (
     "environment",
     "mirror",

@@ -49,12 +49,27 @@ stored none.
    no pause, because the check did not finish, and the next start runs it all
    again.
 
-A machine that changed mid-session holds nothing. That is a start whose
-plan is stored and whose run's start records name another boot and none of
-this one, or a stored plan with no start record of any boot. The hold pages
-under `MACHINE_CHANGED` with its steps, names no position or order, and writes
-no halt and no pause. So it reads no book, and an empty journal pages the same
-way. A restart on the same boot records itself, so it pages no more.
+A machine that changed mid-session pages under `MACHINE_CHANGED` with its
+steps and names no position or order. That is a start whose plan is stored and
+whose run's start records name another boot and none of this one, or a stored
+plan with no start record of any boot. A restart on the same boot records
+itself, so it pages no more. Whether the change holds depends on why the VM
+was launched, which the provisioning step reads from the Auto Scaling group's
+scaling activities at boot and hands the supervisor in `Launch`.
+
+1. **A deploy holds nothing.** A VM an instance refresh launched, on an
+   instance no earlier start record of the run names, counts toward no limit.
+   It writes no halt and no pause, so it reads no book, and an empty journal
+   pages the same way.
+2. **Anything else is an unplanned replacement.** A launch for another cause,
+   a reboot of a VM that ran the run on an earlier boot, a launch the step
+   could not read or find, and a stored plan with no start record each count
+   one. Missing input means stop, so no answer reads as a deploy.
+3. **Past `UNPLANNED_LIMIT` in one session, every strategy is held.** The
+   start's record names its launch, so a later start counts the boots before
+   it. The start that passes the limit holds as an unclean stop does, under
+   the run of today with this boot's name, so a restart on the same boot
+   holds no second time, and its page says why.
 
 Execution's `Controls.strategy` refuses every new order of a strategy whose
 halts folder holds a firing the release test does not release, at three points
@@ -73,11 +88,14 @@ since the hold was written and judged past it.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from pathlib import Path
 
 from ithildinruntime.core import (
+    LAUNCH_REFRESH,
     RUN_RECORD_FORMAT,
     SUITE,
     Alarm,
@@ -112,12 +130,17 @@ __all__ = [
     "CAUSE",
     "COMPARE_STEP",
     "COMPONENT",
+    "UNPLANNED_LIMIT",
     "HoldFailed",
+    "Launch",
+    "Replaced",
     "Starts",
     "Unclean",
     "book_steps",
     "hold_after_unclean_stops",
     "clears_of",
+    "read_launch",
+    "replaced",
     "who",
     "write_halts",
 ]
@@ -137,6 +160,24 @@ COMPARE_STEP = (
 _TRIES = 3
 # How many keys past its first a halt tries before it gives up, each holding a released firing.
 _FIRINGS = 100
+# How many unplanned replacements of the VM one session takes before the supervisor holds every
+# strategy. The metric that sets it is how many replacements in one session that no deploy
+# explains are acceptable before a person must look. Shadow's group showed none mid-session at
+# 2026-12-15, and paper and live refresh only outside a session, so one is already rare and a
+# second is a fault that keeps recurring. The price is that two unrelated faults in one session
+# hold the strategies until a person clears them.
+UNPLANNED_LIMIT = 1
+# An EC2 instance id, as the provisioning step writes it.
+_INSTANCE = re.compile(r"i-[0-9a-f]{8,17}")
+# What each cause word the provisioning step writes says, other than a refresh.
+_CAUSES = {
+    "other": "Auto Scaling launched it for a cause other than an instance refresh, such as a "
+    "failed health check",
+    "unread": "the provisioning step could not read the group's scaling activities at boot",
+    "unfound": "the group's scaling activities name no launch of it",
+    "missing": "no launch file was handed to the supervisor",
+    "unreadable": "its launch file could not be read",
+}
 
 
 class HoldFailed(Exception):
@@ -164,6 +205,36 @@ class Unclean:
 
 
 @dataclass(frozen=True)
+class Launch:
+    """Why Auto Scaling launched this VM, as the provisioning step read it at boot.
+
+    `instance` is the VM's instance id, or `None` where the file named none.
+    `cause` is `LAUNCH_REFRESH` where an instance refresh launched it, and
+    otherwise a word of `_CAUSES` or one this release does not know.
+    """
+
+    instance: str | None
+    cause: str
+
+
+def read_launch(path: Path) -> Launch:
+    """The launch the provisioning step wrote at `path`, as two lines: instance id and cause.
+
+    A file that is missing or of another form reads as a launch with no
+    instance and a cause that counts as unplanned.
+    """
+    try:
+        lines = path.read_text().split("\n")
+    except FileNotFoundError:
+        return Launch(None, "missing")
+    except (OSError, UnicodeDecodeError):
+        return Launch(None, "unreadable")
+    if len(lines) != 3 or lines[2] or not _INSTANCE.fullmatch(lines[0]):
+        return Launch(None, "unreadable")
+    return Launch(lines[0], lines[1])
+
+
+@dataclass(frozen=True)
 class Starts:
     """What today's start records said before this start wrote its own."""
 
@@ -175,6 +246,58 @@ class Starts:
     released: bool = False
     # A boot name of its own where the start records could not be read, which holds.
     unread: str | None = None
+    # This start's boot, and why its VM was launched, or `None` where nothing said.
+    boot: str = ""
+    launch: Launch | None = None
+    # The other boots whose record counted an unplanned replacement, and the instance ids the
+    # other boots' records name.
+    unplanned: tuple[str, ...] = ()
+    instances: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Replaced:
+    """A machine that changed mid-session: whether a deploy explains it, and the session's count.
+
+    `count` is how many unplanned replacements the session has had, this one
+    included where it is one.
+    """
+
+    how: str
+    planned: bool
+    why: str
+    count: int
+
+    @property
+    def over(self) -> bool:
+        """Whether this replacement is unplanned and passes the session's limit."""
+        return not self.planned and self.count > UNPLANNED_LIMIT
+
+
+def replaced(starts: Starts) -> Replaced | None:
+    """How the machine running today's run changed, or `None` where it did not."""
+    how = _changed(starts)
+    if how is None:
+        return None
+    before = len(starts.unplanned)
+    why = _unplanned(starts)
+    if why is None:
+        return Replaced(how, True, "an instance refresh, a deploy, launched it", before)
+    return Replaced(how, False, why, before + 1)
+
+
+def _unplanned(starts: Starts) -> str | None:
+    """Why the change is no deploy, or `None` where an instance refresh launched this VM."""
+    launch = starts.launch
+    if not starts.other_boots:
+        return "no start record names any machine, so the store lost one and no launch explains it"
+    if launch is None:
+        return "this machine names no launch of its own"
+    if launch.instance is not None and launch.instance in starts.instances:
+        return f"VM {launch.instance} ran this run on an earlier boot, so it rebooted"
+    if launch.cause != LAUNCH_REFRESH or launch.instance is None:
+        return _CAUSES.get(launch.cause, "its launch file names a cause this release does not know")
+    return None
 
 
 def hold_after_unclean_stops(
@@ -286,19 +409,19 @@ def _hold(
     view = journal.view()
     # An empty journal has never traded, so its first run holds nothing.
     traded = view.through.seq != 0
-    changed = _changed(starts)
-    if changed is not None:
+    change = replaced(starts)
+    if change is not None:
         today_run = run_part(mode, today, today)
         raise_(
             MACHINE_CHANGED,
-            _changed_words(mode, deployment, today_run, changed),
+            _changed_words(mode, deployment, today_run, change, traded),
         )
     if not traded:
         say(
             f"{deployment}: account {account} has no journal entry, so this first run holds nothing"
         )
         return ()
-    found = list(_unclean(storage, view, mode, deployment, today, starts, sessions))
+    found = list(_unclean(storage, view, mode, deployment, today, starts, sessions, change))
     if not found:
         return ()
     book = view.book
@@ -336,13 +459,29 @@ def _unclean(
     today: date,
     starts: Starts,
     sessions: SessionTable,
+    change: Replaced | None = None,
 ):
     """Each unclean stop no pause covers yet, newest first.
 
     A pause covers the boot names it holds, or the run's own end, and nothing
-    else. Today's run is judged only where its start records could not be read.
+    else. Today's run is judged only where its start records could not be read,
+    or where this start is an unplanned replacement past the session's limit.
     """
     today_run = run_part(mode, today, today)
+    if change is not None and change.over:
+        covered, _, made = _covered(view, deployment, today_run)
+        if starts.boot not in covered:
+            yield _judged(
+                storage,
+                view,
+                deployment,
+                today_run,
+                f"the machine running {today_run} was replaced mid-session {change.count} times "
+                f"for a cause other than a deploy, past the limit of {UNPLANNED_LIMIT}, and this "
+                f"time {change.why}",
+                boots=(starts.boot,),
+                count=made + 1,
+            )
     if starts.plan_stored and starts.unread is not None:
         _, _, made = _covered(view, deployment, today_run)
         yield _judged(
@@ -577,16 +716,40 @@ def _changed(starts: Starts) -> str | None:
     return "its plan is stored and no start record names any machine"
 
 
-def _changed_words(mode: Mode, deployment: str, run: str, how: str) -> str:
-    """The page that the machine running `run` changed mid-session, which holds nothing.
+def _changed_words(mode: Mode, deployment: str, run: str, change: Replaced, traded: bool) -> str:
+    """The page that the machine running `run` changed mid-session, and whether it holds.
 
     It names no position, quantity or order, because a page leaves the platform
     for a third-party channel, and gives no cancel time, since no step of it
-    cancels. The long-wait page gives the step for a leg that may rest unhedged.
+    cancels. Where the change holds, the hold's own page gives the steps for the
+    book. The long-wait page gives the step for a leg that may rest unhedged.
     """
+    if change.planned:
+        held = (
+            f"{change.why[0].upper()}{change.why[1:]}, so it counts toward no limit. No strategy "
+            "is held. The workers on this machine trade on once it releases them"
+        )
+    elif not change.over:
+        held = (
+            f"It is no deploy: {change.why}. That is unplanned replacement {change.count} of the "
+            f"{UNPLANNED_LIMIT} a session takes before every strategy is held. No strategy is "
+            "held. The workers on this machine trade on once it releases them"
+        )
+    elif traded:
+        held = (
+            f"It is no deploy: {change.why}. That is unplanned replacement {change.count} this "
+            f"session, past the limit of {UNPLANNED_LIMIT}, so every strategy is held. The "
+            "hold's own page, supervisor.unclean-hold, gives the steps to clear it"
+        )
+    else:
+        held = (
+            f"It is no deploy: {change.why}. That is unplanned replacement {change.count} this "
+            f"session, past the limit of {UNPLANNED_LIMIT}, but the account has no journal "
+            "entry, so nothing is held"
+        )
     parts = [
-        f"{deployment}: the machine running {run} changed mid-session: {how}",
-        "No strategy is held. The workers on this machine trade on once it releases them",
+        f"{deployment}: the machine running {run} changed mid-session: {change.how}",
+        held,
         "Replacing or rebooting the VM emptied monitoring's withheld-ping state. So take the "
         "four reads in docs/halts-and-drills.md under `What each reason of a withheld ping asks`",
         "On a replaced VM, a send stage the old VM claimed and never finished reads as alive. "

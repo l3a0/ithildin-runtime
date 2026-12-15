@@ -73,7 +73,6 @@ from ithildinruntime.core import (
     StopState,
     StoredBlob,
     StoreError,
-    SupervisorStart,
     SwitchEntry,
     SwitchUnreadable,
     account_halts_prefix,
@@ -92,6 +91,7 @@ from ithildinruntime.core import (
     read_body,
     read_kill_switch,
     read_result_key,
+    read_start,
     release_pin_key,
     result_key,
     run_caps_prefix,
@@ -866,7 +866,7 @@ def _releases(read: _Reader, account: Account, run: str, keys: list[str]) -> lis
             data = read.get(key, f"run {run}'s supervisor start")
             if isinstance(data, bytes):
                 try:
-                    digests[decode(data, SupervisorStart).release] = None
+                    digests[read_start(data).release] = None
                 except CodecError as error:
                     read.failed(f"supervisor start {key}", error)
     return list(digests)
