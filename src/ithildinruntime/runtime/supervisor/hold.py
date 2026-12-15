@@ -3,9 +3,11 @@
 #33's `## The running match and the strategy halts, for #11` item 3 sets the
 rule. After a stop that left no clean-shutdown record, startup keeps every
 strategy switched off and pages the owner to confirm, or on shadow and paper
-the operator, naming each open position, and journals the stop as a pause. The
-run's stop, `core.RunStop`, is the clean-shutdown record. A run the host's
-timer ended stored none.
+the operator, and journals the stop as a pause. The page sends the reader to
+the broker's site for each position and order, and names none of them, because
+a page leaves the platform for a third-party channel. The run's stop,
+`core.RunStop`, is the clean-shutdown record. A run the host's timer ended
+stored none.
 
 1. **Which runs it checks.** Every earlier run with a plan, walking back one
    day at a time from the day before today, so a weekday market holiday's
@@ -50,18 +52,23 @@ timer ended stored none.
 A machine that changed mid-session holds nothing. That is a start whose
 plan is stored and whose run's start records name another boot and none of
 this one, or a stored plan with no start record of any boot. The hold pages
-under `MACHINE_CHANGED`, giving the steps first and then each open position
-and working order, or that the account has never traded where its journal is
-empty, and writes no halt and no pause. A restart on the same boot records
-itself, so it pages no more.
+under `MACHINE_CHANGED` with its steps, names no position or order, and writes
+no halt and no pause. So it reads no book, and an empty journal pages the same
+way. A restart on the same boot records itself, so it pages no more.
 
 Execution's `Controls.strategy` refuses every new order of a strategy whose
 halts folder holds a firing the release test does not release, at three points
-on the order path, so the halt is what stops the orders. Cancelling a held
-strategy's working orders that add to a position is #306's sort, so until it
-lands the alarm names each one for a person to cancel at the broker. Clearing
-the hold is a journaled `clear`, which `ithildin halt clear` writes once the
-outcome match has run since the hold was written and judged past it.
+on the order path, so the halt is what stops the orders. Nothing on the
+platform cancels a held strategy's working orders that add to a position until
+#306's sort lands. So the hold's page and the outcome match's page tell a
+person to cancel each one at the broker's site before today's cancel cutoff,
+`core.cancel_cutoff`, when the closing auction stops taking cancels. A page
+sent at or after that cutoff says it passed, and tells the person to confirm
+that no working order rests into the next session and cancel any that does.
+`ithildin halt explain`, run on the owner's laptop, lists the journal's book with each
+order's broker id, which the page never names. Clearing the hold is a journaled
+`clear`, which `ithildin halt clear` writes once the outcome match has run
+since the hold was written and judged past it.
 """
 
 from __future__ import annotations
@@ -78,7 +85,6 @@ from ithildinruntime.core import (
     Halt,
     Kind,
     Mode,
-    OrderState,
     Plan,
     ReleaseTest,
     RunStop,
@@ -95,18 +101,21 @@ from ithildinruntime.core import (
     sha256_of,
     strategy_halt_key,
 )
+from ithildinruntime.core.broker_step import site_step
 from ithildinruntime.core.switch import pull_step
-from ithildinruntime.journal import DOUBTFUL, Journal, NumberTaken, PauseEntry, View
+from ithildinruntime.journal import Journal, NumberTaken, PauseEntry, View
 
 from .alarms import HOLD_UNFINISHED, MACHINE_CHANGED, UNCLEAN_HOLD, raised
 from .deadline import cancel_cutoff
 
 __all__ = [
     "CAUSE",
+    "COMPARE_STEP",
     "COMPONENT",
     "HoldFailed",
     "Starts",
     "Unclean",
+    "book_steps",
     "hold_after_unclean_stops",
     "clears_of",
     "who",
@@ -117,6 +126,13 @@ COMPONENT = "supervisor"
 # The kill switch entry a hold check that could not finish tells a person to pull under.
 HOLD_ENTRY = "hold-unfinished"
 CAUSE = "unclean_stop"
+# The page's step for the book, which the page itself never names and `ithildin halt explain`
+# lists on the owner's laptop.
+COMPARE_STEP = (
+    "Compare each position and working order at the broker's site with what "
+    "`ithildin halt explain` lists, and confirm there each order with a cancel sent and each "
+    "order in doubt"
+)
 # How many times a pause is tried again after another writer took its number.
 _TRIES = 3
 # How many keys past its first a halt tries before it gives up, each holding a released firing.
@@ -268,16 +284,15 @@ def _hold(
     say: Callable[[str], None],
 ) -> tuple[Unclean, ...]:
     view = journal.view()
-    # An empty journal has no book to read, so its page names no position and holds nothing.
+    # An empty journal has never traded, so its first run holds nothing.
     traded = view.through.seq != 0
     changed = _changed(starts)
     if changed is not None:
         today_run = run_part(mode, today, today)
-        if traded:
-            lines = _book_lines(view, today, sessions)
-        else:
-            lines = [f"Account {account} has no journal entry, so it has never traded"]
-        raise_(MACHINE_CHANGED, _changed_words(deployment, today_run, changed, lines))
+        raise_(
+            MACHINE_CHANGED,
+            _changed_words(mode, deployment, today_run, changed),
+        )
     if not traded:
         say(
             f"{deployment}: account {account} has no journal entry, so this first run holds nothing"
@@ -309,7 +324,7 @@ def _hold(
         )
     for unclean in reversed(found):
         view = _pause(journal, view, deployment, unclean, names, now)
-        raise_(UNCLEAN_HOLD, _alarm(mode, deployment, unclean, names, view, today, sessions))
+        raise_(UNCLEAN_HOLD, _alarm(mode, deployment, unclean, names, today, sessions, now()))
     return tuple(found)
 
 
@@ -562,11 +577,12 @@ def _changed(starts: Starts) -> str | None:
     return "its plan is stored and no start record names any machine"
 
 
-def _changed_words(deployment: str, run: str, how: str, lines: Sequence[str]) -> str:
+def _changed_words(mode: Mode, deployment: str, run: str, how: str) -> str:
     """The page that the machine running `run` changed mid-session, which holds nothing.
 
-    The steps come before the list of positions and orders, because the pager
-    cuts a long page from its end.
+    It names no position, quantity or order, because a page leaves the platform
+    for a third-party channel, and gives no cancel time, since no step of it
+    cancels. The long-wait page gives the step for a leg that may rest unhedged.
     """
     parts = [
         f"{deployment}: the machine running {run} changed mid-session: {how}",
@@ -578,8 +594,7 @@ def _changed_words(deployment: str, run: str, how: str, lines: Sequence[str]) ->
         "stop. After a reboot of the same VM, this boot takes over a stage the old boot claimed",
         "The long-wait page, execution.claim-wait-long, gives the kill switch's pull for a leg "
         "that may rest unhedged",
-        "Confirm each position and working order at the broker's site",
-        *lines,
+        site_step(mode, "Confirm each position and working order at the broker's site"),
     ]
     return ". ".join(parts)
 
@@ -589,58 +604,55 @@ def _alarm(
     deployment: str,
     unclean: Unclean,
     strategies: Sequence[str],
-    view: View,
     today: date,
     sessions: SessionTable,
+    at: datetime,
 ) -> str:
+    """The hold's page, which names the held strategies and no position, quantity or order."""
     parts = [
         f"{deployment}: {unclean.reason}, so {', '.join(strategies)} stays held and sends "
         "no new order",
-        *_book_lines(view, today, sessions),
+        book_steps(mode, ", ".join(strategies), today, sessions, at),
         who(mode),
     ]
     return ". ".join(parts)
 
 
-def _book_lines(view: View, today: date, sessions: SessionTable) -> list[str]:
-    """Each open position and each order that has not ended, and when a cancel goes out."""
-    # The whole account's, so a contract-suite run's position is named under `suite`.
-    book = view.account_book
-    positions = [
-        f"{strategy} {instrument} {qty:+f}"
-        for strategy, held in sorted(book.positions_by_strategy.items())
-        for instrument, qty in sorted(held.items())
-        if qty
-    ]
-    working = [
-        f"{o.intent.client_order_id} (the broker's {o.broker_order_id})"
-        for o in view.live.values()
-        if o.state not in DOUBTFUL
-        and o.state is not OrderState.CANCEL_SENT
-        and o.broker_order_id is not None
-    ]
-    # A cancel sent and not settled may yet leave the order working, so it is named apart.
-    pending = [
-        f"{o.intent.client_order_id} (the broker's {o.broker_order_id})"
-        for o in view.live.values()
-        if o.state is OrderState.CANCEL_SENT
-    ] + [
-        f"the broker's {row.entry.broker_order_id}, cancelled by its id"
-        for row in view.pending_rows
-    ]
-    doubtful = [o.intent.client_order_id for o in view.live.values() if o.state in DOUBTFUL]
+def book_steps(
+    mode: Mode, strategies: str, today: date, sessions: SessionTable, at: datetime
+) -> str:
+    """A held strategy's steps for its book at the broker's site, as a page gives them.
+
+    `strategies` names the held strategies as the page writes them, and `at` is
+    when the page is sent. The page names no position or order, so the steps
+    send the reader to `ithildin halt explain` for them. Nothing on the platform
+    cancels a held strategy's working orders until #306's sort lands, so the
+    steps give the cancel cutoff, when the closing auction stops taking cancels,
+    as the time to cancel by. A page sent at or after the cutoff says it passed
+    and asks for a check that no working order rests into the next session.
+    On shadow, whose simulated broker has no site, `NO_SITE` stands in for all
+    of it, with no time.
+    """
+    if mode is Mode.SHADOW:
+        return site_step(mode, COMPARE_STEP)
+    listed = "`ithildin halt explain` lists them with their broker ids"
+    cancel = (
+        f"cancel at the broker's site each working order of {strategies} that adds to a "
+        f"position, since nothing on the platform cancels it. {listed}"
+    )
     if today in sessions.sessions:
         cutoff = cancel_cutoff(sessions.session(today).close, sessions)
-        cancel = f"An order to cancel goes out at the broker by {cutoff:%H:%M} UTC today"
+        if at < cutoff:
+            when = f"Before {cutoff:%H:%M} UTC today, the cancel cutoff, {cancel}"
+        else:
+            when = (
+                f"Today's cancel cutoff passed at {cutoff:%H:%M} UTC. Confirm at the broker's "
+                f"site that no working order of {strategies} rests into the next session, and "
+                f"cancel any that does. {listed}"
+            )
     else:
-        cancel = (
-            f"{today.isoformat()} has no session, so nothing trades today, and an order to "
-            "cancel goes out at the broker before the next session opens"
+        when = (
+            f"{today.isoformat()} has no session, so nothing trades today. Before the next "
+            f"session opens, {cancel}"
         )
-    return [
-        f"Open positions: {'; '.join(positions) or 'none'}",
-        f"Working orders: {'; '.join(working) or 'none'}",
-        f"Orders with a cancel sent and not settled: {'; '.join(pending) or 'none'}",
-        f"Orders in doubt, by client order id: {'; '.join(doubtful) or 'none'}",
-        cancel,
-    ]
+    return f"{COMPARE_STEP}. {when}"
