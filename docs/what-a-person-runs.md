@@ -646,12 +646,12 @@ The host's log shipper writes each platform unit's lines from the host's journal
 4. After the next image build, read `aws logs describe-log-streams --log-group-name /aws/imagebuilder/ithildin-<e>-vm --profile ithildin-<e>` and expect a stream from that build. A build whose log is missing there wrote nowhere, and its own result in EC2 Image Builder says why.
 5. After the next VM boots, read the shipper's streams with `aws logs describe-log-streams --log-group-name /ithildin/<e>/host --profile ithildin-<e>`, and expect one for each runtime unit, named `<unit>/<boot id>`. The shipper says its fill, its lag and the lines it ships each second every minute in its own unit's lines, which `journalctl -u ithildin-shipper.service` on the VM shows too.
 
-To stop the shipper at once, as when a line carries a credential the withholding missed, open a Session Manager session on the VM as [Work on shadow's VM](#work-on-shadows-vm) says, and run these two commands. A plain `systemctl stop` would write for up to 20 more seconds while it drains, so it is not used here.
+To stop the shipper at once, as when a line carries a credential the withholding missed, open a Session Manager session on the VM as [Work on shadow's VM](#work-on-shadows-vm) says, and run these two commands. A plain `systemctl stop` would finish the shipper's pass and then read and write what the journal holds, which against a slow store takes minutes, so it is not used here.
 
-1. `sudo systemctl mask --runtime ithildin-shipper.service`, which keeps anything, the morning start included, from starting it again until the VM reboots.
-2. `sudo systemctl kill --signal=SIGKILL ithildin-shipper.service`, which ends it with no further write. Its failure pages, as expected.
+1. `sudo touch /run/ithildin-shipper.stop`, the file the shipper's unit names, which no start passes, its own restart and the morning start included, until the file goes or the VM reboots.
+2. `sudo systemctl kill --signal=SIGKILL ithildin-shipper.service`, which ends it with no further write. systemd tries its restart, which finds the file and starts nothing. A restart that systemd skips pages nothing, so the person who stops it says so to the owner.
 
-The run goes on, since the shipper is no part of it. A reboot clears the mask, so mask it again after one until the fix is deployed, then run `sudo systemctl unmask --runtime ithildin-shipper.service` and `sudo systemctl start ithildin-shipper.service`. Delete the stream that holds the line with `aws logs delete-log-stream --log-group-name /ithildin/<e>/host --log-stream-name <stream> --profile ithildin-<e>`, which only the owner's role may do.
+The run goes on, since the shipper is no part of it. A reboot removes the file, so write it again after one until the fix is deployed, then run `sudo rm /run/ithildin-shipper.stop` and `sudo systemctl start ithildin-shipper.service`. No drill has run these steps yet. The first drill on shadow writes the file, kills the shipper, and expects `systemctl status ithildin-shipper.service` to show it inactive, with its condition unmet, five minutes later. Delete the stream that holds the line with `aws logs delete-log-stream --log-group-name /ithildin/<e>/host --log-stream-name <stream> --profile ithildin-<e>`, which only the owner's role may do.
 
 #### Say who may clear a halt on the account
 

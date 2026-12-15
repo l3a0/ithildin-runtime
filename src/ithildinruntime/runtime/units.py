@@ -135,6 +135,7 @@ __all__ = [
     "HOST_USERS",
     "JOURNAL_SETTINGS",
     "SHIPPER_STOP",
+    "SHIPPER_STOPPED",
     "SHIPPER_WATCHDOG",
     "INSTANCES",
     "INSTANCE_FILE",
@@ -222,8 +223,10 @@ JOURNAL_SETTINGS: Mapping[str, str] = {
 # pauses, 200 seconds, and the report's read of the journal's newest line, 10 seconds.
 SHIPPER_WATCHDOG = 300
 # How long its stop may take before systemd kills it: the pass under way when told to stop,
-# then 20 seconds of draining, then a write bounded as a pass's is, about 490 seconds.
+# then 20 seconds of draining, then one write bounded as a pass's is, 495 seconds.
 SHIPPER_STOP = 600
+# The file that keeps the shipper from starting, in memory, so a reboot removes it.
+SHIPPER_STOPPED = "/run/ithildin-shipper.stop"
 
 # Each capped unit's N: restart N runs, and the crash after it fails the unit. Monitoring's
 # is 2, because each start of it is a new instance whose store outage pages up to 27 times a
@@ -868,6 +871,9 @@ def _shipper_unit(place: Environment) -> str:
         # limit, so the fourth start in a day pages, as the forwarder's does.
         "StartLimitIntervalSec=1d",
         "StartLimitBurst=4",
+        # A person stops it at once by writing this file, which no start or restart passes,
+        # the morning start's included, until the file goes or the VM reboots.
+        f"ConditionPathExists=!{SHIPPER_STOPPED}",
         "",
         "[Service]",
         # It tells systemd it is alive on each pass, so systemd kills a shipper that stopped.

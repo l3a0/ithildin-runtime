@@ -6,6 +6,7 @@ After=network-online.target systemd-journald.service ithildin-credentials.servic
 OnFailure=ithildin-alarm@%n.service
 StartLimitIntervalSec=1d
 StartLimitBurst=4
+ConditionPathExists=!/run/ithildin-shipper.stop
 
 [Service]
 Type=notify

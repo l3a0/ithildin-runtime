@@ -1565,9 +1565,9 @@ JOURNAL_MAX_USE = 2 * 1024**3
 JOURNAL_RETENTION = dt.timedelta(days=7)
 SHIP_LAG_BOUND = dt.timedelta(days=1)
 SHIP_WARN = 0.75
-# The lines a second, over one report's minute, at which planning a shipper of another shape
-# starts, under docs/design.md's rule on log lines. One pass writes up to `BATCH_EVENTS`
-# lines in each of its calls, and nobody has measured a call's time on a VM yet.
+# The lines a second the host's units write to the journal, over one report's minute, at which
+# planning a shipper of another shape starts, under docs/design.md's rule on log lines. It is
+# read from the journal's sequence numbers, so a catch-up after an outage does not reach it.
 SHIP_PLAN_RATE = 1_000.0
 # The first command a page of the shipper's names: its own lines, which say why it is behind.
 SHIP_FIRST = "journalctl -u ithildin-shipper.service"
@@ -1698,7 +1698,9 @@ def _secret_shaped(word: str) -> bool:
     upper = any(c.isupper() for c in rest)
     if upper and any(c.isdigit() for c in rest):
         return True
-    return upper and len(rest) >= SECRET_LONG and any(c.islower() for c in rest)
+    # A store key's `name=value` part is no key, whatever its length.
+    long = len(rest) >= SECRET_LONG and "=" not in rest.rstrip("=")
+    return upper and long and any(c.islower() for c in rest)
 
 
 def withhold_secrets(text: str) -> str:
@@ -1974,6 +1976,8 @@ class Shipper:
         self._started = clock()
         self._reported: dt.datetime | None = None
         self._shipped_then = 0
+        self._ticked = monotonic()
+        self._written_then: tuple[str, int] | None = None
         self.refusal: str | None = None
 
     def cursor(self) -> str | None:
@@ -2077,7 +2081,9 @@ class Shipper:
         Nothing read yet counts from the shipper's start, so a reader that never reads
         reads as behind too.
         """
-        newest = self._newest()
+        return self._unread(now, self._newest())
+
+    def _unread(self, now: dt.datetime, newest: JournalLine | None) -> dt.timedelta:
         if newest is None or newest.cursor == self._last_read:
             return dt.timedelta(0)
         if self._last_read is not None:
@@ -2088,27 +2094,41 @@ class Shipper:
         return max(newest.at - since, dt.timedelta(0))
 
     def report(self) -> None:
-        """Say the fill, the lag, the rate and the counts, and page past `SHIP_WARN`.
+        """Say the fill, the lag, the rates and the counts, and page past `SHIP_WARN` and at
+        `SHIP_PLAN_RATE`.
 
         The fill is read from the journal's files and the reader's place from the
-        journal's newest entry, so a reading that fails reads as full, never as empty.
+        journal's newest entry, so a reading that fails reads as full, never as empty. The
+        lines the units wrote each second come from the journal's sequence numbers, so a
+        shipper slower than the units still sees their rate.
         """
         now = self._clock()
+        tick = self._monotonic()
+        seconds = tick - self._ticked
         try:
             fill = self._usage() / JOURNAL_MAX_USE
         except OSError:
             fill = 1.0
+        newest: JournalLine | None = None
         try:
-            behind = max(self.lag(now), self.unread(now))
+            newest = self._newest()
+            behind = max(self.lag(now), self._unread(now, newest))
             lag = behind / SHIP_LAG_BOUND
         except OSError:
             lag = 1.0
         counts = self.counts
-        seconds = (now - (self._reported or self._started)).total_seconds()
         rate = (counts.shipped - self._shipped_then) / seconds if seconds > 0 else 0.0
+        place = seqnum(newest.cursor) if newest is not None else None
+        then = self._written_then
+        written = (
+            (place[1] - then[1]) / seconds
+            if place and then and place[0] == then[0] and seconds > 0
+            else 0.0
+        )
         self._tell(
             f"fill {fill:.0%} of the journal's {JOURNAL_MAX_USE // 1024**3} GiB, lag "
-            f"{lag:.0%} of its {SHIP_LAG_BOUND.days} day, {rate:.1f} lines a second shipped, "
+            f"{lag:.0%} of its {SHIP_LAG_BOUND.days} day, {written:.1f} lines a second "
+            f"written, {rate:.1f} lines a second shipped, "
             f"{counts.shipped} lines shipped, {counts.rotated} removed by rotation unshipped, "
             f"{counts.unmeasured} gaps not counted, {counts.suppressed} suppressed, "
             f"{counts.refused} refused by the store"
@@ -2123,18 +2143,20 @@ class Shipper:
                     "100% of the size bound journald removes lines the store lacks",
                 )
             )
-        if rate >= SHIP_PLAN_RATE:
+        if written >= SHIP_PLAN_RATE:
             self._tell(
                 alarm_line(
                     "shipper.load",
-                    f"the shipper wrote {rate:.0f} lines a second over the last minute, past "
-                    f"the {SHIP_PLAN_RATE:.0f} at which planning a shipper of another shape "
-                    "starts. A catch-up after the store refused lines reads the same, which "
-                    "the lag in the shipper's last report tells apart",
+                    f"the host's units wrote {written:.0f} lines a second to the journal over "
+                    f"the last minute, past the {SHIP_PLAN_RATE:.0f} at which planning a "
+                    f"shipper of another shape starts. The shipper wrote {rate:.0f} a second "
+                    "to the log store in the same time",
                 )
             )
         self._reported = now
+        self._ticked = tick
         self._shipped_then = counts.shipped
+        self._written_then = place
 
     def step(self, lines: Callable[[float], JournalLine | None]) -> None:
         """One pass: take lines for up to `SHIP_EVERY` seconds, write, report, beat.
@@ -2159,8 +2181,9 @@ class Shipper:
 
     def drain(self, lines: Callable[[float], JournalLine | None]) -> None:
         """Take what the journal holds for up to `DRAIN_SECONDS`, until a second passes with
-        no line or the reader ends, and write it. A reader that ends here is the stop's own
-        end, as when its `journalctl` was told to stop too, so it raises nothing."""
+        no line, the reader ends or a call's worth is held, and write it once. A reader that
+        ends here is the stop's own end, as when its `journalctl` was told to stop too, so it
+        raises nothing."""
         started = self._monotonic()
         while True:
             left = DRAIN_SECONDS - (self._monotonic() - started)
@@ -2174,7 +2197,7 @@ class Shipper:
                 break
             self.take(line)
             if not self.room():
-                self.flush()
+                break
         self.flush()
 
 

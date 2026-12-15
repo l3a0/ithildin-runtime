@@ -372,6 +372,11 @@ def test_the_shippers_unit_is_killed_by_the_watchdog_when_a_pass_stops_and_pages
     # and systemd's default of 5 starts in 10 seconds is never passed 30 seconds apart.
     assert "StartLimitIntervalSec=1d" in rows and "StartLimitBurst=4" in rows
     assert "User=ithildin-shipper" in rows and "Group=ithildin-shipper" in rows
+    # The file a person writes to stop it at once, which the runbook names.
+    assert units.SHIPPER_STOPPED == "/run/ithildin-shipper.stop"
+    assert f"ConditionPathExists=!{units.SHIPPER_STOPPED}" in rows
+    runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    assert f"sudo touch {units.SHIPPER_STOPPED}" in runbook
     # It joins the journal's readers and no other group, such as docker's, which is root's.
     assert [row for row in rows if row.startswith("SupplementaryGroups=")] == [
         "SupplementaryGroups=systemd-journal"
@@ -517,6 +522,12 @@ def test_each_shape_of_credential_is_withheld_and_ordinary_text_is_not() -> None
         "Abcdefghijklmn1",
         "AbcdefghijklmnoP",
         "ThisIsAPlainCamelCaseIdentifier",
+        # A long name in capitals, and a store key whose part holds a capital and no digit.
+        "ITHILDIN_SHIPPER_CREDENTIAL_FILE_PATH_NAME",
+        "forecasts/strategy=TrendFollowingAcrossFuturesMarkets/part.parquet",
+        # Forty capitals with no digit, and one character short of a run withheld with none.
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEFGHIJKLMN",
+        "wJalrXUtnFEMIKqMDENGbPxRfiCYEXAMPLEKEYa",
         "urllib3.exceptions.MaxRetryError: HTTPSConnectionPool(host='api.schwabapi.com')",
         "botocore.exceptions.EndpointConnectionError",
         # The platform's decision times, order ids, store keys and stop records.
@@ -915,7 +926,7 @@ def test_the_journals_newest_line_is_read_from_journalctl() -> None:
 
 
 def test_a_slow_store_leaves_what_it_has_not_written_for_the_next_pass(tmp_path: Path) -> None:
-    clock = iter([0.0, 0.0, provision.FLUSH_BUDGET])
+    clock = iter([0.0, 0.0, 0.0, provision.FLUSH_BUDGET])
     store = Store()
     made, _, _ = shipper(tmp_path, store, monotonic=lambda: next(clock))
     made.take(line(1, unit="ithildin-data@1.service"))
@@ -938,19 +949,12 @@ def test_a_page_of_a_store_that_refuses_names_its_refusal(tmp_path: Path) -> Non
 
 
 def test_the_report_says_how_fast_lines_are_shipped(tmp_path: Path) -> None:
-    times = iter([NOW, NOW + dt.timedelta(seconds=10)])
-    made = provision.Shipper(
-        write=Store().write,
-        state=tmp_path,
-        usage=lambda: 0,
-        newest=lambda: None,
-        clock=lambda: next(times),
-        tell=(told := []).append,
-        notify=lambda state: None,
-    )
+    tick = [0.0]
+    made, told, _ = shipper(tmp_path, Store(), monotonic=lambda: tick[0])
     for n in range(1, 21):
         made.take(line(n))
     assert made.flush()
+    tick[0] = 10.0
     made.report()
     assert "2.0 lines a second shipped" in told[0]
 
@@ -983,7 +987,7 @@ def test_each_write_reads_the_credential_file_again(tmp_path: Path) -> None:
 
 
 def test_the_write_budget_is_checked_before_each_call_within_one_stream(tmp_path: Path) -> None:
-    clock = iter([0.0, 0.0, provision.FLUSH_BUDGET])
+    clock = iter([0.0, 0.0, 0.0, provision.FLUSH_BUDGET])
     store = Store()
     made, _, _ = shipper(tmp_path, store, monotonic=lambda: next(clock))
     big = "x" * provision.EVENT_BYTES
@@ -1021,17 +1025,69 @@ def test_a_call_holds_at_most_put_log_events_count_of_lines(monkeypatch) -> None
 
 @pytest.mark.parametrize(("lines", "pages"), [(59_999, False), (60_000, True)])
 def test_a_rate_at_the_planning_level_pages(tmp_path: Path, lines: int, pages: bool) -> None:
-    times = iter([NOW, NOW + dt.timedelta(seconds=60)])
+    # The units' rate comes from the journal's sequence numbers a minute apart.
+    tick = [0.0]
+    places = iter([line(1, at=NOW), line(1 + lines, at=NOW)])
+    made, told, _ = shipper(
+        tmp_path, Store(), newest=lambda: next(places), monotonic=lambda: tick[0]
+    )
+    for _ in range(2):
+        tick[0] += 60.0
+        made.report()
+    assert provision.SHIP_PLAN_RATE == 1_000
+    assert [alarm.cause for _, alarm in alarms(told)] == (["shipper.load"] if pages else [])
+    assert f"{lines / 60:.1f} lines a second written" in told[-1 if not pages else -2]
+
+
+def test_a_catch_up_after_an_outage_does_not_page_the_rate(tmp_path: Path) -> None:
+    # The shipper writes a backlog fast while the units write little, which is no load.
+    tick = [0.0]
+    made, told, _ = shipper(
+        tmp_path, Store(), newest=lambda: line(5, at=NOW), monotonic=lambda: tick[0]
+    )
+    made.report()
+    made.counts.shipped = 600_000
+    tick[0] = 60.0
+    made.report()
+    assert alarms(told) == []
+    assert "10000.0 lines a second shipped" in told[-1]
+
+
+def test_a_drain_that_finds_a_calls_worth_held_writes_once(tmp_path: Path, monkeypatch) -> None:
+    # A store too slow to have written before the stop leaves a call's worth held, and the
+    # drain then reads nothing more and writes once, so the stop keeps inside its bound.
+    monkeypatch.setattr(provision, "BATCH_EVENTS", 2)
+    calls: list[int] = []
+    store = Store()
+
+    def write(stream, events):
+        calls.append(len(events))
+        return store.write(stream, events)
+
     made = provision.Shipper(
-        write=Store().write,
+        write=write,
         state=tmp_path,
         usage=lambda: 0,
         newest=lambda: None,
-        clock=lambda: next(times),
-        tell=(told := []).append,
+        clock=lambda: NOW,
+        tell=lambda said: None,
         notify=lambda state: None,
     )
-    made.counts.shipped = lines
-    made.report()
-    assert provision.SHIP_PLAN_RATE == 1_000
-    assert [alarm.cause for _, alarm in alarms(told)] == (["shipper.load"] if pages else [])
+    made.take(line(1))
+    took = feed([line(2), line(3), line(4)])
+    made.drain(took)
+    assert calls == [2] and took(0.0) == line(3)
+
+
+def test_a_new_journal_sequence_gives_no_rate(tmp_path: Path) -> None:
+    # Numbers from two sequences cannot be compared, so the minute reads no rate at all.
+    tick = [0.0]
+    places = iter([line(1, at=NOW), line(500_000, at=NOW, sequence="b" * 32)])
+    made, told, _ = shipper(
+        tmp_path, Store(), newest=lambda: next(places), monotonic=lambda: tick[0]
+    )
+    for _ in range(2):
+        tick[0] += 60.0
+        made.report()
+    assert not any(cause == "shipper.load" for cause in (a.cause for _, a in alarms(told)))
+    assert "0.0 lines a second written" in told[-1] or "0.0 lines a second written" in told[-2]
