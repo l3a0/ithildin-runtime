@@ -382,7 +382,8 @@ def test_the_shippers_unit_is_killed_by_the_watchdog_when_a_pass_stops_and_pages
     # Its folder is root's alone, and no path the shipper may write covers it.
     folder = units.SHIPPER_STOPPED.rsplit("/", 1)[0]
     tmpfiles = (ROOT / "host" / "shadow" / "tmpfiles.d" / "ithildin.conf").read_text()
-    assert f"d {folder} 0755 root root -" in tmpfiles.splitlines()
+    (made,) = [row.split() for row in tmpfiles.splitlines() if row.split()[:2] == ["d", folder]]
+    assert made[3:5] == ["root", "root"] and int(made[2], 8) & 0o022 == 0
     writable = [row.split("=", 1)[1] for row in rows if row.startswith("ReadWritePaths=")]
     assert writable and all(
         folder != path and not folder.startswith(path + "/") for path in writable
