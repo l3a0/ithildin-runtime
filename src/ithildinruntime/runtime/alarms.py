@@ -16,6 +16,7 @@ __all__ = [
     "PLAN_UNRUN",
     "SETTING",
     "SHIPPER_BEHIND",
+    "SHIPPER_LOAD",
     "SHIPPER_SUPPRESSED",
     "STRATEGY_UNLOADED",
 ]
@@ -57,6 +58,12 @@ SHIPPER_BEHIND = Kind(
     "shipper.behind",
     _OPERATIONS,
     "The log buffer's fill or the shipping lag passes 75% of its bound",
+    first=_SHIPPER_LINES,
+)
+SHIPPER_LOAD = Kind(
+    "shipper.load",
+    _OPERATIONS,
+    "The host's units write log lines at the rate where planning another log shipper starts",
     first=_SHIPPER_LINES,
 )
 SHIPPER_SUPPRESSED = Kind(

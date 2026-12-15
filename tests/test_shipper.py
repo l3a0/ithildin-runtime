@@ -32,7 +32,7 @@ import pytest
 from ithildinruntime.core import Alarm
 from ithildinruntime.monitoring.ping import SETTLED_AFTER
 from ithildinruntime.runtime import units
-from ithildinruntime.runtime.alarms import SHIPPER_BEHIND, SHIPPER_SUPPRESSED
+from ithildinruntime.runtime.alarms import SHIPPER_BEHIND, SHIPPER_LOAD, SHIPPER_SUPPRESSED
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
 from ithildinruntime.runtime.forwarder import runtime_component
 
@@ -224,7 +224,7 @@ def test_the_lag_pages_at_75_percent_of_the_time_bound_and_not_a_second_below(
     assert [alarm.cause for _, alarm in alarms(told)] == (["shipper.behind"] if pages else [])
 
 
-@pytest.mark.parametrize("kind", ["missing", "empty", "unreadable"])
+@pytest.mark.parametrize("kind", ["missing", "empty", "unreadable", "partly unreadable"])
 def test_a_fill_that_cannot_be_read_reads_as_full_and_pages(tmp_path: Path, kind: str) -> None:
     folder = tmp_path / "journal"
     if kind != "missing":
@@ -232,6 +232,12 @@ def test_a_fill_that_cannot_be_read_reads_as_full_and_pages(tmp_path: Path, kind
     if kind == "unreadable":
         (folder / "machine" / "system.journal").write_bytes(b"x" * 100)
         (folder / "machine").chmod(0)
+    if kind == "partly unreadable":
+        # A readable folder beside an unreadable one would count short, so it fails whole.
+        (folder / "machine" / "system.journal").write_bytes(b"x" * 100)
+        (folder / "other").mkdir()
+        (folder / "other" / "system.journal").write_bytes(b"x" * 100)
+        (folder / "other").chmod(0)
     try:
         with pytest.raises(OSError):
             provision.journal_usage(folder)
@@ -240,8 +246,9 @@ def test_a_fill_that_cannot_be_read_reads_as_full_and_pages(tmp_path: Path, kind
         )
         made.report()
     finally:
-        if kind == "unreadable":
-            (folder / "machine").chmod(0o700)
+        for name in ("machine", "other"):
+            if (folder / name).exists():
+                (folder / name).chmod(0o700)
     assert [alarm.cause for _, alarm in alarms(told)] == ["shipper.behind"]
     assert told[0].startswith("fill 100%")
 
@@ -309,6 +316,7 @@ def test_each_alarm_line_is_the_kind_the_forwarder_pages_and_names_its_runbook_r
     for kind, cause in (
         (SHIPPER_BEHIND, "shipper.behind"),
         (SHIPPER_SUPPRESSED, "shipper.suppressed"),
+        (SHIPPER_LOAD, "shipper.load"),
     ):
         written = provision.alarm_line(f"{cause}:scope", "why")
         component, alarm = Alarm.from_line(written)
@@ -350,12 +358,15 @@ def test_the_shippers_unit_is_killed_by_the_watchdog_when_a_pass_stops_and_pages
     assert f"WatchdogSec={units.SHIPPER_WATCHDOG}s" in rows
     # Past one pass's longest: its reading, its writing, and the call under way then, which
     # for a stream made again is four calls, each tried three times with its pauses.
+    # The report's read of the journal's newest line takes one more call's timeout.
     call = provision.TRIES * provision.TIMEOUT + (provision.TRIES - 1) * provision.PAUSE
-    longest = provision.SHIP_EVERY + provision.FLUSH_BUDGET + 4 * call
+    writing = provision.FLUSH_BUDGET + 4 * call
+    longest = provision.SHIP_EVERY + writing + provision.TIMEOUT
     assert units.SHIPPER_WATCHDOG > longest
-    # A stop drains, then writes within the same bound, before systemd kills it.
-    assert provision.DRAIN_SECONDS + provision.FLUSH_BUDGET + 4 * call < units.SHIPPER_WATCHDOG
-    assert f"TimeoutStopSec={units.SHIPPER_WATCHDOG}s" in rows
+    # A stop finishes the pass under way, drains, then writes within the same bound, before
+    # systemd kills it, and only the shipper is told to stop, so its reader runs on.
+    assert units.SHIPPER_STOP > longest + provision.DRAIN_SECONDS + writing
+    assert f"TimeoutStopSec={units.SHIPPER_STOP}s" in rows and "KillMode=mixed" in rows
     assert "OnFailure=ithildin-alarm@%n.service" in rows and "Restart=always" in rows
     # A restarting unit enters `failed`, which is what pages, only past its start limit,
     # and systemd's default of 5 starts in 10 seconds is never passed 30 seconds apart.
@@ -400,6 +411,8 @@ def test_a_stopped_journal_reader_ends_the_shipper_with_1_so_its_unit_pages(
 
     monkeypatch.setattr(provision, "journal_reader", ended)
     monkeypatch.setattr(provision, "SHIP_STATE", tmp_path)
+    # `ship` sets its own SIGTERM handler, which this test's process must not keep.
+    monkeypatch.setattr(provision.signal, "signal", lambda number, handler: None)
     argv = ["ship", "--log-group", "/ithildin/shadow/host", "--region", "us-east-1"]
     assert provision.main(argv) == 1
     assert "journalctl ended with exit code 1" in capsys.readouterr().out
@@ -414,7 +427,9 @@ def test_a_stopped_journal_reader_ends_the_shipper_with_1_so_its_unit_pages(
             stopped(5.0)
 
 
-def test_a_shipper_told_to_stop_drains_what_the_journal_holds_and_returns(tmp_path: Path) -> None:
+def test_a_shipper_told_to_stop_drains_what_the_journal_holds_and_returns(
+    tmp_path: Path, monkeypatch
+) -> None:
     import threading
 
     stopping = threading.Event()
@@ -429,9 +444,22 @@ def test_a_shipper_told_to_stop_drains_what_the_journal_holds_and_returns(tmp_pa
 
         return lines
 
-    provision.ship("/ithildin/shadow/host", "us-east-1", reader=reader, stopping=stopping)
-    # It read until the journal held nothing more, in waits of at most a second.
+    sent: list[str] = []
+
+    def opener(request, timeout):
+        sent.append(request.get_header("X-amz-target"))
+        return 200, b"{}"
+
+    credential = tmp_path / "credentials"
+    credential.write_text(provision.credential_file(provision.Credential("K", "s", "t", NOW)))
+    monkeypatch.setattr(provision, "SHIP_CREDENTIAL", credential)
+    monkeypatch.setattr(provision, "SHIP_STATE", tmp_path)
+    provision.ship("/ithildin/shadow/host", "us-east-1", opener, reader=reader, stopping=stopping)
+    # It read until the journal held nothing more, in waits of at most a second, then wrote
+    # the line it read and saved its place.
     assert len(took) == 2 and all(wait <= 1.0 for wait in took)
+    assert sent[-1] == "Logs_20140328.PutLogEvents"
+    assert (tmp_path / "cursor").read_text().strip() == cursor(1)
     store = Store()
     made, _, _ = shipper(tmp_path, store)
     made.drain(feed([line(1), line(2)]))
@@ -473,6 +501,11 @@ def test_each_shape_of_credential_is_withheld_and_ordinary_text_is_not() -> None
         *PLANTED,
         # The shortest run withheld: 16 characters with a capital and a digit.
         "Abcdefghijklmno1",
+        # An AWS secret key with no digit, which one in about 780 is, and one around a time.
+        "wJalrXUtnFEMIKqMDENGbPxRfiCYEXAMPLEKEYab",
+        "wJalrXUtnFEMI20261215T12ZK7MDENGbPxRfiCY",
+        # A key written in JSON, whose slashes are escaped.
+        "wJalrXUtnFEMI\\/K7MDENG\\/bPxRfiCYEXAMPLEKEY",
         # A key written in groups, a token's three parts, and a percent-escaped secret.
         "FAKE-Qz7X-w2Fk-9mPa-L3kV-b8Rt",
         "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.Fk3_a-Q9zX_w7-mN2pL_kVb-8Rt",
@@ -484,11 +517,14 @@ def test_each_shape_of_credential_is_withheld_and_ordinary_text_is_not() -> None
         "Abcdefghijklmn1",
         "AbcdefghijklmnoP",
         "ThisIsAPlainCamelCaseIdentifier",
+        "urllib3.exceptions.MaxRetryError: HTTPSConnectionPool(host='api.schwabapi.com')",
+        "botocore.exceptions.EndpointConnectionError",
         # The platform's decision times, order ids, store keys and stop records.
         "decision 20261215T143000Z halted",
         "order ith-mom-20261215T143000Z-01 sent",
         "wrote runs/shadow-1/20261215/20261215T143000Z/risk/result",
         "stops/20261215T143000123456Z-abcd1234.json",
+        "runs/shadow-1/20261215T14Z/plan",
         "sha256:" + "ab" * 32,
         BOOT,
         "ithildin-execution@1.service",
@@ -828,6 +864,32 @@ def test_a_reader_that_stalls_behind_the_journal_reads_as_behind_and_pages(tmp_p
     assert alarms(told) == []
 
 
+def test_a_reader_that_has_read_nothing_counts_from_the_shippers_start(tmp_path: Path) -> None:
+    times = iter([NOW, NOW + dt.timedelta(hours=18)])
+    made = provision.Shipper(
+        write=Store().write,
+        state=tmp_path,
+        usage=lambda: 0,
+        newest=lambda: line(9, at=NOW + dt.timedelta(hours=18)),
+        clock=lambda: next(times),
+        tell=(told := []).append,
+        notify=lambda state: None,
+    )
+    made.report()
+    assert [alarm.cause for _, alarm in alarms(told)] == ["shipper.behind"]
+
+
+def test_a_newest_line_already_passed_reads_as_not_behind(tmp_path: Path) -> None:
+    # The journal's newest line sits behind the last line read, as after the reader passed it.
+    made, told, _ = shipper(
+        tmp_path, Store(), newest=lambda: line(3, at=NOW + dt.timedelta(days=2))
+    )
+    made.take(line(5, at=NOW - dt.timedelta(days=1)))
+    assert made.flush()
+    made.report()
+    assert alarms(told) == []
+
+
 def test_a_newest_line_that_cannot_be_read_reads_as_behind(tmp_path: Path) -> None:
     def broken():
         raise OSError("journalctl ended with exit code 1")
@@ -845,6 +907,9 @@ def test_the_journals_newest_line_is_read_from_journalctl() -> None:
     newest = provision.journal_newest((sys.executable, "-c", script))
     assert newest is not None and newest.cursor == "s=a;i=9"
     assert provision.journal_newest((sys.executable, "-c", "pass")) is None
+    # An entry that is not the journal's JSON reads as a failure, which the report reads as behind.
+    with pytest.raises(OSError):
+        provision.journal_newest((sys.executable, "-c", "print('{')"))
     with pytest.raises(OSError):
         provision.journal_newest(("false",))
 
@@ -915,3 +980,58 @@ def test_each_write_reads_the_credential_file_again(tmp_path: Path) -> None:
         path.write_text(provision.credential_file(provision.Credential(key, "s", "t", NOW)))
         write("s", [{"timestamp": 1, "message": "m"}])
     assert signed[-1] == "SECONDKEY" and "FIRSTKEY" in signed
+
+
+def test_the_write_budget_is_checked_before_each_call_within_one_stream(tmp_path: Path) -> None:
+    clock = iter([0.0, 0.0, provision.FLUSH_BUDGET])
+    store = Store()
+    made, _, _ = shipper(tmp_path, store, monotonic=lambda: next(clock))
+    big = "x" * provision.EVENT_BYTES
+    for n in range(1, 13):
+        made.take(line(n, big))
+    first, *rest = provision.parts(made.pending)
+    assert rest
+    assert not made.flush()
+    # The first call wrote its lines, and the rest wait for the next pass.
+    assert len(store.messages()) == len(first)
+    assert [held.cursor for held in made.pending] == [held.cursor for part in rest for held in part]
+
+
+def test_a_reader_that_ends_during_the_drain_still_has_its_lines_written(tmp_path: Path) -> None:
+    store = Store()
+    made, _, _ = shipper(tmp_path, store)
+    queue = [line(1), line(2)]
+
+    def lines(wait):
+        if queue:
+            return queue.pop(0)
+        raise provision.ShipEnded("journalctl ended with exit code 0")
+
+    made.drain(lines)
+    assert len(store.messages()) == 2 and made.cursor() == cursor(2)
+
+
+def test_a_call_holds_at_most_put_log_events_count_of_lines(monkeypatch) -> None:
+    # Lines this short fill the call's byte limit first, so the count is tried alone.
+    monkeypatch.setattr(provision, "BATCH_BYTES", 10**9)
+    held = [line(n) for n in range(1, provision.BATCH_EVENTS + 2)]
+    assert [len(part) for part in provision.parts(held)] == [provision.BATCH_EVENTS, 1]
+    assert provision.parts([]) == []
+
+
+@pytest.mark.parametrize(("lines", "pages"), [(59_999, False), (60_000, True)])
+def test_a_rate_at_the_planning_level_pages(tmp_path: Path, lines: int, pages: bool) -> None:
+    times = iter([NOW, NOW + dt.timedelta(seconds=60)])
+    made = provision.Shipper(
+        write=Store().write,
+        state=tmp_path,
+        usage=lambda: 0,
+        newest=lambda: None,
+        clock=lambda: next(times),
+        tell=(told := []).append,
+        notify=lambda state: None,
+    )
+    made.counts.shipped = lines
+    made.report()
+    assert provision.SHIP_PLAN_RATE == 1_000
+    assert [alarm.cause for _, alarm in alarms(told)] == (["shipper.load"] if pages else [])

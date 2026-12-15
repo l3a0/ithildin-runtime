@@ -134,6 +134,7 @@ __all__ = [
     "HOST_SCRIPT",
     "HOST_USERS",
     "JOURNAL_SETTINGS",
+    "SHIPPER_STOP",
     "SHIPPER_WATCHDOG",
     "INSTANCES",
     "INSTANCE_FILE",
@@ -216,10 +217,13 @@ JOURNAL_SETTINGS: Mapping[str, str] = {
     "RateLimitBurst": "10000",
 }
 # How long the shipper's pass may go without telling systemd it is alive before systemd
-# kills it: past one pass's longest, five seconds of reading, 30 of writing, and the call
-# under way then, which for a stream made again is four calls, each tried three times with
-# its pauses, 200 seconds. Its stop drains for 20 seconds and then writes in that same time.
+# kills it: past one pass's longest, five seconds of reading, 30 of writing, the call under
+# way then, which for a stream made again is four calls, each tried three times with its
+# pauses, 200 seconds, and the report's read of the journal's newest line, 10 seconds.
 SHIPPER_WATCHDOG = 300
+# How long its stop may take before systemd kills it: the pass under way when told to stop,
+# then 20 seconds of draining, then a write bounded as a pass's is, about 490 seconds.
+SHIPPER_STOP = 600
 
 # Each capped unit's N: restart N runs, and the crash after it fails the unit. Monitoring's
 # is 2, because each start of it is a new instance whose store outage pages up to 27 times a
@@ -871,7 +875,9 @@ def _shipper_unit(place: Environment) -> str:
         "NotifyAccess=main",
         f"WatchdogSec={SHIPPER_WATCHDOG}s",
         "TimeoutAbortSec=10s",
-        f"TimeoutStopSec={SHIPPER_WATCHDOG}s",
+        f"TimeoutStopSec={SHIPPER_STOP}s",
+        # Only the shipper is told to stop, so its journal reader runs on while it drains.
+        "KillMode=mixed",
         "Restart=always",
         "RestartSec=30s",
         "User=ithildin-shipper",

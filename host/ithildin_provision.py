@@ -1565,6 +1565,10 @@ JOURNAL_MAX_USE = 2 * 1024**3
 JOURNAL_RETENTION = dt.timedelta(days=7)
 SHIP_LAG_BOUND = dt.timedelta(days=1)
 SHIP_WARN = 0.75
+# The lines a second, over one report's minute, at which planning a shipper of another shape
+# starts, under docs/design.md's rule on log lines. One pass writes up to `BATCH_EVENTS`
+# lines in each of its calls, and nobody has measured a call's time on a VM yet.
+SHIP_PLAN_RATE = 1_000.0
 # The first command a page of the shipper's names: its own lines, which say why it is behind.
 SHIP_FIRST = "journalctl -u ithildin-shipper.service"
 JOURNAL_FOLDER = Path("/var/log/journal")
@@ -1593,13 +1597,18 @@ DRAIN_SECONDS = 20.0
 # The lines read and not yet written, past which the reader waits, so a store that does not
 # answer leaves the rest in the journal rather than in memory.
 SHIP_QUEUE = BATCH_EVENTS
-# A run of 16 or more characters from base64's and base64url's alphabets, with the `.`, `-`
-# and `%` that join a token's parts, a key written in groups or a percent-escaped secret, that
-# holds a capital and a digit once the platform's own UTC times are set aside: the shape of an
-# AWS key id, an AWS secret key, a session token and a broker's key or secret. A hex digest as
-# Python and AWS write one, a boot id, a unit's name, a word, and a decision time, an order id
-# or a store key the platform writes hold no capital and digit together, so they pass.
-SECRET_SHAPED = re.compile(r"[A-Za-z0-9+/=_.%-]{16,}")
+# A run of 16 or more characters from base64's and base64url's alphabets, with the `-` and
+# `%` of a key written in groups or a percent-escaped secret and the `\` of JSON's escaped
+# slash, that holds a capital and a digit once the platform's own UTC times are set aside, or
+# that runs 40 or more and holds both cases: the shape of an AWS key id, an AWS secret key,
+# which one time in about 780 holds no digit, a session token and a broker's key or secret.
+# A token's dotted parts are each such a run. A hex digest as Python and AWS write one, a
+# boot id, a unit's name, a word, a dotted name such as `urllib3.exceptions.MaxRetryError`,
+# and a decision time, an order id or a store key the platform writes pass. A shorter
+# credential with no capital or no digit passes too, which is the price of withholding by
+# shape.
+SECRET_SHAPED = re.compile(r"[A-Za-z0-9+/=_%\\-]{16,}")
+SECRET_LONG = 40
 # The compact UTC times core/keys.py writes, to the second or the microsecond, or to the hour.
 PLATFORM_TIME = re.compile(r"\d{8}T\d{2}(?:\d{4}(?:\d{6})?)?Z")
 WITHHELD = "[withheld: shaped like a credential]"
@@ -1610,6 +1619,9 @@ SHIP_SECTION = "Alarms on operations"
 SHIP_ROWS = {
     "shipper.behind": "The log buffer's fill or the shipping lag passes 75% of its bound",
     "shipper.suppressed": "The host's journal suppressed lines of a runtime unit",
+    "shipper.load": (
+        "The host's units write log lines at the rate where planning another log shipper starts"
+    ),
 }
 
 
@@ -1683,7 +1695,10 @@ def rotated_past(previous: str | None, cursor: str) -> int | None:
 
 def _secret_shaped(word: str) -> bool:
     rest = PLATFORM_TIME.sub("", word)
-    return any(c.isupper() for c in rest) and any(c.isdigit() for c in rest)
+    upper = any(c.isupper() for c in rest)
+    if upper and any(c.isdigit() for c in rest):
+        return True
+    return upper and len(rest) >= SECRET_LONG and any(c.islower() for c in rest)
 
 
 def withhold_secrets(text: str) -> str:
@@ -1867,18 +1882,32 @@ def refused_events(answer: bytes, count: int) -> int:
     return len(refused)
 
 
-def batches(lines: list[JournalLine]) -> dict[str, list[dict[str, object]]]:
-    """Each stream's events in the order of their time, which PutLogEvents asks for."""
-    streams: dict[str, list[dict[str, object]]] = {}
+def _size(event: Mapping[str, object]) -> int:
+    return len(str(event["message"]).encode()) + 26
+
+
+def held_streams(lines: list[JournalLine]) -> dict[str, list[JournalLine]]:
+    """Each stream's lines in the order of their time, which PutLogEvents asks for."""
+    streams: dict[str, list[JournalLine]] = {}
     for line in lines:
-        streams.setdefault(stream_of(line), []).append(ship_event(line))
-    for events in streams.values():
-        events.sort(key=lambda event: event["timestamp"])  # type: ignore[arg-type,return-value]
+        streams.setdefault(stream_of(line), []).append(line)
+    for held in streams.values():
+        held.sort(key=lambda line: line.at)
     return streams
 
 
-def _size(event: Mapping[str, object]) -> int:
-    return len(str(event["message"]).encode()) + 26
+def parts(held: list[JournalLine]) -> list[list[JournalLine]]:
+    """`held` cut into PutLogEvents calls, each within `BATCH_EVENTS` and `BATCH_BYTES`."""
+    cut: list[list[JournalLine]] = [[]]
+    size = 0
+    for line in held:
+        grows = _size(ship_event(line))
+        if cut[-1] and (size + grows > BATCH_BYTES or len(cut[-1]) >= BATCH_EVENTS):
+            cut.append([])
+            size = 0
+        cut[-1].append(line)
+        size += grows
+    return cut if cut[-1] else []
 
 
 @dataclass
@@ -2018,27 +2047,20 @@ class Shipper:
         keeping what is left for the next pass. True where all was written.
         """
         began = self._monotonic()
-        for stream, events in batches(self.pending).items():
-            if self._monotonic() - began >= FLUSH_BUDGET:
-                return False
-            sent: list[list[dict[str, object]]] = [[]]
-            size = 0
-            for event in events:
-                if size + _size(event) > BATCH_BYTES and sent[-1]:
-                    sent.append([])
-                    size = 0
-                sent[-1].append(event)
-                size += _size(event)
-            try:
-                for part in sent:
-                    self.counts.refused += self._write(stream, part)
-                    self.counts.shipped += len(part)
-            except Failed as error:
-                self.refusal = error.args[0]
-                self._tell(f"no line written to the log store: {self.refusal}")
-                return False
-            self.refusal = None
-            self.pending = [line for line in self.pending if stream_of(line) != stream]
+        for stream, held in held_streams(self.pending).items():
+            for part in parts(held):
+                if self._monotonic() - began >= FLUSH_BUDGET:
+                    return False
+                try:
+                    self.counts.refused += self._write(stream, [ship_event(x) for x in part])
+                except Failed as error:
+                    self.refusal = error.args[0]
+                    self._tell(f"no line written to the log store: {self.refusal}")
+                    return False
+                self.refusal = None
+                self.counts.shipped += len(part)
+                written = {id(line) for line in part}
+                self.pending = [line for line in self.pending if id(line) not in written]
         if self._last_read is not None and self._last_read != self._saved:
             self._save(self._last_read)
         return True
@@ -2101,6 +2123,16 @@ class Shipper:
                     "100% of the size bound journald removes lines the store lacks",
                 )
             )
+        if rate >= SHIP_PLAN_RATE:
+            self._tell(
+                alarm_line(
+                    "shipper.load",
+                    f"the shipper wrote {rate:.0f} lines a second over the last minute, past "
+                    f"the {SHIP_PLAN_RATE:.0f} at which planning a shipper of another shape "
+                    "starts. A catch-up after the store refused lines reads the same, which "
+                    "the lag in the shipper's last report tells apart",
+                )
+            )
         self._reported = now
         self._shipped_then = counts.shipped
 
@@ -2126,13 +2158,18 @@ class Shipper:
         self._notify(b"WATCHDOG=1")
 
     def drain(self, lines: Callable[[float], JournalLine | None]) -> None:
-        """Take what the journal holds for up to `DRAIN_SECONDS`, and write it once."""
+        """Take what the journal holds for up to `DRAIN_SECONDS`, until a second passes with
+        no line or the reader ends, and write it. A reader that ends here is the stop's own
+        end, as when its `journalctl` was told to stop too, so it raises nothing."""
         started = self._monotonic()
         while True:
             left = DRAIN_SECONDS - (self._monotonic() - started)
             if left <= 0:
                 break
-            line = lines(min(left, 1.0))
+            try:
+                line = lines(min(left, 1.0))
+            except ShipEnded:
+                break
             if line is None:
                 break
             self.take(line)
@@ -2213,7 +2250,7 @@ def ship(
     if not re.fullmatch(r"[a-z]{2}-[a-z]+-[0-9]", region):
         raise Failed("ship takes --region, the environment's region")
     logs = Logs(Aws(region, Credential("", "", "", dt.datetime.now(dt.UTC)), opener=opener), group)
-    shipper = Shipper(write=ship_writer(logs))
+    shipper = Shipper(write=ship_writer(logs, SHIP_CREDENTIAL), state=SHIP_STATE)
     lines = (reader or journal_reader)(shipper.cursor())
     if stopping is None:
         stopping = threading.Event()
