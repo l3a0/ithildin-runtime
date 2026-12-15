@@ -464,14 +464,21 @@ def a_pin_step_that_does_not_pass_pages_once(push: PushServer) -> None:
         f"ithildin ci: {pin} failed and stays down"
     ] or any(start in p["title"] for p in got):
         raise CheckFailed(f"a pin step that failed paged {got}")
-    # The stop cancels a pin step still waiting: the stop's doing, which pages nothing.
+    # The stop cancels a pin job still waiting on a unit it requires: the stop's doing,
+    # which pages nothing. A stop that ends a pin step's own running process is not this
+    # case: systemd reads that as a failure by signal, and the pin step's handler pages.
+    DRILL_UNIT.write_text("[Service]\nType=oneshot\nExecStart=/bin/sleep 300\n")
     PIN_DROP_IN.parent.mkdir(parents=True, exist_ok=True)
-    PIN_DROP_IN.write_text("[Service]\nExecStartPre=/bin/sleep 300\n")
+    PIN_DROP_IN.write_text(f"[Unit]\nRequires={DRILL_UNIT.name}\nAfter={DRILL_UNIT.name}\n")
     sh("systemctl", "daemon-reload")
     before = len(push.pages)
     try:
         sh("systemctl", "start", "--no-block", start)
-        wait("the pin step to wait", lambda: state(pin)["ActiveState"] == "activating", 60)
+        wait(
+            "the pin step's job to wait",
+            lambda: state(DRILL_UNIT.name)["ActiveState"] == "activating",
+            60,
+        )
         sh("systemctl", "start", "ithildin-stop.service", check=False)
         wait("the start to end", lambda: state(start)["ActiveState"] in ("inactive", "failed"), 120)
         if state(start)["Result"] != "success":
@@ -480,7 +487,9 @@ def a_pin_step_that_does_not_pass_pages_once(push: PushServer) -> None:
         if push.pages[before:]:
             raise CheckFailed(f"the stop's cancel paged: {push.pages[before:]}")
     finally:
+        sh("systemctl", "stop", DRILL_UNIT.name, check=False)
         PIN_DROP_IN.unlink(missing_ok=True)
+        DRILL_UNIT.unlink(missing_ok=True)
         sh("systemctl", "daemon-reload")
         sh("systemctl", "reset-failed", "ithildin-*", check=False)
     say("0. a pin step held back, failed or cancelled by the stop pages once, through its unit")
