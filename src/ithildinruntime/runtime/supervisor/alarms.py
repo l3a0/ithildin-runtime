@@ -16,6 +16,7 @@ from ithildinruntime.core import EXPLAIN, STATUS, Alarm, Clears, Kind
 __all__ = [
     "HALT_STANDS",
     "HOLD_UNFINISHED",
+    "LAUNCH_UNREAD",
     "MACHINE_CHANGED",
     "MATCH_STOPPED",
     "OUTCOME_MISMATCH",
@@ -61,10 +62,14 @@ UNCLEAN_HOLD = Kind(
     EXPLAIN,
     Clears.BY_MODE,
 )
-# A start on another boot mid-session, which pages and holds nothing, as `hold` says.
+# A start on another boot mid-session, which pages, and holds past the session's limit of
+# unplanned replacements, as `hold` says.
 MACHINE_CHANGED = Kind(
     "supervisor.machine-changed", _SUPERVISOR, "A machine that changed mid-session"
 )
+# A boot's first start whose VM's launch could not be read, so a change of machine counts as
+# unplanned. It pages before the first replacement rather than at the second.
+LAUNCH_UNREAD = Kind("supervisor.launch-unread", _SUPERVISOR, "A VM whose launch could not be read")
 PLAN_UNSTORED = Kind("supervisor.plan-unstored", _SUPERVISOR, "A plan that could not be stored")
 RELEASE_UNWRITTEN = Kind(
     "supervisor.release-unwritten", _SUPERVISOR, "A release file that could not be written"

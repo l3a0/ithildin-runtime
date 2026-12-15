@@ -472,6 +472,32 @@ def test_no_activity_naming_this_vms_launch_hands_the_supervisor_unfound(tmp_pat
     assert len(fake.pages) == provision.LAUNCH_PAGES
 
 
+def test_one_page_with_no_launch_of_this_vm_is_read_once(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    fake = Fake()
+    fake.activities = [[("Launching a new EC2 instance: i-0bbbbbbbbbbbbbbbb", REFRESHED)]]
+    provision.write_settings(MACHINE, aws(fake), USERS, root, instance=INSTANCE)
+    assert launch_file(root) == f"{INSTANCE}\nunfound\n"
+    assert len(fake.pages) == 1
+
+
+def test_the_refresh_cause_is_matched_whatever_its_case(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    fake = Fake()
+    fake.activities = [
+        [
+            (
+                LAUNCHED,
+                REFRESHED.replace(
+                    "in response to an instance refresh", "In Response To An Instance Refresh"
+                ),
+            )
+        ]
+    ]
+    provision.write_settings(MACHINE, aws(fake), USERS, root, instance=INSTANCE)
+    assert launch_file(root) == f"{INSTANCE}\nrefresh\n"
+
+
 @pytest.mark.parametrize("status", [403, 503])
 def test_a_read_that_fails_hands_the_supervisor_unread_and_the_step_goes_on(
     tmp_path: Path, status: int

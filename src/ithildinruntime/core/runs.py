@@ -3,7 +3,7 @@
 docs/architecture/08-crosscutting-concepts.md's `#### What an output file
 holds` gives every blob stored at a key of its own a `format` of its own, so a
 reader can tell one release's record from another's. Each record here is at
-format 1.
+format 1, except `SupervisorStart`, which is at `SUPERVISOR_START_FORMAT`.
 
 1. **`RunStop`** is the run's clean-shutdown record, at `run_stop_key`. A run
    with no stop ended some other way, and the next start holds its strategies.
@@ -257,15 +257,25 @@ def read_start(data: bytes) -> SupervisorStart:
     """A supervisor start record of either format, refusing bytes that are neither.
 
     A format 1 record reads with no instance and no launch, so it never counts
-    toward the session's unplanned replacements.
+    toward the session's unplanned replacements. A record whose format does not
+    match what it holds, or whose launch is a word this release does not know,
+    is refused, so a caller holds rather than reading it as a deploy.
     """
     try:
-        return decode(data, SupervisorStart)
+        record = decode(data, SupervisorStart)
     except CodecError:
         old = decode(data, _SupervisorStartBefore744)
-        return SupervisorStart(
+        record = SupervisorStart(
             old.format, old.deployment, old.run, old.boot, old.count, old.release, old.started_at
         )
+    if record.format == RUN_RECORD_FORMAT:
+        if record.instance is not None or record.launch is not None:
+            raise CodecError("a supervisor start of format 1 names no instance and no launch")
+    elif record.format != SUPERVISOR_START_FORMAT:
+        raise CodecError(f"a supervisor start of format {record.format} is not one this reads")
+    if record.launch not in (None, LAUNCH_REFRESH, LAUNCH_UNPLANNED):
+        raise CodecError(f"a supervisor start's launch {record.launch!r} is not one this reads")
+    return record
 
 
 @dataclass(frozen=True)

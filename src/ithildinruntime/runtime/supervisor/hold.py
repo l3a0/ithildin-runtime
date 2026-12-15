@@ -139,6 +139,7 @@ __all__ = [
     "book_steps",
     "hold_after_unclean_stops",
     "clears_of",
+    "launch_unread",
     "read_launch",
     "replaced",
     "who",
@@ -232,6 +233,14 @@ def read_launch(path: Path) -> Launch:
     if len(lines) != 3 or lines[2] or not _INSTANCE.fullmatch(lines[0]):
         return Launch(None, "unreadable")
     return Launch(lines[0], lines[1])
+
+
+def launch_unread(launch: Launch | None) -> str | None:
+    """Why the provisioning step could not tell why this VM was launched, or `None` where it
+    could, a refresh or another cause, or where nothing hands the supervisor a launch."""
+    if launch is None or launch.cause in (LAUNCH_REFRESH, "other"):
+        return None
+    return _CAUSES.get(launch.cause, "its launch file names a cause this release does not know")
 
 
 @dataclass(frozen=True)

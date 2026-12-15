@@ -875,6 +875,27 @@ def test_the_supervisors_command_wires_its_environment(tmp_path: Path, boot: Pat
     assert made._ready._deployment == "shadow"
 
 
+def test_the_supervisor_on_a_vm_reads_its_launch_file(
+    tmp_path: Path, boot: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#744: the VM's supervisor reads why its VM was launched, and one machine reads none."""
+    import threading
+    from datetime import UTC, datetime
+
+    from ithildinruntime.runtime.supervisor.hold import Launch
+
+    launch = tmp_path / "launch"
+    launch.write_text("i-0123456789abcdef0\nrefresh\n")
+    monkeypatch.setattr(entry, "LAUNCH", launch)
+    settings = _settings_of(tmp_path, boot)
+    timer = FixedTimer(datetime(2026, 11, 30, 14, 0, tzinfo=UTC))
+    made = entry.supervisor_for(settings, threading.Event(), clients=StandInClients(), timer=timer)
+    assert made._launch == Launch("i-0123456789abcdef0", "refresh")
+    launch.unlink()
+    made = entry.supervisor_for(settings, threading.Event(), clients=StandInClients(), timer=timer)
+    assert made._launch == Launch(None, "missing")
+
+
 def _settings_in(tmp_path: Path, boot: Path, name: str):
     """Settings for the release table's environment `name`, on AWS or on one machine."""
     import dataclasses
@@ -1088,6 +1109,8 @@ def test_the_supervisor_on_one_machine_writes_to_the_folder_and_reports_no_ready
     timer = FixedTimer(datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
     made = entry.supervisor_for(settings, threading.Event(), timer=timer)
     assert isinstance(made._store, FolderStore) and made._store._root == tmp_path / "store"
+    # One machine has no Auto Scaling group, so nothing hands its supervisor a launch.
+    assert made._launch is None
     assert made._ready is entry._no_ready and made._ready() is None
     assert made._release == "sha256:pinned"
 

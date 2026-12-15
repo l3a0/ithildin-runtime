@@ -179,7 +179,11 @@ PULL_TIMEOUT = 240
 FIREWALL_TIMEOUT = 40
 
 # Why Auto Scaling launched this VM: words its scaling activity's cause holds on a launch by an
-# instance refresh, as the owner read them in shadow's group, and how far back the read looks.
+# instance refresh, as #744 records them from shadow's group, and how far back the read looks.
+# AWS's API reference shows no refresh cause, so any other wording reads as unplanned. A refusal,
+# a throttled answer included, is not tried again and reads as `unread`, which also counts as
+# unplanned: the price is that a throttled read during a deploy spends the session's one
+# unplanned replacement, and the supervisor's `supervisor.launch-unread` page says so at once.
 REFRESH_CAUSE = "in response to an instance refresh"
 LAUNCH_RECORDS = 100
 LAUNCH_PAGES = 5

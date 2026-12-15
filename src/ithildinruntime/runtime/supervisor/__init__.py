@@ -151,6 +151,7 @@ from ithildinruntime.runtime.loop import Table
 from .alarms import (
     CANCEL_UNSETTLED,
     HALT_STANDS,
+    LAUNCH_UNREAD,
     MATCH_STOPPED,
     PLAN_UNSTORED,
     RELEASE_UNWRITTEN,
@@ -183,6 +184,7 @@ from .hold import (
     Unclean,
     clears_of,
     hold_after_unclean_stops,
+    launch_unread,
     replaced,
     who,
     write_halts,
@@ -364,6 +366,16 @@ class Supervisor:
                 STARTS_UNREAD,
                 f"{self._deployment}: the start records of {run} could not be read: {_said(error)}",
             )
+        unread_launch = launch_unread(self._launch)
+        if unread_launch is not None and not starts.this_boot:
+            self._raise(
+                LAUNCH_UNREAD,
+                f"{self._deployment}: this VM cannot tell a deploy from an unplanned replacement, "
+                f"because {unread_launch}. Until it can, a change of machine in this session "
+                f"counts as unplanned, and the second holds every strategy, a deploy included. "
+                "Read `journalctl -u ithildin-settings` on the VM for the refusal's code, and "
+                "check that the VM's role holds the statement `ReadWhyItsGroupLaunchedIt`",
+            )
         found: tuple[Unclean, ...] = ()
         standing: list[str] = []
         if self._trading:
@@ -532,6 +544,8 @@ class Supervisor:
             if boot == self._boot:
                 continue
             record = read_start(self._storage.read_blob(key))
+            if (record.deployment, record.run, record.boot) != (self._deployment, run, boot):
+                raise CodecError(f"{key} holds the start of {record.run} on boot {record.boot}")
             if record.launch == LAUNCH_UNPLANNED:
                 unplanned.add(boot)
             if record.instance is not None:

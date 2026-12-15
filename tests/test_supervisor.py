@@ -38,6 +38,7 @@ from ithildinruntime.core import (
     BlobHeader,
     BlobRef,
     Clears,
+    CodecError,
     DecisionResult,
     Halt,
     HaltRecord,
@@ -147,6 +148,7 @@ from tests.support.journals import (
     rejected,
     route,
 )
+from tests.support.starts import format_one
 
 SESSIONS = load_sessions()
 DEPLOYMENT = "paper"
@@ -2185,9 +2187,15 @@ def test_a_reboot_of_a_vm_that_ran_the_run_is_unplanned_whatever_its_launch(
 
 
 def test_a_start_record_written_before_744_reads_and_counts_nothing(world: World) -> None:
+    """The bytes a release before #744 wrote, with no instance and no launch key at all."""
     _a_session_on(world)
-    _start_on(world, "boot-old")
-    _start_on(world, "boot-mid")
+    run = TODAY.isoformat()
+    for boot in ("boot-old", "boot-mid"):
+        record = SupervisorStart(RUN_RECORD_FORMAT, DEPLOYMENT, run, boot, 1, RELEASE, OPEN)
+        data = format_one(record)
+        assert b"instance" not in data and b"launch" not in data
+        assert read_start(data) == record
+        world.put(supervisor_start_key(DEPLOYMENT, run, boot, 1), data)
     world.supervisor(boot="boot-new", launch=Launch(_instance("x"), "other")).run(TODAY)
     assert _today_held(world) == []
     old = read_start(world.blob(supervisor_start_key(DEPLOYMENT, TODAY.isoformat(), "boot-old", 1)))
@@ -2205,6 +2213,100 @@ def test_another_boots_record_that_cannot_be_read_holds_every_strategy(world: Wo
 
 
 @pytest.mark.parametrize(
+    "record",
+    [
+        # Format 1 naming a launch, a format this release does not know, and a launch word it
+        # does not know: each would otherwise read as a boot that counts nothing.
+        b'{"boot":"boot-old","count":1,"deployment":"%s","format":1,"instance":"i-0aaaaaaaaaaaaaaaa",'
+        b'"launch":"unplanned","release":"%s","run":"%s","started_at":"%s"}',
+        b'{"boot":"boot-old","count":1,"deployment":"%s","format":7,"instance":null,'
+        b'"launch":null,"release":"%s","run":"%s","started_at":"%s"}',
+        b'{"boot":"boot-old","count":1,"deployment":"%s","format":2,"instance":null,'
+        b'"launch":"refreshed","release":"%s","run":"%s","started_at":"%s"}',
+    ],
+)
+def test_a_start_record_of_no_form_this_reads_holds_every_strategy(
+    world: World, record: bytes
+) -> None:
+    good = encode(
+        SupervisorStart(
+            SUPERVISOR_START_FORMAT, DEPLOYMENT, TODAY.isoformat(), "boot-old", 1, RELEASE, OPEN
+        )
+    )
+    started = json.loads(good)["started_at"]
+    data = record % (
+        DEPLOYMENT.encode(),
+        RELEASE.encode(),
+        TODAY.isoformat().encode(),
+        started.encode(),
+    )
+    with pytest.raises(CodecError):
+        read_start(data)
+    _a_session_on(world)
+    world.put(supervisor_start_key(DEPLOYMENT, TODAY.isoformat(), "boot-old", 1), data)
+    world.supervisor(boot="boot-new").run(TODAY)
+    assert world.held()
+    assert any(a.cause.startswith("supervisor.starts-unread") for a in world.raised())
+
+
+def test_a_start_record_at_another_boots_key_holds_every_strategy(world: World) -> None:
+    _a_session_on(world)
+    record = SupervisorStart(
+        SUPERVISOR_START_FORMAT,
+        DEPLOYMENT,
+        TODAY.isoformat(),
+        "boot-x",
+        1,
+        RELEASE,
+        OPEN,
+        instance=_instance("boot-x"),
+        launch=LAUNCH_UNPLANNED,
+    )
+    world.put(supervisor_start_key(DEPLOYMENT, TODAY.isoformat(), "boot-old", 1), encode(record))
+    world.supervisor(boot="boot-new").run(TODAY)
+    assert world.held()
+    assert any(a.cause.startswith("supervisor.starts-unread") for a in world.raised())
+
+
+def _launch_pages(world: World) -> list[str]:
+    return [a.reason for a in world.raised() if a.cause.startswith("supervisor.launch-unread")]
+
+
+@pytest.mark.parametrize(
+    ("cause", "why"),
+    [
+        ("unread", "could not read the group's scaling activities"),
+        ("unfound", "name no launch of it"),
+        ("missing", "no launch file was handed to the supervisor"),
+        ("unreadable", "its launch file could not be read"),
+        ("sideways", "a cause this release does not know"),
+    ],
+)
+def test_a_launch_that_could_not_be_read_pages_once_a_boot(
+    world: World, cause: str, why: str
+) -> None:
+    world.opened()
+    world.ran()
+    launch = Launch(_instance("boot-a"), cause)
+    world.supervisor(boot="boot-a", launch=launch).run(TODAY)
+    (page,) = _launch_pages(world)
+    assert why in page and "ReadWhyItsGroupLaunchedIt" in page
+    assert "journalctl -u ithildin-settings" in page
+    # A restart on the same boot pages no more.
+    (world.root / run_stop_key(DEPLOYMENT, TODAY.isoformat())).unlink(missing_ok=True)
+    world.supervisor(boot="boot-a", launch=launch).run(TODAY)
+    assert len(_launch_pages(world)) == 1
+
+
+@pytest.mark.parametrize("launch", [None, Launch("i-0aaaaaaaaaaaaaaaa", "other")])
+def test_a_launch_read_or_handed_none_pages_nothing(world: World, launch: Launch | None) -> None:
+    world.opened()
+    world.ran()
+    world.supervisor(boot="boot-a", launch=launch).run(TODAY)
+    assert _launch_pages(world) == []
+
+
+@pytest.mark.parametrize(
     ("text", "launch"),
     [
         ("i-0123456789abcdef0\nrefresh\n", Launch("i-0123456789abcdef0", LAUNCH_REFRESH)),
@@ -2212,6 +2314,10 @@ def test_another_boots_record_that_cannot_be_read_holds_every_strategy(world: Wo
         ("i-0123456789abcdef0\nrefresh", Launch(None, "unreadable")),
         ("i-0123456789abcdef0\nrefresh\nmore\n", Launch(None, "unreadable")),
         ("i-0123456789abcdef0\nrefresh\nmore", Launch(None, "unreadable")),
+        # EC2's ids are 8 or 17 hex digits, so one shorter or longer is no id.
+        ("i-0123456\nrefresh\n", Launch(None, "unreadable")),
+        ("i-01234567\nrefresh\n", Launch("i-01234567", LAUNCH_REFRESH)),
+        ("i-0123456789abcdef01\nrefresh\n", Launch(None, "unreadable")),
         ("i-0; touch x\nrefresh\n", Launch(None, "unreadable")),
         ("", Launch(None, "unreadable")),
     ],
