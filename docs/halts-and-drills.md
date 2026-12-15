@@ -728,7 +728,7 @@ its own quotes. On live, where every cause holds, each writes a hold under the c
 The next decision acts once its own quotes pass and a person has cleared any hold.
 Until then no strategy exit goes out. On shadow and paper the owner waits for the quotes to pass
 and for a person to clear any hold, with no trade by hand, so nothing bounds the loss until then.
-On live nobody trades it by hand either, and the act is a person's closing order sent through the risk gate, which [#738](https://github.com/l3a0/ithildin-runtime/issues/738) builds before the Live step. [#738](https://github.com/l3a0/ithildin-runtime/issues/738) also settles whether this halt, and any hold it leaves, stops that order.
+On live nobody trades the position by hand either, and the act is a person's closing order sent through the risk gate, which [#738](https://github.com/l3a0/ithildin-runtime/issues/738) builds before the Live step. [#738](https://github.com/l3a0/ithildin-runtime/issues/738) also settles whether this halt, and any hold it leaves, stops that order.
 
 ### How a drill counts toward a gate
 
