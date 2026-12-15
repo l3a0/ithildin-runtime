@@ -593,8 +593,8 @@ def test_a_dropped_outcome_halts_that_strategy_alone_and_pages(case: Case) -> No
     for said in (CHAN, AT.isoformat(), f"entry {DECIDED}", dropped.client_order_id):
         assert said in page.reason
     assert "each strategy no mismatch halts trades on" in page.reason
-    assert "Working orders that add to a position" in page.reason
-    assert f"{dropped.client_order_id} (the broker's b1)" in page.reason
+    assert "cancel there each working order of it that adds to a position" in page.reason
+    assert "the broker's b1" not in page.reason
     assert "The operator clears it" in page.reason
     [record] = case.records()
     assert record.unmatched == 1
@@ -613,16 +613,16 @@ def test_a_mismatchs_page_names_no_site_on_shadow_for_the_working_orders(
     case.at = AT + timedelta(hours=1)
     case.match(mode=mode).run()
     [page] = case.raised
-    orders = f"{dropped.client_order_id} (the broker's b1)"
+    step = (
+        f"Confirm each position of {CHAN} at the broker's site, and cancel there each working "
+        "order of it that adds to a position"
+    )
+    assert "the broker's b1" not in page.reason
     if mode is Mode.SHADOW:
-        shown = NO_SITE[0].upper() + NO_SITE[1:]
-        assert f"Working orders that add to a position: {orders}. {shown}" in page.reason
-        assert "for a person to cancel at the broker" not in page.reason
+        assert NO_SITE[0].upper() + NO_SITE[1:] in page.reason
+        assert step not in page.reason
     else:
-        said = (
-            f"Working orders that add to a position, for a person to cancel at the broker: {orders}"
-        )
-        assert said in page.reason
+        assert step in page.reason
         assert NO_SITE[1:] not in page.reason
 
 
@@ -775,30 +775,53 @@ def test_a_file_that_hashes_right_and_does_not_decode_is_unmatched(case: Case) -
     assert len(case.halts()) == 1 and "is no target file" in case.raised[0].reason
 
 
-def test_the_page_names_only_the_working_orders_that_add_to_a_position() -> None:
-    # Held long 5 shares of GLD from an earlier decision, with a working buy that adds and a
-    # working sell that reduces, both of today's dropped request.
+def test_the_page_names_no_position_quantity_or_order() -> None:
+    """#745: a page leaves the platform, so the mismatch's page sends the reader to the broker.
+
+    An earlier decision left a position, a working order that adds to it, a cancel sent and
+    not settled, and an order in doubt. Today's decision names a targets file portfolio did
+    not store, so its reason names no order either.
+    """
     case = Case()
     earlier = AT - timedelta(days=1)
-    bought = planned(1, 5, at=earlier)
+    held, working, cancelling, doubtful = (planned(n, n + 3, at=earlier) for n in (1, 2, 3, 4))
     add(
         case.journal,
-        DecisionEntry("paper", earlier.date().isoformat(), earlier, (), (bought,), (), {}, 2, 2),
+        DecisionEntry(
+            "paper",
+            earlier.date().isoformat(),
+            earlier,
+            (),
+            (held, working, cancelling, doubtful),
+            (),
+            {},
+            2,
+            2,
+        ),
     )
-    for record in route("Filled", bought, decided=3):
-        add(case.journal, record)
-    adds, reduces = planned(1, 2), planned(2, -1)
-    seq = case.decide(adds, reduces, ref=case.publish())
-    for order in (adds, reduces):
-        for record in route("Acknowledged", order, decided=seq, broker=f"b{order.qty}"):
+    for state, order, broker in (
+        ("Filled", held, "bk-41"),
+        ("Acknowledged", working, "bk-42"),
+        ("CancelSent", cancelling, "bk-43"),
+        ("InDoubt", doubtful, "bk-44"),
+    ):
+        for record in route(state, order, decided=3, broker=broker):
             add(case.journal, record)
-    case.sent()
+    seq = case.decide(targets=(_target(),), ref=BlobRef(KEY, "c" * 64))
     case.started_at(seq - 1)
     case.match().run()
-    [page] = case.raised
-    assert "GLD +5" in page.reason
-    assert adds.client_order_id in page.reason
-    assert reduces.client_order_id not in page.reason.split("Working orders")[1]
+    # The file is not stored, so every strategy of the table is unmatched and paged.
+    [page] = [one for one in case.raised if f"for {CHAN}'s request" in one.reason]
+    assert "is not stored" in page.reason
+    assert "GLD" not in page.reason and "bk-4" not in page.reason, page.reason
+    for order in (held, working, cancelling, doubtful):
+        assert order.client_order_id not in page.reason, page.reason
+    for old in ("Open positions", "Working orders", "+4", "+5"):
+        assert old not in page.reason, old
+    assert (
+        f"Confirm each position of {CHAN} at the broker's site, and cancel there each working "
+        "order of it that adds to a position"
+    ) in page.reason
 
 
 def test_a_run_adds_up_what_it_judged_across_decisions(case: Case) -> None:

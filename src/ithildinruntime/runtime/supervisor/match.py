@@ -64,9 +64,10 @@ the judging of every later decision until it leaves flight.
 2. For each strategy with no outcome, it writes the strategy's halt through
    `write_halts`, at the decision's time, so a run that crashes before its
    record reuses the unreleased key rather than raising a second firing. Then it
-   pages each strategy under a cause of its own, naming it, the decision, why,
-   its open positions and its working orders, each that adds to a position for
-   a person to cancel at the broker until #306 cancels them.
+   pages each strategy under a cause of its own, naming it, the decision and
+   why. For its positions and its working orders that add to a position, which
+   a person cancels until #306 does, the page sends the reader to the broker's
+   site and names none of them.
 3. It judges each request once. The position moves past every entry it judged,
    matched or not, so a halt a person cleared is never raised again for the
    same request.
@@ -92,7 +93,6 @@ from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal
 
 from ithildinruntime.core import (
     MATCH_EVERY,
@@ -121,7 +121,7 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.core.broker_step import site_step
-from ithildinruntime.journal import DOUBTFUL, ENDED, OPEN, DecisionEntry, Journal, View
+from ithildinruntime.journal import DOUBTFUL, ENDED, DecisionEntry, Journal, View
 
 from .alarms import OUTCOME_MISMATCH
 from .deadline import DAY_ORDER_WINDOW, IN_DOUBT_LIMIT, IN_FLIGHT_AFTER_CLOSE
@@ -453,7 +453,7 @@ class Match:
             # Scoped by strategy, so a pager holds no strategy's page as a repeat of another's,
             # while a fault that repeats at every decision pages each strategy at the pager's
             # interval rather than once a decision. The first page's halt already holds it.
-            held = _held(view, strategy, self._mode)
+            held = _held(strategy, self._mode)
             self._alarm(
                 OUTCOME_MISMATCH,
                 f"{self._deployment}: {reason}. A halt holds {strategy}, so it sends no new "
@@ -464,30 +464,15 @@ class Match:
             )
 
 
-def _held(view: View, strategy: str, mode: Mode) -> str:
-    """`strategy`'s open positions, and its working orders that add to one, for the page.
+def _held(strategy: str, mode: Mode) -> str:
+    """The page's step for `strategy`'s positions and its working orders that add to one.
 
-    On shadow, whose simulated broker has no site, it names the orders and says so.
+    It names no position, quantity or order, because a page leaves the platform
+    for a third-party channel. On shadow, whose simulated broker has no site, it
+    says so in place of the step.
     """
-    held = view.book.positions_by_strategy.get(strategy, {})
-    positions = [f"{instrument} {qty:+f}" for instrument, qty in sorted(held.items()) if qty]
-    adding = []
-    for order in view.live.values():
-        intent = order.intent
-        if intent.strategy != strategy or order.state not in OPEN or order.state in _PENDING:
-            continue
-        left = intent.qty - order.filled
-        position = held.get(intent.instrument, Decimal(0))
-        if left and (not position or (left > 0) == (position > 0)):
-            shown = f" (the broker's {order.broker_order_id})" if order.broker_order_id else ""
-            adding.append(f"{intent.client_order_id}{shown}")
-    orders = "; ".join(adding) or "none"
-    if mode is Mode.SHADOW:
-        return (
-            f"Open positions of {strategy}: {'; '.join(positions) or 'none'}. Working orders that "
-            f"add to a position: {orders}. {site_step(mode, 'For a person to cancel')}"
-        )
-    return (
-        f"Open positions of {strategy}: {'; '.join(positions) or 'none'}. Working orders that add "
-        f"to a position, for a person to cancel at the broker: {orders}"
+    return site_step(
+        mode,
+        f"Confirm each position of {strategy} at the broker's site, and cancel there each "
+        "working order of it that adds to a position",
     )
