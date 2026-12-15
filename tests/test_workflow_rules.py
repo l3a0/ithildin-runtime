@@ -1,4 +1,4 @@
-"""The workflow lint: the rules every GitHub Actions workflow here keeps, for #322 and #32.
+"""The workflow lint: the rules every GitHub Actions workflow here keeps, for #322, #32 and #645.
 
 A job holding `id-token: write` can mint a token that an AWS role trusts, and a job in a
 GitHub environment reaches every role that trusts its workflow file there. So a workflow
@@ -28,6 +28,13 @@ rule 6, "GitHub's tokens reach a role only from one workflow file on `main`", an
    this repository.
 6. Every checkout sets `persist-credentials: false`, so no later step finds the token in
    `.git/config`.
+7. Every job that assumes a role that changes what an environment runs, an apply, a deploy,
+   a VM change or the promotion, reads `main`'s head from GitHub before its first role and
+   refuses a commit that differs, so a re-run of an older run applies no older code.
+   `HEAD_CHECKED` names those jobs, and every other job holding `id-token: write` is one
+   `NO_HEAD_CHECK` names with the reason it changes nothing an environment runs. A re-run
+   of `main`'s head applies the same code again, which is why the rule reads the head
+   rather than the run's attempt.
 
 Two workflows predate the lint and break a rule it cannot fail today. `EXCEPTIONS` names
 each with its reason, and a case holds each to the narrow shape that keeps the reason
@@ -111,6 +118,33 @@ WRITERS: dict[tuple[str, str], tuple[frozenset[str], str | None]] = {
     ("board.yml", "board"): (frozenset({"pages", "id-token"}), None),
 }
 
+# The jobs that assume an apply, deploy, VM change or promotion role. Each runs a step before
+# its first role that reads main's head and refuses a commit that is not it.
+HEAD_CHECKED = {
+    ("infra.yml", "apply"),
+    ("infra.yml", "apply-shadow"),
+    ("infra.yml", "apply-paper"),
+    ("infra.yml", "apply-paper-vm"),
+    ("publish.yml", "deploy"),
+    ("promote.yml", "promote"),
+}
+# Every other job holding `id-token: write`, and why it changes nothing an environment runs.
+NO_HEAD_CHECK = {
+    ("publish.yml", "aws"): "runs the tests in the test account and applies nothing",
+    ("publish.yml", "publish"): (
+        "pushes and signs an image, which a deploy accepts only for main's head"
+    ),
+    ("sign.yml", "publish"): "signs an image, which a deploy accepts only for main's head",
+    ("drift.yml", "drift-test"): "reads the account and writes only its own report",
+    ("drift.yml", "drift-shadow"): "reads the account and writes only its own report",
+    ("drift.yml", "drift-paper"): "reads the account and writes only its own report",
+    ("board.yml", "board"): "deploys the build board to Pages and reaches no AWS role",
+}
+# The one place a job's role is assumed, which a head check comes before.
+ROLE_ACTION = "aws-actions/configure-aws-credentials@"
+HEAD_READ = "git ls-remote --exit-code origin refs/heads/main"
+HEAD_COMPARE = '[ "$head" != "$COMMIT" ]'
+
 EXCEPTIONS = {
     "ci.yml": (
         "Its actions are pinned by version, which Dependabot moves, and its checkouts keep "
@@ -165,6 +199,29 @@ def _push_to_main_alone(loaded: dict) -> bool:
     )
 
 
+def _reads_head(step: dict) -> bool:
+    """Whether a step refuses a commit that is not `main`'s head, on every run of its job."""
+    run = step.get("run") or ""
+    return (
+        "if" not in step
+        and not step.get("continue-on-error")
+        and (step.get("env") or {}).get("COMMIT") == "${{ github.sha }}"
+        and HEAD_READ in run
+        and HEAD_COMPARE in run
+        and "exit 1" in run
+    )
+
+
+def _head_problems(where: str, job: dict) -> list[str]:
+    steps = job.get("steps") or []
+    roles = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith(ROLE_ACTION)]
+    if not roles:
+        return [f"{where} assumes no role, so HEAD_CHECKED names it for nothing"]
+    if not any(_reads_head(s) for s in steps[: roles[0]]):
+        return [f"{where} assumes its role before it refuses a commit that is not main's head"]
+    return []
+
+
 def problems(name: str, loaded: dict) -> list[str]:
     """Every rule the workflow breaks, as one line each."""
     found = []
@@ -191,6 +248,12 @@ def problems(name: str, loaded: dict) -> list[str]:
                 )
             if name != "board.yml" and not _main_only(name, loaded, job):
                 found.append(f"{where} holds a write or a token on more than a push to main")
+            if (name, job_name) in HEAD_CHECKED:
+                found.extend(_head_problems(where, job))
+            elif "id-token" in held and (name, job_name) not in NO_HEAD_CHECK:
+                found.append(
+                    f"{where} holds id-token, and neither HEAD_CHECKED nor NO_HEAD_CHECK names it"
+                )
             # Every step of a job in a container runs in that image, which its publisher
             # can change, so a job that can mint a token runs on the runner alone.
             for key in ("container", "services"):
@@ -236,6 +299,87 @@ def test_every_writer_the_lint_names_exists() -> None:
     loaded = _workflows()
     for name, job in WRITERS:
         assert job in loaded[name]["jobs"], f"{name}:{job}"
+
+
+def test_every_job_the_head_rule_names_exists_and_holds_a_token() -> None:
+    """A name left after its job is gone would admit a new job of that name unchecked."""
+    loaded = _workflows()
+    assert not HEAD_CHECKED & set(NO_HEAD_CHECK)
+    for name, job in [*HEAD_CHECKED, *NO_HEAD_CHECK]:
+        assert "id-token" in _held(loaded[name]["jobs"][job]), f"{name}:{job}"
+
+
+def _without_head_check(w: dict, job: str) -> None:
+    steps = w["jobs"][job]["steps"]
+    steps[:] = [s for s in steps if not _reads_head(s)]
+
+
+def _head_check_after_role(w: dict, job: str) -> None:
+    steps = w["jobs"][job]["steps"]
+    (check,) = [s for s in steps if _reads_head(s)]
+    steps.remove(check)
+    role = next(i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith(ROLE_ACTION))
+    steps.insert(role + 1, check)
+
+
+def _head_check_skippable(w: dict, job: str) -> None:
+    next(s for s in w["jobs"][job]["steps"] if _reads_head(s))["if"] = "github.run_attempt == 1"
+
+
+def _head_check_tolerated(w: dict, job: str) -> None:
+    next(s for s in w["jobs"][job]["steps"] if _reads_head(s))["continue-on-error"] = True
+
+
+def _head_check_on_another_commit(w: dict, job: str) -> None:
+    step = next(s for s in w["jobs"][job]["steps"] if _reads_head(s))
+    step["env"]["COMMIT"] = "${{ github.event.workflow_run.head_sha }}"
+
+
+def _head_check_that_never_refuses(w: dict, job: str) -> None:
+    step = next(s for s in w["jobs"][job]["steps"] if _reads_head(s))
+    step["run"] = step["run"].replace("exit 1", "exit 0")
+
+
+@pytest.mark.parametrize(("name", "job"), sorted(HEAD_CHECKED))
+@pytest.mark.parametrize(
+    "breaks",
+    [
+        _without_head_check,
+        _head_check_after_role,
+        _head_check_skippable,
+        _head_check_tolerated,
+        _head_check_on_another_commit,
+        _head_check_that_never_refuses,
+    ],
+)
+def test_a_job_that_changes_an_environment_reads_main_s_head_before_its_role(
+    name: str, job: str, breaks
+) -> None:
+    loaded = copy.deepcopy(_workflows()[name])
+    assert problems(name, loaded) == []
+    breaks(loaded, job)
+    assert problems(name, loaded) == [
+        f"{name}:{job} assumes its role before it refuses a commit that is not main's head"
+    ]
+
+
+def test_a_new_job_holding_a_token_names_whether_it_reads_main_s_head() -> None:
+    publish = _publish()
+    publish["jobs"]["deploy-paper"] = copy.deepcopy(publish["jobs"]["deploy"])
+    found = problems("publish.yml", publish)
+    assert (
+        "publish.yml:deploy-paper holds id-token, and neither HEAD_CHECKED nor NO_HEAD_CHECK "
+        "names it"
+    ) in found
+
+
+def test_a_job_named_for_the_head_check_assumes_a_role() -> None:
+    promote = copy.deepcopy(_workflows()["promote.yml"])
+    steps = promote["jobs"]["promote"]["steps"]
+    steps[:] = [s for s in steps if not str(s.get("uses", "")).startswith(ROLE_ACTION)]
+    assert problems("promote.yml", promote) == [
+        "promote.yml:promote assumes no role, so HEAD_CHECKED names it for nothing"
+    ]
 
 
 def test_each_exception_keeps_the_shape_its_reason_rests_on() -> None:

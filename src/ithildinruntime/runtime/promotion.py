@@ -46,8 +46,13 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
    holds a full trading day on its date or does not cover that date, or the dead-man check
    fails on its own expected pings. A plan with neither a decision nor a ping keeps the digest
    waiting.
-4. **Whether a block names it**, in shadow's bucket or paper's. A block read that fails
-   refuses, rather than reading as no block.
+4. **Whether a block names it**, in shadow's bucket or paper's, and **whether a pause on
+   promotion stands** in paper's. A block covers one digest, while a pause refuses every
+   digest until a person resumes promotion, so a rollback's fault that the next merge carries
+   again is not promoted. `not_paused` lists the pause's one key, because the promotion role
+   already lists the bucket, and refuses with `Reason.PAUSED`, apart from `NOT_CLEAR`, so the
+   page says a pause stands rather than that paper is not clear. A block or pause read that
+   fails refuses, rather than reading as neither.
 5. **Whether paper is clear**, which `runtime.ithildin.clearance.hold` reads, because it reads
    paper's journal, which the import rule keeps out of this package.
 6. **The promotion record**, created only where none exists, saying whether the run waited
@@ -88,6 +93,7 @@ from ithildinruntime.core import (
     load_sessions,
     output_key,
     plan_key,
+    promotion_pause_key,
     promotion_record_key,
     read_result_key,
     release_pin_key,
@@ -114,6 +120,7 @@ __all__ = [
     "healthy",
     "newest_digest",
     "not_blocked",
+    "not_paused",
     "promotion_record",
     "shadow_digest",
     "taken",
@@ -136,6 +143,9 @@ class Reason(StrEnum):
 
     NOT_CLEAR = "paper-not-clear"
     BLOCKED = "blocked"
+    # A person paused promotion, after a rollback, until they resume it. Apart from NOT_CLEAR,
+    # which `runtime.ithildin.clearance.Hold` gives, so the page names the pause.
+    PAUSED = "promotion-paused"
     READ_FAILED = "read-failed"
     # An attestation refused, a deploy record missing, naming another digest, or naming no
     # time or no commit, an apply that did not pass, a pin naming no digest, shadow's pin
@@ -620,6 +630,22 @@ def not_blocked(store: BlobStore, digest: str, bucket: str) -> None:
             Reason.READ_FAILED, f"{bucket}'s block record could not be read: {error.answer}"
         ) from None
     raise Refused(Reason.BLOCKED, f"a rollback blocked the digest in {bucket}'s bucket")
+
+
+def not_paused(paper: BlobStore) -> None:
+    """Refuse every promotion while a pause stands in paper's bucket, or its listing fails.
+
+    It lists the pause's own key as a prefix rather than reading it, because the promotion
+    role lists the bucket already and holds no read of the key. A key that only starts with
+    the pause's name is no pause.
+    """
+    key = promotion_pause_key()
+    if key in _listed(paper, key, None, "paper's pause on promotion"):
+        raise Refused(
+            Reason.PAUSED,
+            "a person paused promotion to paper, and the pause stands until "
+            "`ithildin promotion resume` lifts it",
+        )
 
 
 def promotion_record(

@@ -46,11 +46,13 @@ makes, and step 7's reads of GitHub and `git`. It takes these in this order.
    infra/ci/apply_retry.py runs it again in that window.
    An attempt newer than V that failed after its `Apply` step started refuses, since the
    host files are then unknown.
-8. **Neither shadow's bucket nor paper's blocks the digest**, and a block read that fails
-   refuses.
+8. **Neither shadow's bucket nor paper's blocks the digest, and no pause on promotion stands
+   in paper's**, and a block or pause read that fails refuses. A pause refuses every digest,
+   for the reason `promotion-paused`, until a person resumes promotion.
 9. **Paper is clear**: no open halt, loss stop, kill switch, override or lease held by a
    lost VM.
-10. **Neither bucket blocks it still**, because a rollback can land while the run reads.
+10. **Neither bucket blocks it still, and no pause stands still**, because a rollback, and
+    the pause set right after it, can land while the run reads.
 11. **The promotion record exists**, created only where none exists, holding the counts and
     whether step 3 waited for them. A re-run finds its own and goes on where it names the
     same digest.
@@ -597,6 +599,7 @@ class Promote:
     def not_blocked(self) -> None:
         promotion.not_blocked(self.shadow, self.digest, SHADOW.bucket)
         promotion.not_blocked(self.paper, self.digest, PAPER.bucket)
+        promotion.not_paused(self.paper)
 
     def clear(self) -> None:
         hold = clearance.hold(self.paper, ACCOUNTS[PAPER.deployment.account], self.at, "paper")
@@ -642,9 +645,13 @@ class Promote:
             ("the digest is attested by sign.yml on main for its commit", self.attested),
             ("the commit's apply to paper, where it has one, passed", self.apply),
             ("paper's VM runs the host files the digest's commit holds", self.host_files),
-            ("neither shadow's bucket nor paper's blocks the digest", self.not_blocked),
+            (
+                "neither shadow's bucket nor paper's blocks the digest, and no pause on "
+                "promotion stands",
+                self.not_blocked,
+            ),
             ("paper is clear", self.clear),
-            ("neither bucket blocks the digest still", self.not_blocked),
+            ("neither bucket blocks the digest still, and no pause stands still", self.not_blocked),
             ("the promotion record exists", self.record),
             ("paper's pin names the digest", self.pin),
         ]

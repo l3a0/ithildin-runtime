@@ -1708,18 +1708,21 @@ def _watched_pathspec() -> str:
     return " ".join([*plain, *WINDOW_INPUTS, *(p for p in spec if p.startswith(":"))])
 
 
-@pytest.mark.parametrize("job", ["apply-shadow", "apply-paper"])
-def test_every_run_of_shadow_or_paper_reads_main_s_head_before_the_window(
-    tmp_path: Path, job: str
-) -> None:
+@pytest.mark.parametrize("job", ["apply", "apply-shadow", "apply-paper"])
+def test_every_run_of_an_apply_reads_main_s_head_before_its_role(tmp_path: Path, job: str) -> None:
     # A push's first attempt included: an older merge's run can join the job's
     # concurrency group after a newer one applied, once its validate jobs finish.
     steps = WORKFLOW["jobs"][job]["steps"]
     names = [s.get("name") for s in steps]
     step = steps[names.index(RERUN_STEP)]
-    assert names.index(RERUN_STEP) < names.index("Check the window between sessions")
+    first_role = next(
+        i for i, s in enumerate(steps) if "configure-aws-credentials" in s.get("uses", "")
+    )
+    assert names.index(RERUN_STEP) < first_role
+    if "Check the window between sessions" in names:
+        assert names.index(RERUN_STEP) < names.index("Check the window between sessions")
     assert "if" not in step
-    environment = job.removeprefix("apply-")
+    environment = "test" if job == "apply" else job.removeprefix("apply-")
     same, other = "a" * 40, "b" * 40
     for head, fetched, differs, code, said in [
         (same, 0, 0, 0, ""),

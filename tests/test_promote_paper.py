@@ -56,6 +56,7 @@ from ithildinruntime.core import (
     override_key,
     overrides_prefix,
     plan_key,
+    promotion_pause_key,
     promotion_record_key,
     release_pin_key,
     result_key,
@@ -424,6 +425,10 @@ def _block_paper(world: World) -> None:
     _put(world.paper, blocked_record_key(DIGEST), b"{}")
 
 
+def _pause(world: World) -> None:
+    _put(world.paper, promotion_pause_key(), b'{"format": 1}')
+
+
 def _override(world: World) -> None:
     _put(world.paper, override_key("paper1", "b" * 64), b"{}")
 
@@ -532,6 +537,7 @@ REFUSALS = [
     (_loss_stop, Reason.NOT_CLEAR, "paper's loss stop has fired"),
     (_block_shadow, Reason.BLOCKED, "ithildin-runtime-shadow's bucket"),
     (_block_paper, Reason.BLOCKED, "ithildin-runtime-paper's bucket"),
+    (_pause, Reason.PAUSED, "a person paused promotion to paper"),
     (_no_deploy, Reason.CHECK_FAILED, "no deploy record"),
     (_unattested, Reason.CHECK_FAILED, "no attestation by"),
     (_apply_failed, Reason.CHECK_FAILED, "tofu apply (paper) job did not pass"),
@@ -594,6 +600,75 @@ def test_a_block_that_lands_between_the_two_reads_refuses(world: World, monkeypa
     monkeypatch.setattr(job, "clear", clear_then_block)
     assert job() == 1
     assert world.reports == [Reason.BLOCKED] and _pin(world) is None
+
+
+def test_a_pause_that_lands_between_the_two_reads_refuses(
+    world: World, monkeypatch, capsys
+) -> None:
+    # A pause is set right after a rollback, which is when a run may already be past step 8.
+    job = world.job()
+    clear = job.clear
+
+    def clear_then_pause() -> None:
+        clear()
+        _pause(world)
+
+    monkeypatch.setattr(job, "clear", clear_then_pause)
+    assert job() == 1
+    assert world.reports == [Reason.PAUSED] and _pin(world) is None
+    assert "step 10 of 12 refused, for promotion-paused" in capsys.readouterr().out
+
+
+def test_a_pause_refuses_every_digest_until_it_is_lifted(world: World, capsys) -> None:
+    """Unlike a block, a pause names no digest, so a new merge's digest is refused too."""
+    _pause(world)
+    assert world.promote() == 1
+    out = capsys.readouterr().out
+    assert "step 8 of 12 refused, for promotion-paused" in out
+    assert "neither shadow's bucket nor paper's blocks the digest, and no pause" in out
+    world.paper.delete_if_match(promotion_pause_key(), world.paper.head(promotion_pause_key()).etag)
+    assert world.promote() == 0
+    assert _pin(world) == DIGEST
+
+
+def test_a_key_that_only_starts_with_the_pause_s_name_is_no_pause(world: World) -> None:
+    _put(world.paper, promotion_pause_key() + ".old", b"{}")
+    assert world.promote() == 0
+    assert _pin(world) == DIGEST
+
+
+def test_a_pause_listing_that_fails_refuses_rather_than_reading_as_no_pause(world: World) -> None:
+    class Failing(FolderStore):
+        def list(self, prefix: str, after: str | None):
+            if prefix == promotion_pause_key():
+                raise StoreUnavailable(prefix, "503 SlowDown")
+            return super().list(prefix, after)
+
+    world.paper = Failing(world.tmp / "paper")
+    assert world.promote() == 1
+    assert world.reports == [Reason.READ_FAILED] and _pin(world) is None
+
+
+def test_the_pause_is_read_by_a_listing_the_role_already_holds() -> None:
+    """The promotion role holds no read of the pause's key, and lists paper's whole bucket."""
+    policy = json.loads(
+        (ROOT / "infra/modules/bootstrap/tests/policies/paper/promotion.json").read_text()
+    )
+    gets = [
+        r
+        for s in policy["Statement"]
+        if s["Effect"] == "Allow" and "s3:GetObject" in s["Action"]
+        for r in s["Resource"]
+    ]
+    assert not any("promotion-pause" in r for r in gets)
+    lists = [
+        s for s in policy["Statement"] if s["Effect"] == "Allow" and "s3:ListBucket" in s["Action"]
+    ]
+    assert any(
+        r == "arn:aws:s3:::ithildin-runtime-paper" and "Condition" not in s
+        for s in lists
+        for r in ([s["Resource"]] if isinstance(s["Resource"], str) else s["Resource"])
+    ), lists
 
 
 def test_a_read_that_fails_refuses_rather_than_reading_as_no_block(world: World) -> None:

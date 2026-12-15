@@ -87,6 +87,7 @@ locals {
     stop     = var.stop_clearer_arns
     off      = var.off_switch_clearer_arns
     caps     = var.caps_writer_arns
+    pause    = var.promotion_pause_writer_arns
     settings = var.settings_principal_arns
   }
   all_but_condition = {
@@ -228,6 +229,17 @@ locals {
           "${local.bucket_arn}/accounts/*/releases/*",
         ]
       }, local.all_but_condition.caps),
+      merge({
+        # A pause on promotion refuses every promotion while it stands, so whoever may
+        # write or delete it decides when paper takes a new release. It sits outside the
+        # create-only prefixes so that it can be lifted. Only paper's promotion job reads it,
+        # and the statement stands in every bucket, which keeps the policies alike.
+        Sid       = "RefusePromotionPauseWrites"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+        Resource  = ["${local.bucket_arn}/release/promotion-pause.json"]
+      }, local.all_but_condition.pause),
       merge({
         Sid       = "RefuseSettingsChanges"
         Effect    = "Deny"
