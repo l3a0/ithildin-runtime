@@ -867,7 +867,10 @@ def test_the_window_drill_pages_once_the_rested_orders_window_runs_out(
         assert raised == []
         return
     (page,) = raised
-    assert f"{NEXT} has no entry that ends it past its time in flight, and is Acknowledged" in page
+    # The page counts the order rather than naming it, so it carries no order id.
+    tail = "has no entry that ends it past its time in flight, and is Acknowledged"
+    assert f"an order of {gates.CHAN} the decision entry planned {tail}" in page
+    assert NEXT not in page
     # The simulator expires the rested order at its close, and the next recover journals that.
     made.clock.at = close_of(after(FULL)) + timedelta(minutes=1)
     made.recover()
