@@ -89,6 +89,9 @@ class Host:
         self.store = tmp_path / "store"
         caps = units.host_files(ENVIRONMENTS[environment])["caps.toml"]
         self.caps.write_text(caps.replace(units.CONTAINER_PATHS["store"], str(self.store)))
+        # Where the environment runs the release's layer, its part of the table sits beside it.
+        self.release_caps = tmp_path / "release-caps.toml"
+        self.release_caps.write_text(units.release_files()["caps.toml"])
         self.deployment = ENVIRONMENTS[environment].deployment.name
         topic = tmp_path / "push_topic"
         topic.write_text("https://ntfy.example/topic\n")
@@ -109,6 +112,7 @@ class Host:
         kwargs: dict[str, object] = {
             "runner": systemd,
             "caps": self.caps,
+            "release_caps": self.release_caps,
             "settings": self.settings,
             "alarms": self.alarms,
             "release_file": self.release,
@@ -350,7 +354,10 @@ def test_a_component_with_no_written_class_counts_as_one_the_order_path_depends_
     tmp_path: Path,
 ) -> None:
     files = Host(tmp_path)
-    text = files.caps.read_text().replace(
+    # The one-file table a VM with its switch off holds, since the release's part of a
+    # split table must name every key, and the pin step refuses a layer whose part does not.
+    whole = units._caps(ENVIRONMENTS["ci"])
+    text = whole.replace(units.CONTAINER_PATHS["store"], str(files.store)).replace(
         "[alpha]\ncap = 3\norder_path = true\n", "[alpha]\ncap = 3\n"
     )
     assert "order_path" not in text.split("[alpha]")[1].split("[")[0]
@@ -806,6 +813,10 @@ def test_every_capped_component_has_a_written_class_and_its_units() -> None:
     for name in sorted(ENVIRONMENTS):
         files = units.host_files(ENVIRONMENTS[name])
         read = tomllib.loads(files["caps.toml"])
+        if ENVIRONMENTS[name].layered:
+            # The handler reads the VM's part and the release's as one table.
+            read = host.merged(read, tomllib.loads(units.release_files()["caps.toml"]))
+            files = files | units.release_files()
         tops = {"deployment", "accounts", "bucket", "region", "folder"}
         # The restarts of one execution instance past which its start comes up halted,
         # and the step at the broker.

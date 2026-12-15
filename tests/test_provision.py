@@ -173,6 +173,10 @@ def host_release(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.M
     path = tmp_path_factory.mktemp("os") / "os-release"
     path.write_text(f'PRETTY_NAME="Ubuntu"\nVERSION_ID="{HOST_RELEASE}"\nID=ubuntu\n')
     monkeypatch.setattr(provision, "HOST_OS_RELEASE", path)
+    # Shadow's VM layer, whose switch is off, so its caps name no counts.
+    caps = path.with_name("caps.toml")
+    caps.write_text(units.host_files(ENVIRONMENTS["shadow"])["caps.toml"])
+    monkeypatch.setattr(provision, "VM_CAPS", caps)
     return path
 
 
@@ -406,7 +410,8 @@ def test_monitorings_and_the_forwarders_files_hold_the_keys_their_readers_read(
         text = (root / "own" / component / "settings.toml").read_text()
         return {line.split(" = ")[0] for line in text.splitlines()}
 
-    worker = {*settings._REQUIRED, *settings._ON_AWS, *settings._OPTIONAL}
+    # A VM whose switch is off writes neither key of the release's layer.
+    worker = {*settings._REQUIRED, *settings._ON_AWS, *settings._OPTIONAL} - {"layer", "executions"}
     assert keys("monitoring") == worker | set(settings._MONITORING_REQUIRED)
     assert keys("forwarder") == {*settings._FORWARDER_REQUIRED, *settings._FORWARDER_OPTIONAL}
     own = root / "own"

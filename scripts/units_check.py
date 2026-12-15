@@ -2,13 +2,17 @@
 
 ci.yml's `units` job runs this as root on GitHub's ubuntu-26.04-arm runner, the
 VM's own release, with the runtime image its `image` job built loaded as
-`ithildin-runtime:build`. It
-installs `host/ci/`, which runtime/units.py writes from the release's `ci` row and
-which differs from `host/shadow/` only in the folders the units mount, the
-registry they pull from and the provisioning step's units, which it stands in
-for, and the two host scripts, through the provisioning step's own `install`, the
-one the VM's start-up data runs. It uses the standard
-library alone, as the host does.
+`ithildin-runtime:build`. CI runs the release's layer, so the check installs two things.
+
+1. `host/ci/`, the VM's layer, which runtime/units.py writes from the release's `ci` row,
+   and the two host scripts, through the provisioning step's own `install`, the one the
+   VM's start-up data runs.
+2. The release's layer, each container's unit and the code root runs for it, which the
+   image carries. CI's VM layer has a stand-in for the pin step,
+   `ithildin-pin.service`, which the start command runs first. It reads the layer from
+   the pinned image and installs it through the pin step's own `install_layer`.
+
+It uses the standard library alone, as the host does.
 
 It stands in for three things the VM has and the runner lacks.
 
@@ -32,7 +36,9 @@ unit starts.
 Then it checks, in order, and stops at the first that fails.
 
 1. Every unit starts from its real file: the supervisor, the forwarder, the
-   watchdog and, once the supervisor writes the release file, every worker.
+   watchdog and, once the supervisor writes the release file, every worker. The
+   release's units are the ones the pin step installed from the image, under
+   /usr/local/lib/systemd/system, and the installed layer's digest is the pin's.
 2. Each container is fenced as runtime/units.py says.
 3. Data started and asked both stand-in time servers.
 4. The watchdog kills a frozen worker, and its unit restarts it.
@@ -381,7 +387,9 @@ def provision(release: str) -> None:
             }
             write(own / "push_topic", topic + "\n", uid)
         else:
-            values = worker_settings()
+            # The release's layer runs here, so each file says so and names how many
+            # execution containers the deployment runs, as the provisioning step writes.
+            values = worker_settings() | {"layer": "release", "executions": str(len(INSTANCES))}
             if component != "supervisor":
                 values["heartbeat"] = "/run/ithildin/beat/heartbeat"
             if component == "monitoring":
@@ -399,8 +407,22 @@ def provision(release: str) -> None:
 # The checks
 
 
-def every_unit_starts() -> None:
+RELEASE_UNITS = Path("/usr/local/lib/systemd/system")
+LAYER_DIGEST = Path("/var/lib/ithildin/layer-digest")
+
+
+def every_unit_starts(release: str) -> None:
     sh("systemctl", "start", "ithildin-start.service")
+    if not active("ithildin-pin.service"):
+        pin = state("ithildin-pin.service")
+        raise CheckFailed(f"the pin step's stand-in did not finish: {pin}")
+    installed = LAYER_DIGEST.read_text().strip() if LAYER_DIGEST.exists() else None
+    if installed != release:
+        raise CheckFailed(f"the installed layer is {installed}, and the pin names {release}")
+    for unit in ("ithildin-supervisor.service", "ithildin-forwarder.service"):
+        path = sh("systemctl", "show", "--property=FragmentPath", "--value", unit).stdout.strip()
+        if Path(path).parent != RELEASE_UNITS:
+            raise CheckFailed(f"{unit} runs from {path}, not the release's layer")
     wait("the supervisor's release file", lambda: (RUN / "release" / "release").exists(), 120)
     units = [
         "ithildin-supervisor.service",
@@ -1049,7 +1071,7 @@ def main() -> int:
     install()
     provision(release)
     checks = [
-        every_unit_starts,
+        lambda: every_unit_starts(release),
         fenced,
         lambda: data_asks_the_time(servers),
         watchdog_kills_a_frozen_worker,

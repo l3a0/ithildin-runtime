@@ -74,7 +74,21 @@ writes, so the timers, the restart caps and the mounts have one source.
    The pin check is part of `ithildin.target`, and the supervisor's and the
    forwarder's units require it, so a run starts on a checked pin and keeps it
    until the stop. CI's one machine has none of them, because its units check
-   writes its own stand-ins.
+   writes its own stand-ins, and its VM's layer holds a stand-in pin unit that
+   installs the release's layer.
+10. **Two layers, behind a switch per environment.** Where the environment's
+   row sets `layered`, the release's layer, `release_files`, is each container's
+   unit, `ithildin-release.path`, the release's part of `caps.toml` and the code
+   root runs for a container's unit, `ithildin_release.py` beside this module.
+   It is one set for every environment, and the image carries it at `LAYER`,
+   written by its own installed code, so the pin step installs it from the
+   verified image under `RELEASE_UNITS` and `RELEASE_CODE`. `host_files` then
+   writes the VM's layer alone: the units that are no container's, the
+   environment's part of `caps.toml` with how many of each container run,
+   `units.env`, which names the registry and the folders only one environment
+   mounts, the users and the directories. Where the row does not set it, the VM
+   apply installs every file, as it did before #726. `LAYERS` lists each
+   version's files, and `LAYER_SHARES` what the two layers share in a version.
 """
 
 from __future__ import annotations
@@ -99,6 +113,15 @@ from .deployment import (
 
 __all__ = [
     "ALARM_TIMEOUT",
+    "LAYER",
+    "LAYERS",
+    "LAYER_SHARES",
+    "LAYER_VERSION",
+    "MOST",
+    "RELEASE_CODE",
+    "RELEASE_SCRIPT",
+    "RELEASE_UNITS",
+    "UNITS_ENV",
     "BEATS",
     "CLASSES",
     "CONTAINER_PATHS",
@@ -117,15 +140,39 @@ __all__ = [
     "USERS",
     "container_mounts",
     "container_names",
+    "counts",
     "execution_files",
     "host_files",
     "main",
     "order_path",
+    "release_files",
 ]
 
 # Two instances of each worker on slice 1's one VM, by the 2026-11-09 decisions. Each execution
-# instance's share of the broker account's requests divides by this count (core.budget).
+# instance's share of the broker account's requests divides by this count (core.budget), on a
+# VM whose settings do not name the count, as `runtime/settings.py` says.
 INSTANCES = (1, 2)
+
+# The most of each container a deployment may run, which the release's code allows and its
+# layer carries, so the VM's reader refuses a count above it. One supervisor until #210 builds
+# the plan's lease, and one forwarder, which reads the whole journal. Three execution instances,
+# past which the request budget's shares pass 75% of the broker's limit. Two monitoring
+# instances while its cap is 2, because two instances of three starts each at up to 27 pages a
+# session make 162 pages, under the push server's warning at about 187 a day, and three would
+# make 243. Every other worker takes execution's three, a working bound no measure has set.
+# Every container needs at least one, since execution serves cancels and the kill switch and
+# each stage's missing output halts its decision.
+MOST: Mapping[str, int] = {
+    "supervisor": 1,
+    "data": 3,
+    "alpha": 3,
+    "cost": 3,
+    "risk": 3,
+    "portfolio": 3,
+    "execution": 3,
+    "monitoring": 2,
+    "forwarder": 1,
+}
 
 # Each component's user, by a fixed id, since `docker run --user` resolves a name inside the
 # image. The range sits below systemd's dynamic users, which start at 61184.
@@ -262,9 +309,77 @@ INSTANCE_FILE = f"{_HOST}/instance"
 
 HOST_SCRIPT = "/usr/lib/ithildin/ithildin_host.py"
 PROVISION_SCRIPT = "/usr/lib/ithildin/ithildin_provision.py"
+# Where the image carries the release's layer, which the pin step copies out of a container it
+# creates and never starts.
+LAYER = "/usr/lib/ithildin-release"
+# Where the pin step installs the release's layer: its units where systemd reads them and no
+# unit of the VM's layer lives, and its code and caps beside them. Debian's policy lets no
+# package install a file under /usr/local, so the install owns both folders whole and removes
+# every file in them the new layer does not list.
+RELEASE_UNITS = "/usr/local/lib/systemd/system"
+RELEASE_CODE = "/usr/local/lib/ithildin"
+RELEASE_SCRIPT = f"{RELEASE_CODE}/ithildin_release.py"
+# The VM layer's file each release unit reads the registry and the folders only one
+# environment mounts from.
+UNITS_ENV = "/usr/lib/ithildin/units.env"
 _PYTHON = "/usr/bin/python3"
 _DOCKER = "/usr/bin/docker"
 _COMMAND = f"{_PYTHON} {HOST_SCRIPT}"
+_RELEASE_COMMAND = f"{_PYTHON} {RELEASE_SCRIPT}"
+
+# The format of the release's layer, and each version's files by their path in the layer. The
+# VM's layer reads every version from option 2's first release on, so a change to the list,
+# such as adding or retiring a container, is a new version a VM apply brings first.
+# `host/ithildin_provision.py` holds the same lists, which tests/test_provision.py holds equal.
+LAYER_VERSION = 1
+LAYERS: Mapping[int, tuple[str, ...]] = {
+    1: (
+        "caps.toml",
+        "ithildin_release.py",
+        "layer.toml",
+        "systemd/ithildin-alpha@.service",
+        "systemd/ithildin-cost@.service",
+        "systemd/ithildin-data@.service",
+        "systemd/ithildin-execution@.service",
+        "systemd/ithildin-forwarder.service",
+        "systemd/ithildin-monitoring@.service",
+        "systemd/ithildin-portfolio@.service",
+        "systemd/ithildin-release.path",
+        "systemd/ithildin-risk@.service",
+        "systemd/ithildin-supervisor.service",
+    ),
+}
+# What the two layers share in each version: each user's fixed id, which a release unit's
+# `--user` names and the VM's `sysusers.d` creates, and each folder a release unit mounts,
+# which the VM's `tmpfiles.d` makes, with each component's name as `<component>`.
+# tests/test_host_units.py fails when the release's table changes either without a new version.
+LAYER_SHARES: Mapping[int, Mapping[str, object]] = {
+    1: {
+        "users": {
+            "supervisor": 60101,
+            "data": 60102,
+            "alpha": 60103,
+            "cost": 60104,
+            "risk": 60105,
+            "portfolio": 60106,
+            "execution": 60107,
+            "monitoring": 60108,
+            "forwarder": 60109,
+        },
+        "folders": (
+            "/run/ithildin/beat/ithildin-<component>",
+            "/run/ithildin/beat/ithildin-<component>@%i",
+            "/run/ithildin/forwarder",
+            "/run/ithildin/own/<component>",
+            "/run/ithildin/pin",
+            "/run/ithildin/release",
+            "/run/ithildin/state/ithildin-monitoring@%i",
+            "/run/ithildin/stops",
+            "/var/lib/ithildin/mirror",
+            "/var/log/journal",
+        ),
+    },
+}
 _PROVISION = f"{_PYTHON} {PROVISION_SCRIPT}"
 # How often the credential writer runs, which host/ithildin_provision.py's INTERVAL names
 # and tests/test_provision.py holds equal.
@@ -311,12 +426,18 @@ class _Container:
         return f"ithildin-{self.component}{'-%i' if self.templated else ''}"
 
 
-def _containers(place: Environment) -> tuple[_Container, ...]:
+def _containers(place: Environment | None) -> tuple[_Container, ...]:
+    """Each container's unit for `place`, or the release's own set where `place` is `None`.
+
+    The release's set names no environment. Its units read the registry and the folders
+    only one environment mounts from `UNITS_ENV`, and execution's mounts the whole folder of
+    stop records read-only, so no unit text carries a count.
+    """
     own = lambda component: _Mount(f"{_OWN}/{component}", f"{_OWN}")  # noqa: E731
     beat = lambda name: _Mount(f"{BEATS}/{name}", BEATS, writes=True)  # noqa: E731
     pin = _Mount(_PIN, _PIN)
     local: tuple[_Mount, ...] = ()
-    if place.machine is not None:
+    if place is not None and place.machine is not None:
         local = (
             _Mount(f"{_LOCAL}/store", CONTAINER_PATHS["store"], writes=True),
             _Mount(f"{_LOCAL}/pipes", CONTAINER_PATHS["pipes"], writes=True),
@@ -335,7 +456,7 @@ def _containers(place: Environment) -> tuple[_Container, ...]:
         groups: tuple[str, ...] = ()
         if component == "data":
             mounts.append(_Mount(_MIRROR, _MIRROR, writes=True))
-            if place.machine is not None:
+            if place is not None and place.machine is not None:
                 # Data reads the lake's folder and its live sibling, as `data_buckets` names it.
                 mounts.append(_Mount(f"{_LOCAL}/lake", CONTAINER_PATHS["lake"]))
                 mounts.append(_Mount(f"{_LOCAL}/lake-live", CONTAINER_PATHS["lake"] + "-live"))
@@ -343,8 +464,12 @@ def _containers(place: Environment) -> tuple[_Container, ...]:
             mounts.append(_Mount(f"{_STATE}/ithildin-monitoring@%i", _STATE, writes=True))
             mounts.append(_Mount(_FORWARDER, _FORWARDER))
             groups = (str(USERS["forwarder"]),)
-        if component == "execution":
-            # Every instance's stop records, which say a claim's runner was removed.
+        if component == "execution" and place is None:
+            # Every instance's stop records, which say a claim's runner was removed. Each other
+            # component's folder there is 0750 to root and that component's group, which
+            # execution's user is not in, so it reads nothing more than its own instances'.
+            mounts.append(_Mount(_STOPS, _STOPS))
+        elif component == "execution":
             for n in INSTANCES:
                 folder = f"{_STOPS}/ithildin-execution@{n}"
                 mounts.append(_Mount(folder, folder))
@@ -380,20 +505,79 @@ def container_mounts(place: Environment) -> Mapping[str, tuple[str, ...]]:
     """Each component's container, and the path of each mount as the container sees it.
 
     `runtime/drill.py`'s fence drill reads it, so a container can check that no
-    path another container mounts is readable inside it.
+    path another container mounts is readable inside it. It holds both sources of
+    units: those `place`'s VM apply writes where its switch is off, and the
+    release's, with the folders `place` alone mounts. A path is unreadable in a
+    container that mounts it under neither, so the drill needs no choice of which
+    source the VM it runs on installed.
     """
-    return {box.component: tuple(m.target for m in box.mounts) for box in _containers(place)}
+    made: dict[str, list[str]] = {}
+    for box in (*_containers(place), *_containers(None)):
+        paths = made.setdefault(box.component, [])
+        for mount in box.mounts:
+            if mount.target not in paths:
+                paths.append(mount.target)
+    for component, mount in _local_mounts(place):
+        if mount.target not in made[component]:
+            made[component].append(mount.target)
+    return {component: tuple(paths) for component, paths in made.items()}
 
 
 def execution_files(place: Environment) -> tuple[str, ...]:
-    """Where the VM keeps execution's credential and unit, and the host's scripts.
+    """Where the VM keeps execution's credential and unit, and the code root runs for it.
 
     `runtime/drill.py`'s broker-key drill reads it, so a worker can check that it
-    reads none of these paths. The provisioning step copies the unit files to
-    `/etc/systemd/system`.
+    reads none of these paths. A VM apply installs execution's unit in
+    `/etc/systemd/system` and the host's scripts in `/usr/lib/ithildin`, and the
+    pin step installs the release's in `RELEASE_UNITS` and `RELEASE_CODE`. Every
+    environment names all four, so the drill needs no choice of which source the
+    VM it runs on installed, and each is unreadable either way.
     """
     (box,) = (box for box in _containers(place) if box.component == "execution")
-    return (f"{_OWN}/execution", f"/etc/systemd/system/{box.unit}", str(Path(HOST_SCRIPT).parent))
+    return (
+        f"{_OWN}/execution",
+        f"/etc/systemd/system/{box.unit}",
+        str(Path(HOST_SCRIPT).parent),
+        f"{RELEASE_UNITS}/{box.unit}",
+        RELEASE_CODE,
+    )
+
+
+def counts(place: Environment) -> Mapping[str, int]:
+    """How many of each container run on `place`'s one VM, and so across its deployment.
+
+    The VM's layer carries these, never the release's. A deployment runs on one VM in
+    slice 1, so the VM's count is the deployment's.
+    """
+    return {
+        "supervisor": 1,
+        **{component: len(INSTANCES) for component in WORKERS},
+        "forwarder": 1,
+    }
+
+
+def _local_mounts(place: Environment) -> tuple[tuple[str, _Mount], ...]:
+    """The folders only an environment on one machine mounts, by the component mounting each.
+
+    A release unit names none of them. It reads them from `UNITS_ENV`, which the VM's
+    layer writes from this list.
+    """
+    if place.machine is None:
+        return ()
+    shared = (
+        _Mount(f"{_LOCAL}/store", CONTAINER_PATHS["store"], writes=True),
+        _Mount(f"{_LOCAL}/pipes", CONTAINER_PATHS["pipes"], writes=True),
+    )
+    lake = (
+        _Mount(f"{_LOCAL}/lake", CONTAINER_PATHS["lake"]),
+        _Mount(f"{_LOCAL}/lake-live", CONTAINER_PATHS["lake"] + "-live"),
+    )
+    made: list[tuple[str, _Mount]] = []
+    for component in ("supervisor", *WORKERS):
+        if component == "data":
+            made += [(component, mount) for mount in lake]
+        made += [(component, mount) for mount in shared]
+    return tuple(made)
 
 
 def container_names(place: Environment) -> Mapping[str, str]:
@@ -456,9 +640,32 @@ def _runner_facts() -> list[str]:
     ]
 
 
-def _docker_run(place: Environment, box: _Container) -> str:
-    """The shell line that runs `box`'s container attached, by `exec`, as the unit's process."""
+# The release's units read these from `UNITS_ENV`: the repository the image is pulled from, the
+# folders every container but the forwarder mounts only on one machine, and data's lake folders.
+_IMAGE_VARIABLE = "ITHILDIN_IMAGE"
+_LOCAL_VARIABLE = "ITHILDIN_LOCAL"
+_LAKE_VARIABLE = "ITHILDIN_LAKE"
+
+
+def _docker_run(place: Environment | None, box: _Container) -> str:
+    """The shell line that runs `box`'s container attached, by `exec`, as the unit's process.
+
+    Where `place` is `None` the line is the release's, which reads the image's repository
+    and the folders only one environment mounts from `UNITS_ENV`, and ends with 2, which no
+    unit restarts, where the file names no repository.
+    """
     uid = USERS[box.component]
+    release = place is None
+    named: list[str] = []
+    image = f'"{place.image}@$d"' if place is not None else f'"${_IMAGE_VARIABLE}@$d"'
+    if release:
+        said = f"ithildin: {UNITS_ENV} names no image repository"
+        named = [f'[ -n "${_IMAGE_VARIABLE}" ] || {{ echo "{said}" >&2; exit 2; }};']
+    local: list[str] = []
+    if release and box.component == "data":
+        local.append(f"${_LAKE_VARIABLE}")
+    if release and box.component != "forwarder":
+        local.append(f"${_LOCAL_VARIABLE}")
     facts = (
         [
             '--env "ITHILDIN_VM=$v"',
@@ -472,7 +679,8 @@ def _docker_run(place: Environment, box: _Container) -> str:
     )
     words = [
         *(_start_time() if box.runner else []),
-        *_digest_check(box.image_file),
+        *named,
+        *_digest_check(box.image_file, _RELEASE_COMMAND if release else ""),
         *(_runner_facts() if box.runner else []),
         "exec",
         _DOCKER,
@@ -494,7 +702,8 @@ def _docker_run(place: Environment, box: _Container) -> str:
         f"--env ITHILDIN_SETTINGS={CONTAINER_PATHS['settings']}",
         *facts,
         *(mount.flag() for mount in box.mounts),
-        f'"{place.image}@$d"',
+        *local,
+        image,
         f"ithildin-{box.component}",
     ]
     # systemd reads `$$` as one `$`, so the shell sees its own substitutions.
@@ -522,7 +731,8 @@ def _restart(component: str) -> tuple[list[str], list[str]]:
     )
 
 
-def _container_unit(place: Environment, box: _Container) -> str:
+def _container_unit(place: Environment | None, box: _Container) -> str:
+    """`box`'s unit for `place`, or the release's own where `place` is `None`."""
     what = "instance %i of the " if box.templated else "the "
     unit_lines, service_lines = _restart(box.component)
     if box.component == "forwarder":
@@ -544,10 +754,13 @@ def _container_unit(place: Environment, box: _Container) -> str:
             f"{BEATS}/{box.instance}/heartbeat"
         )
     after = ["After=docker.service"]
-    if place.machine is None and box.image_file == f"{_PIN}/pin":
+    if (place is None or place.machine is None) and box.image_file == f"{_PIN}/pin":
         # On AWS the pin file exists only once the pin check passed, so no run starts on
-        # an unchecked digest, and a restart mid-session keeps the run's pin.
+        # an unchecked digest, and a restart mid-session keeps the run's pin. The release's
+        # units wait for the pin step in every environment, CI's stand-in for it included.
         after = ["Requires=ithildin-pin.service", "After=docker.service ithildin-pin.service"]
+    command = _COMMAND if place is not None else _RELEASE_COMMAND
+    environment = [f"EnvironmentFile={UNITS_ENV}"] if place is None else []
     lines = [
         "[Unit]",
         f"Description=ithildin: {what}{box.component} container",
@@ -562,10 +775,11 @@ def _container_unit(place: Environment, box: _Container) -> str:
         "Type=exec",
         *service_lines,
         f"TimeoutStopSec={timeout}s",
+        *environment,
         *pre,
         f"ExecStart=/bin/sh -c '{_docker_run(place, box)}'",
         f"ExecStop=-{_DOCKER} stop --timeout {timeout - _STOP_MARGIN} {box.container}",
-        f"ExecStopPost=-{_COMMAND} stopped %n",
+        f"ExecStopPost=-{command} stopped %n",
     ]
     return "\n".join(lines) + "\n"
 
@@ -612,9 +826,17 @@ def _alarm_unit() -> str:
     return "\n".join(lines) + "\n"
 
 
-def _targets() -> dict[str, str]:
+def _targets(place: Environment) -> dict[str, str]:
+    """The run's target and the workers' target, which the VM's layer holds, and the path unit.
+
+    The workers' target names each worker instance, so it carries the counts, and the VM's
+    layer writes it from `counts`. The path unit names none, so the release carries it.
+    """
+    many = counts(place)
     workers = " ".join(
-        f"ithildin-{component}@{n}.service" for component in WORKERS for n in INSTANCES
+        f"ithildin-{component}@{n}.service"
+        for component in WORKERS
+        for n in range(1, many[component] + 1)
     )
     return {
         "ithildin.target": "\n".join(
@@ -637,20 +859,22 @@ def _targets() -> dict[str, str]:
             ]
         )
         + "\n",
-        "ithildin-release.path": "\n".join(
-            [
-                "[Unit]",
-                "Description=ithildin: start the workers once the local release file exists",
-                f"Documentation={_DOCS}",
-                "PartOf=ithildin.target",
-                "",
-                "[Path]",
-                f"PathExists={CONTAINER_PATHS['release_file']}",
-                "Unit=ithildin-workers.target",
-            ]
-        )
-        + "\n",
     }
+
+
+def _release_path() -> str:
+    """The path unit that starts the workers' target once the supervisor writes its file."""
+    lines = [
+        "[Unit]",
+        "Description=ithildin: start the workers once the local release file exists",
+        f"Documentation={_DOCS}",
+        "PartOf=ithildin.target",
+        "",
+        "[Path]",
+        f"PathExists={CONTAINER_PATHS['release_file']}",
+        "Unit=ithildin-workers.target",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def _oneshot(
@@ -704,7 +928,11 @@ def _schedule() -> dict[str, str]:
             "start each weekday's run", timer_calendar(), "ithildin-start.service"
         ),
         "ithildin-start.service": _oneshot(
-            "clear the last run's failures and start the run's units", f"{_COMMAND} start"
+            "clear the last run's failures and start the run's units",
+            f"{_COMMAND} start",
+            # The start runs the pin step as a transaction of its own before the run's target,
+            # so it waits out the pin step's own limit, and a little more for its own calls.
+            service=(f"TimeoutStartSec={PROVISION_TIMEOUTS['pin'] + _STOP_ALLOWANCE}s",),
         ),
         "ithildin-stop.timer": _timer(
             "stop the run's units after the run's end", stop_calendar(), "ithildin-stop.service"
@@ -851,6 +1079,27 @@ def _provisioning() -> dict[str, str]:
     }
 
 
+def _pin_stand_in(place: Environment) -> str:
+    """CI's stand-in for the pin step, which installs the release's layer from the pinned image.
+
+    CI's units check writes the pin itself, as the VM's pin step would once it checked the
+    digest, so the stand-in only reads that digest's layer and installs it, through the VM
+    layer's own reader and install.
+    """
+    return _oneshot(
+        "install the release's layer from the pinned image, CI's stand-in for the pin check",
+        f"{_PROVISION} layer --image {place.image}",
+        (
+            "PartOf=ithildin.target",
+            "Requires=docker.service",
+            "After=docker.service",
+            "StartLimitIntervalSec=1d",
+            "StartLimitBurst=4",
+        ),
+        ("RemainAfterExit=yes", f"TimeoutStartSec={PROVISION_TIMEOUTS['pin']}s"),
+    )
+
+
 def _sysusers() -> str:
     lines = ["# Each component's user, by the fixed id runtime/units.py's USERS gives it."]
     for component, uid in USERS.items():
@@ -865,6 +1114,8 @@ def _sysusers() -> str:
 
 def _tmpfiles(place: Environment) -> str:
     user = lambda component: f"ithildin-{component} ithildin-{component}"  # noqa: E731
+    many = counts(place)
+    instances = lambda component: range(1, many[component] + 1)  # noqa: E731
     lines = [
         "# Every directory the units mount. Those under /run are memory-backed, and a reboot",
         "# empties them. A stop record older than a week is cleaned away.",
@@ -881,12 +1132,15 @@ def _tmpfiles(place: Environment) -> str:
         f"d {BEATS} 0755 root root -",
     ]
     for component in WORKERS:
-        for n in INSTANCES:
+        for n in instances(component):
             lines.append(f"d {BEATS}/ithildin-{component}@{n} 0700 {user(component)} -")
     lines.append(f"d {BEATS}/ithildin-forwarder 0700 {user('forwarder')} -")
     lines += [
         f"d {_STATE} 0755 root root -",
-        *(f"d {_STATE}/ithildin-monitoring@{n} 0700 {user('monitoring')} -" for n in INSTANCES),
+        *(
+            f"d {_STATE}/ithildin-monitoring@{n} 0700 {user('monitoring')} -"
+            for n in instances("monitoring")
+        ),
         # The forwarder's to write and its group's, which holds monitoring's user, to read.
         f"d {_FORWARDER} 0750 {user('forwarder')} -",
         f"d {_STOPS} 0755 root root -",
@@ -894,7 +1148,7 @@ def _tmpfiles(place: Environment) -> str:
         f"d {_STOPS}/ithildin-supervisor 0750 root ithildin-supervisor 7d",
     ]
     for component in WORKERS:
-        for n in INSTANCES:
+        for n in instances(component):
             lines.append(f"d {_STOPS}/ithildin-{component}@{n} 0750 root ithildin-{component} 7d")
     lines += [
         f"d {_STOPS}/ithildin-forwarder 0750 root ithildin-forwarder 7d",
@@ -972,19 +1226,149 @@ def _caps(place: Environment) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _release_tables(templated: set[str]) -> list[str]:
+    """Each capped container's table, naming its unit with no instance number."""
+    lines: list[str] = []
+    for component, cap in RESTARTS.items():
+        if component == "watchdog":
+            # The watchdog is no container's unit, so the VM's layer holds its table.
+            continue
+        unit = f"ithildin-{component}{'@' if component in templated else ''}.service"
+        lines += [
+            "",
+            f"[{component}]",
+            f"cap = {cap}",
+            f"order_path = {'true' if order_path(component) else 'false'}",
+            f'unit = "{unit}"',
+            f"keeps = [{', '.join(_PREVENT[_kind(component)].split())}]",
+        ]
+    return lines
+
+
+def _place_lines(place: Environment) -> list[str]:
+    """The environment's own lines of `caps.toml`: its deployment, accounts, step and store."""
+    accounts = sorted(name for name, row in ACCOUNTS.items() if row.environment == place.name)
+    lines = [
+        f'deployment = "{place.deployment.name}"',
+        f"accounts = [{', '.join(f'"{name}"' for name in accounts)}]",
+        f'console = "{site_step(place.mode, CONSOLE_STEP)}"',
+    ]
+    if place.machine is None:
+        lines += [f'bucket = "{place.bucket}"', f'region = "{place.region}"']
+    else:
+        lines.append(f'folder = "{CONTAINER_PATHS["store"]}"')
+    return lines
+
+
+def _vm_caps(place: Environment) -> str:
+    """The VM layer's part of what the failure handler reads, beside the release's part.
+
+    It names what is the environment's or the VM's: the deployment, the accounts a page
+    names, the step at the broker, where the run's halt is stored, how many of each
+    container run on this VM, and the watchdog's table, which is no container's. The
+    failure handler expands each of the release's units into its instances from `counts`.
+    """
+    many = counts(place)
+    lines = [
+        "# The VM layer's part of what host/ithildin_host.py's failure handler reads, from",
+        "# runtime/units.py. The release's part sits beside the release's units.",
+        *_place_lines(place),
+        "",
+        "# How many of each container run on this VM. A deployment runs on one VM, so",
+        "# each count is the deployment's, and a layer naming more VMs is refused.",
+        "[counts]",
+        "vms = 1",
+        *(f"{component} = {n}" for component, n in many.items()),
+        "",
+        "[watchdog]",
+        f"cap = {RESTARTS['watchdog']}",
+        f"order_path = {'true' if order_path('watchdog') else 'false'}",
+        'units = ["ithildin-watchdog.service"]',
+        "keeps = []",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _release_caps() -> str:
+    """The release layer's part of what the failure handler reads.
+
+    For each capped container: its cap, its class, the exit codes its unit does not
+    restart, and its unit's name with no instance number, which the failure handler
+    expands from the VM's counts. It also holds execution's `EXECUTION_HALTED_PAST` and
+    `MOST`, the most of each container the release's code allows, which the VM's reader
+    checks each count against.
+    """
+    templated = {box.component for box in _containers(None) if box.templated}
+    lines = [
+        "# The release's part of what host/ithildin_host.py's failure handler reads, from",
+        "# runtime/units.py. The VM's part names the environment and how many of each run.",
+        "# Execution has no cap. Each instance counts its own restarts, and its start",
+        "# past this many in a session comes up halted.",
+        f"execution_halted_past = {EXECUTION_HALTED_PAST}",
+        "",
+        "# The most of each container a deployment may run.",
+        "[most]",
+        *(f"{component} = {n}" for component, n in MOST.items()),
+        *_release_tables(templated),
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _units_env(place: Environment) -> str:
+    """What each release unit reads from the VM's layer: the registry and the local folders."""
+    shared = " ".join(m.flag() for c, m in _local_mounts(place) if c == "supervisor")
+    lake = " ".join(m.flag() for c, m in _local_mounts(place) if c == "data" and "lake" in m.source)
+    lines = [
+        "# The registry each release unit pulls from, and the folders only this environment",
+        "# mounts, from runtime/units.py. systemd reads it for each unit as its environment.",
+        f"{_IMAGE_VARIABLE}={place.image}",
+        f'{_LOCAL_VARIABLE}="{shared}"',
+        f'{_LAKE_VARIABLE}="{lake}"',
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def release_files() -> dict[str, str]:
+    """The release's layer, one set for every environment, by its path in the layer."""
+    files: dict[str, str] = {
+        "layer.toml": (
+            "# The format of this release's layer, which the VM's reader checks first.\n"
+            f"version = {LAYER_VERSION}\n"
+        ),
+        "caps.toml": _release_caps(),
+        "ithildin_release.py": Path(__file__).with_name("ithildin_release.py").read_text(),
+    }
+    for box in _containers(None):
+        files[f"systemd/{box.unit}"] = _container_unit(None, box)
+    files["systemd/ithildin-release.path"] = _release_path()
+    return dict(sorted(files.items()))
+
+
 def host_files(place: Environment) -> dict[str, str]:
-    """Every file the host installs for `place`, by its path under `host/<environment>/`."""
+    """Every file the VM apply installs for `place`, by its path under `host/<environment>/`.
+
+    Where `place` runs the release's layer, that is the VM's layer alone, and the pin
+    step installs the rest from the image. Otherwise it is every file.
+    """
     files: dict[str, str] = {}
-    for box in _containers(place):
-        files[f"systemd/{box.unit}"] = _container_unit(place, box)
+    if not place.layered:
+        for box in _containers(place):
+            files[f"systemd/{box.unit}"] = _container_unit(place, box)
+        files["systemd/ithildin-release.path"] = _release_path()
     files["systemd/ithildin-watchdog.service"] = _watchdog_unit()
     files["systemd/ithildin-alarm@.service"] = _alarm_unit()
-    files.update({f"systemd/{name}": text for name, text in _targets().items()})
+    files.update({f"systemd/{name}": text for name, text in _targets(place).items()})
     files.update({f"systemd/{name}": text for name, text in _schedule().items()})
     if place.machine is None:
         files.update({f"systemd/{name}": text for name, text in _provisioning().items()})
         files["machine.toml"] = _machine(place)
-    files["caps.toml"] = _caps(place)
+    elif place.layered:
+        files["systemd/ithildin-pin.service"] = _pin_stand_in(place)
+    if place.layered:
+        files["caps.toml"] = _vm_caps(place)
+        files["units.env"] = _units_env(place)
+    else:
+        files["caps.toml"] = _caps(place)
     files["systemd/docker.service.d/ithildin.conf"] = f"[Unit]\n{_ALARM}\n"
     files["sysusers.d/ithildin.conf"] = _sysusers()
     files["tmpfiles.d/ithildin.conf"] = _tmpfiles(place)
@@ -992,12 +1376,30 @@ def host_files(place: Environment) -> dict[str, str]:
 
 
 def main(argv: list[str] | None = None) -> None:
-    """Write every environment's host files under the folder given, `host` by default."""
+    """Write every environment's host files under the folder given, `host` by default.
+
+    With `--release`, write the release's layer alone into the folder given, as the
+    image's build does.
+    """
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("folder", nargs="?", default="host", type=Path)
-    folder = parser.parse_args(argv).folder
+    parser.add_argument("--release", action="store_true", help="write the release's layer")
+    args = parser.parse_args(argv)
+    folder = args.folder
+    if args.release:
+        for relative, text in release_files().items():
+            path = folder / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        return
     for name, place in sorted(ENVIRONMENTS.items()):
-        for relative, text in host_files(place).items():
+        written = host_files(place)
+        # A file the table no longer writes goes, such as each container's unit once an
+        # environment's switch turns on.
+        for path in sorted((folder / name).rglob("*")) if (folder / name).is_dir() else ():
+            if path.is_file() and path.relative_to(folder / name).as_posix() not in written:
+                path.unlink()
+        for relative, text in written.items():
             path = folder / name / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)

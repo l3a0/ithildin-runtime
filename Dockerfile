@@ -25,6 +25,13 @@
 # .dockerignore says, and it is mounted for the install rather than copied, so no wheel
 # or list lands in a layer. uv is mounted the same way, so the image holds no installer.
 #
+# The image also carries the release's layer: each container's unit and the code root runs for
+# it, which the VM's pin step installs on an environment that runs it, as
+# docs/architecture/07-deployment.md's "What shipping the host's files in the image must hold"
+# says. The `layer` stage writes it with the installed package's own runtime/units.py, so the
+# layer is what the image's own code writes, and the build context stays dist/image alone.
+# The `runtime` stage copies that one folder in from the stage, never from the context.
+#
 # Two targets. `runtime` is what the VM runs and what the publishing workflow pushes.
 # `test` adds the dev group and git, for the `aws` suite that .github/workflows/publish.yml
 # runs inside it against a checkout mounted at run time.
@@ -35,7 +42,7 @@
 
 FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS runtime
+FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS installed
 
 # ca-certificates for TLS to AWS and the push service, and systemd for `journalctl`
 # alone. No unit runs inside a container. systemd 256 and later load zstd only when a
@@ -68,6 +75,19 @@ RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
     && uv pip install --python /opt/venv/bin/python --no-cache --compile-bytecode \
         --no-deps --no-build --require-hashes --requirement /wheels/requirements.txt \
     && uv pip check --python /opt/venv/bin/python
+
+# The release's layer, written by the installed package, with no network and no file of the
+# build context. Its folder is runtime/units.py's LAYER.
+FROM installed AS layer
+
+RUN python -m ithildinruntime.runtime.units --release /layer
+
+FROM installed AS runtime
+
+# Owned by root and readable by all, as the pin step reads it from a container it creates and
+# never starts. scripts/image_check.py fails an image whose layer differs from what its own
+# package writes.
+COPY --from=layer --chown=0:0 /layer /usr/lib/ithildin-release
 
 # A container runs as its unit's own user, which the unit names. This default only keeps
 # a container started without one off root.

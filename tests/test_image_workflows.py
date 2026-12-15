@@ -149,7 +149,9 @@ def test_the_image_installs_from_wheels_alone_on_bases_pinned_by_digest() -> Non
     for install in installs:
         for flag in ("--no-build", "--require-hashes", "--no-deps"):
             assert flag in install, install
-    assert "COPY" not in text and "ADD" not in text
+    # The one copy is the release's layer, from a stage of the build, never the context.
+    copies = re.findall(r"^(?:COPY|ADD)\b.*$", text, flags=re.MULTILINE)
+    assert copies == ["COPY --from=layer --chown=0:0 /layer /usr/lib/ithildin-release"]
     ignored = (ROOT / ".dockerignore").read_text(encoding="utf-8").split("\n")
     assert [line for line in ignored if line and not line.startswith("#")] == ["*", "!dist/image/"]
 
@@ -335,13 +337,20 @@ def test_dependabot_proposes_the_bases_and_the_rescan_runs_on_a_schedule() -> No
 def test_each_stage_checks_its_install_and_ends_on_a_user_other_than_root() -> None:
     lines = (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()
     text = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
-    stages = re.split(r"^FROM ", text, flags=re.MULTILINE)[2:]
-    assert len(stages) == 2
-    for stage in stages:
-        assert re.findall(r"^USER (\S+)", stage, flags=re.MULTILINE)[-1] == "65534:65534"
-        assert stage.count("uv pip install") == stage.count("uv pip check") == 1
-    assert 'test -n "$PYTHON_VERSION"' in stages[0]
-    assert 'uv python install --no-cache "$PYTHON_VERSION"' in stages[0]
+    parts = re.split(r"^FROM ", text, flags=re.MULTILINE)[1:]
+    stages = {re.match(r"\S+ AS (\S+)", part)[1]: part for part in parts}
+    assert list(stages) == ["uv", "installed", "layer", "runtime", "test"]
+    for name in ("installed", "test"):
+        assert stages[name].count("uv pip install") == stages[name].count("uv pip check") == 1
+    # The layer stage installs nothing, and the runtime adds only the layer to what it installed.
+    for name in ("layer", "runtime"):
+        assert "uv " not in stages[name] and "apt-get" not in stages[name]
+    for name in ("runtime", "test"):
+        assert re.findall(r"^USER (\S+)", stages[name], flags=re.MULTILINE)[-1] == "65534:65534"
+    assert stages["runtime"].startswith("installed AS runtime")
+    assert stages["test"].startswith("runtime AS test")
+    assert 'test -n "$PYTHON_VERSION"' in stages["installed"]
+    assert 'uv python install --no-cache "$PYTHON_VERSION"' in stages["installed"]
 
 
 # -- the steps' own shell, run under bash with stand-in commands ---------------------

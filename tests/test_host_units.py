@@ -188,7 +188,7 @@ def test_executions_stop_outlasts_the_send_stages_lookups_and_moves_no_other_wai
     execution = STOP_TIMEOUTS["execution"]
     assert STOP_TIMEOUT + PAGES_WAIT + _STOP_MARGIN <= execution <= STOP_TIMEOUTS["supervisor"]
     assert STOP_WAITS == 660
-    for files in (SHADOW, CI, host_files(ENVIRONMENTS["paper"])):
+    for files in (SHADOW, RELEASE, host_files(ENVIRONMENTS["paper"])):
         text = unit_file("execution", files)
         (timeout,) = setting(text, "TimeoutStopSec")
         (stop,) = setting(text, "ExecStop")
@@ -396,6 +396,10 @@ def test_executions_start_time_is_emptied_where_date_gives_no_time(
 @pytest.mark.parametrize("name", ["shadow", "paper", "ci"])
 def test_caps_toml_holds_executions_halted_count_and_the_step_at_the_broker(name: str) -> None:
     caps = tomllib.loads(host_files(ENVIRONMENTS[name])["caps.toml"])
+    if ENVIRONMENTS[name].layered:
+        # The step names the environment, so the VM keeps it, and the count travels with the
+        # release.
+        caps |= tomllib.loads(RELEASE["caps.toml"])
     assert caps["execution_halted_past"] == units.EXECUTION_HALTED_PAST == 3
     assert caps["console"] == site_step(ENVIRONMENTS[name].mode, CONSOLE_STEP)
     if name == "paper":
@@ -539,10 +543,51 @@ PROVISIONING = {
 PIN = "systemd/ithildin-pin.service"
 
 
-def test_ci_differs_from_shadow_only_in_its_folders_registry_and_provisioning() -> None:
-    assert set(SHADOW) - set(CI) == {f"systemd/{name}" for name in PROVISIONING} | {"machine.toml"}
-    assert set(CI) <= set(SHADOW)
+RELEASE = units.release_files()
+
+
+def _as_shadows(name: str, text: str) -> str:
+    """A release unit with what the VM's layer supplies taken out, as shadow's own unit reads."""
+    text = text.replace(f"EnvironmentFile={units.UNITS_ENV}\n", "")
+    text = text.replace(
+        f'[ -n "$$ITHILDIN_IMAGE" ] || {{ echo "ithildin: {units.UNITS_ENV} names no image '
+        'repository" >&2; exit 2; }; ',
+        "",
+    )
+    text = text.replace(units.RELEASE_SCRIPT, units.HOST_SCRIPT)
+    text = text.replace(" $$ITHILDIN_LAKE", "").replace(" $$ITHILDIN_LOCAL", "")
+    text = text.replace('"$$ITHILDIN_IMAGE@$$d"', f'"{ENVIRONMENTS["shadow"].image}@$$d"')
+    whole = "--mount type=bind,source=/run/ithildin/stops,target=/run/ithildin/stops,readonly"
+    each = " ".join(
+        f"--mount type=bind,source=/run/ithildin/stops/ithildin-execution@{n},"
+        f"target=/run/ithildin/stops/ithildin-execution@{n},readonly"
+        for n in INSTANCES
+    )
+    return text.replace(whole, each) if name.endswith("execution@.service") else text
+
+
+def test_the_release_units_are_shadows_with_the_vm_layers_values_read_from_it() -> None:
+    """One set of container units runs every environment: the VM's layer names the registry
+    and the folders only it mounts, and execution reads every instance's stop folder."""
+    released = {name for name in RELEASE if name.startswith("systemd/")}
+    assert released <= set(SHADOW)
+    for name in sorted(released):
+        assert _as_shadows(name, RELEASE[name]) == SHADOW[name], name
+        if name.endswith(".service"):
+            assert units.HOST_SCRIPT not in RELEASE[name]
+            assert '"$$ITHILDIN_IMAGE@$$d"' in RELEASE[name]
+
+
+def test_cis_vm_layer_differs_from_shadow_only_in_its_folders_registry_and_provisioning() -> None:
+    released = {name for name in RELEASE if name.startswith("systemd/")}
+    provisioning = {f"systemd/{name}" for name in PROVISIONING}
+    assert set(SHADOW) - set(CI) == released | (provisioning - {PIN}) | {"machine.toml"}
+    # CI's stand-in for the pin step, and the file each release unit reads its values from.
+    assert set(CI) - set(SHADOW) == {"units.env"}
+    assert "layer --image localhost:5000/ithildin-runtime" in CI[PIN]
     for name, text in CI.items():
+        if name in ("units.env", PIN):
+            continue
         if name == "tmpfiles.d/ithildin.conf":
             kept = [line for line in text.splitlines() if "/srv/ithildin" not in line]
             assert [line for line in kept if not line.startswith("# The folders")] == (
@@ -550,6 +595,7 @@ def test_ci_differs_from_shadow_only_in_its_folders_registry_and_provisioning() 
             )
             continue
         if name == "caps.toml":
+            # The VM's part and the release's, read as one, are shadow's table, except that
             # CI keeps its store in a folder where AWS names its bucket, and holds no account.
             lines = (
                 SHADOW[name]
@@ -559,28 +605,23 @@ def test_ci_differs_from_shadow_only_in_its_folders_registry_and_provisioning() 
             )
             at = lines.index('bucket = "ithildin-runtime-shadow"')
             lines[at : at + 2] = [f'folder = "{CONTAINER_PATHS["store"]}"']
-            assert text.splitlines() == lines
+            assert units._caps(ENVIRONMENTS["ci"]).splitlines() == lines
             continue
-        plain = re.sub(r" --mount type=bind,source=/srv/ithildin/[a-z-]+,target=[^ ]+", "", text)
-        plain = plain.replace("localhost:5000/ithildin-runtime@", "ghcr.io/l3a0/ithildin-runtime@")
-        shadow = SHADOW[name]
-        if name in ("systemd/ithildin-supervisor.service", "systemd/ithildin-forwarder.service"):
-            # On AWS the supervisor and the forwarder start only on a checked pin, and no
-            # other unit names the pin check.
-            shadow = shadow.replace("Requires=ithildin-pin.service\n", "").replace(
-                "After=docker.service ithildin-pin.service\n", "After=docker.service\n"
-            )
-            assert shadow != SHADOW[name], name
-        assert plain == shadow, name
-    folders = {
-        component: re.findall(r"source=/srv/ithildin/([a-z-]+)", unit_file(component, CI))
-        for component in CONTAINERS
-    }
-    assert folders["data"] == ["lake", "lake-live", "store", "pipes"]
-    assert folders["forwarder"] == []
-    assert all(
-        folders[c] == ["store", "pipes"] for c in CONTAINERS if c not in ("data", "forwarder")
+        assert text == SHADOW[name], name
+    env = dict(
+        line.split("=", 1) for line in CI["units.env"].splitlines() if not line.startswith("#")
     )
+    assert env["ITHILDIN_IMAGE"] == "localhost:5000/ithildin-runtime"
+    local = re.findall(r"source=/srv/ithildin/([a-z-]+)", env["ITHILDIN_LOCAL"])
+    lake = re.findall(r"source=/srv/ithildin/([a-z-]+)", env["ITHILDIN_LAKE"])
+    assert (local, lake) == (["store", "pipes"], ["lake", "lake-live"])
+    assert ",readonly" not in env["ITHILDIN_LOCAL"]
+    assert env["ITHILDIN_LAKE"].count(",readonly") == 2
+    # Only data mounts the lake, and the forwarder neither folder.
+    for component in CONTAINERS:
+        text = unit_file(component, RELEASE)
+        assert ("$$ITHILDIN_LAKE" in text) is (component == "data"), component
+        assert ("$$ITHILDIN_LOCAL" in text) is (component != "forwarder"), component
 
 
 @pytest.mark.parametrize("name", sorted(ENVIRONMENTS))

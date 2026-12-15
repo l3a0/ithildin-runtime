@@ -1,4 +1,5 @@
-"""The VM's provisioning step: settings, credentials, pin, firewall, hook, install, clock, abandon.
+"""The VM's provisioning step: settings, credentials, pin, firewall, hook, install, clock, abandon,
+layer.
 
 The units under host/<environment>/systemd run each command as root on a VM in AWS,
 never on CI's one machine, whose units check writes its own stand-ins. Like
@@ -44,6 +45,10 @@ SHA-256, and installs them with item 6.
    missing or unreadable with "release pin missing or unreadable".
    Its unit is part of `ithildin.target`, and the supervisor's and the forwarder's
    units require it, so a run starts on a checked pin and keeps it until the stop.
+   Where the VM's caps.toml names `[counts]`, the VM runs the release's layer, so before
+   it writes the pin it copies that layer out of the verified image without running
+   it, reads it, and installs it with `install_layer`. A layer it cannot install ends
+   with "release layer refused: " and the reason, and leaves no release's file installed.
 4. `firewall` lets only root reach the instance metadata service, by a rule matched on
    the process's owner, and drops traffic from Docker's bridges to the service's two
    addresses, never to all of 169.254.0.0/16, because data, execution and monitoring
@@ -52,7 +57,8 @@ SHA-256, and installs them with item 6.
    pin, and completes the group's launch lifecycle hook, so the group counts a new VM
    in service only once its release is verified and pulled and, through the clock unit
    it requires, its clock is synchronised. A boot that is no launch has no hook to
-   complete, which passes.
+   complete, which passes. Where the VM runs the release's layer, it also reads that
+   layer as `pin` does, and installs nothing.
 
 6. `install <host> <environment>`, run once by the start-up data after it has checked each
    file, installs the environment's units, users, directories, the two scripts,
@@ -75,6 +81,8 @@ SHA-256, and installs them with item 6.
    A boot that is no launch has no hook to abandon, which passes and leaves the VM
    running. No unit runs it, so its own failure pages nothing: the start-up data ignores
    it, and the VM waits for the hook's heartbeat as before.
+9. `layer --image <repository>` is CI's stand-in for `pin`: it installs the release's
+   layer of the digest the pin file names, from that repository, as `pin` does.
 
 Nothing it prints names a credential, an account or an address other than a time
 server's, so no AWS answer's message is printed, only its code. Each failure ends with 1
@@ -96,7 +104,7 @@ import hmac
 import json
 import os
 import re
-import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -620,8 +628,16 @@ INSIDE = {
 OWN = "/run/ithildin/own"
 
 
-def settings_of(machine: Machine, component: str) -> dict[str, str]:
-    """The settings file `component`'s container reads, by the keys runtime/settings.py reads."""
+def settings_of(
+    machine: Machine, component: str, counts: Mapping[str, object] | None = None
+) -> dict[str, str]:
+    """The settings file `component`'s container reads, by the keys runtime/settings.py reads.
+
+    Where the VM runs the release's layer, `counts` are its own, and every file but the
+    forwarder's says so and names the deployment's execution count, which execution divides
+    the broker's rate limit by. Otherwise it names neither, since a release from before #726
+    refuses a key it does not know.
+    """
     if component == "forwarder":
         return {
             "environment": machine.environment,
@@ -648,7 +664,21 @@ def settings_of(machine: Machine, component: str) -> dict[str, str]:
             "state": INSIDE["state"],
             "forwarder_state": INSIDE["forwarder_state"],
         }
+    if counts is not None:
+        values |= {"layer": "release", "executions": str(executions(counts))}
     return values
+
+
+def executions(counts: Mapping[str, object]) -> int:
+    """How many execution instances run across the deployment, from the VM's own counts.
+
+    A deployment runs on one VM, which the release's layer's reader holds the counts to,
+    so the VM's count is the deployment's.
+    """
+    count, vms = counts.get("execution"), counts.get("vms")
+    if not isinstance(count, int) or isinstance(count, bool) or vms != 1 or not 1 <= count <= 9:
+        raise Failed("the VM's counts name no execution count of one VM from 1 to 9")
+    return count
 
 
 def _address(name: str, value: str) -> str:
@@ -669,6 +699,7 @@ def write_settings(
     root: Path | None = None,
     *,
     instance: str,
+    counts: Mapping[str, object] | None = None,
 ) -> None:
     if not INSTANCE.fullmatch(instance):
         raise Failed("the instance metadata service gave no instance id of EC2's form")
@@ -690,7 +721,7 @@ def write_settings(
             write_file(own / "push_topic", topic + "\n", uid=uid)
         if component == "monitoring":
             write_file(own / "dead_man", dead_man + "\n", uid=uid)
-        write_file(own / "settings.toml", toml(settings_of(machine, component)), uid=uid)
+        write_file(own / "settings.toml", toml(settings_of(machine, component, counts)), uid=uid)
     say(f"wrote the host's settings and {len(users)} units' settings")
 
 
@@ -962,9 +993,19 @@ def checked(machine: Machine, aws: Aws, runner: Run = run) -> tuple[str, str, st
     return digest, source, record
 
 
-def write_pin(machine: Machine, aws: Aws, runner: Run = run, root: Path | None = None) -> str:
+def write_pin(
+    machine: Machine,
+    aws: Aws,
+    runner: Run = run,
+    root: Path | None = None,
+    counts: Mapping[str, object] | None = None,
+) -> str:
+    """Check the run's digest and pull it, install its release's layer where the VM runs
+    one, and only then write the pin file, which the supervisor and the forwarder read."""
     root = root or RUN
     digest, source, record = checked(machine, aws, runner)
+    if counts is not None:
+        install_layer(f"{IMAGE}@{digest}", digest, counts, runner)
     write_file(root / "pin" / "pin", digest + "\n", mode=0o444)
     say(f"the run starts on {digest}, from {source}, with a {record} record and its attestation")
     return digest
@@ -1004,30 +1045,393 @@ def write_firewall(runner: Run = run) -> None:
 # -- 6. the install ---------------------------------------------------------------------
 
 
+# The release's layer: where the image holds it, and where the install puts it, as
+# runtime/units.py's LAYER, RELEASE_UNITS and RELEASE_CODE say, which tests/test_provision.py
+# holds equal.
+LAYER = "/usr/lib/ithildin-release"
+RELEASE_UNITS = Path("/usr/local/lib/systemd/system")
+RELEASE_CODE = Path("/usr/local/lib/ithildin")
+# The VM layer's part of the failure handler's table, whose `[counts]` says the VM runs the
+# release's layer, and the file each release unit reads the registry from.
+VM_CAPS = Path("/usr/lib/ithildin/caps.toml")
+UNITS_ENV = Path("/usr/lib/ithildin/units.env")
+# Where the install records the digest whose layer it last installed, which a refusal's page
+# names as a release that would install.
+INSTALLED = Path("/var/lib/ithildin/layer-digest")
+# Each version's files by their path in the layer, runtime/units.py's LAYERS. The VM's layer
+# reads every version from option 2's first release on, so a new version comes by a VM apply
+# before any release uses it.
+LAYERS: dict[int, tuple[str, ...]] = {
+    1: (
+        "caps.toml",
+        "ithildin_release.py",
+        "layer.toml",
+        "systemd/ithildin-alpha@.service",
+        "systemd/ithildin-cost@.service",
+        "systemd/ithildin-data@.service",
+        "systemd/ithildin-execution@.service",
+        "systemd/ithildin-forwarder.service",
+        "systemd/ithildin-monitoring@.service",
+        "systemd/ithildin-portfolio@.service",
+        "systemd/ithildin-release.path",
+        "systemd/ithildin-risk@.service",
+        "systemd/ithildin-supervisor.service",
+    ),
+}
+# The most bytes one file of a layer may hold, far past the largest, the release's code.
+LAYER_FILE_BYTES = 1_000_000
+# A name in a layer's path: no leading dot, and nothing but these characters.
+_PART = re.compile(r"[A-Za-z0-9_@-][A-Za-z0-9_.@-]{0,99}")
+# The states a unit of the run is in once it stopped, as host/ithildin_host.py reads them.
+_STOPPED = ("inactive", "failed")
+
+
+class LayerRefused(Failed):
+    """The release's layer was refused whole, with why and what would install instead."""
+
+
+def _layer_says(reason: str, digest: str, fix: str = "") -> LayerRefused:
+    """A refusal whose one line names the reason, then the VM apply or a release to pin.
+
+    The failure handler's page quotes the line and adds the step at the broker, since no
+    container then runs to serve a cancel or the kill switch.
+    """
+    instead = fix
+    if not instead:
+        try:
+            last = INSTALLED.read_text().strip()
+        except OSError:
+            last = ""
+        if DIGEST.fullmatch(last) and last != digest:
+            instead = f"Pin {last}, whose layer last installed on this VM"
+        else:
+            instead = "Pin a release whose image carries a layer this VM reads"
+    return LayerRefused(f"release layer refused: {digest}: {reason}. {instead}")
+
+
+def _host_module() -> object:
+    """host/ithildin_host.py beside this file, whose checks of the failure handler's table
+    the reader of a release's layer runs too, so one set of ranges holds both."""
+    import importlib.util
+
+    path = Path(__file__).with_name("ithildin_host.py")
+    spec = importlib.util.spec_from_file_location("ithildin_host", path)
+    if spec is None or spec.loader is None:
+        raise Failed(f"{path} cannot be loaded")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def vm_counts(path: Path | None = None) -> dict[str, object] | None:
+    """The VM's counts, where its layer says it runs the release's layer, or `None`.
+
+    A VM whose caps.toml names no `[counts]` installs every host file from its VM apply,
+    so its pin step installs nothing from the image. A file that cannot be read fails.
+    """
+    path = path or VM_CAPS
+    try:
+        table = tomllib.loads(path.read_text())
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        raise Failed(f"{path} cannot be read: {type(error).__name__}") from None
+    counts = table.get("counts")
+    if counts is None:
+        return None
+    if not isinstance(counts, dict):
+        raise Failed(f"{path} holds counts that are no table")
+    return counts
+
+
+def copy_layer(image: str, into: Path, runner: Run = run) -> None:
+    """Copy the release's layer out of `image` into the empty folder `into`, running nothing.
+
+    The container is created and never started, as `same_release` reads the image's
+    os-release. `docker cp` copies a link as a link, so the reader sees and refuses one.
+    """
+    made = runner(["/usr/bin/docker", "create", "--quiet", image], None, 60)
+    if made.returncode != 0:
+        raise Failed(f"the release image {image} could not be opened: {last_line(made.stderr)}")
+    container = made.stdout.strip()
+    try:
+        done = runner(["/usr/bin/docker", "cp", f"{container}:{LAYER}/.", str(into)], None, 120)
+    finally:
+        runner(["/usr/bin/docker", "rm", container], None, 60)
+    if done.returncode != 0:
+        raise _layer_says(
+            f"the image holds no release's layer at {LAYER}: {last_line(done.stderr)}",
+            image.rsplit("@", 1)[-1],
+        )
+
+
+def read_layer(folder: Path, counts: Mapping[str, object], digest: str) -> dict[str, bytes]:
+    """The release's layer in `folder`, by its path in the layer, or `LayerRefused`.
+
+    It refuses the layer whole when its version is one this VM does not read, when it does
+    not match its version's list (a file off the list, a listed file absent, a drop-in
+    folder, a link, or a path that leaves the layer), when the release's part of the
+    failure handler's table holds a value out of its range, and when the VM's counts break
+    what the release allows. It reads each file with `tomllib` or as text, and runs nothing.
+    """
+    found: dict[str, bytes] = {}
+    for top, folders, names in os.walk(folder, followlinks=False):
+        here = Path(top)
+        for name in [*folders, *names]:
+            path = here / name
+            relative = path.relative_to(folder).as_posix()
+            if not all(_PART.fullmatch(part) for part in relative.split("/")):
+                raise _layer_says(f"the layer names a path {relative!r} it may not", digest)
+            mode = os.lstat(path).st_mode
+            if stat.S_ISLNK(mode):
+                raise _layer_says(f"the layer holds a link at {relative}", digest)
+            if stat.S_ISDIR(mode):
+                if relative != "systemd":
+                    kind = "a drop-in folder" if name.endswith(".d") else "a folder off its list"
+                    raise _layer_says(f"the layer holds {kind} at {relative}", digest)
+                continue
+            if not stat.S_ISREG(mode):
+                raise _layer_says(f"the layer holds {relative}, which is no regular file", digest)
+            if os.lstat(path).st_size > LAYER_FILE_BYTES:
+                said = f"the layer's {relative} is larger than {LAYER_FILE_BYTES} bytes"
+                raise _layer_says(said, digest)
+            found[relative] = path.read_bytes()
+    try:
+        version = tomllib.loads(found["layer.toml"].decode()).get("version")
+    except KeyError:
+        raise _layer_says("the layer holds no layer.toml naming its version", digest) from None
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        raise _layer_says("the layer's layer.toml does not parse", digest) from None
+    if not isinstance(version, int) or isinstance(version, bool) or version not in LAYERS:
+        raise _layer_says(
+            f"the layer is of version {version!r}, which this VM's layer does not read",
+            digest,
+            f"A VM apply of a commit whose VM layer reads it, or a release of version "
+            f"{', '.join(str(v) for v in sorted(LAYERS))}, would install",
+        )
+    listed = set(LAYERS[version])
+    off = sorted(set(found) - listed)
+    absent = sorted(listed - set(found))
+    if off:
+        raise _layer_says(f"the layer holds {off[0]}, a file off version {version}'s list", digest)
+    if absent:
+        raise _layer_says(f"the layer lacks {absent[0]}, which version {version} lists", digest)
+    try:
+        texts = {name: body.decode() for name, body in found.items()}
+        theirs = tomllib.loads(texts["caps.toml"])
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        raise _layer_says("the layer's caps.toml does not parse", digest) from None
+    host = _host_module()
+    problems = host.release_problems(theirs)  # type: ignore[attr-defined]
+    if problems:
+        raise _layer_says(f"the layer's caps.toml holds {problems[0]}", digest)
+    broken = host.count_problems(counts, theirs["most"])  # type: ignore[attr-defined]
+    if broken:
+        raise _layer_says(
+            f"this VM's counts break what the release allows: {broken[0]}",
+            digest,
+            "A VM apply that fixes this VM's counts, or a release that allows them, would install",
+        )
+    return found
+
+
+def _wanted(files: Mapping[str, bytes], root: Path) -> dict[Path, tuple[bytes, int]]:
+    """Where each file of a release's layer goes, with its mode."""
+    placed: dict[Path, tuple[bytes, int]] = {}
+    for name, body in files.items():
+        if name.startswith("systemd/"):
+            placed[root / RELEASE_UNITS.relative_to("/") / name.removeprefix("systemd/")] = (
+                body,
+                0o644,
+            )
+        else:
+            mode = 0o755 if name.endswith(".py") else 0o644
+            placed[root / RELEASE_CODE.relative_to("/") / name] = (body, mode)
+    return placed
+
+
+def _held(folder: Path) -> dict[Path, tuple[bytes, int]]:
+    """Every file an owned folder holds, refusing, and removing nothing, where one is no file."""
+    held: dict[Path, tuple[bytes, int]] = {}
+    if not folder.exists():
+        return held
+    for entry in sorted(folder.iterdir()):
+        mode = os.lstat(entry).st_mode
+        if not stat.S_ISREG(mode):
+            raise Failed(
+                f"{entry} is no regular file, in a folder the install owns whole, so nothing "
+                "was installed or removed. A person removes it"
+            )
+        held[entry] = (entry.read_bytes(), stat.S_IMODE(mode))
+    return held
+
+
+def run_active(counts: Mapping[str, object], runner: Run = run) -> list[str]:
+    """Each unit of the run, of the release's layer, that is not stopped, by its name.
+
+    A unit that is not loaded reads inactive. A read that fails names nothing known, so it
+    fails, and the install changes nothing.
+    """
+    names = ["ithildin-supervisor.service", "ithildin-forwarder.service", "ithildin-release.path"]
+    for name, value in counts.items():
+        if name in ("vms", "supervisor", "forwarder") or not isinstance(value, int):
+            continue
+        names += [f"ithildin-{name}@{n}.service" for n in range(1, value + 1)]
+    shown = runner(
+        ["systemctl", "show", "--property=Id", "--property=ActiveState", *names], None, 60
+    )
+    if shown.returncode != 0:
+        raise Failed(f"the run's units could not be read: {last_line(shown.stderr)}")
+    read: dict[str, str] = {}
+    for block in shown.stdout.split("\n\n"):
+        fields = dict(line.partition("=")[::2] for line in block.splitlines())
+        if "Id" in fields:
+            read[fields["Id"]] = fields.get("ActiveState", "")
+    if set(names) - set(read):
+        raise Failed("systemd gave no state for some of the run's units")
+    return [name for name in names if read[name] not in _STOPPED]
+
+
+def put(
+    listing: Mapping[Path, tuple[bytes, int]],
+    owned: tuple[Path, ...] = (),
+) -> bool:
+    """Write each file of `listing` as root's with its mode, and remove what `owned` holds besides.
+
+    Each layer is installed through here: the VM's at its first boot, and the release's at
+    each pin step. Where every file is already in place, with its bytes and mode, and the
+    owned folders hold nothing more, it writes nothing and returns false.
+    """
+    held: dict[Path, tuple[bytes, int]] = {}
+    for folder in owned:
+        held |= _held(folder)
+    same = all(
+        held.get(path) == entry if any(path.parent == f for f in owned) else _same(path, entry)
+        for path, entry in listing.items()
+    )
+    if same and set(held) <= set(listing):
+        return False
+    for path, (body, mode) in listing.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_file(path, body.decode(), mode=mode)
+    for path in set(held) - set(listing):
+        path.unlink()
+    return True
+
+
+def _same(path: Path, entry: tuple[bytes, int]) -> bool:
+    try:
+        return (path.read_bytes(), stat.S_IMODE(os.lstat(path).st_mode)) == entry
+    except OSError:
+        return False
+
+
+def clear_layer(root: Path = Path("/"), runner: Run = run) -> None:
+    """Remove every file of a release's layer, so a refused layer leaves none installed."""
+    owned = (root / RELEASE_UNITS.relative_to("/"), root / RELEASE_CODE.relative_to("/"))
+    if put({}, owned):
+        runner(["systemctl", "daemon-reload"], None, 120)
+
+
+def install_layer(
+    image: str,
+    digest: str,
+    counts: Mapping[str, object],
+    runner: Run = run,
+    root: Path = Path("/"),
+    *,
+    installs: bool = True,
+) -> None:
+    """Read the release's layer from `image` and, where `installs`, install it.
+
+    A layer that differs from the one installed is refused, and changes nothing, while any
+    unit of the run is not stopped, so no release's files change under a running container.
+    A second install of the same layer changes nothing. A refused layer leaves no release's
+    file installed, where no unit of the run runs. The launch hook reads without installing.
+    """
+    owned = (root / RELEASE_UNITS.relative_to("/"), root / RELEASE_CODE.relative_to("/"))
+    try:
+        with tempfile.TemporaryDirectory() as made:
+            folder = Path(made) / "layer"
+            folder.mkdir()
+            copy_layer(image, folder, runner)
+            files = read_layer(folder, counts, digest)
+        if not installs:
+            say(f"{digest}'s release layer would install here")
+            return
+        listing = _wanted(files, root)
+        held: dict[Path, tuple[bytes, int]] = {}
+        for folder_ in owned:
+            held |= _held(folder_)
+        if held != listing:
+            running = run_active(counts, runner)
+            if running:
+                raise _layer_says(
+                    f"{', '.join(running)} still runs on another layer, and no release's files "
+                    "change under a running container",
+                    digest,
+                    "Stop the run with `systemctl start ithildin-stop.service`, then start it "
+                    "with `systemctl start ithildin-start.service`",
+                )
+        changed = put(listing, owned)
+    except LayerRefused:
+        try:
+            running = run_active(counts, runner) if installs else ["the launch hook's read"]
+        except Failed:
+            # What runs cannot be read, so nothing is removed under it.
+            running = ["a unit systemd could not read"]
+        if not running:
+            clear_layer(root, runner)
+        raise
+    if changed:
+        done = runner(["systemctl", "daemon-reload"], None, 120)
+        if done.returncode != 0:
+            raise Failed(f"systemctl daemon-reload failed: {last_line(done.stderr)}")
+    try:
+        write_file(root / INSTALLED.relative_to("/"), digest + "\n", mode=0o644)
+    except OSError as error:
+        say(f"the installed layer's digest was not recorded: {type(error).__name__}")
+    say(f"{'installed' if changed else 'kept'} {digest}'s release layer")
+
+
 def install(host: Path, environment: str, root: Path = Path("/"), runner: Run = run) -> None:
-    """Install one environment's units, users, directories and scripts from `host`.
+    """Install one environment's VM layer from `host`: units, users, directories and scripts.
 
     `host` holds what host/ holds: the two scripts and a folder per environment. The VM's
     start-up data calls this once it has checked each file's SHA-256, and CI's units check
-    calls it on host/ci, so both install the same way. It ends by making the users and
-    directories, making the persistent journal where the image has none, because the
-    forwarder mounts it, and reloading systemd.
+    calls it on host/ci, so both install the same way, through `put`, which sets root as
+    each file's owner and each mode itself. Where the environment runs the release's layer,
+    the folders that layer's install owns whole must be empty first, so its removal never
+    takes a file it did not write. It ends by making the users and directories, making the
+    persistent journal where the image has none, because the forwarder mounts it, and
+    reloading systemd.
     """
     units = host / environment
-    shutil.copytree(units / "systemd", root / "etc/systemd/system", dirs_exist_ok=True)
+    listing: dict[Path, tuple[bytes, int]] = {}
+    for path in sorted((units / "systemd").rglob("*")):
+        if path.is_file():
+            target = root / "etc/systemd/system" / path.relative_to(units / "systemd")
+            listing[target] = (path.read_bytes(), 0o644)
     for kind in ("sysusers.d", "tmpfiles.d"):
-        (root / "etc" / kind).mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(units / kind / "ithildin.conf", root / "etc" / kind / "ithildin.conf")
+        listing[root / "etc" / kind / "ithildin.conf"] = (
+            (units / kind / "ithildin.conf").read_bytes(),
+            0o644,
+        )
     lib = root / "usr/lib/ithildin"
-    lib.mkdir(parents=True, exist_ok=True)
     for script in ("ithildin_host.py", "ithildin_provision.py"):
-        shutil.copyfile(host / script, lib / script)
-        (lib / script).chmod(0o755)
-    # machine.toml is AWS's alone, and caps.toml, which the failure handler reads, every one's.
-    for name in ("machine.toml", "caps.toml"):
+        listing[lib / script] = ((host / script).read_bytes(), 0o755)
+    # machine.toml is AWS's alone, units.env a VM's that runs the release's layer, and
+    # caps.toml, which the failure handler reads, every one's.
+    for name in ("machine.toml", "caps.toml", "units.env"):
         if (units / name).exists():
-            shutil.copyfile(units / name, lib / name)
-            (lib / name).chmod(0o644)
+            listing[lib / name] = ((units / name).read_bytes(), 0o644)
+    if (units / "units.env").exists():
+        for folder in (RELEASE_UNITS, RELEASE_CODE):
+            here = root / folder.relative_to("/")
+            if here.exists() and any(here.iterdir()):
+                raise Failed(
+                    f"{folder} holds files before the release's layer is installed, and its "
+                    "install owns it whole"
+                )
+    put(listing)
     steps = [
         ["systemd-sysusers", str(root / "etc/sysusers.d/ithildin.conf")],
         ["systemd-tmpfiles", "--create", str(root / "etc/tmpfiles.d/ithildin.conf")],
@@ -1140,12 +1544,14 @@ def main(
             "install",
             "clock",
             "abandon",
+            "layer",
         ),
     )
     parser.add_argument("host", nargs="?", type=Path, help="install: the folder holding host/")
     parser.add_argument("environment", nargs="?", help="install: the environment's folder")
     parser.add_argument("--group", help="abandon: the Auto Scaling group")
     parser.add_argument("--hook", help="abandon: the group's launch hook")
+    parser.add_argument("--image", help="layer: the repository the pinned digest is pulled from")
     args = parser.parse_args(argv)
     command = args.command
     try:
@@ -1159,6 +1565,19 @@ def main(
             return 0
         if command == "clock":
             keep_time(runner, pause)
+            return 0
+        if command == "layer":
+            # CI's stand-in for the pin step, which reads the pin its units check wrote.
+            image = args.image or ""
+            if not re.fullmatch(r"[a-z0-9.:/-]{1,200}", image):
+                raise Failed("layer takes --image, the repository the pin's digest is in")
+            counts = vm_counts()
+            if counts is None:
+                raise Failed(f"{VM_CAPS} names no counts, so this VM runs no release's layer")
+            pinned = (RUN / "pin" / "pin").read_text().strip()
+            if not DIGEST.fullmatch(pinned):
+                raise Unread("release pin missing or unreadable: the pin file names no digest")
+            install_layer(f"{image}@{pinned}", pinned, counts, runner)
             return 0
         if command == "abandon":
             group, hook = args.group or "", args.hook or ""
@@ -1175,7 +1594,9 @@ def main(
         identity, own = metadata(opener)
         aws = Aws(identity.region, own, opener=opener, clock=clock, pause=pause)
         if command == "settings":
-            write_settings(machine, aws, components(), instance=identity.instance)
+            write_settings(
+                machine, aws, components(), instance=identity.instance, counts=vm_counts()
+            )
         elif command == "credentials":
             failed = write_credentials(machine, identity, aws, components())
             if failed:
@@ -1184,9 +1605,13 @@ def main(
                 return 1
             say("wrote each process's credential")
         elif command == "pin":
-            write_pin(machine, aws, runner)
+            write_pin(machine, aws, runner, counts=vm_counts())
         else:
             digest, source, _ = checked(machine, aws, runner)
+            # A new VM that cannot install the release it would run never enters service.
+            counts = vm_counts()
+            if counts is not None:
+                install_layer(f"{IMAGE}@{digest}", digest, counts, runner, installs=False)
             if aws.complete_hook(machine.group, machine.hook, identity.instance):
                 say(f"completed the launch hook on {digest}, from {source}")
             else:
