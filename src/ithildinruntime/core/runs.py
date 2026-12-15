@@ -14,9 +14,10 @@ format 1.
    on reaches its restart cap.
 3. **`SupervisorStart`** records one start of the supervisor on one boot of
    its machine, at `supervisor_start_key`. A start on another boot of the same
-   run is a machine that was lost, and one on the same boot is a restart the
-   host supervised. `RestartRecord` is the host's record of an exit and names
-   no boot, so it cannot tell the two apart.
+   run is a machine that changed mid-session, which pages and holds nothing,
+   and one on the same boot is a restart the host supervised. `RestartRecord`
+   is the host's record of an exit and names no boot, so it cannot tell the
+   two apart.
 4. **`StrategyHalt`** is one halt of one strategy on one account, in the
    strategy's halts folder. Execution's controls refuse every new order of a
    strategy while its folder holds a firing the release test in `release.py`
@@ -33,13 +34,7 @@ format 1.
    yesterday on, in UTC, up to today, holds one. The handler runs without this
    package, so it writes the record's canonical bytes itself, and
    tests/test_restart_cap.py decodes them here.
-7. **`ExecutionBoot`** names the boot an execution instance's first start in
-   a run ran on, at `execution_boot_key`, created once and never changed.
-   Every later start of that instance creates the same bytes, so a start that
-   finds other bytes standing runs on another boot, and systemd's count of its
-   restarts, which starts at 0 on every boot, cannot say how often it
-   restarted. `runtime/restarts.py` reads it.
-8. **`ExecutionStart`** records one start of an execution instance, at
+7. **`ExecutionStart`** records one start of an execution instance, at
    `execution_start_key`: its boot, the count systemd handed it, whether it
    came up halted and why, and how long it took from its unit's start to
    serving the kill switch.
@@ -94,7 +89,6 @@ __all__ = [
     "CANCEL_CUTOFF",
     "CANCEL_LIMIT",
     "CapReached",
-    "ExecutionBoot",
     "ExecutionStart",
     "IN_DOUBT_LIMIT",
     "KILL_SWITCH_CANCELS",
@@ -220,22 +214,6 @@ class SupervisorStart(_Record):
     count: int
     release: str
     started_at: datetime
-
-
-@dataclass(frozen=True)
-class ExecutionBoot(_Record):
-    """The boot an execution instance's first start in a run ran on, created once.
-
-    It holds nothing a later start of the same instance on the same boot would
-    write differently, so that start creates the same bytes and finds them
-    standing.
-    """
-
-    format: int
-    deployment: str
-    run: str
-    instance: str
-    boot: str
 
 
 @dataclass(frozen=True)

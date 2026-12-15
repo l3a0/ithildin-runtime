@@ -16,21 +16,17 @@ before it builds anything that sends.
    exits cleanly and its unit restarts it until the stop timer, and those starts
    neither halt nor page. A stop the store cannot say is stored reads as not
    stored, so the check runs.
-3. **It reads the first start's boot from the store, off the VM.** Each start
-   creates `core.ExecutionBoot` at `execution_boot_key`, holding the run, the
-   container's name and this boot, the same bytes at every start of that
-   instance on that boot. A create that finds other bytes standing means
-   another boot wrote it, so the VM was replaced or rebooted mid-session, and
-   systemd's count, which starts at 0 on every boot, cannot say how often the
-   instance restarted. A store that does not answer cannot say either. Both
-   read as an absent count. A replacement VM holds nothing of the old one's and
-   finds the old one's blob, so it comes up halted.
+3. **It counts on the start's own boot.** The count is systemd's `NRestarts`,
+   which starts at 0 on every boot, so a start on a replaced or rebooted VM
+   counts from there and trades. A crash loop that also replaces or reboots
+   the VM gets a fresh count on each boot, so that loop is bounded by how fast
+   the Auto Scaling group replaces VMs, which takes minutes.
 4. **It halts on an absent count, and on a count past the written number.**
-   The count is systemd's `NRestarts`, which a clean exit raises as a crash
-   does, so a loop of clean exits halts too. `EXECUTION_HALTED_PAST` is that
-   number, so an instance's fourth restart in a session comes up halted.
-   A start handed no container's name comes up halted too, since its count
-   cannot be told from another instance's.
+   A clean exit raises the count as a crash does, so a loop of clean exits
+   halts too. `EXECUTION_HALTED_PAST` is that number, so an instance's fourth
+   restart on one boot in a session comes up halted. A start handed no
+   container's name comes up halted too, since its count cannot be told from
+   another instance's, and so does one handed no boot id.
 
 Each instance's count and halt are its own. One halted instance leaves the other
 trading, so the run goes on, and the halt is never the run's.
@@ -69,14 +65,12 @@ from ithildinruntime.core import (
     BlobStore,
     Event,
     EventKind,
-    ExecutionBoot,
     ExecutionStart,
     Mode,
     Storage,
     clear_step,
     encode,
     error_name,
-    execution_boot_key,
     execution_start_key,
 )
 from ithildinruntime.execution.runner import Runner
@@ -116,45 +110,15 @@ def instance_of(runner: Runner) -> str | None:
     return name if name is not None and _CONTAINER.fullmatch(name) else None
 
 
-def start_halt(
-    storage: Storage,
-    *,
-    deployment: str,
-    run: str,
-    runner: Runner,
-    limit: int = EXECUTION_HALTED_PAST,
-) -> str | None:
-    """Why this start comes up halted, or `None` where it trades, as this module's rules say.
-
-    It creates the instance's boot record first, whatever its count, so the
-    session's first start of an instance always leaves the boot it ran on.
-    """
-    instance = instance_of(runner)
-    if instance is None:
+def start_halt(runner: Runner, *, limit: int = EXECUTION_HALTED_PAST) -> str | None:
+    """Why this start comes up halted, or `None` where it trades, as this module's rules say."""
+    if instance_of(runner) is None:
         return (
             "systemd handed it no container's name, so its count cannot be told from another "
             "instance's"
         )
-    boot = runner.boot
-    if boot is None:
+    if runner.boot is None:
         return "it was handed no boot id, so its count cannot be told from another boot's"
-    key = execution_boot_key(deployment, run, instance)
-    record = ExecutionBoot(
-        format=RUN_RECORD_FORMAT, deployment=deployment, run=run, instance=instance, boot=boot
-    )
-    try:
-        first = storage.claim(key, encode(record))
-    except Exception as error:  # noqa: BLE001 - a record that cannot be read leaves no count
-        return (
-            f"the record of the boot its first start in this session ran on, {key}, could not "
-            f"be read or created: {error_name(error)}. So its count cannot be trusted"
-        )
-    if not first:
-        return (
-            f"it starts on a boot other than the one its first start in this session ran on, as "
-            f"{key} says, so the VM was replaced or rebooted, and systemd's count, which starts "
-            "at 0 on every boot, cannot say how often it restarted"
-        )
     count = runner.restart_count
     if count is None:
         return "systemd handed it no count of its restarts"
@@ -189,8 +153,7 @@ def halted_words(scope: str, runner: Runner, reason: str, account: str | None = 
         "account `ithildin status` lists"
     )
     when = (
-        "So where no instance trades and a leg may rest unhedged, as after a reboot or a "
-        "replaced VM brings both up halted"
+        "So where no instance trades and a leg may rest unhedged"
         if runner.whole
         else "This start's own facts are not whole, so its takeover reaches no stage at all, "
         "and a leg an earlier invocation of it left is reached by no instance. So where a leg "
@@ -198,9 +161,7 @@ def halted_words(scope: str, runner: Runner, reason: str, account: str | None = 
     )
     step = (
         f"On the VM, once the cause is fixed, run `systemctl reset-failed {unit}`, then "
-        f"`systemctl restart {unit}`, which clears its count, and it comes up trading if its "
-        "boot is the session's first. A start on a replaced or rebooted VM comes up halted "
-        "until the next session"
+        f"`systemctl restart {unit}`, which clears its count, and it comes up trading"
         if unit is not None
         else "Read `journalctl -u 'ithildin-execution@*'` on the VM to learn which unit it is"
     )

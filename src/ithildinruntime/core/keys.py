@@ -49,7 +49,6 @@ __all__ = [
     "decision_part",
     "deploy_record_key",
     "drill_record_key",
-    "execution_boot_key",
     "execution_instance_prefix",
     "execution_start_key",
     "explain_command",
@@ -347,11 +346,6 @@ def supervisor_start_key(deployment: str, run: str, boot: str, count: int) -> st
 def execution_instance_prefix(deployment: str, run: str, instance: str) -> str:
     """The folder of one execution instance's records in a run, named by its container."""
     return f"{_run_prefix(deployment, run)}/execution/instances/{_name(instance, 'instance')}/"
-
-
-def execution_boot_key(deployment: str, run: str, instance: str) -> str:
-    """The boot an execution instance's first start in a run ran on, created once."""
-    return f"{execution_instance_prefix(deployment, run, instance)}boot.json"
 
 
 def execution_start_key(deployment: str, run: str, instance: str, at: datetime) -> str:

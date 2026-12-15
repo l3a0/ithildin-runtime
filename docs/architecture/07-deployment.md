@@ -1177,14 +1177,14 @@ Slice 1 runs each environment's one VM in an Auto Scaling group of one, which re
 The items below describe the cluster. These parts of them hold for the group of one as well:
 
 - The first, second, fourth, sixth and seventh items.
-- The third's test of whether a runner's VM has gone, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) rules on it. Until then a send stage reads a claim from another VM as alive, which in a group of one is a VM the group replaced, so a send stage on its replacement would wait on that claim rather than take the stage over. Mid-session, execution on the replacement comes up halted and runs no send stage at all, as `runtime/restarts.py` says.
+- The third's test of whether a runner's VM has gone, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) rules on it. Until then a send stage reads a claim from another VM as alive, which in a group of one is a VM the group replaced, so a send stage on its replacement waits on that claim rather than take the stage over, and pages the long wait. Mid-session, execution on the replacement trades, as `runtime/restarts.py` says, so the send stage of a decision the old VM claimed and had not finished meets that claim.
 - The third's self-fence, a VM stopping its own units when its supervisor instances find their own last heartbeat past the limit.
 
 #### Item 1: how a lost VM is replaced
 
 **The group replaces a lost VM.** A VM that fails EC2's status checks or stops is terminated and replaced from the group's launch template. That template holds the VM image and the provisioning step that, at boot, writes each worker user a credential file only that user can read, as [The broker key lives in a secret store](#rule-3-the-broker-key-lives-in-a-secret-store) says. The replacement starts in the same zone while that zone is up and in another when it is not.
 
-So a replacement needs no person to start, though mid-session its execution comes up halted and the session waits for the owner, as [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault) says.
+So a replacement needs no person to start. Mid-session its execution trades, and its supervisor pages that the machine changed and holds no strategy, as [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault) says.
 
 #### Item 2: which release a VM that starts mid-session runs
 
@@ -1385,7 +1385,7 @@ Three prices come with this.
 | The cluster of three | Keeps at least 66 percent of the group healthy | The refresh replaces one of the three VMs at a time, so two stay up throughout |
 | Slice 1's group of one | Sets a maximum healthy percentage of 200 | The group starts the new VM beside the old one, and terminates the old one only once the new one completes its hook |
 
-Though its new VM starts beside the old one, slice 1's group of one still refreshes only outside sessions on paper and live. On shadow, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window for the refresh, the job that applies the VM starts the refresh right after its apply, whatever the time. On paper the job's window check lets a change to the VM apply only inside the window, after the owner's merge, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says. The price on paper is that an override for an incident during a session replaces paper's VM mid-session, which halts that session's execution until the owner releases it. The price on shadow is that a VM change merged during a session replaces shadow's VM mid-session, which halts that session's execution until the owner releases it, and costs no money, since shadow holds no broker key.
+Though its new VM starts beside the old one, slice 1's group of one still refreshes only outside sessions on paper and live. On shadow, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window for the refresh, the job that applies the VM starts the refresh right after its apply, whatever the time. On paper the job's window check lets a change to the VM apply only inside the window, after the owner's merge, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says. The price on paper is that an override for an incident during a session replaces paper's VM mid-session. The price on shadow is that a VM change merged during a session replaces shadow's VM mid-session, which costs no money, since shadow holds no broker key. Either way execution on the new VM trades and its supervisor pages that the machine changed, and a decision whose send stage the old VM claimed and had not finished waits on that claim and pages the long wait, as [Which items hold for slice 1's one VM](#which-items-hold-for-slice-1s-one-vm) says.
 
 ##### How a new VM proves itself before it serves
 
@@ -1419,7 +1419,7 @@ In an emergency the owner may override the window for that rollback, so it runs 
 2. It waits until, for every one of those accounts, execution's entry saying the cancels are done names the switch version that pull wrote, or a version stored after it, since another cause's pull or clear writes a later version that the pass serves in its place, as `ithildin switch pull`'s own wait reads it. Where one is missing by the pull's deadline, the pull's alarm fires and the rollback starts no refresh.
 3. It starts the refresh, whose start alarms.
 
-Each new VM's execution comes up halted and the session waits for the owner, as a VM that starts mid-session does under [Item 1](#item-1-how-a-lost-vm-is-replaced). The switch stays pulled until the principals who may clear it clear it, the owner alone on live. The price is that an open session runs on two VM images while the refresh replaces them, which the pulled switch makes safe, since no new order leaves while it is set.
+Each new VM's execution comes up trading and its supervisor pages that the machine changed, as a VM that starts mid-session does under [Item 1](#item-1-how-a-lost-vm-is-replaced), and the pulled switch sends no new order. The switch stays pulled until the principals who may clear it clear it, the owner alone on live. The price is that an open session runs on two VM images while the refresh replaces them, which the pulled switch makes safe, since no new order leaves while it is set.
 
 ##### Why an app release never rolls out this way
 

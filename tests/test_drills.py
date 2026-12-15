@@ -787,16 +787,14 @@ def _startup_drill() -> str:
     return section.split("\n### ", 1)[0]
 
 
-def test_the_startup_drill_expects_the_halt_the_restart_check_writes(tmp_path: Path) -> None:
+def test_the_startup_drill_expects_the_halt_the_restart_check_writes() -> None:
     # The drill kills each execution container until the next start comes up halted, then
     # reads the reason only the start's check writes, in its page and its start record. A
     # change to the written number or to the words would leave the owner expecting a halt that
     # never comes, so the reason is the one the check gives for the start the drill makes.
-    from ithildinruntime.adapters import FolderStore
     from ithildinruntime.core.runs import ExecutionStart
     from ithildinruntime.runtime.restarts import halted_words
     from ithildinruntime.runtime.units import EXECUTION_HALTED_PAST
-    from tests.support.queues import Alarms, storage
     from tests.test_execution_restarts import halt, runner
 
     section = _startup_drill()
@@ -804,9 +802,8 @@ def test_the_startup_drill_expects_the_halt_the_restart_check_writes(tmp_path: P
     # The loop kills until the count passes 3, so the start after the fourth restart halts.
     assert 'NRestarts ithildin-execution@$1)" -le 3 ]' in section
     # A start at the limit still trades, so the loop must pass it, not reach it.
-    assert halt(storage(FolderStore(tmp_path / "limit"), Alarms()), runner(3)) is None
-    held = storage(FolderStore(tmp_path / "store"), Alarms())
-    reason = halt(held, runner(4))
+    assert halt(runner(3)) is None
+    reason = halt(runner(4))
     assert reason == "it restarted 4 times in this session, past its limit of 3"
     # The page's own words, built by the code that sends it, frame the reason the runbook quotes.
     quoted = f"came up halted, with 4 restarts this session: {reason}"

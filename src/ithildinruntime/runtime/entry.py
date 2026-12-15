@@ -93,10 +93,10 @@ the day's restarts. Execution's units have no start limit and restart on any
 exit while a session is open, so a cancel and the kill switch are served again as
 soon as the cause of an exit is fixed, as design.md's `#### Automatic restarts:
 the two components that keep on past their cap` says. A start past
-`runtime.units.EXECUTION_HALTED_PAST` restarts of its instance in a session, or on another boot
-than the session's first start of its instance, comes up halted, serving the
-kill switch and sending no new order, as `runtime/restarts.py` says. After 4, 5 or 6 a person
-starts the supervisor's unit again once the cause is fixed.
+`runtime.units.EXECUTION_HALTED_PAST` restarts of its instance on its boot in a session comes
+up halted, serving the kill switch and sending no new order, as `runtime/restarts.py` says. A
+start on another boot than the session's first start of its instance counts from its own boot.
+After 4, 5 or 6 a person starts the supervisor's unit again once the cause is fixed.
 """
 
 from __future__ import annotations
@@ -660,9 +660,7 @@ def run_execution(
             # Starts after the run's stop neither halt nor page.
             return
         checked.add(plan.run)
-        reason = start_halt(
-            worker.storage, deployment=worker.deployment, run=plan.run, runner=runner
-        )
+        reason = start_halt(runner)
         if reason is not None:
             halted[plan.run] = reason
 

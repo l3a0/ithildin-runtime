@@ -1778,7 +1778,13 @@ def test_the_walk_back_passes_a_session_with_no_plan(world: World) -> None:
     assert pause.run == YESTERDAY.isoformat()
 
 
-def test_a_lost_machine_holds_and_a_supervised_restart_does_not(world: World) -> None:
+def _changed_pages(world: World) -> list[str]:
+    """The reason of each page that the machine running the run changed mid-session."""
+    return [a.reason for a in world.raised() if a.cause.startswith("supervisor.machine-changed")]
+
+
+def test_a_machine_changed_mid_session_pages_and_holds_nothing(world: World) -> None:
+    """#742: a start on another boot mid-session pages, and no strategy is held."""
     world.opened()
     world.ran()
     world.results()
@@ -1786,7 +1792,7 @@ def test_a_lost_machine_holds_and_a_supervised_restart_does_not(world: World) ->
     record = SupervisorStart(RUN_RECORD_FORMAT, DEPLOYMENT, run, "boot-old", 1, RELEASE, OPEN)
     world.put(supervisor_start_key(DEPLOYMENT, run, "boot-old", 1), encode(record))
     world.put(plan_key(DEPLOYMENT, run), encode(_plan(TODAY)))
-    # The same boot again is a restart the host supervised, which holds nothing.
+    # The same boot again is a restart the host supervised, which pages nothing.
     restart = World(world.root.with_name("restart"))
     restart.opened()
     restart.ran()
@@ -1794,12 +1800,19 @@ def test_a_lost_machine_holds_and_a_supervised_restart_does_not(world: World) ->
     restart.put(supervisor_start_key(DEPLOYMENT, run, "boot-a", 1), encode(record))
     restart.put(plan_key(DEPLOYMENT, run), encode(_plan(TODAY)))
     restart.supervisor(boot="boot-a").run(TODAY)
-    assert restart.held() == [] and restart.pauses() == []
-    # Another boot, with none of this one's, is a lost machine.
-    world.supervisor(boot="boot-new").run(TODAY)
-    (pause,) = world.pauses()
-    assert pause.run == run and "was lost" in pause.reason
-    assert world.held(), "the strategy of a lost machine's run is held"
+    assert restart.held() == [] and restart.pauses() == [] and _changed_pages(restart) == []
+    # Another boot, with none of this one's, is a machine that changed. It holds nothing.
+    outcome = world.supervisor(boot="boot-new").run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert world.held() == [] and world.held(OTHER) == [] and world.pauses() == []
+    (page,) = _changed_pages(world)
+    assert f"the machine running {run} changed mid-session: it started on boot boot-old" in page
+    assert "No strategy is held" in page
+    assert "Open positions: " in page and "Working orders: " in page
+    (raised,) = [a for a in world.raised() if a.cause.startswith("supervisor.machine-changed")]
+    assert raised.cause == f"supervisor.machine-changed:{DEPLOYMENT}"
+    # Nothing is held, so nobody clears anything.
+    assert raised.clears is Clears.NOBODY
 
 
 def test_a_journal_that_cannot_be_read_holds_every_strategy_and_starts_nothing(
@@ -1995,7 +2008,7 @@ def test_a_restart_on_the_runs_own_new_york_day_stores_its_stop(world: World) ->
     assert world.held() == []
 
 
-def test_a_restart_on_another_boot_stores_the_stop_and_holds_as_a_lost_machine(
+def test_a_restart_on_another_boot_stores_the_stop_and_pages_that_the_machine_changed(
     world: World,
 ) -> None:
     from zoneinfo import ZoneInfo
@@ -2008,18 +2021,18 @@ def test_a_restart_on_another_boot_stores_the_stop_and_holds_as_a_lost_machine(
     )
     world.supervisor(boot="boot-b").run(trading_day(world.timer.now()))
     assert _stop_of(world) is not None
-    assert world.held() != []
-    assert any("was lost: it started on boot boot-a" in alarm for alarm in world.alarms())
-    assert [pause.boots for pause in world.pauses()] == [("boot-a",)]
+    assert world.held() == [] and world.pauses() == []
+    (page,) = _changed_pages(world)
+    assert "changed mid-session: it started on boot boot-a" in page
 
 
 def test_another_boot_starts_the_supervisor_first_then_again_once_the_result_lands(
     world: World,
 ) -> None:
     """The order the runbook gives after a reboot: the supervisor's first start on the new
-    boot holds every strategy, writes the release file that starts monitoring, and stalls at
-    once. A second start on that boot, once the result lands, stores the stop and holds
-    nothing more."""
+    boot pages that the machine changed, holds nothing, writes the release file that starts
+    monitoring, and stalls at once. A second start on that boot, once the result lands,
+    stores the stop and pages no more."""
     from zoneinfo import ZoneInfo
 
     from ithildinruntime.runtime.entry import trading_day
@@ -2036,29 +2049,26 @@ def test_another_boot_starts_the_supervisor_first_then_again_once_the_result_lan
     first = world.supervisor(boot="boot-b").run(day)
     assert first.code == EXIT_STALLED, first.line
     assert (world.root / "local" / "release").read_text() == f"{RELEASE}\n{TODAY}\nboot-b\n"
-    held = world.held()
-    assert held != []
-    assert [pause.boots for pause in world.pauses()] == [("boot-a",)]
+    assert world.held() == [] and world.pauses() == []
+    assert len(_changed_pages(world)) == 1
     assert _stop_of(world) is None
-    stall = world.alarms()[-1]
-    assert "Each strategy this start's alarms name as held stays held" in stall
     # The result lands, as monitoring's does once the path unit has started it.
     world.results()
     second = world.supervisor(boot="boot-b").run(day)
     assert second.code == EXIT_STOPPED, second.line
     assert _stop_of(world) is not None
-    assert world.held() == held
-    assert [pause.boots for pause in world.pauses()] == [("boot-a",)]
+    assert world.held() == [] and world.pauses() == []
+    assert len(_changed_pages(world)) == 1, "a restart on the new boot pages no more"
 
 
 def test_a_stall_alarm_after_a_hold_says_every_strategy_is_already_held(world: World) -> None:
     world.opened()
-    world.ran()
+    world.ran(stopped=False)
     world.results(stages=BUT_SEND)
     world.timer.at = CLOSE
     world.supervisor().run(TODAY)
-    world.supervisor(boot="boot-b").run(TODAY)
-    (stall,) = [a for a in world.alarms() if "ends with no stop" in a][1:]
+    assert world.held() != []
+    (stall,) = [a for a in world.alarms() if "ends with no stop" in a]
     assert stall.endswith(
         "so the supervisor ends with no stop. Each strategy this start's alarms name as held "
         "stays held while a halt no clear has released is there. Once every missing result and "
@@ -2072,16 +2082,16 @@ def test_a_stall_alarm_after_a_hold_says_every_strategy_is_already_held(world: W
 
 
 def test_a_second_stall_on_the_new_boot_says_the_standing_halts_stay(world: World) -> None:
-    """A start on the new boot before the result lands finds no new unclean stop, yet the
-    first start's halts still stand, so its stall alarm makes no promise either."""
+    """A later start finds no new unclean stop, yet the first start's halts still stand, so
+    its stall alarm makes no promise either."""
     world.opened()
-    world.ran()
+    world.ran(stopped=False)
     world.results(stages=BUT_SEND)
     world.timer.at = CLOSE
     world.supervisor().run(TODAY)
-    world.supervisor(boot="boot-b").run(TODAY)
     held, pauses = world.held(), world.pauses()
-    assert world.supervisor(boot="boot-b").run(TODAY).code == EXIT_STALLED
+    assert held != [] and len(pauses) == 1
+    assert world.supervisor().run(TODAY).code == EXIT_STALLED
     alarms = world.alarms()
     assert "chan_bollinger is still held by a halt no clear has released" in alarms[-2]
     assert "Each strategy this start's alarms name as held stays held" in alarms[-1]
@@ -2089,7 +2099,7 @@ def test_a_second_stall_on_the_new_boot_says_the_standing_halts_stay(world: Worl
     # The repeated start is safe: it adds no halt and no pause, and stores no stop.
     assert (world.held(), world.pauses(), _stop_of(world)) == (held, pauses, None)
     world.results()
-    assert world.supervisor(boot="boot-b").run(TODAY).code == EXIT_STOPPED
+    assert world.supervisor().run(TODAY).code == EXIT_STOPPED
     assert _stop_of(world) is not None and world.held() == held
 
 
@@ -2139,22 +2149,20 @@ def _clear(world: World) -> None:
             path.unlink()
 
 
-def test_a_second_lost_machine_after_a_cleared_hold_holds_again(world: World) -> None:
+def test_a_second_machine_change_pages_again_and_holds_nothing(world: World) -> None:
     world.opened()
     world.ran()
     world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(_plan(TODAY)))
     _start_on(world, "boot-a")
     world.timer.at = OPEN
     world.most_ticks = 1
-    # B finds A lost, holds and pauses. A person clears the hold.
+    # B finds A's record and pages. Then B goes too, and C starts on a third boot.
     world.supervisor(boot="boot-b").run(TODAY)
-    assert len(world.pauses()) == 1 and world.held()
-    _clear(world)
-    # Then B is lost too, and C starts on a third boot.
     world.supervisor(boot="boot-c").run(TODAY)
-    pauses = world.pauses()
-    assert [p.boots for p in pauses] == [("boot-a",), ("boot-b",)]
-    assert world.held(), "the second lost machine holds again"
+    first, second = _changed_pages(world)
+    assert "it started on boot boot-a, and this start is on another" in first
+    assert "it started on boot boot-a, boot-b, and this start is on another" in second
+    assert world.held() == [] and world.pauses() == []
 
 
 def test_a_run_paused_in_its_session_that_then_ends_uncleanly_holds_at_the_next(
@@ -2163,7 +2171,8 @@ def test_a_run_paused_in_its_session_that_then_ends_uncleanly_holds_at_the_next(
     world.opened()
     world.ran(stopped=False)
     _start_on(world, "boot-a", day=YESTERDAY)
-    # Yesterday's run was paused for a lost machine, mid-session, and the hold cleared.
+    # Yesterday's run was paused mid-session, as a release before #742 paused a lost machine,
+    # and the hold cleared. Such a pause still reads.
     from ithildinruntime.journal import PauseEntry as Pause
 
     mid = Pause(DEPLOYMENT, YESTERDAY.isoformat(), AT, (CHAN,), "lost", ("boot-a",), False)
@@ -2194,7 +2203,7 @@ def test_an_error_nobody_foresaw_in_the_hold_check_holds(world: World, monkeypat
     assert world.blob(strategy_halt_key(ACCOUNT, CHAN, COMPONENT, CAUSE, OPEN, 1)) is not None
 
 
-def test_a_stray_start_record_key_reads_as_a_lost_machine_and_holds(world: World) -> None:
+def test_a_stray_start_record_key_reads_as_unreadable_records_and_holds(world: World) -> None:
     world.opened()
     world.ran()
     world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(_plan(TODAY)))
@@ -2251,7 +2260,7 @@ def test_the_deadlines_are_the_values_the_issues_wrote() -> None:
     assert STALL_AFTER_CLOSE == timedelta(minutes=60)
 
 
-# The walk back and the lost machine, each condition on its own
+# The walk back and the machine that changed, each condition on its own
 
 
 def _opened_on(world: World, at: datetime) -> None:
@@ -2301,13 +2310,13 @@ def test_a_start_on_this_boot_beside_another_boots_is_a_supervised_restart(world
     assert world.held() == [] and world.pauses() == []
 
 
-def test_another_boots_start_with_no_plan_stored_is_no_lost_machine(world: World) -> None:
+def test_another_boots_start_with_no_plan_stored_pages_nothing(world: World) -> None:
     world.opened()
     world.ran()
     world.results()
     _start_on(world, "boot-old")
     world.supervisor(boot="boot-new").run(TODAY)
-    assert world.held() == [] and world.pauses() == []
+    assert world.held() == [] and world.pauses() == [] and _changed_pages(world) == []
 
 
 def test_the_halt_names_the_runs_last_journaled_decision(world: World) -> None:
@@ -2325,20 +2334,19 @@ def test_the_halt_names_the_runs_last_journaled_decision(world: World) -> None:
     assert world.blob(strategy_halt_key(ACCOUNT, CHAN, COMPONENT, CAUSE, later, 1)) is not None
 
 
-def test_a_lost_machine_with_no_journaled_decision_holds_from_its_plans_first(
+def test_unreadable_start_records_with_no_journaled_decision_hold_from_the_plans_first(
     world: World,
 ) -> None:
     world.opened(decided=False)
     world.ran()
     world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(_plan(TODAY)))
-    _start_on(world, "boot-old")
+    _refusing(world, lambda call, key: call == "list" and "/starts/" in key)
     world.timer.at = OPEN
     world.most_ticks = 1
-    world.supervisor(boot="boot-new").run(TODAY)
+    world.supervisor().run(TODAY)
     (pause,) = world.pauses()
-    assert pause.since is None and pause.boots == ("boot-old",)
-    first = _plan(TODAY).decisions[0].at
-    assert world.blob(strategy_halt_key(ACCOUNT, CHAN, COMPONENT, CAUSE, first, 1)) is not None
+    assert pause.since is None and pause.boots[0].startswith("unknown-")
+    assert "the start records of 2026-10-02 could not be read" in pause.reason
 
 
 @pytest.mark.parametrize("state", ["Intended", "Acknowledged", "InDoubt"])
@@ -2516,14 +2524,16 @@ def test_a_start_record_that_cannot_be_written_releases_no_worker(world: World) 
     assert any("no worker of it starts" in a for a in world.alarms())
 
 
-def test_a_stored_plan_with_no_start_record_holds(world: World) -> None:
+def test_a_stored_plan_with_no_start_record_pages_and_holds_nothing(world: World) -> None:
     world.opened()
     world.ran()
     world.results()
     # A plan stands with no start recorded, as when the records were lost.
     world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(_plan(TODAY)))
     world.supervisor().run(TODAY)
-    assert world.held() and [p.boots for p in world.pauses()] == [("unrecorded-1",)]
+    assert world.held() == [] and world.pauses() == []
+    (page,) = _changed_pages(world)
+    assert "its plan is stored and no start record names any machine" in page
 
 
 def test_a_runs_halt_that_cannot_be_read_stores_no_stop(world: World) -> None:
@@ -2559,7 +2569,9 @@ def test_a_plan_with_no_decision_and_no_ping_is_not_stored(world: World) -> None
 # Round 2: what a start that never finished its hold leaves
 
 
-def test_a_start_whose_hold_failed_leaves_no_record_so_its_restart_holds(world: World) -> None:
+def test_a_start_whose_hold_failed_leaves_no_record_so_its_restart_pages_again(
+    world: World,
+) -> None:
     world.opened()
     world.ran()
     world.results()
@@ -2567,18 +2579,18 @@ def test_a_start_whose_hold_failed_leaves_no_record_so_its_restart_holds(world: 
     _start_on(world, "boot-a")
     bad = journal_entry_key(ACCOUNT, 4)
     world.put(bad, b"not an entry")
-    # B finds A lost, and its hold fails and writes no start record of B.
+    # B's hold fails, holds every strategy, and writes no start record of B.
     assert world.supervisor(boot="boot-b").run(TODAY).code == EXIT_HELD
     assert not (world.root / f"runs/{DEPLOYMENT}/{TODAY}/starts/boot-b").exists()
     (world.root / bad).unlink()
     _clear(world)
-    # B's restart on the same boot still finds A lost, and holds.
+    # B's restart on the same boot still finds A's record, pages, and holds nothing.
     world.supervisor(boot="boot-b").run(TODAY)
-    (pause,) = world.pauses()
-    assert pause.boots == ("boot-a",) and world.held()
+    assert len(_changed_pages(world)) == 1
+    assert world.held() == [] and world.pauses() == []
 
 
-def test_a_start_that_dies_mid_hold_leaves_its_restart_holding(world: World, monkeypatch) -> None:
+def test_a_start_that_dies_mid_hold_leaves_its_restart_paging(world: World, monkeypatch) -> None:
     from ithildinruntime.runtime import supervisor as module
 
     world.opened()
@@ -2599,7 +2611,8 @@ def test_a_start_that_dies_mid_hold_leaves_its_restart_holding(world: World, mon
         world.supervisor(boot="boot-b").run(TODAY)
     monkeypatch.setattr(module, "hold_after_unclean_stops", real)
     world.supervisor(boot="boot-b").run(TODAY)
-    assert world.held() and [p.boots for p in world.pauses()] == [("boot-a",)]
+    assert len(_changed_pages(world)) == 1
+    assert world.held() == [] and world.pauses() == []
 
 
 def test_unreadable_start_records_each_hold_with_a_boot_of_their_own(
@@ -2724,16 +2737,16 @@ def test_halts_that_cannot_be_listed_at_the_stop_store_no_stop(world: World) -> 
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
 
 
-def test_a_second_lost_machines_halts_take_the_next_count(world: World) -> None:
+def test_a_second_unreadable_read_of_the_starts_takes_the_next_count(world: World) -> None:
     world.opened()
     world.ran()
     world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(_plan(TODAY)))
-    _start_on(world, "boot-a")
+    _refusing(world, lambda call, key: call == "list" and "/starts/" in key)
     world.timer.at = OPEN
     world.most_ticks = 1
-    world.supervisor(boot="boot-b").run(TODAY)
+    world.supervisor().run(TODAY)
     _clear(world)
-    world.supervisor(boot="boot-c").run(TODAY)
+    world.supervisor().run(TODAY)
     second = strategy_halt_key(ACCOUNT, CHAN, COMPONENT, CAUSE, DECIDED[TODAY], 2)
     assert world.held() == [second.rpartition("/")[2]]
 
@@ -2795,22 +2808,21 @@ def test_a_release_file_that_is_not_utf_8_reads_as_not_released(world: World) ->
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
 
 
-def test_a_second_stop_with_no_start_record_holds_again(world: World) -> None:
+def test_a_second_start_with_no_start_record_pages_again(world: World) -> None:
     world.opened()
     world.ran()
     world.results()
     world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(_plan(TODAY)))
-    # Y finds the plan with no start record and holds, and its own record cannot be written.
+    # Y finds the plan with no start record and pages, and its own record cannot be written.
     _refusing(world, lambda call, key: call == "create" and "/starts/" in key)
     assert world.supervisor(boot="boot-y").run(TODAY).code == EXIT_HELD
     (failed,) = [a for a in world.alarms() if "the start record of" in a]
     # A first start has no earlier record of its boot to stand in, so it does not watch on.
     assert "could not be written" in failed and "watches on" not in failed
-    _clear(world)
-    # Z still finds no start record, and holds again under a name of its own.
+    # Z still finds no start record, and pages again.
     world.supervisor(boot="boot-z").run(TODAY)
-    assert [p.boots for p in world.pauses()] == [("unrecorded-1",), ("unrecorded-2",)]
-    assert world.held()
+    assert len(_changed_pages(world)) == 2
+    assert world.held() == [] and world.pauses() == []
 
 
 def test_a_runs_halt_that_cannot_be_stored_says_to_pull_the_kill_switch(world: World) -> None:
@@ -3103,13 +3115,18 @@ def test_a_restart_that_finds_a_plan_the_codec_cannot_read_ends_with_six(world: 
     assert not (world.root / "local" / "release").exists()
 
 
-def test_a_first_start_that_finds_a_plan_the_codec_cannot_read_holds(world: World) -> None:
+def test_a_first_start_that_finds_a_plan_the_codec_cannot_read_ends_with_six(
+    world: World,
+) -> None:
     world.opened()
     world.ran()
     world.results()
     world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), b"{not a plan")
     outcome = world.supervisor().run(TODAY)
-    assert outcome.code == EXIT_HELD and world.held()
+    # It pages that the machine changed, holds nothing, and releases no worker.
+    assert outcome.code == EXIT_PLAN and world.held() == []
+    assert len(_changed_pages(world)) == 1
+    assert not (world.root / "local" / "release").exists()
 
 
 def test_a_restart_after_the_runs_halt_could_not_be_stored_stores_the_halt_not_a_stop(
@@ -3629,7 +3646,7 @@ def test_an_early_close_waits_for_the_full_days_ping_after_its_decision(world: W
     assert world.timer.at >= HALF_PING + STOP_AFTER_CLOSE
 
 
-def test_a_lost_machine_on_a_holiday_is_held_at_its_ping_only_entry(world: World) -> None:
+def test_a_machine_changed_on_a_holiday_pages_that_nothing_trades(world: World) -> None:
     world.opened()
     run = HOLIDAY.isoformat()
     holiday = Plan(PLAN_FORMAT, DEPLOYMENT, run, Mode.PAPER, RELEASE, (), (HOLIDAY_PING,))
@@ -3639,13 +3656,9 @@ def test_a_lost_machine_on_a_holiday_is_held_at_its_ping_only_entry(world: World
     _records_pings(world, run)
     outcome = world.supervisor(boot="boot-new").run(HOLIDAY)
     assert outcome.code == EXIT_STOPPED, outcome.line
-    (pause,) = world.pauses()
-    assert pause.run == run and "was lost" in pause.reason
-    # No decision of the run is journaled, so the halt names the plan's ping-only entry.
-    cause = "unclean_stop"
-    assert world.blob(strategy_halt_key(ACCOUNT, CHAN, COMPONENT, cause, HOLIDAY_PING, 1))
-    (alarm,) = [a for a in world.alarms() if "was lost" in a]
-    assert "2026-11-26 has no session, so nothing trades today" in alarm
+    assert world.pauses() == [] and world.held() == []
+    (page,) = _changed_pages(world)
+    assert "2026-11-26 has no session, so nothing trades today" in page
 
 
 def test_a_hold_that_cannot_finish_on_a_holiday_holds_at_its_midnight(

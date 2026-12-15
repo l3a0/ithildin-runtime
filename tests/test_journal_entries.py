@@ -719,7 +719,7 @@ BIG = b"x" * RAW_LIMIT
             for answer in (cancelled(NAME, 1), cancel_refused(NAME, 1), cancel_answer(NAME, 1))
             for number, past in ((1, None), (0, "it answers entry 0, which no journal holds"))
         ),
-        # A pause covers either the run's end or the boots of lost machines, each named once.
+        # A pause covers either the run's end or the boots it names, each named once.
         (PauseEntry("p", "2026-11-02", AT, (CHAN,), "r", (), True), None),
         (PauseEntry("p", "2026-11-02", None, (CHAN,), "r", ("b-1", "b-2"), False), None),
         (PauseEntry("p", "2026-11-02", AT, (CHAN,), "r", ("b-2", "b-1"), False), "boots covered"),

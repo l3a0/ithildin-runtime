@@ -1,8 +1,8 @@
 """An execution instance comes up halted past its own restart count, as `runtime/restarts.py` says.
 
 1. `start_halt` halts a start past the written count, one with no count, no
-   container's name or no boot, one on a boot other than the session's first
-   start of its instance, and one whose boot record the store cannot create.
+   container's name or no boot. A start on a boot other than the session's
+   first start of its instance trades, and counts from its own boot.
 2. Only a host's unit counts its restarts, so a backtest never halts.
 3. `run_execution` asks it once it has the plan, never after the run's stop,
    and a halted start runs the kill switch's pass and the start's takeover over
@@ -25,14 +25,12 @@ import pytest
 
 from ithildinruntime.adapters import FolderStore
 from ithildinruntime.core import (
-    ExecutionBoot,
     ExecutionStart,
     Mode,
     Plan,
     PlanDecision,
     decode,
     encode,
-    execution_boot_key,
     execution_start_key,
     is_switch_name,
     kill_switch_key,
@@ -67,8 +65,8 @@ def kept(tmp_path: Path):
     return storage(store, Alarms()), store
 
 
-def halt(held, made: Runner) -> str | None:
-    return start_halt(held, deployment=DEPLOYMENT, run=RUN, runner=made)
+def halt(made: Runner) -> str | None:
+    return start_halt(made)
 
 
 # 1. Which starts come up halted
@@ -78,40 +76,45 @@ def test_the_written_count_is_three() -> None:
     assert EXECUTION_HALTED_PAST == 3
 
 
-def test_a_start_at_its_limit_trades(kept) -> None:
-    held, store = kept
+def test_a_start_at_its_limit_trades() -> None:
     for count in range(EXECUTION_HALTED_PAST + 1):
-        assert halt(held, runner(count)) is None
-    # The first start's boot stands, the same bytes at every start on it.
-    record = decode(store.get(execution_boot_key(DEPLOYMENT, RUN, FIRST)), ExecutionBoot)
-    assert (record.boot, record.instance, record.run) == (BOOT, FIRST, RUN)
+        assert halt(runner(count)) is None
 
 
-def test_a_start_past_its_limit_comes_up_halted(kept) -> None:
-    held, store = kept
-    reason = halt(held, runner(EXECUTION_HALTED_PAST + 1))
+def test_a_start_past_its_limit_comes_up_halted() -> None:
+    reason = halt(runner(EXECUTION_HALTED_PAST + 1))
     assert reason == "it restarted 4 times in this session, past its limit of 3"
-    # Its boot is recorded whatever its count, so a later start on a replaced VM still halts.
-    record = decode(store.get(execution_boot_key(DEPLOYMENT, RUN, FIRST)), ExecutionBoot)
-    assert record.boot == BOOT
 
 
-def test_a_start_on_a_new_boot_with_no_local_state_comes_up_halted(kept, tmp_path) -> None:
-    """A replacement VM holds nothing of the old one's, and systemd counts from 0 there."""
-    held, _ = kept
-    assert halt(held, runner(0)) is None
-    # A second process over the same store, as a new VM's is, whose systemd says 0.
-    fresh = storage(FolderStore(tmp_path / "store"), Alarms())
-    reason = halt(fresh, runner(0, boot=OTHER_BOOT))
-    assert reason is not None and "starts on a boot other than" in reason
-    assert "cannot say how often it restarted" in reason
-    # The session's first boot still trades.
-    assert halt(fresh, runner(1)) is None
+def test_a_start_on_another_boot_trades_and_counts_from_its_own_boot() -> None:
+    """A replaced or rebooted VM trades, and systemd's count on its own boot sets the cap."""
+    assert halt(runner(0)) is None
+    # The next boot's first start trades, though the session's first ran on another.
+    assert halt(runner(0, boot=OTHER_BOOT)) is None
+    assert halt(runner(EXECUTION_HALTED_PAST, boot=OTHER_BOOT)) is None
+    # A crash loop on that one boot still halts past the cap.
+    reason = halt(runner(EXECUTION_HALTED_PAST + 1, boot=OTHER_BOOT))
+    assert reason == "it restarted 4 times in this session, past its limit of 3"
 
 
-def test_a_start_with_no_count_comes_up_halted(kept) -> None:
-    held, _ = kept
-    assert halt(held, runner(None)) == "systemd handed it no count of its restarts"
+def test_the_check_reads_and_writes_nothing_in_the_store(tmp_path, monkeypatch) -> None:
+    """No record of the first start's boot is written, since nothing reads one."""
+    worker, seen = _wired(tmp_path, monkeypatch)
+    recorders: list[object] = []
+
+    def recorder(*given: object) -> threading.Thread:
+        recorders.append(given)
+        return threading.Thread(target=lambda: None)
+
+    monkeypatch.setattr(entry, "recorder", recorder)
+    entry.run_execution(worker, clock=object(), measured=False, servers=None, runner=runner(0))  # type: ignore[arg-type]
+    assert seen.ran == ["trading"]
+    assert worker.store.list(f"runs/{DEPLOYMENT}/{RUN}/execution/", None) == []
+    assert len(recorders) == 1
+
+
+def test_a_start_with_no_count_comes_up_halted() -> None:
+    assert halt(runner(None)) == "systemd handed it no count of its restarts"
 
 
 def test_a_halted_page_with_no_count_says_its_takeover_reaches_nothing_and_names_the_pull() -> None:
@@ -154,34 +157,19 @@ def test_a_halted_page_with_no_count_says_its_takeover_reaches_nothing_and_names
 
 
 @pytest.mark.parametrize("container", [None, "ithildin-execution-0", "ithildin-risk-1", ""])
-def test_a_start_with_no_container_name_comes_up_halted(kept, container) -> None:
-    held, store = kept
-    reason = halt(held, runner(0, container=container))
+def test_a_start_with_no_container_name_comes_up_halted(container) -> None:
+    reason = halt(runner(0, container=container))
     assert reason is not None and "no container's name" in reason
-    assert store.list("runs/", None) == []
 
 
-def test_a_start_with_no_boot_comes_up_halted(kept) -> None:
-    held, _ = kept
-    reason = halt(held, runner(0, boot=None))
+def test_a_start_with_no_boot_comes_up_halted() -> None:
+    reason = halt(runner(0, boot=None))
     assert reason is not None and "no boot id" in reason
 
 
-def test_a_boot_record_the_store_cannot_create_halts(kept) -> None:
-    held, _ = kept
-
-    class Down:
-        def claim(self, key: str, data: bytes) -> bool:
-            raise OSError("the store did not answer")
-
-    reason = halt(Down(), runner(0))
-    assert reason is not None and "could not be read or created: OSError" in reason
-
-
-def test_each_instance_counts_on_its_own(kept) -> None:
-    held, _ = kept
-    assert halt(held, runner(9)) is not None
-    assert halt(held, runner(0, container="ithildin-execution-2")) is None
+def test_each_instance_counts_on_its_own() -> None:
+    assert halt(runner(9)) is not None
+    assert halt(runner(0, container="ithildin-execution-2")) is None
 
 
 # 2. Which starts count their restarts
@@ -352,7 +340,7 @@ def test_a_start_after_the_runs_stop_neither_halts_nor_pages(tmp_path, monkeypat
     worker.store.create(stop, b"{}", sha256_of(b"{}"))
     entry.run_execution(worker, clock=object(), measured=False, servers=None, runner=runner(40))  # type: ignore[arg-type]
     assert seen.ran == ["trading"] and worker.alerts.alarms == []
-    # The check ran not at all, so it created no boot record and starts no recorder of a start.
+    # The check ran not at all, so it starts no recorder of a start.
     assert worker.store.list(f"runs/{DEPLOYMENT}/{RUN}/execution/", None) == []
     assert recorders == []
 
