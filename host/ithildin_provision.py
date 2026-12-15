@@ -101,8 +101,8 @@ SHA-256, and installs them with item 6.
    passes `SHIP_WARN` of its bound. The lag runs from the oldest line read and not
    written, or from the newest line the journal holds and the reader has not reached,
    so a reader that stalls reads as behind. A pass that stops ends in systemd's
-   watchdog's kill, and the unit's page. Told to stop, it drains what the journal holds
-   for `DRAIN_SECONDS` before it ends.
+   watchdog's kill and a restart, and the fourth start in a day pages. Told to stop, it
+   drains what the journal holds for `DRAIN_SECONDS`, up to a call's worth, before it ends.
 
 Nothing it prints names a credential, an account or an address other than a time
 server's, so no AWS answer's message is printed, only its code. Each failure ends with 1
@@ -1591,8 +1591,8 @@ REPORT_EVERY = 60.0
 # The longest one pass spends writing before it keeps what is left for the next pass, so a
 # store that answers slowly cannot hold a pass past systemd's watchdog.
 FLUSH_BUDGET = 30.0
-# How long a shipper told to stop keeps reading and writing what the journal holds, so a VM
-# shut down cleanly loses only the lines written after it.
+# How long a shipper told to stop keeps reading what the journal holds, up to a call's worth,
+# before it writes them once. A clean shutdown loses the lines past that.
 DRAIN_SECONDS = 20.0
 # The lines read and not yet written, past which the reader waits, so a store that does not
 # answer leaves the rest in the journal rather than in memory.
@@ -1698,9 +1698,14 @@ def _secret_shaped(word: str) -> bool:
     upper = any(c.isupper() for c in rest)
     if upper and any(c.isdigit() for c in rest):
         return True
-    # A store key's `name=value` part is no key, whatever its length.
-    long = len(rest) >= SECRET_LONG and "=" not in rest.rstrip("=")
-    return upper and long and any(c.islower() for c in rest)
+    # Each part between `=` signs is judged alone, so a store key's `name=value` parts pass
+    # and a key written as `NAME=value` is still withheld.
+    return any(
+        len(part) >= SECRET_LONG
+        and any(c.isupper() for c in part)
+        and any(c.islower() for c in part)
+        for part in rest.split("=")
+    )
 
 
 def withhold_secrets(text: str) -> str:
@@ -1943,7 +1948,8 @@ class Shipper:
 
     One pass of `step` takes what the reader has read, up to a batch, writes it, saves the
     cursor once nothing read is unwritten, reports, and tells systemd's watchdog it is
-    alive. So a shipper whose pass stops ends in the watchdog's kill and the unit's page,
+    alive. So a shipper whose pass stops ends in the watchdog's kill, whose fourth in a day
+    pages,
     and a store that refuses keeps the lines unwritten, the cursor where it was, and the
     lag growing until it pages, with the store's last refusal in the page.
     """
@@ -1974,7 +1980,7 @@ class Shipper:
         self._last_at: dt.datetime | None = None
         self._saved = self._last_read
         self._started = clock()
-        self._reported: dt.datetime | None = None
+        self._reported: float | None = None
         self._shipped_then = 0
         self._ticked = monotonic()
         self._written_then: tuple[str, int] | None = None
@@ -2123,12 +2129,13 @@ class Shipper:
         written = (
             (place[1] - then[1]) / seconds
             if place and then and place[0] == then[0] and seconds > 0
-            else 0.0
+            else None
         )
+        measured = "not measured" if written is None else f"{written:.1f}"
         self._tell(
             f"fill {fill:.0%} of the journal's {JOURNAL_MAX_USE // 1024**3} GiB, lag "
-            f"{lag:.0%} of its {SHIP_LAG_BOUND.days} day, {written:.1f} lines a second "
-            f"written, {rate:.1f} lines a second shipped, "
+            f"{lag:.0%} of its {SHIP_LAG_BOUND.days} day, {measured} lines a second "
+            f"written to the journal, {rate:.1f} lines a second shipped, "
             f"{counts.shipped} lines shipped, {counts.rotated} removed by rotation unshipped, "
             f"{counts.unmeasured} gaps not counted, {counts.suppressed} suppressed, "
             f"{counts.refused} refused by the store"
@@ -2143,17 +2150,17 @@ class Shipper:
                     "100% of the size bound journald removes lines the store lacks",
                 )
             )
-        if written >= SHIP_PLAN_RATE:
+        if written is not None and written >= SHIP_PLAN_RATE:
             self._tell(
                 alarm_line(
                     "shipper.load",
-                    f"the host's units wrote {written:.0f} lines a second to the journal over "
+                    f"the host's journal took {written:.0f} lines a second over "
                     f"the last minute, past the {SHIP_PLAN_RATE:.0f} at which planning a "
                     f"shipper of another shape starts. The shipper wrote {rate:.0f} a second "
                     "to the log store in the same time",
                 )
             )
-        self._reported = now
+        self._reported = tick
         self._ticked = tick
         self._shipped_then = counts.shipped
         self._written_then = place
@@ -2174,8 +2181,7 @@ class Shipper:
                 break
             self.take(line)
         self.flush()
-        now = self._clock()
-        if self._reported is None or (now - self._reported).total_seconds() >= REPORT_EVERY:
+        if self._reported is None or self._monotonic() - self._reported >= REPORT_EVERY:
             self.report()
         self._notify(b"WATCHDOG=1")
 
@@ -2265,7 +2271,7 @@ def ship(
     reader: Callable[[str | None], Callable[[float], JournalLine | None]] | None = None,
     stopping: threading.Event | None = None,
 ) -> None:
-    """Ship the journal to `group` until told to stop, which drains what the journal holds
+    """Ship the journal to `group` until told to stop, which drains up to a call's worth
     and returns, or until the reader ends, which raises `ShipEnded` and ends the process
     with 1, so its unit pages."""
     if not re.fullmatch(r"/ithildin/[a-z0-9-]{1,20}/host", group):

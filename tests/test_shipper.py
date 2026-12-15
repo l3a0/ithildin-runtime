@@ -377,6 +377,9 @@ def test_the_shippers_unit_is_killed_by_the_watchdog_when_a_pass_stops_and_pages
     assert f"ConditionPathExists=!{units.SHIPPER_STOPPED}" in rows
     runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
     assert f"sudo touch {units.SHIPPER_STOPPED}" in runbook
+    # A restart systemd makes on its own may skip the condition, so a stop cancels it.
+    kill = runbook.index("sudo systemctl kill --signal=SIGKILL ithildin-shipper.service")
+    assert runbook.index("sudo systemctl stop ithildin-shipper.service", kill) > kill
     # It joins the journal's readers and no other group, such as docker's, which is root's.
     assert [row for row in rows if row.startswith("SupplementaryGroups=")] == [
         "SupplementaryGroups=systemd-journal"
@@ -508,6 +511,11 @@ def test_each_shape_of_credential_is_withheld_and_ordinary_text_is_not() -> None
         "Abcdefghijklmno1",
         # An AWS secret key with no digit, which one in about 780 is, and one around a time.
         "wJalrXUtnFEMIKqMDENGbPxRfiCYEXAMPLEKEYab",
+        # The same with base64's padding, which is no store key's `name=value`.
+        "wJalrXUtnFEMIKqMDENGbPxRfiCYEXAMPLEKEYab==",
+        # The same written as a setting, which a store key's `name=value` must not excuse.
+        "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMIKqMDENGbPxRfiCYEXAMPLEKEYab",
+        "x=1&token=wJalrXUtnFEMIKqMDENGbPxRfiCYEXAMPLEKEYab",
         "wJalrXUtnFEMI20261215T12ZK7MDENGbPxRfiCY",
         # A key written in JSON, whose slashes are escaped.
         "wJalrXUtnFEMI\\/K7MDENG\\/bPxRfiCYEXAMPLEKEY",
@@ -1036,7 +1044,11 @@ def test_a_rate_at_the_planning_level_pages(tmp_path: Path, lines: int, pages: b
         made.report()
     assert provision.SHIP_PLAN_RATE == 1_000
     assert [alarm.cause for _, alarm in alarms(told)] == (["shipper.load"] if pages else [])
-    assert f"{lines / 60:.1f} lines a second written" in told[-1 if not pages else -2]
+    assert (
+        f"{lines / 60:.1f} lines a second written to the journal" in told[-1 if not pages else -2]
+    )
+    # The first report has no minute before it to measure.
+    assert "not measured lines a second written" in told[0]
 
 
 def test_a_catch_up_after_an_outage_does_not_page_the_rate(tmp_path: Path) -> None:
@@ -1090,4 +1102,25 @@ def test_a_new_journal_sequence_gives_no_rate(tmp_path: Path) -> None:
         tick[0] += 60.0
         made.report()
     assert not any(cause == "shipper.load" for cause in (a.cause for _, a in alarms(told)))
-    assert "0.0 lines a second written" in told[-1] or "0.0 lines a second written" in told[-2]
+    assert "not measured lines a second written" in told[-1]
+
+
+def test_reports_keep_their_minute_when_the_wall_clock_steps_back(tmp_path: Path) -> None:
+    # A clock set back an hour leaves the report's minute, timed on the monotonic clock, alone.
+    wall = iter([NOW] + [NOW - dt.timedelta(hours=1)] * 10)
+    tick = [0.0]
+    told: list[str] = []
+    made = provision.Shipper(
+        write=Store().write,
+        state=tmp_path,
+        usage=lambda: 0,
+        newest=lambda: None,
+        clock=lambda: next(wall, NOW - dt.timedelta(hours=1)),
+        tell=told.append,
+        notify=lambda state: None,
+        monotonic=lambda: tick[0],
+    )
+    for _ in range(3):
+        made.step(feed([]))
+        tick[0] += provision.REPORT_EVERY
+    assert sum(said.startswith("fill ") for said in told) == 3
