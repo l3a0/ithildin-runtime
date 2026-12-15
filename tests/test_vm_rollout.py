@@ -687,6 +687,8 @@ def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
             "6",
             "--leg",
             "4",
+            "--waited",
+            "3",
             "--environment",
             "shadow",
         ]
@@ -718,7 +720,7 @@ def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
                 "leg": 4.0,
                 "environment": "shadow",
                 "unless_named": False,
-                "waited": 0.0,
+                "waited": 3.0,
             },
         ),
         ("resume", ("g", "r-1", "7", 9.0), {"waited": 5.0}),
