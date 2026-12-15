@@ -399,9 +399,9 @@ def test_the_shippers_unit_is_killed_by_the_watchdog_when_a_pass_stops_and_pages
         " sudo systemctl stop ithildin-shipper.service"
     )
     assert touch < both
-    # The owner's check after the restart prints a stream only where a copy is not withheld,
-    # which it tells by the marker the withholding writes.
-    assert f"contains(message, '{provision.WITHHELD.strip('[]')}')" in runbook
+    # The owner's search after the restart prints stream names only, never a line.
+    assert "--query 'events[].logStreamName' --output text" in runbook
+    assert "contains(message" not in runbook
     # It joins the journal's readers and no other group, such as docker's, which is root's.
     assert [row for row in rows if row.startswith("SupplementaryGroups=")] == [
         "SupplementaryGroups=systemd-journal"
