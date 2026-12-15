@@ -67,7 +67,8 @@ QUOTE_FAULT = "quote_fault"
 # A book that disagrees with the broker.
 BOOK_DIFFERS = "book_differs"
 # A day's loss that cannot be read, which the send stage raises where it meets one, on an account
-# whose journal holds a `sending` entry, as `execution/send.py`'s `_held` says.
+# whose journal holds a `sending` entry or whose settle halted before the journal was read, as
+# `execution/send.py`'s `_held` says.
 LOSS_UNREAD = "loss_unread"
 CAUSES = (
     UNMATCHED_ORDER,

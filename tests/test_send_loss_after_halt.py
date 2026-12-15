@@ -1225,9 +1225,10 @@ def test_an_account_that_never_sent_an_order_holds_nothing_at_step_5_or_on_a_syn
 def test_a_claim_whose_journal_does_not_answer_inside_the_reading_still_fires() -> None:
     """The reading cannot tell whether an order was sent, so the claim's firing stands.
 
-    The journal answered the claim's own read and then did not answer the reading's, which is
-    an outage: the stop fires with no reading, and no hold is written, since the store that did
-    not answer could not take one either.
+    The journal answered the settle's read and then did not answer the reading's, which is an
+    outage: the stop fires with no reading. That an outage's firing holds nothing is the send
+    stage's to decide, which `test_an_outage_during_the_reading_fires_only_on_a_claim_with_no_plan`
+    pins.
     """
     made = short_then(caps_top=SHADOW_TOP)
     where = (DEPLOYMENT, made.run, made.at)
@@ -1251,4 +1252,3 @@ def test_a_claim_whose_journal_does_not_answer_inside_the_reading_still_fires() 
     journal.view = view  # type: ignore[method-assign]
     made.account._shared.settle(lambda: None)
     assert stop_kinds(made) == ["stop_fired", "stop_stored"]
-    assert listed(made) == []

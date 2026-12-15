@@ -537,15 +537,13 @@ The reason names the broker's time, the platform's time when it asked, how long 
 
 #### What to do about a hold on a day's loss that could not be read
 
-A hold under the cause `loss_unread` means the send stage could not compare the day's loss with the loss stop, so nothing yet says whether the stop should have fired. Clearing it without a look lets the next decision trade on a loss nobody measured. So check the loss first.
+A hold under the cause `loss_unread` means the send stage could not compare the day's loss with the loss stop, so nothing says whether the stop should have fired. No command reads that day's loss yet, which [#740](https://github.com/l3a0/ithildin-runtime/issues/740) carries. The account's value on the broker's own page is no stand-in. It counts deposits, transfers and a contract-suite run's share and cash, which the day's loss leaves out, as [How the day's loss is measured](architecture/06-runtime.md#how-the-days-loss-is-measured) says, so it can hide a loss past the stop. Shadow's simulated broker has no page at all.
 
-1. Read the halt's reason with `ithildin halt explain`. It says why the loss could not be read, such as a data or recover halt, a caps blob with no usable `loss_stop`, or a sync that found the book may differ from the broker's.
-2. Read the account's value on the broker's own page, and compare it with the valuation of the session before, which recover stored. The difference is the day's loss.
-3. Compare that loss with the tighter of the caps blob's `loss_stop` and each strategy's `[risk]` `loss_stop`.
-4. Where the loss is past the stop, pull the kill switch with `ithildin switch pull` and leave the hold standing, because the stop would have fired.
-5. Where it is inside the stop, clear the hold with `ithildin halt clear`, naming what was read in `--reason`. Where another cause held the same decision, such as `book_differs`, clear that hold too, because each is its own firing.
+1. Run `ithildin halt explain --account <a>`. It lists each firing that holds the account, and each `loss_unread` firing's reason says why the loss could not be read.
+2. Leave the hold standing and tell the owner. A cause that repeats, such as a recover halt on V or a contradicting bar still in its lookback, writes a new hold at each decision until it passes.
+3. Once the owner judges the day's loss inside its stop, clear each `loss_unread` firing the list names with `ithildin halt clear --account <a> <haltid> --reason <why>`, and the other cause's firing too where one held the same decision. Where the caps set `release_needs_blob`, only the owner can clear.
 
-A cause that repeats, such as a recover halt on V or a contradicting bar still in its lookback, writes a new hold at each decision until the cause is gone, so clear once the cause has passed. [When the stop is tested](architecture/06-runtime.md#when-the-stop-is-tested) gives the reasoning.
+Where the owner cannot judge the loss, or judges it may have been past the stop, the hold stays. It refuses every new order until it is cleared.
 
 #### What to do away from a computer
 
