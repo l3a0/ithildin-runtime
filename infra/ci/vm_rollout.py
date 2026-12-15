@@ -32,8 +32,10 @@ names the job and the runbook's steps in what it prints.
    apply of that environment's VM until a merge makes a newer version that rolls out. It
    never starts a refresh itself, because the newest version may be one a refresh already
    rolled back.
-   It also runs after `wait-create`, so an apply that raises the capacity and changes the
-   template in one plan fails rather than passing on the older version.
+   After `wait-create`, `refresh` runs in its place. The first VM starts on the version the
+   group names, so an apply that raises the capacity and changes the template in one plan
+   refreshes that VM to the version the apply made. Where the apply made no new version,
+   or the group already names it, as a group the plan created does, it only checks.
 
 Each wait fails at its limit, past the launch hook's heartbeat, so a VM that never comes
 up fails the job, which GitHub emails to the owner. That limit is longer than one session
@@ -307,11 +309,21 @@ def refresh(
     before: int | None = None,
     leg: float | None = None,
     environment: str = "shadow",
+    unless_named: bool = False,
 ) -> int:
+    """Refresh the group to `version`, or only check where the apply made no new version.
+
+    `unless_named`, which the job passes after `wait-create`, also only checks where the
+    group already names `version`, as a group the plan created does.
+    """
     if not version.isdigit():
         raise SystemExit(f"the refresh names no numbered template version: {version!r}")
     if before is not None and int(version) <= before:
         print(f"{group}: the apply made no new template version, so no refresh starts")
+        return check(group, template, call, environment)
+    if unless_named and versions(group, template, call).named == version:
+        # A group the plan created names the newest version from the start.
+        print(f"{group}: the group already names template version {version}, so no refresh starts")
         return check(group, template, call, environment)
     desired = {"LaunchTemplate": {"LaunchTemplateId": template, "Version": version}}
     preferences = {"AutoRollback": True, "MinHealthyPercentage": 100, "MaxHealthyPercentage": 200}
@@ -391,6 +403,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     rolling.add_argument("--limit", type=float, required=True)
     rolling.add_argument("--before", type=int, default=None)
     rolling.add_argument("--leg", type=float, default=None)
+    # After `wait-create`, a group that already names the version only checks.
+    rolling.add_argument("--unless-named", action="store_true")
     resuming = sub.add_parser("wait-refresh")
     resuming.add_argument("--group", required=True)
     resuming.add_argument("--refresh-id", required=True)
@@ -423,6 +437,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         before=args.before,
         leg=args.leg,
         environment=args.environment,
+        unless_named=args.unless_named,
     )
 
 
