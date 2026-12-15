@@ -51,7 +51,7 @@ pages none of it.
    transaction of its own, and only once it passed starts `ithildin.target`.
    Where the VM runs the release's layer, the pin step installs its units, so
    they exist before systemd works out what the target's start runs. A pin step
-   that fails, or never ran because a unit it requires failed, pages through
+   that fails, or never ran because a unit it requires is not running, pages through
    its own handler, and one whose job the 17:30 stop cancelled is the stop's
    doing, so the start starts nothing more and pages nothing more. A pin step
    that did not pass in any other way, such as a bus systemctl cannot reach,
@@ -1594,7 +1594,9 @@ def pin_paged(why: str, since: int, runner: Run = run) -> str:
     state = shown.stdout.strip() if shown.returncode == 0 else ""
     if state == "failed":
         return "Its own page says why"
-    if state == "inactive" and blocked_by(PIN_UNIT, runner):
+    # A job cancelled by a person's stop of a unit it requires has no page, though that unit
+    # then reads as one that held it back, so a cancel counts only as the 17:30 stop's.
+    if state == "inactive" and "canceled" not in why and blocked_by(PIN_UNIT, runner):
         return "Its own page names the unit it requires that held it back"
     if "canceled" in why:
         began = runner(

@@ -452,6 +452,14 @@ def test_the_pin_steps_page_adds_the_broker_step_only_for_a_refused_layer() -> N
         # Anything else has no page of its own, so the start's handler pages.
         ("inactive", "", "earlier", "Job for ithildin-pin.service canceled.", True),
         ("inactive", "", "earlier", "Failed to connect to bus", True),
+        # A person's stop of a unit it requires cancelled its job, which no handler pages.
+        (
+            "inactive",
+            "ithildin-firewall.service",
+            "earlier",
+            "Job for ithildin-pin.service canceled.",
+            True,
+        ),
         # A stop that ran is no reason for a failure the stop did not cause.
         ("inactive", "", "now", "Failed to connect to bus", True),
         ("", "", "earlier", "Unit ithildin-pin.service not found.", True),

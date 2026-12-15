@@ -35,6 +35,11 @@ unit starts.
 
 Then it checks, in order, and stops at the first that fails.
 
+0. The morning start starts no unit of the run where the pin step does not pass,
+   and pages once through the right unit. A pin step a failed unit it requires
+   held back pages through its own handler, naming that unit. One that fails on
+   its own pages through its own handler. One whose job the stop cancelled while
+   it waited pages nothing. The start pages in none of the three.
 1. Every unit starts from its real file: the supervisor, the forwarder, the
    watchdog and, once the supervisor writes the release file, every worker. The
    release's units are the ones the pin step installed from the image, under
