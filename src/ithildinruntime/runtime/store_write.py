@@ -10,27 +10,39 @@ It lists and simulates, and reads and writes no object.
 
 `infra/organization/protected-stores/<environment>.json` refuses changes to the
 runtime bucket's journal, controls and settings to every principal of the account
-but those it spares. A mistake in what it spares refuses execution or the
-supervisor a journal write, and the account halts. So the drill asks IAM's policy
-simulator, for every role and IAM user in the account, two things.
+but those it spares. A mistake in what it spares refuses a writer its journal
+entry, and the account halts. So the drill asks IAM's policy simulator, for every
+role and IAM user in the account, three things.
 
-1. **Every write its own policies grant on the runtime bucket is let through**,
-   whatever the file says. It
-   reads the principal's policies and takes each `Allow` of a write, a delete or a
-   settings change whose resource names the bucket, such as execution's
-   `journal/shadow1/*`. That is the grant 07-deployment.md's table "What each role
-   may do under each prefix of the runtime's bucket" gives the role, so a refusal
-   of one is a writer the policy stops.
-2. **What the file refuses it is refused, and what the file spares it is let
-   through.** For each statement of the file, it asks the statement's actions on a
-   key the statement's resource names, such as `journal/drill` for `journal/*`. The
-   answer must match what the file says for that principal, judged by the
-   statement's `ArnNotLike` on `aws:PrincipalArn`.
+1. **The journal's writers are let through their journal entries.** The drill
+   names them itself, from 07-deployment.md's table "What each role may do under
+   each prefix of the runtime's bucket", rather than reading them from the file:
+   execution, monitoring, the supervisor and the rollback credential, which is
+   the apply role on shadow and the VM change role on paper, each at
+   `journal/drill/000000000002.json`. The owner's role is let through that key and
+   entry 1, `journal/drill/000000000001.json`, the first-start record. So a file
+   that leaves one of them out fails, whatever grant the writer holds today.
+2. **Every write its own policies grant on the runtime bucket is let through**,
+   whatever the file says. It reads the principal's policies and takes each
+   `Allow` of a write, a delete or a settings change whose resource names the
+   bucket, such as execution's `journal/shadow1/*`. It asks each at a key the grant
+   names, with a trailing `*` read as `000000000002.json` and every other wildcard
+   filled as `sample` fills it, so `journal/shadow1/*` asks about
+   `journal/shadow1/000000000002.json`. A refusal of one is a writer the policy
+   stops. It checks one key a grant, so a refusal of only some of a grant's keys
+   can pass.
+3. **What the file refuses it is refused, and what the file spares it is let
+   through.** For each statement of the file, it asks every action the
+   statement's patterns stand for on a key each of its resources names, such as
+   `journal/drill` for `journal/*`. The answer must match what the file says for
+   that principal, judged by the statement's `ArnNotLike` on `aws:PrincipalArn`.
 
-Where the two disagree, the line fails. The drill reads the file to know what to
-expect, and IAM to know what happens. So a mistake in how the drill reads the file
-can fail a line that should hold, and cannot hold one that should fail, because
-the answer it compares with is AWS's.
+Where the account's answer and the expectation disagree, the line fails. The
+drill reads the file to know what to expect in the third check, and IAM to know
+what happens. A mistake in how the drill reads the file therefore fails a line
+whose answer differs from AWS's. It holds a wrong line only where the file and the
+drill's reading are wrong the same way, which is why the first two checks take
+their writers from the table and the grants rather than from the file.
 
 It runs in one of two ways.
 
@@ -181,6 +193,16 @@ _KNOWN = (
 )
 _ALLOW_ALL = {"Effect": "Allow", "Action": "*", "Resource": "*"}
 _FILLER = "drill"
+# The roles that write an account's journal entries after the first, by
+# 07-deployment.md's table. The last of each is the rollback credential, which writes the
+# entry of the kill switch pull a rollback makes.
+JOURNAL_WRITERS = {
+    "shadow": ("execution", "monitoring", "supervisor", "apply"),
+    "paper": ("execution", "monitoring", "supervisor", "vm-change"),
+}
+_OWNER = "OrganizationAccountAccessRole"
+_NEXT_ENTRY = "000000000002.json"
+_FIRST_ENTRY = "000000000001.json"
 
 
 class _Unrun(Exception):
@@ -302,6 +324,33 @@ def bucket_arn(environment: str) -> str:
     return f"arn:aws:s3:::ithildin-runtime-{environment}"
 
 
+def written(resource: str, account: str) -> str:
+    """A key a grant's resource names, for asking whether the grant is let through.
+
+    A trailing `*` becomes the journal's next entry, `000000000002.json`, and every
+    other wildcard is filled as `sample` fills it, so `journal/shadow1/*` asks about
+    `journal/shadow1/000000000002.json` rather than a key named with a `*`.
+    """
+    if resource.endswith("*") and resource != "*":
+        resource = resource[:-1] + _NEXT_ENTRY
+    return sample(resource, account)
+
+
+def required(environment: str, principal: str, account: str) -> set[tuple[str, str]]:
+    """The journal writes `principal` must be let through, named by the table, not the file."""
+    journal = f"{bucket_arn(environment)}/journal/{_FILLER}"
+    if principal == f"arn:aws:iam::{account}:role/{_OWNER}":
+        return {
+            ("s3:PutObject", f"{journal}/{_FIRST_ENTRY}"),
+            ("s3:PutObject", f"{journal}/{_NEXT_ENTRY}"),
+        }
+    writers = {
+        f"arn:aws:iam::{account}:role/ithildin-{environment}-{name}"
+        for name in JOURNAL_WRITERS[environment]
+    }
+    return {("s3:PutObject", f"{journal}/{_NEXT_ENTRY}")} if principal in writers else set()
+
+
 def grants(documents: Sequence[Any], environment: str) -> set[tuple[str, str]]:
     """Each `(action, resource)` a principal's policies allow that writes to the bucket.
 
@@ -397,15 +446,16 @@ def expectations(
     principal: str,
     own: set[tuple[str, str]],
     account: str,
+    environment: str,
 ) -> dict[tuple[str, str], bool]:
     """What the drill asks about one principal, and whether each must be let through.
 
     Each statement's actions on a sample of its resources must be let through
     where the file spares the principal there, and refused where it does not.
-    Each of the principal's own grants must be let through whatever the file
-    says, because a grant is a write 07-deployment.md's table gives the role, so a
-    file that refuses one stops a writer. That is the mistake that halts an
-    account, and reading the expectation from the file would hide it.
+    Each of the principal's own grants, asked at a key it names, and each journal
+    write `required` names for it, must be let through whatever the file says.
+    A file that refuses one of those stops a writer, which is the mistake that
+    halts an account, and reading the expectation from the file would hide it.
     """
     asked: dict[tuple[str, str], bool] = {}
     for statement in statements:
@@ -418,7 +468,8 @@ def expectations(
             for resource in statement.resources:
                 key = sample(resource, account)
                 asked[(action, key)] = not refused(statements, principal, action, key)
-    asked.update(dict.fromkeys(own, True))
+    asked.update(dict.fromkeys(((a, written(r, account)) for a, r in own), True))
+    asked.update(dict.fromkeys(required(environment, principal, account), True))
     return asked
 
 
@@ -526,7 +577,7 @@ def _run(given: argparse.Namespace, opened: Open) -> list[Line]:
             # Only grants' own messages, which hold nothing from a document, reach the line.
             lines.append(Line(tried, False, f"its policies could not be read ({error})"))
             continue
-        asked = expectations(statements, principal, own, account)
+        asked = expectations(statements, principal, own, account, environment)
         lines.append(checked(name, principal, asked, decide, environment, how))
     lines.append(
         Line(

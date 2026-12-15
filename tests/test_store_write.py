@@ -1,8 +1,9 @@
 """The drill "Writing the protected stores", `runtime/store_write.py`.
 
 The IAM stand-in below answers the simulator's questions with the local evaluator
-`tests/test_service_control_policies.py` built for #479, which shares no code with the
-drill, and hands out the role policies `infra/modules/bootstrap` pins. So a case where
+`tests/test_service_control_policies.py` built for #479, which imports nothing from the
+drill though it follows the same matching rules, and hands out the role policies
+`infra/modules/bootstrap` pins. So a case where
 the drill and that evaluator disagree fails, and each wrong exemption the drill must
 catch is planted in the policy the stand-in applies.
 """
@@ -164,7 +165,7 @@ def test_each_journal_writer_is_asked_its_own_journal_write(environment: str) ->
     iam = Iam(environment, file_of(environment))
     run(iam, environment)
     account = {"shadow": "shadow1", "paper": "paper1"}[environment]
-    journal = f"arn:aws:s3:::ithildin-runtime-{environment}/journal/{account}/*"
+    journal = f"arn:aws:s3:::ithildin-runtime-{environment}/journal/{account}/000000000002.json"
     for writer in ("execution", "supervisor"):
         asked = [a for p, a, r in iam.asked if p == ours(environment, writer) and r == journal]
         assert asked and "s3:PutObject" in asked[0]
@@ -194,14 +195,74 @@ def _unspare(policy: dict[str, Any], sid: str, name: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
-@pytest.mark.parametrize("writer", ["execution", "supervisor"])
-def test_a_journal_writer_left_out_fails_before_the_attach(environment: str, writer: str) -> None:
-    planted = _unspare(file_of(environment), "RefuseJournalWrites", f"-{writer}")
-    code, lines = _run_with(planted, environment, "--before-attach")
+@pytest.mark.parametrize("writer", range(4))
+@pytest.mark.parametrize("before", [True, False])
+def test_a_journal_writer_left_out_fails(environment: str, writer: int, before: bool) -> None:
+    # The writers come from the drill's own list, not the file, so monitoring and the
+    # rollback credential, which hold no journal grant of their own, fail too.
+    name = store_write.JOURNAL_WRITERS[environment][writer]
+    planted = _unspare(file_of(environment), "RefuseJournalWrites", f"-{name}")
+    code, lines = _run_with(planted, environment, *(["--before-attach"] * before))
     assert code == 1
-    line = next(line for line in lines if f"ithildin-{environment}-{writer} " in line)
+    line = next(line for line in lines if f"ithildin-{environment}-{name} " in line)
     assert line.startswith("FAILED")
-    assert "refused s3:PutObject on journal/" in line
+    assert "refused s3:PutObject on journal/drill/000000000002.json" in line
+
+
+def test_the_journal_writers_are_the_ones_the_files_spare() -> None:
+    for environment in ENVIRONMENTS:
+        (statement,) = [
+            s for s in file_of(environment)["Statement"] if s["Sid"] == "RefuseJournalWrites"
+        ]
+        spared = statement["Condition"]["ArnNotLike"]["aws:PrincipalArn"]
+        assert sorted(spared) == sorted(
+            [
+                "arn:aws:iam::*:role/OrganizationAccountAccessRole",
+                *(
+                    f"arn:aws:iam::*:role/ithildin-{environment}-{name}"
+                    for name in store_write.JOURNAL_WRITERS[environment]
+                ),
+            ]
+        )
+
+
+@pytest.mark.parametrize("environment", ENVIRONMENTS)
+@pytest.mark.parametrize("before", [True, False])
+def test_an_owner_refused_the_first_start_record_fails(environment: str, before: bool) -> None:
+    planted = copy.deepcopy(file_of(environment))
+    for statement in planted["Statement"]:
+        if statement["Sid"] == "RefuseFirstStartRecordWrites":
+            del statement["Condition"]
+    code, lines = _run_with(planted, environment, *(["--before-attach"] * before))
+    assert code == 1
+    line = next(line for line in lines if "OrganizationAccountAccessRole" in line)
+    assert line.startswith("FAILED")
+    assert "refused s3:PutObject on journal/drill/000000000001.json" in line
+
+
+@pytest.mark.parametrize("environment", ENVIRONMENTS)
+@pytest.mark.parametrize("before", [True, False])
+def test_a_refusal_narrower_than_a_grant_fails_its_writer(environment: str, before: bool) -> None:
+    # A deny of every entry's key refuses execution's real writes and not the grant's
+    # pattern as written, so the grant is asked at a key it names.
+    planted = copy.deepcopy(file_of(environment))
+    planted["Statement"].append(
+        {
+            "Sid": "Wrong",
+            "Effect": "Deny",
+            "Action": "s3:PutObject",
+            "Resource": f"arn:aws:s3:::ithildin-runtime-{environment}/journal/*/*.json",
+            "Condition": {
+                "ArnNotLike": {
+                    "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+                }
+            },
+        }
+    )
+    code, lines = _run_with(planted, environment, *(["--before-attach"] * before))
+    assert code == 1
+    line = next(line for line in lines if f"ithildin-{environment}-execution " in line)
+    assert line.startswith("FAILED") and "refused s3:PutObject on journal/" in line
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
@@ -241,7 +302,9 @@ def test_a_grant_the_policy_refuses_fails_its_role(environment: str) -> None:
     code, lines = run(iam, environment)
     assert code == 1
     line = next(line for line in lines if "someone-else" in line)
-    assert line.startswith("FAILED") and "refused s3:PutObject on journal/x/*" in line
+    assert (
+        line.startswith("FAILED") and "refused s3:PutObject on journal/x/000000000002.json" in line
+    )
     # Spared by the attached policy, the same grant holds.
     spared = copy.deepcopy(file_of(environment))
     for statement in spared["Statement"]:
@@ -381,6 +444,8 @@ def test_arn_like_matches_each_part_alone() -> None:
     assert not store_write.arn_like(pattern, role("ithildin-shadow-execution", "/x/"))
     assert not store_write.arn_like(pattern, ours("shadow", "execution-2"))
     assert not store_write.arn_like(pattern, "not-an-arn")
+    # A `*` matches within one part of the ARN and never across a `:`.
+    assert not store_write.arn_like("arn:aws:iam::*:role/x", "arn:aws:iam::1:2:role/x")
 
 
 def test_grants_keep_writes_on_the_bucket_alone() -> None:
@@ -408,6 +473,206 @@ def test_grants_keep_writes_on_the_bucket_alone() -> None:
     }
     with pytest.raises(ValueError, match="NotAction or NotResource"):
         grants([{"Statement": [{"Effect": "Allow", "Action": "s3:*", "NotResource": "x"}]}], "s")
+
+
+def _without(policy: dict[str, Any], sid: str, element: str, value: str) -> dict[str, Any]:
+    changed = copy.deepcopy(policy)
+    for statement in list(changed["Statement"]):
+        if statement["Sid"] == sid:
+            kept = [
+                v
+                for v in (
+                    [statement[element]]
+                    if isinstance(statement[element], str)
+                    else statement[element]
+                )
+                if v != value
+            ]
+            if kept:
+                statement[element] = kept
+            else:
+                changed["Statement"].remove(statement)
+    return changed
+
+
+def _parts(element: str) -> list[tuple[str, str, str]]:
+    found = []
+    for environment in ENVIRONMENTS:
+        for statement in file_of(environment)["Statement"]:
+            values = statement[element]
+            for value in [values] if isinstance(values, str) else values:
+                found.append((environment, statement["Sid"], value))
+    return found
+
+
+@pytest.mark.parametrize(("environment", "sid", "resource"), _parts("Resource"))
+def test_an_attached_policy_missing_any_resource_fails(environment, sid, resource) -> None:
+    attached = _without(file_of(environment), sid, "Resource", resource)
+    code, lines = run(Iam(environment, attached), environment)
+    assert code == 1
+    assert "let through" in next(line for line in lines if "someone-else" in line)
+
+
+# `iam:Add*`, `iam:Remove*` and `iam:Set*` stand for no action whose resource is a role, so
+# on a role they refuse nothing, and the drill does not ask them.
+@pytest.mark.parametrize(
+    ("environment", "sid", "pattern"),
+    [part for part in _parts("Action") if store_write.concrete(part[2])],
+)
+def test_an_attached_policy_missing_any_action_fails(environment, sid, pattern) -> None:
+    attached = _without(file_of(environment), sid, "Action", pattern)
+    code, lines = run(Iam(environment, attached), environment)
+    assert code == 1
+    assert "let through" in next(line for line in lines if "someone-else" in line)
+
+
+@pytest.mark.parametrize("environment", ENVIRONMENTS)
+def test_an_attached_policy_narrowing_a_wildcard_fails(environment: str) -> None:
+    attached = copy.deepcopy(file_of(environment))
+    for statement in attached["Statement"]:
+        if statement["Sid"] == "RefuseChangingTheJournalsWriters":
+            statement["Action"] = [
+                "iam:UpdateRole" if a == "iam:Update*" else a for a in statement["Action"]
+            ]
+    code, lines = run(Iam(environment, attached), environment)
+    assert code == 1
+    line = next(line for line in lines if "someone-else" in line)
+    assert "let through iam:UpdateAssumeRolePolicy on role/ithildin-" in line
+
+
+def test_each_role_changing_wildcard_stands_for_the_role_actions() -> None:
+    concrete = store_write.concrete
+    assert concrete("iam:Add*") == concrete("iam:Remove*") == concrete("iam:Set*") == []
+    assert {"iam:UpdateAssumeRolePolicy", "iam:UpdateRole", "iam:UpdateRoleDescription"} <= set(
+        concrete("iam:Update*")
+    )
+    assert "iam:AttachRolePolicy" in concrete("iam:Attach*")
+    assert {"iam:PutRolePolicy", "iam:PutRolePermissionsBoundary"} <= set(concrete("iam:Put*"))
+    assert {"iam:DeleteRole", "iam:DeleteRolePolicy"} <= set(concrete("iam:Delete*"))
+
+
+@pytest.mark.parametrize("environment", ENVIRONMENTS)
+def test_every_principal_is_asked_every_statement(environment: str) -> None:
+    iam = Iam(environment, file_of(environment))
+    run(iam, environment)
+    for principal in (STRANGER, USER):
+        asked = {(a, r) for p, actions, r in iam.asked if p == principal for a in actions}
+        for statement in file_of(environment)["Statement"]:
+            patterns = statement["Action"]
+            resources = statement["Resource"]
+            for pattern in [patterns] if isinstance(patterns, str) else patterns:
+                if not store_write.concrete(pattern):
+                    continue
+                for resource in [resources] if isinstance(resources, str) else resources:
+                    key = sample(resource, ACCOUNT)
+                    assert any(
+                        r == key and store_write._action_matches(pattern, a) for a, r in asked
+                    ), (principal, pattern, resource)
+
+
+@pytest.mark.parametrize("environment", ENVIRONMENTS)
+def test_an_iam_users_own_grant_the_policy_refuses_fails_its_line(environment: str) -> None:
+    iam = Iam(environment, file_of(environment))
+    bucket = f"arn:aws:s3:::ithildin-runtime-{environment}"
+    iam.held[USER] = [
+        {
+            "Statement": [
+                {"Effect": "Allow", "Action": "s3:PutObject", "Resource": f"{bucket}/journal/x/*"}
+            ]
+        }
+    ]
+    code, lines = run(iam, environment)
+    assert code == 1
+    line = next(line for line in lines if line.startswith("FAILED: user someone "))
+    assert "refused s3:PutObject on journal/x/000000000002.json" in line
+
+
+@pytest.mark.parametrize("environment", ENVIRONMENTS)
+def test_a_grant_on_the_bucket_itself_wins_over_the_file(environment: str) -> None:
+    iam = Iam(environment, file_of(environment))
+    bucket = f"arn:aws:s3:::ithildin-runtime-{environment}"
+    iam.held[STRANGER] = [
+        {"Statement": [{"Effect": "Allow", "Action": "s3:PutBucketPolicy", "Resource": bucket}]}
+    ]
+    code, lines = run(iam, environment)
+    assert code == 1
+    line = next(line for line in lines if "someone-else" in line)
+    assert "refused s3:PutBucketPolicy on the bucket" in line
+
+
+def test_a_failed_listing_of_users_is_not_run() -> None:
+    iam = Iam("shadow", file_of("shadow"))
+
+    def users():
+        raise IamUnanswered("AccessDenied")
+
+    iam.users = users  # type: ignore[method-assign]
+    assert run(iam, "shadow") == (2, ["unrun: the listing of IAM users answered AccessDenied"])
+
+
+def test_the_session_may_only_list_read_and_simulate() -> None:
+    allow, deny = json.loads(store_write.POLICY)["Statement"]
+    assert allow == {
+        "Effect": "Allow",
+        "Action": sorted(
+            [
+                "iam:ListRoles",
+                "iam:ListRolePolicies",
+                "iam:GetRolePolicy",
+                "iam:ListAttachedRolePolicies",
+                "iam:ListUsers",
+                "iam:ListUserPolicies",
+                "iam:GetUserPolicy",
+                "iam:ListAttachedUserPolicies",
+                "iam:ListGroupsForUser",
+                "iam:ListGroupPolicies",
+                "iam:GetGroupPolicy",
+                "iam:ListAttachedGroupPolicies",
+                "iam:GetPolicy",
+                "iam:GetPolicyVersion",
+                "iam:SimulatePrincipalPolicy",
+                "iam:SimulateCustomPolicy",
+            ]
+        ),
+        "Resource": "*",
+    }
+    assert deny == {"Effect": "Deny", "Action": ["kms:*", "sts:*", "s3:*"], "Resource": "*"}
+
+
+PLANTED_ACCOUNT = "918273645501"
+
+
+def test_a_session_that_fails_names_no_account() -> None:
+    def opener(*_):
+        raise RuntimeError(f"arn:aws:sts::{PLANTED_ACCOUNT}:assumed-role/x is not authorized")
+
+    out = io.StringIO()
+    code = store_write.main(
+        ["--environment", "shadow", "--profile", "p", "--policy", str(POLICIES / "shadow.json")],
+        out=out,
+        opened=opener,
+    )
+    assert code == 2 and PLANTED_ACCOUNT not in out.getvalue()
+
+
+class Refusing:
+    def get_paginator(self, name: str):
+        from botocore.exceptions import ClientError
+
+        raise ClientError(
+            {"Error": {"Code": "AccessDenied", "Message": f"arn:aws:sts::{PLANTED_ACCOUNT}:x"}},
+            name,
+        )
+
+
+def test_a_refused_simulation_names_no_account() -> None:
+    for ask in (
+        lambda answers: answers.organization_decisions("r", ["s3:PutObject"], "k"),
+        lambda answers: answers.policy_decisions(["{}"], "r", ["s3:PutObject"], "k"),
+    ):
+        with pytest.raises(IamUnanswered) as raised:
+            ask(IamAnswers(Refusing()))
+        assert str(raised.value) == "AccessDenied"
 
 
 class Paged:
@@ -529,3 +794,8 @@ def test_a_files_decision_is_read_from_the_resources_own() -> None:
     ]
     with pytest.raises(IamUnanswered, match="an action with no decision"):
         IamAnswers(paged).policy_decisions(["{}"], "r", ["s3:GetObject"], "k")
+    missing = {**results[1], "MissingContextValues": ["aws:PrincipalArn"]}
+    with pytest.raises(IamUnanswered, match="no value of aws:PrincipalArn"):
+        IamAnswers(Paged([{"EvaluationResults": [missing]}])).policy_decisions(
+            ["{}"], "r", ["s3:DeleteObject"], "k"
+        )
