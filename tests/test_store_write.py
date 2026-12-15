@@ -475,6 +475,56 @@ def test_grants_keep_writes_on_the_bucket_alone() -> None:
         grants([{"Statement": [{"Effect": "Allow", "Action": "s3:*", "NotResource": "x"}]}], "s")
 
 
+@pytest.mark.parametrize(
+    ("environment", "missing"),
+    [
+        (environment, missing)
+        for environment in ENVIRONMENTS
+        for missing in (*store_write.JOURNAL_WRITERS[environment], "owner")
+        # A missing execution role has a test of its own, since it names another account.
+        if missing != "execution"
+    ],
+)
+def test_an_account_missing_a_journal_writer_is_not_run(environment: str, missing: str) -> None:
+    iam = Iam(environment, file_of(environment))
+    arn = OWNER if missing == "owner" else ours(environment, missing)
+    del iam.held[arn]
+    name = arn.rsplit("/", 1)[-1]
+    assert run(iam, environment) == (2, [f"unrun: the account holds no role {name} at its path"])
+
+
+@pytest.mark.parametrize("environment", ENVIRONMENTS)
+@pytest.mark.parametrize("before", [True, False])
+def test_a_refusal_of_an_accounts_own_journal_fails_its_writers(
+    environment: str, before: bool
+) -> None:
+    # Monitoring and the rollback credential hold no journal grant, so only the drill's own
+    # list asks them, and it asks at each account's folder as well as at `drill`.
+    account = {"shadow": "shadow1", "paper": "paper1"}[environment]
+    planted = copy.deepcopy(file_of(environment))
+    planted["Statement"].append(
+        {
+            "Sid": "Wrong",
+            "Effect": "Deny",
+            "Action": "s3:PutObject",
+            "Resource": f"arn:aws:s3:::ithildin-runtime-{environment}/journal/{account}/*",
+            "Condition": {
+                "ArnNotLike": {
+                    "aws:PrincipalArn": [
+                        "arn:aws:iam::*:role/OrganizationAccountAccessRole",
+                        f"arn:aws:iam::*:role/ithildin-{environment}-execution",
+                    ]
+                }
+            },
+        }
+    )
+    code, lines = _run_with(planted, environment, *(["--before-attach"] * before))
+    assert code == 1
+    line = next(line for line in lines if f"ithildin-{environment}-monitoring " in line)
+    assert line.startswith("FAILED")
+    assert f"refused s3:PutObject on journal/{account}/000000000002.json" in line
+
+
 def _without(policy: dict[str, Any], sid: str, element: str, value: str) -> dict[str, Any]:
     changed = copy.deepcopy(policy)
     for statement in list(changed["Statement"]):

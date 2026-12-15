@@ -18,10 +18,12 @@ role and IAM user in the account, three things.
    names them itself, from 07-deployment.md's table "What each role may do under
    each prefix of the runtime's bucket", rather than reading them from the file:
    execution, monitoring, the supervisor and the rollback credential, which is
-   the apply role on shadow and the VM change role on paper, each at
-   `journal/drill/000000000002.json`. The owner's role is let through that key and
-   entry 1, `journal/drill/000000000001.json`, the first-start record. So a file
-   that leaves one of them out fails, whatever grant the writer holds today.
+   the apply role on shadow and the VM change role on paper, each at entry 2,
+   `000000000002.json`, of `journal/drill/` and of each account the environment
+   trades, such as `journal/shadow1/`. The owner's role is let through those keys
+   and entry 1, `000000000001.json`, the first-start record. So a file that leaves
+   one of them out fails, whatever grant the writer holds today. An account
+   missing one of these roles at its root path is not run.
 2. **Every write its own policies grant on the runtime bucket is let through**,
    whatever the file says. It reads the principal's policies and takes each
    `Allow` of a write, a delete or a settings change whose resource names the
@@ -94,6 +96,7 @@ from ithildinruntime.adapters import (
     RoleNotOpened,
     of_profile,
 )
+from ithildinruntime.core import ACCOUNTS
 
 from .deployment import ENVIRONMENTS
 from .drill import FAILED, HELD, UNRUN, Line
@@ -193,9 +196,12 @@ _KNOWN = (
 )
 _ALLOW_ALL = {"Effect": "Allow", "Action": "*", "Resource": "*"}
 _FILLER = "drill"
-# The roles that write an account's journal entries after the first, by
-# 07-deployment.md's table. The last of each is the rollback credential, which writes the
-# entry of the kill switch pull a rollback makes.
+# The roles that write an account's journal entries after the first, by the rows of
+# 07-deployment.md's table "What each role may do under each prefix of the runtime's bucket"
+# that grant a create under `journal/`: the runtime's credential, which is execution's,
+# monitoring's and the supervisor's roles, and the rollback's credential, the last of each.
+# A new row that writes the journal changes this list, the files' `RefuseJournalWrites` and
+# `tests/test_store_write.py` together.
 JOURNAL_WRITERS = {
     "shadow": ("execution", "monitoring", "supervisor", "apply"),
     "paper": ("execution", "monitoring", "supervisor", "vm-change"),
@@ -338,17 +344,29 @@ def written(resource: str, account: str) -> str:
 
 def required(environment: str, principal: str, account: str) -> set[tuple[str, str]]:
     """The journal writes `principal` must be let through, named by the table, not the file."""
-    journal = f"{bucket_arn(environment)}/journal/{_FILLER}"
-    if principal == f"arn:aws:iam::{account}:role/{_OWNER}":
+    folders = [_FILLER, *sorted(a.name for a in ACCOUNTS.values() if a.environment == environment)]
+    journals = [f"{bucket_arn(environment)}/journal/{folder}" for folder in folders]
+    if principal == owner(account):
         return {
-            ("s3:PutObject", f"{journal}/{_FIRST_ENTRY}"),
-            ("s3:PutObject", f"{journal}/{_NEXT_ENTRY}"),
+            ("s3:PutObject", f"{journal}/{entry}")
+            for journal in journals
+            for entry in (_FIRST_ENTRY, _NEXT_ENTRY)
         }
-    writers = {
+    if principal in writers(environment, account):
+        return {("s3:PutObject", f"{journal}/{_NEXT_ENTRY}") for journal in journals}
+    return set()
+
+
+def owner(account: str) -> str:
+    return f"arn:aws:iam::{account}:role/{_OWNER}"
+
+
+def writers(environment: str, account: str) -> set[str]:
+    """The journal's writers' ARNs in `account`, each at the root path the bootstrap gives."""
+    return {
         f"arn:aws:iam::{account}:role/ithildin-{environment}-{name}"
         for name in JOURNAL_WRITERS[environment]
     }
-    return {("s3:PutObject", f"{journal}/{_NEXT_ENTRY}")} if principal in writers else set()
 
 
 def grants(documents: Sequence[Any], environment: str) -> set[tuple[str, str]]:
@@ -548,6 +566,12 @@ def _run(given: argparse.Namespace, opened: Open) -> list[Line]:
         # The environment's bootstrap makes execution's role, so an account without it is
         # another environment's, or one whose bootstrap has not been applied.
         raise _Unrun(f"the account holds no role ithildin-{environment}-execution")
+    listed = {arn for _, arn in roles}
+    # A writer the listing lacks would never be asked its journal write, so a file that leaves
+    # it out would hold. The run stops instead, naming the role.
+    for arn in sorted(writers(environment, account) | {owner(account)}):
+        if arn not in listed:
+            raise _Unrun(f"the account holds no role {arn.rsplit('/', 1)[-1]} at its path")
     try:
         users = iam.users()
     except IamUnanswered as error:
