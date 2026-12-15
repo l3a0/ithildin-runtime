@@ -4,7 +4,7 @@ A rollback blocks the one digest it replaced, and the owner's next merge builds 
 that can carry the same fault, which the promotion job would promote that night. A pause stops
 that. While it stands, every run of the promotion job that reaches the pause check refuses for the
 reason `promotion-paused`, which pages. A run that ends earlier, because paper already holds
-shadow's digest or the digest waits, reports nothing, and the alarm stays set while refusals
+shadow's digest or the digest waits, reports no refusal, and the alarm stays set while refusals
 repeat, so the record, not the pages, says whether a pause stands.
 `runtime.promotion.not_paused` reads it, at the promotion's step 8 and again at step 10.
 
@@ -75,8 +75,8 @@ def promotion_pause(tools: Tools, why: str, say: Say) -> None:
     except StoreError as error:
         raise _said(error, f"the pause at {key} may not have been written", "written") from None
     say(
-        f"paused promotion to paper at {key}, by {_who(by)}. Every promotion run refuses, for "
-        "promotion-paused, until `ithildin promotion resume` lifts it"
+        f"paused promotion to paper at {key}, by {_who(by)}. Every promotion run that reaches "
+        "the pause check refuses, for promotion-paused, until `ithildin promotion resume` lifts it"
     )
 
 

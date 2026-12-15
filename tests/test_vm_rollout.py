@@ -1572,6 +1572,7 @@ def test_the_deploy_and_the_promotion_go_on_only_at_main_s_head(tmp_path: Path, 
         unread = _run(tmp_path / f"unread-{code}", script, "", code=code)
         assert unread.returncode == 1
         assert f"did not say which commit is main's head, so this run {what}" in unread.stdout
+        assert "not main's head" not in unread.stdout
 
 
 def test_an_older_run_is_told_to_rerun_the_newest_or_dispatch(tmp_path: Path) -> None:

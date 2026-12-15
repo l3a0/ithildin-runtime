@@ -206,13 +206,12 @@ def _reads_head(step: dict) -> bool:
         return False
     read, compare = run.index(HEAD_READ), run.index(HEAD_COMPARE)
     # One refusal where GitHub does not answer, between the read and the compare, and one
-    # in the compare's branch, so a step that reads the head and never refuses a commit
-    # that differs from it does not pass.
+    # after the compare. A compare written before the read leaves the first slice empty.
+    # What each refuses is held by tests/test_vm_rollout.py, which runs the steps.
     return (
         "if" not in step
         and not step.get("continue-on-error")
         and (step.get("env") or {}).get("COMMIT") == "${{ github.sha }}"
-        and read < compare
         and "exit 1" in run[read:compare]
         and "exit 1" in run[compare:]
     )
@@ -352,6 +351,20 @@ def _head_check_that_refuses_only_an_unread_head(w: dict, job: str) -> None:
     step["run"] = step["run"][:compare] + step["run"][compare:].replace("exit 1", "true")
 
 
+def _head_check_that_goes_on_past_an_unread_head(w: dict, job: str) -> None:
+    step = next(s for s in w["jobs"][job]["steps"] if _reads_head(s))
+    run = step["run"]
+    read, compare = run.index(HEAD_READ), run.index(HEAD_COMPARE)
+    step["run"] = run[:read] + run[read:compare].replace("exit 1", "true") + run[compare:]
+
+
+def _head_check_that_compares_before_it_reads(w: dict, job: str) -> None:
+    step = next(s for s in w["jobs"][job]["steps"] if _reads_head(s))
+    run = step["run"]
+    compare = run.index(HEAD_COMPARE)
+    step["run"] = run[compare:] + "\n" + run[:compare]
+
+
 def _head_check_that_reads_no_head(w: dict, job: str) -> None:
     step = next(s for s in w["jobs"][job]["steps"] if _reads_head(s))
     step["run"] = step["run"].replace(HEAD_READ, "echo")
@@ -373,6 +386,8 @@ def _head_check_that_compares_nothing(w: dict, job: str) -> None:
         _head_check_on_another_commit,
         _head_check_that_never_refuses,
         _head_check_that_refuses_only_an_unread_head,
+        _head_check_that_goes_on_past_an_unread_head,
+        _head_check_that_compares_before_it_reads,
         _head_check_that_reads_no_head,
         _head_check_that_compares_nothing,
     ],
