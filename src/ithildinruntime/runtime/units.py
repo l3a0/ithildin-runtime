@@ -225,8 +225,9 @@ SHIPPER_WATCHDOG = 300
 # How long its stop may take before systemd kills it: the pass under way when told to stop,
 # then 20 seconds of draining, then one write bounded as a pass's is, 495 seconds.
 SHIPPER_STOP = 600
-# The file that keeps the shipper from starting, in memory, so a reboot removes it.
-SHIPPER_STOPPED = "/run/ithildin-shipper.stop"
+# The file that keeps the shipper from starting, on the VM's disk beside its saved place, so a
+# reboot keeps it as it keeps the journal, and the shipper itself cannot write or remove it.
+SHIPPER_STOPPED = "/var/lib/ithildin/shipper.stop"
 
 # Each capped unit's N: restart N runs, and the crash after it fails the unit. Monitoring's
 # is 2, because each start of it is a new instance whose store outage pages up to 27 times a
@@ -871,9 +872,10 @@ def _shipper_unit(place: Environment) -> str:
         # start in a day leaves it down, as the forwarder's does.
         "StartLimitIntervalSec=1d",
         "StartLimitBurst=4",
-        # A person stops it at once by writing this file, which every start fails until the
-        # file goes or the VM reboots, the morning start's included. systemd's own restart may
-        # skip the check, so the runbook's `systemctl stop` cancels that restart.
+        # A person stops it at once by writing this file, for which systemd skips every
+        # start, with no failure and no page, until a person removes it, the morning start's
+        # and the boot's included. systemd's own restart may skip the check, so the runbook's
+        # `systemctl stop` cancels that restart.
         f"ConditionPathExists=!{SHIPPER_STOPPED}",
         "",
         "[Service]",

@@ -368,21 +368,26 @@ def test_the_shippers_unit_is_killed_by_the_watchdog_when_a_pass_stops_and_pages
     assert units.SHIPPER_STOP > longest + provision.DRAIN_SECONDS + writing
     assert f"TimeoutStopSec={units.SHIPPER_STOP}s" in rows and "KillMode=mixed" in rows
     assert "OnFailure=ithildin-alarm@%n.service" in rows and "Restart=always" in rows
-    # A restarting unit enters `failed`, which is what pages, only past its start limit,
-    # and systemd's default of 5 starts in 10 seconds is never passed 30 seconds apart.
+    # Each failure pages through `OnFailure`, a repeat held for an hour, the fourth in a day
+    # leaves it down, and systemd's default of 5 starts in 10 seconds is never passed 30
+    # seconds apart.
     assert "StartLimitIntervalSec=1d" in rows and "StartLimitBurst=4" in rows
     assert "User=ithildin-shipper" in rows and "Group=ithildin-shipper" in rows
     # The file a person writes to stop it at once, which the runbook names.
-    assert units.SHIPPER_STOPPED == "/run/ithildin-shipper.stop"
+    assert units.SHIPPER_STOPPED == "/var/lib/ithildin/shipper.stop"
+    # It survives a reboot, as the journal and the shipper's saved place do, and lies outside
+    # the one folder the shipper may write.
+    assert not units.SHIPPER_STOPPED.startswith(("/run/", "/tmp/"))
+    assert not units.SHIPPER_STOPPED.startswith(str(provision.SHIP_STATE) + "/")
     assert f"ConditionPathExists=!{units.SHIPPER_STOPPED}" in rows
     runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
     assert f"sudo touch {units.SHIPPER_STOPPED}" in runbook
-    # The kill and the stop run as one command, so systemd's own restart, which may skip
-    # the condition, never comes between them.
+    # The kill and the stop run as one line, so systemd's own restart, which may skip the
+    # condition, never comes between them, and the stop runs even when the kill finds nothing.
     touch = runbook.index(f"sudo touch {units.SHIPPER_STOPPED}")
     both = runbook.index(
-        "sudo systemctl kill --signal=SIGKILL ithildin-shipper.service"
-        " && sudo systemctl stop ithildin-shipper.service"
+        "sudo systemctl kill --signal=SIGKILL ithildin-shipper.service;"
+        " sudo systemctl stop ithildin-shipper.service"
     )
     assert touch < both
     # It joins the journal's readers and no other group, such as docker's, which is root's.

@@ -1565,9 +1565,10 @@ JOURNAL_MAX_USE = 2 * 1024**3
 JOURNAL_RETENTION = dt.timedelta(days=7)
 SHIP_LAG_BOUND = dt.timedelta(days=1)
 SHIP_WARN = 0.75
-# The lines a second the host's units write to the journal, over one report's minute, at which
-# planning a shipper of another shape starts, under docs/design.md's rule on log lines. It is
-# read from the journal's sequence numbers, so a catch-up after an outage does not reach it.
+# The lines a second the host's journal takes, every entry counted, over one report's minute,
+# at which planning a shipper of another shape starts, under docs/design.md's rule on log
+# lines. It is read from the journal's sequence numbers, so a catch-up after an outage does
+# not reach it.
 SHIP_PLAN_RATE = 1_000.0
 # The first command a page of the shipper's names: its own lines, which say why it is behind.
 SHIP_FIRST = "journalctl -u ithildin-shipper.service"
@@ -1950,8 +1951,7 @@ class Shipper:
     One pass of `step` takes what the reader has read, up to a batch, writes it, saves the
     cursor once nothing read is unwritten, reports, and tells systemd's watchdog it is
     alive. So a shipper whose pass stops ends in the watchdog's kill and a restart, which
-    pages,
-    and a store that refuses keeps the lines unwritten, the cursor where it was, and the
+    pages, and a store that refuses keeps the lines unwritten, the cursor where it was, and the
     lag growing until it pages, with the store's last refusal in the page.
     """
 
