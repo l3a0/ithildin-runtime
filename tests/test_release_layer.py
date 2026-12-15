@@ -450,17 +450,39 @@ def test_the_start_runs_the_pin_step_to_its_end_before_the_target(tmp_path: Path
             out = "Id=ithildin-supervisor.service\nActiveState=inactive\n"
         elif argv == ["systemctl", "start", host.PIN_UNIT]:
             code = failing
+        elif argv[:3] == ["systemctl", "show", host.PIN_UNIT]:
+            out = state + "\n"
         return subprocess.CompletedProcess(argv, code, out, "")
 
-    failing = 0
+    failing, state = 0, "active"
     assert host.start(runner=runner, release_file=tmp_path / "r", alarms=tmp_path / "a") == 0
     pin = calls.index(["systemctl", "start", host.PIN_UNIT])
     assert calls.index(["systemctl", "start", "--no-block", "ithildin.target"]) == pin + 1
     calls.clear()
-    failing = 1
+    failing, state = 1, "failed"
     # Its own page says why, so the start pages nothing more and starts nothing.
     assert host.start(runner=runner, release_file=tmp_path / "r", alarms=tmp_path / "a") == 0
     assert ["systemctl", "start", "--no-block", "ithildin.target"] not in calls
+    # A pin step that never ran, as when a unit it requires failed, has no page of its own,
+    # so the start fails and its own handler pages.
+    calls.clear()
+    state = "inactive"
+    with pytest.raises(SystemExit, match="did not run"):
+        host.start(runner=runner, release_file=tmp_path / "r", alarms=tmp_path / "a")
+    assert ["systemctl", "start", "--no-block", "ithildin.target"] not in calls
+
+
+def test_a_page_reads_the_vms_own_words_only_where_it_runs_the_release_layer(
+    tmp_path: Path,
+) -> None:
+    for name in ("shadow", "paper"):
+        path = tmp_path / f"{name}.toml"
+        path.write_text(units.host_files(ENVIRONMENTS[name])["caps.toml"])
+        assert host.vm_words(path) is None
+    path = tmp_path / "ci.toml"
+    path.write_text(units.host_files(CI)["caps.toml"])
+    table = tomllib.loads(path.read_text())
+    assert host.vm_words(path) == {"console": table["console"], "accounts": table["accounts"]}
 
 
 # -- settings, the broker's share and the drill ---------------------------------------------

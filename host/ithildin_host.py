@@ -702,7 +702,7 @@ def alarm(
         # own where the VM's part reads, as on a VM whose release's part a refused layer
         # removed, and the general step otherwise.
         caps = None
-    wording = caps if caps is not None else console_of(caps_path)
+    wording = caps if caps is not None else vm_words(caps_path)
     paged: str | None = None
     # What held the start back, as the first look found it. The second look keeps it while
     # the unit still reads inactive, since a unit it requires that recovered meanwhile
@@ -762,13 +762,26 @@ def _load(path: Path) -> dict[str, object]:
         raise CapUnread(f"{path} cannot be read: {type(error).__name__}") from None
 
 
-def console_of(path: Path = CAPS) -> dict[str, object] | None:
-    """The VM's own step at the broker, from its part of the table, or None where unread."""
+def vm_words(path: Path = CAPS) -> dict[str, object] | None:
+    """The VM's own step at the broker and its accounts, where the VM runs the release's layer.
+
+    A page reads them from the VM's part of the table when the merged table cannot be read,
+    as when a refused layer removed the release's part. A VM that installs every host file
+    has one file, so a page there gives the general words, as before.
+    """
     try:
-        console = _load(path).get("console")
+        table = _load(path)
     except CapUnread:
         return None
-    return {"console": console} if isinstance(console, str) and console else None
+    if "counts" not in table:
+        return None
+    console, accounts = table.get("console"), table.get("accounts")
+    words: dict[str, object] = {}
+    if isinstance(console, str) and console:
+        words["console"] = console
+    if isinstance(accounts, list):
+        words["accounts"] = accounts
+    return words or None
 
 
 def read_caps(path: Path = CAPS, release: Path = RELEASE_CAPS) -> dict[str, object]:
@@ -1273,7 +1286,7 @@ def restart_cap(
                 f"{unit} failed, and its restart cap could not be checked, because {error}, so "
                 "no halt was stored for it. A component with no written class counts as one the "
                 f"order path depends on: if it does not run again, pull the kill switch with "
-                f"{pull_words(None)}, then read `journalctl -u ithildin-alarm@*`.",
+                f"{pull_words(vm_words(caps))}, then read `journalctl -u ithildin-alarm@*`.",
             )
             return 1
         return _capped(unit, table, runner, alarms, release_file, boot_id, store, page, now)
@@ -1596,14 +1609,20 @@ def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path 
     # The pin step runs as a transaction of its own, and to its end, before the target's.
     # Where the VM runs the release's layer it installs that layer's units, which must exist
     # before systemd works out what the target's start runs. Its failure pages through its
-    # own handler, with its reason, so the start says so and pages nothing more.
+    # own handler, with its reason, so the start says so and pages nothing more. Where the
+    # pin step never ran, as when a unit it requires failed or its job was cancelled, it has
+    # no page of its own, so the start fails and its own handler pages.
     pinned = runner(["systemctl", "start", PIN_UNIT])
     if pinned.returncode != 0:
-        say(
-            f"{PIN_UNIT} did not pass, so no unit of the run starts. Its own page says why: "
-            f"{pinned.stderr.strip() or 'systemctl gave no reason'}"
-        )
-        return 0
+        why = pinned.stderr.strip() or "systemctl gave no reason"
+        state = runner(["systemctl", "show", PIN_UNIT, "--property=ActiveState", "--value"])
+        if state.returncode == 0 and state.stdout.strip() == "failed":
+            say(
+                f"{PIN_UNIT} did not pass, so no unit of the run starts. "
+                f"Its own page says why: {why}"
+            )
+            return 0
+        raise SystemExit(f"{PIN_UNIT} did not run, so no unit of the run starts: {why}")
     started = runner(["systemctl", "start", "--no-block", "ithildin.target"])
     if started.returncode != 0:
         raise SystemExit(f"ithildin.target did not start: {started.stderr.strip()}")

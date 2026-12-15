@@ -639,6 +639,21 @@ def test_caps_that_cannot_be_read_page_and_fail(tmp_path: Path) -> None:
     assert "`ithildin switch pull --account <account>`" in body
 
 
+def test_a_release_part_that_is_gone_still_names_the_vms_accounts(tmp_path: Path) -> None:
+    """A refused layer removes the release's part, and the VM's part still names its accounts."""
+    files = Host(tmp_path)
+    vm = files.caps.read_text()
+    assert "\naccounts = []\n" in vm
+    files.caps.write_text(vm.replace("\naccounts = []\n", '\naccounts = ["ci1"]\n'))
+    files.release_caps.unlink()
+    assert files.check("ithildin-alpha@1.service", alpha(RUNS.format(n=0), RUNS.format(n=0))) == 1
+    ((title, body),) = files.pages
+    assert title == "ithildin ci: ithildin-alpha@1.service's restart cap could not be checked"
+    accounts = tomllib.loads(files.caps.read_text())["accounts"]
+    assert accounts and all(f"--account {a}" in body for a in accounts)
+    assert "<account>" not in body
+
+
 @pytest.mark.parametrize(
     "release",
     [

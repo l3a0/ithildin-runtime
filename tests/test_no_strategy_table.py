@@ -307,6 +307,9 @@ def test_execution_with_no_table_builds_no_breaker_so_a_store_that_gives_up_page
         decisions=(DECIDED,),
         closed=False,
     )
+    # Settings that name no execution count, as with option 2 off, give the release's own.
+    assert worker.budget is not None
+    assert worker.budget.share == instance_share(len(INSTANCES))
     made.store.refuse(("*", ""))
     for _ in range(FAILURES + 1):
         with pytest.raises(Outage):
