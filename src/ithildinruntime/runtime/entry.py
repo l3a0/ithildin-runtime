@@ -1542,7 +1542,12 @@ def monitoring_alerts(
             pass
 
     pager = _pager(settings.worker.environment.name, settings.push_address, post, count, refused)
-    return NtfyAlerts(pager, timer.now, ping=dead_man_ping(settings.dead_man_address, ping_post))
+    return NtfyAlerts(
+        pager,
+        timer.now,
+        ping=dead_man_ping(settings.dead_man_address, ping_post),
+        record=_record,
+    )
 
 
 def monitoring_main() -> None:

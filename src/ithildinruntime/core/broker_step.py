@@ -65,8 +65,20 @@ shadow, and #424 covers them.
 from __future__ import annotations
 
 from .records import Mode, OrderIntent
+from .runs import CANCEL_CUTOFF
 
-__all__ = ["CONSOLE_STEP", "NO_SITE", "leg_name", "pair_step", "pulled_step", "site_step"]
+__all__ = [
+    "CANCEL_NOW",
+    "CONSOLE_STEP",
+    "NO_SITE",
+    "ON_SHADOW",
+    "PULL_ASKED",
+    "READ_REASON",
+    "leg_name",
+    "pair_step",
+    "pulled_step",
+    "site_step",
+]
 
 # The step a page gives a person where no instance of execution serves cancels: the kill
 # switch's own pages, and the host's page on an execution unit that serves nothing.
@@ -79,6 +91,33 @@ CONSOLE_STEP = (
 NO_SITE = (
     "no step waits at a broker on shadow, whose broker is the simulated one, with no site to "
     "check or cancel at"
+)
+
+# What a kind's fixed step on a page says of shadow, since one text serves every environment.
+ON_SHADOW = (
+    "On shadow no step waits at a broker, since its broker is the simulated one, with no site to "
+    "check or cancel at"
+)
+
+# Where a person reads an alarm's reason, which a page leaves out because it can name orders,
+# positions and figures, and a push leaves the platform for a third-party channel.
+READ_REASON = (
+    "Read its reason now, which `ithildin halt explain` prints for a halt and the `ALARM` line "
+    "of the VM's journal keeps for every alarm"
+)
+
+# A kind's fixed step where its reason may ask for a cancel at the broker that cannot wait.
+CANCEL_NOW = (
+    "An order may rest at the broker with nothing on the platform to cancel it. "
+    f"{READ_REASON}. It names each order to look up or cancel at the broker's site, before the "
+    f"platform's cancel cutoff, {CANCEL_CUTOFF} minutes before the close. {ON_SHADOW}"
+)
+
+# A kind's fixed step where its reason may ask for a pull of the kill switch, under an entry
+# the reason names, at once.
+PULL_ASKED = (
+    f"{READ_REASON}. Where it asks for a pull of the account's kill switch, pull at once with "
+    "the command it gives"
 )
 
 

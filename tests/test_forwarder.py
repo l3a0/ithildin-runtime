@@ -115,7 +115,7 @@ def test_a_runtime_units_alarm_line_pages_naming_its_component_by_its_unit(setti
     journal.add("ithildin-execution@shadow1.service", line("supervisor", "a stall"))
     forwarder(settings_file, journal, topic).run()
     (body,) = topic.bodies
-    assert body.startswith("shadow execution: a stall\n")
+    assert body.startswith("shadow execution: A stall\n")
     assert 'Row: "A stall"' in body
 
 
@@ -143,9 +143,11 @@ def test_a_line_that_starts_alarm_and_is_not_one_pages_naming_the_unit_alone(set
     journal.add("ithildin-alpha.service", "ALARM alpha: the account arn:aws:iam::1:role/x said no")
     forwarder(settings_file, journal, topic).run()
     (body,) = topic.bodies
-    assert "a line of ithildin-alpha.service starts ALARM and is not an alarm" in body
+    # The unit and the time stay in the reason, which the page never carries.
+    assert body.startswith(
+        "shadow alpha: A line of a runtime unit that starts `ALARM` and is not an alarm\n"
+    )
     assert "arn:aws" not in body and "said no" not in body
-    assert "2026-11-27T14:00:00Z" in body
 
 
 def test_one_cause_from_two_instances_of_a_host_pages_once(settings_file) -> None:
@@ -176,7 +178,10 @@ def test_a_forwarder_started_again_reads_on_from_its_cursor(settings_file) -> No
     )
     forwarder(settings_file, journal, topic).run()
     assert journal.asked == [None, "c0"]
-    assert [b.split("\n")[0] for b in topic.bodies] == ["shadow data: first", "shadow risk: second"]
+    assert [b.split("\n")[0] for b in topic.bodies] == [
+        "shadow data: A stall",
+        "shadow risk: A stall",
+    ]
 
 
 def test_a_refused_push_writes_its_marker_with_no_address(settings_file, tmp_path) -> None:

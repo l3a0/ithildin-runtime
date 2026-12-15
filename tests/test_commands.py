@@ -1671,7 +1671,7 @@ def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
     alerts.alarm(kind("one", scope="1"))
     alerts.alarm(kind("two", scope="2"))
     assert [a for a, _ in posts] == ["https://ntfy.example/secret-topic"] * 3
-    assert b"188 pages went out today" in posts[-1][1]
+    assert b"Pages a day reach 75% of the push server's daily limit" in posts[-1][1]
     alerts.heartbeat()
     # The ping goes through its own post, which reads the answer, and never the pager's.
     assert pinged == ["https://hc-ping.example/secret-uuid"] and len(posts) == 3

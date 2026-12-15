@@ -11,7 +11,9 @@ unrecorded, are two kinds, so a pager never holds the outcome as a repeat.
 
 from __future__ import annotations
 
-from ithildinruntime.core import EXPLAIN, STATUS, Alarm, Clears, Kind
+from ithildinruntime.core import EXPLAIN, STATUS, Alarm, Clears, Kind, pull_step
+from ithildinruntime.core.broker_step import CANCEL_NOW, ON_SHADOW, PULL_ASKED, READ_REASON
+from ithildinruntime.core.runs import CANCEL_CUTOFF
 
 __all__ = [
     "HALT_STANDS",
@@ -40,6 +42,21 @@ _SUPERVISOR = "Alarms of the supervisor and the commands"
 _ORDER = "Alarms on the order path"
 _START = "A start that could not be recorded"
 _SAMPLES = "Alarms on strategy samples"
+# The step a page gives for a held strategy's book, which `hold.book_steps` gives in full,
+# with the day's cutoff, in the reason the journal and the stored halt keep.
+_HELD_STEP = (
+    "A held strategy sends no new order. Before today's cancel cutoff, "
+    f"{CANCEL_CUTOFF} minutes before the close, cancel at the broker's site each working order "
+    "of a held strategy that adds to a position, since nothing on the platform cancels it. "
+    f"`ithildin halt explain` lists them with their broker ids. {ON_SHADOW}"
+)
+# The step a page gives where a run's halt could not be stored. `runtime.supervisor`'s
+# `RUN_HALT_ENTRY` names the entry, which a test holds equal.
+_RUN_HALT_STEP = (
+    "Pull the account's kill switch now with "
+    f"{pull_step('<account>', 'run-halt-unstored')}, and keep that entry pulled until each "
+    f"position is confirmed at the broker. {READ_REASON}"
+)
 _STOPPED = (
     "A retiring check, an outcome match, or the check of orders back to their causes has stopped"
 )
@@ -53,6 +70,7 @@ HOLD_UNFINISHED = Kind(
     _SUPERVISOR,
     "A hold check that could not finish",
     clears=Clears.BY_MODE,
+    step=PULL_ASKED,
 )
 UNCLEAN_HOLD = Kind(
     "supervisor.unclean-hold",
@@ -60,10 +78,18 @@ UNCLEAN_HOLD = Kind(
     "The hold after a stop with no clean-shutdown record",
     EXPLAIN,
     Clears.BY_MODE,
+    _HELD_STEP,
 )
 # A start on another boot mid-session, which pages and holds nothing, as `hold` says.
 MACHINE_CHANGED = Kind(
-    "supervisor.machine-changed", _SUPERVISOR, "A machine that changed mid-session"
+    "supervisor.machine-changed",
+    _SUPERVISOR,
+    "A machine that changed mid-session",
+    step=(
+        "No strategy is held. Take the four reads the row names, since replacing or rebooting "
+        "the VM emptied monitoring's withheld-ping state, and confirm each position and working "
+        f"order at the broker's site. {ON_SHADOW}"
+    ),
 )
 PLAN_UNSTORED = Kind("supervisor.plan-unstored", _SUPERVISOR, "A plan that could not be stored")
 RELEASE_UNWRITTEN = Kind(
@@ -94,6 +120,7 @@ CANCEL_UNSETTLED = Kind(
     "A cancel left `CancelSent` past its deadline",
     EXPLAIN,
     Clears.BY_MODE,
+    step=f"{CANCEL_NOW}. {PULL_ASKED}",
 )
 RUN_HALT_UNSTORED = Kind(
     "supervisor.run-halt-unstored",
@@ -101,6 +128,7 @@ RUN_HALT_UNSTORED = Kind(
     "A run's halt that could not be stored",
     STATUS,
     Clears.BY_MODE,
+    step=_RUN_HALT_STEP,
 )
 # The outcome of a run's halt that could not be stored: halts in its place, and an exit.
 RUN_HALT_IN_PLACE = Kind(
@@ -109,6 +137,7 @@ RUN_HALT_IN_PLACE = Kind(
     "A run's halt that could not be stored",
     STATUS,
     Clears.BY_MODE,
+    step=_RUN_HALT_STEP,
 )
 STOP_ASKED_BEFORE_HALT = Kind(
     "supervisor.stop-asked-before-halt",
@@ -137,6 +166,7 @@ OUTCOME_MISMATCH = Kind(
     "A strategy's outcome match found a dropped or duplicated outcome",
     EXPLAIN,
     Clears.BY_MODE,
+    _HELD_STEP,
 )
 # The match could not run, at a start or once a fault begins on the tick. Monitoring's own alarm
 # on the newest record's age pages under the same row where the supervisor cannot.

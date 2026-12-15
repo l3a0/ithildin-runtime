@@ -9,7 +9,8 @@ account by its alias.
 
 from __future__ import annotations
 
-from ithildinruntime.core import EXPLAIN, STATUS, Clears, Kind
+from ithildinruntime.core import EXPLAIN, STATUS, Clears, Kind, pull_step
+from ithildinruntime.core.broker_step import CANCEL_NOW, CONSOLE_STEP, ON_SHADOW, PULL_ASKED
 
 __all__ = [
     "ANSWER_REFUSED",
@@ -63,6 +64,7 @@ IN_DOUBT = Kind(
     " or another caller first journals it `InDoubt`",
     STATUS,
     Clears.BY_MODE,
+    step=CANCEL_NOW,
 )
 UNJOURNALED = Kind(
     "execution.unjournaled",
@@ -84,6 +86,7 @@ OUTSIDE_PULL = Kind(
     "An order or fill the platform did not send, whose pull of the kill switch did not land",
     EXPLAIN,
     Clears.BY_MODE,
+    step=PULL_ASKED,
 )
 OUTSIDE_LOST = Kind(
     "execution.outside-lost",
@@ -91,6 +94,7 @@ OUTSIDE_LOST = Kind(
     "An unmatched order or fill whose own journal write did not answer",
     EXPLAIN,
     Clears.BY_MODE,
+    step=PULL_ASKED,
 )
 HELD = Kind(
     "execution.held",
@@ -98,6 +102,7 @@ HELD = Kind(
     "An account held until a person clears it, which refuses each later decision",
     EXPLAIN,
     Clears.BY_MODE,
+    step=PULL_ASKED,
 )
 LOSS_FIRED = Kind(
     "execution.loss-stop", _ORDER, "The loss stop fired and latched", STATUS, Clears.BY_MODE
@@ -167,6 +172,7 @@ TAKEN_OVER = Kind(
     "the start's takeover cancels a leg",
     EXPLAIN,
     Clears.BY_MODE,
+    step=f"{CANCEL_NOW}. {PULL_ASKED}",
 )
 CLAIM_WAIT_LONG = Kind(
     "execution.claim-wait-long",
@@ -174,6 +180,10 @@ CLAIM_WAIT_LONG = Kind(
     "The send stage waits more than 70 seconds on a live call's claim",
     STATUS,
     Clears.BY_MODE,
+    # `execution.send.CLAIM_ENTRY` names the entry, which a test holds equal.
+    "If a planned leg may rest unhedged, pull the account's kill switch at once, whatever the "
+    f"time, with {pull_step('<account>', 'claim-wait')} for the account `ithildin status` names. "
+    "Then look each planned order up in the broker's console",
 )
 CLAIM_NO_RUNNER = Kind(
     "execution.claim-no-runner",
@@ -188,6 +198,7 @@ NOTHING_SENT = Kind(
     "A partner refused when the gate is asked about the whole plan, so nothing is sent",
     EXPLAIN,
     Clears.BY_MODE,
+    step=f"{CANCEL_NOW}. {PULL_ASKED}",
 )
 LEGS_STAND = Kind(
     "execution.legs-stand",
@@ -195,6 +206,7 @@ LEGS_STAND = Kind(
     "A send that answers anything but `Acknowledged`, or raises",
     EXPLAIN,
     Clears.BY_MODE,
+    step=CANCEL_NOW,
 )
 NOT_SETTLED = Kind(
     "execution.unsettled",
@@ -214,6 +226,7 @@ CLOSE_READ = Kind(
     "The read after the close halts",
     EXPLAIN,
     Clears.BY_MODE,
+    step=PULL_ASKED,
 )
 LONE_LEG = Kind("execution.lone-leg", _FILL, "A lone leg after the close", STATUS, Clears.BY_MODE)
 # The page before the process's last tries, and the one after them, are two kinds, so a
@@ -224,6 +237,7 @@ PROCESS_ENDING = Kind(
     "An execution process that ends while its journal lacks an answer of the broker's",
     STATUS,
     Clears.BY_MODE,
+    step=PULL_ASKED,
 )
 PROCESS_ENDS = Kind(
     "execution.process-ends",
@@ -231,6 +245,7 @@ PROCESS_ENDS = Kind(
     "An execution process that ends while its journal lacks an answer of the broker's",
     STATUS,
     Clears.BY_MODE,
+    step=PULL_ASKED,
 )
 # Execution's start, which looks up what an earlier session left unsettled, met a fault.
 START_FAULT = Kind(
@@ -240,6 +255,7 @@ START_FAULT = Kind(
     "or making a pull of the kill switch still owed",
     STATUS,
     Clears.BY_MODE,
+    step=PULL_ASKED,
 )
 # It halts nothing, so nobody needs to clear it. It pages per execution instance.
 SYNC_LATE = Kind(
@@ -282,6 +298,7 @@ SWITCH_NOT_DONE = Kind(
     "The kill switch's pass met a fault",
     STATUS,
     Clears.BY_MODE,
+    f"{CONSOLE_STEP}. {ON_SHADOW}",
 )
 SWITCH_CANCEL_LATE = Kind(
     "execution.switch-cancel-late",
@@ -289,6 +306,7 @@ SWITCH_CANCEL_LATE = Kind(
     "A cancel the kill switch's pass waits on, left pending past its deadline",
     STATUS,
     Clears.BY_MODE,
+    f"{CONSOLE_STEP}. {ON_SHADOW}",
 )
 TAKEOVER_WAIT_LONG = Kind(
     "execution.takeover-wait-long",

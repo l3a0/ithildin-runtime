@@ -11,6 +11,7 @@ capture says who clears by the mode.
 from __future__ import annotations
 
 from ithildinruntime.core import EXPLAIN, Clears, Kind
+from ithildinruntime.core.broker_step import PULL_ASKED
 
 __all__ = [
     "COULD_NOT_FINISH",
@@ -39,6 +40,7 @@ HOLDING = Kind(
     _OPERATIONS,
     "A worker stopped receiving and holds a halt or a capture S3 has not stored",
     clears=Clears.BY_MODE,
+    step=PULL_ASKED,
 )
 HALT_UNSTORED = Kind(
     "loop.halt-unstored",

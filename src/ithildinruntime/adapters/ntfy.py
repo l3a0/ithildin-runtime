@@ -30,12 +30,23 @@ machine holds no state and the store may be what is down. The price is that a
 restart pages each cause again at once, which is the cheaper failure than a
 dropped page.
 
-**What a page says.** Its title names the environment and the cause. Its body
-has the three lines `docs/what-a-person-runs.md`'s `#### What an alarm says`
-asks for: what happened, the command to run first with who may clear, and the
-alarm's row in `docs/halts-and-drills.md`. A body longer than ntfy's 4,096
-bytes is not shown as text, so the first line is cut to fit and the second and
-third stay whole.
+**What a page says.** A push leaves the platform for a third-party channel,
+so a page carries no order, position, quantity, price or account figure. Its
+title names the environment and the alarm's kind, without the scope a cause
+adds, since a scope can name an order or an instrument. Its body has the three
+lines `docs/what-a-person-runs.md`'s `#### What an alarm says` asks for.
+
+1. What happened, as the kind's row title, then the kind's fixed step where it
+   has one. The alarm's reason, which names what this one call saw, never goes
+   into the page. The host's journal holds it, on each `ALARM` line of a
+   process the forwarder pages for and on a `MONITORING` line of monitoring's
+   own, and a stored halt holds a halt's, which `ithildin halt explain` reads
+   on the laptop.
+2. The command to run first, with who may clear.
+3. The alarm's row in `docs/halts-and-drills.md`.
+
+A body longer than ntfy's 4,096 bytes is not shown as text, so the first line
+is cut to fit and the second and third stay whole.
 
 **The measure of load.** The public server takes about 250 messages a day from
 one address, and answers 429 past it. The pager counts the pages it sends each
@@ -67,6 +78,7 @@ could answer with anything, the address included.
 
 from __future__ import annotations
 
+import json
 import re
 import urllib.error
 import urllib.request
@@ -108,6 +120,11 @@ PAGES_NEAR_LIMIT = Kind(
     "channel.pages-near-limit",
     "Alarms of the alert channel",
     "Pages a day reach 75% of the push server's daily limit",
+    step=(
+        "Past the limit the server refuses each page, so the next cause may go unheard by name. "
+        "Each refusal is recorded by the marker of a refused push, a claim with no sent record "
+        "or a MONITORING line of the host's journal"
+    ),
 )
 
 # Who posts and how: the address, the body, the headers, and the status the server answered.
@@ -227,14 +244,18 @@ def _cut(text: str, room: int) -> str:
 
 
 def page_of(environment: str, component: str, alarm: Alarm, again: str = "") -> Page:
-    """The page for one alarm, cut to `PAGE_BYTES` with its second and third lines whole."""
+    """The page for one alarm, cut to `PAGE_BYTES` with its second and third lines whole.
+
+    It reads the alarm's row title and fixed step, and never its reason or its
+    cause's scope, so no order or position a reason names leaves the platform.
+    """
     second = f"Run first: {alarm.first}. Who clears: {alarm.clears.value}."
     third = f'Row: "{alarm.row}" in {RUNBOOK}#{anchor(alarm.section)}'
     tail = f"\n{second}\n{third}"
-    first = _cut(
-        f"{environment} {component}: {alarm.reason}{again}", PAGE_BYTES - len(tail.encode())
-    )
-    title = f"ithildin {environment}: {alarm.cause}".encode("ascii", "replace").decode()
+    said = f"{alarm.row}. {alarm.step}" if alarm.step else alarm.row
+    first = _cut(f"{environment} {component}: {said}{again}", PAGE_BYTES - len(tail.encode()))
+    kind = alarm.cause.partition(":")[0]
+    title = f"ithildin {environment}: {kind}".encode("ascii", "replace").decode()
     return Page(title[:200], f"{first}{tail}")
 
 
@@ -434,6 +455,10 @@ class NtfyAlerts:
     """Monitoring's `Alerts`: each alarm offered to a `Pager`, raising on a push refused.
 
     `heartbeat` sends the dead-man ping it is handed, and nothing where it is handed none.
+    A page carries no alarm's reason, so `record` writes each alarm whole as one
+    `MONITORING` line of the host's journal first, which is where a person reads the
+    reason of monitoring's own alarms. The forwarder pages `ALARM` lines of monitoring's
+    unit too, so the line starts `MONITORING`, which nothing pages.
     """
 
     def __init__(
@@ -442,11 +467,13 @@ class NtfyAlerts:
         now: Callable[[], datetime],
         component: str = "monitoring",
         ping: Callable[[], None] | None = None,
+        record: Callable[[str], None] = lambda line: None,
     ):
         self._pager = pager
         self._now = now
         self._component = component
         self._ping = ping
+        self._record = record
 
     def __repr__(self) -> str:
         return f"NtfyAlerts({self._pager!r})"
@@ -466,6 +493,12 @@ class NtfyAlerts:
     def _offer(self, alarm: Alarm, hold: bool) -> None:
         if not isinstance(alarm, Alarm):
             raise TypeError(f"an alarm is a core.Alarm, not {type(alarm).__name__}")
+        said = {"alarm": alarm.cause, "reason": alarm.reason, "row": alarm.row}
+        try:
+            self._record("MONITORING " + json.dumps(said, ensure_ascii=False, sort_keys=True))
+        except Exception:
+            # A journal that cannot take the line changes no page.
+            pass
         if self._pager.offer(self._component, alarm, self._now(), hold) is Sent.REFUSED:
             raise PushRefused(f"the push server refused the page of {alarm.cause}")
 

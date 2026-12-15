@@ -3,13 +3,18 @@
 A page on the owner's phone has three lines, as `docs/what-a-person-runs.md`'s
 `#### What an alarm says` asks.
 
-1. What happened.
+1. What happened, as the kind's row title and, for a few kinds, a fixed step.
 2. The command to run first, and who may clear what the alarm reports.
 3. The alarm's row in `docs/halts-and-drills.md`'s `## Every alarm and its
    drill`, which says what to check and which command follows.
 
 So an `Alarm` carries each of those, and a `cause` beside them that stays the
-same from one alarm to the next while one fault lasts. The forwarder on the
+same from one alarm to the next while one fault lasts. Its `reason` says what
+this one call saw, often naming orders and positions, so it goes to the host's
+journal and to a stored halt, and never to the page: a page leaves the platform
+for a third-party channel. A kind whose step a person takes from the phone
+writes that step once, as fixed text that names no order, position, quantity,
+price or account figure, and the page carries it. The forwarder on the
 host and monitoring both page once per cause and repeat at a written interval,
 so a store that times out twelve times a minute pages once, and a second cause
 pages at once under its own. A reason names what this one call saw, such as
@@ -86,6 +91,8 @@ class Alarm:
     row: str
     first: str
     clears: Clears
+    # The kind's fixed step for a person at the phone, or empty where its row holds the step.
+    step: str = ""
 
     def __post_init__(self) -> None:
         for name in ("cause", "reason", "section", "row", "first"):
@@ -94,6 +101,8 @@ class Alarm:
                 raise TypeError(f"an alarm's {name} is text, not {type(value).__name__}")
             if not value.strip():
                 raise ValueError(f"an alarm's {name} is empty")
+        if not isinstance(self.step, str):
+            raise TypeError(f"an alarm's step is text, not {type(self.step).__name__}")
         object.__setattr__(self, "clears", Clears(self.clears))
 
     def within(self, scope: str) -> Alarm:
@@ -115,6 +124,9 @@ class Alarm:
             "first": _one_line(self.first),
             "clears": self.clears.value,
         }
+        if self.step:
+            # Written only where a kind has one, so every other kind's line is as before.
+            body["step"] = _one_line(self.step)
         return f"{_PREFIX}{_one_line(component)} {json.dumps(body, ensure_ascii=False)}"
 
     @staticmethod
@@ -132,10 +144,13 @@ class Alarm:
         if body.get("format") != ALARM_FORMAT:
             raise AlarmUnread(f"the line is of format {body.get('format')!r}, not {ALARM_FORMAT}")
         fields = ("cause", "reason", "section", "row", "first", "clears")
-        if set(body) != {"format", *fields}:
+        if set(body) - {"step"} != {"format", *fields}:
             raise AlarmUnread("the line holds other fields than an alarm's")
+        if "step" in body and not (isinstance(body["step"], str) and body["step"].strip()):
+            raise AlarmUnread("the line's step is not text")
         try:
-            return component, Alarm(**{name: body[name] for name in fields})
+            named = {name: body[name] for name in fields}
+            return component, Alarm(**named, step=body.get("step", ""))
         except (TypeError, ValueError):
             raise AlarmUnread("the line's fields are not an alarm's") from None
 
@@ -146,7 +161,9 @@ class Kind:
 
     Calling it with a reason makes the `Alarm`. `scope` adds to the cause what
     keeps two faults of one kind apart, such as the run or the account, and
-    `clears` replaces who clears where it turns on the mode.
+    `clears` replaces who clears where it turns on the mode. `step` is the fixed
+    step the page carries for a person at the phone, and stays empty where the
+    row alone holds the step.
     """
 
     cause: str
@@ -154,6 +171,7 @@ class Kind:
     row: str
     first: str = STATUS
     clears: Clears = Clears.NOBODY
+    step: str = ""
 
     def __call__(self, reason: str, *, scope: str = "", clears: Clears | None = None) -> Alarm:
         cause = f"{self.cause}:{scope}" if scope else self.cause
@@ -162,4 +180,6 @@ class Kind:
         said = reason if isinstance(reason, str) and reason.strip() else "no reason given"
         if not isinstance(reason, str):
             raise TypeError(f"an alarm's reason is text, not {type(reason).__name__}")
-        return Alarm(cause, said, self.section, self.row, self.first, clears or self.clears)
+        return Alarm(
+            cause, said, self.section, self.row, self.first, clears or self.clears, self.step
+        )
