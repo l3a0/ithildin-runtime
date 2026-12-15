@@ -62,8 +62,10 @@ on the order path, so the halt is what stops the orders. Nothing on the
 platform cancels a held strategy's working orders that add to a position until
 #306's sort lands. So the hold's page and the outcome match's page tell a
 person to cancel each one at the broker's site before today's cancel cutoff,
-`core.cancel_cutoff`, when the closing auction stops taking cancels. `ithildin
-halt explain`, run on the owner's laptop, lists the journal's book with each
+`core.cancel_cutoff`, when the closing auction stops taking cancels. A page
+sent at or after that cutoff says it passed, and tells the person to confirm
+that no working order rests into the next session and cancel any that does.
+`ithildin halt explain`, run on the owner's laptop, lists the journal's book with each
 order's broker id, which the page never names. Clearing the hold is a journaled
 `clear`, which `ithildin halt clear` writes once the outcome match has run
 since the hold was written and judged past it.
@@ -322,7 +324,7 @@ def _hold(
         )
     for unclean in reversed(found):
         view = _pause(journal, view, deployment, unclean, names, now)
-        raise_(UNCLEAN_HOLD, _alarm(mode, deployment, unclean, names, today, sessions))
+        raise_(UNCLEAN_HOLD, _alarm(mode, deployment, unclean, names, today, sessions, now()))
     return tuple(found)
 
 
@@ -604,38 +606,51 @@ def _alarm(
     strategies: Sequence[str],
     today: date,
     sessions: SessionTable,
+    at: datetime,
 ) -> str:
     """The hold's page, which names the held strategies and no position, quantity or order."""
     parts = [
         f"{deployment}: {unclean.reason}, so {', '.join(strategies)} stays held and sends "
         "no new order",
-        book_steps(mode, ", ".join(strategies), today, sessions),
+        book_steps(mode, ", ".join(strategies), today, sessions, at),
         who(mode),
     ]
     return ". ".join(parts)
 
 
-def book_steps(mode: Mode, strategies: str, today: date, sessions: SessionTable) -> str:
+def book_steps(
+    mode: Mode, strategies: str, today: date, sessions: SessionTable, at: datetime
+) -> str:
     """A held strategy's steps for its book at the broker's site, as a page gives them.
 
-    `strategies` names the held strategies as the page writes them. The page
-    names no position or order, so the steps send the reader to `ithildin halt
-    explain` for them. Nothing on the platform cancels a held strategy's working
-    orders until #306's sort lands, so the steps give the cancel cutoff, when
-    the closing auction stops taking cancels, as the time to cancel by. On
-    shadow, whose simulated broker has no site, `NO_SITE` stands in for all of
-    it, with no time.
+    `strategies` names the held strategies as the page writes them, and `at` is
+    when the page is sent. The page names no position or order, so the steps
+    send the reader to `ithildin halt explain` for them. Nothing on the platform
+    cancels a held strategy's working orders until #306's sort lands, so the
+    steps give the cancel cutoff, when the closing auction stops taking cancels,
+    as the time to cancel by. A page sent at or after the cutoff says it passed
+    and asks for a check that no working order rests into the next session,
+    since the outcome match judges a request on the close only after the close.
+    On shadow, whose simulated broker has no site, `NO_SITE` stands in for all
+    of it, with no time.
     """
     if mode is Mode.SHADOW:
         return site_step(mode, COMPARE_STEP)
+    listed = "`ithildin halt explain` lists them with their broker ids"
     cancel = (
         f"cancel at the broker's site each working order of {strategies} that adds to a "
-        "position, since nothing on the platform cancels it. `ithildin halt explain` lists them "
-        "with their broker ids"
+        f"position, since nothing on the platform cancels it. {listed}"
     )
     if today in sessions.sessions:
         cutoff = cancel_cutoff(sessions.session(today).close, sessions)
-        when = f"Before {cutoff:%H:%M} UTC today, the cancel cutoff, {cancel}"
+        if at < cutoff:
+            when = f"Before {cutoff:%H:%M} UTC today, the cancel cutoff, {cancel}"
+        else:
+            when = (
+                f"Today's cancel cutoff passed at {cutoff:%H:%M} UTC. Confirm at the broker's "
+                f"site that no working order of {strategies} rests into the next session, and "
+                f"cancel any that does. {listed}"
+            )
     else:
         when = (
             f"{today.isoformat()} has no session, so nothing trades today. Before the next "

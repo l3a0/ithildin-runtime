@@ -474,7 +474,7 @@ class Match:
             # Scoped by strategy, so a pager holds no strategy's page as a repeat of another's,
             # while a fault that repeats at every decision pages each strategy at the pager's
             # interval rather than once a decision. The first page's halt already holds it.
-            held = book_steps(self._mode, strategy, self._today, self._sessions)
+            held = book_steps(self._mode, strategy, self._today, self._sessions, now)
             self._alarm(
                 OUTCOME_MISMATCH,
                 f"{self._deployment}: {said}. A halt holds {strategy}, so it sends no new "

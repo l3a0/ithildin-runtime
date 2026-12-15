@@ -1670,6 +1670,21 @@ def test_the_hold_page_names_no_position_quantity_or_order(world: World) -> None
     assert "An order to cancel goes out" not in hold
 
 
+def test_the_hold_page_after_the_cutoff_says_it_passed(world: World) -> None:
+    """A start after the cancel cutoff gives no time to cancel by, since it has passed."""
+    orders = _a_whole_book(world)
+    world.timer.at = CLOSE - timedelta(minutes=9)
+    world.supervisor().run(TODAY)
+    (hold,) = [a for a in world.alarms() if "ended uncleanly" in a]
+    _names_no_book(hold, orders)
+    assert (
+        f"Today's cancel cutoff passed at 19:50 UTC. Confirm at the broker's site that no "
+        f"working order of {CHAN} rests into the next session, and cancel any that does. "
+        "`ithildin halt explain` lists them with their broker ids"
+    ) in hold
+    assert "Before 19:50" not in hold
+
+
 def test_the_hold_page_on_shadow_says_its_broker_has_no_site(world: World) -> None:
     orders = _a_whole_book(world)
     world.supervisor(mode=Mode.SHADOW).run(TODAY)
@@ -1681,7 +1696,7 @@ def test_the_hold_page_on_shadow_says_its_broker_has_no_site(world: World) -> No
 
 
 def test_the_hold_page_on_a_day_with_no_session_cancels_before_the_next_opens() -> None:
-    steps = book_steps(Mode.PAPER, CHAN, HOLIDAY, SESSIONS)
+    steps = book_steps(Mode.PAPER, CHAN, HOLIDAY, SESSIONS, OPEN)
     assert steps.startswith(COMPARE_STEP)
     assert (
         f"2026-11-26 has no session, so nothing trades today. Before the next session opens, "
@@ -1700,7 +1715,8 @@ def test_a_working_adding_order_is_not_named_and_nothing_new_is_sent(world: Worl
     (alarm,) = world.alarms()
     assert order.client_order_id not in alarm and "bk-7" not in alarm
     assert COMPARE_STEP in alarm
-    assert "Before 19:50 UTC today, the cancel cutoff" in alarm
+    # The world starts 5 minutes after the close, so the page says the cutoff passed.
+    assert "Today's cancel cutoff passed at 19:50 UTC" in alarm
     assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call(), dict) is not None
 
 

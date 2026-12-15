@@ -568,6 +568,20 @@ def test_halt_explain_of_a_strategy_halt_prints_the_book() -> None:
     assert out[-5:] == _book_lines("", orders)
 
 
+@pytest.mark.parametrize("state", ["Intended", "Approved"])
+def test_halt_explain_lists_no_order_that_was_never_sent(state: str) -> None:
+    """An order never sent rests nowhere at the broker, so no list of the book names it."""
+    store, journal = base()
+    unsent = planned(1, 4)
+    for made in (read(), decision(unsent), *route(state, unsent)):
+        add(journal, made)
+    _strategy_halt(store)
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, STRATEGY_HALT)
+    book = [line for line in out if line.startswith("book: ")]
+    assert "book: working orders: none" in book, out
+    assert not any(unsent.client_order_id in line for line in book), book
+
+
 def test_halt_explain_of_a_strategy_halt_on_an_empty_journal_says_none_of_each() -> None:
     store, _ = base()
     _strategy_halt(store)

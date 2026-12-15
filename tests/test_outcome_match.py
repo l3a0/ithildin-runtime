@@ -581,6 +581,53 @@ def _cancel_step(strategy: str) -> str:
     )
 
 
+def _passed_step(strategy: str) -> str:
+    """The page's step once today's cancel cutoff, 19:50 UTC, has passed."""
+    return (
+        f"Today's cancel cutoff passed at 19:50 UTC. Confirm at the broker's site that no "
+        f"working order of {strategy} rests into the next session, and cancel any that does. "
+        "`ithildin halt explain` lists them with their broker ids"
+    )
+
+
+# The cutoff of the decision's own day, so the match's time falls on either side of it.
+CUTOFF = SESSIONS.session(AT.date()).close - timedelta(minutes=10)
+
+
+@pytest.mark.parametrize(
+    ("at", "before"),
+    [(CUTOFF - timedelta(minutes=1), True), (CUTOFF, False)],
+    ids=["before the cutoff", "at the cutoff"],
+)
+def test_a_mismatchs_page_gives_the_cutoff_only_while_it_is_ahead(
+    case: Case, at: datetime, before: bool
+) -> None:
+    """A day order's window runs out at 19:47, so the match judges it on either side of 19:50."""
+    order = planned(1, 5)
+    case.decide(order, ref=case.publish())
+    case.route("Acknowledged", order, acked=ACKED)
+    case.sent(ACKED)
+    case.at = at
+    case.match(today=AT.date()).run()
+    [page] = case.raised
+    if before:
+        assert _cancel_step(CHAN) in page.reason and "cutoff passed" not in page.reason
+    else:
+        assert _passed_step(CHAN) in page.reason and "Before 19:50" not in page.reason
+
+
+def test_a_mismatch_on_the_close_pages_that_the_cutoff_passed(case: Case) -> None:
+    """A request on the close is judged 30 minutes after the close, 40 past the cutoff."""
+    order = _moc(1, 5)
+    case.decide(order, ref=case.publish())
+    case.sent(ACKED)
+    case.at = CLOSE + IN_FLIGHT_AFTER_CLOSE
+    case.match(today=AT.date()).run()
+    [page] = case.raised
+    assert COMPARE_STEP in page.reason and _passed_step(CHAN) in page.reason
+    assert "Before 19:50" not in page.reason
+
+
 # What does not match, each halting that strategy and paging
 
 
