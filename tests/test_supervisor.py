@@ -2286,7 +2286,11 @@ def _launch_pages(world: World) -> list[str]:
     return [a.reason for a in world.raised() if a.cause.startswith("supervisor.launch-unread")]
 
 
-_FILE = "the last run of the step that writes the supervisor's launch file"
+_FILE = (
+    "the last run of the step that writes the supervisor's launch file. Its line on that file "
+    "names the instance and word it wrote, and no such line means the VM's host script is older "
+    "than the release"
+)
 
 
 @pytest.mark.parametrize(
