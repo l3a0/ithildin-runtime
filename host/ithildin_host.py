@@ -53,9 +53,12 @@ pages none of it.
    they exist before systemd works out what the target's start runs. A pin step
    that fails, or never ran because a unit it requires failed, pages through
    its own handler, and one whose job the 17:30 stop cancelled is the stop's
-   doing, so the start starts nothing more and pages nothing more. Its own
-   limit covers each step the pin step waits on, and it writes what that is
-   first, so a start that runs it out, as while Docker hangs, says so. A target
+   doing, so the start starts nothing more and pages nothing more. A pin step
+   that did not pass in any other way, such as a bus systemctl cannot reach,
+   fails the start, which pages. Its own limit covers the settings, the
+   firewall, a credentials run and the pin step, one after another, plus 120
+   seconds for its own calls, and it writes what it waits on first, so a start
+   that runs it out, as while Docker hangs, says so. A target
    or any unit of the run already running, or a list of the run's units systemd
    cannot give, fails it, which pages, because it may run on the last run's
    release.
@@ -340,6 +343,7 @@ RUN_ENTRY = frozenset(
 # The pin step, which the morning start runs before the run's target, on AWS and as CI's
 # stand-in, which installs the release's layer.
 PIN_UNIT = "ithildin-pin.service"
+STOP_UNIT = "ithildin-stop.service"
 # A unit its own timer starts again, whose failure repeats each run while its cause lasts.
 TIMED = frozenset({"ithildin-credentials.service"})
 
@@ -1578,6 +1582,30 @@ def boot(
     return True
 
 
+def pin_paged(why: str, since: int, runner: Run = run) -> str:
+    """Where a page already says why the pin step did not pass, what says it, or "".
+
+    The pin step that ran and failed pages through its own handler. One a unit it requires
+    held back pages through its own handler too, which names that unit. A job the 17:30
+    stop cancelled while it waited is the stop's doing, which pages nothing. That is a stop
+    that began at or after `since`, the start's wait, in systemd's monotonic microseconds.
+    """
+    shown = runner(["systemctl", "show", PIN_UNIT, "--property=ActiveState", "--value"])
+    state = shown.stdout.strip() if shown.returncode == 0 else ""
+    if state == "failed":
+        return "Its own page says why"
+    if state == "inactive" and blocked_by(PIN_UNIT, runner):
+        return "Its own page names the unit it requires that held it back"
+    if "canceled" in why:
+        began = runner(
+            ["systemctl", "show", STOP_UNIT, "--property=InactiveExitTimestampMonotonic", "--value"]
+        )
+        stamp = began.stdout.strip() if began.returncode == 0 else ""
+        if stamp.isdigit() and int(stamp) >= since:
+            return "The stop cancelled it, and pages nothing"
+    return ""
+
+
 def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path = ALARMS) -> int:
     """Clear the last run's failures, remove its release file, and start the run's units.
 
@@ -1614,23 +1642,26 @@ def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path 
     # The pin step runs as a transaction of its own, and to its end, before the target's.
     # Where the VM runs the release's layer it installs that layer's units, which must exist
     # before systemd works out what the target's start runs. Its failure pages through its
-    # own handler, with its reason. A pin step that never ran was blocked by a unit it
-    # requires, whose failure pages through that unit's handler and the pin step's, or its job
-    # was cancelled, as the 17:30 stop does to one still waiting. So the start pages nothing
-    # more. It says what the pin step waits on first, so a start that runs out its own limit,
-    # as while Docker hangs, leaves that in its journal.
+    # own handler, with its reason. One a unit it requires held back pages through its own
+    # handler too, naming that unit, and a job the 17:30 stop cancelled is the stop's doing.
+    # In those three the start pages nothing more. Anything else, such as a bus systemctl
+    # cannot reach or a pin unit it cannot find, pages through the start's own handler.
+    # The start says what the pin step waits on first, so a start that runs out its own
+    # limit, as while Docker hangs, leaves that in its journal.
     say(
         f"starting {PIN_UNIT}, which waits on the settings, the firewall, Docker "
-        "and a credentials run"
+        "and a credentials run. If this start runs out its limit, `systemctl list-jobs` "
+        "names the unit it still waits on"
     )
+    since = time.monotonic_ns() // 1000
     pinned = runner(["systemctl", "start", PIN_UNIT])
     if pinned.returncode != 0:
-        say(
-            f"{PIN_UNIT} did not pass, so no unit of the run starts. Its own page, or the page of "
-            "a unit it requires, says why, and a job the 17:30 stop cancelled pages nothing: "
-            f"{pinned.stderr.strip() or 'systemctl gave no reason'}"
-        )
-        return 0
+        why = pinned.stderr.strip() or "systemctl gave no reason"
+        paged = pin_paged(why, since, runner)
+        if paged:
+            say(f"{PIN_UNIT} did not pass, so no unit of the run starts. {paged}: {why}")
+            return 0
+        raise SystemExit(f"{PIN_UNIT} did not run, so no unit of the run starts: {why}")
     started = runner(["systemctl", "start", "--no-block", "ithildin.target"])
     if started.returncode != 0:
         raise SystemExit(f"ithildin.target did not start: {started.stderr.strip()}")

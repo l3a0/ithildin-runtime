@@ -17,6 +17,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 import tomllib
 import types
 from collections.abc import Mapping
@@ -439,30 +440,62 @@ def test_the_pin_steps_page_adds_the_broker_step_only_for_a_refused_layer() -> N
     assert host.CONSOLE in host.layer_step(host.PIN_UNIT, said, None)
 
 
-def test_the_start_runs_the_pin_step_to_its_end_before_the_target(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("pin", "requires", "stop", "why", "pages"),
+    [
+        # The pin step ran and failed: its own handler pages.
+        ("failed", "", "earlier", "Job failed", False),
+        # A unit it requires failed: the pin step's handler pages and names it.
+        ("inactive", "ithildin-firewall.service", "earlier", "dependency failed", False),
+        # The 17:30 stop cancelled its job while it waited.
+        ("inactive", "", "now", "Job for ithildin-pin.service canceled.", False),
+        # Anything else has no page of its own, so the start's handler pages.
+        ("inactive", "", "earlier", "Job for ithildin-pin.service canceled.", True),
+        ("inactive", "", "earlier", "Failed to connect to bus", True),
+        # A stop that ran is no reason for a failure the stop did not cause.
+        ("inactive", "", "now", "Failed to connect to bus", True),
+        ("", "", "earlier", "Unit ithildin-pin.service not found.", True),
+    ],
+)
+def test_the_start_runs_the_pin_step_to_its_end_before_the_target(
+    tmp_path: Path, pin: str, requires: str, stop: str, why: str, pages: bool
+) -> None:
     calls: list[list[str]] = []
+    failing = 0
 
     def runner(argv, *_, **__):  # type: ignore[no-untyped-def]
         calls.append(list(argv))
-        code, out = 0, ""
+        code, out, err = 0, "", ""
         if argv[:2] == ["systemctl", "is-active"]:
             code = 3
         elif argv[:3] == ["systemctl", "show", "--property=ConsistsOf"]:
             out = "ithildin-supervisor.service\n"
+        elif argv == ["systemctl", "show", host.PIN_UNIT, "--property=ActiveState", "--value"]:
+            code, out = (0, pin + "\n") if pin else (1, "")
+        elif argv == ["systemctl", "show", host.PIN_UNIT, "--property=Requires", "--value"]:
+            out = requires + "\n"
+        elif argv[:3] == ["systemctl", "show", host.STOP_UNIT]:
+            # The stop began after the start's wait, or a day before it.
+            out = str(time.monotonic_ns() // 1000 + (10**6 if stop == "now" else -(10**11)))
         elif argv[:3] == ["systemctl", "show", "--property=Id"]:
-            out = "Id=ithildin-supervisor.service\nActiveState=inactive\n"
+            names = [a for a in argv[3:] if not a.startswith("--")]
+            out = "\n\n".join(f"Id={n}\nActiveState=failed\nSubState=failed" for n in names)
+            if "ithildin-supervisor.service" in names:
+                out = "Id=ithildin-supervisor.service\nActiveState=inactive\n"
         elif argv == ["systemctl", "start", host.PIN_UNIT]:
-            code = failing
-        return subprocess.CompletedProcess(argv, code, out, "")
+            code, err = failing, why if failing else ""
+        return subprocess.CompletedProcess(argv, code, out, err)
 
-    failing = 0
     assert host.start(runner=runner, release_file=tmp_path / "r", alarms=tmp_path / "a") == 0
-    pin = calls.index(["systemctl", "start", host.PIN_UNIT])
-    assert calls.index(["systemctl", "start", "--no-block", "ithildin.target"]) == pin + 1
+    at = calls.index(["systemctl", "start", host.PIN_UNIT])
+    assert calls.index(["systemctl", "start", "--no-block", "ithildin.target"]) == at + 1
     calls.clear()
     failing = 1
-    # Its own page says why, so the start pages nothing more and starts nothing.
-    assert host.start(runner=runner, release_file=tmp_path / "r", alarms=tmp_path / "a") == 0
+    if pages:
+        with pytest.raises(SystemExit, match="did not run"):
+            host.start(runner=runner, release_file=tmp_path / "r", alarms=tmp_path / "a")
+    else:
+        assert host.start(runner=runner, release_file=tmp_path / "r", alarms=tmp_path / "a") == 0
     assert ["systemctl", "start", "--no-block", "ithildin.target"] not in calls
 
 

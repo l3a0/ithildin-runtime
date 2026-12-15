@@ -934,8 +934,8 @@ def _schedule() -> dict[str, str]:
             # The start runs the pin step as a transaction of its own before the run's target,
             # and that waits for each unit the pin step waits on: a credentials run and, at a
             # boot, the settings and the firewall. Docker carries no limit of its own, so the
-            # start's limit is the sum of theirs and its own calls', and a start that hangs fails
-            # and pages.
+            # start's limit is the sum of theirs and the pin step's, plus its own calls', and a
+            # start that hangs fails and pages.
             service=(f"TimeoutStartSec={START_TIMEOUT}s",),
         ),
         "ithildin-stop.timer": _timer(
@@ -965,7 +965,8 @@ PROVISION_TIMEOUTS: Mapping[str, int] = {
     # wait on the two adds no more than the firewall's alone, as tests/test_shadow_vm.py says.
     "clock": 500,
 }
-# The start's limit: each step its pin step waits on, one after another, and its own calls.
+# The start's limit: the settings, the firewall, a credentials run and the pin step, one
+# after another, plus 120 seconds for its own calls.
 START_TIMEOUT = (
     sum(PROVISION_TIMEOUTS[name] for name in ("settings", "firewall", "credentials", "pin"))
     + _STOP_ALLOWANCE

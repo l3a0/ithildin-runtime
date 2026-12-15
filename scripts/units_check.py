@@ -411,6 +411,81 @@ RELEASE_UNITS = Path("/usr/local/lib/systemd/system")
 LAYER_DIGEST = Path("/var/lib/ithildin/layer-digest")
 
 
+PIN_DROP_IN = Path("/run/systemd/system/ithildin-pin.service.d/zz-drill.conf")
+DRILL_UNIT = Path("/run/systemd/system/ithildin-drill-false.service")
+
+
+def _pin_drill(drop_in: str, push: PushServer) -> list[dict[str, str]]:
+    """Run the start with `drop_in` on the pin step, and give the pages it sent."""
+    PIN_DROP_IN.parent.mkdir(parents=True, exist_ok=True)
+    PIN_DROP_IN.write_text(drop_in)
+    sh("systemctl", "daemon-reload")
+    before = len(push.pages)
+    try:
+        sh("systemctl", "start", "ithildin-start.service")
+        if active("ithildin.target"):
+            raise CheckFailed("the start started the run though its pin step did not pass")
+        if state("ithildin-start.service")["Result"] != "success":
+            raise CheckFailed(f"the start failed: {state('ithildin-start.service')}")
+        time.sleep(5)
+        wait(
+            "every run of the failure handler to end",
+            lambda: not sh(
+                "systemctl", "list-units", "--all", "--plain", "--no-legend",
+                "--state=activating,active", "ithildin-alarm@*",
+            ).stdout.strip(),
+            120,
+        )  # fmt: skip
+        return push.pages[before:]
+    finally:
+        PIN_DROP_IN.unlink(missing_ok=True)
+        sh("systemctl", "daemon-reload")
+        sh("systemctl", "reset-failed", "ithildin-*", check=False)
+
+
+def a_pin_step_that_does_not_pass_pages_once(push: PushServer) -> None:
+    """Each way the morning's pin step does not pass pages once, through the right unit."""
+    pin, start = "ithildin-pin.service", "ithildin-start.service"
+    # A unit the pin step requires fails: the pin step's handler pages and names it.
+    DRILL_UNIT.write_text("[Service]\nType=oneshot\nExecStart=/bin/false\n")
+    try:
+        got = _pin_drill(f"[Unit]\nRequires={DRILL_UNIT.name}\nAfter={DRILL_UNIT.name}\n", push)
+    finally:
+        DRILL_UNIT.unlink(missing_ok=True)
+        sh("systemctl", "daemon-reload")
+    blocked = [p for p in got if f"{pin} did not start" in p["title"]]
+    if len(blocked) != 1 or DRILL_UNIT.name not in blocked[0]["body"]:
+        raise CheckFailed(f"a pin step a failed unit held back paged {got}")
+    if any(start in p["title"] for p in got):
+        raise CheckFailed(f"the start paged too: {got}")
+    # The pin step runs and fails: its own handler pages, and the start does not.
+    got = _pin_drill("[Service]\nExecStartPre=/bin/false\n", push)
+    if [p["title"] for p in got if pin in p["title"]] != [
+        f"ithildin ci: {pin} failed and stays down"
+    ] or any(start in p["title"] for p in got):
+        raise CheckFailed(f"a pin step that failed paged {got}")
+    # The stop cancels a pin step still waiting: the stop's doing, which pages nothing.
+    PIN_DROP_IN.parent.mkdir(parents=True, exist_ok=True)
+    PIN_DROP_IN.write_text("[Service]\nExecStartPre=/bin/sleep 300\n")
+    sh("systemctl", "daemon-reload")
+    before = len(push.pages)
+    try:
+        sh("systemctl", "start", "--no-block", start)
+        wait("the pin step to wait", lambda: state(pin)["ActiveState"] == "activating", 60)
+        sh("systemctl", "start", "ithildin-stop.service", check=False)
+        wait("the start to end", lambda: state(start)["ActiveState"] in ("inactive", "failed"), 120)
+        if state(start)["Result"] != "success":
+            raise CheckFailed(f"the stop's cancel failed the start: {state(start)}")
+        time.sleep(10)
+        if push.pages[before:]:
+            raise CheckFailed(f"the stop's cancel paged: {push.pages[before:]}")
+    finally:
+        PIN_DROP_IN.unlink(missing_ok=True)
+        sh("systemctl", "daemon-reload")
+        sh("systemctl", "reset-failed", "ithildin-*", check=False)
+    say("0. a pin step held back, failed or cancelled by the stop pages once, through its unit")
+
+
 def every_unit_starts(release: str) -> None:
     sh("systemctl", "start", "ithildin-start.service")
     if not active("ithildin-pin.service"):
@@ -1071,6 +1146,7 @@ def main() -> int:
     install()
     provision(release)
     checks = [
+        lambda: a_pin_step_that_does_not_pass_pages_once(push),
         lambda: every_unit_starts(release),
         fenced,
         lambda: data_asks_the_time(servers),

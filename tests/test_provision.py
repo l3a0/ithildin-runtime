@@ -1124,7 +1124,7 @@ def test_each_unit_gives_its_step_longer_than_its_worst_case() -> None:
         start = (ROOT / "host" / environment / "systemd" / "ithildin-start.service").read_text()
         (limit,) = [line for line in start.splitlines() if line.startswith("TimeoutStartSec=")]
         chain = ("settings", "firewall", "credentials", "pin")
-        assert int(limit.removeprefix("TimeoutStartSec=").removesuffix("s")) > sum(
+        assert int(limit.removeprefix("TimeoutStartSec=").removesuffix("s")) == 120 + sum(
             units.PROVISION_TIMEOUTS[name] for name in chain
         )
 
