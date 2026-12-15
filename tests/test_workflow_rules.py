@@ -202,13 +202,19 @@ def _push_to_main_alone(loaded: dict) -> bool:
 def _reads_head(step: dict) -> bool:
     """Whether a step refuses a commit that is not `main`'s head, on every run of its job."""
     run = step.get("run") or ""
+    if HEAD_READ not in run or HEAD_COMPARE not in run:
+        return False
+    read, compare = run.index(HEAD_READ), run.index(HEAD_COMPARE)
+    # One refusal where GitHub does not answer, between the read and the compare, and one
+    # in the compare's branch, so a step that reads the head and never refuses a commit
+    # that differs from it does not pass.
     return (
         "if" not in step
         and not step.get("continue-on-error")
         and (step.get("env") or {}).get("COMMIT") == "${{ github.sha }}"
-        and HEAD_READ in run
-        and HEAD_COMPARE in run
-        and "exit 1" in run
+        and read < compare
+        and "exit 1" in run[read:compare]
+        and "exit 1" in run[compare:]
     )
 
 
@@ -340,6 +346,22 @@ def _head_check_that_never_refuses(w: dict, job: str) -> None:
     step["run"] = step["run"].replace("exit 1", "exit 0")
 
 
+def _head_check_that_refuses_only_an_unread_head(w: dict, job: str) -> None:
+    step = next(s for s in w["jobs"][job]["steps"] if _reads_head(s))
+    compare = step["run"].index(HEAD_COMPARE)
+    step["run"] = step["run"][:compare] + step["run"][compare:].replace("exit 1", "true")
+
+
+def _head_check_that_reads_no_head(w: dict, job: str) -> None:
+    step = next(s for s in w["jobs"][job]["steps"] if _reads_head(s))
+    step["run"] = step["run"].replace(HEAD_READ, "echo")
+
+
+def _head_check_that_compares_nothing(w: dict, job: str) -> None:
+    step = next(s for s in w["jobs"][job]["steps"] if _reads_head(s))
+    step["run"] = step["run"].replace(HEAD_COMPARE, '[ -z "$head" ]')
+
+
 @pytest.mark.parametrize(("name", "job"), sorted(HEAD_CHECKED))
 @pytest.mark.parametrize(
     "breaks",
@@ -350,6 +372,9 @@ def _head_check_that_never_refuses(w: dict, job: str) -> None:
         _head_check_tolerated,
         _head_check_on_another_commit,
         _head_check_that_never_refuses,
+        _head_check_that_refuses_only_an_unread_head,
+        _head_check_that_reads_no_head,
+        _head_check_that_compares_nothing,
     ],
 )
 def test_a_job_that_changes_an_environment_reads_main_s_head_before_its_role(

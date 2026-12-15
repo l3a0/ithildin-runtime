@@ -2,8 +2,10 @@
 
 A rollback blocks the one digest it replaced, and the owner's next merge builds a new digest
 that can carry the same fault, which the promotion job would promote that night. A pause stops
-that. While it stands, every run of the promotion job refuses for the reason
-`promotion-paused`, which pages each night it stands, so a forgotten pause is not silent.
+that. While it stands, every run of the promotion job that reaches the pause check refuses for the
+reason `promotion-paused`, which pages. A run that ends earlier, because paper already holds
+shadow's digest or the digest waits, reports nothing, and the alarm stays set while refusals
+repeat, so the record, not the pages, says whether a pause stands.
 `runtime.promotion.not_paused` reads it, at the promotion's step 8 and again at step 10.
 
 The pause is named apart from `clearance.Hold`, which is what stops paper itself, such as an

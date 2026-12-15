@@ -96,7 +96,7 @@ jobs:
           COMMIT: ${{ github.sha }}
         run: |
           head="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" || {
-            echo "::error::GitHub did not say which commit is main's head, so this run promotes nothing. Re-run it once GitHub answers."
+            echo "::error::GitHub did not say which commit is main's head, so this run promotes nothing. The next scheduled run reads it again."
             exit 1
           }
           if [ "$head" != "$COMMIT" ]; then

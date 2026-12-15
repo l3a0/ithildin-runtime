@@ -98,19 +98,58 @@ def test_a_resume_with_no_pause_does_nothing() -> None:
 
 
 class Racing(Memory):
-    """A store where a second pause replaces the first between the resume's read and delete."""
+    """A store where a second pause replaces the first between the resume's read and delete.
+
+    It lands while the resume reads who set the pause, after the read of its tag, so a resume
+    that read the tag again just before its delete would lift the second pause unseen.
+    """
+
+    def __init__(self, at: str) -> None:
+        super().__init__()
+        self.at = at
+
+    def _again(self, key: str) -> None:
+        if key in self.blobs:
+            self.blobs[key] = b'{"format": 1, "by": "x", "at": "y", "why": "again"}'
+
+    def get(self, key: str) -> bytes:
+        if self.at == "get":
+            self._again(key)
+        return super().get(key)
 
     def delete_if_match(self, key: str, etag: str) -> None:
-        self.blobs[key] = b'{"format": 1, "by": "x", "at": "y", "why": "again"}'
+        if self.at == "delete":
+            self._again(key)
         super().delete_if_match(key, etag)
 
 
-def test_a_resume_lifts_only_the_pause_it_read() -> None:
-    store = Racing()
+@pytest.mark.parametrize("at", ["get", "delete"])
+def test_a_resume_lifts_only_the_pause_it_read(at: str) -> None:
+    store = Racing(at="")
     run(store, "pause", "--reason", "first")
+    store.at = at
     code, _, err, _ = run(store, "resume")
     assert code == ithildin.REFUSED and KEY in store.blobs
     assert "was set again" in err
+
+
+class Unreadable(Memory):
+    """A store whose read of the pause's body fails, as S3 does under a policy or an outage."""
+
+    def get(self, key: str) -> bytes:
+        raise StoreError(key, "403 AccessDenied")
+
+
+@pytest.mark.parametrize("store", [Unreadable(), Memory()], ids=["refused", "not-json"])
+def test_a_pause_whose_record_cannot_be_read_still_stands_and_still_lifts(store) -> None:
+    store.blobs[KEY] = b"not json"
+    store._keys = [KEY]
+    code, out, _, _ = run(store, "pause", "--reason", "second")
+    assert code == ithildin.DONE and store.blobs[KEY] == b"not json"
+    assert "nothing to do: a pause stands, whose record cannot be read" in out
+    code, out, _, _ = run(store, "resume")
+    assert code == ithildin.DONE and KEY not in store.blobs
+    assert "which a pause stands, whose record cannot be read" in out
 
 
 class Answering(Memory):
@@ -124,6 +163,17 @@ class Answering(Memory):
         raise StoreError(key, self.answer)
 
     def delete_if_match(self, key: str, etag: str) -> None:
+        raise StoreError(key, self.answer)
+
+
+class Unanswered(Memory):
+    """A store whose read of the pause's tag fails, as S3 does under a policy or an outage."""
+
+    def __init__(self, answer: str) -> None:
+        super().__init__()
+        self.answer = answer
+
+    def head(self, key: str):
         raise StoreError(key, self.answer)
 
 
@@ -156,3 +206,16 @@ def test_a_resume_the_store_refuses_or_does_not_answer_says_so(
     store._keys = [KEY]
     done, _, err, _ = run(store, "resume")
     assert done == code and said in err and KEY in store.blobs
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [("403 AccessDenied", ithildin.REFUSED), ("503 SlowDown", ithildin.UNREACHABLE)],
+)
+def test_a_resume_that_cannot_read_the_pause_never_says_none_stands(answer: str, code: int) -> None:
+    store = Unanswered(answer)
+    store.blobs[KEY] = b'{"format": 1, "by": "a", "at": "b", "why": "c"}'
+    store._keys = [KEY]
+    done, out, err, _ = run(store, "resume")
+    assert done == code and KEY in store.blobs
+    assert "could not be read" in err and "no pause" not in out

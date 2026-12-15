@@ -605,7 +605,7 @@ def test_a_block_that_lands_between_the_two_reads_refuses(world: World, monkeypa
 def test_a_pause_that_lands_between_the_two_reads_refuses(
     world: World, monkeypatch, capsys
 ) -> None:
-    # A pause is set right after a rollback, which is when a run may already be past step 8.
+    # A pause set while the run reads, after step 8 and before step 10, refuses at step 10.
     job = world.job()
     clear = job.clear
 

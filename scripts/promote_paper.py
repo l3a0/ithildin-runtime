@@ -51,8 +51,8 @@ makes, and step 7's reads of GitHub and `git`. It takes these in this order.
    for the reason `promotion-paused`, until a person resumes promotion.
 9. **Paper is clear**: no open halt, loss stop, kill switch, override or lease held by a
    lost VM.
-10. **Neither bucket blocks it still, and no pause stands still**, because a rollback, and
-    the pause set right after it, can land while the run reads.
+10. **Neither bucket blocks it still, and no pause stands still**, because a block or a
+    pause can land while the run reads. One that lands after this step does not stop the run.
 11. **The promotion record exists**, created only where none exists, holding the counts and
     whether step 3 waited for them. A re-run finds its own and goes on where it names the
     same digest.

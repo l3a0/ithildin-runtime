@@ -1534,6 +1534,46 @@ def test_a_head_that_cannot_be_read_applies_nothing_and_says_why(tmp_path: Path,
     assert "Apply paper's VM from main's head" in done.stdout
 
 
+#: The deploy and the promotion jobs check `main`'s head in a step of their own before their
+#: role, as paper's VM job does, so each runs here under the same stand-in `git`.
+HEAD_CHECKED_ELSEWHERE = {
+    ("publish.yml", "deploy"): "deploys nothing to shadow",
+    ("promote.yml", "promote"): "promotes nothing",
+}
+
+
+def _head_step_of(workflow: str, job: str) -> str:
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text())["jobs"]
+    return next(s for s in jobs[job]["steps"] if s.get("name") == HEAD_STEP)["run"]
+
+
+def _run(tmp_path: Path, script: str, answer: str, code: int = 0) -> subprocess.CompletedProcess:
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(parents=True)
+    (bin_ / "git").write_text(f"#!/bin/bash\nprintf '{answer}'\nexit {code}\n")
+    (bin_ / "git").chmod(0o755)
+    return subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", script],
+        env={"PATH": f"{bin_}:/usr/bin:/bin", "COMMIT": "a" * 40},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.parametrize("where", sorted(HEAD_CHECKED_ELSEWHERE))
+def test_the_deploy_and_the_promotion_go_on_only_at_main_s_head(tmp_path: Path, where) -> None:
+    script, what = _head_step_of(*where), HEAD_CHECKED_ELSEWHERE[where]
+    assert _run(tmp_path / "head", script, "a" * 40 + "\\trefs/heads/main\\n").returncode == 0
+    older = _run(tmp_path / "older", script, "b" * 40 + "\\trefs/heads/main\\n")
+    assert older.returncode == 1
+    assert f"the run's commit is not main's head, so it {what}" in older.stdout
+    for code in (2, 128):
+        unread = _run(tmp_path / f"unread-{code}", script, "", code=code)
+        assert unread.returncode == 1
+        assert f"did not say which commit is main's head, so this run {what}" in unread.stdout
+
+
 def test_an_older_run_is_told_to_rerun_the_newest_or_dispatch(tmp_path: Path) -> None:
     said = run_head_step(tmp_path, "b" * 40 + "\\trefs/heads/main\\n").stdout
     assert "Re-run the newest run's paper VM job, or dispatch a run from main" in said
