@@ -1124,7 +1124,7 @@ class _ShortFills:
 @pytest.mark.parametrize("fault", ["a-broker-that-does-not-answer", "a-short-read"])
 def test_a_sync_halt_that_compared_nothing_holds_nothing_for_the_loss(fault: str) -> None:
     """A read of the broker that failed or came back short compares nothing, so a loss inside its
-    stop holds nothing, as entry 5 of 2026-12-15 rules, and the next decision reads the broker."""
+    stop holds nothing, as entry 5 of 2026-12-15 rules."""
     made = short_then(Decimal(1000), caps_top=SHADOW_TOP)
     if fault == "a-broker-that-does-not-answer":
         stage = made.sender(brokers=lambda at: _Down())  # type: ignore[arg-type,return-value]
