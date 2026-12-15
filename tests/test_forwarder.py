@@ -455,6 +455,22 @@ def test_the_forwarders_own_alarm_is_written_whole_to_its_own_unit_before_its_pa
     assert quiet.bodies == []
 
 
+def test_the_forwarders_warning_on_the_days_count_is_an_alarm_line_of_its_own_unit(
+    settings_file, capsys, monkeypatch
+) -> None:
+    monkeypatch.setattr(entry, "PAGES_WARN_AT", 2)
+    journal, topic = Journal(), Topic()
+    # Two causes, so neither page is held as a repeat of the other.
+    journal.add("ithildin-data.service", "ALARM data: old form")
+    journal.add("ithildin-risk.service", "ALARM risk: old form", seconds=1)
+    forwarder(settings_file, journal, topic).run()
+    written = [Alarm.from_line(said) for said in capsys.readouterr().err.splitlines()]
+    near = [alarm for component, alarm in written if alarm.cause == "channel.pages-near-limit"]
+    assert all(component == "forwarder" for component, _ in written)
+    assert len(near) == 1 and "2 pages went out today" in near[0].reason
+    assert "2 pages went out today" not in topic.bodies[-1]
+
+
 def test_two_units_unreadable_lines_page_apart(settings_file) -> None:
     journal, topic = Journal(), Topic()
     journal.add("ithildin-alpha.service", "ALARM alpha: old form")

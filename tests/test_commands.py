@@ -12,6 +12,7 @@ handler's pipe, and once not at all, where the process must still exit.
 
 from __future__ import annotations
 
+import json
 import os
 import select
 import signal
@@ -1765,6 +1766,35 @@ def test_monitorings_channel_writes_each_alarm_whole_to_the_hosts_journal(
     line = capsys.readouterr().err.strip()
     assert line.startswith("MONITORING ") and '"reason": "AAPL 1234"' in line
     assert len(bodies) == 1 and b"AAPL" not in bodies[0]
+
+
+def test_monitorings_warning_on_the_days_count_is_a_monitoring_line_of_the_journal(
+    tmp_path: Path, boot: Path, capsys, monkeypatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from ithildinruntime.core import Kind
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    monkeypatch.setattr(entry, "PAGES_WARN_AT", 2)
+    settings = read_monitoring_settings(_write(tmp_path, _monitoring_values(tmp_path)), boot)
+    at = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+    bodies: list[bytes] = []
+    alerts = entry.monitoring_alerts(
+        settings, FixedTimer(at), lambda a, body, h: bodies.append(body) or 200
+    )
+    for n in range(2):
+        # A cause of its own each, so neither is held as a repeat of the other.
+        kind = Kind("test.kind", "Alarms on operations", "A worker restarted")
+        alerts.alarm(kind(str(n), scope=str(n)))
+    near = [
+        json.loads(line.removeprefix("MONITORING "))
+        for line in capsys.readouterr().err.splitlines()
+        if '"alarm": "channel.pages-near-limit"' in line
+    ]
+    # A MONITORING line, never an ALARM line, which the forwarder would page a second time.
+    assert len(near) == 1 and "2 pages went out today" in near[0]["reason"]
+    assert b"2 pages went out today" not in bodies[-1]
 
 
 def test_a_journal_that_cannot_take_a_refused_push_changes_no_outcome(

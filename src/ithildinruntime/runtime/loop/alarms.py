@@ -11,7 +11,7 @@ capture says who clears by the mode.
 from __future__ import annotations
 
 from ithildinruntime.core import EXPLAIN, Clears, Kind
-from ithildinruntime.core.broker_step import pull_named
+from ithildinruntime.core.broker_step import PULL_ASKED, pull_named
 
 __all__ = [
     "COULD_NOT_FINISH",
@@ -56,5 +56,6 @@ HALT_DROPPED = Kind(
     "found another result at its key",
     EXPLAIN,
     Clears.BY_MODE,
-    pull_named("loss-stop-unjournaled"),
+    # The halt it dropped is carried whole, so its pull may be under any entry.
+    PULL_ASKED,
 )

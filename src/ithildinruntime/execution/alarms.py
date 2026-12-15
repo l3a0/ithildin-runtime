@@ -11,11 +11,11 @@ from __future__ import annotations
 
 from ithildinruntime.core import EXPLAIN, STATUS, Clears, Kind, pull_step
 from ithildinruntime.core.broker_step import (
-    CANCEL_AND_PULL,
     CANCEL_NOW,
     CONSOLE_STEP,
     ON_SHADOW,
     PULL_ASKED,
+    PULL_OWED,
     pull_named,
 )
 
@@ -93,7 +93,7 @@ OUTSIDE_PULL = Kind(
     "An order or fill the platform did not send, whose pull of the kill switch did not land",
     EXPLAIN,
     Clears.BY_MODE,
-    step=PULL_ASKED,
+    step=PULL_OWED,
 )
 OUTSIDE_LOST = Kind(
     "execution.outside-lost",
@@ -101,7 +101,7 @@ OUTSIDE_LOST = Kind(
     "An unmatched order or fill whose own journal write did not answer",
     EXPLAIN,
     Clears.BY_MODE,
-    step=PULL_ASKED,
+    step=PULL_OWED,
 )
 HELD = Kind(
     "execution.held",
@@ -179,7 +179,7 @@ TAKEN_OVER = Kind(
     "the start's takeover cancels a leg",
     EXPLAIN,
     Clears.BY_MODE,
-    step=CANCEL_AND_PULL,
+    step=CANCEL_NOW,
 )
 CLAIM_WAIT_LONG = Kind(
     "execution.claim-wait-long",
@@ -205,7 +205,10 @@ NOTHING_SENT = Kind(
     "A partner refused when the gate is asked about the whole plan, so nothing is sent",
     EXPLAIN,
     Clears.BY_MODE,
-    step=pull_named("hold-unstored", cancel=True),
+    step=(
+        f"{pull_named('hold-unstored')}. Then take the step its reason gives at the broker's "
+        f"site. {ON_SHADOW}"
+    ),
 )
 LEGS_STAND = Kind(
     "execution.legs-stand",

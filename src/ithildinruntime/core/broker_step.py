@@ -11,9 +11,9 @@ left unsettled past its deadline.
 All state one rule from here, so a person who reads them about one pair is
 never told two things, apart from one case. Where the supervisor or a takeover
 finds a cancel with no answer and the account's kill switch pulled, or cannot
-read the switch, its page says to cancel every order still open, since the
+read the switch, its reason says to cancel every order still open, since the
 switch cancels legs of a whole pair on purpose, and that step wins. The kill
-switch's own page on a cancel left pending past its deadline gives that same
+switch's own alarm on a cancel left pending past its deadline gives that same
 step, from `pulled_step`.
 
 The rule states what to check on the broker's site rather than what the
@@ -43,7 +43,7 @@ cancel unanswered. So two cases break a pair that filling would have kept: a
 partner in doubt that the broker in fact took, and, in a takeover of a dead
 runner's stage, a partner whose cancel the broker in fact lost.
 
-The send stage's page on a pair's last leg in doubt gives the same rule in
+The send stage's alarm on a pair's last leg in doubt gives the same rule in
 place of the test, with no reason, since it goes out before the stage's own
 cancels and a stop may end the process before any later page, so a cancel the
 stage sends after it would not be seen. A later page that names the plan's
@@ -69,15 +69,15 @@ from __future__ import annotations
 
 from .records import Mode, OrderIntent
 from .runs import CANCEL_CUTOFF
-from .switch import pull_step
+from .switch import clear_step, pull_step
 
 __all__ = [
-    "CANCEL_AND_PULL",
     "CANCEL_NOW",
     "CONSOLE_STEP",
     "NO_SITE",
     "ON_SHADOW",
     "PULL_ASKED",
+    "PULL_OWED",
     "READ_REASON",
     "leg_name",
     "pair_step",
@@ -117,36 +117,37 @@ CANCEL_NOW = (
     "An order may rest at the broker with nothing on the platform to cancel it. "
     f"{READ_REASON}. It names each order to look up at the broker's site and which to cancel "
     f"there at once, by the platform's cancel cutoff, {CANCEL_CUTOFF} minutes before the close, "
-    f"at the latest. {ON_SHADOW}"
-)
-
-# The pull a step asks for where the reason names an entry that varies, so the step cannot.
-_PULL_VARIES = (
-    "Where it asks for a pull of the account's kill switch, pull at once with the command it "
-    "gives. Where the reason cannot be read at once, pull now with "
-    "`ithildin switch pull --account <account>`, which takes a name of its own"
+    "at the latest. Where the cutoff has passed, cancel those at once all the same, so none "
+    f"fills alone or rests into the next session. {ON_SHADOW}"
 )
 
 # A kind's fixed step where its reason may ask for a pull of the kill switch, under an entry
 # the reason names, at once.
-PULL_ASKED = f"{READ_REASON}. {_PULL_VARIES}"
+PULL_ASKED = (
+    f"{READ_REASON}. Where it asks for a pull of the account's kill switch, pull at once with "
+    "the command it gives"
+)
 
-# A kind's fixed step where its reason may ask both for a cancel that cannot wait and for a pull.
-CANCEL_AND_PULL = f"{CANCEL_NOW}. {_PULL_VARIES}"
+# A kind's fixed step where its reason asks for a pull under an entry that varies on nearly every
+# alarm, so a person who cannot read the reason at once pulls under a name of the command's own.
+PULL_OWED = (
+    f"{PULL_ASKED}. Where the reason cannot be read at once, pull now with "
+    "`ithildin switch pull --account <account>`, which prints the name it gives the entry. Once "
+    "the reason's own entry is pulled, clear the printed one with "
+    f"{clear_step('<account>', '<printed name>')}"
+)
 
 
-def pull_named(entry: str, cancel: bool = False) -> str:
+def pull_named(entry: str) -> str:
     """A kind's fixed step where its reason may ask for a pull at once under the fixed `entry`.
 
     The step names the entry itself, since the reason that names it is often one S3 or the
-    journal did not take, so `ithildin halt explain` cannot print it. With `cancel` it leads
-    with `CANCEL_NOW`.
+    journal did not take, so `ithildin halt explain` cannot print it.
     """
-    pull = (
-        "Where it asks for a pull of the account's kill switch, pull at once with "
-        f"{pull_step('<account>', entry)}"
+    return (
+        f"{READ_REASON}. Where it asks for a pull of the account's kill switch, pull at once "
+        f"with {pull_step('<account>', entry)}"
     )
-    return f"{CANCEL_NOW}. {pull}" if cancel else f"{READ_REASON}. {pull}"
 
 
 def site_step(mode: Mode | str | None, step: str) -> str:
@@ -162,7 +163,7 @@ def pair_step(
     unread: bool = False,
     early: bool = False,
 ) -> str:
-    """The rule for the legs `names`, as a page gives it, with no cutoff.
+    """The rule for the legs `names`, as a reason gives it, with no cutoff.
 
     `unanswered` names each of them whose cancel the platform sent, or tried to
     send after the page's last read, and holds no answer for, and its rule

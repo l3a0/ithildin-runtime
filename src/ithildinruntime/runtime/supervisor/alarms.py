@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from ithildinruntime.core import EXPLAIN, STATUS, Alarm, Clears, Kind, pull_step
 from ithildinruntime.core.broker_step import (
-    CANCEL_AND_PULL,
+    CANCEL_NOW,
     ON_SHADOW,
     READ_REASON,
     pull_named,
@@ -127,7 +127,7 @@ CANCEL_UNSETTLED = Kind(
     "A cancel left `CancelSent` past its deadline",
     EXPLAIN,
     Clears.BY_MODE,
-    step=CANCEL_AND_PULL,
+    step=CANCEL_NOW,
 )
 RUN_HALT_UNSTORED = Kind(
     "supervisor.run-halt-unstored",

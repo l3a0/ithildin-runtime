@@ -453,26 +453,36 @@ def test_a_step_names_the_fixed_entry_a_reason_s3_may_not_have_stored_asks_to_pu
 
     named = {
         LOST_ENTRY: (HELD, NOTHING_SENT),
-        LOSS_ENTRY: (PROCESS_ENDING, PROCESS_ENDS, HOLDING, HALT_DROPPED),
+        LOSS_ENTRY: (PROCESS_ENDING, PROCESS_ENDS, HOLDING),
         HOLD_ENTRY: (HOLD_UNFINISHED,),
     }
     for entry, kinds in named.items():
         for kind in kinds:
             assert f"pull at once with {pull_step('<account>', entry)}" in kind.step, kind.cause
+    # A dropped halt carries the halt it dropped whole, whose pull may be under any entry, such
+    # as a hold's `hold-unstored`, so its step names none and sends the reader to the command.
+    assert HALT_DROPPED.step == PULL_ASKED
 
 
 def test_each_step_keeps_its_urgency_and_the_act_its_reason_asks_for() -> None:
-    from ithildinruntime.core.broker_step import CANCEL_NOW, CONSOLE_STEP, READ_REASON
+    from ithildinruntime.core.broker_step import CANCEL_NOW, CONSOLE_STEP, PULL_OWED, READ_REASON
+    from ithildinruntime.core.switch import clear_step
     from ithildinruntime.runtime.supervisor.alarms import OUTCOME_MISMATCH, UNCLEAN_HOLD
     from tests.test_alarms import every_kind
 
     stepped = {kind.cause: kind for kind in every_kind() if kind.step}
     for kind in stepped.values():
-        # Read once, never twice, where a step joins a cancel to a pull.
+        # Read once, never twice.
         assert kind.step.count(READ_REASON) <= 1, kind.cause
         if re.search(r"\b[Pp]ull\b", kind.step):
             assert "at once" in kind.step or " now " in kind.step, kind.cause
     assert "cancel there at once" in CANCEL_NOW and "at the latest" in CANCEL_NOW
+    # A page read past the cutoff still asks for the cancel, at once.
+    assert "Where the cutoff has passed, cancel those at once all the same" in CANCEL_NOW
+    # A takeover's and a late cancel's reasons describe a switch already pulled and ask for no
+    # pull, so their step is the cancel alone.
+    for cause in ("execution.taken-over", "supervisor.cancel-unsettled"):
+        assert stepped[cause].step == CANCEL_NOW, cause
     for cause in ("execution.switch-not-done", "execution.switch-cancel-late"):
         assert CONSOLE_STEP in stepped[cause].step
     for kind in (UNCLEAN_HOLD, OUTCOME_MISMATCH):
@@ -480,9 +490,14 @@ def test_each_step_keeps_its_urgency_and_the_act_its_reason_asks_for() -> None:
         assert "adds to a position" in kind.step
         assert "Where the cutoff has passed, or the day has no session" in kind.step
         assert "rests into the next session" in kind.step
-    # Where the varying entry cannot be read at once, a pull with no name still lands.
     assert "pull at once with the command it gives" in PULL_ASKED
-    assert "pull now with `ithildin switch pull --account <account>`" in PULL_ASKED
+    # Only the kinds whose reason asks for a pull under an entry that varies fall back, where the
+    # reason cannot be read at once, to a pull with no name, and say how to clear its entry.
+    owed = {cause for cause, kind in stepped.items() if PULL_OWED in kind.step}
+    assert owed == {"execution.outside-pull", "execution.outside-lost"}
+    assert "pull now with `ithildin switch pull --account <account>`" in PULL_OWED
+    assert clear_step("<account>", "<printed name>") in PULL_OWED
+    assert "pull now" not in PULL_ASKED
 
 
 def test_no_kind_monitoring_pages_has_a_step() -> None:
@@ -782,6 +797,9 @@ def test_monitorings_line_is_written_before_the_push_so_a_push_that_raises_leave
     alerts = NtfyAlerts(pager(topic), lambda: START, record=lines.append)
     with pytest.raises(PushRefused):
         alerts.alarm(OUTAGE(BOOK_REASON))
+    assert [json.loads(line.removeprefix("MONITORING ")) for line in lines] == [
+        {"alarm": "test.outage", "reason": BOOK_REASON, "row": OUTAGE.row}
+    ]
     assert lines == [monitoring_line(OUTAGE(BOOK_REASON))]
 
 
