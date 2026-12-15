@@ -772,9 +772,10 @@ def write_settings(
     for component, uid in users.items():
         own = root / "own" / component
         if component == "supervisor":
-            write_file(
-                own / "launch", f"{instance}\n{launch_word(machine, aws, instance)}\n", uid=uid
-            )
+            word = launch_word(machine, aws, instance)
+            write_file(own / "launch", f"{instance}\n{word}\n", uid=uid)
+            # The file sits where no person prints it, so the log names what it holds.
+            say(f"wrote the supervisor's launch file: {instance} {word}")
         if component in ("forwarder", "monitoring"):
             write_file(own / "push_topic", topic + "\n", uid=uid)
         if component == "monitoring":

@@ -180,15 +180,17 @@ _CAUSES = {
     "missing": "no launch file was handed to the supervisor",
     "unreadable": "its launch file could not be read",
 }
-# What a person reads first for each cause `launch_unread` names. Only a failed read writes
-# its code to the settings step's log, so each other cause points at where its answer is.
+# What a person reads first for each cause `launch_unread` names. The settings step's log
+# names a failed read's code and the instance and word it wrote to the launch file, which
+# sits where no person prints it. A log with no such line ran a host script without it.
 _UNREAD_STEP = (
     "Run `sudo journalctl -u ithildin-settings` on the VM for the refusal's code, and check that "
     "the VM's role holds the statement `ReadWhyItsGroupLaunchedIt`"
 )
 _FILE_STEP = (
     "Run `sudo journalctl -u ithildin-settings` on the VM for the last run of the step that "
-    "writes the supervisor's launch file"
+    "writes the supervisor's launch file. Its line on that file names the instance and word "
+    "it wrote, and no such line means the VM's host script is older than the release"
 )
 
 

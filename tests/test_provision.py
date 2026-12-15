@@ -419,11 +419,16 @@ def launch_file(root: Path) -> str:
     return (root / "own" / "supervisor" / "launch").read_text()
 
 
-def test_a_vm_an_instance_refresh_launched_hands_the_supervisor_refresh(tmp_path: Path) -> None:
+def test_a_vm_an_instance_refresh_launched_hands_the_supervisor_refresh(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     root = provisioned(tmp_path)
     fake = Fake()
     provision.write_settings(MACHINE, aws(fake), USERS, root, instance=INSTANCE)
     assert launch_file(root) == f"{INSTANCE}\nrefresh\n"
+    # The settings step's log names what the file holds, which a person cannot print.
+    said = capsys.readouterr().out
+    assert f"ithildin-provision: wrote the supervisor's launch file: {INSTANCE} refresh\n" in said
     assert read_launch(root / "own" / "supervisor" / "launch") == Launch(INSTANCE, LAUNCH_REFRESH)
     (asked,) = fake.pages
     assert asked["AutoScalingGroupName"] == MACHINE.group
@@ -500,13 +505,14 @@ def test_the_refresh_cause_is_matched_whatever_its_case(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("status", [403, 503])
 def test_a_read_that_fails_hands_the_supervisor_unread_and_the_step_goes_on(
-    tmp_path: Path, status: int
+    tmp_path: Path, status: int, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = provisioned(tmp_path)
     fake = Fake()
     fake.activities_status = status
     provision.write_settings(MACHINE, aws(fake), USERS, root, instance=INSTANCE)
     assert launch_file(root) == f"{INSTANCE}\nunread\n"
+    assert f"wrote the supervisor's launch file: {INSTANCE} unread" in capsys.readouterr().out
     # The rest of the step still wrote every settings file.
     assert all((root / "own" / c / "settings.toml").exists() for c in USERS)
 
