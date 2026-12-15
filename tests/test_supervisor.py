@@ -2286,14 +2286,14 @@ def _launch_pages(world: World) -> list[str]:
     return [a.reason for a in world.raised() if a.cause.startswith("supervisor.launch-unread")]
 
 
-_FILE = "`/run/ithildin/own/launch`"
+_FILE = "the last run of the step that writes the supervisor's launch file"
 
 
 @pytest.mark.parametrize(
     ("cause", "why", "step"),
     [
         ("unread", "could not read the group's scaling activities", "ReadWhyItsGroupLaunchedIt"),
-        ("unfound", "name no launch of it", "scaling activities and look for this VM's launch"),
+        ("unfound", "name no launch of it", f"look for the launch of {_instance('boot-a')}"),
         ("missing", "no launch file was handed to the supervisor", _FILE),
         ("unreadable", "its launch file could not be read", _FILE),
         ("sideways", "a cause this release does not know", _FILE),
