@@ -65,9 +65,10 @@ the judging of every later decision until it leaves flight.
    `write_halts`, at the decision's time, so a run that crashes before its
    record reuses the unreleased key rather than raising a second firing. Then it
    pages each strategy under a cause of its own, naming it, the decision and
-   why. For its positions and its working orders that add to a position, which
-   a person cancels until #306 does, the page sends the reader to the broker's
-   site and names none of them.
+   why, with no order named, though the halt names each. For its positions and
+   its working orders that add to a position, which a person cancels before
+   today's cancel cutoff until #306 does, the page sends the reader to the
+   broker's site and to `ithildin halt explain`, and names none of them.
 3. It judges each request once. The position moves past every entry it judged,
    matched or not, so a halt a person cleared is never raised again for the
    same request.
@@ -120,12 +121,11 @@ from ithildinruntime.core import (
     result_key,
     sha256_of,
 )
-from ithildinruntime.core.broker_step import site_step
 from ithildinruntime.journal import DOUBTFUL, ENDED, DecisionEntry, Journal, View
 
 from .alarms import OUTCOME_MISMATCH
 from .deadline import DAY_ORDER_WINDOW, IN_DOUBT_LIMIT, IN_FLIGHT_AFTER_CLOSE
-from .hold import who, write_halts
+from .hold import book_steps, who, write_halts
 
 __all__ = [
     "MATCH_CAUSE",
@@ -152,13 +152,19 @@ _UTC = "%Y-%m-%dT%H:%M:%SZ"
 
 @dataclass(frozen=True)
 class Unmatched:
-    """One strategy's request at one decision that has no recorded outcome, and why."""
+    """One strategy's request at one decision that has no recorded outcome, and why.
+
+    `why` names each order it is about, for the halt a person reads with
+    `ithildin halt explain`. `said` gives the same reason with no order named,
+    for the page, which leaves the platform for a third-party channel.
+    """
 
     seq: int
     run: str
     decision_at: datetime
     strategy: str
     why: str
+    said: str
 
 
 def in_flight_until(
@@ -260,12 +266,16 @@ def judge(
     )
     found = []
     for strategy in strategies:
-        why = everyone or _why(strategy, copied, planned[strategy], published or {}, view)
-        if why is not None and started is not None and strategy in daily:
+        both = (everyone, everyone) if everyone else None
+        both = both or _why(strategy, copied, planned[strategy], published or {}, view)
+        if both is None:
+            continue
+        why, said = both
+        if started is not None and strategy in daily:
             ended = started + DAY_ORDER_WINDOW
-            why = f"{why}, past its day order's window from {started:{_UTC}} to {ended:{_UTC}}"
-        if why is not None:
-            found.append(Unmatched(seq, entry.run, entry.decision_at, strategy, why))
+            window = f", past its day order's window from {started:{_UTC}} to {ended:{_UTC}}"
+            why, said = why + window, said + window
+        found.append(Unmatched(seq, entry.run, entry.decision_at, strategy, why, said))
     return len(strategies), found
 
 
@@ -303,29 +313,38 @@ def _why(
     orders: Sequence[str],
     published: Mapping[str, TargetPortfolio],
     view: View,
-) -> str | None:
-    """Why `strategy`'s request has no outcome, or `None` where it has one."""
+) -> tuple[str, str] | None:
+    """Why `strategy`'s request has no outcome, or `None` where it has one.
+
+    It gives the reason twice: naming each order, for the halt, and with no
+    order named, for the page.
+    """
     target = published.get(strategy)
     if target is None:
         if orders:
+            tail = f", and portfolio's target holds no request of {strategy}"
             return (
-                f"the decision entry planned {', '.join(orders)}, and portfolio's target holds no "
-                f"request of {strategy}"
+                f"the decision entry planned {', '.join(orders)}{tail}",
+                f"the decision entry planned {len(orders)} order(s) of {strategy}{tail}",
             )
-        return (
+        said = (
             f"the decision entry copies a target of {strategy} that portfolio's file does not hold"
         )
+        return said, said
     if copied.get(strategy) != target:
-        return f"the decision entry copies another target of {strategy} than portfolio's file holds"
+        said = f"the decision entry copies another target of {strategy} than portfolio's file holds"
+        return said, said
     for name in orders:
         order = view.orders.get(name)
         if order is None:
-            return f"the decision entry planned {name}, and no intent of it is journaled"
-        if order.state not in ENDED:
             return (
-                f"{name} has no entry that ends it past its time in flight, and is "
-                f"{order.state.value}"
+                f"the decision entry planned {name}, and no intent of it is journaled",
+                f"the decision entry planned an order of {strategy}, and no intent of it is "
+                "journaled",
             )
+        if order.state not in ENDED:
+            tail = f"has no entry that ends it past its time in flight, and is {order.state.value}"
+            return f"{name} {tail}", f"an order of {strategy} the decision entry planned {tail}"
     return None
 
 
@@ -433,12 +452,14 @@ class Match:
         clears = view.clears
         for strategy, ones in sorted(by.items()):
             first = ones[0]
-            why = "; ".join(one.why for one in ones)
-            reason = (
+            found = (
                 f"the outcome match found no recorded outcome for {strategy}'s request at the "
                 f"decision of {first.decision_at.isoformat()} in run {first.run}, entry "
-                f"{first.seq}: {why}"
+                f"{first.seq}"
             )
+            # The halt names each order, for `ithildin halt explain`, and the page names none.
+            reason = f"{found}: {'; '.join(one.why for one in ones)}"
+            said = f"{found}: {'; '.join(one.said for one in ones)}"
             write_halts(
                 self._storage,
                 self._account,
@@ -453,26 +474,12 @@ class Match:
             # Scoped by strategy, so a pager holds no strategy's page as a repeat of another's,
             # while a fault that repeats at every decision pages each strategy at the pager's
             # interval rather than once a decision. The first page's halt already holds it.
-            held = _held(strategy, self._mode)
+            held = book_steps(self._mode, strategy, self._today, self._sessions)
             self._alarm(
                 OUTCOME_MISMATCH,
-                f"{self._deployment}: {reason}. A halt holds {strategy}, so it sends no new "
+                f"{self._deployment}: {said}. A halt holds {strategy}, so it sends no new "
                 f"order, and each strategy no mismatch halts trades on. {held}. "
                 f"{who(self._mode)}, with `ithildin halt clear` once the cause is found, and "
                 "`ithildin halt explain` names the halt",
                 strategy,
             )
-
-
-def _held(strategy: str, mode: Mode) -> str:
-    """The page's step for `strategy`'s positions and its working orders that add to one.
-
-    It names no position, quantity or order, because a page leaves the platform
-    for a third-party channel. On shadow, whose simulated broker has no site, it
-    says so in place of the step.
-    """
-    return site_step(
-        mode,
-        f"Confirm each position of {strategy} at the broker's site, and cancel there each "
-        "working order of it that adds to a position",
-    )

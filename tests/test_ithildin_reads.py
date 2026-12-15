@@ -59,6 +59,7 @@ from ithildinruntime.journal import (
     ClearEntry,
     IntentEntry,
     Journal,
+    RowCancelEntry,
     StopClearedEntry,
     StopFiredEntry,
     StopStoredEntry,
@@ -500,6 +501,141 @@ def test_halt_explain_reads_an_absent_leases_halt_and_a_strategy_halt() -> None:
     _, out, _ = run(store, "halt", "explain", "--account", NAME, STRATEGY_HALT)
     assert out[0].startswith(f"halt {STRATEGY_HALT}: stored at {key}")
     assert "field reason: unclean" in out and "field run: 2026-12-01" in out
+
+
+def _strategy_halt(store: Memory) -> None:
+    """A strategy halt of the hold after a run with no stop, which `halt explain` shows."""
+    stopped = StrategyHalt(1, NAME, "drill_rest", "unclean_stop", "unclean", RUN, NOW)
+    put(
+        store,
+        f"accounts/{NAME}/strategies/{STRATEGY_HALT.replace('/', '/halts/')}.json",
+        encode(stopped),
+    )
+
+
+def _whole_book(journal: Journal) -> list:
+    """A position, a working order, a cancel not settled, an order in doubt and a row's cancel."""
+    held, working, cancelling, doubtful = (planned(n, n + 3) for n in (1, 2, 3, 4))
+    for made in (read(), decision(held, working, cancelling, doubtful)):
+        add(journal, made)
+    for state, order, broker in (
+        ("Filled", held, "bk-41"),
+        ("Acknowledged", working, "bk-42"),
+        ("CancelSent", cancelling, "bk-43"),
+        ("InDoubt", doubtful, "bk-44"),
+    ):
+        for made in route(state, order, broker=broker):
+            add(journal, made)
+    add(journal, RowCancelEntry("x9", None, 2, 1, 2))
+    return [held, working, cancelling, doubtful]
+
+
+def _book_lines(prefix: str, orders: list) -> list[str]:
+    """What `halt explain` says of `_whole_book`'s book, each line after `prefix`."""
+    held, working, cancelling, doubtful = orders
+    return [
+        f"{prefix}book: open positions: {held.strategy} GLD +4",
+        f"{prefix}book: working orders: {working.strategy} {working.client_order_id} (the "
+        "broker's bk-42)",
+        f"{prefix}book: orders with a cancel sent and not settled: {cancelling.strategy} "
+        f"{cancelling.client_order_id} (the broker's bk-43); the broker's x9, cancelled by its id",
+        f"{prefix}book: orders in doubt: {doubtful.strategy} {doubtful.client_order_id} (no "
+        "broker id journaled)",
+        f"{prefix}book: the journal's, so compare each position and order at the broker's site "
+        "with it",
+    ]
+
+
+def test_bare_halt_explain_prints_the_book_where_a_strategy_halt_stands() -> None:
+    """#745: a page names no book, so the command a person runs on the laptop lists it."""
+    store, journal = base()
+    orders = _whole_book(journal)
+    _strategy_halt(store)
+    code, out, _ = run(store, "halt", "explain")
+    assert code == ithildin.DONE
+    assert lines_of(out, "book: ") == _book_lines(f"{NAME} ", orders)
+    # The book follows the halts, and the closing line stays last.
+    assert out.index(lines_of(out, "open halt ")[-1]) < out.index(lines_of(out, "book: ")[0])
+    assert out[-1] == END
+
+
+def test_halt_explain_of_a_strategy_halt_prints_the_book() -> None:
+    store, journal = base()
+    orders = _whole_book(journal)
+    _strategy_halt(store)
+    code, out, _ = run(store, "halt", "explain", "--account", NAME, STRATEGY_HALT)
+    assert code == ithildin.DONE
+    assert out[-5:] == _book_lines("", orders)
+
+
+def test_halt_explain_of_a_strategy_halt_on_an_empty_journal_says_none_of_each() -> None:
+    store, _ = base()
+    _strategy_halt(store)
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, STRATEGY_HALT)
+    for what in (
+        "open positions",
+        "working orders",
+        "orders with a cancel sent and not settled",
+        "orders in doubt",
+    ):
+        assert f"book: {what}: none" in out, what
+
+
+def test_halt_explain_lists_no_position_a_later_fill_closed() -> None:
+    store, journal = base()
+    bought, sold = planned(1, 4), planned(2, -4)
+    for made in (read(), decision(bought, sold)):
+        add(journal, made)
+    for order, broker in ((bought, "bk-1"), (sold, "bk-2")):
+        for made in route("Filled", order, broker=broker):
+            add(journal, made)
+    _strategy_halt(store)
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, STRATEGY_HALT)
+    assert "book: open positions: none" in out
+
+
+def test_halt_explain_on_a_journal_with_no_entry_says_the_account_holds_nothing() -> None:
+    store = Memory()
+    put(store, release_pin_key(), json.dumps({"digest": DIGEST}).encode())
+    _strategy_halt(store)
+    _, out, _ = run(store, "halt", "explain")
+    assert lines_of(out, "book: ") == [
+        f"{NAME} book: none, since the journal holds no entry, so the account never traded"
+    ]
+
+
+def test_halt_explain_says_a_book_an_unmatched_entry_stops_and_lists_that_entry() -> None:
+    store, journal = base()
+    _strategy_halt(store)
+    add(journal, read())
+    seq = add(journal, unmatched_record(broker_record("r1", "5000"), read=2))
+    code, out, _ = run(store, "halt", "explain")
+    assert code == ithildin.DONE
+    assert lines_of(out, f"open halt {seq}: an unmatched record r1")
+    (said,) = lines_of(out, "book: ")
+    assert said.startswith(f"{NAME} book: cannot be built from the journal: journal {NAME}: ")
+    assert said.endswith("Confirm each position and order at the broker's site")
+
+
+def test_halt_explain_prints_no_book_for_an_account_halt_alone() -> None:
+    store, journal = base()
+    _whole_book(journal)
+    hold(store)
+    _, out, _ = run(store, "halt", "explain")
+    assert lines_of(out, "book: ") == []
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, HALT)
+    assert not [line for line in out if line.startswith("book: ")]
+
+
+def test_halt_explain_with_the_journal_unread_says_the_book_is_not_known() -> None:
+    store, _ = base()
+    _strategy_halt(store)
+    put(store, journal_entry_key(NAME, 2), b"not json")
+    _, out, _ = run(store, "halt", "explain")
+    assert lines_of(out, "book: ") == [
+        f"{NAME} book: not known, since the journal could not be read. Confirm each position and "
+        "order at the broker's site"
+    ]
 
 
 def test_halt_explain_names_the_clear_that_released_a_halt() -> None:

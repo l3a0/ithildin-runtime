@@ -114,7 +114,7 @@ from ithildinruntime.runtime.supervisor.deadline import (
     STOP_AFTER_CLOSE,
     past_deadline,
 )
-from ithildinruntime.runtime.supervisor.hold import BOOK_STEPS, CAUSE, COMPONENT
+from ithildinruntime.runtime.supervisor.hold import CAUSE, COMPARE_STEP, COMPONENT, book_steps
 from ithildinruntime.runtime.supervisor.marks import Marks
 from tests.support.journals import (
     ACCOUNT,
@@ -1583,7 +1583,7 @@ def test_a_previous_run_with_no_stop_holds_every_strategy_and_journals_one_pause
     )
     (alarm,) = world.alarms()
     assert "2026-10-01 ended uncleanly: it stored no stop" in alarm
-    assert BOOK_STEPS in alarm and "GLD" not in alarm
+    assert COMPARE_STEP in alarm and "GLD" not in alarm
     assert "The operator clears it" in alarm
     (raised,) = world.raised()
     assert (raised.cause, raised.clears) == (
@@ -1657,13 +1657,17 @@ def test_the_hold_page_names_no_position_quantity_or_order(world: World) -> None
     _names_no_book(hold, orders)
     assert f"so {CHAN} stays held and sends no new order" in hold
     for step in (
-        "Confirm each position and working order at the broker's site",
-        "Cancel each working order of a held strategy that adds to a position at the broker's site",
+        "Compare each position and working order at the broker's site with what "
+        "`ithildin halt explain` lists",
         "confirm there each order with a cancel sent and each order in doubt",
-        "An order to cancel goes out at the broker by 19:50 UTC today",
+        f"Before 19:50 UTC today, the cancel cutoff, cancel at the broker's site each working "
+        f"order of {CHAN} that adds to a position, since nothing on the platform cancels it",
+        "`ithildin halt explain` lists them with their broker ids",
         "The operator clears it, after confirming each position at the broker",
     ):
         assert step in hold, step
+    # The cutoff is when the closing auction stops taking cancels, and nothing sends one then.
+    assert "An order to cancel goes out" not in hold
 
 
 def test_the_hold_page_on_shadow_says_its_broker_has_no_site(world: World) -> None:
@@ -1671,7 +1675,18 @@ def test_the_hold_page_on_shadow_says_its_broker_has_no_site(world: World) -> No
     world.supervisor(mode=Mode.SHADOW).run(TODAY)
     (hold, *_) = [a for a in world.alarms() if "stays held" in a]
     _names_no_book(hold, orders)
-    assert NO_SITE[0].upper() + NO_SITE[1:] in hold and BOOK_STEPS not in hold
+    assert NO_SITE[0].upper() + NO_SITE[1:] in hold and COMPARE_STEP not in hold
+    # Shadow has no site to cancel at, so the page gives no time to cancel by.
+    assert "19:50" not in hold and "cancel cutoff" not in hold
+
+
+def test_the_hold_page_on_a_day_with_no_session_cancels_before_the_next_opens() -> None:
+    steps = book_steps(Mode.PAPER, CHAN, HOLIDAY, SESSIONS)
+    assert steps.startswith(COMPARE_STEP)
+    assert (
+        f"2026-11-26 has no session, so nothing trades today. Before the next session opens, "
+        f"cancel at the broker's site each working order of {CHAN} that adds to a position"
+    ) in steps
 
 
 def test_a_working_adding_order_is_not_named_and_nothing_new_is_sent(world: World) -> None:
@@ -1684,8 +1699,8 @@ def test_a_working_adding_order_is_not_named_and_nothing_new_is_sent(world: Worl
     world.supervisor().run(TODAY)
     (alarm,) = world.alarms()
     assert order.client_order_id not in alarm and "bk-7" not in alarm
-    assert BOOK_STEPS in alarm
-    assert "by 19:50 UTC today" in alarm
+    assert COMPARE_STEP in alarm
+    assert "Before 19:50 UTC today, the cancel cutoff" in alarm
     assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call(), dict) is not None
 
 
@@ -1879,9 +1894,8 @@ def test_a_machine_changed_mid_session_pages_and_holds_nothing(world: World) -> 
     ]
     for step in steps:
         assert step in page, step
-    # When an order to cancel goes out follows the steps, and the page names no book.
-    cutoff = page.index("An order to cancel goes out at the broker by 19:50 UTC today")
-    assert all(page.index(step) < cutoff for step in steps)
+    # No step of the page cancels, so it gives no time to cancel by, and it names no book.
+    assert "19:50" not in page and "An order to cancel" not in page
     assert "Open positions" not in page and "Working orders" not in page
     (raised,) = [a for a in world.raised() if a.cause.startswith("supervisor.machine-changed")]
     assert raised.cause == f"supervisor.machine-changed:{DEPLOYMENT}"
@@ -1916,7 +1930,18 @@ def test_a_machine_changed_page_names_no_position_quantity_or_order(world: World
     (page,) = _changed_pages(world)
     _names_no_book(page, orders)
     assert "Confirm each position and working order at the broker's site" in page
-    assert "An order to cancel goes out at the broker by 19:50 UTC today" in page
+    assert "19:50" not in page
+
+
+def test_a_machine_changed_on_shadow_gives_no_step_at_a_broker(world: World) -> None:
+    """Shadow's simulated broker has no site, so the page's step there is `NO_SITE`."""
+    world.opened()
+    world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(_plan(TODAY)))
+    _start_on(world, "boot-old")
+    world.supervisor(mode=Mode.SHADOW, boot="boot-new").run(TODAY)
+    (page,) = _changed_pages(world)
+    assert NO_SITE[0].upper() + NO_SITE[1:] in page
+    assert "Confirm each position" not in page
 
 
 def test_a_journal_that_cannot_be_read_holds_every_strategy_and_starts_nothing(
@@ -3752,7 +3777,7 @@ def test_an_early_close_waits_for_the_full_days_ping_after_its_decision(world: W
     assert world.timer.at >= HALF_PING + STOP_AFTER_CLOSE
 
 
-def test_a_machine_changed_on_a_holiday_pages_that_nothing_trades(world: World) -> None:
+def test_a_machine_changed_on_a_holiday_pages_and_gives_no_time_to_cancel(world: World) -> None:
     world.opened()
     run = HOLIDAY.isoformat()
     holiday = Plan(PLAN_FORMAT, DEPLOYMENT, run, Mode.PAPER, RELEASE, (), (HOLIDAY_PING,))
@@ -3764,7 +3789,7 @@ def test_a_machine_changed_on_a_holiday_pages_that_nothing_trades(world: World) 
     assert outcome.code == EXIT_STOPPED, outcome.line
     assert world.pauses() == [] and world.held() == []
     (page,) = _changed_pages(world)
-    assert "2026-11-26 has no session, so nothing trades today" in page
+    assert "has no session" not in page and "next session opens" not in page
 
 
 def test_a_hold_that_cannot_finish_on_a_holiday_holds_at_its_midnight(

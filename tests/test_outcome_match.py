@@ -59,6 +59,7 @@ from ithildinruntime.runtime.supervisor.deadline import (
     IN_DOUBT_LIMIT,
     IN_FLIGHT_AFTER_CLOSE,
 )
+from ithildinruntime.runtime.supervisor.hold import COMPARE_STEP
 from ithildinruntime.runtime.supervisor.match import (
     MATCH_CAUSE,
     RETIRING,
@@ -423,8 +424,8 @@ def test_a_strategy_whose_orders_are_all_on_the_close_names_no_window(case: Case
     case.at = CLOSE + IN_FLIGHT_AFTER_CLOSE
     case.match().run()
     reasons = {alarm.reason for alarm in case.raised}
-    (on_close,) = (reason for reason in reasons if close.client_order_id in reason)
-    (daily,) = (reason for reason in reasons if day.client_order_id in reason)
+    (on_close,) = (reason for reason in reasons if f"for {OTHER}'s request" in reason)
+    (daily,) = (reason for reason in reasons if f"for {CHAN}'s request" in reason)
     assert "day order's window" in daily and "day order's window" not in on_close
 
 
@@ -571,6 +572,15 @@ def test_an_order_that_ended_and_a_change_with_no_order_each_match(case: Case) -
     assert record.retiring == RETIRING and RETIRING.startswith("nothing: no strategy")
 
 
+def _cancel_step(strategy: str) -> str:
+    """The page's step to cancel `strategy`'s adding orders by today's cancel cutoff, 19:50 UTC."""
+    return (
+        f"Before 19:50 UTC today, the cancel cutoff, cancel at the broker's site each working "
+        f"order of {strategy} that adds to a position, since nothing on the platform cancels it. "
+        "`ithildin halt explain` lists them with their broker ids"
+    )
+
+
 # What does not match, each halting that strategy and paging
 
 
@@ -590,10 +600,16 @@ def test_a_dropped_outcome_halts_that_strategy_alone_and_pages(case: Case) -> No
     assert case.halts(OTHER) == []
     [page] = case.raised
     assert page.row == OUTCOME_MISMATCH.row and page.section == OUTCOME_MISMATCH.section
-    for said in (CHAN, AT.isoformat(), f"entry {DECIDED}", dropped.client_order_id):
+    for said in (CHAN, AT.isoformat(), f"entry {DECIDED}"):
         assert said in page.reason
+    # The page names no order, and the halt that `ithildin halt explain` shows names each.
+    assert dropped.client_order_id not in page.reason and dropped.client_order_id in halt.reason
+    assert (
+        f"an order of {CHAN} the decision entry planned has no entry that ends it past its time "
+        "in flight, and is Acknowledged"
+    ) in page.reason
     assert "each strategy no mismatch halts trades on" in page.reason
-    assert "cancel there each working order of it that adds to a position" in page.reason
+    assert _cancel_step(CHAN) in page.reason
     assert "the broker's b1" not in page.reason
     assert "The operator clears it" in page.reason
     [record] = case.records()
@@ -613,16 +629,14 @@ def test_a_mismatchs_page_names_no_site_on_shadow_for_the_working_orders(
     case.at = AT + timedelta(hours=1)
     case.match(mode=mode).run()
     [page] = case.raised
-    step = (
-        f"Confirm each position of {CHAN} at the broker's site, and cancel there each working "
-        "order of it that adds to a position"
-    )
     assert "the broker's b1" not in page.reason
     if mode is Mode.SHADOW:
         assert NO_SITE[0].upper() + NO_SITE[1:] in page.reason
-        assert step not in page.reason
+        assert COMPARE_STEP not in page.reason
+        # No site to cancel at, so no time to cancel by.
+        assert "cancel cutoff" not in page.reason
     else:
-        assert step in page.reason
+        assert COMPARE_STEP in page.reason and _cancel_step(CHAN) in page.reason
         assert NO_SITE[1:] not in page.reason
 
 
@@ -730,15 +744,27 @@ def test_an_order_whose_strategy_portfolio_names_no_target_halts_it(case: Case) 
     case.decide(untraced, ref=case.publish(_target()))
     case.route("Filled", untraced)
     case.match().run()
-    assert len(case.halts(OTHER)) == 1 and case.halts() == []
-    assert "holds no request of other-one.2" in case.raised[0].reason
+    [halt] = case.halts(OTHER)
+    assert case.halts() == []
+    [page] = case.raised
+    assert "holds no request of other-one.2" in page.reason
+    # #745: the page counts the orders, and the halt names each.
+    assert f"the decision entry planned 1 order(s) of {OTHER}" in page.reason
+    assert untraced.client_order_id not in page.reason
+    assert f"the decision entry planned {untraced.client_order_id}" in halt.reason
 
 
 def test_an_order_with_no_intent_journaled_is_unmatched(case: Case) -> None:
-    case.decide(planned(1, 5), ref=case.publish())
+    order = planned(1, 5)
+    case.decide(order, ref=case.publish())
     case.match().run()
-    assert len(case.halts()) == 1
-    assert "no intent of it is journaled" in case.raised[0].reason
+    [halt] = case.halts()
+    [page] = case.raised
+    assert "no intent of it is journaled" in page.reason
+    # #745: the page names no order, and the halt names it.
+    assert f"the decision entry planned an order of {CHAN}, and no intent" in page.reason
+    assert order.client_order_id not in page.reason
+    assert f"the decision entry planned {order.client_order_id}, and no intent" in halt.reason
 
 
 def test_a_second_end_entry_never_reaches_the_match_since_the_fold_refuses_it(case: Case) -> None:
@@ -818,10 +844,7 @@ def test_the_page_names_no_position_quantity_or_order() -> None:
         assert order.client_order_id not in page.reason, page.reason
     for old in ("Open positions", "Working orders", "+4", "+5"):
         assert old not in page.reason, old
-    assert (
-        f"Confirm each position of {CHAN} at the broker's site, and cancel there each working "
-        "order of it that adds to a position"
-    ) in page.reason
+    assert COMPARE_STEP in page.reason and _cancel_step(CHAN) in page.reason
 
 
 def test_a_run_adds_up_what_it_judged_across_decisions(case: Case) -> None:

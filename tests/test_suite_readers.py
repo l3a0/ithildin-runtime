@@ -61,7 +61,7 @@ def test_the_unclean_holds_page_names_no_suite_runs_share(world: World) -> None:
     (alarm,) = world.alarms()
     assert "ended uncleanly" in alarm
     assert "GLD" not in alarm and "+1" not in alarm and order.client_order_id not in alarm
-    assert "Confirm each position and working order at the broker's site" in alarm
+    assert "Compare each position and working order at the broker's site" in alarm
 
 
 def test_a_suite_runs_working_order_holds_no_strategy_named_suite(world: World) -> None:

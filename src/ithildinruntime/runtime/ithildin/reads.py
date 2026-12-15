@@ -32,6 +32,16 @@ incident, when the store itself may be failing. Five rules follow.
    `--account` names one, so each line starts with the account's name. An
    alarm's second line is the bare command, `core.EXPLAIN`, and a page names
    no account, so the bare command must answer on its own.
+
+`halt explain` also prints the journal's book wherever it shows a strategy
+halt, with no id or with that halt's id. A page names no position, quantity or
+order, since it leaves the platform for a third-party channel, so the page
+tells a person to compare the broker's site with this list. The command runs
+on the owner's laptop through the owner's own AWS session, so the book never
+leaves the account's store but to that person. It lists each open position by
+strategy and instrument with its quantity, then each working order, each order
+with a cancel sent and not settled, each cancel by the broker's id not settled,
+and each order in doubt, with its client and broker order ids.
 """
 
 from __future__ import annotations
@@ -57,6 +67,7 @@ from ithildinruntime.core import (
     Heartbeat,
     Lease,
     OpenFiring,
+    OrderState,
     ReleaseTest,
     RunHalt,
     StopState,
@@ -92,6 +103,7 @@ from ithildinruntime.core import (
     wait_halt_key,
 )
 from ithildinruntime.journal import (
+    DOUBTFUL,
     ClearEntry,
     Journal,
     StopClearedEntry,
@@ -287,7 +299,10 @@ def halt_explain(
     if given is None:
         # The bare command an alarm's second line names, so each line names its account.
         read = _Reader(store, lambda text: say(f"{account.name} {text}"))
-        _firings(read, account, _journal(read, account), now)
+        view = _journal(read, account)
+        found = _firings(read, account, view, now)
+        if any(f.firing is not None and "/" in f.firing for f in found or ()):
+            _book(read, view)
         runs = _recent_runs(read, account, now)
         if not isinstance(runs, _Unread):
             for run, keys in sorted(runs.items()):
@@ -1233,6 +1248,70 @@ def _halt(read: _Reader, account: Account, view: View | None, firing: str, now: 
     if isinstance(halt, dict):
         _halt_record(read, halt)
     _released(read, account, view, firing)
+    if slash:
+        _book(read, view)
+
+
+def _book(read: _Reader, view: View | None) -> None:
+    """Say the journal's book for a strategy halt: each position and each order not ended.
+
+    It reads the whole account's book, so a contract-suite run's position is
+    named under `suite`. A page names none of it, and tells a person to compare
+    the broker's site with these lines.
+    """
+    if view is None:
+        read.say(
+            "book: not known, since the journal could not be read. Confirm each position and "
+            "order at the broker's site"
+        )
+        return
+    if view.through.seq == 0:
+        read.say("book: none, since the journal holds no entry, so the account never traded")
+        return
+    try:
+        book = view.account_book
+    except Halt as halt:
+        # An unmatched entry or a fill in dispute, which the lines above list as a halt, so the
+        # exit code stays what the reads made it.
+        read.say(
+            f"book: cannot be built from the journal: {halt.reason}. Confirm each position and "
+            "order at the broker's site"
+        )
+        return
+    # The book drops a position that nets to zero, so each one listed is open.
+    positions = [
+        f"{strategy} {instrument} {qty:+f}"
+        for strategy, held in sorted(book.positions_by_strategy.items())
+        for instrument, qty in sorted(held.items())
+    ]
+
+    def named(order) -> str:
+        broker = order.broker_order_id
+        shown = f"the broker's {broker}" if broker is not None else "no broker id journaled"
+        return f"{order.intent.strategy} {order.intent.client_order_id} ({shown})"
+
+    live = sorted(view.live.values(), key=lambda o: o.intent.client_order_id)
+    working = [
+        named(o)
+        for o in live
+        if o.state not in DOUBTFUL
+        and o.state is not OrderState.CANCEL_SENT
+        and o.broker_order_id is not None
+    ]
+    # A cancel sent and not settled may yet leave the order working, so it is named apart.
+    pending = [named(o) for o in live if o.state is OrderState.CANCEL_SENT] + [
+        f"the broker's {row.entry.broker_order_id}, cancelled by its id"
+        for row in view.pending_rows
+    ]
+    doubtful = [named(o) for o in live if o.state in DOUBTFUL]
+    for what, listed in (
+        ("open positions", positions),
+        ("working orders", working),
+        ("orders with a cancel sent and not settled", pending),
+        ("orders in doubt", doubtful),
+    ):
+        read.say(f"book: {what}: {'; '.join(listed) or 'none'}")
+    read.say("book: the journal's, so compare each position and order at the broker's site with it")
 
 
 def _entry(read: _Reader, account: Account, view: View | None, seq: int, now: datetime) -> None:
