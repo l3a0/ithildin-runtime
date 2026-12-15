@@ -2467,11 +2467,14 @@ Five rules keep a day of decisions safe.
       the price. The first two read a quote as well as a bar.
       1. The contradiction rule flags a price at or below zero, a high below the open, close or low, or a quote's ask below its bid. No real
          trade produces one, so that decision halts. A quote's flag adds no halt of its own, because [the judge of a quote](architecture/03-context-and-scope.md#how-a-quote-is-judged) halts on the same prices, and that halt holds the account until a person clears it, as [A fill is measured from the decision](#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) says. A bar's halt holds
-         no shadow or paper account itself, so the next decision runs on its own and halts
-         again while the bar stays in its lookback. It leaves the send stage no snapshot to
+         no shadow or paper account itself. It leaves the send stage no snapshot to
          read the day's loss from, though, so each such decision of an account that has sent
-         an order holds the account under the cause `loss_unread` until a person clears it, as
+         an order holds the account under the cause `loss_unread` until a person clears it,
+         wherever the caps' `holding_causes` names that cause, as
          [When the stop is tested](architecture/06-runtime.md#when-the-stop-is-tested) says.
+         An account that has sent no order, or whose caps leave the cause out, holds nothing,
+         so its next decision runs on its own and halts again while the bar stays in its
+         lookback.
       2. The move rule flags a close, or a quote's midpoint against the newest close, past the written multiple of the
          lookback's standard deviation. The owner is alerted with the
          instrument, the session and both prices, and the decision trades on
@@ -2886,7 +2889,8 @@ The price is seven things.
    halt leaves the send stage no snapshot to read it from. So such a decision
    holds the account until a person clears it under the cause `loss_unread`, on
    the hold [#309](https://github.com/l3a0/ithildin-runtime/issues/309) built, unless the
-   account has never sent an order. Worst loss covers only the
+   account has never sent an order or its caps' `holding_causes` leave the cause out.
+   Worst loss covers only the
    stress move's window, so, as [for any position a halt leaves
    open](#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it), only
    the owner's act bounds it.

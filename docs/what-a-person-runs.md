@@ -535,6 +535,18 @@ The reason names the broker's time, the platform's time when it asked, how long 
 | `the read of the broker's clock was not stored` and a store's own page | The store did not take the read. Read the send stage's halt page first, which says whether a pair's other leg was already cancelled, then take the step of the row in [Alarms on storage and backups](halts-and-drills.md#alarms-on-storage-and-backups) that the store's page names. Where the journal was down too, the order may still show `Sending`, and its `abandoned` is tried again before the next send |
 | `the read of the broker's clock was not stored` with no store's page, as `is no stored read` or `keys after it are each taken` | The broker's answer is one no stored read can hold, or the decision's keys ran out. Tell the owner, and keep the halt's reason for the issue that fixes it, because the next decision may halt the same way |
 
+#### What to do about a hold on a day's loss that could not be read
+
+A hold under the cause `loss_unread` means the send stage could not compare the day's loss with the loss stop, so nothing yet says whether the stop should have fired. Clearing it without a look lets the next decision trade on a loss nobody measured. So check the loss first.
+
+1. Read the halt's reason with `ithildin halt explain`. It says why the loss could not be read, such as a data or recover halt, a caps blob with no usable `loss_stop`, or a sync that found the book may differ from the broker's.
+2. Read the account's value on the broker's own page, and compare it with the valuation of the session before, which recover stored. The difference is the day's loss.
+3. Compare that loss with the tighter of the caps blob's `loss_stop` and each strategy's `[risk]` `loss_stop`.
+4. Where the loss is past the stop, pull the kill switch with `ithildin switch pull` and leave the hold standing, because the stop would have fired.
+5. Where it is inside the stop, clear the hold with `ithildin halt clear`, naming what was read in `--reason`. Where another cause held the same decision, such as `book_differs`, clear that hold too, because each is its own firing.
+
+A cause that repeats, such as a recover halt on V or a contradicting bar still in its lookback, writes a new hold at each decision until the cause is gone, so clear once the cause has passed. [When the stop is tested](architecture/06-runtime.md#when-the-stop-is-tested) gives the reasoning.
+
 #### What to do away from a computer
 
 Away from a computer, the fallback is the runbook's: cancel at the broker's own app, and journal it with `ithildin override` once back. A page or a phone app that runs these commands waits for evidence that the command line is not enough.

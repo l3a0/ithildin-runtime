@@ -48,7 +48,10 @@ this order. docs/architecture/06-runtime.md's
       holds no plan of the decision, the stop fires with no reading, since the
       call that claimed it may have read the loss past its stop and died
       before its firing was stored, and so does a store that does not answer
-      that reading, since the latch holds a firing whose writes fail. The
+      that reading, since the latch holds a firing whose writes fail. Where an
+      input kept the loss from being read, the account also holds under
+      `loss_unread`. A journal that holds no `sending` entry fires nothing and
+      holds nothing, since that account sent no order to lose on. The
       takeover reads the loss the same way. A journal that does not answer
       halts the claim as an outage, and a settle that halts fires nothing.
 
@@ -69,8 +72,10 @@ this order. docs/architecture/06-runtime.md's
 4. Each strategy's off switch and halts. One that is off gets no order. One that
    cannot be read halts.
 5. `OrderPath.loss`, which fires the stop and halts past it with no order
-   needed. Inside its stop it halts on caps an order could not use, the whole
-   blob and its stress age, before the plan.
+   needed. A loss it cannot read halts, and holds the account under
+   `loss_unread` where the journal holds a `sending` entry. Inside its stop it
+   halts on caps an order could not use, the whole blob and its stress age,
+   before the plan.
 6. `plan_orders`, and then the `decision` entry, which names every file the plan
    was made from, before anything is asked or sent. A plan of this decision the
    journal already holds that is not this one halts, with an alarm naming both.
@@ -111,15 +116,19 @@ broker, as the claim's halt does. A reading past its stop fires the stop, as
 step 5 does, and its `stop_fired` entry names the halt. A reading inside its
 stop leaves the halt as it was, and the halt keeps its cause, so monitoring does
 not page on a halt passed on from upstream. One whose inputs halt says why, and
-names a reason it shares with the halt only once. An `Outage` and a `LeaseHeld`
-pass through with no reading. An outage during a reading fires nothing, except
-on the claim's halt of a decision the journal holds no plan of, where it fires
-with no reading as any input it cannot read does. The stop of each strategy is
-the smaller of its `[risk]` section's `loss_stop` and the caps blob's, read
-alone, so a halted risk stage, a stress field the caps hold wrongly, or a limit
-the loss never uses leaves the loss readable. A reading after a halt of the sync
-can fire and never proves the loss stayed inside its stop, because the journal's
-book is the one the sync found to differ from the broker's.
+names a reason it shares with the halt only once, and holds the account under
+`loss_unread` where the journal holds a `sending` entry, as `_held` says. An
+`Outage` and a `LeaseHeld` pass through with no reading. An outage during a
+reading fires nothing, except on the claim's halt of a decision the journal
+holds no plan of, where it fires with no reading as any input it cannot read
+does. The stop of each strategy is the smaller of its `[risk]` section's
+`loss_stop` and the caps blob's, read alone, so a halted risk stage, a stress
+field the caps hold wrongly, or a limit the loss never uses leaves the loss
+readable. A reading after a halt of the sync can fire and never proves the loss
+stayed inside its stop, because the journal's book is the one the sync found may
+differ from the broker's. So after a difference, a moved entry or an order in
+doubt, a reading inside its stop holds the account under `loss_unread` as one it
+cannot read does.
 
 A result holds a halt or an outcome, never both.
 """
@@ -800,6 +809,10 @@ class SendStage:
         outage has already paged, except under `unread`. `after` names `halted`
         in a firing's entry, and `unread` fires the stop with no reading where an
         input halts or a store does not answer, for the claim's halt with no plan.
+        A reading an input kept from the loss, and a firing with no reading on
+        such an input, hold the account under `loss_unread` where the journal holds
+        a `sending` entry. An outage holds nothing, since its store could not take
+        the hold either.
         """
         where = (self._deployment, self._run.run, at)
         return _loss_words(self._account, where, self._strategies, halted, after, report, unread)

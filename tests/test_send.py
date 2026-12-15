@@ -36,6 +36,7 @@ from ithildinruntime.core import (
     account_lease_key,
     caps_key,
     claim_key,
+    decode,
     decode_output,
     encode,
     journal_entry_key,
@@ -55,6 +56,7 @@ from ithildinruntime.execution.brokers.faults import (
     ReadFault,
 )
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
+from ithildinruntime.execution.holds import HoldBlob
 from ithildinruntime.execution.order_path import Asked, OrderPath
 from ithildinruntime.execution.send import SendStage
 from ithildinruntime.journal import (
@@ -721,6 +723,8 @@ def test_a_claim_with_no_plan_whose_loss_cannot_be_read_fires_the_stop_and_pages
     assert made.view().stop.standing.entry.reading is None
     assert f"The account is held at {held}" in result.halt.reason
     assert made.store.list(account_halts_prefix(ACCOUNT), None) == [held]
+    # The hold keeps the firing's words, so whoever clears it reads why the account stopped.
+    assert said in decode(made.store.blobs[held], HoldBlob).halt.reason
 
 
 def test_a_claim_on_a_decision_the_journal_holds_a_plan_of_fires_nothing() -> None:
