@@ -5,20 +5,20 @@ strategy, and from SHA-256 digests. `records.py` checks a header's strategy
 names and hashes by the same rules, and cannot import `keys.py`, which
 imports it. So the rules live here, once.
 
-Data's stage and its snapshot are named here because the stages that read
-them import no `data`. A worker that imported it for two names would load
-marketlake's reader and pandas with it. The alpha stage's two output files are
-named here too, because portfolio construction reads the forecast and no
-worker module imports another. So are cost's schedule, which it reads beside
-it, and the parts that begin an alpha and a cost stage's name. So are the risk
-stage and its constraints, which portfolio construction and execution read,
-execution's stages, recover's capture of the broker and the three of its
-files risk and portfolio construction read, the file the read after the close
-stores, and the portfolio stage and its two
-files, which execution reads. So is monitoring's stage, which the supervisor waits
-for. So are the daily interval a bar is filed under and
-the word a price-kind field holds where its source states nothing, which data
-writes and the gate reads.
+Data's stage, its snapshot and the sealed rows stored beside it are named here
+because the stages that read them import no `data`. A worker that imported it
+for two names would load marketlake's reader and pandas with it. The alpha
+stage's two output files are named here too, because portfolio construction
+reads the forecast and no worker module imports another. So are cost's
+schedule, which it reads beside it, and the parts that begin an alpha and a
+cost stage's name. So are the risk stage and its constraints, which portfolio
+construction and execution read, execution's stages, recover's capture of the
+broker and the three of its files risk and portfolio construction read, the
+file the read after the close stores, and the portfolio stage and its two
+files, which execution reads. So is monitoring's stage, which the supervisor
+waits for. So are the daily interval a bar is filed under and the word a
+price-kind field holds where its source states nothing, which data writes and
+the gate reads.
 """
 
 from __future__ import annotations
@@ -48,6 +48,7 @@ __all__ = [
     "RECOVER_STAGE",
     "RISK_STAGE",
     "SCHEDULE_OUTPUT",
+    "SEALED_OUTPUT",
     "SEND_STAGE",
     "SWITCH_STAGE",
     "SIGNALS_OUTPUT",
@@ -69,6 +70,9 @@ __all__ = [
 
 DATA_STAGE = "data"
 SNAPSHOT_OUTPUT = "snapshot"
+# The sealed rows of each quote a provisional snapshot used, beside the snapshot, which data's
+# command stores after the seal and monitoring's comparison reads.
+SEALED_OUTPUT = "sealed"
 ALPHA_COMPONENT = "alpha"
 FORECAST_OUTPUT = "forecast"
 SIGNALS_OUTPUT = "signals"
