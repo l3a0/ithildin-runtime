@@ -3,7 +3,9 @@
 `tests/support/faulted.py` runs the first six decisions of test 1 with one of
 four faults. Each case checks the halt on its faulted day, that no order is sent
 that day, that nothing is ever sent twice, and that trading goes on afterwards,
-and pins every decision's orders and the state each ended in.
+and pins every decision's orders and the state each ended in. A day whose loss
+cannot be read holds the account under `loss_unread`, so trading goes on once
+the owner clears that hold, which `run` journals after the day.
 
 1. A missing feed: data finds USO missing on day 2.
 2. A stale price: data finds GLD stale on day 2.
@@ -21,14 +23,24 @@ G, to the strategy's limits or to the rounding, which re-pins them.
 from __future__ import annotations
 
 import hashlib
+import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-from ithildinruntime.core import RECOVER_STAGE, SEND_STAGE, OrderState
+from ithildinruntime.core import (
+    LOSS_UNREAD,
+    RECOVER_STAGE,
+    SEND_STAGE,
+    OrderState,
+    release_key,
+    sha256_of,
+)
 from ithildinruntime.execution.brokers.faults import Faults, OrderFault, ReadFault
-from ithildinruntime.journal import Journal
+from ithildinruntime.journal import ClearEntry, Journal
 from tests.support.faulted import ACCOUNT, Day, Replay, counted
+from tests.support.journals import BY
 from tests.support.watched_broker import watch_cancels
 
 _S = OrderState
@@ -45,8 +57,35 @@ DAY_2_FIRST = "ith-chan_bollinger-20060623T200000Z-01"
 DAY_2_SECOND = "ith-chan_bollinger-20060623T200000Z-02"
 
 
-def run(replay: Replay, **on: dict) -> list[Day]:
-    return [replay.decide(n, **on.get(str(n), {})) for n in range(DAYS)]
+def run(replay: Replay, cleared: list[str] | None = None, **on: dict) -> list[Day]:
+    """Each decision in turn. A person clears each `loss_unread` hold after its day, into `cleared`.
+
+    A day whose loss cannot be read holds the account until a person clears it, so the next
+    day trades only after that clear.
+    """
+    days = []
+    for n in range(DAYS):
+        day = replay.decide(n, **on.get(str(n), {}))
+        days.append(day)
+        if cleared is not None:
+            cleared.extend(_clear_loss_holds(replay, day, cleared))
+    return days
+
+
+def _clear_loss_holds(replay: Replay, day: Day, done: list[str]) -> list[str]:
+    """Clear each `loss_unread` firing the journal holds that no earlier call cleared.
+
+    These caps hold every cause as live's do, so the clear names the owner's release blob.
+    """
+    journal = Journal(replay.store, ACCOUNT, "e" * 32)
+    firings = [f for f in journal.view().holds if f"-{LOSS_UNREAD}-" in f and f not in done]
+    for firing in firings:
+        data = json.dumps({"account": ACCOUNT, "firing": firing}).encode()
+        sha = sha256_of(data)
+        replay.store.create(release_key(ACCOUNT, sha), data, sha)
+        record = ClearEntry(firing, sha, "the owner judged the day's loss inside its stop", BY)
+        journal.record(journal.view(), record, day.at + timedelta(hours=1))
+    return firings
 
 
 def pinned(replay: Replay, days: list[Day]) -> str:
@@ -94,9 +133,12 @@ def test_2_a_day_data_halts_sends_no_order_and_the_next_day_trades(
 ) -> None:
     replay = Replay(every_session, tmp_path)
     counted(monkeypatch, replay)
-    days = run(replay, **{"2": {"data": fault}})
+    cleared: list[str] = []
+    days = run(replay, cleared, **{"2": {"data": fault}})
     faulted = days[2]
     assert sorted(faulted.halts) == sorted(UPSTREAM)
+    # With no snapshot the day's loss cannot be read, so the account holds until a person clears.
+    assert cleared == [f"execution-{LOSS_UNREAD}-20060623T200000Z-1"]
     assert all(said in reason for reason in faulted.halts.values())
     # No plan is journaled, so nothing is sent.
     assert faulted.sent == ()
@@ -116,7 +158,8 @@ def test_2_an_ack_withheld_across_two_decisions_is_found_and_never_sent_again(
     replay = Replay(every_session, tmp_path, faults)
     counted(monkeypatch, replay)
     cancels = watch_cancels(monkeypatch)
-    days = run(replay)
+    cleared: list[str] = []
+    days = run(replay, cleared)
     # No leg was accepted when the stage halted, so it settles nothing and cancels nothing.
     assert cancels == []
     # Day 2: the broker took the first order and its answer was lost, so its partner is not sent.
@@ -130,6 +173,8 @@ def test_2_an_ack_withheld_across_two_decisions_is_found_and_never_sent_again(
         "failed with TimeoutError, so nothing settles it"
     ) in days[3].halts[RECOVER_STAGE]
     assert days[3].sent == ()
+    # Recover halted, so the day's loss could not be read, and a person cleared the hold.
+    assert cleared == [f"execution-{LOSS_UNREAD}-20060626T200000Z-1"]
     # Day 4: the list is read whole, the order is looked up by the broker's id, and it filled.
     assert days[4].halts == {} and days[5].halts == {}
     assert ended(replay, DAY_2_FIRST, DAY_2_SECOND) == [_S.FILLED, _S.ABANDONED]

@@ -2470,7 +2470,7 @@ Five rules keep a day of decisions safe.
          no shadow or paper account itself. It leaves the send stage no snapshot to
          read the day's loss from, though, so each such decision of an account that has sent
          an order holds the account under the cause `loss_unread` until a person clears it,
-         wherever the caps' `holding_causes` names that cause, as
+         wherever the caps hold that cause, as
          [When the stop is tested](architecture/06-runtime.md#when-the-stop-is-tested) says.
          An account that has sent no order, or whose caps leave the cause out, holds nothing,
          so its next decision runs on its own and halts again while the bar stays in its
@@ -2889,7 +2889,7 @@ The price is seven things.
    halt leaves the send stage no snapshot to read it from. So such a decision
    holds the account until a person clears it under the cause `loss_unread`, on
    the hold [#309](https://github.com/l3a0/ithildin-runtime/issues/309) built, unless the
-   account has never sent an order or its caps' `holding_causes` leave the cause out.
+   account has never sent an order, or its caps set `release_needs_blob` to `false` and list `holding_causes` without it.
    Worst loss covers only the
    stress move's window, so, as [for any position a halt leaves
    open](#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it), only
