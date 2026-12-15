@@ -75,6 +75,15 @@ def base_problems(dockerfile: str, release: str) -> list[str]:
     stages = re.findall(r"^FROM\s+(\S+)\s+AS\s+runtime\s*$", dockerfile, re.MULTILINE)
     if len(stages) != 1:
         return [f"Dockerfile has {len(stages)} `runtime` stages"]
+    # A stage built on an earlier stage, such as `installed`, has that stage's base.
+    named = dict(
+        (name, base)
+        for base, name in re.findall(r"^FROM\s+(\S+)\s+AS\s+(\S+)\s*$", dockerfile, re.MULTILINE)
+    )
+    seen = {"runtime"}
+    while stages[0] in named and stages[0] not in seen:
+        seen.add(stages[0])
+        stages[0] = named[stages[0]]
     if not re.fullmatch(rf"ubuntu:{re.escape(release)}@sha256:[0-9a-f]{{64}}", stages[0]):
         return [f"the runtime stage's base is {stages[0]}, not ubuntu:{release} by digest"]
     return []
@@ -197,6 +206,14 @@ def test_a_base_of_another_release_or_without_a_digest_fails(line, said) -> None
 def test_a_base_of_the_release_by_digest_passes() -> None:
     line = "FROM ubuntu:24.04@sha256:" + "0" * 64 + " AS runtime"
     assert base_problems(f"{line}\nFROM runtime AS test\n", "24.04") == []
+
+
+def test_a_runtime_built_on_an_earlier_stage_takes_that_stages_base() -> None:
+    line = "FROM ubuntu:{}@sha256:" + "0" * 64 + " AS installed\nFROM installed AS layer\n"
+    tail = "FROM installed AS runtime\nFROM runtime AS test\n"
+    assert base_problems(line.format("24.04") + tail, "24.04") == []
+    (found,) = base_problems(line.format("26.04") + tail, "24.04")
+    assert "not ubuntu:24.04" in found
 
 
 @pytest.mark.parametrize(

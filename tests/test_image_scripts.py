@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 import re
 import tomllib
 from pathlib import Path
@@ -72,7 +73,68 @@ def image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(check, "_importable", lambda name: False)
     monkeypatch.setattr(check, "_os_release", lambda: _os_release("26.04"))
     monkeypatch.setattr(check, "_journalctl", lambda: "systemd 259 (259.9-0ubuntu0.1)\n")
+    layer = tmp_path / "layer"
+    (layer / "systemd").mkdir(parents=True)
+    layer.chmod(0o755)
+    (layer / "systemd").chmod(0o755)
+    for name, text in _LAYER.items():
+        (layer / name).write_text(text, encoding="utf-8")
+        (layer / name).chmod(0o644)
+    monkeypatch.setattr(check, "LAYER", layer)
+    monkeypatch.setattr(check, "LAYER_OWNER", (os.getuid(), os.getgid()))
+    monkeypatch.setattr(check, "_release_files", lambda: dict(_LAYER))
     return check, site, expected, entries
+
+
+# A stand-in for what the package writes as the release's layer.
+_LAYER = {"layer.toml": "version = 1\n", "systemd/ithildin-supervisor.service": "[Unit]\n"}
+
+
+def test_the_image_check_compares_the_layer_with_what_the_package_writes() -> None:
+    """The real comparison reads runtime/units.py's own release_files, not a copy of them."""
+    from ithildinruntime.runtime import units
+
+    check = _script("image_check")
+    assert check._release_files() == units.release_files()
+    assert str(check.LAYER) == units.LAYER
+    assert check.LAYER_OWNER == (0, 0)
+
+
+def _linked_layer(check, layer: Path) -> None:
+    """The layer's folder is a link to a good copy, which the check refuses."""
+    real = layer.parent / "real-layer"
+    layer.rename(real)
+    layer.symlink_to(real)
+
+
+@pytest.mark.parametrize(
+    ("defect", "said"),
+    [
+        (lambda c, layer: (layer / "layer.toml").write_text("version = 2\n"), "differs"),
+        (lambda c, layer: (layer / "layer.toml").unlink(), "differs"),
+        (lambda c, layer: (layer / "extra").write_text(""), "differs"),
+        (lambda c, layer: (layer / "layer.toml").chmod(0o666), "not root's alone"),
+        (lambda c, layer: (layer / "systemd").chmod(0o777), "not root's alone"),
+        (
+            lambda c, layer: (layer / "systemd" / "x.service").symlink_to("/etc/passwd"),
+            "not a regular file",
+        ),
+        (lambda c, layer: setattr(c, "LAYER_OWNER", (0, 0)), "not root's alone"),
+        (lambda c, layer: (layer / "layer.toml").chmod(0o664), "not root's alone"),
+        (
+            lambda c, layer: setattr(c, "LAYER_OWNER", (os.getuid(), os.getgid() + 1)),
+            "not root's alone",
+        ),
+        (_linked_layer, "no release layer"),
+        (lambda c, layer: setattr(c, "LAYER", layer / "missing"), "no release layer"),
+    ],
+)
+def test_a_release_layer_the_package_did_not_write_fails_the_image(image, defect, said) -> None:
+    check, _, expected, _ = image
+    defect(check, check.LAYER)
+    found = check.problems("3.12.16", "26.04", expected)
+    assert found and all(said in line or "differs" in line for line in found)
+    assert any(said in line for line in found)
 
 
 def _os_release(version: str) -> str:

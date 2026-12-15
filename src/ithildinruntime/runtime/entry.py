@@ -330,6 +330,9 @@ class Worker:
     # How many of the worker's decisions its loop runs side by side. A test sets 1 for
     # data until #215 fixes the mirror's race between decisions read side by side.
     pool_size: int = 4
+    # How many execution instances run across the deployment, where the VM's settings name
+    # them, which execution's share of the broker's limit divides by, or `None`.
+    executions: int | None = None
 
 
 def wait_for_plan(worker: Worker) -> Plan | None:
@@ -635,6 +638,7 @@ def run_execution(
                 runner=runner,
                 stops=stops,
                 caller=caller,
+                executions=worker.executions,
             )
         )
         return made[0].handlers
@@ -755,6 +759,7 @@ def _run_halted(
         stops=stops,
         strategies=worker.table.strategies if SEND_STAGE in stages else None,
         caller=caller,
+        executions=worker.executions,
     )
     stop_key = run_stop_key(worker.deployment, plan.run)
     loop = ReceiveLoop(
@@ -867,6 +872,7 @@ def run_switch(
         key=key,
         runner=runner,
         caller=caller,
+        executions=worker.executions,
     )
 
     def serve_switch() -> int:
@@ -1196,6 +1202,7 @@ def parts_for(
         release_file=settings.release_file,
         boot=settings.boot,
         load=partial(release_load, place) if component == "monitoring" else None,
+        executions=settings.executions,
     )
     asked = place.machine.time_servers if place.machine is not None else TIME_SERVERS
     servers = TimeServers(asked, now=timer.now) if component in _TIMED else None

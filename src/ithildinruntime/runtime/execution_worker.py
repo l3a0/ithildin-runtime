@@ -196,6 +196,17 @@ PAPER_URL = "https://paper-api.alpaca.markets"
 _SYNC_JOIN = 10.0
 
 
+def _executions(named: int | None) -> int:
+    """How many execution instances share the broker's limit: the VM's count where its
+    settings name one, and otherwise the release's own table's, as before #726."""
+    if named is not None:
+        return named
+    # Read here, since units.py reads this module through deployment.py.
+    from .units import INSTANCES
+
+    return len(INSTANCES)
+
+
 class ExecutionWorker:
     """One execution process: its `Account`, its broker by the mode, and its stages' handlers.
 
@@ -210,7 +221,10 @@ class ExecutionWorker:
     a replay, has a send stage that never waits on another call's claim.
     `caller` gives the ARN STS names the login by, and only a process given
     one, and no replay, pulls the kill switch for an order or fill it did not
-    send, as `execution.outside_pull` says.
+    send, as `execution.outside_pull` says. `executions` is how many execution
+    instances the VM's settings say run across the deployment, which its share
+    of the broker's rate limit divides by, or `None` where the VM's units came
+    from a table by its VM apply, and the release's own count stands.
     """
 
     def __init__(
@@ -239,6 +253,7 @@ class ExecutionWorker:
         runner: Runner | None = None,
         stops: Path | None = None,
         caller: Callable[[], str] | None = None,
+        executions: int | None = None,
     ) -> None:
         if brokers is not None and (
             Mode(mode) is not Mode.SHADOW or type(brokers) is not StoredBrokers
@@ -268,12 +283,9 @@ class ExecutionWorker:
         # shadow, paper and live alone, so no backtest or replay waits on it.
         self.budget: Budget | None = None
         if brokers is None and _budgeted(mode):
-            # Read here, since units.py reads this module through deployment.py.
-            from .units import INSTANCES
-
             self.budget = Budget(
                 clock,
-                instance_share(len(INSTANCES)),
+                instance_share(_executions(executions)),
                 process=process,
                 pause=pause,
                 alarm=lambda alarm: self.account.alarm(alarm, lambda: None),
@@ -747,7 +759,8 @@ class SwitchWorker:
     or fill the platform did not send, before any lookups. It makes that try
     once, so a pull that finds another switch standing waits for the next
     trading recover. `caller` is as `ExecutionWorker` takes it, and only a
-    process given one pulls, as `execution.outside_pull` says.
+    process given one pulls, as `execution.outside_pull` says. `executions` is
+    as `ExecutionWorker` takes it.
     """
 
     def __init__(
@@ -775,6 +788,7 @@ class SwitchWorker:
         stops: Path | None = None,
         strategies: tuple[StrategyConfig, ...] | None = None,
         caller: Callable[[], str] | None = None,
+        executions: int | None = None,
     ) -> None:
         self._owner_step = storage.owner_step
         self._name = account
@@ -800,12 +814,10 @@ class SwitchWorker:
         # instance's share, and a 429 on its cancels pages as on any instance's.
         self.budget: Budget | None = None
         if _budgeted(mode):
-            from .units import INSTANCES
-
             named = runner.container if runner is not None and runner.container else None
             self.budget = Budget(
                 clock,
-                instance_share(len(INSTANCES)),
+                instance_share(_executions(executions)),
                 process=named or "execution with the kill switch alone",
                 pause=pause,
                 alarm=lambda alarm: self.account.alarm(alarm, lambda: None),

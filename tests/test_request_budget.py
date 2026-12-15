@@ -61,6 +61,7 @@ from ithildinruntime.journal import AbandonedEntry, CancelAnswerEntry
 from ithildinruntime.monitoring import load
 from ithildinruntime.runtime import units
 from ithildinruntime.runtime.execution_worker import StoredAnswers, StoredBrokers
+from ithildinruntime.runtime.units import MOST
 from tests.support.fake_broker import accepted, says
 from tests.support.order_world import Alarms, Clock, World, last
 from tests.test_alpaca import (
@@ -185,6 +186,8 @@ def test_2_every_share_and_token_adds_to_at_most_75_percent_of_the_limit_at_two_
     assert planned(4) == 156 > PLANNED
     assert instance_share(2) == Share(ORDERS // 2, RESERVE // 2) == Share(30, 25)
     assert instance_share(3) == Share(20, 16)
+    # The most execution instances a release allows a VM to run keeps the sum under it (#726).
+    assert planned(MOST["execution"]) <= PLANNED
 
 
 def test_7_drill_rests_busiest_minute_fits_an_instances_share_and_pages_at_three() -> None:

@@ -217,6 +217,11 @@ class Environment:
     visibility: int = field(default=60)
     # Set only for the row that runs on one machine with no AWS.
     machine: OnOneMachine | None = None
+    # Whether the environment runs the release's layer: each container's unit and the code
+    # root runs for it, from the pinned image, which the pin step installs. Off, its VM apply
+    # installs every host file, as before #726. `runtime/units.py` writes the VM's layer alone
+    # where it is on, and every file where it is off.
+    layered: bool = False
 
     def __post_init__(self) -> None:
         # A live run takes its strategies from here, and a row needs no account, so the
@@ -309,6 +314,9 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
                 time_servers=(TimeServer("192.0.2.1", 16), TimeServer("192.0.2.2", 64)),
                 image="localhost:5000/ithildin-runtime",
             ),
+            # CI's units check installs the release's layer from the image CI built, through
+            # the VM layer's own reader and install, so the refusals it runs are a VM's.
+            layered=True,
         ),
     }
 )

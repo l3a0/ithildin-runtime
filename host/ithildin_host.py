@@ -47,10 +47,21 @@ pages none of it.
 5. `start` is the start timer's service. It clears every `ithildin-*` unit's
    failures and start counts, so a cap reached late never refuses the next
    morning, clears the records that hold back a repeat page and a second halt,
-   removes the last run's local release file, and starts
-   `ithildin.target`. A target or any unit of the run already running, or a list
-   of the run's units systemd cannot give, fails it, which pages, because it may
-   run on the last run's release.
+   removes the last run's local release file, runs the pin step as a
+   transaction of its own, and only once it passed starts `ithildin.target`.
+   Where the VM runs the release's layer, the pin step installs its units, so
+   they exist before systemd works out what the target's start runs. A pin step
+   that fails, or never ran because a unit it requires is not running, pages through
+   its own handler, and one whose job the 17:30 stop cancelled is the stop's
+   doing, so the start starts nothing more and pages nothing more. A pin step
+   that did not pass in any other way, such as a bus systemctl cannot reach,
+   fails the start, which pages. Its own limit covers the settings, the
+   firewall, a credentials run and the pin step, one after another, plus 120
+   seconds for its own calls, and it writes what it waits on first, so a start
+   that runs it out, as while Docker hangs, says so. A target
+   or any unit of the run already running, or a list of the run's units systemd
+   cannot give, fails it, which pages, because it may run on the last run's
+   release.
 6. `stop` is the stop timer's service. It stops `ithildin.target`, waits until
    each of its units has stopped, and removes the run's local release file, so no
    worker started by hand before the next run starts on the last run's release.
@@ -115,6 +126,11 @@ PAUSE = 5.0
 # Each capped component's cap, class, units and the exit codes its unit does not restart,
 # and where the run's halt is stored, which runtime/units.py writes and the install copies.
 CAPS = Path("/usr/lib/ithildin/caps.toml")
+# The release's part of that table, which the pin step installs from the release's layer on a VM
+# whose part names `[counts]`, as runtime/units.py writes them. The VM's part names the
+# environment and how many of each container run, and the release's each capped container's
+# cap, class, exit codes and unit with no instance number, which `read_caps` expands.
+RELEASE_CAPS = Path("/usr/local/lib/ithildin/caps.toml")
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 # The format core/runs.py's `RunHalt` and `CapReached` are at.
 RECORD_FORMAT = 1
@@ -324,6 +340,10 @@ PROVISION_SAYS = "ithildin-provision: "
 RUN_ENTRY = frozenset(
     {"ithildin-pin.service", "ithildin-supervisor.service", "ithildin-forwarder.service"}
 )
+# The pin step, which the morning start runs before the run's target, on AWS and as CI's
+# stand-in, which installs the release's layer.
+PIN_UNIT = "ithildin-pin.service"
+STOP_UNIT = "ithildin-stop.service"
 # A unit its own timer starts again, whose failure repeats each run while its cause lasts.
 TIMED = frozenset({"ithildin-credentials.service"})
 
@@ -396,8 +416,9 @@ def execution_step(
     `execution_halted_past` restarts of its own instance had come up halted, sending no new order,
     and fails too. Both leave no instance's cancel to count on, so the page
     gives the step at the broker, which caps.toml words for this environment.
-    Where caps.toml cannot be read, the count is not judged and the step is
-    the general one. After the supervisor ended the session, `after_stop`, a
+    Where caps.toml cannot be read, the count is not judged, and the step is
+    the VM's own where its part reads on a VM that runs the release's layer,
+    and the general one otherwise. After the supervisor ended the session, `after_stop`, a
     start's restarts neither count nor halt, so its count is not judged.
     """
     if not EXECUTION_UNIT.fullmatch(unit):
@@ -419,6 +440,27 @@ def execution_step(
                 f"{step}."
             )
     return ""
+
+
+# How host/ithildin_provision.py's pin step starts a line that refuses a release's layer.
+LAYER_REFUSED = "release layer refused: "
+
+
+def layer_step(unit: str, said: str, caps: Mapping[str, object] | None) -> str:
+    """The broker step the pin step's page adds where it refused the release's layer, or "".
+
+    A refused layer starts no container, so none runs to act on a cancel or a pull of the
+    kill switch until a release's layer installs. The step is caps.toml's, which on shadow
+    says no step waits at a broker.
+    """
+    if unit != PIN_UNIT or not said.startswith(LAYER_REFUSED):
+        return ""
+    console = caps.get("console") if caps is not None else None
+    step = console if isinstance(console, str) and console else CONSOLE
+    return (
+        " No container runs to act on a cancel or a pull of the kill switch until a release's "
+        f"layer installs. {step}."
+    )
 
 
 def alarm_text(
@@ -649,6 +691,7 @@ def alarm(
     alarms: Path = ALARMS,
     clock: Callable[[], float] = time.monotonic,
     caps_path: Path = CAPS,
+    release_caps: Path = RELEASE_CAPS,
 ) -> int:
     """Page that `unit` failed, where its outcome is due, and return 0, or 1 on a refused page.
 
@@ -662,10 +705,13 @@ def alarm(
         say(f"no page for {unit}: the host's settings cannot be read: {type(error).__name__}")
         return 1
     try:
-        caps: dict[str, object] | None = read_caps(caps_path)
+        caps: dict[str, object] | None = read_caps(caps_path, release_caps)
     except CapUnread:
-        # The page goes on, and an execution unit's gives the general step at the broker.
+        # The page goes on and judges no count. Its step at the broker is still the VM's
+        # own where the VM's part reads, as on a VM whose release's part a refused layer
+        # removed, and the general step otherwise.
         caps = None
+    wording = caps if caps is not None else vm_words(caps_path)
     paged: str | None = None
     # What held the start back, as the first look found it. The second look keeps it while
     # the unit still reads inactive, since a unit it requires that recovered meanwhile
@@ -681,7 +727,7 @@ def alarm(
         inactive = state.get("ActiveState") == "inactive"
         blocked = (held_back or blocked_by(unit, runner)) if inactive else []
         held_back = blocked
-        step = execution_step(unit, state, caps, after_stop=after_stop)
+        step = execution_step(unit, state, wording, after_stop=after_stop)
         # A page that gives the step at the broker is an outcome of its own, so an earlier
         # page of a start that served cancels does not hold it back for an hour.
         happened = outcome_of(unit, state, blocked) + (" at the broker" if step else "")
@@ -697,6 +743,7 @@ def alarm(
             if unit in PROVISIONING and state.get("Result") == "start-limit-hit"
             else provision_said(unit, runner)
         )
+        step += layer_step(unit, said, wording)
         title, body = alarm_text(unit, environment, state, said, step, blocked)
         if not _push(unit, address, title, body, send, pause):
             return 1
@@ -717,17 +764,170 @@ class CapUnread(Exception):
     """`CAPS` could not be read, or holds no table the handler can count from."""
 
 
-def read_caps(path: Path = CAPS) -> dict[str, object]:
+def _load(path: Path) -> dict[str, object]:
     try:
-        table = tomllib.loads(path.read_text())
+        return tomllib.loads(path.read_text())
     except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
         raise CapUnread(f"{path} cannot be read: {type(error).__name__}") from None
+
+
+def vm_words(path: Path = CAPS) -> dict[str, object] | None:
+    """The VM's own step at the broker and its accounts, where the VM runs the release's layer.
+
+    A page reads them from the VM's part of the table when the merged table cannot be read,
+    as when a refused layer removed the release's part. A VM that installs every host file
+    has one file, so a page there gives the general words, as before.
+    """
+    try:
+        table = _load(path)
+    except CapUnread:
+        return None
+    if "counts" not in table:
+        return None
+    console, accounts = table.get("console"), table.get("accounts")
+    words: dict[str, object] = {}
+    if isinstance(console, str) and console:
+        words["console"] = console
+    if isinstance(accounts, list):
+        words["accounts"] = accounts
+    return words or None
+
+
+def read_caps(path: Path = CAPS, release: Path = RELEASE_CAPS) -> dict[str, object]:
+    """The failure handler's table, as one file before #726 wrote it.
+
+    Where the VM's part names `[counts]`, the VM runs the release's layer, so the release's
+    part is read beside it, each of its values checked against a range, and each unit
+    named with no instance number expanded into one per instance the VM's counts name.
+    Either file that does not parse, or holds a value out of its range, raises `CapUnread`,
+    and the handler's page goes on and says the cap could not be checked.
+    """
+    table = _load(path)
     if not isinstance(table.get("deployment"), str) or not _DEPLOYMENT.fullmatch(
         table["deployment"]
     ):
         raise CapUnread(f"{path} names no deployment")
     if not isinstance(table.get("folder"), str) and not isinstance(table.get("bucket"), str):
         raise CapUnread(f"{path} names no folder and no bucket")
+    if "counts" not in table:
+        return table
+    theirs = _load(release)
+    problems = release_problems(theirs) + count_problems(table.get("counts"), theirs.get("most"))
+    if problems:
+        raise CapUnread(f"{release} or {path} holds {problems[0]}")
+    return merged(table, theirs)
+
+
+# The ranges a value of the release's part of the table must fall in, which the pin step's
+# reader of a release's layer checks too, through this file.
+_COMPONENT = re.compile(r"[a-z]{1,20}")
+_UNIT = re.compile(r"ithildin-([a-z]{1,20})(@?)\.service")
+_MOST_CAP = 20
+_MOST_INSTANCES = 9
+_MOST_HALTED_PAST = 100
+_EXIT_CODES = range(1, 256)
+
+
+def _whole(value: object, low: int, high: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+
+
+def release_problems(table: Mapping[str, object]) -> list[str]:
+    """What is wrong with the release's part of the table, each named, or nothing.
+
+    Every key is one the reader knows: `execution_halted_past`, `most`, and a table for
+    each capped container, with its cap, class, unit and the exit codes its unit does not
+    restart, each in its range. `most` names each container the release runs, the
+    supervisor and the forwarder among them, each at least one.
+    """
+    problems: list[str] = []
+    if not _whole(table.get("execution_halted_past"), 0, _MOST_HALTED_PAST):
+        problems.append("no execution_halted_past from 0 to 100")
+    most = table.get("most")
+    if not isinstance(most, dict) or not most:
+        problems.append("no table most")
+        most = {}
+    for name, value in most.items():
+        if not _COMPONENT.fullmatch(name) or not _whole(value, 1, _MOST_INSTANCES):
+            problems.append(f"most of {name!r} out of its range from 1 to 9")
+    for name in ("supervisor", "forwarder"):
+        if name not in most:
+            problems.append(f"no most of {name}")
+    for name, entry in table.items():
+        if name in ("execution_halted_past", "most"):
+            continue
+        if not isinstance(entry, dict) or not _COMPONENT.fullmatch(name):
+            problems.append(f"a key {name!r} no reader knows")
+            continue
+        if sorted(entry) != ["cap", "keeps", "order_path", "unit"]:
+            problems.append(f"{name}'s table with keys {sorted(entry)}")
+            continue
+        unit = entry["unit"]
+        matched = _UNIT.fullmatch(unit) if isinstance(unit, str) else None
+        if matched is None or matched.group(1) != name or name not in most:
+            problems.append(f"{name}'s unit {unit!r}, which is not its own")
+        if not _whole(entry["cap"], 0, _MOST_CAP):
+            problems.append(f"{name}'s cap out of its range from 0 to 20")
+        if not isinstance(entry["order_path"], bool):
+            problems.append(f"{name}'s order_path, which is no true or false")
+        keeps = entry["keeps"]
+        if not isinstance(keeps, list) or not all(_whole(k, 1, 255) for k in keeps):
+            problems.append(f"{name}'s keeps, which are not exit codes from 1 to 255")
+    return problems
+
+
+def count_problems(counts: object, most: object) -> list[str]:
+    """What is wrong with the VM's counts against the most the release allows, or nothing.
+
+    The VM's counts name exactly the containers the release's `most` names, each from one
+    to its most, and one VM, because no read across a deployment's VMs is built, and a
+    count that cannot be checked against the others refuses rather than reading as one.
+    """
+    if not isinstance(counts, dict):
+        return ["no table counts"]
+    if not isinstance(most, dict):
+        return ["no table most"]
+    problems: list[str] = []
+    if counts.get("vms") != 1:
+        problems.append(
+            f"vms = {counts.get('vms')!r}, and a deployment across more than one VM has no "
+            "read of the other VMs' counts, so its counts cannot be checked"
+        )
+    named = sorted(set(counts) - {"vms"})
+    if named != sorted(most):
+        problems.append(f"counts of {named}, where the release runs {sorted(most)}")
+    for name, limit in most.items():
+        value = counts.get(name)
+        if name in counts and not _whole(value, 1, limit if isinstance(limit, int) else 0):
+            problems.append(f"a count of {value!r} {name}, where the release allows 1 to {limit}")
+    return problems
+
+
+def merged(vm: Mapping[str, object], release: Mapping[str, object]) -> dict[str, object]:
+    """The table as one file before #726 wrote it, from the VM's part and the release's.
+
+    Each templated unit, `ithildin-data@.service`, becomes one unit per instance the VM's
+    counts name. Both parts are checked first, by `release_problems` and `count_problems`.
+    """
+    counts = vm["counts"]
+    assert isinstance(counts, dict)
+    table: dict[str, object] = {k: v for k, v in vm.items() if k != "counts"}
+    table["execution_halted_past"] = release["execution_halted_past"]
+    for name, entry in release.items():
+        if not isinstance(entry, dict) or name == "most":
+            continue
+        unit = str(entry["unit"])
+        units = (
+            [unit.replace("@.", f"@{n}.") for n in range(1, int(counts[name]) + 1)]
+            if "@." in unit
+            else [unit]
+        )
+        table[name] = {
+            "cap": entry["cap"],
+            "order_path": entry["order_path"],
+            "units": units,
+            "keeps": entry["keeps"],
+        }
     return table
 
 
@@ -1030,6 +1230,7 @@ def restart_cap(
     *,
     runner: Run = run,
     caps: Path = CAPS,
+    release_caps: Path = RELEASE_CAPS,
     settings: Path = HOST_SETTINGS,
     alarms: Path = ALARMS,
     release_file: Path = RELEASE_FILE,
@@ -1087,14 +1288,14 @@ def restart_cap(
             say(f"{unit} failed while ithildin.target is not active, so its cap counts nothing")
             return 0
         try:
-            table = read_caps(caps)
+            table = read_caps(caps, release_caps)
         except CapUnread as error:
             page(
                 f"{unit}'s restart cap could not be checked",
                 f"{unit} failed, and its restart cap could not be checked, because {error}, so "
                 "no halt was stored for it. A component with no written class counts as one the "
                 f"order path depends on: if it does not run again, pull the kill switch with "
-                f"{pull_words(None)}, then read `journalctl -u ithildin-alarm@*`.",
+                f"{pull_words(vm_words(caps))}, then read `journalctl -u ithildin-alarm@*`.",
             )
             return 1
         return _capped(unit, table, runner, alarms, release_file, boot_id, store, page, now)
@@ -1381,6 +1582,32 @@ def boot(
     return True
 
 
+def pin_paged(why: str, since: int, runner: Run = run) -> str:
+    """Where a page already says why the pin step did not pass, what says it, or "".
+
+    The pin step that ran and failed pages through its own handler. One a unit it requires
+    held back pages through its own handler too, which names that unit. A job the 17:30
+    stop cancelled while it waited is the stop's doing, which pages nothing. That is a stop
+    that began at or after `since`, the start's wait, in systemd's monotonic microseconds.
+    """
+    shown = runner(["systemctl", "show", PIN_UNIT, "--property=ActiveState", "--value"])
+    state = shown.stdout.strip() if shown.returncode == 0 else ""
+    if state == "failed":
+        return "Its own page says why"
+    # A job cancelled by a person's stop of a unit it requires has no page, though that unit
+    # then reads as one that held it back, so a cancel counts only as the 17:30 stop's.
+    if state == "inactive" and "canceled" not in why and blocked_by(PIN_UNIT, runner):
+        return "Its own page names the unit it requires that held it back"
+    if "canceled" in why:
+        began = runner(
+            ["systemctl", "show", STOP_UNIT, "--property=InactiveExitTimestampMonotonic", "--value"]
+        )
+        stamp = began.stdout.strip() if began.returncode == 0 else ""
+        if stamp.isdigit() and int(stamp) >= since:
+            return "The stop cancelled it, and pages nothing"
+    return ""
+
+
 def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path = ALARMS) -> int:
     """Clear the last run's failures, remove its release file, and start the run's units.
 
@@ -1414,10 +1641,33 @@ def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path 
         return 1
     # The workers start once the supervisor writes today's file, never on the last run's.
     release_file.unlink(missing_ok=True)
+    # The pin step runs as a transaction of its own, and to its end, before the target's.
+    # Where the VM runs the release's layer it installs that layer's units, which must exist
+    # before systemd works out what the target's start runs. Its failure pages through its
+    # own handler, with its reason. One a unit it requires held back pages through its own
+    # handler too, naming that unit, and a job the 17:30 stop cancelled is the stop's doing.
+    # In those three the start pages nothing more. Anything else, such as a bus systemctl
+    # cannot reach or a pin unit it cannot find, pages through the start's own handler.
+    # The start says what the pin step waits on first, so a start that runs out its own
+    # limit, as while Docker hangs, leaves that in its journal.
+    say(
+        f"starting {PIN_UNIT}, which waits on the settings, the firewall, Docker "
+        "and a credentials run. If this start runs out its limit, `systemctl list-jobs` "
+        "names the unit it still waits on"
+    )
+    since = time.monotonic_ns() // 1000
+    pinned = runner(["systemctl", "start", PIN_UNIT])
+    if pinned.returncode != 0:
+        why = pinned.stderr.strip() or "systemctl gave no reason"
+        paged = pin_paged(why, since, runner)
+        if paged:
+            say(f"{PIN_UNIT} did not pass, so no unit of the run starts. {paged}: {why}")
+            return 0
+        raise SystemExit(f"{PIN_UNIT} did not run, so no unit of the run starts: {why}")
     started = runner(["systemctl", "start", "--no-block", "ithildin.target"])
     if started.returncode != 0:
         raise SystemExit(f"ithildin.target did not start: {started.stderr.strip()}")
-    say("cleared every ithildin unit's failures and started ithildin.target")
+    say("cleared every ithildin unit's failures, ran the pin step and started ithildin.target")
     return 0
 
 

@@ -1,0 +1,15 @@
+[Unit]
+Description=ithildin: install the release's layer from the pinned image, CI's stand-in for the pin check
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+PartOf=ithildin.target
+Requires=docker.service
+After=docker.service
+StartLimitIntervalSec=1d
+StartLimitBurst=4
+OnFailure=ithildin-alarm@%n.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=1200s
+ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py layer --image localhost:5000/ithildin-runtime
