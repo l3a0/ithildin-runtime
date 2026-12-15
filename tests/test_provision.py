@@ -63,6 +63,7 @@ MACHINE = provision.Machine(
 )
 OWN = provision.Credential("AKIDVM", "vm-secret", "vm-token", NOW + dt.timedelta(hours=6))
 USERS = dict(units.USERS)
+HOST_USERS = dict(units.HOST_USERS)
 
 
 def xml(tag: str, body: str) -> bytes:
@@ -256,7 +257,7 @@ def test_each_role_it_assumes_is_one_the_bootstrap_creates() -> None:
     assert listed is not None
     created = re.findall(r'"([a-z]+)"', listed.group(1))
     users = provision.components(ROOT / "host" / "shadow" / "sysusers.d" / "ithildin.conf")
-    assert users == USERS
+    assert users == {**USERS, **HOST_USERS}
     assert [c for c in users if c not in provision.NO_ROLE] == created
     assert f"max_session_duration = {int(provision.SESSION.total_seconds())}" in roles
 
@@ -338,7 +339,7 @@ def test_its_signature_is_botocores(
 def provisioned(tmp_path: Path) -> Path:
     root = tmp_path / "run"
     (root / "host").mkdir(parents=True)
-    for component in USERS:
+    for component in (*USERS, *HOST_USERS):
         (root / "own" / component).mkdir(parents=True)
     return root
 

@@ -294,7 +294,7 @@ A second service control policy on shadow's and paper's accounts, `infra/organiz
 
 #### What the bucket's lifecycle expires, and where log lines go
 
-The bucket's lifecycle expires heartbeats and the noncurrent versions of leases, and nothing else. Log lines go to a log store outside this bucket, which [#32](https://github.com/l3a0/ithildin-runtime/issues/32) holds.
+The bucket's lifecycle expires heartbeats and the noncurrent versions of leases, and nothing else. Log lines go to a log store outside this bucket, each environment's CloudWatch Logs group `/ithildin/<environment>/host`, which the host's log shipper writes, as [#644](https://github.com/l3a0/ithildin-runtime/issues/644) builds it.
 
 This describes the runtime's buckets on shadow, paper and live. The test bucket holds only regenerable test blobs, so its lifecycle expires every current version one to two days after it is written and leaves the bucket empty at least three days after the last write, and its policy refuses any retention date more than a day out so the lifecycle can always empty it.
 

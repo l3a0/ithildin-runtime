@@ -105,10 +105,11 @@ __all__ = [
 BEAT_EVERY = 10.0
 STUCK_AFTER = 30.0
 
-# The runtime's units, one per component and an instance after an `@`. The forwarder's own,
+# The runtime's units, one per component and an instance after an `@`, and the log shipper's,
+# which runs on the host and pages through this forwarder too. The forwarder's own,
 # `ithildin-forwarder.service`, is left out.
 RUNTIME_UNIT = re.compile(
-    r"ithildin-(supervisor|data|alpha|cost|risk|portfolio|execution|monitoring)"
+    r"ithildin-(supervisor|data|alpha|cost|risk|portfolio|execution|monitoring|shipper)"
     r"(?:@[A-Za-z0-9_.:-]+)?\.service"
 )
 

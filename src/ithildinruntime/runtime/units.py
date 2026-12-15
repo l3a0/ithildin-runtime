@@ -70,7 +70,10 @@ writes, so the timers, the restart caps and the mounts have one source.
    the settings writer, the firewall rules, the credential writer and its
    timer every `CREDENTIAL_INTERVAL`, the pin check, the launch hook, and the
    clock's, which the hook requires, and `machine.toml`, the environment's
-   values that step reads from this table.
+   values that step reads from this table. It also gets the log shipper's
+   unit, which runs that script's `ship` as `HOST_USERS`' own user from boot to
+   shutdown, and journald's settings, `JOURNAL_SETTINGS`, which bound the host's
+   journal as the shipper's buffer.
    The pin check is part of `ithildin.target`, and the supervisor's and the
    forwarder's units require it, so a run starts on a checked pin and keeps it
    until the stop. CI's one machine has none of them, because its units check
@@ -129,6 +132,9 @@ __all__ = [
     "EXECUTION_HALTED_PAST",
     "EXECUTION_MAX_DELAY",
     "HOST_SCRIPT",
+    "HOST_USERS",
+    "JOURNAL_SETTINGS",
+    "SHIPPER_WATCHDOG",
     "INSTANCES",
     "INSTANCE_FILE",
     "PROVISION_SCRIPT",
@@ -187,6 +193,32 @@ USERS: Mapping[str, int] = {
     "monitoring": 60108,
     "forwarder": 60109,
 }
+
+# The users of the VM's own processes that run no container, by a fixed id beside `USERS`. The
+# release's layer pins `USERS`, so a user no release unit names sits here. Only an environment
+# on AWS makes them.
+HOST_USERS: Mapping[str, int] = {"shipper": 60110}
+
+# The bounds of the host's journal, the buffer between each unit and the log store, which
+# journald's settings take from here and host/ithildin_provision.py's `JOURNAL_MAX_USE` and
+# `JOURNAL_RETENTION` give the shipper, as tests/test_shipper.py holds. Each journal file
+# holds an hour, so a line leaves within an hour of passing the day's bound. The limit on
+# lines a unit writes is journald's own default, written so it cannot move unseen. The disk
+# keeps 2 GiB free for the rest of the 20 GiB root volume, which infra/modules/vm names.
+JOURNAL_SETTINGS: Mapping[str, str] = {
+    "Storage": "persistent",
+    "SystemMaxUse": "2G",
+    "SystemKeepFree": "2G",
+    "SystemMaxFileSize": "128M",
+    "MaxRetentionSec": "1d",
+    "MaxFileSec": "1h",
+    "RateLimitIntervalSec": "30s",
+    "RateLimitBurst": "10000",
+}
+# How long the shipper's pass may go without telling systemd it is alive before systemd
+# kills it: past one pass's longest, five seconds of reading and one stream's write tried
+# three times with its pauses, 50 seconds.
+SHIPPER_WATCHDOG = 180
 
 # Each capped unit's N: restart N runs, and the crash after it fails the unit. Monitoring's
 # is 2, because each start of it is a new instance whose store outage pages up to 27 times a
@@ -287,6 +319,7 @@ _FORWARDER = f"{RUN}/forwarder"
 _STOPS = f"{RUN}/stops"
 _HOST = f"{RUN}/host"
 _MIRROR = "/var/lib/ithildin/mirror"
+_SHIPPER = "/var/lib/ithildin/shipper"
 _JOURNAL = "/var/log/journal"
 # The folders an environment on one machine keeps in place of AWS.
 _LOCAL = "/srv/ithildin"
@@ -812,6 +845,63 @@ def _watchdog_unit() -> str:
     return "\n".join(lines) + "\n"
 
 
+def _shipper_unit(place: Environment) -> str:
+    """The log shipper's unit, which runs on the host as its own user and no container.
+
+    It runs from boot to shutdown, outside the run's target, so the lines of a boot, a
+    provisioning step and a night are shipped too. It reads the journal through the
+    `systemd-journal` group, and writes only its own folder.
+    """
+    lines = [
+        "[Unit]",
+        "Description=ithildin: ship the platform's journal lines to the environment's log group",
+        f"Documentation={_DOCS}",
+        "Wants=network-online.target",
+        "After=network-online.target systemd-journald.service ithildin-credentials.service",
+        _ALARM,
+        # A unit that restarts enters `failed`, and so pages, only once it passes its start
+        # limit, so the fourth start in a day pages, as the forwarder's does.
+        "StartLimitIntervalSec=1d",
+        "StartLimitBurst=4",
+        "",
+        "[Service]",
+        # It tells systemd it is alive on each pass, so systemd kills a shipper that stopped.
+        "Type=notify",
+        "NotifyAccess=main",
+        f"WatchdogSec={SHIPPER_WATCHDOG}s",
+        "TimeoutAbortSec=10s",
+        "Restart=always",
+        "RestartSec=30s",
+        "User=ithildin-shipper",
+        "Group=ithildin-shipper",
+        "SupplementaryGroups=systemd-journal",
+        "NoNewPrivileges=yes",
+        "CapabilityBoundingSet=",
+        "ProtectSystem=strict",
+        "ProtectHome=yes",
+        "PrivateTmp=yes",
+        f"ReadWritePaths={_SHIPPER}",
+        "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+        f"ExecStart={_PROVISION} ship --log-group /ithildin/{place.name}/host "
+        f"--region {place.region}",
+        "",
+        "[Install]",
+        "WantedBy=multi-user.target",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _journald() -> str:
+    """journald's settings, which bound the host's journal as the log store's buffer."""
+    lines = [
+        "# Written by runtime/units.py. The host's journal is the buffer between each unit and",
+        "# the log store, and these are its bounds, as JOURNAL_SETTINGS says.",
+        "[Journal]",
+        *(f"{key}={value}" for key, value in JOURNAL_SETTINGS.items()),
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def _alarm_unit() -> str:
     lines = [
         "[Unit]",
@@ -1112,11 +1202,16 @@ def _pin_stand_in(place: Environment) -> str:
     )
 
 
-def _sysusers() -> str:
+def _sysusers(place: Environment) -> str:
     lines = ["# Each component's user, by the fixed id runtime/units.py's USERS gives it."]
     for component, uid in USERS.items():
         lines.append(f"g ithildin-{component} {uid}")
         lines.append(f'u ithildin-{component} {uid}:{uid} "ithildin {component}" - -')
+    if place.machine is None:
+        lines.append("# The VM's own processes that run no container, from HOST_USERS.")
+        for name, uid in HOST_USERS.items():
+            lines.append(f"g ithildin-{name} {uid}")
+            lines.append(f'u ithildin-{name} {uid}:{uid} "ithildin {name}" - -')
     lines.append(
         "# Monitoring reads the forwarder's marker and count through the forwarder's group."
     )
@@ -1167,6 +1262,13 @@ def _tmpfiles(place: Environment) -> str:
         "d /var/lib/ithildin 0755 root root -",
         f"d {_MIRROR} 0700 {user('data')} -",
     ]
+    if place.machine is None:
+        lines += [
+            # The credential writer puts the shipper's file here, and its cursor outlives a
+            # reboot.
+            f"d {_OWN}/shipper 0700 {user('shipper')} -",
+            f"d {_SHIPPER} 0700 {user('shipper')} -",
+        ]
     if place.machine is not None:
         # Every container's user writes the folder and the pipes, whichever user made a file.
         users = ",".join(f"u:{uid}:rwx" for name, uid in USERS.items() if name != "forwarder")
@@ -1373,6 +1475,8 @@ def host_files(place: Environment) -> dict[str, str]:
     files.update({f"systemd/{name}": text for name, text in _schedule().items()})
     if place.machine is None:
         files.update({f"systemd/{name}": text for name, text in _provisioning().items()})
+        files["systemd/ithildin-shipper.service"] = _shipper_unit(place)
+        files["journald.conf.d/ithildin.conf"] = _journald()
         files["machine.toml"] = _machine(place)
     elif place.layered:
         files["systemd/ithildin-pin.service"] = _pin_stand_in(place)
@@ -1382,7 +1486,7 @@ def host_files(place: Environment) -> dict[str, str]:
     else:
         files["caps.toml"] = _caps(place)
     files["systemd/docker.service.d/ithildin.conf"] = f"[Unit]\n{_ALARM}\n"
-    files["sysusers.d/ithildin.conf"] = _sysusers()
+    files["sysusers.d/ithildin.conf"] = _sysusers(place)
     files["tmpfiles.d/ithildin.conf"] = _tmpfiles(place)
     return dict(sorted(files.items()))
 

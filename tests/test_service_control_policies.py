@@ -1050,7 +1050,9 @@ def test_the_workers_are_the_modules_own() -> None:
     listed = re.search(r"components\s*=\s*\[([^\]]*)\]", roles)
     assert listed is not None
     components = re.findall(r'"([^"]+)"', listed.group(1))
-    assert sorted(WORKERS) == sorted(c for c in components if c != "execution")
+    # The log shipper's role writes log lines alone, so it gives no way to act as execution and
+    # is not among the roles a refusal here names, as the image build's role is not.
+    assert sorted(WORKERS) == sorted(c for c in components if c not in ("execution", "shipper"))
 
 
 def test_the_pinned_roles_are_read() -> None:
