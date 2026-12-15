@@ -51,15 +51,17 @@ def _suite_share_at_an_unclean_stop(world: World) -> OrderIntent:
     return order
 
 
-def test_the_unclean_holds_page_names_a_suite_runs_share(world: World) -> None:
-    _suite_share_at_an_unclean_stop(world)
+def test_the_unclean_holds_page_names_no_suite_runs_share(world: World) -> None:
+    """#745: the page names no position, the suite's included, and sends a person to the broker."""
+    order = _suite_share_at_an_unclean_stop(world)
     view = world.journal.view()
     # Only the whole account's book shows the share.
     assert SUITE not in view.book.positions_by_strategy
     world.supervisor().run(TODAY)
     (alarm,) = world.alarms()
     assert "ended uncleanly" in alarm
-    assert "Open positions: suite GLD +1" in alarm
+    assert "GLD" not in alarm and "+1" not in alarm and order.client_order_id not in alarm
+    assert "Compare each position and working order at the broker's site" in alarm
 
 
 def test_a_suite_runs_working_order_holds_no_strategy_named_suite(world: World) -> None:
@@ -70,7 +72,7 @@ def test_a_suite_runs_working_order_holds_no_strategy_named_suite(world: World) 
     assert world.held(CHAN) and world.held(SUITE) == []
     (alarm,) = world.alarms()
     assert f"so {CHAN} stays held" in alarm
-    assert f"Working orders: {order.client_order_id} (the broker's bk-9)" in alarm
+    assert order.client_order_id not in alarm and "bk-9" not in alarm
 
 
 # The send stage's check that recover's book still stands
