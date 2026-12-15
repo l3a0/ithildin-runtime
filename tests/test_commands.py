@@ -1470,6 +1470,7 @@ def test_run_execution_hands_each_worker_its_runner_and_the_stop_records(monkeyp
         deployment="d",
         table=None,
         stress_moves=None,
+        executions=None,
     )
     runner = Runner(RUNNER_VM, "b" * 32, "ithildin-execution-1", "a" * 32, 0)
     entry.run_execution(  # type: ignore[arg-type]
@@ -1513,6 +1514,7 @@ def test_the_send_stages_wait_asks_the_servers_only_where_the_clock_is_measured(
         deployment="d",
         table=None,
         stress_moves=None,
+        executions=None,
     )
     key = lambda: "the key"  # noqa: E731
     entry.run_execution(worker, clock=object(), measured=measured, servers=servers, key=key)  # type: ignore[arg-type]
