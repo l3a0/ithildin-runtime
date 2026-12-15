@@ -123,7 +123,7 @@ def start_halt(runner: Runner, *, limit: int = EXECUTION_HALTED_PAST) -> str | N
     if count is None:
         return "systemd handed it no count of its restarts"
     if count > limit:
-        return f"it restarted {count} times in this session, past its limit of {limit}"
+        return f"it restarted {count} times on this boot in this session, past its limit of {limit}"
     return None
 
 
@@ -140,11 +140,11 @@ def halted_words(scope: str, runner: Runner, reason: str, account: str | None = 
     instance = instance_of(runner)
     named = instance or "an execution instance with no container's name"
     count = runner.restart_count
-    counted = "no count of its restarts" if count is None else f"{count} restarts this session"
+    counted = "no count of its restarts" if count is None else f"{count} restarts on this boot"
     unit = instance.replace("ithildin-execution-", "ithildin-execution@") if instance else None
     why = (
-        "--reason 'a leg may rest unhedged; clear once any replaced VM is terminated and the "
-        "broker shows no leg resting unhedged'"
+        "--reason 'a leg may rest unhedged; clear once the broker shows no leg resting "
+        "unhedged and no other VM still runs the session'"
     )
     pull = (
         f"`ithildin switch pull --account {account} --name {HALTED_ENTRY} {why}`"
@@ -174,8 +174,8 @@ def halted_words(scope: str, runner: Runner, reason: str, account: str | None = 
         "runner's facts are whole and the stage's runner reads as gone. A stage with no stored "
         "result is left to the send handler of an instance still trading, and a stage another "
         f"VM left reads as alive. {when}, first pull the kill switch with "
-        f"{pull}, then look each planned order up at the broker's site. Once any replaced VM "
-        "is terminated and no leg rests unhedged there, clear the entry"
+        f"{pull}, then look each planned order up at the broker's site. Once the broker shows "
+        "no leg resting unhedged and no other VM still runs the session, clear the entry"
         f"{'' if account else ', for each account pulled,'} with "
         f"{clear_step(account or '<account>', HALTED_ENTRY)}. {step}"
     )

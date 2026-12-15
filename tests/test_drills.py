@@ -804,9 +804,9 @@ def test_the_startup_drill_expects_the_halt_the_restart_check_writes() -> None:
     # A start at the limit still trades, so the loop must pass it, not reach it.
     assert halt(runner(3)) is None
     reason = halt(runner(4))
-    assert reason == "it restarted 4 times in this session, past its limit of 3"
+    assert reason == "it restarted 4 times on this boot in this session, past its limit of 3"
     # The page's own words, built by the code that sends it, frame the reason the runbook quotes.
-    quoted = f"came up halted, with 4 restarts this session: {reason}"
+    quoted = f"came up halted, with 4 restarts on this boot: {reason}"
     assert quoted in halted_words("command.execution-halted", runner(4), reason)
     assert quoted in section
     # The start's record is read for these fields, and a renamed one prints null.

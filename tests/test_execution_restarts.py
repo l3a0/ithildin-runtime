@@ -83,7 +83,7 @@ def test_a_start_at_its_limit_trades() -> None:
 
 def test_a_start_past_its_limit_comes_up_halted() -> None:
     reason = halt(runner(EXECUTION_HALTED_PAST + 1))
-    assert reason == "it restarted 4 times in this session, past its limit of 3"
+    assert reason == "it restarted 4 times on this boot in this session, past its limit of 3"
 
 
 def test_a_start_on_another_boot_trades_and_counts_from_its_own_boot() -> None:
@@ -94,7 +94,7 @@ def test_a_start_on_another_boot_trades_and_counts_from_its_own_boot() -> None:
     assert halt(runner(EXECUTION_HALTED_PAST, boot=OTHER_BOOT)) is None
     # A crash loop on that one boot still halts past the cap.
     reason = halt(runner(EXECUTION_HALTED_PAST + 1, boot=OTHER_BOOT))
-    assert reason == "it restarted 4 times in this session, past its limit of 3"
+    assert reason == "it restarted 4 times on this boot in this session, past its limit of 3"
 
 
 def test_the_check_reads_and_writes_nothing_in_the_store(tmp_path, monkeypatch) -> None:
@@ -149,9 +149,14 @@ def test_a_halted_page_with_no_count_says_its_takeover_reaches_nothing_and_names
         assert names == {restarts.HALTED_ENTRY}
         # The pull's reason, which `ithildin status` shows the next reader, names when to clear.
         (reason,) = re.findall(r"--reason '([^']+)'", page)
-        assert "any replaced VM is terminated" in reason and "no leg resting unhedged" in reason
+        assert "no leg resting unhedged" in reason
+        assert "no other VM still runs the session" in reason
+        assert "terminated" not in page
         # The page's own clear sentence names the same condition, ahead of the command.
-        assert "Once any replaced VM is terminated and no leg rests unhedged there, clear" in page
+        assert (
+            "Once the broker shows no leg resting unhedged and no other VM still runs the "
+            "session, clear" in page
+        )
     assert "clear the entry, for each account pulled, with `" in unnamed
     assert "for each account pulled" not in words
 
@@ -293,11 +298,12 @@ def test_a_start_past_its_limit_comes_up_halted_and_serves_the_kill_switch(
     (alarm,) = worker.alerts.alarms
     assert alarm.row == EXECUTION_HALTED.row
     assert alarm.cause == f"{EXECUTION_HALTED.cause}:execution@ci/{FIRST}"
-    assert f"{FIRST} came up halted, with 4 restarts this session" in alarm.reason
+    assert f"{FIRST} came up halted, with 4 restarts on this boot" in alarm.reason
     assert "past its limit of 3" in alarm.reason
     assert "sends no new order and no plan's own cancel, serves the kill switch" in alarm.reason
     assert "systemctl reset-failed ithildin-execution@1" in alarm.reason
     assert "systemctl restart ithildin-execution@1" in alarm.reason
+    assert "which clears its count, and it comes up trading" in alarm.reason
     # The takeover reaches only some stages, so the page names the account's pull.
     assert (
         "cancels an accepted leg whose partner was not accepted only where the stage's send "

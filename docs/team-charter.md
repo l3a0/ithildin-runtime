@@ -585,8 +585,8 @@ time is the scarce resource, so work reaches the owner already reviewed.
   the infrastructure code, its scheduled check and its rollback, the restart cap of each component
   and the switch that stops restarts and scaling, the log pipeline off the machine, and the drills
   the Release table's Paper row lists for them (DT p. 88, p. 302). Confirms in the journal, on shadow
-  and paper, after a stop that leaves no instance of the environment running
-  and no clean-shutdown record, as the design doc's [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it)
+  and paper, after a run that ended without its stop, the clean-shutdown
+  record, as the design doc's [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it)
   says, once the runbook's checks pass.
   Has each paper session's orders, apart from a person's override, compared with a replay of that session,
   as shadow's are, with a result recorded each session. An order paper sent that the replay did not emit, and any other difference no journaled record of a kind on the list
@@ -863,8 +863,8 @@ running, each placed where it is cheapest (AoS L6250, L6377).
   cancels, except a plan's own while a halt is stored, and the kill switch.
   Then reconcile, read the halt state, read each strategy's
   registration where its stage or sample needs one, hold every strategy off
-  after a stop that leaves no instance of the environment running
-  and no clean-shutdown record, as the design doc's [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it)
+  after a run that ended without its stop, the clean-shutdown
+  record, as the design doc's [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it)
   says, raising its halt for the order path to act on after these
   checks and paging the owner until whoever that section names releases it in the journal, and only then enable strategies. A
   restart during a session runs the shorter list in the design doc's

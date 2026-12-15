@@ -1807,12 +1807,44 @@ def test_a_machine_changed_mid_session_pages_and_holds_nothing(world: World) -> 
     assert world.held() == [] and world.held(OTHER) == [] and world.pauses() == []
     (page,) = _changed_pages(world)
     assert f"the machine running {run} changed mid-session: it started on boot boot-old" in page
-    assert "No strategy is held" in page
-    assert "Open positions: " in page and "Working orders: " in page
+    assert "No strategy is held." in page
+    # The steps lead the page, because the pager cuts a long page from its end.
+    steps = [
+        "Replacing or rebooting the VM emptied monitoring's withheld-ping state. So take the "
+        "four reads in docs/halts-and-drills.md under `What each reason of a withheld ping asks`",
+        "A send stage the old machine claimed and never finished reads as alive. So that "
+        "decision and every later decision's send wait until the 17:30 stop",
+        "The long-wait page, execution.claim-wait-long, gives the kill switch's pull for a leg "
+        "that may rest unhedged",
+        "Confirm each position and working order at the broker's site",
+    ]
+    for step in steps:
+        assert step in page, step
+    listed = page.index("Open positions: ")
+    assert "Working orders: " in page
+    assert all(page.index(step) < listed for step in steps)
     (raised,) = [a for a in world.raised() if a.cause.startswith("supervisor.machine-changed")]
     assert raised.cause == f"supervisor.machine-changed:{DEPLOYMENT}"
     # Nothing is held, so nobody clears anything.
     assert raised.clears is Clears.NOBODY
+
+
+def test_a_machine_changed_on_an_empty_journal_pages_once_and_holds_nothing(
+    world: World,
+) -> None:
+    """An account that has never traded has no book, so its page names none and holds nothing."""
+    world.results()
+    run = TODAY.isoformat()
+    world.put(plan_key(DEPLOYMENT, run), encode(_plan(TODAY)))
+    _start_on(world, "boot-old")
+    outcome = world.supervisor(boot="boot-new").run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert world.held() == [] and world.held(OTHER) == [] and world.pauses() == []
+    assert not [a for a in world.raised() if a.cause.startswith("supervisor.hold-unfinished")]
+    (page,) = _changed_pages(world)
+    assert f"the machine running {run} changed mid-session: it started on boot boot-old" in page
+    assert f"Account {ACCOUNT} has no journal entry, so it has never traded" in page
+    assert "Open positions: " not in page
 
 
 def test_a_journal_that_cannot_be_read_holds_every_strategy_and_starts_nothing(
@@ -2215,6 +2247,8 @@ def test_a_stray_start_record_key_reads_as_unreadable_records_and_holds(world: W
     assert any("start records of 2026-10-02 could not be read" in a for a in world.alarms())
     (unread,) = [a for a in world.raised() if a.cause.startswith("supervisor.starts-unread")]
     assert unread.clears is Clears.OPERATOR, "it holds, so on paper the operator clears it"
+    # A failed read holds instead, so it pages no changed machine.
+    assert _changed_pages(world) == []
 
 
 def test_a_deadline_that_cannot_be_computed_halts_the_run(world: World, monkeypatch) -> None:

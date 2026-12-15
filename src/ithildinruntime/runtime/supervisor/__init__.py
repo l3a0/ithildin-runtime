@@ -384,9 +384,9 @@ class Supervisor:
             )
             self._check(record=True)
         # Recorded only once the hold has finished, so a start that died mid-hold, or whose
-        # hold failed, never makes its restart read as supervised. A machine with no record
-        # of today could be lost unseen, so a start that cannot record itself, and whose boot
-        # has no record yet, releases no worker.
+        # hold failed, never makes its restart read as supervised. Without this boot's record,
+        # a later start could not tell that this machine changed, so a start that cannot record
+        # itself, and whose boot has no record yet, releases no worker.
         recorded = count is not None and self._record_start(run, count, starts.this_boot)
         if not recorded and not starts.this_boot:
             after = (

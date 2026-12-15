@@ -50,9 +50,10 @@ timer ended stored none.
 A machine that changed mid-session holds nothing. That is a start whose
 plan is stored and whose run's start records name another boot and none of
 this one, or a stored plan with no start record of any boot. The hold pages
-under `MACHINE_CHANGED`, naming each open position and working order, and
-writes no halt and no pause. A restart on the same boot records itself, so it
-pages no more.
+under `MACHINE_CHANGED`, giving the steps first and then each open position
+and working order, or that the account has never traded where its journal is
+empty, and writes no halt and no pause. A restart on the same boot records
+itself, so it pages no more.
 
 Execution's `Controls.strategy` refuses every new order of a strategy whose
 halts folder holds a firing the release test does not release, at three points
@@ -267,13 +268,17 @@ def _hold(
     say: Callable[[str], None],
 ) -> tuple[Unclean, ...]:
     view = journal.view()
+    # An empty journal has no book to read, so its page names no position and holds nothing.
+    traded = view.through.seq != 0
     changed = _changed(starts)
     if changed is not None:
         today_run = run_part(mode, today, today)
-        raise_(
-            MACHINE_CHANGED, _changed_words(deployment, today_run, changed, view, today, sessions)
-        )
-    if view.through.seq == 0:
+        if traded:
+            lines = _book_lines(view, today, sessions)
+        else:
+            lines = [f"Account {account} has no journal entry, so it has never traded"]
+        raise_(MACHINE_CHANGED, _changed_words(deployment, today_run, changed, lines))
+    if not traded:
         say(
             f"{deployment}: account {account} has no journal entry, so this first run holds nothing"
         )
@@ -557,22 +562,23 @@ def _changed(starts: Starts) -> str | None:
     return "its plan is stored and no start record names any machine"
 
 
-def _changed_words(
-    deployment: str,
-    run: str,
-    how: str,
-    view: View,
-    today: date,
-    sessions: SessionTable,
-) -> str:
-    """The page that the machine running `run` changed mid-session, which holds nothing."""
+def _changed_words(deployment: str, run: str, how: str, lines: Sequence[str]) -> str:
+    """The page that the machine running `run` changed mid-session, which holds nothing.
+
+    The steps come before the list of positions and orders, because the pager
+    cuts a long page from its end.
+    """
     parts = [
-        f"{deployment}: the machine running {run} changed mid-session: {how}. No strategy is "
-        "held, and the workers on this machine trade on once it releases them",
-        *_book_lines(view, today, sessions),
-        "A send stage the old machine claimed and had not finished reads as alive, so its "
-        "decision waits and pages the long wait. Confirm each position and working order at "
-        "the broker's site",
+        f"{deployment}: the machine running {run} changed mid-session: {how}",
+        "No strategy is held. The workers on this machine trade on once it releases them",
+        "Replacing or rebooting the VM emptied monitoring's withheld-ping state. So take the "
+        "four reads in docs/halts-and-drills.md under `What each reason of a withheld ping asks`",
+        "A send stage the old machine claimed and never finished reads as alive. So that "
+        "decision and every later decision's send wait until the 17:30 stop",
+        "The long-wait page, execution.claim-wait-long, gives the kill switch's pull for a leg "
+        "that may rest unhedged",
+        "Confirm each position and working order at the broker's site",
+        *lines,
     ]
     return ". ".join(parts)
 
