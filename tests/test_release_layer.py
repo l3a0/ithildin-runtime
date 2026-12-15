@@ -453,25 +453,16 @@ def test_the_start_runs_the_pin_step_to_its_end_before_the_target(tmp_path: Path
             out = "Id=ithildin-supervisor.service\nActiveState=inactive\n"
         elif argv == ["systemctl", "start", host.PIN_UNIT]:
             code = failing
-        elif argv[:3] == ["systemctl", "show", host.PIN_UNIT]:
-            out = state + "\n"
         return subprocess.CompletedProcess(argv, code, out, "")
 
-    failing, state = 0, "active"
+    failing = 0
     assert host.start(runner=runner, release_file=tmp_path / "r", alarms=tmp_path / "a") == 0
     pin = calls.index(["systemctl", "start", host.PIN_UNIT])
     assert calls.index(["systemctl", "start", "--no-block", "ithildin.target"]) == pin + 1
     calls.clear()
-    failing, state = 1, "failed"
+    failing = 1
     # Its own page says why, so the start pages nothing more and starts nothing.
     assert host.start(runner=runner, release_file=tmp_path / "r", alarms=tmp_path / "a") == 0
-    assert ["systemctl", "start", "--no-block", "ithildin.target"] not in calls
-    # A pin step that never ran, as when a unit it requires failed, has no page of its own,
-    # so the start fails and its own handler pages.
-    calls.clear()
-    state = "inactive"
-    with pytest.raises(SystemExit, match="did not run"):
-        host.start(runner=runner, release_file=tmp_path / "r", alarms=tmp_path / "a")
     assert ["systemctl", "start", "--no-block", "ithildin.target"] not in calls
 
 

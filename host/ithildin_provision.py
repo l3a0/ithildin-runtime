@@ -58,7 +58,9 @@ SHA-256, and installs them with item 6.
    in service only once its release is verified and pulled and, through the clock unit
    it requires, its clock is synchronised. A boot that is no launch has no hook to
    complete, which passes. Where the VM runs the release's layer, it also reads that
-   layer as `pin` does, and installs nothing.
+   layer as `pin` does, and installs nothing. On a new VM a refused layer completes
+   the hook with ABANDON and pages. On a reboot no hook waits, so it passes and leaves
+   the page to `pin`.
 
 6. `install <host> <environment>`, run once by the start-up data after it has checked each
    file, installs the environment's units, users, directories, the two scripts,

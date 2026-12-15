@@ -1812,7 +1812,7 @@ A compromised build step reaches root on every VM whose switch for option 2 is o
 3. Every digest the compromised step built is blocked, as route 2 of [Roll shadow back](#roll-shadow-back) and of [Roll paper back](#roll-paper-back) blocks one, and the merge that built them is reverted, the build step first where it was compromised.
 4. Every VM is replaced, the push topic and dead-man addresses are renewed before a new VM reads them at its first boot, and both alarms are shown to work afterwards.
 5. No AWS session an old VM could have copied stays valid, and no record written ahead of a session under `runs/<deployment>/` is read as that session's own. How such a record leaves the protected bucket is [#656](https://github.com/l3a0/ithildin-runtime/issues/656)'s decision.
-6. Paper's broker key is renewed, the account is checked against the journal with `ithildin status --account paper1` before any switch is cleared, and the recovery is recorded as a dated line on [#691](https://github.com/l3a0/ithildin-runtime/issues/691), naming each digest blocked and each credential renewed, and no account or credential value.
+6. Paper's broker key is renewed, the account is checked against the journal with `ithildin status --account paper1` before any switch is cleared, and the recovery is recorded as a dated line on [#691](https://github.com/l3a0/ithildin-runtime/issues/691), naming each digest blocked, the merge that built them and each credential renewed, and no account or credential value.
 
 ### Check an apply on shadow and paper
 

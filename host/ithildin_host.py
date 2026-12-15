@@ -51,10 +51,14 @@ pages none of it.
    transaction of its own, and only once it passed starts `ithildin.target`.
    Where the VM runs the release's layer, the pin step installs its units, so
    they exist before systemd works out what the target's start runs. A pin step
-   that fails pages through its own handler, so the start starts nothing more
-   and pages nothing more. A target or any unit of the run already running, or a list
-   of the run's units systemd cannot give, fails it, which pages, because it may
-   run on the last run's release.
+   that fails, or never ran because a unit it requires failed, pages through
+   its own handler, and one whose job the 17:30 stop cancelled is the stop's
+   doing, so the start starts nothing more and pages nothing more. Its own
+   limit covers each step the pin step waits on, and it writes what that is
+   first, so a start that runs it out, as while Docker hangs, says so. A target
+   or any unit of the run already running, or a list of the run's units systemd
+   cannot give, fails it, which pages, because it may run on the last run's
+   release.
 6. `stop` is the stop timer's service. It stops `ithildin.target`, waits until
    each of its units has stopped, and removes the run's local release file, so no
    worker started by hand before the next run starts on the last run's release.
@@ -408,8 +412,9 @@ def execution_step(
     `execution_halted_past` restarts of its own instance had come up halted, sending no new order,
     and fails too. Both leave no instance's cancel to count on, so the page
     gives the step at the broker, which caps.toml words for this environment.
-    Where caps.toml cannot be read, the count is not judged and the step is
-    the general one. After the supervisor ended the session, `after_stop`, a
+    Where caps.toml cannot be read, the count is not judged, and the step is
+    the VM's own where its part reads on a VM that runs the release's layer,
+    and the general one otherwise. After the supervisor ended the session, `after_stop`, a
     start's restarts neither count nor halt, so its count is not judged.
     """
     if not EXECUTION_UNIT.fullmatch(unit):
@@ -1609,20 +1614,23 @@ def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path 
     # The pin step runs as a transaction of its own, and to its end, before the target's.
     # Where the VM runs the release's layer it installs that layer's units, which must exist
     # before systemd works out what the target's start runs. Its failure pages through its
-    # own handler, with its reason, so the start says so and pages nothing more. Where the
-    # pin step never ran, as when a unit it requires failed or its job was cancelled, it has
-    # no page of its own, so the start fails and its own handler pages.
+    # own handler, with its reason. A pin step that never ran was blocked by a unit it
+    # requires, whose failure pages through that unit's handler and the pin step's, or its job
+    # was cancelled, as the 17:30 stop does to one still waiting. So the start pages nothing
+    # more. It says what the pin step waits on first, so a start that runs out its own limit,
+    # as while Docker hangs, leaves that in its journal.
+    say(
+        f"starting {PIN_UNIT}, which waits on the settings, the firewall, Docker "
+        "and a credentials run"
+    )
     pinned = runner(["systemctl", "start", PIN_UNIT])
     if pinned.returncode != 0:
-        why = pinned.stderr.strip() or "systemctl gave no reason"
-        state = runner(["systemctl", "show", PIN_UNIT, "--property=ActiveState", "--value"])
-        if state.returncode == 0 and state.stdout.strip() == "failed":
-            say(
-                f"{PIN_UNIT} did not pass, so no unit of the run starts. "
-                f"Its own page says why: {why}"
-            )
-            return 0
-        raise SystemExit(f"{PIN_UNIT} did not run, so no unit of the run starts: {why}")
+        say(
+            f"{PIN_UNIT} did not pass, so no unit of the run starts. Its own page, or the page of "
+            "a unit it requires, says why, and a job the 17:30 stop cancelled pages nothing: "
+            f"{pinned.stderr.strip() or 'systemctl gave no reason'}"
+        )
+        return 0
     started = runner(["systemctl", "start", "--no-block", "ithildin.target"])
     if started.returncode != 0:
         raise SystemExit(f"ithildin.target did not start: {started.stderr.strip()}")
