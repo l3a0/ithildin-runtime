@@ -1890,9 +1890,10 @@ def _held(
     hold stores for the person who clears it. `sent` false, a journal read and
     holding no `sending` entry, holds nothing, since an account that never sent
     an order cannot have lost on one. `sent` is `None` where the reading never read
-    the journal, such as on a settle that halts or an account that cannot be used,
-    and that holds. The caps decide the rest, as
-    `core.holding` says, so no branch here reads the environment.
+    the journal, as on a settle that halts, or where a stop fired with no reading,
+    and both hold. An account that cannot
+    be used holds nothing, since every call on it halts already. The caps decide
+    the rest, as `core.holding` says, so no branch here reads the environment.
     """
     if sent is False:
         return ""
