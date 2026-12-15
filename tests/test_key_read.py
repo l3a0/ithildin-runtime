@@ -1925,12 +1925,13 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "`ithildin-<e>-broker-key`, and on shadow and paper once it is attached, "
         "`ithildin-<e>-protected-stores`." in put
     )
-    # No account takes the protected stores' policy until its drill and its change and
-    # detach steps land, and a shell that never typed `p` finds the broker key's policy.
+    # Each policy is attached by its own steps with its own drill, so step 1 no longer stops
+    # on the protected stores' policy, and a shell that never typed `p` finds the broker key's.
+    assert "Stop where `p`" not in put
     assert (
-        "Stop where `p` is `protected-stores`, until "
-        "[#656](https://github.com/l3a0/ithildin-runtime/issues/656)'s drill and its change and "
-        "detach steps have landed." in put
+        "[Attach the protected stores' policy](#attach-the-protected-stores-policy) attaches "
+        "`protected-stores`, whose drill is [Drill writing the protected stores]"
+        "(#drill-writing-the-protected-stores)." in put
     )
     block = put[put.index("2. **Create the policy") :]
     block = block[block.index("```bash\n") + 8 :]
@@ -1977,16 +1978,17 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
             ), case[:80]
     assert "record the line that step 5's last case asks for." in put
     assert "check it as step 1 does, and run steps 4 and 5 again." in put
-    assert "its key. For each such account:" in put
+    assert "changes to another environment's bucket. For each such account:" in put
     assert (
         "      4. Where the first item pulled a switch, clear its `policy-wrong-account` entry "
         "once the measured minutes have passed and execution has journaled `switch_done` "
         "naming the pull, under the second rule of [Every kill switch pull in these steps]"
         "(#every-kill-switch-pull-in-these-steps)." in put
     )
-    assert "naming the environment and the policy `ithildin-<e>-broker-key`, and no account id" in (
-        section("#### Detach a policy that refuses too much")
-    )
+    assert (
+        "naming the environment and the policy, `ithildin-<e>-broker-key` or "
+        "`ithildin-<e>-protected-stores`, and no account id"
+    ) in (section("#### Detach a policy that refuses too much"))
     # The wrong-account detach checks the id it was given, as the detach section does.
     assert (
         'aws organizations describe-account --account-id "$wrong" --query Account.Name' in put
@@ -2047,7 +2049,7 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "beside it, means the policy reached the wrong account" in put
     )
     detach = section("#### Detach a policy that refuses too much")
-    assert "naming the environment and the policy `ithildin-<e>-broker-key`" in detach
+    assert "naming the environment and the policy, `ithildin-<e>-broker-key` or" in detach
     assert (
         "none starts `FAILED` or `unrun`, and the first command prints a line starting "
         "`held: every IAM user is simulated`" in gate
