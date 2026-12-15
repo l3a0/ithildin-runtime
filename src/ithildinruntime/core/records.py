@@ -98,6 +98,8 @@ __all__ = [
     "RestartRecord",
     "Segment",
     "Remainder",
+    "SealedLeg",
+    "SealedRows",
     "SendOutcome",
     "SentOrder",
     "Signal",
@@ -591,6 +593,89 @@ class Snapshot(_Record):
             for interval in sorted(needed.get(instrument, ())):
                 if not by_interval.get(interval):
                     raise Halt(f"{instrument} has no {interval} bar for the session")
+
+
+@dataclass(frozen=True)
+class SealedLeg(_Record):
+    """What marketlake's sealed day answered for one instrument a provisional snapshot read.
+
+    Every row is in the form of `Quote.received`, as marketlake's reader gave it.
+
+    - `ticker` is the security master's for the day, and `None` where it gives none.
+    - `partition` is the sealed partition's vintage id, and `None` where none was read.
+    - `used` holds every row captured at the instant of the quote's `captured_at`, in
+      the minute of the quote's own `snap_ts`. It is `None` where the snapshot used no
+      quote of the instrument or nothing could be read, and empty where that minute
+      was read and holds no such row.
+    - `absent` is what marketlake's `SnapAbsent` said, where it said the minute holds
+      no data row, and otherwise `None`.
+    - `newest` holds the rows at the instrument's newest capture instant by the cut,
+      15 seconds before the decision.
+    - `late` holds the rows captured after that cut and by the decision.
+    - `reason` is why nothing could be read for the instrument, and otherwise `None`.
+    """
+
+    ticker: str | None
+    partition: str | None
+    used: tuple[Mapping[str, str | None], ...] | None
+    absent: str | None
+    newest: tuple[Mapping[str, str | None], ...]
+    late: tuple[Mapping[str, str | None], ...]
+    reason: str | None
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.absent is not None and self.used != ():
+            raise ValueError("a minute marketlake says is absent holds no used row")
+        if self.reason is not None and (self.used is not None or self.newest or self.late):
+            raise ValueError("an instrument nothing could be read of holds no row")
+
+
+@dataclass(frozen=True)
+class SealedRows(_Record):
+    """The sealed rows of each instrument one provisional snapshot read, as marketlake answered.
+
+    `data.sealed_rows` reads them after the seal, and #11's comparison reads them
+    beside the snapshot.
+
+    - `decision_at` is the snapshot's decision, and `day` its session.
+    - `quarantine` is the SHA-256 of the `quarantine.jsonl` the read relied on, and
+      `legs` holds each instrument's answer.
+    - `never` names each partition the manifest never listed by the end of the
+      window the command reads, and no instrument of that day is read. `why`
+      then says why, in the words of that last read, and `manifest` is the
+      SHA-256 of the manifest it read. Such a record holds no leg, and every
+      other record holds no `never`, no `why` and no `manifest`.
+
+    `same_answer` says when two records hold the same answer of marketlake's.
+    """
+
+    decision_at: datetime
+    day: date
+    quarantine: str | None
+    legs: Mapping[InstrumentId, SealedLeg]
+    never: tuple[str, ...]
+    why: tuple[str, ...]
+    manifest: str | None
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if self.never and self.legs:
+            raise ValueError("a record of partitions that never arrived holds no leg")
+        if not self.never and (self.manifest is not None or self.why):
+            raise ValueError("a manifest and a reason go only with partitions that never arrived")
+        if self.never and (self.manifest is None or not self.why):
+            raise ValueError("partitions that never arrived are named with a manifest and a reason")
+
+    def same_answer(self, other: SealedRows) -> bool:
+        """Whether `other` holds the same answer: every field but the manifest and the reasons.
+
+        The manifest changes with each upload of marketlake's, and the reasons
+        name what the last read met, so neither counts, and neither does
+        anything a header holds, such as the release.
+        """
+        names = ("decision_at", "day", "quarantine", "legs", "never")
+        return all(getattr(self, name) == getattr(other, name) for name in names)
 
 
 @dataclass(frozen=True)

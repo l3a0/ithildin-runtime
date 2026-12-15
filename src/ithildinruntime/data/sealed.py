@@ -66,7 +66,17 @@ from .cycles import CAPTURE_LAG, Fault, Leg, QuoteLimits, QuoteRead, Walk, Words
 from .mirror import LakeRoot, Mirror, vintage_id
 from .reference import QuoteKinds, SecurityMaster
 
-__all__ = ["StatedClose", "is_listed", "partition_key", "read_sealed", "stated_close"]
+__all__ = [
+    "StatedClose",
+    "captured",
+    "held_by",
+    "is_listed",
+    "link_partition",
+    "load_minute",
+    "partition_key",
+    "read_sealed",
+    "stated_close",
+]
 
 log = logging.getLogger(__name__)
 
@@ -269,18 +279,7 @@ class _Reader:
                 walk.faults.append(str(fault))
 
     def _link(self, key: str) -> None:
-        try:
-            self._mirror.partitions(self._root, [key])
-        except Halt as halt:
-            raise Fault(halt.reason) from None
-        except MemoryError:
-            raise
-        except Exception as error:
-            log.error("data's link of %s failed", key, exc_info=error)
-            raise Fault(f"{key} could not be linked: {type(error).__name__}") from None
-        finally:
-            self._report()
-        self.partitions.add(vintage_id(self._root.files[key]))
+        self.partitions.add(link_partition(self._mirror, self._root, key, self._report))
 
     def _close(self, leg: Leg) -> None:
         """Fault unless the partition holds a row of the session's equity close.
@@ -316,21 +315,9 @@ class _Reader:
             table = self._load(leg, minute, where)
             if table is None:
                 continue
-            try:
-                kept = captured_by(table, self._cut)
-            except MemoryError:
-                raise
-            except Exception as error:
-                raise _failed(leg, where, error) from None
+            kept = captured(table, self._cut, leg.source, where)
             yield kept
-            try:
-                held = kept.column("ticker").to_pylist()
-            except MemoryError:
-                raise
-            except Exception as error:
-                raise _failed(leg, where, error) from None
-            if wrong := sorted({repr(t) for t in held if t != leg.ticker}):
-                raise Fault(f"{leg.source} holds a row of ticker {', '.join(wrong)} {where}")
+            held_by(kept, leg.ticker, leg.source, where)
 
     def _load(self, leg: Leg, minute: str | None, where: str) -> pa.Table | None:
         """marketlake's answer at a minute, or at the equity close.
@@ -338,34 +325,18 @@ class _Reader:
         `None` is no row at the minute. No data row at the equity close raises
         `_NoClose`, with marketlake's count of gap rows tagged `spot_close`.
         """
-        snap = None if minute is None else self._hhmm(minute)
         self.calls += 1
         try:
-            return load_quotes(leg.ticker, self._day, snap, lake_root=self._root.path)
-        except SnapAbsent as error:
-            if error.unreadable:
-                raise Fault(
-                    f"{leg.source} has no row {where}, and {len(error.unreadable)} snap_ts "
-                    "values in it cannot be read"
-                ) from None
+            return load_minute(self._root, self._session, leg.ticker, leg.source, minute, where)
+        except SnapAbsent:
             return None
         except NoSpotClose as error:
             gaps = getattr(error, "tagged_gaps", None)
             if minute is None and type(gaps) is int and gaps >= 0:
                 raise _NoClose(gaps) from None
-            raise _failed(leg, where, error) from None
-        except PartitionQuarantined:
-            raise Fault(f"{leg.source} is quarantined in marketlake") from None
-        except MemoryError:
-            raise
-        except Exception as error:
-            raise _failed(leg, where, error) from None
+            raise _failed(leg.source, where, error) from None
         finally:
             self._report()
-
-    def _hhmm(self, minute: str) -> str:
-        local = datetime.fromisoformat(minute) + self._session.utc_offset
-        return local.strftime("%H:%M")
 
 
 class _NoClose(Exception):
@@ -376,11 +347,96 @@ class _NoClose(Exception):
         self.tagged_gaps = tagged_gaps
 
 
-def _failed(leg: Leg, where: str, error: Exception) -> Fault:
+def link_partition(mirror: Mirror, root: LakeRoot, key: str, report: Callable[[], None]) -> str:
+    """Link one listed partition into `root`, and give its vintage id. A failure is a `Fault`.
+
+    `report` is called once the mirror answers, as every call of the mirror's is.
+    """
+    try:
+        mirror.partitions(root, [key])
+    except Halt as halt:
+        raise Fault(halt.reason) from None
+    except MemoryError:
+        raise
+    except Exception as error:
+        log.error("data's link of %s failed", key, exc_info=error)
+        raise Fault(f"{key} could not be linked: {type(error).__name__}") from None
+    finally:
+        report()
+    return vintage_id(root.files[key])
+
+
+def load_minute(
+    root: LakeRoot,
+    session: Session,
+    ticker: str,
+    source: str,
+    minute: str | None,
+    where: str,
+) -> pa.Table:
+    """marketlake's answer for one ticker at a minute, a UTC instant, or at the equity close.
+
+    `SnapAbsent` with no `snap_ts` it could not read, which says the minute
+    holds no data row, and `NoSpotClose` pass through to the caller. Every other
+    error is a `Fault`, and a withheld day's names no attribute of marketlake's
+    error, since its README publishes none.
+    """
+    snap = None if minute is None else _hhmm(session, minute)
+    try:
+        return load_quotes(ticker, session.day, snap, lake_root=root.path)
+    except SnapAbsent as error:
+        if error.unreadable:
+            raise Fault(
+                f"{source} has no row {where}, and {len(error.unreadable)} snap_ts "
+                "values in it cannot be read"
+            ) from None
+        raise
+    except NoSpotClose:
+        raise
+    except PartitionQuarantined:
+        raise Fault(f"{source} is quarantined in marketlake") from None
+    except MemoryError:
+        raise
+    except Exception as error:
+        raise _failed(source, where, error) from None
+
+
+def captured(table: pa.Table, by: datetime, source: str, where: str) -> pa.Table:
+    """The rows of one answer captured by `by`, through marketlake's `captured_by`.
+
+    A data row whose `fetch_end_ts` names no instant is a `Fault`, as
+    marketlake refuses it.
+    """
+    try:
+        return captured_by(table, by)
+    except MemoryError:
+        raise
+    except Exception as error:
+        raise _failed(source, where, error) from None
+
+
+def held_by(table: pa.Table, ticker: str, source: str, where: str) -> None:
+    """Fault unless every row of one answer is of `ticker`."""
+    try:
+        held = table.column("ticker").to_pylist()
+    except MemoryError:
+        raise
+    except Exception as error:
+        raise _failed(source, where, error) from None
+    if wrong := sorted({repr(t) for t in held if t != ticker}):
+        raise Fault(f"{source} holds a row of ticker {', '.join(wrong)} {where}")
+
+
+def _hhmm(session: Session, minute: str) -> str:
+    local = datetime.fromisoformat(minute) + session.utc_offset
+    return local.strftime("%H:%M")
+
+
+def _failed(source: str, where: str, error: Exception) -> Fault:
     """An error of the read, by its type, with its words in the log alone.
 
     Several of marketlake's errors hold the lake root's path, which is a path of
     the machine's, and a reason is stored.
     """
-    log.error("data's read of %s %s failed", leg.source, where, exc_info=error)
-    return Fault(f"{leg.source} could not be read {where}: {type(error).__name__}")
+    log.error("data's read of %s %s failed", source, where, exc_info=error)
+    return Fault(f"{source} could not be read {where}: {type(error).__name__}")

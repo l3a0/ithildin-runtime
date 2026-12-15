@@ -63,7 +63,11 @@ __all__ = [
     "QuoteLimits",
     "QuoteRead",
     "Walk",
+    "check_columns",
     "Words",
+    "instant",
+    "received",
+    "table_rows",
 ]
 
 # How many parts of one instrument each round reads.
@@ -252,20 +256,13 @@ class Walk:
     def _take(self, leg: Leg, table: pa.Table) -> list[datetime]:
         """Keep every row of one answer, then check its columns and read its capture instants."""
         where = f"{leg.ticker} on {self._day.isoformat()}"
-        names = table.schema.names
-        rows = [
-            dict(zip(names, values, strict=True))
-            for values in zip(*(_values(column) for column in table.columns), strict=True)
-        ]
+        rows = table_rows(table)
         first = len(leg.rows)
         leg.rows.extend(rows)
-        for name, kind in COLUMNS.items():
-            place = table.schema.get_field_index(name)
-            if place >= 0 and (found := table.schema.field(place).type) != kind:
-                raise Fault(f"{where} has {name} as {found}, and marketlake publishes {kind}")
+        check_columns(table, where)
         captured = []
         for n, row in enumerate(rows, first):
-            when = _instant(row["fetch_end_ts"])
+            when = instant(row["fetch_end_ts"])
             if when is None:
                 raise Fault(f"{where} has a fetch_end_ts {row['fetch_end_ts']!r} that is no time")
             leg.captured.setdefault(when, []).append(n)
@@ -304,7 +301,7 @@ class Walk:
         out = {}
         for leg in self.legs:
             own = [] if cycle is None else leg.captured[cycle]
-            kept = tuple(_received(row) for n, row in enumerate(leg.rows) if n not in own)
+            kept = tuple(received(row) for n, row in enumerate(leg.rows) if n not in own)
             if kept:
                 out[leg.instrument] = kept
         return out
@@ -322,6 +319,23 @@ class Walk:
             f"no capture by {self._words.by.isoformat()} holds a row of every instrument: "
             + "; ".join(each)
         )
+
+
+def check_columns(table: pa.Table, where: str) -> None:
+    """Fault on a column whose type differs from the one marketlake publishes."""
+    for name, kind in COLUMNS.items():
+        place = table.schema.get_field_index(name)
+        if place >= 0 and (found := table.schema.field(place).type) != kind:
+            raise Fault(f"{where} has {name} as {found}, and marketlake publishes {kind}")
+
+
+def table_rows(table: pa.Table) -> list[dict[str, Any]]:
+    """Every row of one answer, by column, with a note in place of a value Python cannot hold."""
+    names = table.schema.names
+    return [
+        dict(zip(names, values, strict=True))
+        for values in zip(*(_values(column) for column in table.columns), strict=True)
+    ]
 
 
 def _values(column: pa.ChunkedArray) -> list[Any]:
@@ -344,7 +358,7 @@ def _value(scalar: pa.Scalar) -> Any:
         return f"a {scalar.type} that cannot be read"
 
 
-def _instant(text: object) -> datetime | None:
+def instant(text: object) -> datetime | None:
     """The UTC instant a stamp names, or `None` where it names none."""
     if not isinstance(text, str):
         return None
@@ -374,7 +388,7 @@ def _price(value: float | None) -> Decimal | None:
         return None
 
 
-def _received(row: Mapping[str, Any]) -> dict[str, str | None]:
+def received(row: Mapping[str, Any]) -> dict[str, str | None]:
     """A row as text, by column."""
     return {
         name: None if value is None else repr(value) if isinstance(value, float) else str(value)
@@ -398,7 +412,7 @@ def _quote(
         bid_at=_milliseconds(row.get("bid_time")),
         ask_at=_milliseconds(row.get("ask_time")),
         last_at=_milliseconds(row.get("trade_time")),
-        fetched_at=_instant(row.get("fetch_ts")),
+        fetched_at=instant(row.get("fetch_ts")),
         captured_at=captured_at,
         realtime=row.get("realtime"),
         status=row.get("security_status"),
@@ -409,7 +423,7 @@ def _quote(
         normal_status=kind.normal_status,
         max_age=limits.max_age,
         max_spread_share=limits.max_spread_share,
-        received=_received(row),
+        received=received(row),
         excess_places=tuple(
             name
             for name, price in prices.items()
