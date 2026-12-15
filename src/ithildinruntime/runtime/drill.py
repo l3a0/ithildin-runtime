@@ -88,7 +88,7 @@ from .data_worker import data_buckets
 from .deployment import ENVIRONMENTS, WORKERS, broker_path, key_name
 from .entry import trading_day
 from .settings import SETTINGS_VARIABLE, SettingError, read_monitoring_settings, read_settings
-from .units import container_mounts, container_names, execution_files
+from .units import container_mounts, execution_files
 
 __all__ = ["CHECKS", "Line", "main"]
 
@@ -111,8 +111,22 @@ _DOCKER_PORTS = (2375, 2376)
 # A partition marketlake cannot have written yet: one ticker's sealed quotes for a day decades
 # ahead, at the key marketlake's own layout gives it, the one the data worker reads by.
 _ABSENT = partition_key("SPY", date(2099, 12, 31))
-# The containers each VM runs, which are the same in every environment's table.
-_CONTAINERS = container_names(next(iter(ENVIRONMENTS.values())))
+# A container's name, `ithildin-<component>` or `ithildin-<component>-<n>` for an instance, as
+# `runtime/units.py` names it. The drill reads the component from the name and never from a
+# count, so it needs no choice of whether the VM it runs on took its counts from a table by its
+# VM apply or from its own layer.
+_CONTAINER = re.compile(r"ithildin-([a-z]+)(?:-([1-9]))?")
+_CONTAINERS = {"supervisor": False, **dict.fromkeys(WORKERS, True), "forwarder": False}
+
+
+def component_of(container: str) -> str | None:
+    """The component `container` runs, or `None` where its name is no ithildin container's."""
+    named = _CONTAINER.fullmatch(container)
+    if named is None or named.group(1) not in _CONTAINERS:
+        return None
+    return named.group(1) if (named.group(2) is not None) == _CONTAINERS[named.group(1)] else None
+
+
 # The folder each container's own credential and settings are mounted at.
 _OWN = "/run/ithildin/own"
 # Requests to the metadata service go straight to it, never through a proxy the environment
@@ -434,7 +448,7 @@ def main(argv: Sequence[str] | None = None, *, out: Any = None) -> int:
     parser.add_argument("--container", required=True)
     parser.add_argument("--instance")
     given = parser.parse_args(argv)
-    component = _CONTAINERS.get(given.container)
+    component = component_of(given.container)
     if component is None:
         print(f"unrun: {given.container!r} names no ithildin container", file=out)
         return UNRUN

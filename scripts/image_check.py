@@ -20,6 +20,10 @@ prints every check that fails, and exits 1 when any does.
    the VM's journal, which the forwarder reads from a read-only mount. A newer major
    fails as an older one does, because only the VM's own major is to be tested against
    a real journal, by #320's units check on a runner of the VM's release.
+9. The release's layer at /usr/lib/ithildin-release holds exactly the files the installed
+   package's `runtime/units.py` writes for it, byte for byte, each a regular file or folder
+   owned by root that no other user can write. The VM's pin step installs those files as
+   root, so a layer the image's own code did not write must not reach a VM.
 
 Standard library only, so it needs nothing the image does not already hold.
 """
@@ -47,6 +51,10 @@ SYSTEMD = {"24.04": 255, "26.04": 259}
 # What only the dev group or the build brings, which the runtime image must not hold.
 DEV_MODULES = ("pytest", "moto", "ruff", "ithildincore")
 TOOLS = ("uv", "pip", "git")
+# Where the image holds the release's layer, runtime/units.py's LAYER.
+LAYER = Path("/usr/lib/ithildin-release")
+# The user and group that must own every path in the layer: root's.
+LAYER_OWNER = (0, 0)
 
 
 def _version() -> str:
@@ -91,6 +99,35 @@ def _files(folder: Path) -> dict[str, str]:
         for path in sorted(folder.rglob("*"))
         if path.is_file() and "__pycache__" not in path.parts
     }
+
+
+def _layer_problems(layer: Path, wanted: dict[str, str]) -> list[str]:
+    """What is wrong with the image's release layer against the files its package writes."""
+    if not layer.is_dir() or layer.is_symlink():
+        return [f"the image holds no release layer folder at {layer}"]
+    found = []
+    have: dict[str, bytes] = {}
+    for path in sorted(layer.rglob("*")):
+        name = path.relative_to(layer).as_posix()
+        info = path.lstat()
+        if path.is_symlink() or not (path.is_file() or path.is_dir()):
+            found.append(f"the release layer's {name} is not a regular file or folder")
+            continue
+        if (info.st_uid, info.st_gid) != LAYER_OWNER or info.st_mode & 0o022:
+            found.append(f"the release layer's {name} is not root's alone to write")
+        if path.is_file():
+            have[name] = path.read_bytes()
+    want = {name: text.encode() for name, text in wanted.items()}
+    if have != want:
+        differ = sorted(n for n in have.keys() | want.keys() if have.get(n) != want.get(n))
+        found.append(f"the release layer differs from what the package writes in {differ[:5]}")
+    return found
+
+
+def _release_files() -> dict[str, str]:
+    from ithildinruntime.runtime.units import release_files
+
+    return release_files()
 
 
 def _release_id(text: str) -> str | None:
@@ -149,6 +186,7 @@ def problems(wanted: str, release: str, expected: Path) -> list[str]:
         found.append(
             f"journalctl is not systemd {major}, which Ubuntu {release} ships: {version!r}"
         )
+    found.extend(_layer_problems(LAYER, _release_files()))
     return found
 
 
@@ -160,7 +198,10 @@ def main(argv: list[str]) -> int:
         print(f"::error::{problem}")
     if found:
         return 1
-    print(f"Python {_version()}, the commit's runtime files, its commands, and journalctl pass")
+    print(
+        f"Python {_version()}, the commit's runtime files, its commands, journalctl and the"
+        " release layer pass"
+    )
     return 0
 
 

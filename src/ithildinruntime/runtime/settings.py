@@ -22,6 +22,16 @@ The file is TOML with these keys, each a machine value no tracked file holds.
    machine holds none, as below.
 7. `heartbeat`, the local file a worker touches while it is healthy, which the
    host's watchdog reads. Optional, and nothing is touched without it.
+8. `layer` and `executions`, which only a VM that runs the release's layer
+   writes, as `runtime/units.py` says, and always together. `layer` is
+   `release`, and `executions` is how many execution instances run across the
+   deployment, from the VM's own counts, which execution divides the broker's
+   rate limit by. A file that names one without the other, or a count that is
+   no whole number from 1 to 9, is refused, so on such a VM a missing count
+   halts the reader and never reads as one. A file that names neither comes
+   from a VM whose units came from a table by its VM apply, so the reader keeps
+   its own table's count, and such a VM writes neither, since a release from
+   before #726 refuses a key it does not know.
 
 An environment whose row names `OnOneMachine`, which only CI's units check runs,
 has no AWS. Its file holds none of `credentials`, `lake_bucket` and
@@ -83,6 +93,7 @@ from .deployment import ENVIRONMENTS, Environment, environment
 
 __all__ = [
     "BOOT_ID",
+    "LAYERED",
     "RUNNER_VARIABLES",
     "STOPS",
     "SETTINGS_VARIABLE",
@@ -121,7 +132,10 @@ _REQUIRED = (
 # The keys only an environment on AWS reads, and the ones only an environment on one machine does.
 _ON_AWS = ("lake_bucket", "lake_prefix", "credentials")
 _ON_ONE_MACHINE = ("store", "pipes", "lake")
-_OPTIONAL = ("heartbeat",)
+_OPTIONAL = ("heartbeat", "layer", "executions")
+# What `layer` holds on a VM that runs the release's layer.
+LAYERED = "release"
+_EXECUTIONS = re.compile(r"[1-9]")
 
 
 class SettingError(Exception):
@@ -150,6 +164,9 @@ class Settings:
     restarts: str | None = None
     # The time the unit started this start, as the environment handed it, or `None`.
     started: str | None = None
+    # How many execution instances run across the deployment, where the VM runs the release's
+    # layer and so names them, or `None` where the reader keeps its own table's count.
+    executions: int | None = None
 
     @property
     def unit_started(self) -> datetime | None:
@@ -246,6 +263,25 @@ def read_settings(variables: Mapping[str, str] | None = None, boot_id: Path = BO
     return _settings(values, boot_id, os.environ if variables is None else variables)
 
 
+def _executions(values: Mapping[str, str]) -> int | None:
+    """The deployment's execution count where the file says the VM runs the release's layer.
+
+    A file that names `layer` and no count, or a count and no `layer`, is refused, so a
+    missing count never reads as one.
+    """
+    layer, count = values.get("layer"), values.get("executions")
+    if layer is None and count is None:
+        return None
+    if layer != LAYERED:
+        raise SettingError(f"the settings file names executions without layer = {LAYERED!r}")
+    if count is None or not _EXECUTIONS.fullmatch(count):
+        raise SettingError(
+            "the settings file says the VM runs the release's layer and names no execution "
+            "count from 1 to 9, so execution's share of the broker's limit is unknown"
+        )
+    return int(count)
+
+
 def _runner_facts(variables: Mapping[str, str]) -> dict[str, str | None]:
     """Each runner fact the environment holds, by its field, or `None` where absent or empty."""
     named = {field: variables.get(variable) for field, variable in RUNNER_VARIABLES.items()}
@@ -265,7 +301,8 @@ def _settings(
         raise SettingError(f"the boot id at {boot_id} cannot be read: {error}") from None
     if not is_name(boot):
         raise SettingError(f"the boot id at {boot_id} cannot name a key: {boot!r}")
-    paths = {key: Path(values[key]) for key in (*_OPTIONAL, *_ON_ONE_MACHINE) if key in values}
+    keys = ("heartbeat", *_ON_ONE_MACHINE)
+    paths = {key: Path(values[key]) for key in keys if key in values}
     return Settings(
         environment=place,
         mirror=Path(values["mirror"]),
@@ -275,6 +312,7 @@ def _settings(
         release_file=Path(values["release_file"]),
         boot=boot,
         credentials=Path(values["credentials"]) if "credentials" in values else None,
+        executions=_executions(values),
         **paths,
         **_runner_facts(variables or {}),
     )

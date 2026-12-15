@@ -108,6 +108,11 @@ def test_good_settings_read_the_environment_from_the_release_table(
     assert settings.boot == "0f3c9b8e-1d2a-4c5b-9e6f-7a8b9c0d1e2f"
     assert settings.release() == "sha256:abc"
     assert (settings.credentials, settings.heartbeat) == (Path("/tmp/credentials"), None)
+    assert settings.executions is None
+    layered = read_settings(
+        _write(tmp_path, GOOD | {"pin": str(pin), "layer": "release", "executions": "3"}), boot
+    )
+    assert layered.executions == 3
 
 
 RUNNER_VM = "i-0123456789abcdef0"
@@ -1470,12 +1475,43 @@ def test_run_execution_hands_each_worker_its_runner_and_the_stop_records(monkeyp
         deployment="d",
         table=None,
         stress_moves=None,
+        executions=3,
     )
     runner = Runner(RUNNER_VM, "b" * 32, "ithildin-execution-1", "a" * 32, 0)
     entry.run_execution(  # type: ignore[arg-type]
         worker, clock=object(), measured=False, servers=None, runner=runner, stops=STOPS
     )
     assert (built["runner"], built["stops"]) == (runner, STOPS)
+    # The VM's execution count, from the settings, reaches the broker's share (#726).
+    assert built["executions"] == 3
+
+
+def test_every_execution_and_switch_worker_takes_the_vms_execution_count() -> None:
+    import ast
+
+    tree = ast.parse(Path(entry.__file__).read_text())
+    made = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id in ("ExecutionWorker", "SwitchWorker")
+    ]
+    assert len(made) >= 3
+    for call in made:
+        given = {k.arg: ast.unparse(k.value) for k in call.keywords}
+        assert given.get("executions") == "worker.executions", ast.unparse(call)
+    worker = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "Worker"
+    ]
+    assert worker
+    for call in worker:
+        given = {k.arg: ast.unparse(k.value) for k in call.keywords}
+        assert given.get("executions") == "settings.executions", ast.unparse(call)
 
 
 @pytest.mark.parametrize("measured", [True, False])
@@ -1513,6 +1549,7 @@ def test_the_send_stages_wait_asks_the_servers_only_where_the_clock_is_measured(
         deployment="d",
         table=None,
         stress_moves=None,
+        executions=None,
     )
     key = lambda: "the key"  # noqa: E731
     entry.run_execution(worker, clock=object(), measured=measured, servers=servers, key=key)  # type: ignore[arg-type]

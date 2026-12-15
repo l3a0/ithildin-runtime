@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
@@ -173,6 +174,10 @@ def host_release(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.M
     path = tmp_path_factory.mktemp("os") / "os-release"
     path.write_text(f'PRETTY_NAME="Ubuntu"\nVERSION_ID="{HOST_RELEASE}"\nID=ubuntu\n')
     monkeypatch.setattr(provision, "HOST_OS_RELEASE", path)
+    # Shadow's VM layer, whose switch is off, so its caps name no counts.
+    caps = path.with_name("caps.toml")
+    caps.write_text(units.host_files(ENVIRONMENTS["shadow"])["caps.toml"])
+    monkeypatch.setattr(provision, "VM_CAPS", caps)
     return path
 
 
@@ -349,6 +354,18 @@ def test_every_worker_and_the_forwarder_name_a_heartbeat_and_the_supervisor_none
         assert beats == (component != "supervisor"), component
 
 
+def test_the_settings_step_writes_the_vms_execution_count_where_it_runs_the_layer(
+    tmp_path: Path,
+) -> None:
+    root = provisioned(tmp_path)
+    counts = {"vms": 1, "execution": 3}
+    provision.write_settings(MACHINE, aws(Fake()), USERS, root, instance=INSTANCE, counts=counts)
+    for component in USERS:
+        written = tomllib.loads((root / "own" / component / "settings.toml").read_text())
+        named = (written.get("layer"), written.get("executions"))
+        assert named == ((None, None) if component == "forwarder" else ("release", "3")), component
+
+
 @pytest.mark.parametrize("component", [c for c in USERS if c not in ("forwarder", "monitoring")])
 def test_a_workers_file_is_one_runtime_settings_reads(tmp_path: Path, component: str) -> None:
     root = provisioned(tmp_path)
@@ -406,7 +423,8 @@ def test_monitorings_and_the_forwarders_files_hold_the_keys_their_readers_read(
         text = (root / "own" / component / "settings.toml").read_text()
         return {line.split(" = ")[0] for line in text.splitlines()}
 
-    worker = {*settings._REQUIRED, *settings._ON_AWS, *settings._OPTIONAL}
+    # A VM whose switch is off writes neither key of the release's layer.
+    worker = {*settings._REQUIRED, *settings._ON_AWS, *settings._OPTIONAL} - {"layer", "executions"}
     assert keys("monitoring") == worker | set(settings._MONITORING_REQUIRED)
     assert keys("forwarder") == {*settings._FORWARDER_REQUIRED, *settings._FORWARDER_OPTIONAL}
     own = root / "own"
@@ -1101,6 +1119,14 @@ def test_each_unit_gives_its_step_longer_than_its_worst_case() -> None:
         unit = (ROOT / "host" / "shadow" / "systemd" / f"ithildin-{name}.service").read_text()
         assert f"TimeoutStartSec={units.PROVISION_TIMEOUTS[name]}s" in unit.splitlines()
         assert units.PROVISION_TIMEOUTS[name] > seconds, name
+    # The start waits for the pin step, and the pin step for each of these, one after another.
+    for environment in ("ci", "shadow", "paper"):
+        start = (ROOT / "host" / environment / "systemd" / "ithildin-start.service").read_text()
+        (limit,) = [line for line in start.splitlines() if line.startswith("TimeoutStartSec=")]
+        chain = ("settings", "firewall", "credentials", "pin")
+        assert int(limit.removeprefix("TimeoutStartSec=").removesuffix("s")) == 120 + sum(
+            units.PROVISION_TIMEOUTS[name] for name in chain
+        )
 
 
 def setting_of(unit: str, key: str) -> str:

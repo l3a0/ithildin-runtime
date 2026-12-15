@@ -1351,18 +1351,22 @@ def test_the_credential_writer_pages_once_an_hour_while_its_timer_keeps_failing(
 
 def test_both_docker_calls_fit_inside_every_stop_timeout_that_runs_the_stop_handler() -> None:
     """A stop handler that systemd kills writes no record, so both calls end well before it does."""
+    from ithildinruntime.runtime.units import release_files
+
     longest = 2 * (host.DOCKER_WAIT + host.DOCKER_KILL_AFTER)
     checked = 0
-    for unit in sorted((ROOT / "host").glob("*/systemd/*.service")):
-        text = unit.read_text()
-        if "ithildin_host.py stopped" not in text:
+    texts = {str(unit): unit.read_text() for unit in (ROOT / "host").glob("*/systemd/*.service")}
+    # The release's units run the release's copy of the handler, which ci installs.
+    texts |= {name: text for name, text in release_files().items() if name.endswith(".service")}
+    for unit, text in sorted(texts.items()):
+        if not re.search(r"ithildin_(host|release)\.py stopped", text):
             continue
         (seconds,) = re.findall(r"^TimeoutStopSec=(\d+)s$", text, re.MULTILINE)
         # Ten seconds are left for `systemctl show` and `journalctl`, which the record reads too.
         assert longest + 10 <= int(seconds), unit
         checked += 1
-    # Each of ci, shadow and paper runs it from nine units, so a unit that spells the call
-    # another way drops out of the filter and fails here.
+    # Each of shadow, paper and the release's layer runs it from nine units, so a unit that
+    # spells the call another way drops out of the filter and fails here.
     assert checked == 27
 
 

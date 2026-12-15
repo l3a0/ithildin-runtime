@@ -102,6 +102,8 @@ def test_another_containers_mounts_are_absent_or_empty_and_a_readable_one_fails(
         "read /run/ithildin/journal",
         "read /run/ithildin/stops/ithildin-execution@1",
         "read /run/ithildin/stops/ithildin-execution@2",
+        # The release's execution unit mounts the whole folder, read-only.
+        "read /run/ithildin/stops",
         "find another component's folder in /run/ithildin/own",
     }
     assert all(line.held for line in lines)
@@ -149,6 +151,8 @@ def test_a_visible_execution_process_fails(tmp_path: Path) -> None:
         "run/ithildin/own/execution/credentials",
         "etc/systemd/system/ithildin-execution@.service",
         "usr/lib/ithildin/ithildin_host.py",
+        "usr/local/lib/systemd/system/ithildin-execution@.service",
+        "usr/local/lib/ithildin/ithildin_release.py",
     ],
 )
 def test_executions_files_must_be_absent(tmp_path: Path, path: str) -> None:
@@ -157,6 +161,8 @@ def test_executions_files_must_be_absent(tmp_path: Path, path: str) -> None:
         "read /run/ithildin/own/execution",
         "read /etc/systemd/system/ithildin-execution@.service",
         "read /usr/lib/ithildin",
+        "read /usr/local/lib/systemd/system/ithildin-execution@.service",
+        "read /usr/local/lib/ithildin",
     ]
     assert all(line.held for line in lines)
     (tmp_path / path).parent.mkdir(parents=True)
@@ -475,7 +481,8 @@ def test_a_second_read_with_other_bytes_or_another_version_fails(data: bytes, ve
     ("argv", "said"),
     [
         (["fence", "--container", "nginx"], "names no ithildin container"),
-        (["fence", "--container", "ithildin-alpha-3"], "names no ithildin container"),
+        (["fence", "--container", "ithildin-alpha-0"], "names no ithildin container"),
+        (["fence", "--container", "ithildin-alpha-10"], "names no ithildin container"),
         (["key", "--container", "ithildin-execution-1"], "key runs in data, alpha"),
         (["key", "--container", "ithildin-alpha-1"], "key needs --instance"),
         (["key", "--container", "ithildin-alpha-1", "--instance", "i-x"], "key needs --instance"),

@@ -2,13 +2,17 @@
 
 ci.yml's `units` job runs this as root on GitHub's ubuntu-26.04-arm runner, the
 VM's own release, with the runtime image its `image` job built loaded as
-`ithildin-runtime:build`. It
-installs `host/ci/`, which runtime/units.py writes from the release's `ci` row and
-which differs from `host/shadow/` only in the folders the units mount, the
-registry they pull from and the provisioning step's units, which it stands in
-for, and the two host scripts, through the provisioning step's own `install`, the
-one the VM's start-up data runs. It uses the standard
-library alone, as the host does.
+`ithildin-runtime:build`. CI runs the release's layer, so the check installs two things.
+
+1. `host/ci/`, the VM's layer, which runtime/units.py writes from the release's `ci` row,
+   and the two host scripts, through the provisioning step's own `install`, the one the
+   VM's start-up data runs.
+2. The release's layer, each container's unit and the code root runs for it, which the
+   image carries. CI's VM layer has a stand-in for the pin step,
+   `ithildin-pin.service`, which the start command runs first. It reads the layer from
+   the pinned image and installs it through the pin step's own `install_layer`.
+
+It uses the standard library alone, as the host does.
 
 It stands in for three things the VM has and the runner lacks.
 
@@ -31,8 +35,15 @@ unit starts.
 
 Then it checks, in order, and stops at the first that fails.
 
+0. The morning start starts no unit of the run where the pin step does not pass,
+   and pages once through the right unit. A pin step a failed unit it requires
+   held back pages through its own handler, naming that unit. One that fails on
+   its own pages through its own handler. One whose job the stop cancelled while
+   it waited pages nothing. The start pages in none of the three.
 1. Every unit starts from its real file: the supervisor, the forwarder, the
-   watchdog and, once the supervisor writes the release file, every worker.
+   watchdog and, once the supervisor writes the release file, every worker. The
+   release's units are the ones the pin step installed from the image, under
+   /usr/local/lib/systemd/system, and the installed layer's digest is the pin's.
 2. Each container is fenced as runtime/units.py says.
 3. Data started and asked both stand-in time servers.
 4. The watchdog kills a frozen worker, and its unit restarts it.
@@ -381,7 +392,9 @@ def provision(release: str) -> None:
             }
             write(own / "push_topic", topic + "\n", uid)
         else:
-            values = worker_settings()
+            # The release's layer runs here, so each file says so and names how many
+            # execution containers the deployment runs, as the provisioning step writes.
+            values = worker_settings() | {"layer": "release", "executions": str(len(INSTANCES))}
             if component != "supervisor":
                 values["heartbeat"] = "/run/ithildin/beat/heartbeat"
             if component == "monitoring":
@@ -399,8 +412,106 @@ def provision(release: str) -> None:
 # The checks
 
 
-def every_unit_starts() -> None:
+RELEASE_UNITS = Path("/usr/local/lib/systemd/system")
+LAYER_DIGEST = Path("/var/lib/ithildin/layer-digest")
+
+
+PIN_DROP_IN = Path("/run/systemd/system/ithildin-pin.service.d/zz-drill.conf")
+DRILL_UNIT = Path("/run/systemd/system/ithildin-drill-false.service")
+
+
+def _pin_drill(drop_in: str, push: PushServer) -> list[dict[str, str]]:
+    """Run the start with `drop_in` on the pin step, and give the pages it sent."""
+    PIN_DROP_IN.parent.mkdir(parents=True, exist_ok=True)
+    PIN_DROP_IN.write_text(drop_in)
+    sh("systemctl", "daemon-reload")
+    before = len(push.pages)
+    try:
+        sh("systemctl", "start", "ithildin-start.service")
+        if active("ithildin.target"):
+            raise CheckFailed("the start started the run though its pin step did not pass")
+        if state("ithildin-start.service")["Result"] != "success":
+            raise CheckFailed(f"the start failed: {state('ithildin-start.service')}")
+        time.sleep(5)
+        wait(
+            "every run of the failure handler to end",
+            lambda: not sh(
+                "systemctl", "list-units", "--all", "--plain", "--no-legend",
+                "--state=activating,active", "ithildin-alarm@*",
+            ).stdout.strip(),
+            120,
+        )  # fmt: skip
+        return push.pages[before:]
+    finally:
+        PIN_DROP_IN.unlink(missing_ok=True)
+        sh("systemctl", "daemon-reload")
+        sh("systemctl", "reset-failed", "ithildin-*", check=False)
+
+
+def a_pin_step_that_does_not_pass_pages_once(push: PushServer) -> None:
+    """Each way the morning's pin step does not pass pages once, through the right unit."""
+    pin, start = "ithildin-pin.service", "ithildin-start.service"
+    # A unit the pin step requires fails: the pin step's handler pages and names it.
+    DRILL_UNIT.write_text("[Service]\nType=oneshot\nExecStart=/bin/false\n")
+    try:
+        got = _pin_drill(f"[Unit]\nRequires={DRILL_UNIT.name}\nAfter={DRILL_UNIT.name}\n", push)
+    finally:
+        DRILL_UNIT.unlink(missing_ok=True)
+        sh("systemctl", "daemon-reload")
+    blocked = [p for p in got if f"{pin} did not start" in p["title"]]
+    if len(blocked) != 1 or DRILL_UNIT.name not in blocked[0]["body"]:
+        raise CheckFailed(f"a pin step a failed unit held back paged {got}")
+    if any(start in p["title"] for p in got):
+        raise CheckFailed(f"the start paged too: {got}")
+    # The pin step runs and fails: its own handler pages, and the start does not.
+    got = _pin_drill("[Service]\nExecStartPre=/bin/false\n", push)
+    if [p["title"] for p in got if pin in p["title"]] != [
+        f"ithildin ci: {pin} failed and stays down"
+    ] or any(start in p["title"] for p in got):
+        raise CheckFailed(f"a pin step that failed paged {got}")
+    # The stop cancels a pin job still waiting on a unit it requires: the stop's doing,
+    # which pages nothing. A stop that ends a pin step's own running process is not this
+    # case: systemd reads that as a failure by signal, and the pin step's handler pages.
+    DRILL_UNIT.write_text("[Service]\nType=oneshot\nExecStart=/bin/sleep 300\n")
+    PIN_DROP_IN.parent.mkdir(parents=True, exist_ok=True)
+    PIN_DROP_IN.write_text(f"[Unit]\nRequires={DRILL_UNIT.name}\nAfter={DRILL_UNIT.name}\n")
+    sh("systemctl", "daemon-reload")
+    before = len(push.pages)
+    try:
+        sh("systemctl", "start", "--no-block", start)
+        wait(
+            "the pin step's job to wait",
+            lambda: state(DRILL_UNIT.name)["ActiveState"] == "activating",
+            60,
+        )
+        sh("systemctl", "start", "ithildin-stop.service", check=False)
+        wait("the start to end", lambda: state(start)["ActiveState"] in ("inactive", "failed"), 120)
+        if state(start)["Result"] != "success":
+            raise CheckFailed(f"the stop's cancel failed the start: {state(start)}")
+        time.sleep(10)
+        if push.pages[before:]:
+            raise CheckFailed(f"the stop's cancel paged: {push.pages[before:]}")
+    finally:
+        sh("systemctl", "stop", DRILL_UNIT.name, check=False)
+        PIN_DROP_IN.unlink(missing_ok=True)
+        DRILL_UNIT.unlink(missing_ok=True)
+        sh("systemctl", "daemon-reload")
+        sh("systemctl", "reset-failed", "ithildin-*", check=False)
+    say("0. a pin step held back, failed or cancelled by the stop pages once, through its unit")
+
+
+def every_unit_starts(release: str) -> None:
     sh("systemctl", "start", "ithildin-start.service")
+    if not active("ithildin-pin.service"):
+        pin = state("ithildin-pin.service")
+        raise CheckFailed(f"the pin step's stand-in did not finish: {pin}")
+    installed = LAYER_DIGEST.read_text().strip() if LAYER_DIGEST.exists() else None
+    if installed != release:
+        raise CheckFailed(f"the installed layer is {installed}, and the pin names {release}")
+    for unit in ("ithildin-supervisor.service", "ithildin-forwarder.service"):
+        path = sh("systemctl", "show", "--property=FragmentPath", "--value", unit).stdout.strip()
+        if Path(path).parent != RELEASE_UNITS:
+            raise CheckFailed(f"{unit} runs from {path}, not the release's layer")
     wait("the supervisor's release file", lambda: (RUN / "release" / "release").exists(), 120)
     units = [
         "ithildin-supervisor.service",
@@ -1049,7 +1160,8 @@ def main() -> int:
     install()
     provision(release)
     checks = [
-        every_unit_starts,
+        lambda: a_pin_step_that_does_not_pass_pages_once(push),
+        lambda: every_unit_starts(release),
         fenced,
         lambda: data_asks_the_time(servers),
         watchdog_kills_a_frozen_worker,
