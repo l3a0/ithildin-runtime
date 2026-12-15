@@ -207,6 +207,17 @@ def losing(loss: Decimal = 100 + Decimal("0.0001"), **changes: object) -> World:
     )
 
 
+def sent_before() -> World:
+    """An account that sent an order the session before, so an unread loss can fire on it.
+
+    A journal that holds no `sending` entry fires nothing on a loss it cannot read, as
+    `read_loss` says, since that account sent no order to lose on.
+    """
+    world = World()
+    world.hold(Decimal(1))
+    return world
+
+
 def stop_kinds(world: World) -> list[str]:
     return [k for k in world.every_kind() if k.startswith("stop_")]
 
@@ -290,7 +301,7 @@ def test_a_rerun_after_the_close_fires_on_the_decisions_own_loss() -> None:
 
 
 def test_an_unread_loss_fires_only_where_asked() -> None:
-    world = World()
+    world = sent_before()
     world.store.drop(next(k for k in world.store.blobs if "valuation" in k))
     missing = "valuation.json, listed by .* is missing"
     halted(
@@ -838,7 +849,7 @@ def test_a_firing_counted_before_the_checks_and_journaled_during_their_view_stop
 
 @pytest.mark.parametrize("unread", [False, True])
 def test_the_page_goes_out_before_the_firings_writes(unread: bool) -> None:
-    world = World() if unread else losing()
+    world = sent_before() if unread else losing()
     if unread:
         world.store.drop(next(k for k in world.store.blobs if "valuation" in k))
     paged: list[int] = []

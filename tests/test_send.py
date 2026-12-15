@@ -15,6 +15,7 @@ import pytest
 
 from ithildinruntime.core import (
     CAPS_OUTPUT,
+    LOSS_UNREAD,
     RECOVER_STAGE,
     SEND_STAGE,
     VALUATION_OUTPUT,
@@ -30,9 +31,12 @@ from ithildinruntime.core import (
     StoreUnavailable,
     StrategyEnd,
     TimeInForce,
+    account_halt_key,
+    account_halts_prefix,
     account_lease_key,
     caps_key,
     claim_key,
+    decode,
     decode_output,
     encode,
     journal_entry_key,
@@ -52,6 +56,7 @@ from ithildinruntime.execution.brokers.faults import (
     ReadFault,
 )
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
+from ithildinruntime.execution.holds import HoldBlob
 from ithildinruntime.execution.order_path import Asked, OrderPath
 from ithildinruntime.execution.send import SendStage
 from ithildinruntime.journal import (
@@ -686,18 +691,40 @@ def _claimed_by_a_dead_call(made: SendWorld) -> None:
     made.claimed_by(BEFORE_BOOT)
 
 
-def test_a_claim_with_no_plan_whose_loss_cannot_be_read_fires_the_stop_and_pages() -> None:
-    """The call that claimed it may have read the loss past its stop and died before storing it."""
+@pytest.mark.parametrize("before", ["an-order-sent", "nothing-sent"])
+def test_a_claim_with_no_plan_whose_loss_cannot_be_read_fires_the_stop_and_pages(
+    before: str,
+) -> None:
+    """The call that claimed it may have read the loss past its stop and died before storing it.
+
+    An account whose journal holds no `sending` entry has sent no order to lose on, so there
+    it fires nothing and holds nothing.
+    """
     made = world()
-    made.ready(close_of(FULL), PAIR)
+    if before == "an-order-sent":
+        sent(made, FULL)
+        made.ready(close_of(after(FULL)), PAIR)
+    else:
+        made.ready(close_of(FULL), PAIR)
     _claimed_by_a_dead_call(made)
     made.store.drop(made.key(VALUATION_OUTPUT))
     result = made.send_attempt(made.sender(runner=ONE))
     assert result.halt is not None
     said = "the loss stop fired with no reading"
+    held = account_halt_key(ACCOUNT, "execution", LOSS_UNREAD, made.at, 1)
+    stops = [k for k in made.kinds() if k.startswith("stop_")]
+    if before == "nothing-sent":
+        assert said not in result.halt.reason and stops == []
+        assert "The day's loss could not be read" in result.halt.reason
+        assert made.store.list(account_halts_prefix(ACCOUNT), None) == []
+        return
     assert said in result.halt.reason and any(said in sent for sent in made.alarms.sent)
-    assert [k for k in made.kinds() if k.startswith("stop_")] == ["stop_fired", "stop_stored"]
+    assert stops == ["stop_fired", "stop_stored"]
     assert made.view().stop.standing.entry.reading is None
+    assert f"The account is held at {held}" in result.halt.reason
+    assert made.store.list(account_halts_prefix(ACCOUNT), None) == [held]
+    # The hold keeps the firing's words, so whoever clears it reads why the account stopped.
+    assert said in decode(made.store.blobs[held], HoldBlob).halt.reason
 
 
 def test_a_claim_on_a_decision_the_journal_holds_a_plan_of_fires_nothing() -> None:
@@ -710,6 +737,9 @@ def test_a_claim_on_a_decision_the_journal_holds_a_plan_of_fires_nothing() -> No
     result = made.send_attempt(made.sender(writer="f" * 32, runner=ONE))
     assert result.halt is not None and "the loss stop fired" not in result.halt.reason
     assert not [k for k in made.kinds() if k.startswith("stop_")]
+    # The plan's orders were sent, so the loss that could not be read holds the account.
+    held = account_halt_key(ACCOUNT, "execution", LOSS_UNREAD, made.at, 1)
+    assert f"The account is held at {held}" in result.halt.reason
 
 
 def test_the_stops_entries_between_recovers_book_and_the_sync_move_no_book() -> None:

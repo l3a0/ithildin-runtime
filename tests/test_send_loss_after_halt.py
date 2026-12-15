@@ -24,6 +24,8 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import (
+    DATA_STAGE,
+    LOSS_UNREAD,
     PORTFOLIO_STAGE,
     RECOVER_STAGE,
     RISK_SECTION,
@@ -31,9 +33,13 @@ from ithildinruntime.core import (
     SEND_STAGE,
     VALUATION_OUTPUT,
     DecisionResult,
+    FillsRead,
     Halt,
+    ReceivedPage,
     Stopped,
     StopState,
+    account_halt_key,
+    account_halts_prefix,
     caps_key,
     claim_key,
     decode,
@@ -42,22 +48,33 @@ from ithildinruntime.core import (
     result_key,
     wait_halt_key,
 )
+from ithildinruntime.core.storage import StoreUnavailable
 from ithildinruntime.execution import send
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.brokers.faults import EditPosition, Faults
-from ithildinruntime.execution.order_path import Unread
-from ithildinruntime.journal import VerdictEntry
+from ithildinruntime.execution.holds import HoldBlob
+from ithildinruntime.execution.order_path import Unread, UnreadFired
+from ithildinruntime.journal import ClearEntry, DecisionEntry, VerdictEntry
 from tests.support import gates
-from tests.support.order_world import CASH, RUN, World, caps_blob
+from tests.support.journals import BY
+from tests.support.order_world import CASH, RUN, SHADOW_TOP, World, caps_blob
 from tests.support.order_world import DEPLOYMENT as PAPER
 from tests.support.recover_world import Polls
-from tests.support.send_world import BEFORE_BOOT, CHAN, ONE, SendWorld, risked, strategy
+from tests.support.send_world import (
+    BEFORE_BOOT,
+    CHAN,
+    ONE,
+    RESTARTED,
+    SendWorld,
+    risked,
+    strategy,
+)
 from tests.support.send_world import TWO as EXECUTION_2
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
 from tests.support.stop_records import stops_of
 
-DAYS = [FULL, after(FULL), after(FULL, 2)]
-CLOSES = {GLD: dict(zip(DAYS, (100, 101, 100), strict=True)), USO: dict.fromkeys(DAYS, 20)}
+DAYS = [FULL, after(FULL), after(FULL, 2), after(FULL, 3)]
+CLOSES = {GLD: dict(zip(DAYS, (100, 101, 100, 100), strict=True)), USO: dict.fromkeys(DAYS, 20)}
 SHORT = {CHAN: {GLD: -3, USO: 0}}
 COVER = {CHAN: {GLD: 0, USO: 0}}
 TWO = "two"
@@ -88,6 +105,49 @@ def day_two(made: SendWorld) -> DecisionResult:
 
 def stop_kinds(made: SendWorld) -> list[str]:
     return [k for k in made.kinds() if k.startswith("stop_")]
+
+
+def loss_key(made: SendWorld) -> str:
+    """Where the loss that could not be read holds the account, at the newest decision."""
+    return account_halt_key(ACCOUNT, "execution", LOSS_UNREAD, made.at, 1)
+
+
+def listed(made: SendWorld) -> list[str]:
+    return made.store.list(account_halts_prefix(ACCOUNT), None)
+
+
+def held_on_loss(made: SendWorld, result: DecisionResult, paged: int) -> str:
+    """The account held under `loss_unread`: its blob, its `hold` entry and one page, by firing.
+
+    The blob keeps the halt's reason, so the person who clears it reads that the day's loss
+    could not be read, whatever other cause held the decision too.
+    """
+    key = loss_key(made)
+    assert result.halt is not None
+    assert f"The account is held at {key}" in result.halt.reason
+    assert key in listed(made)
+    stored = decode(made.store.blobs[key], HoldBlob)
+    assert (stored.account, stored.cause, stored.decision_at) == (ACCOUNT, LOSS_UNREAD, made.at)
+    assert "The day's loss could not be read" in stored.halt.reason
+    firing = key.rsplit("/", 1)[1].removesuffix(".json")
+    assert firing in made.view().holds
+    pages = [a for a in made.alarms.sent[paged:] if f"the hold {firing}" in a]
+    assert len(pages) == 1 and "of the cause loss_unread" in pages[0]
+    return firing
+
+
+def refused_until_cleared(made: SendWorld, firing: str) -> None:
+    """The next session's cover is refused on the hold, and goes out once a person clears it."""
+    sent = len(made.submits())
+    refused = day_two(made)
+    assert refused.halt is not None
+    assert f"account halt stands: {firing}.json" in refused.halt.reason
+    assert len(made.submits()) == sent
+    made._record(ClearEntry(firing, None, "a person read the day's loss by hand", BY))
+    made.ready(close_of(DAYS[3]), COVER)
+    traded = made.send_stage()
+    assert traded.halt is None, traded.halt.reason
+    assert len(made.submits()) == sent + 1
 
 
 def latched(made: SendWorld, result: DecisionResult, paged: int, upstream: str) -> None:
@@ -260,6 +320,8 @@ def test_a_sync_halt_fires_on_a_loss_past_its_stop(fault: str) -> None:
     latched(made, result, paged, upstream)
     held = [a for a in made.alarms.sent[paged:] if ": the hold execution-book_differs-" in a]
     assert len(held) == (1 if fault == "the broker flat" else 0)
+    # A reading past its stop fires, as before #264, and holds nothing for the loss.
+    assert loss_key(made) not in listed(made)
     if fault == "a broker that does not answer":
         # With the broker flat, the next recover halts on the difference first.
         holds(made)
@@ -381,7 +443,9 @@ def test_a_halt_joined_to_its_loss_reading_names_each_once() -> None:
     upstream = f"{made.result_key(RECOVER_STAGE)} holds a halt: {reason}"
     assert result.halt is not None
     assert result.halt.reason == (
-        f"{upstream}. The day's loss could not be read, for that same reason"
+        f"{upstream}. The day's loss could not be read, for that same reason. The account is held "
+        f"at {loss_key(made)} until the owner alone clears it, as the hard caps do not set "
+        "release_needs_blob to false"
     )
     assert stop_kinds(made) == []
 
@@ -429,6 +493,8 @@ def test_an_outage_during_the_reading_fires_only_on_a_claim_with_no_plan(path: s
     paged = len(made.alarms.sent)
     result = made.send_attempt(made.sender(runner=None if path == "a-claim-no-runner" else ONE))
     assert result.halt is not None
+    # A store that does not answer could not take a hold either, so the loss writes none.
+    assert listed(made) == [] and "hold" not in made.kinds()
     sent = made.alarms.sent[paged:]
     if claimed:
         assert stop_kinds(made) == ["stop_fired", "stop_stored"]
@@ -483,13 +549,20 @@ def test_a_call_waiting_on_a_live_claim_reads_the_loss_once_and_fires_only_past_
         assert not any("loss stop" in s for s in made.alarms.sent[paged:])
 
 
+@pytest.mark.parametrize("fault", ["an-outage", "no-valuation"])
 def test_a_call_waiting_on_a_live_claim_fires_nothing_on_a_loss_it_cannot_read(
-    tmp_path: Path,
+    tmp_path: Path, fault: str
 ) -> None:
-    """Unlike the claim's halt with no plan, since the runner is alive and holds the plan."""
-    made = short_then()
+    """Unlike the claim's halt with no plan, since the runner is alive and holds the plan.
+
+    It holds nothing either, since the runner that holds the plan reads the loss itself.
+    """
+    made = short_then(caps_top=SHADOW_TOP)
     made.claimed_by(EXECUTION_2)
-    made.store.refuse(("get", made.key(VALUATION_OUTPUT)))
+    if fault == "an-outage":
+        made.store.refuse(("get", made.key(VALUATION_OUTPUT)))
+    else:
+        made.store.drop(made.key(VALUATION_OUTPUT))
     paged = len(made.alarms.sent)
     stage = made.sender(runner=ONE, stops=stops_of(tmp_path))
     polls = Polls(made.clock, step=lambda number: number == 2)
@@ -498,6 +571,7 @@ def test_a_call_waiting_on_a_live_claim_fires_nothing_on_a_loss_it_cannot_read(
     made.store.before = lambda number, op, key: None
     assert stop_kinds(made) == []
     assert not any("loss stop fired" in s or FIRED in s for s in made.alarms.sent[paged:])
+    assert listed(made) == [] and "hold" not in made.kinds()
 
 
 @pytest.mark.parametrize(
@@ -778,7 +852,10 @@ def losing_world(**changes) -> World:
     ids=["no-section", "no-stop", "a-bool", "text", "zero", "negative", "nan"],
 )
 def test_a_stop_the_risk_section_holds_wrongly_reads_as_unread(section, why) -> None:
-    """Such a decision cannot read its loss, which is #264's, so nothing fires here."""
+    """Such a decision cannot read its loss, so nothing fires here, and the send stage holds.
+
+    `test_an_input_the_reading_refuses_holds_the_account` drives the hold through the stage.
+    """
     world = losing_world()
     (made,) = world.strategies()
     sections = {k: v for k, v in made.sections.items() if k != RISK_SECTION}
@@ -798,9 +875,11 @@ def test_a_stage_that_runs_no_strategy_cannot_read_its_loss() -> None:
     with pytest.raises(Unread, match="runs no strategy"):
         world.account().loss(where, (), world.report, after="a halt")
     assert world.every_kind().count("stop_fired") == 0
-    # The claim's halt with no plan fires with no reading on it, as on any input it cannot read.
-    with pytest.raises(Halt, match="^the loss stop fired with no reading.*runs no strategy"):
+    # This journal holds no `sending` entry, so even the claim's halt with no plan fires nothing.
+    with pytest.raises(Unread, match="runs no strategy") as unread:
         world.account().loss(where, (), world.report, after="a claim", unread=True)
+    assert unread.value.sent is False
+    assert world.every_kind().count("stop_fired") == 0
 
 
 def test_an_account_that_cannot_be_used_reads_no_loss_and_says_so() -> None:
@@ -854,6 +933,8 @@ def test_a_settle_that_halts_reads_as_unread_and_fires_nothing(path: str) -> Non
     result = made.send_attempt(made.sender(runner=ONE))
     suffix = (
         ". The day's loss could not be read: the journal still does not take the answer of order X"
+        f". The account is held at {loss_key(made)} until the owner alone clears it, as the hard "
+        "caps do not set release_needs_blob to false"
     )
     assert result.halt is not None
     # Step 2 halts on the upstream result, or the claim halts, and the reading's own settle halts.
@@ -907,3 +988,300 @@ def test_a_journal_that_does_not_answer_at_the_claim_fires_nothing() -> None:
     assert stop_kinds(made) == []
     (page,) = made.alarms.sent[paged:]
     assert "the journal could not be read" in page
+
+
+# #264: a loss that cannot be read holds the account until a person clears it.
+
+GONE = "recover could not read the broker"
+
+
+def test_a_data_halt_whose_loss_cannot_be_read_holds_the_account() -> None:
+    """Data halted, so there is no snapshot to read the loss from, and shadow holds as live does."""
+    made = short_then(caps_top=SHADOW_TOP)
+    made.stage_halted(made.at, DATA_STAGE, "GLD's bar is missing")
+    paged = len(made.alarms.sent)
+    result = made.send_stage()
+    upstream = f"{made.result_key(DATA_STAGE)} holds a halt: GLD's bar is missing"
+    assert result.halt is not None
+    assert result.halt.reason.startswith(f"{upstream}. The day's loss could not be read, for that")
+    held = "until the operator or the owner clears it, as the hard caps' holding_causes names"
+    assert f"{held} loss_unread" in result.halt.reason
+    firing = held_on_loss(made, result, paged)
+    assert stop_kinds(made) == []
+    refused_until_cleared(made, firing)
+
+
+def test_a_halted_recover_does_as_the_owner_ruled() -> None:
+    """Recover halted, so there is no valuation, and the halt repeats until the next session."""
+    made = short_then(caps_top=SHADOW_TOP)
+    made.stage_halted(made.at, RECOVER_STAGE, GONE)
+    paged = len(made.alarms.sent)
+    result = made.send_stage()
+    upstream = f"{made.result_key(RECOVER_STAGE)} holds a halt: {GONE}"
+    assert result.halt is not None
+    assert result.halt.reason.startswith(
+        f"{upstream}. The day's loss could not be read, for that same reason. The account is held"
+    )
+    # The halt keeps recover's cause, as a joined halt does.
+    assert result.halt.cause == made.result_ref(RECOVER_STAGE)
+    firing = held_on_loss(made, result, paged)
+    refused_until_cleared(made, firing)
+
+
+def no_loss_stop(made: SendWorld) -> None:
+    made.store.put(
+        caps_key(ACCOUNT), caps_blob(made.caps, ACCOUNT, SHADOW_TOP).replace(b'"loss_stop"', b'"x"')
+    )
+
+
+def a_wrong_risk_section(made: SendWorld) -> None:
+    (one,) = made.strategies
+    made.strategies = (replace(one, sections={**one.sections, RISK_SECTION: {"max_net": 1}}),)
+
+
+@pytest.mark.parametrize(
+    ("fault", "halted", "why"),
+    [
+        (no_loss_stop, True, "holds no loss_stop"),
+        (a_wrong_risk_section, True, "states no loss_stop"),
+        (no_loss_stop, False, "holds no loss_stop"),
+        (a_wrong_risk_section, False, "states no loss_stop"),
+    ],
+    ids=["no-loss-stop", "a-wrong-risk-section", "step-5-no-loss-stop", "step-5-a-wrong-section"],
+)
+def test_an_input_the_reading_refuses_holds_the_account(fault, halted: bool, why: str) -> None:
+    """On the halt path, and at step 5, whose own reading raises `Unread` outside its guard."""
+    made = short_then(caps_top=SHADOW_TOP)
+    if halted:
+        made.portfolio_halted(made.at, MISSING)
+    fault(made)
+    paged = len(made.alarms.sent)
+    result = made.send_stage()
+    assert result.halt is not None and why in result.halt.reason
+    assert "The day's loss could not be read" in result.halt.reason
+    held_on_loss(made, result, paged)
+    assert stop_kinds(made) == [] and "decision" not in made.kinds(made.before)
+    if halted:
+        assert result.halt.cause == made.result_ref(PORTFOLIO_STAGE)
+
+
+def moved_the_book(made: SendWorld) -> None:
+    """Another writer's plan, journaled after the book recover stored, before the sync's read."""
+    view = made.view()
+    made._record(
+        DecisionEntry(
+            deployment=DEPLOYMENT,
+            run=made.run,
+            decision_at=made.at - timedelta(minutes=1),
+            targets=(),
+            orders=(),
+            off=(),
+            inputs={},
+            read=max(view.reads),
+            synced=view.through.seq,
+        )
+    )
+
+
+@pytest.mark.parametrize("fault", ["a-difference", "a-moved-entry"])
+def test_a_sync_halt_does_as_the_owner_ruled(fault: str) -> None:
+    """A loss read inside its stop on a book the sync found may not be the broker's proves nothing.
+
+    A difference holds under `book_differs`, whose reason never says the loss could not be read,
+    so the loss writes its own hold beside it.
+    """
+    made = short_then(Decimal(1000), caps_top=SHADOW_TOP)
+    if fault == "a-difference":
+        # Someone covers the short by hand, at the send's first read of the broker.
+        made.faults = Faults(events={made.log.calls + 1: EditPosition(GLD, Decimal(3))})
+    else:
+        moved_the_book(made)
+    paged = len(made.alarms.sent)
+    result = made.send_attempt()
+    assert result.halt is not None and made.keeper.losses, "the loss was not read"
+    said = "The day's loss could not be read, since the book it is measured on may differ"
+    assert said in result.halt.reason
+    held_on_loss(made, result, paged)
+    differs = account_halt_key(ACCOUNT, "execution", "book_differs", made.at, 1)
+    expected = [differs, loss_key(made)] if fault == "a-difference" else [loss_key(made)]
+    assert listed(made) == sorted(expected)
+    assert stop_kinds(made) == [] and len(made.submits()) == 1
+
+
+class _ShortFills:
+    """A broker of the account whose fills come back short, and every other call the simulator's."""
+
+    def __init__(self, inner: object, at) -> None:
+        self._inner = inner
+        self._at = at
+
+    def __getattr__(self, name: str) -> object:
+        if name == "fills":
+            return lambda since: FillsRead((), (ReceivedPage(b"[]", self._at),), False)
+        return getattr(self._inner, name)
+
+
+@pytest.mark.parametrize("fault", ["a-broker-that-does-not-answer", "a-short-read"])
+def test_a_sync_halt_that_compared_nothing_holds_nothing_for_the_loss(fault: str) -> None:
+    """A read of the broker that failed or came back short compares nothing, so a loss inside its
+    stop holds nothing, as entry 5 of 2026-12-15 rules."""
+    made = short_then(Decimal(1000), caps_top=SHADOW_TOP)
+    if fault == "a-broker-that-does-not-answer":
+        stage = made.sender(brokers=lambda at: _Down())  # type: ignore[arg-type,return-value]
+        said = "the broker's positions failed with ConnectionError"
+    else:
+        stage = made.sender(brokers=lambda at: _ShortFills(made.broker(), made.at))  # type: ignore[arg-type,return-value]
+        said = "did not come whole"
+    result = made.send_attempt(stage)
+    assert result.halt is not None and made.keeper.losses, "the loss was not read"
+    assert said in result.halt.reason
+    assert "could not be read" not in result.halt.reason
+    assert listed(made) == [] and stop_kinds(made) == []
+
+
+class _Book:
+    def __init__(self, doubt: tuple[str, ...]) -> None:
+        self.in_doubt = doubt
+
+
+class _Stop:
+    entries: frozenset[int] = frozenset()
+
+
+class _View:
+    """What `_synced` reads of a view, with one order in doubt or none."""
+
+    def __init__(self, doubt: tuple[str, ...], sent: bool) -> None:
+        self.stop, self.persons, self.suite_ends, self.breaker_releases = _Stop(), {}, {}, {}
+        self.reads: dict[int, object] = {}
+        self.account_book = _Book(doubt)
+        self.sent_at = gates.DECISION if sent else None
+
+
+@pytest.mark.parametrize("sent", [True, False])
+@pytest.mark.parametrize(
+    ("doubt", "recovered", "seq", "why"),
+    [
+        (("GLD",), 1, 2, "an order is in doubt in GLD"),
+        ((), 1, 3, "entries 2 came after the book recover stored"),
+    ],
+    ids=["an-order-in-doubt", "a-moved-entry"],
+)
+def test_the_syncs_halts_that_prove_nothing_of_the_loss_are_marked(
+    doubt, recovered: int, seq: int, why: str, sent: bool
+) -> None:
+    """The send stage holds on a reading inside its stop after these alone, naming `sent`."""
+    view = _View(doubt, sent)
+    with pytest.raises(send._Unproven, match=why) as halted:
+        send._synced(view, recovered, seq, None, None)  # type: ignore[arg-type]
+    assert halted.value.sent is sent
+
+
+def test_an_account_that_never_sent_an_order_holds_nothing() -> None:
+    """No `sending` entry, so no order of the platform's can have lost: nothing holds or fires.
+
+    A reading that halts before it reads the journal, such as a settle that halts, still holds.
+    """
+    made = SendWorld(CLOSES, caps_top=SHADOW_TOP)
+    made.ready(close_of(DAYS[0]), SHORT)
+    assert made.view().sent_at is None
+    made.stage_halted(made.at, RECOVER_STAGE, GONE)
+    result = made.send_attempt()
+    assert result.halt is not None and "The day's loss could not be read" in result.halt.reason
+    assert "The account is held" not in result.halt.reason
+    assert listed(made) == [] and "hold" not in made.kinds()
+    # The claim's halt of a decision the journal holds no plan of fires nothing either.
+    made.claimed_by(BEFORE_BOOT)
+    result = made.send_attempt(made.sender(runner=ONE))
+    assert result.halt is not None and "holds another call's claim" in result.halt.reason
+    assert "fired with no reading" not in result.halt.reason
+    assert stop_kinds(made) == [] and listed(made) == []
+    # A settle that halts reads no journal, so it cannot tell, and holds.
+    made.store.drop(claim_key(DEPLOYMENT, made.run, made.at))
+
+    def refused(report) -> None:
+        raise Halt("the journal still does not take the answer of order X")
+
+    made.account._shared.unstored.settle = refused  # type: ignore[method-assign]
+    result = made.send_attempt()
+    assert result.halt is not None and f"held at {loss_key(made)}" in result.halt.reason
+
+
+def test_the_first_attempt_and_a_rerun_after_a_death_both_hold_the_account() -> None:
+    """A rerun writes the same key, so one hold stands, and it still fires the stop unread."""
+    made = short_then(Decimal(1000), caps_top=SHADOW_TOP)
+    made.stage_halted(made.at, RECOVER_STAGE, GONE)
+    paged = len(made.alarms.sent)
+    # Execution@1 halts and dies before its result is stored.
+    first = made.send_attempt(made.sender(runner=ONE))
+    firing = held_on_loss(made, first, paged)
+    assert stop_kinds(made) == []
+    made.restart()
+    again = made.send_attempt(made.sender(writer="f" * 32, runner=RESTARTED))
+    assert again.halt is not None
+    # The journal holds no plan, so the call that died may have read the loss past its stop.
+    assert "the loss stop fired with no reading" in again.halt.reason
+    assert f"The account is held at {loss_key(made)}" in again.halt.reason
+    assert stop_kinds(made) == ["stop_fired", "stop_stored"]
+    assert listed(made) == [loss_key(made)]
+    assert list(made.view().holds) == [firing]
+
+
+@pytest.mark.parametrize("fault", ["step-5", "a-difference"])
+def test_an_account_that_never_sent_an_order_holds_nothing_at_step_5_or_on_a_sync(
+    fault: str,
+) -> None:
+    """Step 5's own reading, and a sync that finds the book differs, hold no loss either.
+
+    A difference still holds under `book_differs`, which is the sync's own cause.
+    """
+    made = SendWorld(CLOSES, caps_top=SHADOW_TOP)
+    made.ready(close_of(DAYS[0]), SHORT)
+    assert made.view().sent_at is None
+    if fault == "step-5":
+        no_loss_stop(made)
+    else:
+        made.faults = Faults(events={made.log.calls + 1: EditPosition(GLD, Decimal(3))})
+    result = made.send_attempt()
+    assert result.halt is not None
+    assert not any(LOSS_UNREAD in key for key in listed(made))
+    assert f"held at {loss_key(made)}" not in result.halt.reason
+    if fault == "step-5":
+        assert "holds no loss_stop" in result.halt.reason
+        assert listed(made) == []
+    else:
+        differs = account_halt_key(ACCOUNT, "execution", "book_differs", made.at, 1)
+        assert listed(made) == [differs]
+    assert made.submits() == []
+
+
+def test_a_claim_whose_journal_does_not_answer_inside_the_reading_still_fires() -> None:
+    """The reading cannot tell whether an order was sent, so the claim's firing stands.
+
+    The journal answered the settle's read and then did not answer the reading's, which is an
+    outage: the stop fires with no reading. That an outage's firing holds nothing is the send
+    stage's to decide, which `test_an_outage_during_the_reading_fires_only_on_a_claim_with_no_plan`
+    pins.
+    """
+    made = short_then(caps_top=SHADOW_TOP)
+    where = (DEPLOYMENT, made.run, made.at)
+
+    journal = made.account._shared.journal
+    view, calls = journal.view, []
+
+    def down():
+        # The settle reads the journal first, and the reading's own read does not answer.
+        calls.append(1)
+        if len(calls) > 1:
+            raise StoreUnavailable("journal", "no answer")
+        return view()
+
+    journal.view = down  # type: ignore[method-assign]
+    with pytest.raises(UnreadFired) as fired:
+        made.account.loss(where, made.strategies, lambda: None, after="a claim", unread=True)
+    assert fired.value.outage is True
+    assert "the loss stop fired with no reading" in fired.value.reason
+    # The latch keeps the firing the store did not take, and the next settle stores it.
+    journal.view = view  # type: ignore[method-assign]
+    made.account._shared.settle(lambda: None)
+    assert stop_kinds(made) == ["stop_fired", "stop_stored"]

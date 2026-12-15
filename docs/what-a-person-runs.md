@@ -535,6 +535,16 @@ The reason names the broker's time, the platform's time when it asked, how long 
 | `the read of the broker's clock was not stored` and a store's own page | The store did not take the read. Read the send stage's halt page first, which says whether a pair's other leg was already cancelled, then take the step of the row in [Alarms on storage and backups](halts-and-drills.md#alarms-on-storage-and-backups) that the store's page names. Where the journal was down too, the order may still show `Sending`, and its `abandoned` is tried again before the next send |
 | `the read of the broker's clock was not stored` with no store's page, as `is no stored read` or `keys after it are each taken` | The broker's answer is one no stored read can hold, or the decision's keys ran out. Tell the owner, and keep the halt's reason for the issue that fixes it, because the next decision may halt the same way |
 
+#### What to do about a hold on a day's loss that could not be read
+
+A hold under the cause `loss_unread` means the send stage could not compare the day's loss with the loss stop, so nothing says whether the stop should have fired. No command reads that day's loss yet, which [#740](https://github.com/l3a0/ithildin-runtime/issues/740) carries. The account's value on the broker's own page is no stand-in. It counts deposits, transfers and a contract-suite run's share and cash, which the day's loss leaves out, as [How the day's loss is measured](architecture/06-runtime.md#how-the-days-loss-is-measured) says, so it can hide a loss past the stop. Shadow's simulated broker has no page at all.
+
+1. Run `ithildin halt explain --account <a>`. It lists each firing that holds the account, and each `loss_unread` firing's reason says why the loss could not be read.
+2. Leave the hold standing and tell the owner. A cause that repeats, such as a recover halt on V or a contradicting bar still in its lookback, writes a new hold at each decision until it passes.
+3. Once the owner judges the day's loss inside its stop, clear each `loss_unread` firing the list names with `ithildin halt clear --account <a> <haltid> --reason <why>`. A firing of another cause on the same decision, such as `book_differs`, is cleared after the check its own row in [Halts and drills](halts-and-drills.md) gives. Where the caps set `release_needs_blob`, only the owner can clear.
+
+Where the owner cannot judge the loss, or judges it may have been past the stop, the hold stays. It refuses every new order until it is cleared.
+
 #### What to do away from a computer
 
 Away from a computer, the fallback is the runbook's: cancel at the broker's own app, and journal it with `ithildin override` once back. A page or a phone app that runs these commands waits for evidence that the command line is not enough.

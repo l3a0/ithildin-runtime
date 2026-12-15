@@ -29,9 +29,11 @@ import pytest
 from ithildinruntime.core import (
     BOOK_DIFFERS,
     CAUSES,
+    LOSS_UNREAD,
     PRICE_KIND_UNSTATED,
     QUOTE_AGED,
     QUOTE_FAULT,
+    RECOVER_STAGE,
     SNAPSHOT_UNSTORED,
     BlobRef,
     Clears,
@@ -555,7 +557,63 @@ def test_the_send_stages_comparison_holds_too() -> None:
     key = key_of(BOOK_DIFFERS, at)
     assert result.halt is not None and "the book and the broker differ" in result.halt.reason
     assert f"The account is held at {key}" in result.halt.reason
-    assert listed(made) == [key]
+    # The loss read inside its stop proves nothing on a book that differs, so it holds too.
+    assert listed(made) == sorted([key, key_of(LOSS_UNREAD, at)])
+
+
+@pytest.mark.parametrize(
+    ("top", "said"),
+    [
+        (
+            {
+                "release_needs_blob": False,
+                "holding_causes": [*(c for c in CAUSES if c != LOSS_UNREAD)],
+            },
+            "holding_causes leaves loss_unread out, so this halts its decision alone",
+        ),
+        ({"release_needs_blob": False}, "as the hard caps' holding_causes is absent or unread"),
+    ],
+    ids=["left-out", "no-set"],
+)
+def test_caps_that_leave_loss_unread_out_halt_the_decision_alone(top, said: str) -> None:
+    """Caps with no `holding_causes` read as every cause holding, so that case holds."""
+    made = world(top, targets=PAIR)
+    at = early(DAYS[1])
+    made.ready(at, PAIR)
+    made.stage_halted(at, RECOVER_STAGE, "recover could not read the broker")
+    result = made.send_attempt()
+    assert result.halt is not None and said in result.halt.reason
+    key = key_of(LOSS_UNREAD, at)
+    assert listed(made) == ([] if "leaves" in said else [key])
+    assert ("hold" in made.kinds()) is ("leaves" not in said)
+
+
+def test_a_data_hold_and_an_unread_loss_each_hold() -> None:
+    """Recover's hold never says the loss could not be read, so the loss writes its own.
+
+    So one fault costs two clears, and clearing the first leaves the account held.
+    """
+    made = world(targets=PAIR)
+    at = early(DAYS[1])
+    made.prepare(at)
+    stored_data_halt(made, at, HaltRecord(crossed_quote(), None, (), (), ()))
+    assert made.recover().halt is not None
+    result = made.send_attempt()
+    fault, loss = key_of(QUOTE_FAULT, at), key_of(LOSS_UNREAD, at)
+    assert result.halt is not None
+    assert f"The account is held at {loss}" in result.halt.reason
+    assert listed(made) == sorted([fault, loss])
+    stored = decode(made.store.blobs[loss], HoldBlob)
+    assert "The day's loss could not be read" in stored.halt.reason
+    assert "The day's loss" not in decode(made.store.blobs[fault], HoldBlob).halt.reason
+    made._record(ClearEntry(firing_of(fault), None, "the quote was read by hand", BY))
+    later = early(DAYS[2])
+    made.ready(later, {CHAN: {GLD: 6, USO: -10}})
+    sent = list(made.submits())
+    refused = made.send_attempt()
+    assert refused.halt is not None
+    assert f"account halt stands: {firing_of(loss)}.json" in refused.halt.reason
+    assert made.submits() == sent
 
 
 def test_a_hold_s3_does_not_store_is_held_by_the_process_and_halts_its_next_decision() -> None:
