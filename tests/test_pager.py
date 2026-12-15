@@ -460,12 +460,20 @@ def test_a_step_names_the_fixed_entry_a_reason_s3_may_not_have_stored_asks_to_pu
         for kind in kinds:
             assert f"pull at once with {pull_step('<account>', entry)}" in kind.step, kind.cause
     # A dropped halt carries the halt it dropped whole, whose pull may be under any entry, such
-    # as a hold's `hold-unstored`, so its step names none and sends the reader to the command.
-    assert HALT_DROPPED.step == PULL_ASKED
+    # as a hold's `hold-unstored`, so its step names none and falls back to a pull with no name.
+    from ithildinruntime.core.broker_step import PULL_OWED
+
+    assert HALT_DROPPED.step == PULL_OWED
 
 
 def test_each_step_keeps_its_urgency_and_the_act_its_reason_asks_for() -> None:
-    from ithildinruntime.core.broker_step import CANCEL_NOW, CONSOLE_STEP, PULL_OWED, READ_REASON
+    from ithildinruntime.core.broker_step import (
+        CANCEL_NOW,
+        CONSOLE_STEP,
+        PULL_OWED,
+        READ_REASON,
+        pull_named,
+    )
     from ithildinruntime.core.switch import clear_step
     from ithildinruntime.runtime.supervisor.alarms import OUTCOME_MISMATCH, UNCLEAN_HOLD
     from tests.test_alarms import every_kind
@@ -480,9 +488,14 @@ def test_each_step_keeps_its_urgency_and_the_act_its_reason_asks_for() -> None:
     # A page read past the cutoff still asks for the cancel, at once.
     assert "Where the cutoff has passed, cancel those at once all the same" in CANCEL_NOW
     # A takeover's and a late cancel's reasons describe a switch already pulled and ask for no
-    # pull, so their step is the cancel alone.
+    # pull at once, so their step is the cancel alone.
     for cause in ("execution.taken-over", "supervisor.cancel-unsettled"):
         assert stepped[cause].step == CANCEL_NOW, cause
+    # Nothing was sent, so no cancel: the hold's pull, then the reason's step at the site.
+    nothing = stepped["execution.nothing-sent"].step
+    assert "cancel" not in nothing.lower().replace("check or cancel at", "")
+    assert nothing.startswith(pull_named("hold-unstored"))
+    assert "Then take the step its reason gives at the broker's site" in nothing
     for cause in ("execution.switch-not-done", "execution.switch-cancel-late"):
         assert CONSOLE_STEP in stepped[cause].step
     for kind in (UNCLEAN_HOLD, OUTCOME_MISMATCH):
@@ -494,9 +507,15 @@ def test_each_step_keeps_its_urgency_and_the_act_its_reason_asks_for() -> None:
     # Only the kinds whose reason asks for a pull under an entry that varies fall back, where the
     # reason cannot be read at once, to a pull with no name, and say how to clear its entry.
     owed = {cause for cause, kind in stepped.items() if PULL_OWED in kind.step}
-    assert owed == {"execution.outside-pull", "execution.outside-lost"}
+    assert owed == {"execution.outside-pull", "execution.outside-lost", "loop.halt-dropped"}
     assert "pull now with `ithildin switch pull --account <account>`" in PULL_OWED
-    assert clear_step("<account>", "<printed name>") in PULL_OWED
+    # The printed entry is cleared only once the reason's own entry stands pulled.
+    assert (
+        f"Once the reason's own entry is pulled, clear the printed one with {
+            clear_step('<account>', '<printed name>')
+        }"
+        in PULL_OWED
+    )
     assert "pull now" not in PULL_ASKED
 
 
