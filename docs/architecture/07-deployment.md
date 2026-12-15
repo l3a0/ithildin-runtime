@@ -1220,7 +1220,7 @@ sequenceDiagram
 
 ##### When a refresh may run
 
-An apply whose plan rolls out a new launch template version starts the refresh only inside a window between sessions. That means two things hold when it checks, and again just before it starts the refresh.
+An apply whose plan rolls out a new launch template version starts the refresh only inside a window between sessions. That means two things hold when it checks, and again just before its first change. Where the same apply raises the capacity from 0, the refresh starts once the first VM is in service, at most one rollout leg after the apply, which the bound below counts.
 
 1. No session is open.
 2. The next session's scheduled start is more than a written bound away.
@@ -1272,11 +1272,12 @@ The bound is four hours, `BOUND` in `infra/ci/apply_window.py`. Each time is cou
 | The wait for the state's lock | 5 minutes | `-lock-timeout=5m` on each apply |
 | The image build | 45 minutes | `infra/modules/vm/vm_image.tf`'s `create = "45m"` |
 | The other resources of the apply | about 5 minutes | no limit of its own |
+| The wait for a first VM before its refresh, where one apply raises the capacity from 0 and makes a new template version | about 48 minutes | `LEG`, 2900 seconds, on each VM job's `Roll the VM out` step |
 | AWS trying replacements before a refresh fails | 1 hour | AWS's automatic rollback |
 | The rollback's own VM passing its launch hook | 1 hour | `hook_timeout` in `infra/modules/vm/vm.tf` |
 | The drift check's page on a lock an apply still holds | 3 hours 45 minutes | `LOCK_AGE` of 3 hours in `infra/ci/drift.py`, its 15-minute schedule and its 30-minute job |
 
-An apply and the refresh it starts end within about 175 minutes in the worst case, and the drift check's page arrives within 225 minutes, so four hours is the smallest whole hour that covers both. Each apply job's limit, 155 minutes for a VM job and 30 for paper's routes, sits inside it. `tests/test_apply_window.py` reads each limit from its source and fails where the bound no longer covers it.
+An apply and the refresh it starts end within about 225 minutes in the worst case, and so does the drift check's page, so four hours is the smallest whole hour that covers both. Each apply job's limit, 155 minutes for a VM job and 30 for paper's routes, sits inside it. `tests/test_apply_window.py` reads each limit from its source and fails where the bound no longer covers it.
 
 Past runs ended far inside those limits. From 2026-12-01 to 2026-12-13, 50 shadow applies and 7 paper VM applies passed, and the longest took 17.7 minutes from `Apply` to its job's end, of which 9.9 were the image build. The ones that failed reached the limits: on 2026-12-01 three shadow applies were cut at the job's limit of the time, 30 minutes, with their `Apply` step still running, and on 2026-12-07 a paper rollout failed at its 75-minute wait. GitHub listed no earlier runs of `infra.yml` within its newest 500.
 

@@ -109,9 +109,11 @@ ENVIRONMENTS: Mapping[str, tuple[str, tuple[str, ...]]] = {
 # past it:
 # - up to 55 minutes of apply: a lock wait of 5, an image build of 45, which
 #   infra/modules/vm/vm_image.tf waits for, and a few for the other resources;
+# - up to one leg of the rollout, 2900 seconds, about 48 minutes, waiting for a first VM
+#   before the refresh that moves it to the template version the apply made;
 # - AWS's hour of automatic rollback, which keeps trying replacements after GitHub ends the
 #   job at its 155 minutes, and up to an hour more for the rollback's own VM to pass its launch
-#   hook, about 175 minutes from the check in all;
+#   hook, about 225 minutes from the check in all;
 # - infra/ci/drift.py's `LOCK_AGE` of 3 hours, its 15-minute schedule and its 30-minute job,
 #   by which the drift check pages a lock an apply still holds, 3 hours 45 minutes in all.
 # Past runs stayed far inside these limits: from 2026-12-01 to 2026-12-13 the longest shadow

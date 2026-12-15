@@ -640,9 +640,11 @@ def test_the_step_refreshes_to_the_version_the_apply_made(tmp_path: Path) -> Non
 def test_the_step_waits_for_the_first_vm_after_a_create(tmp_path: Path) -> None:
     code, calls = run_step(tmp_path, "create", "0", "7", "7")
     assert code == 0
-    # It waits for the VM, then checks the group runs the newest version.
+    # It waits for the VM, finds the group already names the newest version, and checks.
     assert [c[1] for c in calls] == [
         "describe-auto-scaling-groups",
+        "describe-auto-scaling-groups",
+        "describe-launch-templates",
         "describe-auto-scaling-groups",
         "describe-launch-templates",
         "describe-auto-scaling-groups",
@@ -685,6 +687,8 @@ def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
             "6",
             "--leg",
             "4",
+            "--waited",
+            "3",
             "--environment",
             "shadow",
         ]
@@ -708,7 +712,17 @@ def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
     assert seen == [
         ("wait", ("g", 9.0), {"leg": 4.0, "waited": 0.0}),
         ("check", ("g", "lt"), {"environment": "paper"}),
-        ("refresh", ("g", "lt", "7", 9.0), {"before": 6, "leg": 4.0, "environment": "shadow"}),
+        (
+            "refresh",
+            ("g", "lt", "7", 9.0),
+            {
+                "before": 6,
+                "leg": 4.0,
+                "environment": "shadow",
+                "unless_named": False,
+                "waited": 3.0,
+            },
+        ),
         ("resume", ("g", "r-1", "7", 9.0), {"waited": 5.0}),
     ]
 
@@ -992,17 +1006,48 @@ def test_a_template_that_cannot_be_read_fails_the_check(capsys) -> None:
     assert "could not be read" in capsys.readouterr().err
 
 
-def test_the_step_fails_a_raised_capacity_that_comes_up_on_an_older_version(
+def test_the_step_refreshes_a_raised_capacity_that_comes_up_on_an_older_version(
     tmp_path: Path,
 ) -> None:
     """A plan that raises the capacity and changes the template in one apply waits for
-    the VM, which starts on the version the group names, and then fails the check."""
-    code, calls = run_step(tmp_path, "create", "5", "5", "6")
+    the VM, which starts on the version the group names, then refreshes it to the version
+    the apply made. Paper's VM job of 2026-12-15 started paper's first VM and made a new
+    version in one apply, and failed its check on the older version."""
+    code, calls = run_step(tmp_path, "create", "6", "6", "7")
+    assert code == 0
+    started = [c for c in calls if c[1] == "start-instance-refresh"]
+    assert len(started) == 1
+    desired = json.loads(started[0][started[0].index("--desired-configuration") + 1])
+    assert desired == {"LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "7"}}
+    # It waits for the VM before it starts the refresh.
+    assert [c[1] for c in calls].index("start-instance-refresh") > 0
+    assert calls[0][1] == "describe-auto-scaling-groups"
+
+
+def test_a_create_with_no_new_version_starts_no_refresh(tmp_path: Path) -> None:
+    """A raise of the capacity alone only checks, as before, even on a group left behind
+    the newest version by an earlier rollback, which the check then fails."""
+    code, calls = run_step(tmp_path, "create", "7", "7", "7")
+    assert code == 0
+    assert not [c for c in calls if c[1] == "start-instance-refresh"]
+    (tmp_path / "behind").mkdir()
+    code, calls = run_step(tmp_path / "behind", "create", "7", "6", "7")
     assert code != 0
-    assert [c[1] for c in calls][-2:] == [
-        "describe-auto-scaling-groups",
-        "describe-launch-templates",
-    ]
+    assert not [c for c in calls if c[1] == "start-instance-refresh"]
+
+
+def test_a_refresh_counts_the_time_the_rollout_already_spent() -> None:
+    """A refresh after a first VM's wait ends at the rollout's limit, not a whole limit on."""
+    clock = Clock()
+    aws = Aws(
+        {
+            "start-instance-refresh": [{"InstanceRefreshId": "r-1"}],
+            "describe-instance-refreshes": [{"InstanceRefreshes": [{"Status": "InProgress"}]}],
+        }
+    )
+    code = rollout.refresh("g", "lt", "7", 4500, aws, clock, clock.sleep, waited=4000)
+    assert code == 1
+    assert clock.now <= 500 + rollout.POLL
 
 
 # -- a wait that outlasts one session of the apply role --------------------------------------
@@ -1215,7 +1260,10 @@ def test_the_step_hands_a_refresh_still_running_to_the_finishing_step(tmp_path: 
 
 
 def finish_after_a_handed_leg(
-    tmp_path: Path, rollout_kind: str, then: dict[str, str] | None = None
+    tmp_path: Path,
+    rollout_kind: str,
+    then: dict[str, str] | None = None,
+    named: str = "7",
 ) -> tuple[int, list[list[str]]]:
     """Run `Roll the VM out` with a leg that ends at once, then `Finish rolling the VM out`
     with its own `${{ }}` settings read from what the first step wrote, as GitHub reads them.
@@ -1224,7 +1272,7 @@ def finish_after_a_handed_leg(
     first.mkdir()
     second.mkdir()
     before = "0" if rollout_kind == "create" else "6"
-    code, _ = run_step(first, rollout_kind, before, "7", "7", extra={"LEG": "-1"})
+    code, _ = run_step(first, rollout_kind, before, named, "7", extra={"LEG": "-1"})
     assert code == 0
     written = outputs(first / "output")
     resolved = {}
@@ -1234,8 +1282,8 @@ def finish_after_a_handed_leg(
             continue
         source, name = found.groups()
         if source == "vm":
-            assert name == "rollout"
-            resolved[key] = rollout_kind
+            assert name in ("rollout", "before"), name
+            resolved[key] = rollout_kind if name == "rollout" else before
         else:
             assert source == "roll", value
             # GitHub reads an output nobody wrote as empty, which a create's `refresh` is.
@@ -1249,7 +1297,7 @@ def finish_after_a_handed_leg(
         second,
         rollout_kind,
         before,
-        "7",
+        named,
         "7",
         name="Finish rolling the VM out",
         extra={**resolved, **(then or {})},
@@ -1270,6 +1318,38 @@ def test_a_finishing_step_past_the_limit_fails_without_checking(tmp_path: Path) 
     code, calls = finish_after_a_handed_leg(tmp_path, "create", then=then)
     assert code != 0
     assert "describe-launch-templates" not in [c[1] for c in calls]
+
+
+def test_a_create_whose_refresh_outlasts_the_first_leg_is_followed_by_its_id(
+    tmp_path: Path,
+) -> None:
+    """The first VM comes up, its refresh starts and is still running at the leg's end, so
+    the finishing step waits on that refresh and starts no second one."""
+    handed = {
+        "GROUP": "ithildin-shadow-vm",
+        "TEMPLATE": "lt-1",
+        "VERSION": "7",
+        "LIMIT": "4500",
+        "WAITED": "2900",
+        "REFRESH": "r-1",
+    }
+    # The group still names 6 while the refresh runs, so a check here would fail.
+    code, calls = run_step(
+        tmp_path, "create", "6", "6", "7", name="Finish rolling the VM out", extra=handed
+    )
+    assert code == 0
+    assert [c[1] for c in calls] == ["describe-instance-refreshes"]
+    assert calls[0][calls[0].index("--instance-refresh-ids") + 1] == "r-1"
+
+
+def test_a_first_vm_that_comes_up_only_in_the_second_leg_is_checked_not_refreshed(
+    tmp_path: Path,
+) -> None:
+    """No refresh starts after the first leg, so the window's bound holds. The check then
+    fails on the older version, which the runbook's failed rollout clears."""
+    code, calls = finish_after_a_handed_leg(tmp_path, "create", named="6")
+    assert code != 0
+    assert not [c for c in calls if c[1] == "start-instance-refresh"]
 
 
 def test_the_finishing_step_follows_the_handed_refresh(tmp_path: Path) -> None:
@@ -1310,13 +1390,24 @@ def test_each_wait_in_the_job_names_its_leg_or_what_the_first_leg_waited() -> No
     one session of the apply role. The step tests end a leg at once, so they cannot see it."""
     roll = step("Roll the VM out")["run"]
     finish = step("Finish rolling the VM out")["run"]
+
     # Each command runs from its name to the next python3 call.
-    for command in ("vm_rollout.py wait-create", "vm_rollout.py refresh"):
-        line = roll[roll.index(command) :].split("python3")[0]
-        assert '--leg "$LEG"' in line and "|| code=$?" in line, command
+    def calls(run: str, command: str) -> list[str]:
+        return [part.split("python3")[0] for part in run.split(command)[1:]]
+
+    # A refresh after a first VM's wait has only what is left of the leg, and counts the
+    # wait as part of the rollout's limit, so a handed wait still fits in one session.
+    after_create, own = calls(roll, "vm_rollout.py refresh")
+    assert '--leg "$((LEG - SECONDS))"' in after_create and '--waited "$SECONDS"' in after_create
+    assert "--unless-named" in after_create and "|| code=$?" in after_create
+    assert '--leg "$LEG"' in own and "|| code=$?" in own
+    for line in calls(roll, "vm_rollout.py wait-create"):
+        assert '--leg "$LEG"' in line and "|| code=$?" in line
     for command in ("vm_rollout.py wait-create", "vm_rollout.py wait-refresh"):
-        line = finish[finish.index(command) :].split("python3")[0]
-        assert '--waited "$WAITED"' in line, command
+        for line in calls(finish, command):
+            assert '--waited "$WAITED"' in line, command
+    # No refresh starts after the first leg, which the window's bound counts on.
+    assert not calls(finish, "vm_rollout.py refresh")
 
 
 def test_the_finishing_step_waits_for_a_first_vm_and_checks(tmp_path: Path) -> None:
