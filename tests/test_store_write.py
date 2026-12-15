@@ -525,6 +525,30 @@ def test_a_refusal_of_an_accounts_own_journal_fails_its_writers(
     assert f"refused s3:PutObject on journal/{account}/000000000002.json" in line
 
 
+@pytest.mark.parametrize("environment", ENVIRONMENTS)
+@pytest.mark.parametrize("before", [True, False])
+def test_an_owner_refused_an_accounts_first_start_record_fails(
+    environment: str, before: bool
+) -> None:
+    # The owner's administrator access names no key, so only the drill's own list asks it,
+    # at each account's folder as well as at `drill`.
+    account = {"shadow": "shadow1", "paper": "paper1"}[environment]
+    key = f"journal/{account}/000000000001.json"
+    planted = copy.deepcopy(file_of(environment))
+    planted["Statement"].append(
+        {
+            "Sid": "Wrong",
+            "Effect": "Deny",
+            "Action": "s3:PutObject",
+            "Resource": f"arn:aws:s3:::ithildin-runtime-{environment}/{key}",
+        }
+    )
+    code, lines = _run_with(planted, environment, *(["--before-attach"] * before))
+    assert code == 1
+    line = next(line for line in lines if "OrganizationAccountAccessRole" in line)
+    assert line.startswith("FAILED") and f"refused s3:PutObject on {key}" in line
+
+
 def _without(policy: dict[str, Any], sid: str, element: str, value: str) -> dict[str, Any]:
     changed = copy.deepcopy(policy)
     for statement in list(changed["Statement"]):
