@@ -30,6 +30,7 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import Alarm
+from ithildinruntime.monitoring.ping import SETTLED_AFTER
 from ithildinruntime.runtime import units
 from ithildinruntime.runtime.alarms import SHIPPER_BEHIND, SHIPPER_SUPPRESSED
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
@@ -82,6 +83,9 @@ class Store:
         self.refusing = False
 
     def write(self, stream: str, events: list[dict]) -> int:
+        # What one PutLogEvents call takes, as CloudWatch Logs states it.
+        assert len(events) <= 10_000
+        assert sum(len(e["message"].encode()) + 26 for e in events) <= 1_048_576
         if self.refusing:
             raise provision.Failed("logs refused PutLogEvents with 503 ServiceUnavailable")
         self.streams.setdefault(stream, []).extend(events)
@@ -91,16 +95,20 @@ class Store:
         return [json.loads(e["message"]) for events in self.streams.values() for e in events]
 
 
-def shipper(tmp_path: Path, store: Store, *, usage=lambda: 0, now=NOW):
+def shipper(
+    tmp_path: Path, store: Store, *, usage=lambda: 0, now=NOW, newest=lambda: None, monotonic=None
+):
     told: list[str] = []
     beats: list[bytes] = []
     made = provision.Shipper(
         write=store.write,
         state=tmp_path,
         usage=usage,
+        newest=newest,
         clock=lambda: now,
         tell=told.append,
         notify=beats.append,
+        **({"monotonic": monotonic} if monotonic else {}),
     )
     return made, told, beats
 
@@ -122,9 +130,9 @@ def test_a_line_is_filed_under_its_unit_and_boot_whatever_it_says() -> None:
         1, "ithildin-execution@1.service says this is execution's", "ithildin-data@1.service"
     )
     assert provision.stream_of(said) == f"ithildin-data@1.service/{BOOT}"
-    # CloudWatch Logs refuses a colon in a stream's name.
-    odd = line(2, unit="ithildin-x@a:b.service")
-    assert ":" not in provision.stream_of(odd)
+    # CloudWatch Logs refuses a colon or a star in a stream's name.
+    for odd in ("ithildin-x@a:b.service", "ithildin-x@a*b.service"):
+        assert provision.stream_of(line(2, unit=odd)) == f"ithildin-x@a_b.service/{BOOT}"
 
 
 def test_only_the_platforms_units_and_journalds_own_lines_are_shipped() -> None:
@@ -142,8 +150,12 @@ def test_journalds_settings_are_the_bounds_the_shipper_reads() -> None:
     settings = units.JOURNAL_SETTINGS
     assert settings["SystemMaxUse"] == "2G"
     assert provision.JOURNAL_MAX_USE == 2 * 1024**3
-    assert settings["MaxRetentionSec"] == "1d"
-    assert provision.JOURNAL_RETENTION == dt.timedelta(days=1)
+    assert settings["MaxRetentionSec"] == "7d"
+    assert provision.JOURNAL_RETENTION == dt.timedelta(days=7)
+    # The host keeps every refused page a person reads before a VM is replaced.
+    assert provision.JOURNAL_RETENTION > SETTLED_AFTER
+    # The store's lag has its own bound, well inside what the journal keeps.
+    assert provision.SHIP_LAG_BOUND == dt.timedelta(days=1)
     # A journal file holds an hour, so a line leaves within an hour of passing the bound.
     assert settings["MaxFileSec"] == "1h"
     for key in ("SystemKeepFree", "SystemMaxFileSize", "RateLimitIntervalSec", "RateLimitBurst"):
@@ -212,13 +224,26 @@ def test_the_lag_pages_at_75_percent_of_the_time_bound_and_not_a_second_below(
     assert [alarm.cause for _, alarm in alarms(told)] == (["shipper.behind"] if pages else [])
 
 
-def test_a_fill_that_cannot_be_read_reads_as_full_and_pages(tmp_path: Path) -> None:
-    def broken() -> int:
-        raise PermissionError("the journal's folder")
-
-    made, told, _ = shipper(tmp_path, Store(), usage=broken)
-    made.report()
+@pytest.mark.parametrize("kind", ["missing", "empty", "unreadable"])
+def test_a_fill_that_cannot_be_read_reads_as_full_and_pages(tmp_path: Path, kind: str) -> None:
+    folder = tmp_path / "journal"
+    if kind != "missing":
+        (folder / "machine").mkdir(parents=True)
+    if kind == "unreadable":
+        (folder / "machine" / "system.journal").write_bytes(b"x" * 100)
+        (folder / "machine").chmod(0)
+    try:
+        with pytest.raises(OSError):
+            provision.journal_usage(folder)
+        made, told, _ = shipper(
+            tmp_path / "state", Store(), usage=lambda: provision.journal_usage(folder)
+        )
+        made.report()
+    finally:
+        if kind == "unreadable":
+            (folder / "machine").chmod(0o700)
     assert [alarm.cause for _, alarm in alarms(told)] == ["shipper.behind"]
+    assert told[0].startswith("fill 100%")
 
 
 def test_the_fill_counts_every_journal_file_and_nothing_else(tmp_path: Path) -> None:
@@ -241,9 +266,10 @@ def test_lines_rotation_removed_before_they_were_shipped_are_counted_and_paged(
     ((component, alarm),) = alarms(told)
     assert component == "shipper" and alarm.cause == "shipper.behind:rotated"
     assert "removed 3 lines" in alarm.reason
-    # A new sequence cannot be compared with the old, so it is said, and counted apart.
+    # A new sequence cannot be compared with the old, so it is counted apart, and pages.
     made.take(line(1, sequence="b" * 32))
     assert made.counts.unmeasured == 1 and made.counts.rotated == 3
+    assert alarms(told)[-1][1].cause == "shipper.behind:unmeasured"
 
 
 def test_a_restarted_shipper_counts_what_rotation_removed_past_its_saved_cursor(
@@ -288,6 +314,8 @@ def test_each_alarm_line_is_the_kind_the_forwarder_pages_and_names_its_runbook_r
         component, alarm = Alarm.from_line(written)
         assert written == kind("why", scope="scope").line("shipper")
         assert component == "shipper" and alarm.row == kind.row and alarm.section == kind.section
+        # Each page names the shipper's own lines first, which say why it is behind.
+        assert alarm.first == kind.first == provision.SHIP_FIRST
     # The forwarder pages a line of the shipper's unit, by the unit journald records.
     assert runtime_component("ithildin-shipper.service") == "shipper"
 
@@ -306,6 +334,7 @@ def test_a_pass_tells_systemds_watchdog_only_once_it_has_written_and_reported(
         write=write,
         state=tmp_path,
         usage=lambda: 0,
+        newest=lambda: None,
         clock=lambda: NOW,
         tell=lambda said: order.append("report") if said.startswith("fill") else None,
         notify=lambda state: order.append(state.decode()),
@@ -319,14 +348,36 @@ def test_the_shippers_unit_is_killed_by_the_watchdog_when_a_pass_stops_and_pages
     rows = unit.splitlines()
     assert "Type=notify" in rows and "NotifyAccess=main" in rows
     assert f"WatchdogSec={units.SHIPPER_WATCHDOG}s" in rows
-    # Past one pass's longest: its reading, and one stream's write tried three times.
-    longest = provision.SHIP_EVERY + provision.TRIES * provision.TIMEOUT + 2 * provision.PAUSE
-    assert units.SHIPPER_WATCHDOG > 2 * longest
+    # Past one pass's longest: its reading, its writing, and the call under way then, which
+    # for a stream made again is four calls, each tried three times with its pauses.
+    call = provision.TRIES * provision.TIMEOUT + (provision.TRIES - 1) * provision.PAUSE
+    longest = provision.SHIP_EVERY + provision.FLUSH_BUDGET + 4 * call
+    assert units.SHIPPER_WATCHDOG > longest
+    # A stop drains, then writes within the same bound, before systemd kills it.
+    assert provision.DRAIN_SECONDS + provision.FLUSH_BUDGET + 4 * call < units.SHIPPER_WATCHDOG
+    assert f"TimeoutStopSec={units.SHIPPER_WATCHDOG}s" in rows
     assert "OnFailure=ithildin-alarm@%n.service" in rows and "Restart=always" in rows
     # A restarting unit enters `failed`, which is what pages, only past its start limit,
     # and systemd's default of 5 starts in 10 seconds is never passed 30 seconds apart.
     assert "StartLimitIntervalSec=1d" in rows and "StartLimitBurst=4" in rows
-    assert "User=ithildin-shipper" in rows and "SupplementaryGroups=systemd-journal" in rows
+    assert "User=ithildin-shipper" in rows and "Group=ithildin-shipper" in rows
+    # It joins the journal's readers and no other group, such as docker's, which is root's.
+    assert [row for row in rows if row.startswith("SupplementaryGroups=")] == [
+        "SupplementaryGroups=systemd-journal"
+    ]
+    # What a shipper that holds a credential could do, were it taken over.
+    for row in (
+        "NoNewPrivileges=yes",
+        "CapabilityBoundingSet=",
+        "ProtectSystem=strict",
+        "ProtectHome=yes",
+        "PrivateTmp=yes",
+        "ReadWritePaths=/var/lib/ithildin/shipper",
+        "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+        "CPUWeight=20",
+        "MemoryMax=1G",
+    ):
+        assert row in rows, row
     assert (
         "ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py ship "
         "--log-group /ithildin/shadow/host --region us-east-1"
@@ -339,8 +390,20 @@ def test_the_shippers_unit_is_killed_by_the_watchdog_when_a_pass_stops_and_pages
 
 
 def test_a_stopped_journal_reader_ends_the_shipper_with_1_so_its_unit_pages(
-    tmp_path: Path, capsys
+    tmp_path: Path, capsys, monkeypatch
 ) -> None:
+    def ended(after):
+        def lines(wait):
+            raise provision.ShipEnded("journalctl ended with exit code 1")
+
+        return lines
+
+    monkeypatch.setattr(provision, "journal_reader", ended)
+    monkeypatch.setattr(provision, "SHIP_STATE", tmp_path)
+    argv = ["ship", "--log-group", "/ithildin/shadow/host", "--region", "us-east-1"]
+    assert provision.main(argv) == 1
+    assert "journalctl ended with exit code 1" in capsys.readouterr().out
+    monkeypatch.undo()
     lines = provision.journal_reader(None, command=("false",))
     with pytest.raises(provision.ShipEnded):
         while True:
@@ -349,6 +412,40 @@ def test_a_stopped_journal_reader_ends_the_shipper_with_1_so_its_unit_pages(
     with pytest.raises(provision.ShipEnded, match="not JSON"):
         while True:
             stopped(5.0)
+
+
+def test_a_shipper_told_to_stop_drains_what_the_journal_holds_and_returns(tmp_path: Path) -> None:
+    import threading
+
+    stopping = threading.Event()
+    stopping.set()
+    held = [line(1)]
+    took: list = []
+
+    def reader(after):
+        def lines(wait):
+            took.append(wait)
+            return held.pop(0) if held else None
+
+        return lines
+
+    provision.ship("/ithildin/shadow/host", "us-east-1", reader=reader, stopping=stopping)
+    # It read until the journal held nothing more, in waits of at most a second.
+    assert len(took) == 2 and all(wait <= 1.0 for wait in took)
+    store = Store()
+    made, _, _ = shipper(tmp_path, store)
+    made.drain(feed([line(1), line(2)]))
+    assert len(store.messages()) == 2 and made.cursor() == cursor(2)
+
+
+def test_a_restarted_reader_reads_after_the_saved_cursor(tmp_path: Path) -> None:
+    script = (
+        "import json, sys; print(json.dumps({'__CURSOR': 'c2', '__REALTIME_TIMESTAMP': "
+        "'1000000', 'MESSAGE': json.dumps(sys.argv[1:])}))"
+    )
+    lines = provision.journal_reader("c1", command=(sys.executable, "-c", script))
+    args = json.loads(lines(10.0).message)
+    assert "--after-cursor=c1" in args and "--follow" in args
 
 
 def test_the_command_refuses_a_group_or_region_of_another_form(capsys) -> None:
@@ -372,9 +469,26 @@ def planted_error() -> RuntimeError:
 
 
 def test_each_shape_of_credential_is_withheld_and_ordinary_text_is_not() -> None:
-    for secret in PLANTED:
-        assert secret not in provision.withhold_secrets(f"before {secret} after")
+    for secret in (
+        *PLANTED,
+        # The shortest run withheld: 16 characters with a capital and a digit.
+        "Abcdefghijklmno1",
+        # A key written in groups, a token's three parts, and a percent-escaped secret.
+        "FAKE-Qz7X-w2Fk-9mPa-L3kV-b8Rt",
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.Fk3_a-Q9zX_w7-mN2pL_kVb-8Rt",
+        "fAkE%2FpLaNtEd%2BSeCrEt0123",
+    ):
+        assert secret not in provision.withhold_secrets(f"before {secret} after"), secret
     ordinary = [
+        # One character short, and no digit.
+        "Abcdefghijklmn1",
+        "AbcdefghijklmnoP",
+        "ThisIsAPlainCamelCaseIdentifier",
+        # The platform's decision times, order ids, store keys and stop records.
+        "decision 20261215T143000Z halted",
+        "order ith-mom-20261215T143000Z-01 sent",
+        "wrote runs/shadow-1/20261215/20261215T143000Z/risk/result",
+        "stops/20261215T143000123456Z-abcd1234.json",
         "sha256:" + "ab" * 32,
         BOOT,
         "ithildin-execution@1.service",
@@ -387,20 +501,49 @@ def test_each_shape_of_credential_is_withheld_and_ordinary_text_is_not() -> None
         assert provision.withhold_secrets(text) == text
 
 
-def test_the_four_traceback_paths_of_the_sweep_are_the_ones_planted_here() -> None:
-    """Re-sweep: a new path that writes a whole traceback joins this test."""
+def test_the_traceback_paths_of_the_sweep_are_the_ones_planted_here() -> None:
+    """Re-sweep: a new path that writes a whole traceback joins this test or the next."""
+    whole = re.compile(r"format_exception|print_exception|print_exc|format_exc|exc_info=")
     found = sorted(
-        f"{path.relative_to(ROOT / 'src')}:{n}"
+        (str(path.relative_to(ROOT / "src")), "exc_info=" in text)
         for path in (ROOT / "src").rglob("*.py")
-        for n, text in enumerate(path.read_text().splitlines(), 1)
-        if "traceback.format_exception" in text
+        for text in path.read_text().splitlines()
+        if whole.search(text)
     )
-    assert [place.split(":")[0] for place in found] == [
+    assert [place for place, logged in found if not logged] == [
         "ithildinruntime/execution/switch.py",
         "ithildinruntime/execution/sync_thread.py",
         "ithildinruntime/runtime/execution_worker.py",
         "ithildinruntime/runtime/execution_worker.py",
     ]
+    # Each of these logs through `logging`, which the next test plants through.
+    assert sorted({place for place, logged in found if logged}) == [
+        "ithildinruntime/data/mirror.py",
+        "ithildinruntime/data/sealed.py",
+        "ithildinruntime/data/segments.py",
+    ]
+
+
+def test_a_credential_in_a_logged_traceback_reaches_no_shipped_line() -> None:
+    import logging
+
+    try:
+        raise planted_error()
+    except RuntimeError as error:
+        record = logging.getLogger("ithildinruntime.data.mirror").makeRecord(
+            "ithildinruntime.data.mirror",
+            logging.ERROR,
+            __file__,
+            1,
+            "the mirror's copy of %s failed",
+            ("a key",),
+            (type(error), error, error.__traceback__),
+        )
+    # The form Python's last resort writes to stderr, which the journal holds.
+    written = logging.Formatter().format(record)
+    assert PLANTED[0] in written and "Traceback" in written
+    shipped = shipped_text(written)
+    assert "RuntimeError" in shipped and not any(secret in shipped for secret in PLANTED)
 
 
 def test_a_credential_in_the_pulls_traceback_reaches_no_shipped_line(capsys, monkeypatch) -> None:
@@ -662,3 +805,113 @@ def test_the_store_makes_a_new_stream_once_and_reads_what_it_refused() -> None:
         provision.refused_events(b'{"rejectedLogEventsInfo":{"tooNewLogEventStartIndex":1}}', 3)
         == 2
     )
+
+
+# -- a reader that stalls, a store that answers slowly, and what a page says ----------------
+
+
+def test_a_reader_that_stalls_behind_the_journal_reads_as_behind_and_pages(tmp_path: Path) -> None:
+    made, told, _ = shipper(
+        tmp_path, Store(), newest=lambda: line(9, at=NOW), now=NOW + dt.timedelta(seconds=1)
+    )
+    made.take(line(1, at=NOW - dt.timedelta(hours=18)))
+    assert made.flush()
+    # Nothing waits to be written, yet the journal holds a line 18 hours past the last read.
+    made.report()
+    assert [alarm.cause for _, alarm in alarms(told)] == ["shipper.behind"]
+    # A reader at the journal's newest line is not behind, however old that line is.
+    (tmp_path / "b").mkdir()
+    made, told, _ = shipper(tmp_path / "b", Store(), newest=lambda: line(1, at=NOW))
+    made.take(line(1, at=NOW - dt.timedelta(days=3)))
+    assert made.flush()
+    made.report()
+    assert alarms(told) == []
+
+
+def test_a_newest_line_that_cannot_be_read_reads_as_behind(tmp_path: Path) -> None:
+    def broken():
+        raise OSError("journalctl ended with exit code 1")
+
+    made, told, _ = shipper(tmp_path, Store(), newest=broken)
+    made.report()
+    assert [alarm.cause for _, alarm in alarms(told)] == ["shipper.behind"]
+
+
+def test_the_journals_newest_line_is_read_from_journalctl() -> None:
+    script = (
+        "import json; print(json.dumps({'__CURSOR': 's=a;i=9', '__REALTIME_TIMESTAMP': "
+        "'1000000', 'MESSAGE': 'x'}))"
+    )
+    newest = provision.journal_newest((sys.executable, "-c", script))
+    assert newest is not None and newest.cursor == "s=a;i=9"
+    assert provision.journal_newest((sys.executable, "-c", "pass")) is None
+    with pytest.raises(OSError):
+        provision.journal_newest(("false",))
+
+
+def test_a_slow_store_leaves_what_it_has_not_written_for_the_next_pass(tmp_path: Path) -> None:
+    clock = iter([0.0, 0.0, provision.FLUSH_BUDGET])
+    store = Store()
+    made, _, _ = shipper(tmp_path, store, monotonic=lambda: next(clock))
+    made.take(line(1, unit="ithildin-data@1.service"))
+    made.take(line(2, unit="ithildin-risk@1.service"))
+    assert not made.flush()
+    assert len(store.streams) == 1 and len(made.pending) == 1
+    # Nothing read is unwritten only once the next pass writes it, so the cursor waits.
+    assert made.cursor() is None
+
+
+def test_a_page_of_a_store_that_refuses_names_its_refusal(tmp_path: Path) -> None:
+    store = Store()
+    store.refusing = True
+    made, told, _ = shipper(tmp_path, store)
+    made.take(line(1, at=NOW - dt.timedelta(hours=18)))
+    assert not made.flush()
+    made.report()
+    ((_, alarm),) = alarms(told)
+    assert "503 ServiceUnavailable" in alarm.reason
+
+
+def test_the_report_says_how_fast_lines_are_shipped(tmp_path: Path) -> None:
+    times = iter([NOW, NOW + dt.timedelta(seconds=10)])
+    made = provision.Shipper(
+        write=Store().write,
+        state=tmp_path,
+        usage=lambda: 0,
+        newest=lambda: None,
+        clock=lambda: next(times),
+        tell=(told := []).append,
+        notify=lambda state: None,
+    )
+    for n in range(1, 21):
+        made.take(line(n))
+    assert made.flush()
+    made.report()
+    assert "2.0 lines a second shipped" in told[0]
+
+
+def test_the_cursor_file_only_the_shipper_reads(tmp_path: Path) -> None:
+    made, _, _ = shipper(tmp_path, Store())
+    made.take(line(1))
+    assert made.flush()
+    assert (tmp_path / "cursor").stat().st_mode & 0o777 == 0o600
+
+
+def test_each_write_reads_the_credential_file_again(tmp_path: Path) -> None:
+    signed: list[str] = []
+
+    class Answers:
+        region = "us-east-1"
+        credential = None
+
+        def call(self, service, url, *, method="GET", body=b"", **headers):
+            signed.append(self.credential.access_key)
+            return 200, b"{}"
+
+    logs = provision.Logs(Answers(), "/ithildin/shadow/host")  # type: ignore[arg-type]
+    path = tmp_path / "credentials"
+    write = provision.ship_writer(logs, path, clock=lambda: NOW)
+    for key in ("FIRSTKEY", "SECONDKEY"):
+        path.write_text(provision.credential_file(provision.Credential(key, "s", "t", NOW)))
+        write("s", [{"timestamp": 1, "message": "m"}])
+    assert signed[-1] == "SECONDKEY" and "FIRSTKEY" in signed

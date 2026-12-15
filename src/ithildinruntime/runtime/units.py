@@ -210,15 +210,16 @@ JOURNAL_SETTINGS: Mapping[str, str] = {
     "SystemMaxUse": "2G",
     "SystemKeepFree": "2G",
     "SystemMaxFileSize": "128M",
-    "MaxRetentionSec": "1d",
+    "MaxRetentionSec": "7d",
     "MaxFileSec": "1h",
     "RateLimitIntervalSec": "30s",
     "RateLimitBurst": "10000",
 }
 # How long the shipper's pass may go without telling systemd it is alive before systemd
-# kills it: past one pass's longest, five seconds of reading and one stream's write tried
-# three times with its pauses, 50 seconds.
-SHIPPER_WATCHDOG = 180
+# kills it: past one pass's longest, five seconds of reading, 30 of writing, and the call
+# under way then, which for a stream made again is four calls, each tried three times with
+# its pauses, 200 seconds. Its stop drains for 20 seconds and then writes in that same time.
+SHIPPER_WATCHDOG = 300
 
 # Each capped unit's N: restart N runs, and the crash after it fails the unit. Monitoring's
 # is 2, because each start of it is a new instance whose store outage pages up to 27 times a
@@ -870,6 +871,7 @@ def _shipper_unit(place: Environment) -> str:
         "NotifyAccess=main",
         f"WatchdogSec={SHIPPER_WATCHDOG}s",
         "TimeoutAbortSec=10s",
+        f"TimeoutStopSec={SHIPPER_WATCHDOG}s",
         "Restart=always",
         "RestartSec=30s",
         "User=ithildin-shipper",
@@ -882,6 +884,10 @@ def _shipper_unit(place: Environment) -> str:
         "PrivateTmp=yes",
         f"ReadWritePaths={_SHIPPER}",
         "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+        # Under load the shipper gives way to the run's units, and past its memory it is
+        # killed and restarts, rather than take what execution needs.
+        "CPUWeight=20",
+        "MemoryMax=1G",
         f"ExecStart={_PROVISION} ship --log-group /ithildin/{place.name}/host "
         f"--region {place.region}",
         "",

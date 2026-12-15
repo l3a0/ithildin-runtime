@@ -51,11 +51,17 @@ FORWARDER_UNREAD = Kind(
 
 # The log shipper's, which host/ithildin_provision.py's `ship` writes as lines of this form,
 # since the VM holds no copy of the package, and tests/test_shipper.py holds equal.
+# Each names the shipper's own lines first, which say why it is behind and what it counted.
+_SHIPPER_LINES = "journalctl -u ithildin-shipper.service"
 SHIPPER_BEHIND = Kind(
     "shipper.behind",
     _OPERATIONS,
     "The log buffer's fill or the shipping lag passes 75% of its bound",
+    first=_SHIPPER_LINES,
 )
 SHIPPER_SUPPRESSED = Kind(
-    "shipper.suppressed", _OPERATIONS, "The host's journal suppressed lines of a runtime unit"
+    "shipper.suppressed",
+    _OPERATIONS,
+    "The host's journal suppressed lines of a runtime unit",
+    first=_SHIPPER_LINES,
 )

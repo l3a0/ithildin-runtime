@@ -355,6 +355,19 @@ def test_every_worker_and_the_forwarder_name_a_heartbeat_and_the_supervisor_none
         assert beats == (component != "supervisor"), component
 
 
+def test_the_settings_step_writes_no_file_for_a_process_that_runs_no_container(
+    tmp_path: Path,
+) -> None:
+    # The host's own processes, which take what they need on their command line.
+    assert provision.NO_SETTINGS == set(HOST_USERS)
+    root = provisioned(tmp_path)
+    users = {**USERS, **HOST_USERS}
+    provision.write_settings(MACHINE, aws(Fake()), users, root, instance=INSTANCE)
+    for component in HOST_USERS:
+        assert list((root / "own" / component).iterdir()) == [], component
+    assert (root / "own" / "data" / "settings.toml").exists()
+
+
 def test_the_settings_step_writes_the_vms_execution_count_where_it_runs_the_layer(
     tmp_path: Path,
 ) -> None:
@@ -1103,7 +1116,7 @@ def test_each_unit_gives_its_step_longer_than_its_worst_case() -> None:
     worst = {
         "settings": metadata + call,
         "firewall": 2 * len(provision.firewall_rules()) * provision.FIREWALL_TIMEOUT,
-        "credentials": metadata + (len(USERS) - len(provision.NO_ROLE)) * call,
+        "credentials": metadata + (len({**USERS, **HOST_USERS}) - len(provision.NO_ROLE)) * call,
         "pin": pin,
         "hook": pin + call,
         "clock": provision.RESTART_TIMEOUT

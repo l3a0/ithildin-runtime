@@ -10,8 +10,9 @@ StartLimitBurst=4
 [Service]
 Type=notify
 NotifyAccess=main
-WatchdogSec=180s
+WatchdogSec=300s
 TimeoutAbortSec=10s
+TimeoutStopSec=300s
 Restart=always
 RestartSec=30s
 User=ithildin-shipper
@@ -24,6 +25,8 @@ ProtectHome=yes
 PrivateTmp=yes
 ReadWritePaths=/var/lib/ithildin/shipper
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CPUWeight=20
+MemoryMax=1G
 ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py ship --log-group /ithildin/shadow/host --region us-east-1
 
 [Install]

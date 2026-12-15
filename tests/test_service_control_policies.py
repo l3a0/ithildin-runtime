@@ -393,8 +393,9 @@ def principals(environment: str) -> set[str]:
     return made | named | planted | standing
 
 
-# The bootstrap module's workers other than execution, as its roles file lists them.
-WORKERS = ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "monitoring"]
+# The bootstrap module's process roles other than execution, as its roles file lists them:
+# the workers, and the host's log shipper.
+WORKERS = ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "monitoring", "shipper"]
 
 
 def needed(environment: str) -> list[tuple[str, str, str]]:
@@ -1050,9 +1051,7 @@ def test_the_workers_are_the_modules_own() -> None:
     listed = re.search(r"components\s*=\s*\[([^\]]*)\]", roles)
     assert listed is not None
     components = re.findall(r'"([^"]+)"', listed.group(1))
-    # The log shipper's role writes log lines alone, so it gives no way to act as execution and
-    # is not among the roles a refusal here names, as the image build's role is not.
-    assert sorted(WORKERS) == sorted(c for c in components if c not in ("execution", "shipper"))
+    assert sorted(WORKERS) == sorted(c for c in components if c != "execution")
 
 
 def test_the_pinned_roles_are_read() -> None:
