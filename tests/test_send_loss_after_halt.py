@@ -33,7 +33,9 @@ from ithildinruntime.core import (
     SEND_STAGE,
     VALUATION_OUTPUT,
     DecisionResult,
+    FillsRead,
     Halt,
+    ReceivedPage,
     Stopped,
     StopState,
     account_halt_key,
@@ -1104,6 +1106,37 @@ def test_a_sync_halt_does_as_the_owner_ruled(fault: str) -> None:
     expected = [differs, loss_key(made)] if fault == "a-difference" else [loss_key(made)]
     assert listed(made) == sorted(expected)
     assert stop_kinds(made) == [] and len(made.submits()) == 1
+
+
+class _ShortFills:
+    """A broker of the account whose fills come back short, and every other call the simulator's."""
+
+    def __init__(self, inner: object, at) -> None:
+        self._inner = inner
+        self._at = at
+
+    def __getattr__(self, name: str) -> object:
+        if name == "fills":
+            return lambda since: FillsRead((), (ReceivedPage(b"[]", self._at),), False)
+        return getattr(self._inner, name)
+
+
+@pytest.mark.parametrize("fault", ["a-broker-that-does-not-answer", "a-short-read"])
+def test_a_sync_halt_that_compared_nothing_holds_nothing_for_the_loss(fault: str) -> None:
+    """A read of the broker that failed or came back short compares nothing, so a loss inside its
+    stop holds nothing, as entry 5 of 2026-12-15 rules, and the next decision reads the broker."""
+    made = short_then(Decimal(1000), caps_top=SHADOW_TOP)
+    if fault == "a-broker-that-does-not-answer":
+        stage = made.sender(brokers=lambda at: _Down())  # type: ignore[arg-type,return-value]
+        said = "the broker's positions failed with ConnectionError"
+    else:
+        stage = made.sender(brokers=lambda at: _ShortFills(made.broker(), made.at))  # type: ignore[arg-type,return-value]
+        said = "did not come whole"
+    result = made.send_attempt(stage)
+    assert result.halt is not None and made.keeper.losses, "the loss was not read"
+    assert said in result.halt.reason
+    assert "could not be read" not in result.halt.reason
+    assert listed(made) == [] and stop_kinds(made) == []
 
 
 class _Book:
