@@ -66,8 +66,11 @@ class Outage(Halt):
     send stage's abandons of the orders still to go are tried after that lookup's
     outage too. It fires the loss stop with no reading on the claim's halt of a
     decision with no plan, since the call that claimed may have read the loss past
-    its stop and died, and the latch holds a firing whose writes fail. It tries to
-    release the account's lease, which is its own key. A release that fails then
+    its stop and died, and the latch holds a firing whose writes fail. That firing
+    holds no account under `loss_unread`, since the store that did not answer could
+    not take the hold either, and a journal with no `sending` entry fires nothing. A
+    settle inside the reading that halts on an outage reads as a plain halt, which
+    holds. It tries to release the account's lease, which is its own key. A release that fails then
     pages only where another handler refused it or the lease is gone, and one the
     store does not answer adds its words to the halt. A read of the broker or a
     lookup whose write fails once an unmatched order or fill landed still pulls the

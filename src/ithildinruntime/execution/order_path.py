@@ -280,6 +280,7 @@ __all__ = [
     "Shared",
     "TakenOver",
     "Unread",
+    "UnreadFired",
     "Unstored",
     "cancel_entry",
     "LookupUnstored",
@@ -3577,7 +3578,31 @@ class LookupUnstored(Outage):
 
 
 class Unread(Halt):
-    """A halt on an input of the day's loss, so the loss was not read at all."""
+    """A halt on an input of the day's loss, so the loss was not read at all.
+
+    `sent` says whether the journal the reading read holds a `sending` entry,
+    as `View.sent_at` answers it, and is `None` where the reading halted before
+    it read the journal. The send stage holds the account on one under
+    `loss_unread` unless `sent` is false, since an account that never sent an
+    order cannot have lost on one.
+    """
+
+    def __init__(self, reason: str, sent: bool | None = None) -> None:
+        super().__init__(reason)
+        self.sent = sent
+
+
+class UnreadFired(Halt):
+    """The halt on a loss stop fired with no reading, for a claim of a decision with no plan.
+
+    `outage` is true where a store that did not answer kept the loss from
+    being read, so the send stage writes no hold on it, since that store could
+    not take one either.
+    """
+
+    def __init__(self, reason: str, *, outage: bool) -> None:
+        super().__init__(reason)
+        self.outage = outage
 
 
 class _ReadUnstored(Outage):
@@ -3677,7 +3702,8 @@ def read_loss(
     read. A rerun after the close so fires on the decision's own loss, where the
     gate's check of the clock against the session's close halts the second read.
 
-    A halt on an input, or a settle that halts, raises `Unread`, and an
+    A halt on an input, or a settle that halts, raises `Unread`, naming
+    whether the journal holds a sent order where it read the journal, and an
     `Outage` passes through with no firing, since the outage has already paged
     and a caller stops its other writes on one. `after` is set
     where the decision has already halted, and names why, in the firing's
@@ -3687,8 +3713,11 @@ def read_loss(
     holds no plan of, since only that plan proves the loss was read inside its
     bound. It fires on an `Outage` too, since the call that claimed may have
     read the loss past its stop and died, and the latch holds a firing whose
-    writes fail until a later settle stores it. A settle that halts fires
-    nothing, as before.
+    writes fail until a later settle stores it, and raises `UnreadFired`. A
+    settle that halts fires nothing, as before, and neither does `unread` on a
+    journal that holds no `sending` entry, which raises `Unread` or the
+    `Outage` as a reading without `unread` does, since an account that never
+    sent an order has no order of the claim's call to have lost on.
     """
     try:
         shared.settle(report)
@@ -3696,8 +3725,11 @@ def read_loss(
         # A settle folds an outage into a plain halt, so nothing here tells the two apart.
         raise Unread(halt.reason) from None
     deployment, run, decision_at = where
+    # Whether the journal holds a sent order, once it is read.
+    sent: bool | None = None
     try:
         view = _viewed(shared, shared.patience.tries(report))
+        sent = view.sent_at is not None
         # The strategies' book, which V values and the gate's check measures the loss on, so
         # the two agree. A contract suite's cash and holdings stay out of the day's loss.
         book = view.book
@@ -3714,10 +3746,11 @@ def read_loss(
             for stop in stops
         )
     except Halt as halt:
-        if isinstance(halt, Outage) and not unread:
+        reads = not unread or sent is False
+        if isinstance(halt, Outage) and reads:
             raise
-        if not unread:
-            raise Unread(halt.reason) from None
+        if reads:
+            raise Unread(halt.reason, sent) from None
         said = (
             f"the loss stop fired with no reading, because the day's loss of the decision at "
             f"{decision_at.isoformat()} could not be read and the journal holds no plan of "
@@ -3725,7 +3758,8 @@ def read_loss(
         )
         alarmed = shared.alarm(LOSS_FIRED(said))
         added = shared.latch.fire(None, where, said, report)
-        raise Halt(f"{said}{alarmed}{added}") from None
+        outage = isinstance(halt, Outage)
+        raise UnreadFired(f"{said}{alarmed}{added}", outage=outage) from None
     for reading in decided:
         if reading.past:
             raise _fired(shared, reading, where, _because(_DECIDED, after), report)
