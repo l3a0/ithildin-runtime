@@ -63,7 +63,7 @@ SHIPPER_BEHIND = Kind(
 SHIPPER_LOAD = Kind(
     "shipper.load",
     _OPERATIONS,
-    "The host's units write log lines at the rate where planning another log shipper starts",
+    "The host's journal takes log lines at the rate where planning another log shipper starts",
     first=_SHIPPER_LINES,
 )
 SHIPPER_SUPPRESSED = Kind(

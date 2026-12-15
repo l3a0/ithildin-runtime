@@ -101,7 +101,7 @@ SHA-256, and installs them with item 6.
    passes `SHIP_WARN` of its bound. The lag runs from the oldest line read and not
    written, or from the newest line the journal holds and the reader has not reached,
    so a reader that stalls reads as behind. A pass that stops ends in systemd's
-   watchdog's kill and a restart, and the fourth start in a day pages. Told to stop, it
+   watchdog's kill and a restart, which pages as any unit's failure does. Told to stop, it
    drains what the journal holds for `DRAIN_SECONDS`, up to a call's worth, before it ends.
 
 Nothing it prints names a credential, an account or an address other than a time
@@ -1600,8 +1600,9 @@ SHIP_QUEUE = BATCH_EVENTS
 # A run of 16 or more characters from base64's and base64url's alphabets, with the `-` and
 # `%` of a key written in groups or a percent-escaped secret and the `\` of JSON's escaped
 # slash, that holds a capital and a digit once the platform's own UTC times are set aside, or
-# that runs 40 or more and holds both cases: the shape of an AWS key id, an AWS secret key,
-# which one time in about 780 holds no digit, a session token and a broker's key or secret.
+# that holds a part of 40 or more between `=` signs with both cases: the shape of an AWS key
+# id, an AWS secret key, which one time in about 780 holds no digit, a session token and a
+# broker's key or secret.
 # A token's dotted parts are each such a run. A hex digest as Python and AWS write one, a
 # boot id, a unit's name, a word, a dotted name such as `urllib3.exceptions.MaxRetryError`,
 # and a decision time, an order id or a store key the platform writes pass. A shorter
@@ -1620,7 +1621,7 @@ SHIP_ROWS = {
     "shipper.behind": "The log buffer's fill or the shipping lag passes 75% of its bound",
     "shipper.suppressed": "The host's journal suppressed lines of a runtime unit",
     "shipper.load": (
-        "The host's units write log lines at the rate where planning another log shipper starts"
+        "The host's journal takes log lines at the rate where planning another log shipper starts"
     ),
 }
 
@@ -1698,8 +1699,8 @@ def _secret_shaped(word: str) -> bool:
     upper = any(c.isupper() for c in rest)
     if upper and any(c.isdigit() for c in rest):
         return True
-    # Each part between `=` signs is judged alone, so a store key's `name=value` parts pass
-    # and a key written as `NAME=value` is still withheld.
+    # Each part between `=` signs is judged alone, so a store key's `name=value` parts under
+    # 40 characters pass and a key written as `NAME=value` is still withheld.
     return any(
         len(part) >= SECRET_LONG
         and any(c.isupper() for c in part)
@@ -1948,7 +1949,7 @@ class Shipper:
 
     One pass of `step` takes what the reader has read, up to a batch, writes it, saves the
     cursor once nothing read is unwritten, reports, and tells systemd's watchdog it is
-    alive. So a shipper whose pass stops ends in the watchdog's kill, whose fourth in a day
+    alive. So a shipper whose pass stops ends in the watchdog's kill and a restart, which
     pages,
     and a store that refuses keeps the lines unwritten, the cursor where it was, and the
     lag growing until it pages, with the store's last refusal in the page.
@@ -2105,7 +2106,7 @@ class Shipper:
 
         The fill is read from the journal's files and the reader's place from the
         journal's newest entry, so a reading that fails reads as full, never as empty. The
-        lines the units wrote each second come from the journal's sequence numbers, so a
+        entries the journal took each second come from the journal's sequence numbers, so a
         shipper slower than the units still sees their rate.
         """
         now = self._clock()

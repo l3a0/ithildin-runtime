@@ -867,12 +867,13 @@ def _shipper_unit(place: Environment) -> str:
         "Wants=network-online.target",
         "After=network-online.target systemd-journald.service ithildin-credentials.service",
         _ALARM,
-        # A unit that restarts enters `failed`, and so pages, only once it passes its start
-        # limit, so the fourth start in a day pages, as the forwarder's does.
+        # Each failure pages through `OnFailure`, a repeat held for an hour, and the fourth
+        # start in a day leaves it down, as the forwarder's does.
         "StartLimitIntervalSec=1d",
         "StartLimitBurst=4",
-        # A person stops it at once by writing this file, which no start or restart passes,
-        # the morning start's included, until the file goes or the VM reboots.
+        # A person stops it at once by writing this file, which every start fails until the
+        # file goes or the VM reboots, the morning start's included. systemd's own restart may
+        # skip the check, so the runbook's `systemctl stop` cancels that restart.
         f"ConditionPathExists=!{SHIPPER_STOPPED}",
         "",
         "[Service]",

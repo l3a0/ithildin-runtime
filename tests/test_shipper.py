@@ -377,9 +377,14 @@ def test_the_shippers_unit_is_killed_by_the_watchdog_when_a_pass_stops_and_pages
     assert f"ConditionPathExists=!{units.SHIPPER_STOPPED}" in rows
     runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
     assert f"sudo touch {units.SHIPPER_STOPPED}" in runbook
-    # A restart systemd makes on its own may skip the condition, so a stop cancels it.
-    kill = runbook.index("sudo systemctl kill --signal=SIGKILL ithildin-shipper.service")
-    assert runbook.index("sudo systemctl stop ithildin-shipper.service", kill) > kill
+    # The kill and the stop run as one command, so systemd's own restart, which may skip
+    # the condition, never comes between them.
+    touch = runbook.index(f"sudo touch {units.SHIPPER_STOPPED}")
+    both = runbook.index(
+        "sudo systemctl kill --signal=SIGKILL ithildin-shipper.service"
+        " && sudo systemctl stop ithildin-shipper.service"
+    )
+    assert touch < both
     # It joins the journal's readers and no other group, such as docker's, which is root's.
     assert [row for row in rows if row.startswith("SupplementaryGroups=")] == [
         "SupplementaryGroups=systemd-journal"
@@ -530,7 +535,8 @@ def test_each_shape_of_credential_is_withheld_and_ordinary_text_is_not() -> None
         "Abcdefghijklmn1",
         "AbcdefghijklmnoP",
         "ThisIsAPlainCamelCaseIdentifier",
-        # A long name in capitals, and a store key whose part holds a capital and no digit.
+        # A long name in capitals, and a store key whose part holds a capital and no digit
+        # and is 39 characters, one under the length at which a part with both cases is withheld.
         "ITHILDIN_SHIPPER_CREDENTIAL_FILE_PATH_NAME",
         "forecasts/strategy=TrendFollowingAcrossFuturesMarkets/part.parquet",
         # Forty capitals with no digit, and one character short of a run withheld with none.
@@ -1123,4 +1129,8 @@ def test_reports_keep_their_minute_when_the_wall_clock_steps_back(tmp_path: Path
     for _ in range(3):
         made.step(feed([]))
         tick[0] += provision.REPORT_EVERY
+    assert sum(said.startswith("fill ") for said in told) == 3
+    # Half a minute later, no report is due.
+    tick[0] -= provision.REPORT_EVERY / 2
+    made.step(feed([]))
     assert sum(said.startswith("fill ") for said in told) == 3
