@@ -241,6 +241,7 @@ def test_a_malformed_strategy_file_halts_new_orders_and_its_switch_still_cancels
         measured=False,
         decisions=(DECIDED,),
         closed=False,
+        executions=3,
     )
     # A drill's faults blob that cannot be read stops no cancel, as on the full table.
     made.store.put(drill_faults_key(DEPLOYMENT, made.run), b"not a faults blob")
@@ -260,7 +261,8 @@ def test_a_malformed_strategy_file_halts_new_orders_and_its_switch_still_cancels
     assert made.states() == {first: "Cancelled", second: "Cancelled"}
     # The kill switch alone holds an instance's share, and its pass drew on the reserve (#510).
     assert worker.budget is not None
-    assert worker.budget.share == instance_share(len(INSTANCES))
+    # Its share is one of the VM's execution count, which its settings name (#726).
+    assert worker.budget.share == instance_share(3) != instance_share(len(INSTANCES))
     assert worker.budget.reserve is not None and worker.budget.reserve.sent
     # A 429 on its cancels pages as on any instance's.
     worker.budget.rate_limited("cancel_order")

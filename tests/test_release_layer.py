@@ -10,11 +10,15 @@ real systemd in CI.
 from __future__ import annotations
 
 import ast
+import copy
+import hashlib
 import importlib.util
+import json
 import re
 import subprocess
 import sys
 import tomllib
+import types
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -253,8 +257,17 @@ def test_a_refusal_names_the_layer_that_last_installed(tmp_path: Path, monkeypat
 class Docker:
     """`docker create`, `cp` and `rm` from a folder, and `systemctl` with each unit's state."""
 
-    def __init__(self, layer: Path, active: Mapping[str, str] | None = None) -> None:
+    def __init__(
+        self,
+        layer: Path,
+        active: Mapping[str, str] | None = None,
+        *,
+        show: int = 0,
+        omit: str = "",
+        reload: int = 0,
+    ) -> None:
         self.layer, self.active, self.calls = layer, dict(active or {}), []
+        self.show, self.omit, self.reload = show, omit, reload
 
     def __call__(self, argv, stdin=None, timeout=None) -> subprocess.CompletedProcess[str]:  # type: ignore[no-untyped-def]
         self.calls.append(list(argv))
@@ -267,10 +280,13 @@ class Docker:
                 for p in self.layer.rglob("*") if p.is_file()
             })  # fmt: skip
         elif argv[:2] == ["systemctl", "show"]:
-            names = [a for a in argv[2:] if not a.startswith("--")]
+            names = [a for a in argv[2:] if not a.startswith("--") and a != self.omit]
             out = "\n\n".join(
                 f"Id={n}\nActiveState={self.active.get(n, 'inactive')}" for n in names
             )
+            return subprocess.CompletedProcess(argv, self.show, out, "no bus")
+        elif argv == ["systemctl", "daemon-reload"]:
+            return subprocess.CompletedProcess(argv, self.reload, "", "reload refused")
         return subprocess.CompletedProcess(argv, 0, out, "")
 
     def reloads(self) -> int:
@@ -493,3 +509,304 @@ def test_executions_share_divides_by_the_vms_count_where_its_settings_name_one()
 )
 def test_the_drill_reads_a_containers_component_from_its_name(container, component) -> None:
     assert drill.component_of(container) == component
+
+
+# -- what a version pins, and the checks no other test reaches ------------------------------
+
+# Each shipped version's files and shares, by the SHA-256 of their canonical JSON. A VM keeps
+# reading a version it learned from an older release, so an edit to one is refused here and
+# only a new version can change what the two layers share.
+SHIPPED = {1: "68cb23194a62f7f9fcc300ef91ebdc034dcf7900fc890758db898e1a3eed9914"}
+
+
+def test_a_shipped_version_never_changes() -> None:
+    for version, digest in SHIPPED.items():
+        shares = {
+            k: list(v) if isinstance(v, tuple) else v
+            for k, v in units.LAYER_SHARES[version].items()
+        }
+        text = json.dumps({"files": list(units.LAYERS[version]), "shares": shares}, sort_keys=True)
+        assert hashlib.sha256(text.encode()).hexdigest() == digest, version
+
+
+def _release_table() -> dict[str, object]:
+    return tomllib.loads(units.release_files()["caps.toml"])
+
+
+def _changed(path: tuple[str, ...], value: object) -> dict[str, object]:
+    table = copy.deepcopy(_release_table())
+    *parents, last = path
+    place: dict[str, object] = table
+    for part in parents:
+        place = place[part]  # type: ignore[assignment]
+    if value is _GONE:
+        del place[last]
+    else:
+        place[last] = value
+    return table
+
+
+_GONE = object()
+
+
+def test_the_release_part_the_package_writes_has_no_problem() -> None:
+    assert host.release_problems(_release_table()) == []
+    assert host.release_problems(_changed(("data", "cap"), 0)) == []
+    assert host.release_problems(_changed(("execution_halted_past",), 100)) == []
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "said"),
+    [
+        (("execution_halted_past",), -1, "no execution_halted_past"),
+        (("execution_halted_past",), 101, "no execution_halted_past"),
+        (("execution_halted_past",), _GONE, "no execution_halted_past"),
+        (("most",), _GONE, "no table most"),
+        (("most", "data"), 0, "most of 'data'"),
+        (("most", "Data"), 1, "most of 'Data'"),
+        (("most", "supervisor"), _GONE, "no most of supervisor"),
+        (("most", "forwarder"), _GONE, "no most of forwarder"),
+        (("most", "data"), _GONE, "data's unit"),
+        (("data", "extra"), 1, "data's table with keys"),
+        (("data", "keeps"), _GONE, "data's table with keys"),
+        (("data", "cap"), -1, "data's cap out of its range"),
+        (("data", "cap"), True, "data's cap out of its range"),
+        (("data", "order_path"), 1, "data's order_path"),
+        (("data", "keeps"), [0], "data's keeps"),
+        (("data", "keeps"), [256], "data's keeps"),
+        (("Bad",), {}, "a key 'Bad'"),
+        (("loose",), 1, "a key 'loose'"),
+    ],
+)
+def test_each_rule_of_the_release_part_names_its_own_problem(path, value, said) -> None:
+    problems = host.release_problems(_changed(path, value))
+    assert any(said in problem for problem in problems), problems
+
+
+def test_the_handler_checks_the_vms_counts_against_the_release_part(tmp_path: Path) -> None:
+    vm, theirs = _caps(tmp_path)
+    vm.write_text(vm.read_text().replace("execution = 2", "execution = 4"))
+    with pytest.raises(host.CapUnread, match="a count of 4 execution"):
+        host.read_caps(vm, theirs)
+
+
+def test_a_refused_layers_page_gives_the_vms_own_step_through_the_handler(
+    tmp_path: Path,
+) -> None:
+    settings = tmp_path / "host.toml"
+    (tmp_path / "t").write_text("https://push.example/topic\n")
+    settings.write_text(f'environment = "ci"\npush_topic = "{tmp_path / "t"}"\n')
+    vm, theirs = _caps(tmp_path)
+    # A refused layer leaves no release's part, and the VM's own step still reaches the page.
+    theirs.unlink()
+    console = tomllib.loads(vm.read_text())["console"]
+    sent: list[str] = []
+
+    def runner(argv, *_, **__):  # type: ignore[no-untyped-def]
+        out = ""
+        if "--property=InvocationID" in argv:
+            out = "abc123\n"
+        elif argv[:2] == ["systemctl", "show"]:
+            out = "ActiveState=failed\nResult=exit-code\nExecMainStatus=1\nNRestarts=0\n"
+        elif argv[:1] == ["journalctl"]:
+            out = f"{host.PROVISION_SAYS}{host.LAYER_REFUSED}{DIGEST}: why. Pin a release\n"
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    host.alarm(
+        host.PIN_UNIT,
+        settings=settings,
+        runner=runner,
+        send=lambda address, title, body: sent.append(body) or 0,
+        pause=lambda _: None,
+        alarms=tmp_path / "alarms",
+        clock=lambda: 0.0,
+        caps_path=vm,
+        release_caps=theirs,
+    )
+    assert sent and f"{console}." in sent[0]
+    assert host.CONSOLE not in sent[0]
+
+
+def test_a_layer_file_at_the_limit_reads_and_a_version_of_true_is_refused(
+    tmp_path: Path,
+) -> None:
+    folder = _layer(tmp_path / "at")
+    text = units.release_files()["caps.toml"]
+    padded = text + "#" * (provision.LAYER_FILE_BYTES - len(text.encode()) - 1) + "\n"
+    (folder / "caps.toml").write_text(padded)
+    assert len(padded.encode()) == provision.LAYER_FILE_BYTES
+    provision.read_layer(folder, _vm_counts(), DIGEST)
+    folder = _layer(tmp_path / "true")
+    (folder / "layer.toml").write_text("version = true\n")
+    with pytest.raises(provision.LayerRefused, match="version"):
+        provision.read_layer(folder, _vm_counts(), DIGEST)
+
+
+def test_the_run_reads_every_unit_and_fails_where_systemd_cannot_say(
+    tmp_path: Path,
+) -> None:
+    image = _layer(tmp_path / "image")
+    named = provision.run_active(_vm_counts(), Docker(image))
+    assert named == []
+    shown = Docker(image).calls
+    provision.run_active(_vm_counts(), docker := Docker(image))
+    (asked,) = [c for c in docker.calls if c[:2] == ["systemctl", "show"]]
+    assert "ithildin-release.path" in asked and "ithildin-execution@2.service" in asked
+    assert shown == []
+    assert provision.run_active(
+        _vm_counts(), Docker(image, {"ithildin-release.path": "active"})
+    ) == ["ithildin-release.path"]
+    # A failed unit is stopped, so it holds back no install.
+    assert (
+        provision.run_active(_vm_counts(), Docker(image, {"ithildin-data@1.service": "failed"}))
+        == []
+    )
+    with pytest.raises(provision.Failed, match="could not be read"):
+        provision.run_active(_vm_counts(), Docker(image, show=1))
+    with pytest.raises(provision.Failed, match="no state"):
+        provision.run_active(_vm_counts(), Docker(image, omit="ithildin-release.path"))
+
+
+def test_a_refusal_removes_nothing_where_what_runs_cannot_be_read(tmp_path: Path, vm: Path) -> None:
+    image = _layer(tmp_path / "image")
+    provision.install_layer("img@" + DIGEST, DIGEST, _vm_counts(), Docker(image), vm)
+    (image / "layer.toml").write_text("version = 9\n")
+    with pytest.raises(provision.LayerRefused):
+        provision.install_layer("img@" + OTHER, OTHER, _vm_counts(), Docker(image, show=1), vm)
+    assert (vm / "usr/local/lib/systemd/system/ithildin-supervisor.service").exists()
+
+
+def test_a_failed_reload_fails_the_install(tmp_path: Path, vm: Path) -> None:
+    with pytest.raises(provision.Failed, match="daemon-reload failed"):
+        provision.install_layer(
+            "img@" + DIGEST, DIGEST, _vm_counts(), Docker(_layer(tmp_path / "i"), reload=1), vm
+        )
+
+
+def test_the_pin_step_installs_the_layer_before_it_writes_the_pin(
+    tmp_path: Path, monkeypatch
+) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(provision, "checked", lambda *_: (DIGEST, "the pin", "deploy"))
+
+    def install(image, digest, counts, runner):  # type: ignore[no-untyped-def]
+        order.append(image)
+        if digest == OTHER:
+            raise provision.LayerRefused("refused")
+
+    monkeypatch.setattr(provision, "install_layer", install)
+    (tmp_path / "pin").mkdir()
+    machine = provision.Machine("ci", "ci", "b", "g", "h", "/p", "lake", "prefix")
+    provision.write_pin(machine, None, None, tmp_path, counts=_vm_counts())  # type: ignore[arg-type]
+    assert order == [f"{provision.IMAGE}@{DIGEST}"]
+    assert (tmp_path / "pin" / "pin").read_text() == DIGEST + "\n"
+    # A VM whose caps name no counts installs nothing from the image.
+    provision.write_pin(machine, None, None, tmp_path, counts=None)  # type: ignore[arg-type]
+    assert len(order) == 1
+    # A refused layer writes no pin.
+    (tmp_path / "pin" / "pin").unlink()
+    monkeypatch.setattr(provision, "checked", lambda *_: (OTHER, "the pin", "deploy"))
+    with pytest.raises(provision.LayerRefused):
+        provision.write_pin(machine, None, None, tmp_path, counts=_vm_counts())  # type: ignore[arg-type]
+    assert not (tmp_path / "pin" / "pin").exists()
+
+
+class _Hook:
+    def __init__(self, waits: bool) -> None:
+        self.waits, self.results = waits, []
+
+    def complete_hook(self, group, hook, instance, result="CONTINUE"):  # type: ignore[no-untyped-def]
+        self.results.append(result)
+        return self.waits
+
+
+@pytest.mark.parametrize("waits", [True, False])
+def test_the_launch_hook_reads_the_layer_before_it_completes(
+    monkeypatch, capsys, waits: bool
+) -> None:
+    hook = _Hook(waits)
+    read: list[bool] = []
+    monkeypatch.setattr(
+        provision,
+        "read_machine",
+        lambda: provision.Machine("ci", "ci", "b", "g", "h", "/p", "lake", "prefix"),
+    )
+    monkeypatch.setattr(
+        provision,
+        "metadata",
+        lambda opener: (types.SimpleNamespace(region="r", instance="i-0"), None),
+    )
+    monkeypatch.setattr(provision, "Aws", lambda *a, **k: hook)
+    monkeypatch.setattr(provision, "checked", lambda *_: (DIGEST, "the pin", "deploy"))
+    monkeypatch.setattr(provision, "vm_counts", _vm_counts)
+
+    def install(image, digest, counts, runner, installs=True):  # type: ignore[no-untyped-def]
+        read.append(installs)
+
+    monkeypatch.setattr(provision, "install_layer", install)
+    assert provision.main(["hook"]) == 0
+    assert read == [False] and hook.results == ["CONTINUE"]
+
+    def refuse(image, digest, counts, runner, installs=True):  # type: ignore[no-untyped-def]
+        raise provision.LayerRefused(f"release layer refused: {digest}: why")
+
+    monkeypatch.setattr(provision, "install_layer", refuse)
+    hook.results.clear()
+    # A new VM's hook is abandoned and pages. On a reboot no hook waits, and the pin step
+    # pages the same refusal, so this step passes.
+    assert provision.main(["hook"]) == (1 if waits else 0)
+    assert hook.results == ["ABANDON"]
+    said = capsys.readouterr().out
+    assert ("abandoned" in said) is waits
+
+
+@pytest.mark.parametrize(
+    ("counts", "fine"),
+    [
+        ({"vms": 1, "execution": 2}, True),
+        ({"vms": 2, "execution": 2}, False),
+        ({"vms": 1, "execution": 0}, False),
+        ({"vms": 1, "execution": 10}, False),
+        ({"vms": 1, "execution": True}, False),
+        ({"vms": 1}, False),
+    ],
+)
+def test_the_settings_count_one_vms_executions_from_1_to_9(counts, fine) -> None:
+    if fine:
+        assert provision.executions(counts) == counts["execution"]
+    else:
+        with pytest.raises(provision.Failed):
+            provision.executions(counts)
+
+
+def test_counts_that_are_no_table_fail(tmp_path: Path) -> None:
+    path = tmp_path / "caps.toml"
+    path.write_text("counts = 1\n")
+    with pytest.raises(provision.Failed, match="no table"):
+        provision.vm_counts(path)
+
+
+def test_the_vm_apply_refuses_where_the_release_folders_already_hold_files(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "root"
+    (root / "usr/local/lib/ithildin").mkdir(parents=True)
+    (root / "usr/local/lib/ithildin/left.py").write_text("")
+    with pytest.raises(provision.Failed, match="holds files before"):
+        provision.install(
+            ROOT / "host", "ci", root, lambda *a, **k: subprocess.CompletedProcess(a, 0, "", "")
+        )
+
+
+@pytest.mark.parametrize("environment", sorted(ENVIRONMENTS))
+def test_the_drill_reads_every_container_units_writes_and_whether_it_takes_a_number(
+    environment: str,
+) -> None:
+    for container, component in units.container_names(ENVIRONMENTS[environment]).items():
+        assert drill.component_of(container) == component, container
+        # A numbered container's name without its number, or a plain one's with a number,
+        # names no container.
+        if container.rsplit("-", 1)[-1].isdigit():
+            assert drill.component_of(container.rsplit("-", 1)[0]) is None
+        else:
+            assert drill.component_of(f"{container}-1") is None

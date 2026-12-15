@@ -100,6 +100,13 @@ def test_the_image_check_compares_the_layer_with_what_the_package_writes() -> No
     assert check.LAYER_OWNER == (0, 0)
 
 
+def _linked_layer(check, layer: Path) -> None:
+    """The layer's folder is a link to a good copy, which the check refuses."""
+    real = layer.parent / "real-layer"
+    layer.rename(real)
+    layer.symlink_to(real)
+
+
 @pytest.mark.parametrize(
     ("defect", "said"),
     [
@@ -113,6 +120,12 @@ def test_the_image_check_compares_the_layer_with_what_the_package_writes() -> No
             "not a regular file",
         ),
         (lambda c, layer: setattr(c, "LAYER_OWNER", (0, 0)), "not root's alone"),
+        (lambda c, layer: (layer / "layer.toml").chmod(0o664), "not root's alone"),
+        (
+            lambda c, layer: setattr(c, "LAYER_OWNER", (os.getuid(), os.getgid() + 1)),
+            "not root's alone",
+        ),
+        (_linked_layer, "no release layer"),
         (lambda c, layer: setattr(c, "LAYER", layer / "missing"), "no release layer"),
     ],
 )

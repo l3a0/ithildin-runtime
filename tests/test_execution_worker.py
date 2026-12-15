@@ -57,6 +57,7 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.core.broker_step import NO_SITE, site_step
+from ithildinruntime.core.budget import instance_share
 from ithildinruntime.execution.breaker import CANCEL_STEP
 from ithildinruntime.execution.brokers.faults import EditCash, Faults
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
@@ -65,6 +66,7 @@ from ithildinruntime.runtime import execution_worker
 from ithildinruntime.runtime.data_worker import DATA_ROW
 from ithildinruntime.runtime.execution_worker import CLOSE_ROW, RECOVER_ROW, ExecutionWorker
 from ithildinruntime.runtime.loop import Item, ReceiveLoop, Stage, Table, routes
+from ithildinruntime.runtime.units import INSTANCES
 from tests.support import gates
 from tests.support.order_world import Wired, caps_blob, order
 from tests.support.queues import Alarms, SystemTimer, running
@@ -436,6 +438,10 @@ def test_9_paper_builds_alpacas_adapter_at_its_fixed_url_reading_the_key_each_ti
     assert clock is worker.account._clock
     assert worker.budget is not None
     assert budgets == [worker.budget, worker.budget]
+    # Its share follows the VM's execution count where the settings name one (#726).
+    assert worker.budget.share == instance_share(len(INSTANCES))
+    three = case.worker(Mode.PAPER, key=key, executions=3)
+    assert three.budget is not None and three.budget.share == instance_share(3)
     assert case.alarms.reasons == []
 
 

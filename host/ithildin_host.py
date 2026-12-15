@@ -698,8 +698,11 @@ def alarm(
     try:
         caps: dict[str, object] | None = read_caps(caps_path, release_caps)
     except CapUnread:
-        # The page goes on, and an execution unit's gives the general step at the broker.
+        # The page goes on and judges no count. Its step at the broker is still the VM's
+        # own where the VM's part reads, as on a VM whose release's part a refused layer
+        # removed, and the general step otherwise.
         caps = None
+    wording = caps if caps is not None else console_of(caps_path)
     paged: str | None = None
     # What held the start back, as the first look found it. The second look keeps it while
     # the unit still reads inactive, since a unit it requires that recovered meanwhile
@@ -715,7 +718,7 @@ def alarm(
         inactive = state.get("ActiveState") == "inactive"
         blocked = (held_back or blocked_by(unit, runner)) if inactive else []
         held_back = blocked
-        step = execution_step(unit, state, caps, after_stop=after_stop)
+        step = execution_step(unit, state, wording, after_stop=after_stop)
         # A page that gives the step at the broker is an outcome of its own, so an earlier
         # page of a start that served cancels does not hold it back for an hour.
         happened = outcome_of(unit, state, blocked) + (" at the broker" if step else "")
@@ -731,7 +734,7 @@ def alarm(
             if unit in PROVISIONING and state.get("Result") == "start-limit-hit"
             else provision_said(unit, runner)
         )
-        step += layer_step(unit, said, caps)
+        step += layer_step(unit, said, wording)
         title, body = alarm_text(unit, environment, state, said, step, blocked)
         if not _push(unit, address, title, body, send, pause):
             return 1
@@ -757,6 +760,15 @@ def _load(path: Path) -> dict[str, object]:
         return tomllib.loads(path.read_text())
     except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
         raise CapUnread(f"{path} cannot be read: {type(error).__name__}") from None
+
+
+def console_of(path: Path = CAPS) -> dict[str, object] | None:
+    """The VM's own step at the broker, from its part of the table, or None where unread."""
+    try:
+        console = _load(path).get("console")
+    except CapUnread:
+        return None
+    return {"console": console} if isinstance(console, str) and console else None
 
 
 def read_caps(path: Path = CAPS, release: Path = RELEASE_CAPS) -> dict[str, object]:

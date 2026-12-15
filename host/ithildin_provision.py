@@ -1046,7 +1046,7 @@ def write_firewall(runner: Run = run) -> None:
 
 
 # The release's layer: where the image holds it, and where the install puts it, as
-# runtime/units.py's LAYER, RELEASE_UNITS and RELEASE_CODE say, which tests/test_provision.py
+# runtime/units.py's LAYER, RELEASE_UNITS and RELEASE_CODE say, which tests/test_release_layer.py
 # holds equal.
 LAYER = "/usr/lib/ithildin-release"
 RELEASE_UNITS = Path("/usr/local/lib/systemd/system")
@@ -1148,7 +1148,7 @@ def copy_layer(image: str, into: Path, runner: Run = run) -> None:
     The container is created and never started, as `same_release` reads the image's
     os-release. `docker cp` copies a link as a link, so the reader sees and refuses one.
     """
-    made = runner(["/usr/bin/docker", "create", "--quiet", image], None, 60)
+    made = runner(["/usr/bin/docker", "create", "--quiet", "--pull", "never", image], None, 60)
     if made.returncode != 0:
         raise Failed(f"the release image {image} could not be opened: {last_line(made.stderr)}")
     container = made.stdout.strip()
@@ -1611,7 +1611,18 @@ def main(
             # A new VM that cannot install the release it would run never enters service.
             counts = vm_counts()
             if counts is not None:
-                install_layer(f"{IMAGE}@{digest}", digest, counts, runner, installs=False)
+                try:
+                    install_layer(f"{IMAGE}@{digest}", digest, counts, runner, installs=False)
+                except LayerRefused as refused:
+                    # A new VM ends here, and this step's page says why. On a reboot no hook
+                    # waits, and the pin step refuses the same layer and pages with the step
+                    # at the broker, so this step pages nothing of its own.
+                    if aws.complete_hook(
+                        machine.group, machine.hook, identity.instance, result="ABANDON"
+                    ):
+                        raise Failed(f"{refused}, so the launch hook was abandoned") from None
+                    say(f"no launch hook waits on this instance, and {refused}")
+                    return 0
             if aws.complete_hook(machine.group, machine.hook, identity.instance):
                 say(f"completed the launch hook on {digest}, from {source}")
             else:

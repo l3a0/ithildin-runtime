@@ -330,7 +330,8 @@ _RELEASE_COMMAND = f"{_PYTHON} {RELEASE_SCRIPT}"
 # The format of the release's layer, and each version's files by their path in the layer. The
 # VM's layer reads every version from option 2's first release on, so a change to the list,
 # such as adding or retiring a container, is a new version a VM apply brings first.
-# `host/ithildin_provision.py` holds the same lists, which tests/test_provision.py holds equal.
+# `host/ithildin_provision.py` holds the same lists, which tests/test_release_layer.py holds
+# equal, and that file pins each shipped version, so only a new version can change one.
 LAYER_VERSION = 1
 LAYERS: Mapping[int, tuple[str, ...]] = {
     1: (
@@ -352,7 +353,7 @@ LAYERS: Mapping[int, tuple[str, ...]] = {
 # What the two layers share in each version: each user's fixed id, which a release unit's
 # `--user` names and the VM's `sysusers.d` creates, and each folder a release unit mounts,
 # which the VM's `tmpfiles.d` makes, with each component's name as `<component>`.
-# tests/test_host_units.py fails when the release's table changes either without a new version.
+# tests/test_release_layer.py pins each shipped version, so a change needs a new version.
 LAYER_SHARES: Mapping[int, Mapping[str, object]] = {
     1: {
         "users": {
@@ -931,8 +932,9 @@ def _schedule() -> dict[str, str]:
             "clear the last run's failures and start the run's units",
             f"{_COMMAND} start",
             # The start runs the pin step as a transaction of its own before the run's target,
-            # so it waits out the pin step's own limit, and a little more for its own calls.
-            service=(f"TimeoutStartSec={PROVISION_TIMEOUTS['pin'] + _STOP_ALLOWANCE}s",),
+            # and that waits for each unit the pin step waits on, such as a credentials run
+            # and, at a boot, the settings and the firewall. Each of those carries its own
+            # limit and its own page, so the start carries none of its own.
         ),
         "ithildin-stop.timer": _timer(
             "stop the run's units after the run's end", stop_calendar(), "ithildin-stop.service"
