@@ -579,6 +579,93 @@ class IamAnswers:
             raise IamUnanswered(_code(error)) from None
         return found
 
+    def organization_decisions(
+        self, principal: str, actions: list[str], resource: str
+    ) -> dict[str, bool]:
+        """Whether the account's service control policies let `principal` do each action.
+
+        For `runtime/store_write.py`. It asks IAM's simulator about one resource
+        alone, because the simulator gives the organization's decision once for
+        each action, over every resource the call names, not once for each
+        resource. `aws:PrincipalArn` is given as `principal`, since the protected
+        stores' policy reads it. Each answer is `True` where
+        `OrganizationsDecisionDetail` says `AllowedByOrganizations`. An action with
+        no answer, a result with no organization's decision, and one that says it
+        lacked `aws:PrincipalArn` raise `IamUnanswered`, because reading any of them
+        either way could hide a refusal or a grant.
+        """
+        found: dict[str, bool] = {}
+        try:
+            pages = self._client.get_paginator("simulate_principal_policy").paginate(
+                PolicySourceArn=principal,
+                ActionNames=actions,
+                ResourceArns=[resource],
+                ContextEntries=_principal_context(principal),
+            )
+            for page in pages:
+                for result in page["EvaluationResults"]:
+                    if _PRINCIPAL_ARN in (result.get("MissingContextValues") or ()):
+                        raise IamUnanswered(f"no value of {_PRINCIPAL_ARN}")
+                    detail = result.get("OrganizationsDecisionDetail")
+                    if not isinstance(detail, dict) or not isinstance(
+                        detail.get("AllowedByOrganizations"), bool
+                    ):
+                        raise IamUnanswered("no organizations decision")
+                    found[result["EvalActionName"]] = detail["AllowedByOrganizations"]
+        except (BotoCoreError, ClientError, KeyError, TypeError) as error:
+            raise IamUnanswered(_code(error)) from None
+        if set(found) != set(actions):
+            raise IamUnanswered("an action with no decision")
+        return found
+
+    def policy_decisions(
+        self, policies: list[str], principal: str, actions: list[str], resource: str
+    ) -> dict[str, str]:
+        """IAM's simulator's decision on each action for `principal` under `policies` alone.
+
+        For `runtime/store_write.py` before a policy is attached: it judges the
+        file, with `aws:PrincipalArn` given as `principal` and one resource. Each
+        answer is `allowed`, `explicitDeny` or `implicitDeny`, read from the
+        resource's own decision where the result gives one. Missing answers raise
+        `IamUnanswered`, as `organization_decisions` says.
+        """
+        found: dict[str, str] = {}
+        try:
+            pages = self._client.get_paginator("simulate_custom_policy").paginate(
+                PolicyInputList=policies,
+                ActionNames=actions,
+                ResourceArns=[resource],
+                ContextEntries=_principal_context(principal),
+            )
+            for page in pages:
+                for result in page["EvaluationResults"]:
+                    if _PRINCIPAL_ARN in (result.get("MissingContextValues") or ()):
+                        raise IamUnanswered(f"no value of {_PRINCIPAL_ARN}")
+                    decision = result["EvalDecision"]
+                    for each in result.get("ResourceSpecificResults") or ():
+                        if each["EvalResourceName"] == resource:
+                            decision = each["EvalResourceDecision"]
+                    found[result["EvalActionName"]] = decision
+        except (BotoCoreError, ClientError, KeyError, TypeError) as error:
+            raise IamUnanswered(_code(error)) from None
+        if set(found) != set(actions):
+            raise IamUnanswered("an action with no decision")
+        return found
+
+
+_PRINCIPAL_ARN = "aws:PrincipalArn"
+
+
+def _principal_context(principal: str) -> list[dict[str, Any]]:
+    """The simulator's context entry that names the principal a request comes from."""
+    return [
+        {
+            "ContextKeyName": _PRINCIPAL_ARN,
+            "ContextKeyValues": [principal],
+            "ContextKeyType": "string",
+        }
+    ]
+
 
 def _document(given: Any) -> Any:
     """A policy document as IAM's answer gives it, decoded where it came as text."""

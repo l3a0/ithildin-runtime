@@ -1,16 +1,15 @@
 """The service control policy on shadow's and paper's accounts refuses changes to the stores.
 
-`infra/organization/protected-stores/<environment>.json` is a second service control policy
-the owner is to attach to that environment's account, once #656's drill and its change and
-detach steps land, beside the broker key's in
-`infra/organization/<environment>.json`, as docs/what-a-person-runs.md's
-`#### Put an account's file in place` says. The runtime bucket's own policy already refuses
-most of what this one does. What it cannot do is hold once someone inside the account
-rewrites that bucket policy, or bind a role a later change adds to the bucket's list. A
-service control policy does both, because no principal inside the account can edit it. It binds
-only the principals of the account it is attached to, so a role of another account that the bucket
-lists, such as paper's promotion role on shadow's bucket for its reads, is bound by the bucket's
-own policy alone.
+`infra/organization/protected-stores/<environment>.json` is a second service control policy the
+owner attaches to that environment's account, beside the broker key's in
+`infra/organization/<environment>.json`, as docs/what-a-person-runs.md's `#### Attach the
+protected stores' policy` says. `runtime/store_write.py` is its drill. The runtime bucket's own
+policy already refuses most of what this one does. What it cannot do is hold once someone inside
+the account rewrites that bucket policy, or bind a role a later change adds to the bucket's
+list. A service control policy does both, because no principal inside the account can edit it.
+It binds only the principals of the account it is attached to, so a role of another account that
+the bucket lists, such as paper's promotion role on shadow's bucket for its reads, is bound by
+the bucket's own policy alone.
 
 Each statement refuses, to every principal 07-deployment.md's table "What each role may do
 under each prefix of the runtime's bucket" does not name for it, one class of change.
