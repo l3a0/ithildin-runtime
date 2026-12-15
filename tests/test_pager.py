@@ -510,10 +510,11 @@ def test_each_step_keeps_its_urgency_and_the_act_its_reason_asks_for() -> None:
     owed = {cause for cause, kind in stepped.items() if PULL_OWED in kind.step}
     assert owed == {"execution.outside-pull", "execution.outside-lost", "loop.halt-dropped"}
     assert "pull now with `ithildin switch pull --account <account>`" in PULL_OWED
-    # The printed entry is cleared only once the reason's own entry stands pulled.
+    # The printed entry is cleared once the reason's own entry stands pulled, or once the reason
+    # is read and names no entry to pull.
     assert (
-        "Once the reason's own entry is pulled, or once the reason is read and asks for no pull, "
-        f"clear the printed one with {clear_step('<account>', '<printed name>')}" in PULL_OWED
+        "Once the reason's own entry is pulled, or once the reason is read and names no entry to "
+        f"pull, clear the printed one with {clear_step('<account>', '<printed name>')}" in PULL_OWED
     )
     assert "pull now" not in PULL_ASKED
 

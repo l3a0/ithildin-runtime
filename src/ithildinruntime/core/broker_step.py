@@ -134,8 +134,8 @@ PULL_ASKED = (
 PULL_OWED = (
     f"{PULL_ASKED}. Where the reason cannot be read at once, pull now with "
     "`ithildin switch pull --account <account>`, which prints the name it gives the entry. Once "
-    "the reason's own entry is pulled, or once the reason is read and asks for no pull, clear "
-    "the printed one with "
+    "the reason's own entry is pulled, or once the reason is read and names no entry to pull, "
+    "clear the printed one with "
     f"{clear_step('<account>', '<printed name>')}"
 )
 
