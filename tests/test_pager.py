@@ -17,6 +17,7 @@ import pytest
 
 from ithildinruntime.adapters.ntfy import (
     PAGE_BYTES,
+    PAGES_NEAR_LIMIT,
     PING_ANSWER_BYTES,
     RUNBOOK,
     DayCount,
@@ -33,10 +34,11 @@ from ithildinruntime.adapters.ntfy import (
     dead_man_ping,
     https_ping,
     https_post,
+    monitoring_line,
     page_of,
 )
 from ithildinruntime.core import EXPLAIN, Clears, Kind, pull_step
-from ithildinruntime.core.broker_step import ON_SHADOW
+from ithildinruntime.core.broker_step import ON_SHADOW, PULL_ASKED
 from ithildinruntime.core.runs import CANCEL_CUTOFF
 from ithildinruntime.runtime.supervisor.deadline import (
     CAUSE_ENDS_AFTER,
@@ -350,6 +352,7 @@ STEPPED = {
     "execution.switch-cancel-late",
     "execution.switch-not-done",
     "execution.taken-over",
+    "loop.halt-dropped",
     "loop.holding",
     "supervisor.cancel-unsettled",
     "supervisor.hold-unfinished",
@@ -361,6 +364,8 @@ STEPPED = {
 }
 # The kinds whose step is a cancel or a check at the broker's site, which says what shadow asks.
 SITE_STEPPED = {
+    "command.execution-halted",
+    "execution.claim-wait-long",
     "execution.in-doubt",
     "execution.legs-stand",
     "execution.nothing-sent",
@@ -410,7 +415,8 @@ def test_the_kinds_with_a_step_are_the_written_ones_and_each_names_no_book() -> 
     assert set(stepped) == STEPPED
     for kind in stepped.values():
         # A fixed step names no order or quantity, so its one number is the cancel cutoff's.
-        assert set(re.findall(r"\d+", kind.step)) <= {str(CANCEL_CUTOFF)}, kind.cause
+        # A digit inside a name, such as S3's, counts no order.
+        assert set(re.findall(r"(?<![A-Za-z])\d+", kind.step)) <= {str(CANCEL_CUTOFF)}, kind.cause
         assert "\n" not in kind.step
         page = page_of("paper", "supervisor", kind(BOOK_REASON))
         assert kind.step in page.body.split("\n")[0]
@@ -433,6 +439,50 @@ def test_a_kill_switch_step_names_the_entry_its_page_pulls() -> None:
     assert pull_step("<account>", STRATEGY_UNLOADED_ENTRY) in STRATEGY_UNLOADED.step
     for kind in (RUN_HALT_IN_PLACE, RUN_HALT_UNSTORED):
         assert pull_step("<account>", RUN_HALT_ENTRY) in kind.step
+
+
+def test_a_step_names_the_fixed_entry_a_reason_s3_may_not_have_stored_asks_to_pull() -> None:
+    # These reasons ask for a pull where S3 or the journal did not take a write, so
+    # `ithildin halt explain` cannot print them, and the step carries the entry itself.
+    from ithildinruntime.execution.alarms import HELD, NOTHING_SENT, PROCESS_ENDING, PROCESS_ENDS
+    from ithildinruntime.execution.holds import LOST_ENTRY
+    from ithildinruntime.runtime.execution_worker import LOSS_ENTRY
+    from ithildinruntime.runtime.loop.alarms import HALT_DROPPED, HOLDING
+    from ithildinruntime.runtime.supervisor.alarms import HOLD_UNFINISHED
+    from ithildinruntime.runtime.supervisor.hold import HOLD_ENTRY
+
+    named = {
+        LOST_ENTRY: (HELD, NOTHING_SENT),
+        LOSS_ENTRY: (PROCESS_ENDING, PROCESS_ENDS, HOLDING, HALT_DROPPED),
+        HOLD_ENTRY: (HOLD_UNFINISHED,),
+    }
+    for entry, kinds in named.items():
+        for kind in kinds:
+            assert f"pull at once with {pull_step('<account>', entry)}" in kind.step, kind.cause
+
+
+def test_each_step_keeps_its_urgency_and_the_act_its_reason_asks_for() -> None:
+    from ithildinruntime.core.broker_step import CANCEL_NOW, CONSOLE_STEP, READ_REASON
+    from ithildinruntime.runtime.supervisor.alarms import OUTCOME_MISMATCH, UNCLEAN_HOLD
+    from tests.test_alarms import every_kind
+
+    stepped = {kind.cause: kind for kind in every_kind() if kind.step}
+    for kind in stepped.values():
+        # Read once, never twice, where a step joins a cancel to a pull.
+        assert kind.step.count(READ_REASON) <= 1, kind.cause
+        if re.search(r"\b[Pp]ull\b", kind.step):
+            assert "at once" in kind.step or " now " in kind.step, kind.cause
+    assert "cancel there at once" in CANCEL_NOW and "at the latest" in CANCEL_NOW
+    for cause in ("execution.switch-not-done", "execution.switch-cancel-late"):
+        assert CONSOLE_STEP in stepped[cause].step
+    for kind in (UNCLEAN_HOLD, OUTCOME_MISMATCH):
+        # A held strategy's own orders that add to a position, whatever the hour.
+        assert "adds to a position" in kind.step
+        assert "Where the cutoff has passed, or the day has no session" in kind.step
+        assert "rests into the next session" in kind.step
+    # Where the varying entry cannot be read at once, a pull with no name still lands.
+    assert "pull at once with the command it gives" in PULL_ASKED
+    assert "pull now with `ithildin switch pull --account <account>`" in PULL_ASKED
 
 
 def test_no_kind_monitoring_pages_has_a_step() -> None:
@@ -590,11 +640,11 @@ def test_the_dead_man_ping_raises_on_any_answer_but_200_and_shows_no_address() -
     assert "secret-uuid" not in f"{raised.value} {again.value}"
     # The channel's heartbeat sends the ping it holds, and nothing to the push topic.
     topic = Topic()
-    alerts = NtfyAlerts(pager(topic), lambda: START, ping=ping)
+    alerts = NtfyAlerts(pager(topic), lambda: START, ping=ping, record=lambda line: None)
     with pytest.raises(PingRefused):
         alerts.heartbeat()
     assert topic.posts == []
-    NtfyAlerts(pager(Topic()), lambda: START).heartbeat()
+    NtfyAlerts(pager(Topic()), lambda: START, record=lambda line: None).heartbeat()
 
 
 @pytest.mark.parametrize("answer", ["OK (not found)", "OK (rate limited)"])
@@ -692,7 +742,7 @@ def test_a_refused_page_is_not_counted() -> None:
 def test_monitorings_alerts_raise_on_a_refused_push_and_take_a_held_one() -> None:
     topic = Topic()
     now = [START]
-    alerts = NtfyAlerts(pager(topic), lambda: now[0])
+    alerts = NtfyAlerts(pager(topic), lambda: now[0], record=lambda line: None)
     alerts.alarm(OUTAGE("down"))
     alerts.alarm(OUTAGE("down"))
     topic.status = 429
@@ -723,6 +773,34 @@ def test_monitorings_alerts_write_each_reason_to_the_journal_and_never_to_the_pa
     # A journal that cannot take the line changes no page.
     broken = NtfyAlerts(pager(Topic()), lambda: START, record=lambda line: 1 // 0)
     broken.alarm(OUTAGE("x"))
+
+
+def test_monitorings_line_is_written_before_the_push_so_a_push_that_raises_leaves_it() -> None:
+    topic = Topic()
+    topic.error = RuntimeError("the socket broke")
+    lines: list[str] = []
+    alerts = NtfyAlerts(pager(topic), lambda: START, record=lines.append)
+    with pytest.raises(PushRefused):
+        alerts.alarm(OUTAGE(BOOK_REASON))
+    assert lines == [monitoring_line(OUTAGE(BOOK_REASON))]
+
+
+def test_the_pagers_own_warning_on_the_count_is_written_whole_before_its_page() -> None:
+    topic = Topic()
+    written: list = []
+    paging = Pager(
+        environment="shadow",
+        address=ADDRESS,
+        post=topic,
+        repeats=REPEATS,
+        load=Load(PAGES_A_DAY, PAGES_WARN_AT),
+        record=written.append,
+    )
+    for n in range(PAGES_WARN_AT):
+        paging.offer("data", OTHER("restarted", scope=str(n)), START + timedelta(seconds=n))
+    assert [alarm.cause for alarm in written] == [PAGES_NEAR_LIMIT.cause]
+    assert f"{PAGES_WARN_AT} pages went out today" in written[0].reason
+    assert f"{PAGES_WARN_AT} pages" not in topic.bodies[-1]
 
 
 class _Server(http.server.BaseHTTPRequestHandler):

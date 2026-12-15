@@ -1,10 +1,13 @@
-"""The step a page gives a person at the broker for one strategy's pair of legs.
+"""The step an alarm's reason gives a person at the broker for one strategy's pair of legs.
 
-Four pages give it: the send stage's page when a plan stops with a leg that
-may be alone at the broker, the same page after a takeover of a dead runner's
-stage, the send stage's page on a pair's last leg left in doubt by its
-lookups, and the supervisor's page for a cancel left unsettled past its
-deadline.
+A page carries none of it, since a page leaves the platform for a third-party
+channel. A kind whose reason may ask for a step that cannot wait carries a
+fixed step instead, built from the texts here, which names no order, quantity
+or price. Four alarms' reasons give the pair's step: the send stage's alarm
+when a plan stops with a leg that may be alone at the broker, the same alarm
+after a takeover of a dead runner's stage, the send stage's alarm on a pair's
+last leg left in doubt by its lookups, and the supervisor's alarm for a cancel
+left unsettled past its deadline.
 All state one rule from here, so a person who reads them about one pair is
 never told two things, apart from one case. Where the supervisor or a takeover
 finds a cancel with no answer and the account's kill switch pulled, or cannot
@@ -66,8 +69,10 @@ from __future__ import annotations
 
 from .records import Mode, OrderIntent
 from .runs import CANCEL_CUTOFF
+from .switch import pull_step
 
 __all__ = [
+    "CANCEL_AND_PULL",
     "CANCEL_NOW",
     "CONSOLE_STEP",
     "NO_SITE",
@@ -76,6 +81,7 @@ __all__ = [
     "READ_REASON",
     "leg_name",
     "pair_step",
+    "pull_named",
     "pulled_step",
     "site_step",
 ]
@@ -102,23 +108,45 @@ ON_SHADOW = (
 # Where a person reads an alarm's reason, which a page leaves out because it can name orders,
 # positions and figures, and a push leaves the platform for a third-party channel.
 READ_REASON = (
-    "Read its reason now, which `ithildin halt explain` prints for a halt and the `ALARM` line "
-    "of the VM's journal keeps for every alarm"
+    "Read its reason now. The `ALARM` line of the VM's journal keeps it for every alarm, and "
+    "`ithildin halt explain` prints it only for a halt S3 stored"
 )
 
 # A kind's fixed step where its reason may ask for a cancel at the broker that cannot wait.
 CANCEL_NOW = (
     "An order may rest at the broker with nothing on the platform to cancel it. "
-    f"{READ_REASON}. It names each order to look up or cancel at the broker's site, before the "
-    f"platform's cancel cutoff, {CANCEL_CUTOFF} minutes before the close. {ON_SHADOW}"
+    f"{READ_REASON}. It names each order to look up at the broker's site and which to cancel "
+    f"there at once, by the platform's cancel cutoff, {CANCEL_CUTOFF} minutes before the close, "
+    f"at the latest. {ON_SHADOW}"
+)
+
+# The pull a step asks for where the reason names an entry that varies, so the step cannot.
+_PULL_VARIES = (
+    "Where it asks for a pull of the account's kill switch, pull at once with the command it "
+    "gives. Where the reason cannot be read at once, pull now with "
+    "`ithildin switch pull --account <account>`, which takes a name of its own"
 )
 
 # A kind's fixed step where its reason may ask for a pull of the kill switch, under an entry
 # the reason names, at once.
-PULL_ASKED = (
-    f"{READ_REASON}. Where it asks for a pull of the account's kill switch, pull at once with "
-    "the command it gives"
-)
+PULL_ASKED = f"{READ_REASON}. {_PULL_VARIES}"
+
+# A kind's fixed step where its reason may ask both for a cancel that cannot wait and for a pull.
+CANCEL_AND_PULL = f"{CANCEL_NOW}. {_PULL_VARIES}"
+
+
+def pull_named(entry: str, cancel: bool = False) -> str:
+    """A kind's fixed step where its reason may ask for a pull at once under the fixed `entry`.
+
+    The step names the entry itself, since the reason that names it is often one S3 or the
+    journal did not take, so `ithildin halt explain` cannot print it. With `cancel` it leads
+    with `CANCEL_NOW`.
+    """
+    pull = (
+        "Where it asks for a pull of the account's kill switch, pull at once with "
+        f"{pull_step('<account>', entry)}"
+    )
+    return f"{CANCEL_NOW}. {pull}" if cancel else f"{READ_REASON}. {pull}"
 
 
 def site_step(mode: Mode | str | None, step: str) -> str:

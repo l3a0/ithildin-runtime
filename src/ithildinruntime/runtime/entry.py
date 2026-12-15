@@ -144,6 +144,7 @@ from ithildinruntime.adapters.ntfy import (
     dead_man_ping,
     https_ping,
     https_post,
+    monitoring_line,
 )
 from ithildinruntime.core import (
     DATA_STAGE,
@@ -151,6 +152,7 @@ from ithildinruntime.core import (
     RISK_STAGE,
     SEND_STAGE,
     STRESS_MOVES,
+    Alarm,
     Alerts,
     BlobStore,
     Clock,
@@ -1494,6 +1496,7 @@ def _pager(
     post: Post,
     count: DayCount,
     refused: Callable[[Refusal], None] = lambda refusal: None,
+    record: Callable[[Alarm], None] = lambda alarm: None,
 ) -> Pager:
     return Pager(
         environment=environment,
@@ -1503,6 +1506,7 @@ def _pager(
         load=Load(PAGES_A_DAY, PAGES_WARN_AT),
         count=count,
         refused=refused,
+        record=record,
     )
 
 
@@ -1541,7 +1545,14 @@ def monitoring_alerts(
             # A journal that cannot take the line changes no push's outcome.
             pass
 
-    pager = _pager(settings.worker.environment.name, settings.push_address, post, count, refused)
+    pager = _pager(
+        settings.worker.environment.name,
+        settings.push_address,
+        post,
+        count,
+        refused,
+        lambda alarm: _record(monitoring_line(alarm)),
+    )
     return NtfyAlerts(
         pager,
         timer.now,
@@ -1580,13 +1591,23 @@ def forwarder_for(settings: ForwarderSettings, post: Post = https_post) -> Forwa
         post,
         state.count(),
         refused=state.mark_refused,
+        record=_forwarder_line,
     )
     return Forwarder(
         journal=Journalctl(directory=settings.journal).entries,
         pager=pager,
         state=state,
         beat=_beat(settings.heartbeat),
+        record=_forwarder_line,
     )
+
+
+def _forwarder_line(alarm: Alarm) -> None:
+    """One of the forwarder's own alarms, whole, as an `ALARM` line of the forwarder's own unit.
+
+    The forwarder pages `ALARM` lines of the runtime's units alone, so it never pages this one.
+    """
+    _record(alarm.line("forwarder"))
 
 
 def forwarder_main() -> None:

@@ -18,7 +18,7 @@ import pytest
 
 from ithildinruntime.adapters import LogAlerts
 from ithildinruntime.adapters.ntfy import Refusal, Sent
-from ithildinruntime.core import Kind
+from ithildinruntime.core import Alarm, Kind
 from ithildinruntime.runtime import entry
 from ithildinruntime.runtime.forwarder import (
     Entry,
@@ -434,6 +434,25 @@ def test_a_state_write_that_fails_leaves_the_cursor_before_the_line(
     with pytest.raises(OSError):
         made.run()
     assert (tmp_path / "state" / "cursor").read_text() == "c0", "a restart reads the line again"
+
+
+def test_the_forwarders_own_alarm_is_written_whole_to_its_own_unit_before_its_page(
+    settings_file, capsys
+) -> None:
+    journal, topic = Journal(), Topic()
+    journal.add("ithildin-alpha@b.service", "ALARM alpha: old form")
+    forwarder(settings_file, journal, topic).run()
+    written = capsys.readouterr().err.strip()
+    component, alarm = Alarm.from_line(written)
+    assert component == "forwarder" and alarm.cause == "forwarder.unread:ithildin-alpha@b.service"
+    assert "ithildin-alpha@b.service" in alarm.reason and "2026-" in alarm.reason
+    (body,) = topic.bodies
+    assert "ithildin-alpha@b.service" not in body
+    # The forwarder's own unit is not a runtime unit, so its line pages nothing.
+    again, quiet = Journal(), Topic()
+    again.add("ithildin-forwarder.service", written)
+    forwarder(settings_file, again, quiet).run()
+    assert quiet.bodies == []
 
 
 def test_two_units_unreadable_lines_page_apart(settings_file) -> None:

@@ -1747,6 +1747,26 @@ def test_monitorings_refused_push_is_one_line_of_the_hosts_journal(
     assert "secret" not in line
 
 
+def test_monitorings_channel_writes_each_alarm_whole_to_the_hosts_journal(
+    tmp_path: Path, boot: Path, capsys
+) -> None:
+    from datetime import UTC, datetime
+
+    from ithildinruntime.core import Kind
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    settings = read_monitoring_settings(_write(tmp_path, _monitoring_values(tmp_path)), boot)
+    at = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+    bodies: list[bytes] = []
+    alerts = entry.monitoring_alerts(
+        settings, FixedTimer(at), lambda a, body, h: bodies.append(body) or 200
+    )
+    alerts.alarm(Kind("test.kind", "Alarms on operations", "A worker restarted")("AAPL 1234"))
+    line = capsys.readouterr().err.strip()
+    assert line.startswith("MONITORING ") and '"reason": "AAPL 1234"' in line
+    assert len(bodies) == 1 and b"AAPL" not in bodies[0]
+
+
 def test_a_journal_that_cannot_take_a_refused_push_changes_no_outcome(
     tmp_path: Path, boot: Path, monkeypatch
 ) -> None:

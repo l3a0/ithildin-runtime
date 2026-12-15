@@ -10,7 +10,14 @@ account by its alias.
 from __future__ import annotations
 
 from ithildinruntime.core import EXPLAIN, STATUS, Clears, Kind, pull_step
-from ithildinruntime.core.broker_step import CANCEL_NOW, CONSOLE_STEP, ON_SHADOW, PULL_ASKED
+from ithildinruntime.core.broker_step import (
+    CANCEL_AND_PULL,
+    CANCEL_NOW,
+    CONSOLE_STEP,
+    ON_SHADOW,
+    PULL_ASKED,
+    pull_named,
+)
 
 __all__ = [
     "ANSWER_REFUSED",
@@ -102,7 +109,7 @@ HELD = Kind(
     "An account held until a person clears it, which refuses each later decision",
     EXPLAIN,
     Clears.BY_MODE,
-    step=PULL_ASKED,
+    step=pull_named("hold-unstored"),
 )
 LOSS_FIRED = Kind(
     "execution.loss-stop", _ORDER, "The loss stop fired and latched", STATUS, Clears.BY_MODE
@@ -172,7 +179,7 @@ TAKEN_OVER = Kind(
     "the start's takeover cancels a leg",
     EXPLAIN,
     Clears.BY_MODE,
-    step=f"{CANCEL_NOW}. {PULL_ASKED}",
+    step=CANCEL_AND_PULL,
 )
 CLAIM_WAIT_LONG = Kind(
     "execution.claim-wait-long",
@@ -183,7 +190,7 @@ CLAIM_WAIT_LONG = Kind(
     # `execution.send.CLAIM_ENTRY` names the entry, which a test holds equal.
     "If a planned leg may rest unhedged, pull the account's kill switch at once, whatever the "
     f"time, with {pull_step('<account>', 'claim-wait')} for the account `ithildin status` names. "
-    "Then look each planned order up in the broker's console",
+    f"Then look each planned order up in the broker's console. {ON_SHADOW}",
 )
 CLAIM_NO_RUNNER = Kind(
     "execution.claim-no-runner",
@@ -198,7 +205,7 @@ NOTHING_SENT = Kind(
     "A partner refused when the gate is asked about the whole plan, so nothing is sent",
     EXPLAIN,
     Clears.BY_MODE,
-    step=f"{CANCEL_NOW}. {PULL_ASKED}",
+    step=pull_named("hold-unstored", cancel=True),
 )
 LEGS_STAND = Kind(
     "execution.legs-stand",
@@ -237,7 +244,7 @@ PROCESS_ENDING = Kind(
     "An execution process that ends while its journal lacks an answer of the broker's",
     STATUS,
     Clears.BY_MODE,
-    step=PULL_ASKED,
+    step=pull_named("loss-stop-unjournaled"),
 )
 PROCESS_ENDS = Kind(
     "execution.process-ends",
@@ -245,7 +252,7 @@ PROCESS_ENDS = Kind(
     "An execution process that ends while its journal lacks an answer of the broker's",
     STATUS,
     Clears.BY_MODE,
-    step=PULL_ASKED,
+    step=pull_named("loss-stop-unjournaled"),
 )
 # Execution's start, which looks up what an earlier session left unsettled, met a fault.
 START_FAULT = Kind(

@@ -193,6 +193,8 @@ def test_a_blank_reason_still_makes_an_alarm_and_an_untyped_one_is_refused() -> 
         KIND(3)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         Alarm("c", "", "s", "r", STATUS, Clears.NOBODY)
+    with pytest.raises(TypeError, match="step is text"):
+        Alarm("c", "why", "s", "r", STATUS, Clears.NOBODY, 3)  # type: ignore[arg-type]
 
 
 def test_log_alerts_writes_one_line_per_alarm() -> None:

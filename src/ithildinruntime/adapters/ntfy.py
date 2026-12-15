@@ -110,6 +110,7 @@ __all__ = [
     "dead_man_ping",
     "https_ping",
     "https_post",
+    "monitoring_line",
     "page_of",
 ]
 
@@ -306,8 +307,10 @@ class Pager:
         load: Load,
         count: DayCount | None = None,
         refused: Callable[[Refusal], None] = lambda refusal: None,
+        record: Callable[[Alarm], None] = lambda alarm: None,
     ) -> None:
         self._environment = environment
+        self._record = record
         self._address = address
         self._post = post
         self._repeats = repeats
@@ -385,6 +388,12 @@ class Pager:
                 "with no sent record or a MONITORING line of the host's journal"
             )
             try:
+                # The page leaves the count out, so the alarm is written whole where its owner
+                # reads it first.
+                self._record(near)
+            except Exception:
+                pass
+            try:
                 near_sent = self._push(near.cause, page_of(self._environment, "channel", near), at)
             except Exception:
                 # The page went. Only the forwarder's marker can raise here, since monitoring's
@@ -451,6 +460,16 @@ def dead_man_ping(address: str, post: PingPost = https_ping) -> Callable[[], Non
     return ping
 
 
+def monitoring_line(alarm: Alarm) -> str:
+    """The `MONITORING` line that keeps one of monitoring's alarms whole in the host's journal.
+
+    It starts `MONITORING` rather than `ALARM`, since the forwarder pages each `ALARM` line of
+    monitoring's unit and a page carries no reason.
+    """
+    said = {"alarm": alarm.cause, "reason": alarm.reason, "row": alarm.row}
+    return "MONITORING " + json.dumps(said, ensure_ascii=False, sort_keys=True)
+
+
 class NtfyAlerts:
     """Monitoring's `Alerts`: each alarm offered to a `Pager`, raising on a push refused.
 
@@ -467,7 +486,8 @@ class NtfyAlerts:
         now: Callable[[], datetime],
         component: str = "monitoring",
         ping: Callable[[], None] | None = None,
-        record: Callable[[str], None] = lambda line: None,
+        *,
+        record: Callable[[str], None],
     ):
         self._pager = pager
         self._now = now
@@ -493,9 +513,8 @@ class NtfyAlerts:
     def _offer(self, alarm: Alarm, hold: bool) -> None:
         if not isinstance(alarm, Alarm):
             raise TypeError(f"an alarm is a core.Alarm, not {type(alarm).__name__}")
-        said = {"alarm": alarm.cause, "reason": alarm.reason, "row": alarm.row}
         try:
-            self._record("MONITORING " + json.dumps(said, ensure_ascii=False, sort_keys=True))
+            self._record(monitoring_line(alarm))
         except Exception:
             # A journal that cannot take the line changes no page.
             pass

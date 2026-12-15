@@ -62,7 +62,7 @@ class Outage(Halt):
     stage cancels a pair's other leg. A cancel that keeps a pair whole still tries
     its own `cancel` entry after a takeover's outage, or after the send stage's
     lookup of an order in doubt could not store its answer, because a leg left
-    alone is worth a second page, and that page names the cancel as not sent. The
+    alone is worth a second page, and that alarm's reason names the cancel as not sent. The
     send stage's abandons of the orders still to go are tried after that lookup's
     outage too. It fires the loss stop with no reading on the claim's halt of a
     decision with no plan, since the call that claimed may have read the loss past

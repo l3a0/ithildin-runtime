@@ -12,7 +12,12 @@ unrecorded, are two kinds, so a pager never holds the outcome as a repeat.
 from __future__ import annotations
 
 from ithildinruntime.core import EXPLAIN, STATUS, Alarm, Clears, Kind, pull_step
-from ithildinruntime.core.broker_step import CANCEL_NOW, ON_SHADOW, PULL_ASKED, READ_REASON
+from ithildinruntime.core.broker_step import (
+    CANCEL_AND_PULL,
+    ON_SHADOW,
+    READ_REASON,
+    pull_named,
+)
 from ithildinruntime.core.runs import CANCEL_CUTOFF
 
 __all__ = [
@@ -45,10 +50,11 @@ _SAMPLES = "Alarms on strategy samples"
 # The step a page gives for a held strategy's book, which `hold.book_steps` gives in full,
 # with the day's cutoff, in the reason the journal and the stored halt keep.
 _HELD_STEP = (
-    "A held strategy sends no new order. Before today's cancel cutoff, "
-    f"{CANCEL_CUTOFF} minutes before the close, cancel at the broker's site each working order "
-    "of a held strategy that adds to a position, since nothing on the platform cancels it. "
-    f"`ithildin halt explain` lists them with their broker ids. {ON_SHADOW}"
+    "A held strategy sends no new order, and nothing on the platform cancels its working "
+    "orders. At the broker's site, cancel each working order of a held strategy that adds to "
+    f"a position by today's cancel cutoff, {CANCEL_CUTOFF} minutes before the close. Where the "
+    "cutoff has passed, or the day has no session, confirm that none rests into the next "
+    f"session and cancel any that does. {READ_REASON}, with each order's broker id. {ON_SHADOW}"
 )
 # The step a page gives where a run's halt could not be stored. `runtime.supervisor`'s
 # `RUN_HALT_ENTRY` names the entry, which a test holds equal.
@@ -70,7 +76,8 @@ HOLD_UNFINISHED = Kind(
     _SUPERVISOR,
     "A hold check that could not finish",
     clears=Clears.BY_MODE,
-    step=PULL_ASKED,
+    # `supervisor.hold`'s `HOLD_ENTRY` names the entry, which a test holds equal.
+    step=pull_named("hold-unfinished"),
 )
 UNCLEAN_HOLD = Kind(
     "supervisor.unclean-hold",
@@ -120,7 +127,7 @@ CANCEL_UNSETTLED = Kind(
     "A cancel left `CancelSent` past its deadline",
     EXPLAIN,
     Clears.BY_MODE,
-    step=f"{CANCEL_NOW}. {PULL_ASKED}",
+    step=CANCEL_AND_PULL,
 )
 RUN_HALT_UNSTORED = Kind(
     "supervisor.run-halt-unstored",
