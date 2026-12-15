@@ -379,6 +379,14 @@ def test_the_shippers_unit_is_killed_by_the_watchdog_when_a_pass_stops_and_pages
     # the one folder the shipper may write.
     assert not units.SHIPPER_STOPPED.startswith(("/run/", "/tmp/"))
     assert not units.SHIPPER_STOPPED.startswith(str(provision.SHIP_STATE) + "/")
+    # Its folder is root's alone, and no path the shipper may write covers it.
+    folder = units.SHIPPER_STOPPED.rsplit("/", 1)[0]
+    tmpfiles = (ROOT / "host" / "shadow" / "tmpfiles.d" / "ithildin.conf").read_text()
+    assert f"d {folder} 0755 root root -" in tmpfiles.splitlines()
+    writable = [row.split("=", 1)[1] for row in rows if row.startswith("ReadWritePaths=")]
+    assert writable and all(
+        folder != path and not folder.startswith(path + "/") for path in writable
+    )
     assert f"ConditionPathExists=!{units.SHIPPER_STOPPED}" in rows
     runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
     assert f"sudo touch {units.SHIPPER_STOPPED}" in runbook
