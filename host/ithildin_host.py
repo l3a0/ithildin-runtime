@@ -23,7 +23,8 @@ pages none of it.
 2. `alarm <unit>` is every unit's `OnFailure` handler, and `docker.service`'s.
    It pages the environment's push topic with the unit, whether it restarts,
    stays down, reached its start limit or could not be read, its result and its
-   count of restarts.
+   count of restarts. A unit whose start a unit it requires held back pages that
+   it did not start, names that unit, and quotes nothing of its earlier run.
    A unit that restarts, or whose state could not be read, pages once and again
    each `REPEAT` while it goes on, and any change of outcome pages at once. A
    provisioning step's page carries the last line host/ithildin_provision.py
@@ -82,7 +83,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from datetime import time as clock_time
 from pathlib import Path
@@ -318,12 +319,27 @@ PROVISIONING = frozenset(
     for name in ("settings", "firewall", "credentials", "pin", "hook", "clock")
 )
 PROVISION_SAYS = "ithildin-provision: "
+# The pin check and the two units that require it. Starting one alone starts no run, so a
+# page of one that did not start gives the run's stop and start.
+RUN_ENTRY = frozenset(
+    {"ithildin-pin.service", "ithildin-supervisor.service", "ithildin-forwarder.service"}
+)
 # A unit its own timer starts again, whose failure repeats each run while its cause lasts.
 TIMED = frozenset({"ithildin-credentials.service"})
 
 
-def outcome_of(unit: str, state: Mapping[str, str]) -> str:
-    """`outcome`, with a timer-run unit that stays down read as one its timer runs again."""
+def outcome_of(unit: str, state: Mapping[str, str], blocked: Sequence[str] = ()) -> str:
+    """`outcome`, with a timer-run unit that stays down read as one its timer runs again,
+    and an inactive unit that a unit it requires holds back read as `unstarted`.
+
+    A start job that fails because a unit it requires failed runs nothing of the unit, so
+    systemd leaves it `inactive` rather than `failed`, with its last run's result, and still
+    triggers its `OnFailure`. `blocked` is `blocked_by`'s list of the units it requires that
+    are not running. Only that evidence makes an inactive read `unstarted`, since a unit
+    stopped after its own failure reads `inactive` too, with that failure's own state.
+    """
+    if state.get("ActiveState") == "inactive" and blocked:
+        return "timer unstarted" if unit in TIMED else "unstarted"
     happened = outcome(state)
     return "timer" if happened == "down" and unit in TIMED else happened
 
@@ -333,6 +349,8 @@ _OUTCOMES = {
     "timer": ("failed", "and its timer runs it again within 15 minutes"),
     "down": ("failed and stays down", "and systemd does not restart it"),
     "restarts": ("failed and restarts", "and systemd restarts it"),
+    "unstarted": ("did not start and stays down", "and systemd does not restart it"),
+    "timer unstarted": ("did not start", "and its timer runs it again within 15 minutes"),
     "unread": ("failed, and its state could not be read", "so whether it restarts is unknown"),
 }
 
@@ -404,15 +422,21 @@ def execution_step(
 
 
 def alarm_text(
-    unit: str, environment: str, state: Mapping[str, str], said: str = "", step: str = ""
+    unit: str,
+    environment: str,
+    state: Mapping[str, str],
+    said: str = "",
+    step: str = "",
+    blocked: Sequence[str] = (),
 ) -> tuple[str, str]:
     """The page's title and body for a unit that failed, saying whether it restarts.
 
     `said` is a provisioning step's own last line in the run that failed, which the body
-    quotes. `step` is `execution_step`'s, which the body ends with.
+    quotes. `step` is `execution_step`'s, which the body ends with. `blocked` is
+    `blocked_by`'s, which names what held back a unit that did not start.
     """
     result = state.get("Result") or "unknown"
-    happened = outcome_of(unit, state)
+    happened = outcome_of(unit, state, blocked)
     headline, then = _OUTCOMES[happened]
     restarts = state.get("NRestarts") or "0"
     if happened == "limit" and restarts.isdigit() and result != "start-limit-hit":
@@ -436,12 +460,16 @@ def alarm_text(
     )
     why = f" It said: {said}" if said else ""
     again = f"run `systemctl reset-failed {unit}` and start it again."
-    if unit == "ithildin-pin.service":
+    if unit in RUN_ENTRY and (unit == "ithildin-pin.service" or happened == "unstarted"):
         # The run's units require the pin check, and starting it alone starts none of them.
         again = (
             "run `systemctl start ithildin-stop.service`, then `systemctl start "
             "ithildin-start.service`, which checks the pin again and starts the run."
         )
+    elif happened == "unstarted":
+        again = f"run `systemctl start {unit}`."
+    elif happened == "timer unstarted":
+        again = "let its timer run it again."
     elif unit == "ithildin-clock.service":
         # The launch hook requires the clock step, and starting the step alone starts no hook.
         again = (
@@ -449,6 +477,16 @@ def alarm_text(
             "ithildin-hook.service`, which runs the clock step again before the hook. At a "
             "launch, the group replaces the VM if the hook's heartbeat runs out first."
         )
+    if happened in ("unstarted", "timer unstarted"):
+        # No run of it started, so its result, status and count are its last run's, and no
+        # line of that run is quoted.
+        body = (
+            f"{unit} {headline}, {then}. No run of it started, because "
+            f"{', '.join(blocked)}. Its result, status and restart count are left from its "
+            f"last run, so they say nothing of this start. Read `journalctl -u {unit}`, fix "
+            f"each unit named here as its own page says, then {again}{step}"
+        )
+        return title, body
     body = (
         f"{unit} {headline}, {then}.{why}{first} Its result is {result}, its main process last "
         f"ended with status {status}, and it has restarted {restarts} times since its last "
@@ -456,6 +494,48 @@ def alarm_text(
         f"fix the cause, then {again}{step}"
     )
     return title, body
+
+
+def blocked_by(unit: str, runner: Run = run) -> list[str]:
+    """Each unit `unit` requires that is not running, as a clause naming it, or none.
+
+    A unit it requires that failed held back its start. So does one that failed and is
+    restarting, such as Docker, and one that itself did not start, such as the pin check
+    the supervisor requires when the firewall step failed. Every unit a unit here requires
+    is a step that stays active once it ran, or Docker, so a healthy one reads `active`.
+    Where either read fails, nothing is named, since nothing then shows that a unit it
+    requires held its start back.
+    """
+    shown = runner(["systemctl", "show", unit, "--property=Requires", "--value"])
+    needs = shown.stdout.split() if shown.returncode == 0 else []
+    if not needs:
+        return []
+    states = runner(
+        [
+            "systemctl",
+            "show",
+            "--property=Id",
+            "--property=ActiveState",
+            "--property=SubState",
+            *needs,
+        ]
+    )
+    if states.returncode != 0:
+        return []
+    named: list[str] = []
+    for block in states.stdout.split("\n\n"):
+        fields = dict(line.partition("=")[::2] for line in block.splitlines())
+        name, active, sub = fields.get("Id"), fields.get("ActiveState"), fields.get("SubState")
+        if name and active == "failed":
+            named.append(f"{name}, which it requires, failed")
+        elif name and active == "inactive":
+            named.append(f"{name}, which it requires, did not start")
+        elif name and sub in ("auto-restart", "auto-restart-queued"):
+            # Docker's own unit restarts 2 seconds after a failed start, so it waits there
+            # while this handler looks. A unit in its first start reads activating too, and
+            # held nothing back, so only the wait for a restart names it.
+            named.append(f"{name}, which it requires, failed and is restarting")
+    return named
 
 
 def provision_said(unit: str, runner: Run = run) -> str:
@@ -519,7 +599,7 @@ def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
     gives the step at the broker, `alarm`'s outcome ending " at the broker", is held as
     its outcome is, and pages at once where the last page gave no such step.
     """
-    held = ("restarts", "unread", "timer")
+    held = ("restarts", "unread", "timer", "timer unstarted")
     base = happened.removesuffix(" at the broker")
     if base not in held or record is None or record.get("outcome") != happened:
         return True
@@ -587,16 +667,24 @@ def alarm(
         # The page goes on, and an execution unit's gives the general step at the broker.
         caps = None
     paged: str | None = None
+    # What held the start back, as the first look found it. The second look keeps it while
+    # the unit still reads inactive, since a unit it requires that recovered meanwhile
+    # starts no run of this one.
+    held_back: list[str] = []
     # Once the supervisor ended the session, execution's restarts neither count nor halt.
     after_stop = (
         caps is not None and EXECUTION_UNIT.fullmatch(unit) is not None and ended(caps, runner)
     )
     for _ in range(2):
         state = unit_state(unit, runner)
+        # Only an inactive unit can be one whose start a unit it requires held back.
+        inactive = state.get("ActiveState") == "inactive"
+        blocked = (held_back or blocked_by(unit, runner)) if inactive else []
+        held_back = blocked
         step = execution_step(unit, state, caps, after_stop=after_stop)
         # A page that gives the step at the broker is an outcome of its own, so an earlier
         # page of a start that served cancels does not hold it back for an hour.
-        happened = outcome_of(unit, state) + (" at the broker" if step else "")
+        happened = outcome_of(unit, state, blocked) + (" at the broker" if step else "")
         if happened == paged:
             break
         if not due(_last(alarms, unit), happened, clock()):
@@ -609,7 +697,7 @@ def alarm(
             if unit in PROVISIONING and state.get("Result") == "start-limit-hit"
             else provision_said(unit, runner)
         )
-        title, body = alarm_text(unit, environment, state, said, step)
+        title, body = alarm_text(unit, environment, state, said, step, blocked)
         if not _push(unit, address, title, body, send, pause):
             return 1
         try:
