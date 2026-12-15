@@ -310,11 +310,13 @@ def refresh(
     leg: float | None = None,
     environment: str = "shadow",
     unless_named: bool = False,
+    waited: float = 0.0,
 ) -> int:
     """Refresh the group to `version`, or only check where the apply made no new version.
 
     `unless_named`, which the job passes after `wait-create`, also only checks where the
-    group already names `version`, as a group the plan created does.
+    group already names `version`, as a group the plan created does. `waited` is the time
+    the rollout already spent, such as on a first VM, which the limit and a handed wait count.
     """
     if not version.isdigit():
         raise SystemExit(f"the refresh names no numbered template version: {version!r}")
@@ -341,7 +343,9 @@ def refresh(
     )
     refresh_id = started["InstanceRefreshId"]
     print(f"{group}: started a refresh to template version {version}")
-    return wait_refresh(group, refresh_id, version, limit, call, clock, sleep, leg=leg)
+    return wait_refresh(
+        group, refresh_id, version, limit, call, clock, sleep, leg=leg, waited=waited
+    )
 
 
 def wait_refresh(
@@ -405,6 +409,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     rolling.add_argument("--leg", type=float, default=None)
     # After `wait-create`, a group that already names the version only checks.
     rolling.add_argument("--unless-named", action="store_true")
+    rolling.add_argument("--waited", type=float, default=0.0)
     resuming = sub.add_parser("wait-refresh")
     resuming.add_argument("--group", required=True)
     resuming.add_argument("--refresh-id", required=True)
@@ -438,6 +443,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         leg=args.leg,
         environment=args.environment,
         unless_named=args.unless_named,
+        waited=args.waited,
     )
 
 

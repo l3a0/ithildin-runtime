@@ -509,11 +509,11 @@ jobs:
               --leg "$LEG" || code=$?
             # The first VM starts on the version the group names, which is older where the same
             # plan changed the template, so it is refreshed to the version this apply made, in
-            # what is left of the leg. A refresh with nothing to do only checks.
+            # what is left of the leg and of the limit. A refresh with nothing to do only checks.
             if [ "$code" = 0 ]; then
               python3 infra/ci/vm_rollout.py refresh --group "$group" --template "$template" \
                 --version "$version" --limit "$limit" --before "$BEFORE" \
-                --leg "$((LEG - SECONDS))" --unless-named --environment shadow || code=$?
+                --leg "$((LEG - SECONDS))" --waited "$SECONDS" --unless-named --environment shadow || code=$?
             fi
           elif [ "$ROLLOUT" = refresh ]; then
             python3 infra/ci/vm_rollout.py refresh --group "$group" --template "$template" \
@@ -545,18 +545,15 @@ jobs:
           LIMIT: ${{ steps.roll.outputs.limit }}
           WAITED: ${{ steps.roll.outputs.waited }}
           REFRESH: ${{ steps.roll.outputs.refresh }}
-          BEFORE: ${{ steps.vm.outputs.before }}
-          LEG: 2900
         run: |
           # A create whose refresh had started hands on its id, and waits as a refresh does.
+          # A first VM that came up only in this leg is checked, not refreshed, so no refresh
+          # starts later than the first leg's end, which the window's bound counts.
           if [ "$ROLLOUT" = create ] && [ -z "$REFRESH" ]; then
             python3 infra/ci/vm_rollout.py wait-create --group "$GROUP" --limit "$LIMIT" \
               --waited "$WAITED"
-            # This step renews no credentials again, so a refresh past what is left of its
-            # leg fails the job rather than outliving them.
-            python3 infra/ci/vm_rollout.py refresh --group "$GROUP" --template "$TEMPLATE" \
-              --version "$VERSION" --limit "$LIMIT" --before "$BEFORE" \
-              --leg "$((LEG - SECONDS))" --unless-named --environment shadow
+            python3 infra/ci/vm_rollout.py check --group "$GROUP" --template "$TEMPLATE" \
+              --environment shadow
           else
             python3 infra/ci/vm_rollout.py wait-refresh --group "$GROUP" --refresh-id "$REFRESH" \
               --version "$VERSION" --limit "$LIMIT" --waited "$WAITED"
@@ -1079,11 +1076,11 @@ jobs:
               --leg "$LEG" || code=$?
             # The first VM starts on the version the group names, which is older where the same
             # plan changed the template, so it is refreshed to the version this apply made, in
-            # what is left of the leg. A refresh with nothing to do only checks.
+            # what is left of the leg and of the limit. A refresh with nothing to do only checks.
             if [ "$code" = 0 ]; then
               python3 infra/ci/vm_rollout.py refresh --group "$group" --template "$template" \
                 --version "$version" --limit "$limit" --before "$BEFORE" \
-                --leg "$((LEG - SECONDS))" --unless-named --environment paper || code=$?
+                --leg "$((LEG - SECONDS))" --waited "$SECONDS" --unless-named --environment paper || code=$?
             fi
           elif [ "$ROLLOUT" = refresh ]; then
             python3 infra/ci/vm_rollout.py refresh --group "$group" --template "$template" \
@@ -1115,18 +1112,15 @@ jobs:
           LIMIT: ${{ steps.roll.outputs.limit }}
           WAITED: ${{ steps.roll.outputs.waited }}
           REFRESH: ${{ steps.roll.outputs.refresh }}
-          BEFORE: ${{ steps.vm.outputs.before }}
-          LEG: 2900
         run: |
           # A create whose refresh had started hands on its id, and waits as a refresh does.
+          # A first VM that came up only in this leg is checked, not refreshed, so no refresh
+          # starts later than the first leg's end, which the window's bound counts.
           if [ "$ROLLOUT" = create ] && [ -z "$REFRESH" ]; then
             python3 infra/ci/vm_rollout.py wait-create --group "$GROUP" --limit "$LIMIT" \
               --waited "$WAITED"
-            # This step renews no credentials again, so a refresh past what is left of its
-            # leg fails the job rather than outliving them.
-            python3 infra/ci/vm_rollout.py refresh --group "$GROUP" --template "$TEMPLATE" \
-              --version "$VERSION" --limit "$LIMIT" --before "$BEFORE" \
-              --leg "$((LEG - SECONDS))" --unless-named --environment paper
+            python3 infra/ci/vm_rollout.py check --group "$GROUP" --template "$TEMPLATE" \
+              --environment paper
           else
             python3 infra/ci/vm_rollout.py wait-refresh --group "$GROUP" --refresh-id "$REFRESH" \
               --version "$VERSION" --limit "$LIMIT" --waited "$WAITED"

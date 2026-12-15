@@ -348,10 +348,20 @@ def test_the_bound_covers_the_longest_apply_its_rollback_and_the_drift_checks_pa
         for s in flow["jobs"][job]["steps"]
         if s.get("name") == "Apply"
     )
-    # An apply, AWS's hour of rollback attempts and the rollback's own VM through its hook,
-    # each counted from the check just before `Apply`, with five minutes for the resources
-    # beside the image.
-    assert bound > lock_wait + image + 5 + 60 + hook
+    # A refresh that follows a first VM starts by the end of the rollout's first leg, since
+    # the finishing step only checks. Both VM jobs give the leg alike.
+    legs = {
+        s["env"]["LEG"]
+        for job in ("apply-shadow", "apply-paper-vm")
+        for s in flow["jobs"][job]["steps"]
+        if s.get("name") == "Roll the VM out"
+    }
+    assert len(legs) == 1
+    first_vm = legs.pop() / 60
+    # An apply, the wait for a first VM, AWS's hour of rollback attempts and the rollback's own
+    # VM through its hook, each counted from the check just before `Apply`, with five minutes
+    # for the resources beside the image.
+    assert bound > lock_wait + image + 5 + first_vm + 60 + hook
     # An apply's job ends by its time limit, inside the bound, as 07-deployment.md asks.
     for job in ("apply-shadow", "apply-paper", "apply-paper-vm"):
         assert flow["jobs"][job]["timeout-minutes"] < bound
