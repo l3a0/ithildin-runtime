@@ -5,7 +5,7 @@ four faults. Each case checks the halt on its faulted day, that no order is sent
 that day, that nothing is ever sent twice, and that trading goes on afterwards,
 and pins every decision's orders and the state each ended in. A day whose loss
 cannot be read holds the account under `loss_unread`, so trading goes on once
-the owner clears that hold, which `run` journals after the day.
+the owner clears that hold, which `run` journals after the day where a case passes `cleared`.
 
 1. A missing feed: data finds USO missing on day 2.
 2. A stale price: data finds GLD stale on day 2.
@@ -80,7 +80,8 @@ def _clear_loss_holds(replay: Replay, day: Day, done: list[str]) -> list[str]:
     journal = Journal(replay.store, ACCOUNT, "e" * 32)
     firings = [f for f in journal.view().holds if f"-{LOSS_UNREAD}-" in f and f not in done]
     for firing in firings:
-        data = json.dumps({"account": ACCOUNT, "firing": firing}).encode()
+        blob = {"account": ACCOUNT, "firing": firing}
+        data = json.dumps(blob, sort_keys=True, separators=(",", ":")).encode()
         sha = sha256_of(data)
         replay.store.create(release_key(ACCOUNT, sha), data, sha)
         record = ClearEntry(firing, sha, "the owner judged the day's loss inside its stop", BY)

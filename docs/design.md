@@ -2472,7 +2472,8 @@ Five rules keep a day of decisions safe.
          an order holds the account under the cause `loss_unread` until a person clears it,
          wherever the caps hold that cause, as
          [When the stop is tested](architecture/06-runtime.md#when-the-stop-is-tested) says.
-         An account that has sent no order, or whose caps leave the cause out, holds nothing,
+         An account that has sent no order, or whose caps set `release_needs_blob` to `false`
+         and list `holding_causes` without the cause, holds nothing,
          so its next decision runs on its own and halts again while the bar stays in its
          lookback.
       2. The move rule flags a close, or a quote's midpoint against the newest close, past the written multiple of the

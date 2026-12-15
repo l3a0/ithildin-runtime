@@ -541,7 +541,7 @@ A hold under the cause `loss_unread` means the send stage could not compare the 
 
 1. Run `ithildin halt explain --account <a>`. It lists each firing that holds the account, and each `loss_unread` firing's reason says why the loss could not be read.
 2. Leave the hold standing and tell the owner. A cause that repeats, such as a recover halt on V or a contradicting bar still in its lookback, writes a new hold at each decision until it passes.
-3. Once the owner judges the day's loss inside its stop, clear each `loss_unread` firing the list names with `ithildin halt clear --account <a> <haltid> --reason <why>`, A firing of another cause on the same decision, such as `book_differs`, is cleared after the check its own row in [Halts and drills](halts-and-drills.md) gives. Where the caps set `release_needs_blob`, only the owner can clear.
+3. Once the owner judges the day's loss inside its stop, clear each `loss_unread` firing the list names with `ithildin halt clear --account <a> <haltid> --reason <why>`. A firing of another cause on the same decision, such as `book_differs`, is cleared after the check its own row in [Halts and drills](halts-and-drills.md) gives. Where the caps set `release_needs_blob`, only the owner can clear.
 
 Where the owner cannot judge the loss, or judges it may have been past the stop, the hold stays. It refuses every new order until it is cleared.
 

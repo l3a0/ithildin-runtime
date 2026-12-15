@@ -73,9 +73,9 @@ this order. docs/architecture/06-runtime.md's
    cannot be read halts.
 5. `OrderPath.loss`, which fires the stop and halts past it with no order
    needed. A loss it cannot read halts, and holds the account under
-   `loss_unread` where the journal holds a `sending` entry. Inside its stop it
-   halts on caps an order could not use, the whole blob and its stress age,
-   before the plan.
+   `loss_unread` unless the reading read a journal with no `sending` entry.
+   Inside its stop it halts on caps an order could not use, the whole blob and
+   its stress age, before the plan.
 6. `plan_orders`, and then the `decision` entry, which names every file the plan
    was made from, before anything is asked or sent. A plan of this decision the
    journal already holds that is not this one halts, with an alarm naming both.
@@ -117,18 +117,18 @@ step 5 does, and its `stop_fired` entry names the halt. A reading inside its
 stop leaves the halt as it was, and the halt keeps its cause, so monitoring does
 not page on a halt passed on from upstream. One whose inputs halt says why, and
 names a reason it shares with the halt only once, and holds the account under
-`loss_unread` where the journal holds a `sending` entry, as `_held` says. An
-`Outage` and a `LeaseHeld` pass through with no reading. An outage during a
-reading fires nothing, except on the claim's halt of a decision the journal
-holds no plan of, where it fires with no reading as any input it cannot read
-does. The stop of each strategy is the smaller of its `[risk]` section's
-`loss_stop` and the caps blob's, read alone, so a halted risk stage, a stress
-field the caps hold wrongly, or a limit the loss never uses leaves the loss
-readable. A reading after a halt of the sync can fire and never proves the loss
-stayed inside its stop, because the journal's book is the one the sync found may
-differ from the broker's. So after a difference, a moved entry or an order in
-doubt, a reading inside its stop holds the account under `loss_unread` as one it
-cannot read does.
+`loss_unread` unless the reading read a journal with no `sending` entry, as
+`_held` says. An `Outage` and a `LeaseHeld` pass through with no reading. An
+outage during a reading fires nothing, except on the claim's halt of a decision
+the journal holds no plan of, where it fires with no reading as any input it
+cannot read does. The stop of each strategy is the smaller of its `[risk]`
+section's `loss_stop` and the caps blob's, read alone, so a halted risk stage, a
+stress field the caps hold wrongly, or a limit the loss never uses leaves the
+loss readable. A reading after a halt of the sync can fire and never proves the
+loss stayed inside its stop, because the journal's book is the one the sync
+found may differ from the broker's. So after a difference, a moved entry or an
+order in doubt, a reading inside its stop holds the account under `loss_unread`
+as one it cannot read does.
 
 A result holds a halt or an outcome, never both.
 """
@@ -810,8 +810,8 @@ class SendStage:
         in a firing's entry, and `unread` fires the stop with no reading where an
         input halts or a store does not answer, for the claim's halt with no plan.
         A reading an input kept from the loss, and a firing with no reading on
-        such an input, hold the account under `loss_unread` where the journal holds
-        a `sending` entry. An outage holds nothing, since its store could not take
+        such an input, hold the account under `loss_unread` unless the reading read a
+        journal with no `sending` entry. An outage holds nothing, since its store could not take
         the hold either.
         """
         where = (self._deployment, self._run.run, at)
@@ -1889,7 +1889,9 @@ def _held(
     `reason` is the halt's, saying the day's loss could not be read, which the
     hold stores for the person who clears it. `sent` false, a journal read and
     holding no `sending` entry, holds nothing, since an account that never sent
-    an order cannot have lost on one. The caps decide the rest, as
+    an order cannot have lost on one. `sent` is `None` where the reading never read
+    the journal, such as on a settle that halts or an account that cannot be used,
+    and that holds. The caps decide the rest, as
     `core.holding` says, so no branch here reads the environment.
     """
     if sent is False:
