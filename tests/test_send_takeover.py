@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import (
+    LOSS_UNREAD,
     SEND_STAGE,
     START_STAGE,
     VALUATION_OUTPUT,
@@ -33,6 +34,7 @@ from ithildinruntime.core import (
     StageKind,
     Stopped,
     StoreUnavailable,
+    account_halt_key,
     account_lease_key,
     claim_key,
     decode,
@@ -1014,16 +1016,31 @@ def test_a_takeover_of_a_journaled_plan_fires_no_stop_on_a_loss_it_cannot_read()
     assert not [k for k in made.kinds() if k.startswith("stop_")]
 
 
-def test_a_takeover_of_a_plan_never_journaled_fires_the_stop_on_a_loss_it_cannot_read() -> None:
+@pytest.mark.parametrize("before", ["an-order-sent", "nothing-sent"])
+def test_a_takeover_of_a_plan_never_journaled_fires_the_stop_on_a_loss_it_cannot_read(
+    before: str,
+) -> None:
+    """An account whose journal holds no `sending` entry fires nothing and holds nothing."""
     made = world()
+    if before == "an-order-sent":
+        assert made.send_stage().halt is None
+        made.ready(close_of(DAYS[1]), {CHAN: {GLD: 6, USO: -10}})
     # Execution@1 dies as its plan is to be journaled, so the journal holds no plan for it.
     killed_when(made, lambda kinds: True)
     assert made.view().decided.get(made.at) is None
-    made.store.refuse(("get", made.key(VALUATION_OUTPUT)))
+    # Missing rather than refused, since a store that does not answer takes no hold either.
+    made.store.drop(made.key(VALUATION_OUTPUT))
     result = made.send_attempt(restarted(made))
     assert result.halt is not None and "its stage was taken over" in result.halt.reason
-    # No plan shows the dead runner never read the loss, so an unread loss fires the stop.
-    assert [k for k in made.kinds() if k.startswith("stop_")]
+    stops = [k for k in made.kinds() if k.startswith("stop_")]
+    held = account_halt_key(ACCOUNT, "execution", LOSS_UNREAD, made.at, 1)
+    if before == "nothing-sent":
+        assert stops == [] and f"held at {held}" not in result.halt.reason
+        return
+    # No plan shows the dead runner never read the loss, so an unread loss fires the stop, and
+    # the loss holds the account until a person clears it.
+    assert stops
+    assert f"The account is held at {held}" in result.halt.reason
 
 
 def test_a_halt_storing_the_takeovers_result_passes_through_unworded(monkeypatch) -> None:

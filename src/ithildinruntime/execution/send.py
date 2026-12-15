@@ -145,6 +145,7 @@ from ithildinruntime.core import (
     DATA_STAGE,
     FORECAST_OUTPUT,
     IN_DOUBT_LIMIT,
+    LOSS_UNREAD,
     PORTFOLIO_STAGE,
     QUOTE_AGED,
     RECOVER_STAGE,
@@ -229,6 +230,7 @@ from .order_path import (
     StillInDoubt,
     TakenOver,
     Unread,
+    UnreadFired,
     unhedged_legs,
 )
 from .orders import order_type, plan_orders
@@ -374,7 +376,11 @@ class SendStage:
         path, view, off, targets = ready.path, ready.view, ready.off, ready.targets
 
         # Step 5
-        path.loss(self._deployment, self._run.run, at, self._strategies)
+        try:
+            path.loss(self._deployment, self._run.run, at, self._strategies)
+        except Unread as unreadable:
+            said = f"{unreadable.reason}. The day's loss could not be read"
+            raise Halt(f"{said}{_held(account, at, unreadable.sent, said, report)}") from None
 
         # Step 6
         _no_cancel_pending(view)
@@ -471,7 +477,7 @@ class SendStage:
             _synced(view, recovered, seq, capture.ref, made)
         except _Differs as differs:
             held = account.hold(BOOK_DIFFERS, at, differs.reason, report)
-            raise Halt(f"{differs.reason}{held}") from None
+            raise _Unproven(f"{differs.reason}{held}", sent=differs.sent) from None
 
         # Step 4
         off = {s.name: why for s in self._strategies if (why := path.off(s.name)) is not None}
@@ -500,13 +506,23 @@ class SendStage:
         """`halt`, joined to the day's loss read after it where the reading fired or halted.
 
         An `Outage` and a `LeaseHeld` pass through with no reading. A loss read
-        inside its stop leaves `halt` as it is, and a joined halt keeps its cause.
+        inside its stop leaves `halt` as it is, and a joined halt keeps its cause,
+        except after a sync halt of `_Unproven`. There the journal's book the
+        loss is measured on may not be the broker's, so a reading inside the
+        stop proves nothing, and the account holds under `loss_unread` as on a
+        loss that could not be read.
         """
         # No step before 5 takes the account's lease today. A `LeaseHeld` passes through, so a
         # step before the loss that takes the lease one day halts as a send's held lease does.
         if isinstance(halt, (Outage, LeaseHeld)):
             return halt
         said = self._loss_after(halt.reason, at, f"the decision halted: {halt.reason}", report)
+        if not said and isinstance(halt, _Unproven):
+            said = (
+                ". The day's loss could not be read, since the book it is measured on may differ "
+                "from the broker's"
+            )
+            said += _held(self._account, at, halt.sent, f"{halt.reason}{said}", report)
         return decision.joined(halt, f"{halt.reason}{said}") if said else halt
 
     # Step 1
@@ -1822,17 +1838,50 @@ def _loss_words(
     report: Callable[[], None],
     unread: bool,
 ) -> str:
-    """What a halt says of the day's loss read after it, as `SendStage._loss_after` says."""
+    """What a halt says of the day's loss read after it, as `SendStage._loss_after` says.
+
+    A loss that could not be read holds the account under `loss_unread`, as
+    `_held` says, and so does a stop fired with no reading. An `Outage` holds
+    nothing, since the store that did not answer could not take a hold either.
+    """
+    at = where[2]
     try:
         account.loss(where, strategies, report, after=after, unread=unread)
-    except (Unread, Outage) as unreadable:
-        why = unreadable.reason
-        if why == halted or why in halted:
-            return ". The day's loss could not be read, for that same reason"
-        return f". The day's loss could not be read: {why}"
+    except Unread as unreadable:
+        said = _unread(unreadable.reason, halted)
+        return f"{said}{_held(account, at, unreadable.sent, f'{halted}{said}', report)}"
+    except Outage as outage:
+        return _unread(outage.reason, halted)
+    except UnreadFired as fired:
+        said = f". {fired.reason}"
+        held = "" if fired.outage else _held(account, at, None, f"{halted}{said}", report)
+        return f"{said}{held}"
     except Halt as fired:
         return f". {fired.reason}"
     return ""
+
+
+def _unread(why: str, halted: str) -> str:
+    """What a halt adds on a day's loss that could not be read, naming `why` once."""
+    if why == halted or why in halted:
+        return ". The day's loss could not be read, for that same reason"
+    return f". The day's loss could not be read: {why}"
+
+
+def _held(
+    account: Account, at: datetime, sent: bool | None, reason: str, report: Callable[[], None]
+) -> str:
+    """Hold the account under `loss_unread` at the decision `at`, and say what the halt adds.
+
+    `reason` is the halt's, saying the day's loss could not be read, which the
+    hold stores for the person who clears it. `sent` false, a journal read and
+    holding no `sending` entry, holds nothing, since an account that never sent
+    an order cannot have lost on one. The caps decide the rest, as
+    `core.holding` says, so no branch here reads the environment.
+    """
+    if sent is False:
+        return ""
+    return account.hold(LOSS_UNREAD, at, reason, report)
 
 
 class _OtherPlan(Exception):
@@ -2266,6 +2315,7 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
     """
     latch, persons, ended = view.stop.entries, view.persons, set(view.suite_ends.values())
     released = view.breaker_releases
+    sent = view.sent_at is not None
     if moved := [
         n
         for n in range(recovered + 1, seq)
@@ -2275,9 +2325,10 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
         and n not in ended
         and n not in released
     ]:
-        raise Halt(
+        raise _Unproven(
             f"entries {', '.join(map(str, moved))} came after the book recover stored, and before "
-            "this stage's read, so another writer moved the book"
+            "this stage's read, so another writer moved the book",
+            sent=sent,
         )
     # The account's book, so an order in doubt halts and the broker reconciles whoever's it is,
     # a contract-suite run's included.
@@ -2286,13 +2337,26 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
     # own that the docstring does not list. So only another writer's entries after it reach
     # this, such as a handler's whose lease was taken over before its answer was journaled.
     if book.in_doubt:
-        raise Halt(f"an order is in doubt in {', '.join(book.in_doubt)}")
+        raise _Unproven(f"an order is in doubt in {', '.join(book.in_doubt)}", sent=sent)
     if found := reconcile(book, view.live.values(), read, view.late):
         said = "; ".join(str(difference) for difference in found)
-        raise _Differs(f"the book and the broker differ, as {ref.key} holds it: {said}")
+        raise _Differs(f"the book and the broker differ, as {ref.key} holds it: {said}", sent=sent)
 
 
-class _Differs(Halt):
+class _Unproven(Halt):
+    """A sync halt after which the journal's book may not be the broker's.
+
+    A day's loss read inside its stop after one proves nothing, so the account
+    holds under `loss_unread`, as `SendStage._read_after` says. `sent` says
+    whether the journal holds a `sending` entry.
+    """
+
+    def __init__(self, reason: str, *, sent: bool) -> None:
+        super().__init__(reason)
+        self.sent = sent
+
+
+class _Differs(_Unproven):
     """The halt on a book that differs from the broker, which holds the account where it holds."""
 
 
