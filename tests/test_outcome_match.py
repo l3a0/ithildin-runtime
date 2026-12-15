@@ -617,7 +617,7 @@ def test_a_mismatchs_page_gives_the_cutoff_only_while_it_is_ahead(
 
 
 def test_a_mismatch_on_the_close_pages_that_the_cutoff_passed(case: Case) -> None:
-    """A request on the close is judged 30 minutes after the close, 40 past the cutoff."""
+    """A match run 30 minutes after the close, 40 past the cutoff, pages that it passed."""
     order = _moc(1, 5)
     case.decide(order, ref=case.publish())
     case.sent(ACKED)
