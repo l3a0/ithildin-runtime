@@ -361,7 +361,8 @@ def _head_check_that_goes_on_past_an_unread_head(w: dict, job: str) -> None:
 def _head_check_that_compares_before_it_reads(w: dict, job: str) -> None:
     step = next(s for s in w["jobs"][job]["steps"] if _reads_head(s))
     run = step["run"]
-    compare = run.index(HEAD_COMPARE)
+    # The whole `if ... fi` block moves, from the start of its line, so the result still parses.
+    compare = run.rindex("\n", 0, run.index(HEAD_COMPARE)) + 1
     step["run"] = run[compare:] + "\n" + run[:compare]
 
 

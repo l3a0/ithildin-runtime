@@ -56,6 +56,7 @@ def test_a_pause_is_written_to_paper_s_bucket_with_who_when_and_why() -> None:
         "why": "rolled back a fault",
     }
     assert f"paused promotion to paper at {KEY}, by {WHO}" in out
+    assert "Every promotion run that reaches the pause check refuses, for promotion-paused" in out
     # What the command wrote is what the promotion job refuses on.
     with pytest.raises(Refused) as refused:
         promotion.not_paused(store)

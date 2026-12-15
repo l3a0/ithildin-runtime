@@ -1531,6 +1531,7 @@ def test_a_head_that_cannot_be_read_applies_nothing_and_says_why(tmp_path: Path,
     done = run_head_step(tmp_path, "", code=code)
     assert done.returncode == 1
     assert "did not say which commit is main's head, so this run applies nothing" in done.stdout
+    assert "not main's head" not in done.stdout
     assert "Apply paper's VM from main's head" in done.stdout
 
 
