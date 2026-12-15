@@ -139,6 +139,7 @@ __all__ = [
     "book_steps",
     "hold_after_unclean_stops",
     "clears_of",
+    "launch_step",
     "launch_unread",
     "read_launch",
     "replaced",
@@ -178,6 +179,21 @@ _CAUSES = {
     "unfound": "the group's scaling activities name no launch of it",
     "missing": "no launch file was handed to the supervisor",
     "unreadable": "its launch file could not be read",
+}
+# What a person reads first for each cause `launch_unread` names. Only a failed read writes
+# its code to the settings step's log, so each other cause points at where its answer is.
+_UNREAD_STEP = (
+    "Read `journalctl -u ithildin-settings` on the VM for the refusal's code, and check that "
+    "the VM's role holds the statement `ReadWhyItsGroupLaunchedIt`"
+)
+_FILE_STEP = (
+    "Read the launch file at `/run/ithildin/own/launch` on the VM, and "
+    "`journalctl -u ithildin-settings` for the last run of the step that writes it"
+)
+_STEPS = {
+    "unread": _UNREAD_STEP,
+    "unfound": "List the Auto Scaling group's scaling activities and look for this VM's launch, "
+    "as Clear a failed VM rollout in what-a-person-runs.md says",
 }
 
 
@@ -241,6 +257,11 @@ def launch_unread(launch: Launch | None) -> str | None:
     if launch is None or launch.cause in (LAUNCH_REFRESH, "other"):
         return None
     return _CAUSES.get(launch.cause, "its launch file names a cause this release does not know")
+
+
+def launch_step(launch: Launch) -> str:
+    """What a person reads first about a launch `launch_unread` names a cause for."""
+    return _STEPS.get(launch.cause, _FILE_STEP)
 
 
 @dataclass(frozen=True)

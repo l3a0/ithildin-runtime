@@ -184,6 +184,7 @@ from .hold import (
     Unclean,
     clears_of,
     hold_after_unclean_stops,
+    launch_step,
     launch_unread,
     replaced,
     who,
@@ -367,14 +368,13 @@ class Supervisor:
                 f"{self._deployment}: the start records of {run} could not be read: {_said(error)}",
             )
         unread_launch = launch_unread(self._launch)
-        if unread_launch is not None and not starts.this_boot:
+        if unread_launch is not None and self._launch is not None and not starts.this_boot:
             self._raise(
                 LAUNCH_UNREAD,
                 f"{self._deployment}: this VM cannot tell a deploy from an unplanned replacement, "
                 f"because {unread_launch}. Until it can, a change of machine in this session "
                 f"counts as unplanned, and the second holds every strategy, a deploy included. "
-                "Read `journalctl -u ithildin-settings` on the VM for the refusal's code, and "
-                "check that the VM's role holds the statement `ReadWhyItsGroupLaunchedIt`",
+                f"{launch_step(self._launch)}",
             )
         found: tuple[Unclean, ...] = ()
         standing: list[str] = []

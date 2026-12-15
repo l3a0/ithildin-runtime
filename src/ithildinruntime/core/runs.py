@@ -265,6 +265,8 @@ def read_start(data: bytes) -> SupervisorStart:
         record = decode(data, SupervisorStart)
     except CodecError:
         old = decode(data, _SupervisorStartBefore744)
+        if old.format != RUN_RECORD_FORMAT:
+            raise CodecError(f"a start of format {old.format} names its launch") from None
         record = SupervisorStart(
             old.format, old.deployment, old.run, old.boot, old.count, old.release, old.started_at
         )

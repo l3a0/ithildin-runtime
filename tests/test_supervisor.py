@@ -2223,6 +2223,9 @@ def test_another_boots_record_that_cannot_be_read_holds_every_strategy(world: Wo
         b'"launch":null,"release":"%s","run":"%s","started_at":"%s"}',
         b'{"boot":"boot-old","count":1,"deployment":"%s","format":2,"instance":null,'
         b'"launch":"refreshed","release":"%s","run":"%s","started_at":"%s"}',
+        # Format 2 with no instance and no launch keys, which only damage writes.
+        b'{"boot":"boot-old","count":1,"deployment":"%s","format":2,'
+        b'"release":"%s","run":"%s","started_at":"%s"}',
     ],
 )
 def test_a_start_record_of_no_form_this_reads_holds_every_strategy(
@@ -2249,17 +2252,28 @@ def test_a_start_record_of_no_form_this_reads_holds_every_strategy(
     assert any(a.cause.startswith("supervisor.starts-unread") for a in world.raised())
 
 
-def test_a_start_record_at_another_boots_key_holds_every_strategy(world: World) -> None:
+@pytest.mark.parametrize(
+    ("deployment", "run", "boot"),
+    [
+        (DEPLOYMENT, TODAY.isoformat(), "boot-x"),
+        (DEPLOYMENT, (TODAY - timedelta(days=1)).isoformat(), "boot-old"),
+        ("shadow", TODAY.isoformat(), "boot-old"),
+    ],
+    ids=["boot", "run", "deployment"],
+)
+def test_a_start_record_at_another_boots_key_holds_every_strategy(
+    world: World, deployment: str, run: str, boot: str
+) -> None:
     _a_session_on(world)
     record = SupervisorStart(
         SUPERVISOR_START_FORMAT,
-        DEPLOYMENT,
-        TODAY.isoformat(),
-        "boot-x",
+        deployment,
+        run,
+        boot,
         1,
         RELEASE,
         OPEN,
-        instance=_instance("boot-x"),
+        instance=_instance(boot),
         launch=LAUNCH_UNPLANNED,
     )
     world.put(supervisor_start_key(DEPLOYMENT, TODAY.isoformat(), "boot-old", 1), encode(record))
@@ -2272,26 +2286,30 @@ def _launch_pages(world: World) -> list[str]:
     return [a.reason for a in world.raised() if a.cause.startswith("supervisor.launch-unread")]
 
 
+_FILE = "`/run/ithildin/own/launch`"
+
+
 @pytest.mark.parametrize(
-    ("cause", "why"),
+    ("cause", "why", "step"),
     [
-        ("unread", "could not read the group's scaling activities"),
-        ("unfound", "name no launch of it"),
-        ("missing", "no launch file was handed to the supervisor"),
-        ("unreadable", "its launch file could not be read"),
-        ("sideways", "a cause this release does not know"),
+        ("unread", "could not read the group's scaling activities", "ReadWhyItsGroupLaunchedIt"),
+        ("unfound", "name no launch of it", "scaling activities and look for this VM's launch"),
+        ("missing", "no launch file was handed to the supervisor", _FILE),
+        ("unreadable", "its launch file could not be read", _FILE),
+        ("sideways", "a cause this release does not know", _FILE),
     ],
 )
 def test_a_launch_that_could_not_be_read_pages_once_a_boot(
-    world: World, cause: str, why: str
+    world: World, cause: str, why: str, step: str
 ) -> None:
     world.opened()
     world.ran()
     launch = Launch(_instance("boot-a"), cause)
     world.supervisor(boot="boot-a", launch=launch).run(TODAY)
     (page,) = _launch_pages(world)
-    assert why in page and "ReadWhyItsGroupLaunchedIt" in page
-    assert "journalctl -u ithildin-settings" in page
+    assert why in page and step in page
+    # Only a failed read leaves its code in the settings step's log, and only it names the grant.
+    assert ("ReadWhyItsGroupLaunchedIt" in page) == (cause == "unread")
     # A restart on the same boot pages no more.
     (world.root / run_stop_key(DEPLOYMENT, TODAY.isoformat())).unlink(missing_ok=True)
     world.supervisor(boot="boot-a", launch=launch).run(TODAY)
