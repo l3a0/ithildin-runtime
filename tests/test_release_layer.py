@@ -313,6 +313,9 @@ def test_an_install_puts_each_file_in_its_folder_once_and_records_the_digest(
     assert (vm / "var/lib/ithildin/layer-digest").read_text() == DIGEST + "\n"
     assert docker.reloads() == 1
     assert ["/usr/bin/docker", "rm", "box"] in docker.calls
+    # It reads the image the pin step already pulled by digest, and pulls nothing more.
+    create = ["/usr/bin/docker", "create", "--quiet", "--pull", "never", "img@" + DIGEST]
+    assert create in docker.calls
     # The same layer again writes nothing and reloads nothing.
     provision.install_layer("img@" + DIGEST, DIGEST, _vm_counts(), docker, vm)
     assert docker.reloads() == 1
@@ -612,8 +615,11 @@ def test_the_handler_checks_the_vms_counts_against_the_release_part(tmp_path: Pa
         host.read_caps(vm, theirs)
 
 
+@pytest.mark.parametrize(
+    ("unit", "status"), [(host.PIN_UNIT, "1"), ("ithildin-execution@1.service", host.NO_DIGEST)]
+)
 def test_a_refused_layers_page_gives_the_vms_own_step_through_the_handler(
-    tmp_path: Path,
+    tmp_path: Path, unit: str, status: str
 ) -> None:
     settings = tmp_path / "host.toml"
     (tmp_path / "t").write_text("https://push.example/topic\n")
@@ -629,13 +635,13 @@ def test_a_refused_layers_page_gives_the_vms_own_step_through_the_handler(
         if "--property=InvocationID" in argv:
             out = "abc123\n"
         elif argv[:2] == ["systemctl", "show"]:
-            out = "ActiveState=failed\nResult=exit-code\nExecMainStatus=1\nNRestarts=0\n"
+            out = f"ActiveState=failed\nResult=exit-code\nExecMainStatus={status}\nNRestarts=0\n"
         elif argv[:1] == ["journalctl"]:
             out = f"{host.PROVISION_SAYS}{host.LAYER_REFUSED}{DIGEST}: why. Pin a release\n"
         return subprocess.CompletedProcess(argv, 0, out, "")
 
     host.alarm(
-        host.PIN_UNIT,
+        unit,
         settings=settings,
         runner=runner,
         send=lambda address, title, body: sent.append(body) or 0,
@@ -780,6 +786,30 @@ def test_the_launch_hook_reads_the_layer_before_it_completes(
     assert hook.results == ["ABANDON"]
     said = capsys.readouterr().out
     assert ("abandoned" in said) is waits
+
+
+@pytest.mark.parametrize("command", ["settings", "pin"])
+def test_the_settings_and_pin_steps_hand_the_vms_counts_on(monkeypatch, command: str) -> None:
+    """The VM's counts reach each settings file and the pin step's install, which a fallback
+    of 2 executions would otherwise hide."""
+    got: list[object] = []
+    monkeypatch.setattr(
+        provision,
+        "read_machine",
+        lambda: provision.Machine("ci", "ci", "b", "g", "h", "/p", "lake", "prefix"),
+    )
+    monkeypatch.setattr(
+        provision,
+        "metadata",
+        lambda opener: (types.SimpleNamespace(region="r", instance="i-0"), None),
+    )
+    monkeypatch.setattr(provision, "Aws", lambda *a, **k: object())
+    monkeypatch.setattr(provision, "vm_counts", _vm_counts)
+    monkeypatch.setattr(provision, "components", lambda: {})
+    monkeypatch.setattr(provision, "write_settings", lambda *a, counts, **k: got.append(counts))
+    monkeypatch.setattr(provision, "write_pin", lambda *a, counts: got.append(counts))
+    assert provision.main([command]) == 0
+    assert got == [_vm_counts()]
 
 
 @pytest.mark.parametrize(

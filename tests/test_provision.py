@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
@@ -351,6 +352,18 @@ def test_every_worker_and_the_forwarder_name_a_heartbeat_and_the_supervisor_none
         written = (root / "own" / component / "settings.toml").read_text()
         beats = 'heartbeat = "/run/ithildin/beat/heartbeat"' in written.splitlines()
         assert beats == (component != "supervisor"), component
+
+
+def test_the_settings_step_writes_the_vms_execution_count_where_it_runs_the_layer(
+    tmp_path: Path,
+) -> None:
+    root = provisioned(tmp_path)
+    counts = {"vms": 1, "execution": 3}
+    provision.write_settings(MACHINE, aws(Fake()), USERS, root, instance=INSTANCE, counts=counts)
+    for component in USERS:
+        written = tomllib.loads((root / "own" / component / "settings.toml").read_text())
+        named = (written.get("layer"), written.get("executions"))
+        assert named == ((None, None) if component == "forwarder" else ("release", "3")), component
 
 
 @pytest.mark.parametrize("component", [c for c in USERS if c not in ("forwarder", "monitoring")])
