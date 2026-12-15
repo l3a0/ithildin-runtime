@@ -13,7 +13,11 @@ module builds it in six parts.
    included. `planned` adds them, and `tests/test_request_budget.py` holds the
    sum. The reserve is a quarter of `LIMIT`, split evenly across the
    instances, and so is `ORDERS`. The contract-suite run takes `SUITE` in one
-   bucket.
+   bucket. During an instance refresh both VMs run, so four execution
+   processes each take the share sized for two, and the sum passes the
+   limit. On paper and live a refresh runs only outside sessions, so this
+   overlap meets a session only under the owner's override, or on shadow,
+   whose broker is simulated.
 2. **Two buckets a process, empty at its first request.** `Budget` holds one bucket for
    orders and other lookups and one for the reserve, each refilling all the
    time and holding at most `TOKENS`. A process with no reserve, the

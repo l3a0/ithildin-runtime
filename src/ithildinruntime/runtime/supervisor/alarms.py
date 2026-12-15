@@ -16,6 +16,7 @@ from ithildinruntime.core import EXPLAIN, STATUS, Alarm, Clears, Kind
 __all__ = [
     "HALT_STANDS",
     "HOLD_UNFINISHED",
+    "MACHINE_CHANGED",
     "MATCH_STOPPED",
     "OUTCOME_MISMATCH",
     "PLAN_UNSTORED",
@@ -59,6 +60,10 @@ UNCLEAN_HOLD = Kind(
     "The hold after a stop with no clean-shutdown record",
     EXPLAIN,
     Clears.BY_MODE,
+)
+# A start on another boot mid-session, which pages and holds nothing, as `hold` says.
+MACHINE_CHANGED = Kind(
+    "supervisor.machine-changed", _SUPERVISOR, "A machine that changed mid-session"
 )
 PLAN_UNSTORED = Kind("supervisor.plan-unstored", _SUPERVISOR, "A plan that could not be stored")
 RELEASE_UNWRITTEN = Kind(

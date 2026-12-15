@@ -529,11 +529,13 @@ class PauseEntry:
       it records none, which is where the pause runs from.
     - `strategies` names each strategy held, in sorted order.
     - `reason` says why the stop counts as unclean.
-    - `boots` names each boot of the machines a start of the run found lost,
-      in sorted order, and `ended` says whether the run had ended. A pause
-      covers only what it names: one written while the run still went on
-      covers those boots and not the run's own end, so a later unclean end or
-      another lost machine is paused again.
+    - `boots` names, in sorted order, the boot name of each failed read of
+      the run's start records that a start held for, and `ended` says whether
+      the run had ended. A pause journaled before 2026-12-15 may name the
+      boots of machines a start then judged lost, and reads the same way. A
+      pause covers only what it names: one written while the run still went
+      on covers those boots and not the run's own end, so a later unclean end
+      or another failed read is paused again.
     """
 
     deployment: str
@@ -1101,7 +1103,7 @@ def _past_bounds(record: Record) -> Iterator[str]:
             if list(record.boots) != sorted(set(record.boots)):
                 yield "the boots covered are not sorted, or one is named twice"
             if record.ended == bool(record.boots):
-                yield "a pause covers either the run's end or the boots of lost machines"
+                yield "a pause covers either the run's end or the boots it names"
         case VerdictEntry():
             yield from _blobs(record.snapshot, record.constraints, record.valuation)
             if not record.caps or not is_sha256(record.caps_sha256):

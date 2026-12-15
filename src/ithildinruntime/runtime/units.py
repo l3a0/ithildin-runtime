@@ -205,10 +205,12 @@ RESTARTS: Mapping[str, int] = {
     "watchdog": 3,
 }
 
-# The restarts in a session past which an execution instance's next start comes up halted. Each
-# instance counts its own: its first start and restarts 1 to 3 trade, and restart 4 comes up
-# halted. So a crash loop restarts into trading at most three times a session in each instance,
-# six across the two, where every other component's cap counts its instances together. It is a
+# The restarts on one boot in a session past which an execution instance's next start comes up
+# halted. Each instance counts its own: its first start and restarts 1 to 3 trade, and restart 4
+# comes up halted. So a crash loop restarts into trading at most three times on one boot in each
+# instance, six across the two, where every other component's cap counts its instances together.
+# The price: a loop that also replaces or reboots the VM gets a fresh count on each boot, bounded
+# only by how fast the group replaces VMs. #744 tracks a limit that knows the cause. It is a
 # limit, and design.md's `## Decisions` records the owner's approval of 3.
 EXECUTION_HALTED_PAST = 3
 # The longest delay before execution restarts, in seconds. Monitoring's kill switch deadline is 2
@@ -1210,7 +1212,7 @@ def _caps(place: Environment) -> str:
         f'deployment = "{place.deployment.name}"',
         f"accounts = [{', '.join(f'"{name}"' for name in accounts)}]",
         "# Execution has no cap. Each instance counts its own restarts, and its start",
-        "# past this many in a session comes up halted.",
+        "# past this many on one boot in a session comes up halted.",
         f"execution_halted_past = {EXECUTION_HALTED_PAST}",
         f'console = "{console}"',
     ]
@@ -1313,7 +1315,7 @@ def _release_caps() -> str:
         "# The release's part of what host/ithildin_host.py's failure handler reads, from",
         "# runtime/units.py. The VM's part names the environment and how many of each run.",
         "# Execution has no cap. Each instance counts its own restarts, and its start",
-        "# past this many in a session comes up halted.",
+        "# past this many on one boot in a session comes up halted.",
         f"execution_halted_past = {EXECUTION_HALTED_PAST}",
         "",
         "# The most of each container a deployment may run.",

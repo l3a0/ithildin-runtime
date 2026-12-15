@@ -11,15 +11,11 @@ timer ended stored none.
    day at a time from the day before today, so a weekday market holiday's
    run is checked as a session's is, until a run with a stop, a run whose end a
    pause covers, or the session of the account's opening entry.
-   Today's run is checked only after a lost machine: its plan exists, a start
-   record read before this start names another boot no pause covers, and none
-   names this boot. A start records itself only once its hold has finished, so
-   a record of this boot is a restart the host supervised, which holds nothing,
-   and a start that died mid-hold leaves none. Two more cases read as a lost
-   machine, each under a boot of its own so no pause of one covers another: a
-   stored plan with no start record of any boot, whose start's record was lost,
-   and start records that cannot be read. An account whose journal has no entry
-   has never traded, so its first run holds nothing.
+   Today's run is checked only where its plan may be stored and its start
+   records could not be read. A failed read is missing input, so it holds,
+   under a boot name of its own so no pause of one failure covers another.
+   An account whose journal has no entry has never traded, so its first run
+   holds nothing.
 2. **Which strategies it holds.** Every strategy of the deployment's table,
    and every strategy the journal's book holds a position or an order that has
    not ended for.
@@ -35,11 +31,13 @@ timer ended stored none.
    `pause` journal entry and its alarm. A crash anywhere leaves halts a rerun
    finds, as #33 asks of every strategy halt, and a pause of a newer run never
    lands before the older run's.
-4. **Safe to repeat.** A pause covers only what it names: the boots of the lost
-   machines it judged, or the run's own end. So a halt a person cleared stays
-   cleared, while a later lost machine or the run's unclean end after a pause
-   written in its session holds again. A halt already stored with no pause
-   still gets its pause.
+4. **Safe to repeat.** A pause covers only what it names: the boot names of
+   the failed reads it judged, or the run's own end. So a halt a person
+   cleared stays cleared, while a later failed read or the run's unclean end
+   after a pause written in its session holds again. A halt already stored
+   with no pause still gets its pause. A pause journaled before 2026-12-15
+   may name the boots of machines the hold then judged lost, and reads the
+   same way.
 5. **A failure holds.** Only a store's answer of "missing" reads as absent.
    Any failure holds every strategy of the table at the open of today's
    session, or at midnight UTC of today where it has none, alarms with what
@@ -48,6 +46,14 @@ timer ended stored none.
    session, run on with no supervisor, and no other worker starts. It journals
    no pause, because the check did not finish, and the next start runs it all
    again.
+
+A machine that changed mid-session holds nothing. That is a start whose
+plan is stored and whose run's start records name another boot and none of
+this one, or a stored plan with no start record of any boot. The hold pages
+under `MACHINE_CHANGED`, giving the steps first and then each open position
+and working order, or that the account has never traded where its journal is
+empty, and writes no halt and no pause. A restart on the same boot records
+itself, so it pages no more.
 
 Execution's `Controls.strategy` refuses every new order of a strategy whose
 halts folder holds a firing the release test does not release, at three points
@@ -92,7 +98,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.switch import pull_step
 from ithildinruntime.journal import DOUBTFUL, Journal, NumberTaken, PauseEntry, View
 
-from .alarms import HOLD_UNFINISHED, UNCLEAN_HOLD, raised
+from .alarms import HOLD_UNFINISHED, MACHINE_CHANGED, UNCLEAN_HOLD, raised
 from .deadline import cancel_cutoff
 
 __all__ = [
@@ -130,7 +136,8 @@ class Unclean:
     reason: str
     since: datetime | None
     at: datetime
-    # The lost machines' boots this stop covers, or none where it is the run's own end.
+    # The boot names of the failed reads of today's start records this stop covers, or none
+    # where it is the run's own end.
     boots: tuple[str, ...] = ()
     # This pause's number among the run's, from 1, so each one's halts have keys of their own.
     count: int = 1
@@ -150,6 +157,8 @@ class Starts:
     # Whether this machine's local release file names this run and this boot, so its
     # workers already run.
     released: bool = False
+    # A boot name of its own where the start records could not be read, which holds.
+    unread: str | None = None
 
 
 def hold_after_unclean_stops(
@@ -259,7 +268,17 @@ def _hold(
     say: Callable[[str], None],
 ) -> tuple[Unclean, ...]:
     view = journal.view()
-    if view.through.seq == 0:
+    # An empty journal has no book to read, so its page names no position and holds nothing.
+    traded = view.through.seq != 0
+    changed = _changed(starts)
+    if changed is not None:
+        today_run = run_part(mode, today, today)
+        if traded:
+            lines = _book_lines(view, today, sessions)
+        else:
+            lines = [f"Account {account} has no journal entry, so it has never traded"]
+        raise_(MACHINE_CHANGED, _changed_words(deployment, today_run, changed, lines))
+    if not traded:
         say(
             f"{deployment}: account {account} has no journal entry, so this first run holds nothing"
         )
@@ -305,30 +324,20 @@ def _unclean(
 ):
     """Each unclean stop no pause covers yet, newest first.
 
-    A pause covers the boots it names, or the run's own end, and nothing else.
-    A start on another boot reads as a lost machine only while one VM runs the
-    environment. In a group of several VMs every VM has its own boot, so there
-    a machine counts as lost only once the plan's lease has expired, which #210
-    builds before a second supervisor runs.
+    A pause covers the boot names it holds, or the run's own end, and nothing
+    else. Today's run is judged only where its start records could not be read.
     """
     today_run = run_part(mode, today, today)
-    covered, _, made = _covered(view, deployment, today_run)
-    lost = tuple(b for b in starts.other_boots if b not in covered)
-    if starts.plan_stored and not starts.other_boots and not starts.this_boot:
-        # The plan is stored and no start recorded itself, so the record of the start that
-        # stored it was lost, and nothing tells its machine from this one. Each such stop
-        # takes a name of its own, so a pause of one never covers a later one.
-        lost = (f"unrecorded-{made + 1}",)
-    if starts.plan_stored and lost and not starts.this_boot:
-        boots = ", ".join(lost)
+    if starts.plan_stored and starts.unread is not None:
+        _, _, made = _covered(view, deployment, today_run)
         yield _judged(
             storage,
             view,
             deployment,
             today_run,
-            f"the machine running {today_run} was lost: it started on boot {boots}, "
-            "and this start is on another",
-            boots=tuple(sorted(lost)),
+            f"the start records of {today_run} could not be read, so a restart on this "
+            "machine cannot be told from a machine that stopped uncleanly",
+            boots=(starts.unread,),
             count=made + 1,
         )
     opened = view.opened_at
@@ -536,6 +545,45 @@ def who(mode: Mode) -> str:
     return "The operator clears it, after confirming each position at the broker"
 
 
+def _changed(starts: Starts) -> str | None:
+    """How the machine running today's run changed mid-session, or `None` where it did not.
+
+    A start whose own boot has a record is a restart the host supervised, and a
+    start whose records could not be read holds instead, so neither pages here.
+    A start on another boot means a changed machine only while one VM runs the
+    environment. In a group of several VMs every VM has its own boot, so there
+    a machine counts as changed only once the plan's lease has expired, which
+    #210 builds before a second supervisor runs.
+    """
+    if not starts.plan_stored or starts.this_boot or starts.unread is not None:
+        return None
+    if starts.other_boots:
+        return f"it started on boot {', '.join(starts.other_boots)}, and this start is on another"
+    return "its plan is stored and no start record names any machine"
+
+
+def _changed_words(deployment: str, run: str, how: str, lines: Sequence[str]) -> str:
+    """The page that the machine running `run` changed mid-session, which holds nothing.
+
+    The steps come before the list of positions and orders, because the pager
+    cuts a long page from its end.
+    """
+    parts = [
+        f"{deployment}: the machine running {run} changed mid-session: {how}",
+        "No strategy is held. The workers on this machine trade on once it releases them",
+        "Replacing or rebooting the VM emptied monitoring's withheld-ping state. So take the "
+        "four reads in docs/halts-and-drills.md under `What each reason of a withheld ping asks`",
+        "On a replaced VM, a send stage the old VM claimed and never finished reads as alive. "
+        "So that decision stores no send result, and no later decision sends, before the 17:30 "
+        "stop. After a reboot of the same VM, this boot takes over a stage the old boot claimed",
+        "The long-wait page, execution.claim-wait-long, gives the kill switch's pull for a leg "
+        "that may rest unhedged",
+        "Confirm each position and working order at the broker's site",
+        *lines,
+    ]
+    return ". ".join(parts)
+
+
 def _alarm(
     mode: Mode,
     deployment: str,
@@ -545,6 +593,17 @@ def _alarm(
     today: date,
     sessions: SessionTable,
 ) -> str:
+    parts = [
+        f"{deployment}: {unclean.reason}, so {', '.join(strategies)} stays held and sends "
+        "no new order",
+        *_book_lines(view, today, sessions),
+        who(mode),
+    ]
+    return ". ".join(parts)
+
+
+def _book_lines(view: View, today: date, sessions: SessionTable) -> list[str]:
+    """Each open position and each order that has not ended, and when a cancel goes out."""
     # The whole account's, so a contract-suite run's position is named under `suite`.
     book = view.account_book
     positions = [
@@ -578,14 +637,10 @@ def _alarm(
             f"{today.isoformat()} has no session, so nothing trades today, and an order to "
             "cancel goes out at the broker before the next session opens"
         )
-    parts = [
-        f"{deployment}: {unclean.reason}, so {', '.join(strategies)} stays held and sends "
-        "no new order",
+    return [
         f"Open positions: {'; '.join(positions) or 'none'}",
         f"Working orders: {'; '.join(working) or 'none'}",
         f"Orders with a cancel sent and not settled: {'; '.join(pending) or 'none'}",
         f"Orders in doubt, by client order id: {'; '.join(doubtful) or 'none'}",
         cancel,
-        who(mode),
     ]
-    return ". ".join(parts)

@@ -19,8 +19,8 @@ One start runs in this order.
 1. A day the dead-man check expects no ping, a weekend, ends at once, with no
    plan and no release file. A weekday market holiday runs, with a plan of
    ping-only entries and no decision, as `core/plan.py` says.
-2. It reads today's start records, so the hold can tell a lost machine from a
-   restart.
+2. It reads today's start records, so the hold can tell a machine that changed
+   mid-session, which pages, from a restart, which does not.
 3. Outside a backtest it runs the hold after an unclean stop, as `hold` says,
    and alarms on each strategy a halt still holds from before. A hold check
    that cannot finish writes no plan and no release file.
@@ -334,10 +334,13 @@ class Supervisor:
         try:
             starts, count = self._read_starts(run)
         except Exception as error:
-            # The hold cannot tell a lost machine from a restart, so it holds, and a boot
-            # of its own for this start keeps a pause of it from covering any other.
+            # The hold cannot tell a restart from a machine that stopped uncleanly, so it holds,
+            # and a boot name of its own for this start keeps a pause of it from covering any
+            # other.
             unknown = f"unknown-{secrets.token_hex(4)}"
-            starts = Starts(self._plan_may_stand(run), (unknown,), False, self._released_here(run))
+            starts = Starts(
+                self._plan_may_stand(run), (), False, self._released_here(run), unread=unknown
+            )
             self._raise(
                 STARTS_UNREAD,
                 f"{self._deployment}: the start records of {run} could not be read: {_said(error)}",
@@ -381,9 +384,9 @@ class Supervisor:
             )
             self._check(record=True)
         # Recorded only once the hold has finished, so a start that died mid-hold, or whose
-        # hold failed, never makes its restart read as supervised. A machine with no record
-        # of today could be lost unseen, so a start that cannot record itself, and whose boot
-        # has no record yet, releases no worker.
+        # hold failed, never makes its restart read as supervised. Without this boot's record,
+        # a later start could not tell that this machine changed, so a start that cannot record
+        # itself, and whose boot has no record yet, releases no worker.
         recorded = count is not None and self._record_start(run, count, starts.this_boot)
         if not recorded and not starts.this_boot:
             after = (
