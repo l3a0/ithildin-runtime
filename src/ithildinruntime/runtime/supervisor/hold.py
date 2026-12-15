@@ -573,8 +573,9 @@ def _changed_words(deployment: str, run: str, how: str, lines: Sequence[str]) ->
         "No strategy is held. The workers on this machine trade on once it releases them",
         "Replacing or rebooting the VM emptied monitoring's withheld-ping state. So take the "
         "four reads in docs/halts-and-drills.md under `What each reason of a withheld ping asks`",
-        "A send stage the old machine claimed and never finished reads as alive. So that "
-        "decision and every later decision's send wait until the 17:30 stop",
+        "On a replaced VM, a send stage the old VM claimed and never finished reads as alive. "
+        "So that decision stores no send result, and no later decision sends, before the 17:30 "
+        "stop. After a reboot of the same VM, this boot takes over a stage the old boot claimed",
         "The long-wait page, execution.claim-wait-long, gives the kill switch's pull for a leg "
         "that may rest unhedged",
         "Confirm each position and working order at the broker's site",

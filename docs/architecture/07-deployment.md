@@ -1385,7 +1385,7 @@ Three prices come with this.
 | The cluster of three | Keeps at least 66 percent of the group healthy | The refresh replaces one of the three VMs at a time, so two stay up throughout |
 | Slice 1's group of one | Sets a maximum healthy percentage of 200 | The group starts the new VM beside the old one, and terminates the old one only once the new one completes its hook |
 
-Though its new VM starts beside the old one, slice 1's group of one still refreshes only outside sessions on paper and live. On shadow, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window for the refresh, the job that applies the VM starts the refresh right after its apply, whatever the time. On paper the job's window check lets a change to the VM apply only inside the window, after the owner's merge, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says. The price on paper is that an override for an incident during a session replaces paper's VM mid-session. The price on shadow is that a VM change merged during a session replaces shadow's VM mid-session, which costs no money, since shadow holds no broker key. Either way execution on the new VM trades and its supervisor pages that the machine changed, and a decision whose send stage the old VM claimed and had not finished waits on that claim and pages the long wait. Every later decision's send waits behind it until the 17:30 stop, as [Which items hold for slice 1's one VM](#which-items-hold-for-slice-1s-one-vm) says.
+Though its new VM starts beside the old one, slice 1's group of one still refreshes only outside sessions on paper and live. On shadow, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window for the refresh, the job that applies the VM starts the refresh right after its apply, whatever the time. On paper the job's window check lets a change to the VM apply only inside the window, after the owner's merge, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says. The price on paper is that an override for an incident during a session replaces paper's VM mid-session. The price on shadow is that a VM change merged during a session replaces shadow's VM mid-session, which costs no money, since shadow holds no broker key. Either way execution on the new VM trades and its supervisor pages that the machine changed, and a decision whose send stage the old VM claimed and had not finished waits on that claim and pages the long wait. No later decision sends before the 17:30 stop, as [Which items hold for slice 1's one VM](#which-items-hold-for-slice-1s-one-vm) says.
 
 ##### How a new VM proves itself before it serves
 
@@ -1446,7 +1446,7 @@ Monitoring judges CPU against one baseline in every environment, `CPU_BASELINE` 
 
 #### What one VM risks until the cluster
 
-Until load calls for the cluster, losing the VM or its zone stops the environment until the group starts a replacement. The replacement pages that the machine changed and trades on. A send stage the old VM left unfinished waits until the 17:30 stop.
+Until load calls for the cluster, losing the VM or its zone stops the environment until the group starts a replacement. The replacement pages that the machine changed and trades on. A send stage the old VM left unfinished stores no result, and no later decision sends, before the 17:30 stop.
 
 #### What scaling out costs, and what comes past it
 
