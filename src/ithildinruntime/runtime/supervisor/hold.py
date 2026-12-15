@@ -629,8 +629,7 @@ def book_steps(
     cancels a held strategy's working orders until #306's sort lands, so the
     steps give the cancel cutoff, when the closing auction stops taking cancels,
     as the time to cancel by. A page sent at or after the cutoff says it passed
-    and asks for a check that no working order rests into the next session,
-    since the outcome match judges a request on the close only after the close.
+    and asks for a check that no working order rests into the next session.
     On shadow, whose simulated broker has no site, `NO_SITE` stands in for all
     of it, with no time.
     """
