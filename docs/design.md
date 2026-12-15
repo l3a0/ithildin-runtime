@@ -971,7 +971,11 @@ name orders.
    position, and a test pins which kinds carry one. A step that asks for a
    pull names the kill switch entry itself wherever that entry is fixed,
    because the reason that asks for it is often one S3 or the journal did
-   not take, which `ithildin halt explain` cannot print.
+   not take, which `ithildin halt explain` cannot print. Where the entry
+   varies, the step also says to pull with no name when the reason cannot
+   be read at once, and to clear the name that pull prints once the
+   reason's own entry is pulled, or once the reason is read and asks for
+   no pull.
 3. **The command to run first and the row's link** stay as they were.
 4. **The title** names the environment and the kind, without the scope a
    cause adds, because a scope can name an order or an instrument. Two

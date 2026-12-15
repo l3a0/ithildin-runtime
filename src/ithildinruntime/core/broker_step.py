@@ -129,11 +129,13 @@ PULL_ASKED = (
 )
 
 # A kind's fixed step where its reason asks for a pull under an entry that varies on nearly every
-# alarm, so a person who cannot read the reason at once pulls under a name of the command's own.
+# alarm, or that only the halt it carries names, so a person who cannot read the reason at once
+# pulls under a name of the command's own.
 PULL_OWED = (
     f"{PULL_ASKED}. Where the reason cannot be read at once, pull now with "
     "`ithildin switch pull --account <account>`, which prints the name it gives the entry. Once "
-    "the reason's own entry is pulled, clear the printed one with "
+    "the reason's own entry is pulled, or once the reason is read and asks for no pull, clear "
+    "the printed one with "
     f"{clear_step('<account>', '<printed name>')}"
 )
 

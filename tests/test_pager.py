@@ -504,17 +504,16 @@ def test_each_step_keeps_its_urgency_and_the_act_its_reason_asks_for() -> None:
         assert "Where the cutoff has passed, or the day has no session" in kind.step
         assert "rests into the next session" in kind.step
     assert "pull at once with the command it gives" in PULL_ASKED
-    # Only the kinds whose reason asks for a pull under an entry that varies fall back, where the
+    # Only the kinds whose reason asks for a pull under an entry that varies, or that only the
+    # halt a dropped halt carries names, fall back, where the
     # reason cannot be read at once, to a pull with no name, and say how to clear its entry.
     owed = {cause for cause, kind in stepped.items() if PULL_OWED in kind.step}
     assert owed == {"execution.outside-pull", "execution.outside-lost", "loop.halt-dropped"}
     assert "pull now with `ithildin switch pull --account <account>`" in PULL_OWED
     # The printed entry is cleared only once the reason's own entry stands pulled.
     assert (
-        f"Once the reason's own entry is pulled, clear the printed one with {
-            clear_step('<account>', '<printed name>')
-        }"
-        in PULL_OWED
+        "Once the reason's own entry is pulled, or once the reason is read and asks for no pull, "
+        f"clear the printed one with {clear_step('<account>', '<printed name>')}" in PULL_OWED
     )
     assert "pull now" not in PULL_ASKED
 
