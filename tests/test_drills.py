@@ -1022,7 +1022,7 @@ def test_the_restart_cap_drill_pulls_the_switch_on_each_page_that_lets_trading_g
     hosts = []
     for name in ("refused", "unnamed", "unread"):
         (tmp_path / name).mkdir()
-        hosts.append(Host(tmp_path / name))
+        hosts.append(Host(tmp_path / name, "shadow"))
     refused, unnamed, unread = hosts
     assert refused.check(unit, systemd, store=lambda table: Refusing()) == 1
     unnamed.release.unlink()
@@ -1038,7 +1038,11 @@ def test_the_restart_cap_drill_pulls_the_switch_on_each_page_that_lets_trading_g
         ((title, body),) = files.pages
         assert title.endswith(words) and "ithildin switch pull" in body, title
         assert words in section, words
+    assert "within 3 minutes of the stop" in section
     assert "shows no `halt.json` 3 minutes after the stop" in section
+    assert "listing errors twice and the cap's page has not come" in section
+    # Past the cancel cutoff the tool's line asks for another pull, which the drill needs none of.
+    assert "the pull exits with code 4, which here asks for no second pull" in section
     assert "Pull `shadow1`'s kill switch at once" in section
     assert "Then start the supervisor as step 5 says" in section
     # A listing that errors is neither answer, so it neither passes nor fails the drill.
@@ -1073,6 +1077,8 @@ def test_the_restart_cap_drill_runs_once_no_decision_is_left_to_send() -> None:
     assert words in section and "A clear tried sooner is refused and changes nothing" in section
     # The hold the next start stores is released by its own id, and the run's halt has none.
     assert "a run's halt has no id for `ithildin halt clear` to take" in section
+    # The listing names every open halt, and the drill clears only the ones it caused.
+    assert "clear each whose id holds `supervisor-unclean_stop-`" in section
 
 
 def test_the_restart_cap_row_names_shadow_and_the_drill_starts_the_supervisor_again() -> None:
@@ -1098,4 +1104,5 @@ def test_the_restart_cap_row_names_shadow_and_the_drill_starts_the_supervisor_ag
     assert f"{explain} ithildin halt explain --account shadow1`" in section
     # The supervisor started again ends once more after the close, and that page is expected.
     assert f"it ends on code {EXIT_HALTED} and stores no stop" in section
-    assert "That page needs no action." in section
+    # The host titles every exit that stays down alike, so only the status tells them apart.
+    assert f"ended with status {EXIT_HALTED}, it needs no action" in section
