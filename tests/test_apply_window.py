@@ -662,11 +662,14 @@ def test_an_aws_failure_is_unreadable_and_prints_nothing_aws_said() -> None:
 
 # -- where the jobs run it -----------------------------------------------------------
 
-JOBS = [
-    ("apply-shadow", "infra/shadow", "shadow", "shadow"),
-    ("apply-paper", "infra/paper", "paper", "paper"),
-    ("apply-paper-vm", "infra/paper/vm", "paper-vm", "paper"),
+# Every apply job on shadow and paper checks the stores. Only paper's VM job also checks the
+# window, until paper runs the takeover of a send stage an ended VM left unfinished (#788).
+APPLIES = [
+    ("apply-shadow", "infra/shadow", "shadow"),
+    ("apply-paper", "infra/paper", "paper"),
+    ("apply-paper-vm", "infra/paper/vm", "paper-vm"),
 ]
+JOBS = [("apply-paper-vm", "infra/paper/vm", "paper-vm", "paper")]
 
 
 def _steps(job: str) -> list[dict]:
@@ -683,8 +686,46 @@ def _flat(text: str) -> str:
     return " ".join(text.replace("\\\n", " ").split())
 
 
+@pytest.mark.parametrize(("job", "root", "plan"), APPLIES)
+def test_each_apply_job_checks_the_store_after_the_plan_and_before_the_apply(
+    job, root, plan
+) -> None:
+    steps = _steps(job)
+    names = [s.get("name") for s in steps]
+    stores = "Refuse a plan that changes a protected store"
+    assert names.index("Plan") < names.index(stores) < names.index("Apply")
+    show = f'tofu -chdir={root} show -json "$RUNNER_TEMP/{plan}.tfplan"'
+    step = _one(steps, stores)
+    assert _flat(step["run"]) == f"{show} | python3 infra/ci/refuse_store_changes.py"
+    assert "continue-on-error" not in step and "if" not in step
+
+
+def test_no_apply_but_papers_vm_waits_for_the_time_of_day() -> None:
+    # Every job of every workflow, so a window check that came back on another apply fails.
+    waiting = {
+        (path.name, job)
+        for path in WORKFLOW.parent.glob("*.yml")
+        for job, held in yaml.safe_load(path.read_text())["jobs"].items()
+        if any(
+            mark in json.dumps(step)
+            for step in held.get("steps", [])
+            for mark in ("apply_window", "steps.window", "Wait for the next window")
+        )
+    }
+    assert waiting == {("infra.yml", "apply-paper-vm")}
+
+
+@pytest.mark.parametrize("job", ["apply-shadow", "apply-paper"])
+def test_an_apply_that_checks_no_window_still_refuses_a_broken_route(job) -> None:
+    steps = _steps(job)
+    names = [s.get("name") for s in steps]
+    routes = "Refuse a plan that removes or disables a queue, rule, target or queue policy"
+    assert names.index("Plan") < names.index(routes) < names.index("Apply")
+    assert "if" not in _one(steps, routes) and "if" not in _one(steps, "Apply")
+
+
 @pytest.mark.parametrize(("job", "root", "plan", "environment"), JOBS)
-def test_each_apply_job_checks_the_store_and_the_window_after_the_plan_and_again_before_the_apply(
+def test_papers_vm_job_checks_the_store_and_the_window_after_the_plan_and_again_before_the_apply(
     job, root, plan, environment
 ) -> None:
     steps = _steps(job)
@@ -836,8 +877,8 @@ def test_with_no_bound_and_no_override_the_refusal_names_the_next_start() -> Non
 
 
 def _run_window_step(tmp_path: Path, shown: int, checked: int) -> tuple[int, str]:
-    """Run paper's first window check under bash, with tofu and the check stood in for."""
-    step = _one(_steps("apply-paper"), "Check the window between sessions")
+    """Run the first window check of paper's VM job with tofu and the check stood in for."""
+    step = _one(_steps("apply-paper-vm"), "Check the window between sessions")
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     (bin_ / "tofu").write_text(f"#!/bin/bash\necho '{{}}'\nexit {shown}\n")

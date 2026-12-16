@@ -240,7 +240,9 @@ def test_each_apply_job_that_checks_the_window_is_one_it_reads() -> None:
         for job in flow["jobs"].values()
         if any(s.get("name") == "Check the window between sessions" for s in job.get("steps", []))
     }
-    assert checking == dict(retry.JOBS)
+    assert checking == {VM: "paper"}
+    # It also reads the two jobs that checked the window before, for a wait they left.
+    assert checking.items() <= dict(retry.JOBS).items()
 
 
 def test_the_workflow_runs_it_every_hour_on_main_with_a_token_that_may_start_runs() -> None:
