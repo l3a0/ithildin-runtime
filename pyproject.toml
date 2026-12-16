@@ -68,7 +68,7 @@ dev = [
     # which hands tests out one at a time and keeps each `xdist_group` on one
     # worker, so the replication's run is built once. A local run stays serial
     # unless it passes `-n`.
-    "pytest-xdist==3.8.0",
+    "pytest-xdist==3.9.0",
     "ruff>=0.8",
 ]
 
