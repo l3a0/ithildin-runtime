@@ -2340,7 +2340,7 @@ Each component has a restart switch, so an incident's evidence is not restarted 
 | Component | What a crash does |
 | --- | --- |
 | `supervisor`, `data`, `alpha`, `cost`, `risk`, `portfolio`, `monitoring` | The unit ends with 8, stays down and pages. Once no instance of the component runs, which for the supervisor is at once and for every other component is once both its instances are down, this counts as its restart cap reached. The run then halts, and a page of its own names the cap, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says. While the other instance runs, trading goes on |
-| `execution` | The unit restarts, and execution comes up halted. It serves the kill switch and every cancel but a plan's own, sends no new order and pages. Only the owner's restart of it by hand on the VM brings it back trading |
+| `execution` | The unit restarts, and execution comes up halted. It serves the kill switch and every cancel but a plan's own, sends no new order and pages. It stays halted until the owner restarts it by hand on the VM, or until, with its switch back on, it crashes and restarts within its limit |
 | `forwarder` | The unit ends with 8, stays down and pages. A restart whose read of the switch fails refuses too, so one failed read turns the forwarder's next crash into an outage until a person starts it |
 
 A unit's start counts as a restart when systemd restarted it on its own. The morning's start, a boot of the VM inside the session's window, and a start by hand after `systemctl reset-failed`, are not restarts, so they run whatever the switch reads. Execution comes up halted at any start where its switch is absent or cannot be read.

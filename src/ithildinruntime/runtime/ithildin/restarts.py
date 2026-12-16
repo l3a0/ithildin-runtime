@@ -75,9 +75,8 @@ def restart_off(
     _flip(ssm, place, component, "off", f"off: {reason}", say)
     say(
         f"{place.environment}: the restart switch of {component} is off. A crash of it now takes "
-        "no restart, which for a component the order path depends on halts trading once no "
-        "instance of it runs, and "
-        "execution restarts halted. The next session's start still starts it"
+        "no restart, apart from execution's, which restarts halted. The next session's start "
+        "still starts it"
     )
 
 
@@ -86,9 +85,7 @@ def restart_on(
 ) -> None:
     waits = (
         f"Turning it on restarts nothing: a unit of {component} that stayed down while it was "
-        "off waits for the next session's start or the owner's restart by hand on the VM. "
-        "Execution never stays down: it restarts halted until the owner runs `systemctl "
-        "reset-failed` and then `systemctl restart` on its unit"
+        "off waits for the next session's start or the owner's restart by hand on the VM"
     )
     _flip(ssm, place, component, "on", f"on: {reason}. {waits}", say)
     say(f"{place.environment}: the restart switch of {component} is on. {waits}")

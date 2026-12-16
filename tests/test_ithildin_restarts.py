@@ -106,9 +106,7 @@ def test_on_needs_a_reason_and_its_record_says_it_restarts_nothing_naming_the_co
     assert put["Value"] == "on"
     waits = (
         "Turning it on restarts nothing: a unit of risk that stayed down while it was off waits "
-        "for the next session's start or the owner's restart by hand on the VM. Execution never "
-        "stays down: it restarts halted until the owner runs `systemctl reset-failed` and then "
-        "`systemctl restart` on its unit"
+        "for the next session's start or the owner's restart by hand on the VM"
     )
     assert put["Description"] == f"on: fixed. {waits}"
     assert waits in out
@@ -149,3 +147,18 @@ def test_no_account_the_tool_names_is_live() -> None:
     from ithildinruntime.core import ACCOUNTS, Mode
 
     assert all(place.mode is not Mode.LIVE for place in ACCOUNTS.values())
+
+
+@pytest.mark.parametrize("extra", [0, 1, 2, 400])
+def test_a_description_past_parameter_stores_limit_is_cut_to_it(extra: int) -> None:
+    """Parameter Store refuses a description past 1,024 characters, so the write cuts to it."""
+    reason = "x" * (1024 - len("off: ") + extra)
+    ssm = Ssm()
+    code, _, _ = run(
+        ["restart", "off", "--account", "paper1", "--component", "monitoring", "--reason", reason],
+        ssm,
+    )
+    assert code == ithildin.DONE
+    said = ssm.calls[-1][1]["Description"]
+    assert len(said) <= 1024
+    assert said == f"off: {reason}" if extra == 0 else said.endswith("…") and len(said) == 1024

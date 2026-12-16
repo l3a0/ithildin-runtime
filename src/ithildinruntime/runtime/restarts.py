@@ -155,8 +155,9 @@ def start_halt(runner: Runner, *, limit: int = EXECUTION_HALTED_PAST) -> str | N
     if switch == "off" and count > 0:
         return (
             f"its restart switch is off and it restarted {count} times on this boot in this "
-            "session. Turning the switch on restarts nothing, so the owner's restart by hand "
-            "brings it back trading"
+            "session. Turning the switch on restarts nothing, so it stays halted until the owner "
+            "restarts it by hand, or until, with the switch on, it crashes and restarts within "
+            "its limit"
         )
     if count > limit:
         return f"it restarted {count} times on this boot in this session, past its limit of {limit}"

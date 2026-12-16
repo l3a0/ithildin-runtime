@@ -517,10 +517,9 @@ def alarm_text(
         killed += (
             f" A status of {REFUSED} is its restart switch refusing a restart, because the "
             "switch did not read on. Turning the switch on restarts nothing, so the unit waits "
-            "for the next morning's start or the owner's restart by hand on the VM. For a "
-            "component the order path depends on, trading halts only once no instance of it "
-            "runs, and a page of its own saying it reached its restart cap shows that. Without "
-            "that page, its other instance trades on."
+            "for the next morning's start or the owner's restart by hand on the VM. Turn the "
+            "switch back on with `ithildin restart on` first, or the next crash takes no "
+            "restart either."
         )
     why = f" It said: {said}" if said else ""
     again = f"run `systemctl reset-failed {unit}` and start it again."

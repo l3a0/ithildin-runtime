@@ -4745,7 +4745,7 @@ def test_a_flip_between_reads_alarms_once_and_turning_one_on_says_it_restarts_no
         a.cause.startswith(f"supervisor.restart-switch:{DEPLOYMENT}:execution:") for a in alarms
     )
     assert "the restart switch of execution was turned from on to off" in reasons[0]
-    assert "execution restarts halted" in reasons[0]
+    assert "apart from execution's, which restarts halted" in reasons[0]
     assert "the restart switch of execution was turned from off to on" in reasons[1]
     assert "Turning it on restarts nothing" in reasons[1]
     assert "the restart switch of execution was turned from on to off" in reasons[2]
@@ -4805,6 +4805,20 @@ def test_a_read_fault_of_another_kind_alarms_again(world: World) -> None:
     reasons = [a.reason for a in _switch_alarms(world)]
     assert len(reasons) == 2
     assert "EndpointConnectionError" in reasons[0] and "AccessDeniedException" in reasons[1]
+
+
+def test_the_same_read_fault_after_a_good_read_alarms_again(world: World) -> None:
+    switches = Switches()
+    switches.fails = RuntimeError("no answer")
+
+    def weather(w: World) -> None:
+        if w.ticks == 10:
+            switches.fails = None
+        if w.ticks == 20:
+            switches.fails = RuntimeError("no answer")
+
+    _run_beats(world, switches, weather, ticks=30)
+    assert len(_switch_alarms(world)) == 2
 
 
 def test_a_supervisor_handed_no_read_carries_no_positions(world: World) -> None:

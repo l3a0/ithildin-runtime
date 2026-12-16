@@ -1337,14 +1337,11 @@ _POSITIONS = {
 _SWITCH_DOES = {
     "on": (
         "Turning it on restarts nothing: a unit that stayed down while it was off waits for "
-        "the next session's start or the owner's restart by hand on the VM. Execution never "
-        "stays down: it restarts halted until the owner runs `systemctl reset-failed` and then "
-        "`systemctl restart` on its unit"
+        "the next session's start or the owner's restart by hand on the VM"
     ),
     "off": (
-        "A crash of it now takes no restart, which for a component the order path depends on "
-        "halts trading once no instance of it runs, and execution restarts halted. The next "
-        "session's start still starts it"
+        "A crash of it now takes no restart, apart from execution's, which restarts halted. "
+        "The next session's start still starts it"
     ),
     "absent": (
         "Neither does a crash of it take a restart, and execution comes up halted at any "
