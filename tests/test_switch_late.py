@@ -462,29 +462,35 @@ def test_a_journal_that_halts_or_a_check_that_raises_pages(
     (alarm,) = [a for a in world.channel.alarms if a.cause.startswith("monitoring.switch-unread")]
     assert alarm.step == SWITCH_UNREAD.step and "broker's own site" in alarm.step
     assert "no late cancel pages" in alarm.step and "restore monitoring's read" in alarm.step
+    assert "broker's own site each time the switch is pulled" in alarm.step
     if isinstance(error, Halt):
         assert "entry 3 does not chain" in alarm.reason
     else:
-        assert "the kill switch's pulls" in alarm.reason and "RuntimeError" in alarm.reason
+        assert "the kill switch's pulls" in alarm.reason and "RuntimeError: a fault" in alarm.reason
 
 
-def test_a_pager_fault_on_a_late_pull_is_no_unread_page(
+def test_a_fault_paging_one_late_pull_pages_unread_and_stops_no_other(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    world.pull(PULLED)
+    world.pull(PULLED, name="owner")
+    world.pull(PULLED + timedelta(seconds=20), name="risk")
     watch = world.watch()
-
     page = watch._pages.page
+    failed: list[str] = []
 
     def fails(alarm: Alarm, claim: str) -> object:
-        if alarm.cause.startswith("monitoring.switch-late"):
+        if alarm.cause.startswith("monitoring.switch-late") and not failed:
+            failed.append(alarm.reason)
             raise ValueError("a bad claim")
         return page(alarm, claim)
 
     monkeypatch.setattr(watch._pages, "page", fails)
-    ticked(world, watch, PULLED + CANCEL_LIMIT)
-    assert not [a for a in world.channel.alarms if a.cause.startswith("monitoring.switch-")]
-    assert any('"watch": "watch_switch"' in line for line in world.lines)
+    assert ticked(world, watch, PULLED + timedelta(minutes=3)) == [
+        "monitoring.switch-late",
+        "monitoring.switch-unread",
+    ]
+    (unread,) = [a for a in world.channel.alarms if a.cause.startswith("monitoring.switch-unread")]
+    assert "a page of a late pull" in unread.reason and "ValueError: a bad claim" in unread.reason
 
 
 def test_a_watch_handed_no_account_reads_no_pull(world: World) -> None:

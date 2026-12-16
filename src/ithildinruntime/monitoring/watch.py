@@ -43,25 +43,26 @@ seconds from its start through the session, and each tick does seven things.
    listing a tick when nothing is new, and works each deadline out again from
    the journal and the store, so a restarted monitoring, or one on another VM,
    pages at the same moment. Each pull the journal holds standing, under
-   `journal.standing_pulls`, has until `core.switch_deadline`, counted from
-   the pull's stored time or from the run's start where the pull came before
-   it, as one stored overnight does. The run's start is when the store stored
-   its plan, which is stored before any worker starts. A pull stored after the
+   `journal.standing_pulls`, has until `core.switch_deadline`, counted from the
+   pull's stored time or from the run's start where the pull came before it, as
+   one stored overnight does. The run's start is when the store stored its
+   plan, which is stored before any worker starts. A pull stored after the
    run's stop waits for the next run. A `switch_done` that covers the pull,
    under `journal.cancels_done`, ends its deadline, and so does a clear that
    leaves it no longer standing. A run's halt does not pause it, since
    execution serves the kill switch through a halt. Past the deadline it pages
    once, under a claim named by the pull's version, with the step at the
    broker's site. A journal, a plan or a stop it cannot read, or any other
-   fault of the check, pages once an hour, since a check that cannot run starts
-   and ends no deadline. A pull written by hand journals no entry, so this sees
-   none. A pull stored in the second of the run's stop counts in this run. The
-   watch ends with monitoring at the run's stop, so a deadline that falls after
-   it pages at the next run's start plus the limit. The deadline is the one the
-   `ithildin` tool waits for, with two differences: the tool names the broker's
-   site at once for a pull at or past the cutoff, or where the session table
-   cannot say when the cutoff falls, where the watch gives the whole limit, and
-   the tool counts from the pull alone.
+   fault of the check, its page of a late pull included, pages once an hour,
+   since a check that cannot run starts and ends no deadline. A pull written by
+   hand journals no entry, so this sees none. A pull stored in the second of
+   the run's stop counts in this run. The watch ends with monitoring at the
+   run's stop, so a deadline that falls after it pages at the next run's start
+   plus the limit. The deadline is the one the `ithildin` tool waits for, with
+   two differences: the tool names the broker's site at once for a pull at or
+   past the cutoff, or where the session table cannot say when the cutoff
+   falls, where the watch gives the whole limit, and the tool counts from the
+   pull alone.
 
 A tick that raises is caught, so one bad read stops no later tick. A watch
 whose thread has stopped is caught by the next decision, which pages it as
@@ -444,16 +445,31 @@ class Watch:
         except Exception as error:
             # Any fault, not only a store's or a journal's, pages, since a check that raises on
             # every tick would otherwise leave a pull nothing serves with no page at all.
-            said = error.reason if isinstance(error, Halt) else type(error).__name__
-            alarm = SWITCH_UNREAD(
-                f"monitoring could not read or judge {key}: {said}. No pull's deadline starts "
-                "or ends while it stays so, so no page says that a pull's cancels are late",
-                scope=self._account,
-            )
-            hour = now.strftime("%Y%m%dT%HZ")
-            claim = page_claim_key(self._deployment, self._run, f"switch-unread-{hour}")
-            return [self._pages.page(alarm, claim)]
-        return [self._pages.page(alarm, claim) for alarm, claim in late]
+            return [self._unread(now, key, error)]
+        paged = []
+        fault = None
+        for alarm, claim in late:
+            # Each late pull pages on its own, so a fault paging one stops none after it, and
+            # the fault pages SWITCH_UNREAD, whose step names the broker's site.
+            try:
+                paged.append(self._pages.page(alarm, claim))
+            except Exception as error:
+                fault = fault or error
+        if fault is not None:
+            key = f"a page of a late pull of the kill switch of {self._account}"
+            paged.append(self._unread(now, key, fault))
+        return paged
+
+    def _unread(self, now: datetime, key: str, error: Exception) -> Paged:
+        said = error.reason if isinstance(error, Halt) else f"{type(error).__name__}: {error}"
+        alarm = SWITCH_UNREAD(
+            f"monitoring could not read or judge {key}: {said}. While it stays so, a pull "
+            "whose cancels are late may get no page of its own",
+            scope=self._account,
+        )
+        hour = now.strftime("%Y%m%dT%HZ")
+        claim = page_claim_key(self._deployment, self._run, f"switch-unread-{hour}")
+        return self._pages.page(alarm, claim)
 
     def _late_pulls(
         self, view: View, start: datetime, stopped: datetime | None, now: datetime
