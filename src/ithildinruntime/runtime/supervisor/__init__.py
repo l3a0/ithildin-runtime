@@ -1345,7 +1345,8 @@ _SWITCH_DOES = {
     ),
     "absent": (
         "A crash of it takes no restart, apart from execution's, which comes up halted at "
-        "any start. Write the switch back on before the next session's start"
+        "any start. `ithildin restart on` refuses a switch that is absent, so ask the owner to "
+        "apply the environment's bootstrap, which writes it on, before the next session's start"
     ),
     "unread": (
         "A crash of it takes no restart, apart from execution's, which comes up halted at "

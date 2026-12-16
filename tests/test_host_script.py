@@ -1930,6 +1930,14 @@ def test_a_refused_restart_pages_that_turning_the_switch_on_restarts_nothing() -
     assert "A status of 8 is its restart switch refusing a restart" in body
     assert "Turning the switch on restarts nothing" in body
     assert "the next morning's start or the owner's restart by hand on the VM" in body
+    assert "`Turn a container's restarts off` in docs/what-a-person-runs.md" in body
+    # A refusal the unit came back from is no page about the switch.
+    _, body = host.alarm_text(
+        "ithildin-risk@1.service",
+        "paper",
+        {**state, "ActiveState": "active", "SubState": "running", "Result": "success"},
+    )
+    assert "restart switch refusing" not in body
     # Another status says nothing of the switch.
     title, body = host.alarm_text(
         "ithildin-risk@1.service", "paper", {**state, "ExecMainStatus": "6"}

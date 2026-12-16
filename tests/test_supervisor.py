@@ -4716,6 +4716,12 @@ def test_a_switch_found_off_at_the_supervisors_start_alarms_naming_its_component
     assert "the restart switch of execution is off at this supervisor's start" in said
     assert "the restart switch of data is absent from the store at this supervisor's start" in said
     assert "the restart switch of risk is neither on nor off at this supervisor's start" in said
+    # A crash takes no restart, apart from execution's, and an absent switch needs the owner.
+    by = {a.cause.rsplit(":", 1)[1]: a.reason for a in alarms}
+    for component in ("data", "risk"):
+        assert "takes no restart, apart from execution's, which comes up halted" in by[component]
+    assert "ask the owner to apply the environment's bootstrap" in by["data"]
+    assert "Write the switch back on or off" in by["risk"]
     assert all(a.row == RESTART_SWITCH.row for a in alarms)
     # The beat carries each as read.
     assert SwitchPosition("execution", "off") in (_beats(world)[-1].restarts or ())
