@@ -46,8 +46,10 @@
 # names main. So the price is what an attacker who took over this job could stop or hide, and
 # what it could start on main: a workflow it starts or re-runs there reaches AWS under that
 # workflow's own role, environment and checks, such as promote.yml writing paper's pin. The
-# job runs only code checked in on main, with no input. The token lasts until the job ends, so
-# it lives up to `timeout-minutes` below, about five and a half hours, across a shut window.
+# job runs only code checked in on main, and its step reads nothing from the event that started
+# it. The token lasts until the job ends, so it lives up to `timeout-minutes` below, about five
+# and a half hours, and each run hands over to the next, so a chain of runs holds it for the
+# whole shut window, about 13 hours on a weekday.
 
 name: Apply retry
 

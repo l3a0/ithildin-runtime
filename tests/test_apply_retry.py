@@ -123,6 +123,8 @@ class GitHub:
         self.state = "active"
         self.outcome: dict[str, str] = {}
         self.took = 1800
+        # How many seconds of the time of day each call to GitHub takes.
+        self.tick = 0
         self.due: list[tuple[float, int, object]] = []
         self.retries: list[dict] = []
         self.made = itertools.count(1000)
@@ -151,6 +153,7 @@ class GitHub:
 
     def __call__(self, command: list[str]) -> subprocess.CompletedProcess:
         assert command[:2] == ["gh", "api"]
+        self.now += timedelta(seconds=self.tick)
         path = command[-1] if "--method" not in command else command[command.index("--method") + 2]
         if self.fail and self.fail in path:
             return subprocess.CompletedProcess(command, 1, "", "secret detail")
@@ -614,31 +617,53 @@ def test_a_job_that_waits_again_after_its_start_fails_the_run_and_starts_no_more
     # 02:30, while the timers count the window open, so the records and the timers disagree.
     github = GitHub([_run(1)], {1: [_job(PAPER, 1, waited=True)]})
     github.outcome[PAPER] = "waits"
-    code, said = _main(github)
-    assert code == 1 and [name for _, name in github.applied] == [PAPER]
-    assert said.splitlines()[-1] == (
-        "::error::run 1's tofu apply (paper) job still waits for the window after this run "
-        "re-ran it in run 1, so it does not start again. Read that run's log for why"
+    # This run and the next one, from the event or the schedule, read the same records: the
+    # re-run's wait, judged at the time its check ran. Neither starts it again.
+    for _ in range(2):
+        code, said = _main(github)
+        again = next(j for j in github.jobs[1] if j["name"] == PAPER)
+        assert code == 1 and [name for _, name in github.applied] == [PAPER]
+        assert said.splitlines()[-1] == (
+            "::error::run 1's tofu apply (paper) job waited again at 2026-12-09T02:30:00+00:00, "
+            "when the host's timers count the window between sessions open, so the session "
+            "records and the timers disagree and it does not start again. Its own reasons are in "
+            f"its log: {again['html_url']}"
+        )
+
+
+@pytest.mark.parametrize(
+    ("edge", "now"),
+    [
+        # It began at 22:59:45, before the timers open the window at 23:00.
+        (datetime(2026, 12, 8, 22, 59, 45, tzinfo=UTC), OPEN),
+        # It began at 09:59:50 and ended at 10:20, after the window shut, four hours before
+        # Wednesday's 14:00 start.
+        (datetime(2026, 12, 9, 9, 59, 50, tzinfo=UTC), datetime(2026, 12, 9, 23, 30, tzinfo=UTC)),
+    ],
+)
+def test_a_wait_whose_check_ran_across_the_window_s_edge_is_started(
+    edge: datetime, now: datetime
+) -> None:
+    # One end of the check fell in a shut window, so it is a wait the timers called for, and
+    # the retry starts it.
+    github = GitHub([_run(1, attempt=2)], {1: [_job(PAPER, 1, waited=True, checked=edge)]}, now=now)
+    assert _main(github)[0] == 0 and [name for _, name in github.applied] == [PAPER]
+
+
+def test_a_wait_in_a_dispatch_run_whose_check_ran_in_an_open_window_is_not_started() -> None:
+    # A dispatch's first attempt is judged as a re-run is, since a dispatch is a start.
+    waited = _job(VM, 3, waited=True, checked=datetime(2026, 12, 9, 2, 30, tzinfo=UTC))
+    github = GitHub(
+        [_run(3, event="workflow_dispatch")], {3: [waited]}, now=OPEN + timedelta(hours=1)
     )
-    # The next start, from the event or the schedule, knows nothing this run started. It reads
-    # the re-run's wait, judged at the time its check ran, and starts nothing either.
-    again = next(j for j in github.jobs[1] if j["name"] == PAPER)
     code, said = _main(github)
-    assert code == 1 and len(github.applied) == 1
+    assert code == 1 and github.posts == []
     assert said.splitlines()[-1] == (
-        "::error::run 1's tofu apply (paper) job waited again at 2026-12-09T02:30:00+00:00, "
+        "::error::run 3's tofu apply (paper VM) job waited again at 2026-12-09T02:30:00+00:00, "
         "when the host's timers count the window between sessions open, so the session records "
         "and the timers disagree and it does not start again. Its own reasons are in its log: "
-        f"{again['html_url']}"
+        f"{waited['html_url']}"
     )
-
-
-def test_a_wait_whose_check_ran_across_the_window_s_edge_is_started() -> None:
-    # The check began at 22:59:45, before the timers open the window at 23:00, so it is a
-    # wait the timers called for, and the retry starts it.
-    edge = datetime(2026, 12, 8, 22, 59, 45, tzinfo=UTC)
-    github = GitHub([_run(1, attempt=2)], {1: [_job(PAPER, 1, waited=True, checked=edge)]})
-    assert _main(github)[0] == 0 and [name for _, name in github.applied] == [PAPER]
 
 
 def test_a_wait_that_names_no_time_its_check_ran_fails_the_run() -> None:
@@ -709,8 +734,9 @@ def _flow() -> dict:
 
 
 def test_the_hand_over_and_the_job_s_limit_fit_inside_github_s_six_hours() -> None:
-    # Rule 9. The worst run goes just short of the hand-over, waits one check, makes one time
-    # round's reads and a start that settles, then reads again and settles its hand-over.
+    # Rule 9. The worst run goes just short of the hand-over, waits one check, makes a start
+    # that settles, then settles its hand-over, with two calls each just short of their limit.
+    # Slower calls than that end in GitHub's timeout, which marks the job failed.
     (job,) = _flow()["jobs"].values()
     worst = retry.HANDOVER + retry.CHECK_EVERY + 2 * retry.READS + 2 * retry.SETTLE
     assert worst < job["timeout-minutes"] * 60 < 6 * 3600
@@ -836,21 +862,61 @@ def test_a_wait_at_the_second_check_is_judged_by_that_check() -> None:
     assert _main(github)[0] == 0 and [name for _, name in github.applied] == [PAPER]
 
 
-def test_a_dispatch_whose_applies_never_ran_fails_the_run_after_one_start() -> None:
+def test_a_dispatch_whose_applies_never_ran_fails_every_later_run_after_one_start() -> None:
     # Main's head fails its checks, so the dispatched run skips every apply, and run 1's wait
-    # is still the newest. The retry starts it once and then fails, never dispatching again.
+    # is still the newest wait. The retry starts it once, and this run and every later one,
+    # such as the one the dispatched run's own end starts, fail and name the dispatched run.
     skipped = {"name": VM, "conclusion": "skipped", "steps": []}
     github = GitHub(
         [_run(2), _run(1, OLDER)],
         {2: [_job(SHADOW, 2), _job(PAPER, 2), skipped], 1: [_job(VM, 1, waited=True)]},
     )
     github.outcome["dispatch"] = "skipped"
-    code, said = _main(github)
-    assert code == 1 and [name for _, name in github.applied] == ["dispatch"]
-    assert said.splitlines()[-1] == (
-        "::error::run 1's tofu apply (paper VM) job still waits for the window after this run "
-        "dispatched infra.yml for it, so it does not start again. Read that run's log for why"
+    for _ in range(3):
+        code, said = _main(github)
+        assert code == 1 and [name for _, name in github.applied] == ["dispatch"]
+        assert said.splitlines()[-1] == (
+            "::error::run 1's tofu apply (paper VM) job still waits for the window, and run 1000, "
+            "a dispatch of infra.yml after it, skipped that job, so it does not start again. Read "
+            "run 1000's log for why"
+        )
+
+
+def test_a_dispatch_that_skipped_the_job_is_seen_across_a_hand_over() -> None:
+    # The window opens at 23:00 just as the run is due to hand over. The run it hands over to
+    # reads the skipping dispatch from GitHub, so infra.yml is dispatched once in the window.
+    edge = datetime(2026, 12, 8, 23, 0, tzinfo=UTC)
+    github = GitHub(
+        [_run(1, OLDER)], {1: [_job(SHADOW, 1, waited=True)]}, now=edge - timedelta(seconds=17200)
     )
+    github.outcome["dispatch"] = "skipped"
+    codes, said = _chain(github)
+    assert codes == [0, 1] and [name for _, name in github.applied] == ["dispatch"]
+    assert "skipped that job, so it does not start again" in said.splitlines()[-1]
+
+
+def test_a_new_push_s_wait_after_a_start_is_waited_for_like_any_other() -> None:
+    # Shadow's re-run applies at 09:45, and paper then waits, since the window shuts at 10:00.
+    # A merge at 10:40 makes run 2, whose jobs wait on their first attempt. Nothing started
+    # run 2, so the run fails nothing and waits for the next window.
+    github = GitHub(
+        [_run(1)], {1: [_job(SHADOW, 1, waited=True), _job(PAPER, 1, waited=True)]},
+        now=datetime(2026, 12, 9, 9, 45, tzinfo=UTC),
+    )  # fmt: skip
+    newer = "c" * 40
+
+    def merged() -> None:
+        github.head = newer
+        github.runs.insert(0, _run(2, newer))
+        github.jobs[2] = [
+            _job(SHADOW, 2, waited=True, checked=github.now),
+            _job(PAPER, 2, waited=True, checked=github.now),
+        ]
+
+    github.at(datetime(2026, 12, 9, 10, 40, tzinfo=UTC), merged)
+    code, said = _main(github)
+    assert code == 0 and "::error::" not in said and [n for _, n in github.applied] == [SHADOW]
+    assert "run 2's tofu apply (shadow) job waits for the window between sessions" in said
 
 
 def test_a_merge_between_two_starts_leads_the_second_to_the_newer_head() -> None:
@@ -877,6 +943,34 @@ def test_a_hand_over_github_never_shows_fails_the_run() -> None:
     github.stuck = True
     code, said = _main(github)
     assert code == 1 and github.retries == []
+    assert said.splitlines()[-1] == "::error::GitHub showed no run of the start within 120 seconds"
+
+
+def test_a_hand_over_is_not_taken_for_the_dispatch_that_started_this_run() -> None:
+    # This run may itself be a dispatch a hand-over made hours before, which GitHub lists.
+    github = GitHub([_run(2, status="waiting"), _run(1)], {1: [_job(PAPER, 1, waited=True)]})
+    earlier = {"id": 900, "event": "workflow_dispatch", "status": "in_progress",
+               "head_branch": "main", "path": ".github/workflows/apply-retry.yml",
+               "created_at": _stamp(OPEN - timedelta(hours=4))}  # fmt: skip
+    github.retries.append(earlier)
+    github.stuck = True
+    code, said = _main(github)
+    assert code == 1 and github.retries == [earlier]
+    assert said.splitlines()[-1] == "::error::GitHub showed no run of the start within 120 seconds"
+
+
+def test_a_dispatch_made_while_the_round_read_does_not_pass_for_the_new_one() -> None:
+    # Each call to GitHub takes two seconds. A person's dispatch lands three seconds into the
+    # round, before the retry's own, so the retry asks after it and does not count it.
+    github = GitHub(
+        [_run(3, event="workflow_dispatch"), _run(1, OLDER)],
+        {3: [_job(SHADOW, 3)], 1: [_job(VM, 1, waited=True)]},
+    )
+    github.runs[0]["created_at"] = _stamp(OPEN + timedelta(seconds=3))
+    github.tick = 2
+    github.stuck = True
+    code, said = _main(github)
+    assert code == 1 and len(github.posts) == 1
     assert said.splitlines()[-1] == "::error::GitHub showed no run of the start within 120 seconds"
 
 
@@ -924,7 +1018,7 @@ def test_a_read_of_github_that_hangs_fails_the_run() -> None:
     )
 
 
-def test_a_completed_run_s_jobs_are_read_once_while_the_window_is_shut() -> None:
+def test_a_completed_run_s_jobs_are_read_at_most_once_a_run_while_the_window_is_shut() -> None:
     # Paper's VM job last ran in run 1, so each time round looks through every run to find it.
     # Over the 7 hours 20 minutes until the window opens, each run's jobs are read once.
     runs = [_run(ran, OLDER) for ran in range(20, 1, -1)] + [_run(1)]
@@ -937,3 +1031,15 @@ def test_a_completed_run_s_jobs_are_read_once_while_the_window_is_shut() -> None
     # read once more, when the shadow apply's deploy is followed after the start.
     read = {ran: count for ran, count in github.reads.items() if ran < 1000}
     assert len(read) == 20 and read.pop(20) <= 3 and max(read.values()) <= 2
+
+
+def test_each_call_to_github_is_given_its_time_limit(monkeypatch) -> None:
+    given = {}
+
+    def run(command, **options):
+        given.update(options)
+        return subprocess.CompletedProcess(command, 0, "{}", "")
+
+    monkeypatch.setattr(retry.subprocess, "run", run)
+    retry._call(["gh", "api", "x"])
+    assert given["timeout"] == retry.READS

@@ -9,8 +9,10 @@ docs/architecture/07-deployment.md's "What a refused apply does" says.
 
 Every start runs the same loop. Each time round it reads everything again, the runs, the jobs
 still waiting, `main`'s head and the host's timers, and acts on nothing it read before it last
-waited. It stops at the first of these that leaves it nothing to do, and otherwise waits
-`CHECK_EVERY` seconds and goes round again.
+waited. A completed run's jobs are the one exception, since they do not change until a re-run
+makes a new attempt, so they are read once and kept under the run's attempt. It stops at
+the first of these that leaves it nothing to do, and otherwise waits `CHECK_EVERY` seconds
+and goes round again.
 
 1. **No `Infra` run is unfinished.** It reads the newest `RUNS_READ` push and dispatch runs of
    infra.yml on `main`. While any has not finished, such as one still applying, it starts
@@ -20,13 +22,16 @@ waited. It stops at the first of these that leaves it nothing to do, and otherwi
    newest of those runs where the job ran, and the job waits where it ran its
    `Wait for the next window` step in that run's latest attempt. Where none waits, it re-runs
    shadow's deploy as the paragraph below says, and ends.
-3. **No job waits again after a start.** A job this run started that still waits fails the
-   run, whether it waited again or the run that was to apply it never ran it. A wait in a run
-   that a re-run or a dispatch made, by this retry or by a person, whose deciding window check
-   ran while the host's timers count the window open, also fails the run, because the session
-   records and the timers disagree and a start would only wait again. The deciding check is
-   the last of the job's two window checks that ran. A push's first wait is always started.
-   So each job starts at most once in a window.
+3. **No job is started again after a start that came to nothing.** It reads this from
+   GitHub's records alone, so every run of this, and a run after a hand-over, reads the same.
+   A wait in a run that a re-run or a dispatch made, by this retry or by a person, whose
+   deciding window check ran while the host's timers count the window open, fails the run,
+   because the session records and the timers disagree and a start would only wait again. The
+   deciding check is the last of the job's two window checks that ran. A wait older than a
+   dispatch run that skipped the job fails the run too, and names that run, because a start
+   from `main` would skip it again, as it does where `main`'s head fails `tofu fmt` or
+   `tofu validate`. A push's first wait, in a run newer than any such dispatch, is always
+   started.
 4. **The window is open by the host's timers.** It asks infra/ci/apply_window.py's own rule
    whether the window is shut now on each waiting job's environment, with no session record
    read, so a weekday counts as in session from the start timer's firing until half an hour
@@ -59,11 +64,10 @@ The loop reads its clocks and sleeps only through the functions it is given, a t
 an elapsed time, so tests drive the wait and the hand-over. It reads the host's timers and the
 session table from the checkout its job started on, so a merge that changes them reaches the
 loop at its next hand-over, while every apply it starts checks them on `main`'s head. A
-completed run's jobs are read once per run of this and kept under the run's attempt, since a
-re-run makes a new attempt, so a time round costs a few reads of GitHub rather than one per
-run. A read of GitHub that fails or takes longer than `READS` seconds, a timer it cannot read,
-or a start GitHub refuses exits 1, so the job fails. Standard library
-only, so the workflow runs it with the runner's own `python3`.
+call to GitHub that fails or takes longer than `READS` seconds, a timer it cannot read, or a
+start GitHub refuses exits 1, so the job fails. A run of calls each just short of `READS` can
+still outlast the job's `timeout-minutes`, and then GitHub ends the job and marks it failed.
+Standard library only, so the workflow runs it with the runner's own `python3`.
 
 Usage: `python3 infra/ci/apply_retry.py <owner/repo>`, from the repository's root, with a
 token that may re-run and dispatch workflows in `GH_TOKEN`.
@@ -112,11 +116,12 @@ SETTLE_EVERY = 10
 # found within this, well inside the hour a waiting apply has to start in.
 CHECK_EVERY = 600
 # How long, in seconds, the run goes before it hands over to a new run at its next wait, and
-# how long one time round's reads of GitHub and the timers may take. The hand-over, a check,
-# a start and the hand-over's own settle fit inside the job's `timeout-minutes` in
-# apply-retry.yml, which fits inside GitHub's six hours, and a test holds both.
+# how long one call to GitHub may take before the run fails. The hand-over, a check, a start
+# and the hand-over's own settle fit inside the job's `timeout-minutes` in apply-retry.yml,
+# with room for slow calls, and that fits inside GitHub's six hours. A test
+# holds both.
 HANDOVER = 4 * 3600 + 45 * 60
-READS = 600
+READS = 60
 # This workflow, which the run reads to learn whether it is turned on, and dispatches to hand
 # over, and the step of an apply job that runs the window check.
 RETRY = "apply-retry.yml"
@@ -212,16 +217,18 @@ def jobs(call: Call, repo: str, run: Mapping) -> list[Mapping]:
 
 def waiting(
     call: Call, repo: str, newest: Sequence[Mapping], kept: dict | None = None
-) -> dict[str, tuple[Mapping, Mapping]]:
+) -> dict[str, tuple[Mapping, Mapping, Mapping | None]]:
     """Each apply job that waits for the window, with the run and the job that waited.
 
-    `kept` holds the jobs of completed runs already read, under each run's id and attempt. A
-    run that is not completed, or names no attempt, is read every time.
+    The third item is the newest dispatch run, newer than the wait, that skipped the job, or
+    None. `kept` holds the jobs of completed runs already read, under each run's id and
+    attempt. A run that is not completed, or names no attempt, is read every time.
     """
     kept = {} if kept is None else kept
     read: dict[Any, list[Mapping]] = {}
     found = {}
     for name in JOBS:
+        skipped_in = None
         for run in newest:
             if run["id"] not in read:
                 attempt = run.get("run_attempt")
@@ -235,9 +242,15 @@ def waiting(
                         kept[key] = read[run["id"]]
             job = next((j for j in read[run["id"]] if j.get("name") == name), None)
             if job is None or job.get("conclusion") == "skipped":
+                if (
+                    job is not None
+                    and skipped_in is None
+                    and run.get("event") == "workflow_dispatch"
+                ):
+                    skipped_in = run
                 continue
             if wait_for_checks.deferred(job):
-                found[name] = (run, job)
+                found[name] = (run, job, skipped_in)
             break
     return found
 
@@ -390,13 +403,11 @@ def once(
     root: Path,
     out,
     sleep: Callable[[float], None],
-    started: dict[str, str],
     kept: dict,
 ) -> int | None:
     """One time round: an exit code where the run ends, or None to wait and go round again.
 
-    `started` names each job this run has started, with what started it, and `kept` holds the
-    jobs of completed runs already read.
+    `kept` holds the jobs of completed runs already read.
     """
     now = clock()
     newest = runs(call, repo)
@@ -412,13 +423,14 @@ def once(
     if not found:
         print("no apply waits for the window between sessions", file=out)
         return follow_deploy(call, repo, newest, out, sleep)
-    for name, (run, _) in found.items():
+    for name, (run, _, _) in found.items():
         print(f"run {run['id']}'s {name} job waits for the window between sessions", file=out)
-    for name, (run, job) in found.items():
-        if name in started:
+    for name, (run, job, skipped_in) in found.items():
+        if skipped_in is not None:
             print(
-                f"::error::run {run['id']}'s {name} job still waits for the window after this run "
-                f"{started[name]}, so it does not start again. Read that run's log for why",
+                f"::error::run {run['id']}'s {name} job still waits for the window, and run "
+                f"{skipped_in['id']}, a dispatch of {WORKFLOW} after it, skipped that job, so it "
+                f"does not start again. Read run {skipped_in['id']}'s log for why",
                 file=out,
             )
             return 1
@@ -449,9 +461,8 @@ def once(
     if not turned_on(call, repo):
         return off(out)
     if in_head:
-        first, (run, job) = in_head[0]
+        first, (run, job, _) = in_head[0]
         _api(call, "--method", "POST", f"repos/{repo}/actions/jobs/{job['id']}/rerun")
-        started[first] = f"re-ran it in run {run['id']}"
         print(f"re-ran run {run['id']}'s {first} job, whose commit is main's head", file=out)
         settle(call, repo, lambda: unfinished(call, repo, run["id"]), sleep)
         return None
@@ -467,8 +478,6 @@ def once(
         "-f",
         f"inputs[paper_vm]={paper_vm}",
     )
-    for name in found:
-        started[name] = f"dispatched {WORKFLOW} for it"
     print(f"dispatched {WORKFLOW} from main, with paper_vm={paper_vm}", file=out)
     settle(call, repo, lambda: dispatched(call, repo, asked), sleep)
     return None
@@ -511,11 +520,10 @@ def main(
     """The loop. `clock` gives the time of day and `elapsed` a count of seconds that only rises."""
     (repo,) = argv
     begun = elapsed()
-    started: dict[str, str] = {}
     kept: dict = {}
     try:
         while True:
-            ended = once(call, repo, clock, root, out, sleep, started, kept)
+            ended = once(call, repo, clock, root, out, sleep, kept)
             if ended is not None:
                 return ended
             if elapsed() - begun >= HANDOVER:
