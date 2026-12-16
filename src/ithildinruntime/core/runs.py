@@ -56,6 +56,15 @@ and not in a caps blob, so a caps blob that is missing or unreadable cannot
 move them. #513 measures the 2 minutes against Alpaca's own time to confirm a
 cancel.
 
+`switch_deadline` is when a pull of the kill switch must have its cancels done:
+`CANCEL_LIMIT` after it, or the cancel cutoff of its session where that comes
+first. A pull at or past the cutoff has the whole `CANCEL_LIMIT`. The `ithildin`
+tool reads the journal at it, and monitoring pages at it, so for a pull before
+the cutoff the tool's warning and the page come at one moment. The tool names
+the broker's site at once for a pull at or past the cutoff, where monitoring
+gives it the whole limit. #649's alarm on execution's slowest restart reads it
+too.
+
 `day_start` is midnight in New York at the start of a run's day, as a UTC time.
 An order or a cancel by the broker's id planned before it belongs to an earlier
 session, which execution's start looks up and the supervisor gives that start a
@@ -113,6 +122,7 @@ __all__ = [
     "day_start",
     "newest_match",
     "read_start",
+    "switch_deadline",
 ]
 
 RUN_RECORD_FORMAT = 1
@@ -150,6 +160,18 @@ def cancel_deadline(
     of the session of the order's decision, `decision_at`.
     """
     return min(cancel_at + CANCEL_LIMIT, cancel_cutoff(decision_at, sessions))
+
+
+def switch_deadline(at: datetime, sessions: SessionTable | None = None) -> datetime:
+    """When the cancels of a pull counted from `at` must be done.
+
+    It is `CANCEL_LIMIT` after `at`, or the cancel cutoff of the session `at`
+    falls in where that comes first. From the cutoff on it is `CANCEL_LIMIT`
+    after `at`. It halts where the session table cannot say when the cutoff falls.
+    """
+    cutoff = cancel_cutoff(at, sessions)
+    end = at + CANCEL_LIMIT
+    return end if at >= cutoff else min(end, cutoff)
 
 
 def day_start(day: date, sessions: SessionTable | None = None) -> datetime:
