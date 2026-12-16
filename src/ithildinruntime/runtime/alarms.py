@@ -61,9 +61,9 @@ EXECUTION_HALTED = Kind(
     ),
 )
 
-# An execution start that took so long to serve the kill switch that, after the longest restart
-# delay, it passes 75% of a pull's deadline, which `runtime.restarts.slow_start` decides. It asks
-# nothing at the phone, so its row holds the step.
+# An execution start that took, or is still taking, so long to serve the kill switch that, after
+# the longest restart delay, it passes 75% of a pull's deadline, which
+# `runtime.restarts.slow_start` decides. It asks nothing at the phone, so its row holds the step.
 EXECUTION_SLOW_START = Kind(
     "command.execution-slow-start",
     _SUPERVISOR,

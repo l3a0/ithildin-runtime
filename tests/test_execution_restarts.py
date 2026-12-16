@@ -973,3 +973,16 @@ def test_a_recorder_whose_waiting_raises_still_stores_the_record(capsys) -> None
     made.join(5)
     assert stored == [STARTED]
     assert "the wait's alarm on this start failed: OSError" in capsys.readouterr().err
+
+
+def test_a_slow_start_stores_its_record_before_its_alarm(tmp_path, monkeypatch) -> None:
+    worker, store, _waiting = _store_of(tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST))
+
+    def refuses(alarm) -> None:
+        raise OSError("standard error is closed")
+
+    monkeypatch.setattr(worker.alerts, "alarm", refuses)
+    with pytest.raises(OSError):
+        store(STARTED + timedelta(seconds=61))
+    # The alarm failed after the record was stored, so the measurement is kept.
+    assert _start_record(worker).serving_at == STARTED + timedelta(seconds=61)
