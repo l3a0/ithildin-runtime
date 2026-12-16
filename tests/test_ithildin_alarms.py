@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from ithildinruntime.adapters import LogEvent, LogReader, LogsUnread
+from ithildinruntime.adapters import LogEvent, LogReader, LogsUnread, NoProfile
 from ithildinruntime.core import ACCOUNTS, Account, account
 from ithildinruntime.monitoring.alarms import REPORT_HALT
 from ithildinruntime.runtime import ithildin
@@ -228,6 +228,15 @@ def test_a_cut_line_names_a_since_a_rerun_takes_when_its_last_event_is_fresh() -
     assert alarms.since_of(named, now) - alarms.MARGIN == SINCE + dt.timedelta(seconds=125)
 
 
+def test_a_cut_whose_last_event_is_a_second_past_the_start_names_where_to_go_on() -> None:
+    """One second above the one-second case, the rerun goes on from the last event."""
+    found = shown(Fake([event(ALARM, -299, n=1)], cut=True))
+    assert found[-1] == (
+        f"shadow1 stopped after {alarms.LIMIT} events of /ithildin/shadow/host, the last at "
+        '2026-12-15T14:55:01Z. Run it again with --since "2026-12-15 15:00:01" for the rest'
+    )
+
+
 def test_a_cut_listing_of_lines_passed_over_names_only_where_to_go_on() -> None:
     found = shown(Fake([event("ALARMED", 1, n=1), event("ALARMED", 2, n=2)], cut=True))
     assert len(found) == 1 and found[0].startswith("shadow1 stopped after")
@@ -272,6 +281,9 @@ def test_since_reads_utc_to_the_minute_or_second_and_defaults_to_the_lookback() 
     # A cut line names a --since up to the margin past its last event, which a rerun takes.
     assert alarms.since_of("2026-12-16 01:20", now) == now + alarms.MARGIN
     assert alarms.since_of("2000-01-01 00:00", now) == alarms.EARLIEST
+    with pytest.raises(ValueError) as later:
+        alarms.since_of("2026-12-16 01:21", now)
+    assert str(later.value) == "--since '2026-12-16 01:21' is later than now, 2026-12-16 01:15 UTC"
     for bad in ("2026-12-15", "15:40", "2026-12-15T15:40Z", "2026-12-16 01:21", "1999-12-31 23:59"):
         with pytest.raises(ValueError, match="--since"):
             alarms.since_of(bad, now)
@@ -350,6 +362,11 @@ def test_the_reader_calls_filter_log_events_alone() -> None:
             "Sign in again with aws login --profile ithildin-owner and run it again",
         ),
         (
+            "ExpiredToken",
+            True,
+            "Sign in again with aws login --profile ithildin-owner and run it again",
+        ),
+        (
             "UnrecognizedClientException",
             True,
             "Sign in again with aws login --profile ithildin-owner and run it again",
@@ -391,17 +408,20 @@ def run(argv: list[str], fakes: dict[str, Fake]) -> tuple[int, list[str], list[s
 def test_with_no_account_it_reads_every_account_and_a_fault_hides_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The first account's fault, so a loop that stops at a fault shows."""
+    assert list(ACCOUNTS) == ["shadow1", "paper1"]
     monkeypatch.setattr(ithildin, "profile_source", lambda profile: "ithildin-owner")
     refused = LogsUnread("ResourceNotFoundException", refused=True)
     fakes = {
-        "shadow1": Fake([event(ALARM, 41)]),
-        "paper1": Fake([], error=refused, group="/ithildin/paper/host"),
+        "shadow1": Fake([], error=refused),
+        "paper1": Fake([event(ALARM, 41)], group="/ithildin/paper/host"),
     }
     code, out, err = run(["alarm", "explain", "--since", "2026-12-15 15:00"], fakes)
     assert code == ithildin.REFUSED
-    assert out == [READING, SEEN, CLOSING, READING.replace("shadow", "paper")]
+    paper = [line.replace("shadow", "paper") for line in (READING, SEEN, CLOSING)]
+    assert out == [READING, *paper]
     assert err == [
-        "ithildin: paper1: refused: /ithildin/paper/host gave no lines "
+        "ithildin: shadow1: refused: /ithildin/shadow/host gave no lines "
         "(ResourceNotFoundException). The account has no host log group yet, so read the VM's "
         f"journal, as {alarms.FALLBACK} says, and tell the owner"
     ]
@@ -424,6 +444,25 @@ def test_an_expired_login_names_the_profile_to_sign_in_to(monkeypatch: pytest.Mo
     code, _, err = run(["alarm", "explain", "--account", "shadow1"], fakes)
     assert code == ithildin.REFUSED
     assert err[0].endswith("Sign in again with aws login --profile ithildin-owner and run it again")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [lambda profile: None, lambda profile: (_ for _ in ()).throw(NoProfile(profile))],
+    ids=["no source profile", "no profile"],
+)
+def test_the_sign_in_cure_names_the_profile_itself_where_it_has_no_source(
+    source: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ithildin, "profile_source", source)
+    fakes = {"shadow1": Fake([], error=LogsUnread("ExpiredTokenException", refused=True))}
+    code, _, err = run(["alarm", "explain", "--account", "shadow1"], fakes)
+    assert code == ithildin.REFUSED
+    assert err == [
+        "ithildin: shadow1: refused: /ithildin/shadow/host gave no lines "
+        "(ExpiredTokenException). Sign in again with aws login --profile ithildin-shadow and "
+        "run it again"
+    ]
 
 
 def test_a_missing_profile_ends_the_command_with_its_cure(
@@ -528,6 +567,11 @@ def error(code: str, status: int) -> ClientError:
         (error("SomethingNew", 399), False),
         (error("SomethingNew", 500), False),
         (error("ExpiredTokenException", 0), True),
+        (error("AccessDeniedException", 0), True),
+        (error("AccessDenied", 0), True),
+        (error("ResourceNotFoundException", 0), True),
+        (error("UnrecognizedClientException", 0), True),
+        (error("InvalidParameterException", 0), True),
         (error("", 0), False),
         (EndpointConnectionError(endpoint_url="https://logs"), False),
     ],
@@ -543,3 +587,5 @@ def test_the_reader_names_an_error_by_code_and_tells_refused_from_silent(
     else:
         expected = "EndpointConnectionError"
     assert (caught.value.code, str(caught.value)) == (expected, expected)
+    # The AWS error, whose message can name the account, is not kept as the cause.
+    assert caught.value.__cause__ is None and caught.value.__suppress_context__

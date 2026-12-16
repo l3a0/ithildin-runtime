@@ -216,8 +216,8 @@ def unread(name: str, code: str, refused: bool, signed: str) -> str:
 
 
 def _minutes(span: timedelta) -> str:
-    count = int(span.total_seconds() // 60)
-    return f"{count} minute" if count == 1 else f"{count} minutes"
+    """A span of whole minutes in words, as `MARGIN`'s 5 reads."""
+    return f"{int(span.total_seconds() // 60)} minutes"
 
 
 def since_of(text: str | None, now: datetime) -> datetime:
