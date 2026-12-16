@@ -215,7 +215,13 @@ def run(
 
 
 def say(line: str) -> None:
-    print(f"ithildin-provision: {line}", flush=True)
+    """Print one line to the journal, an alarm line as it is and any other after the prefix.
+
+    The forwarder pages only a line that starts `ALARM `, so an alarm line carries no
+    prefix. The host's `provision_said` quotes only prefixed lines in a failed unit's page,
+    so it never quotes an alarm line.
+    """
+    print(line if line.startswith("ALARM ") else f"ithildin-provision: {line}", flush=True)
 
 
 class Failed(Exception):
