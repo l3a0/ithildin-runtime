@@ -958,8 +958,9 @@ quantity, order id, price or account figure. Every page the runtime sends
 passes through one function, `adapters/ntfy.py`'s `page_of`, so the rule
 holds there for every alarm rather than in each of the many reasons that
 name orders. A page that AWS raises, such as the promotion job's, does not
-pass through `page_of`, and carries only fixed text that Terraform writes
-for each alarm.
+pass through `page_of`. It carries the lines Terraform writes for each
+alarm, then the time and the reason CloudWatch gives for the alarm's change
+of state, such as the threshold it crossed or a drill's own words, which name no order or account figure.
 
 1. **What happened** is the alarm's row title in
    [Every alarm and its drill](halts-and-drills.md#every-alarm-and-its-drill),
