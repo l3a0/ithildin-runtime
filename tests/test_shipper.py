@@ -385,7 +385,7 @@ def test_the_shipper_that_ship_runs_prints_each_alarm_so_the_forwarder_pages_it(
         forwarder.handle(entry_of(record))
     ((body, headers),) = pushed
     kind = SHIPPER_SUPPRESSED
-    # The page names the runbook's row and step, and none of the reason's words.
+    # The page names the runbook's row and step, and not the count the reason gives.
     said = f"{kind.row}. {kind.step}" if kind.step else kind.row
     assert body.split("\n")[0] == f"shadow shipper: {said}"
     assert headers["Title"] == f"ithildin shadow: {kind.cause}"

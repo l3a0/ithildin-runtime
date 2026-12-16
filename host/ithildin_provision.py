@@ -1958,7 +1958,8 @@ class Shipper:
     cursor once nothing read is unwritten, reports, and tells systemd's watchdog it is
     alive. So a shipper whose pass stops ends in the watchdog's kill and a restart, which
     pages, and a store that refuses keeps the lines unwritten, the cursor where it was, and the
-    lag growing until it pages, with the store's last refusal in the page.
+    lag growing until it pages, with the store's last refusal in the alarm's reason in the
+    shipper's own journal, which the page leaves out.
     """
 
     def __init__(
