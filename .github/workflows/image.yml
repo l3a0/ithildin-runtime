@@ -42,15 +42,11 @@ jobs:
         with:
           persist-credentials: false
 
-      # `latest-known` installs the newest uv the pinned commit holds a checksum for, and
-      # `require-checksums` fails the step rather than take a checksum from the list the
-      # action fetches at run time. No cache, which a job with unpinned actions could
-      # have saved under the same key.
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: latest-known
-          require-checksums: true
-          enable-cache: false
+      # The uv the Dockerfile builds the image with, copied out of its image, which Docker
+      # checks against the digest that line pins. No cache, which a job whose actions are
+      # pinned only by tag could have saved under the same key.
+      - name: Install uv
+        run: scripts/install_uv.sh "$RUNNER_TEMP/uv"
 
       - name: Build the wheels PyPI has none of
         run: uv run --no-project python scripts/image_wheels.py dist/image

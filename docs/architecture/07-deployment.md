@@ -1044,6 +1044,20 @@ digest that fails.
 #### What else the build pins and keeps out
 
 - Every action is pinned to a full commit hash.
+- Every workflow job that runs uv runs the uv the `Dockerfile` builds with.
+  `scripts/install_uv.sh` reads the `Dockerfile`'s uv line, pulls that image by
+  its digest and copies `uv` out of it. It fails unless the image is built for
+  the runner's own architecture and `uv --version` prints the line's version.
+  So Dependabot's `docker` pull request for uv moves the image and every job
+  together. astral-sh's setup-uv could not hold that pin. A release of it
+  carries checksums only for the uv versions out when it was cut, so a newer uv
+  needs a checksum written into each step by hand.
+  `tests/test_image_workflows.py` fails when a job runs a uv command in a `run`
+  step before the script, or uses an action named for uv. In a job that runs uv,
+  it also fails on a step other than the install that writes `$GITHUB_PATH` in
+  its own command, on a container and on a local action. It reads only the
+  workflow text, so any other route to a second uv ahead of the script's, such
+  as setup-python adding to `PATH`, rests on review.
 - The image's base, `ubuntu:26.04`, and the uv image it installs with are each
   pinned by digest in the `Dockerfile`, and Dependabot's `docker` entry proposes
   each new digest. That entry ignores a new Ubuntu release, such as 26.10,
@@ -1077,7 +1091,7 @@ digest that fails.
   release `.python-version` pins, the release the runner jobs in `ci.yml` run the
   suite on. uv installs it and checks it against the SHA-256 its own release
   carries. The build is the one the Dockerfile's uv picks for arm64, while the
-  runner jobs run the x86_64 build their own uv picks, so the `aws` suite and the
+  runner jobs run the x86_64 build the same uv picks, so the `aws` suite and the
   image check are what run on the image's own interpreter. A patch release moves
   only by a pull request that changes that file, which a person opens when a
   rescan names CPython or a 3.12 security release is announced.

@@ -22,6 +22,7 @@ import importlib.util
 import json
 import os
 import re
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -117,25 +118,190 @@ def test_id_token_reaches_the_test_role_job_and_the_sign_job_alone() -> None:
         assert job["permissions"] == {"contents": "read"}
 
 
-def test_the_wheels_jobs_setup_uv_step_is_pinned_and_takes_only_these_inputs() -> None:
-    """The wheels it builds go into the signed image, so uv comes from the pinned list.
+# The install step, apart from its name, which changes nothing.
+INSTALL_UV = {"run": 'scripts/install_uv.sh "$RUNNER_TEMP/uv"'}
+# A command that starts uv or uvx, at the start of a line or after a shell separator.
+RUNS_UV = re.compile(r"(?:^|[\s;&|(])uvx?\s", flags=re.MULTILINE)
 
-    The job stays green with `require-checksums` removed or misspelled, since GitHub only
-    warns about an input an action does not name, and setup-uv before 10.4.0 ignores
-    `require-checksums`.
+
+def _is_install_uv(step: dict) -> bool:
+    return {k: v for k, v in step.items() if k not in {"name", "id"}} == INSTALL_UV
+
+
+def _jobs_that_run_uv() -> dict[tuple[str, str], list[dict]]:
+    jobs = {}
+    for path in _workflows():
+        for name, job in (yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]).items():
+            steps = job.get("steps") or []
+            if any("setup-uv" in step.get("uses", "") for step in steps) or any(
+                RUNS_UV.search(step.get("run", "")) for step in steps
+            ):
+                jobs[(path.name, name)] = steps
+    return jobs
+
+
+def test_every_job_that_runs_uv_installs_the_dockerfiles_uv_first() -> None:
+    """Every job runs the uv the image is built with, for #777.
+
+    On 2026-12-16 the jobs that build or test one commit ran three uv versions, and so the
+    suite and the image could run different interpreter builds. scripts/install_uv.sh copies
+    uv out of the Dockerfile's digest-pinned uv image, so Dependabot's one pull request for
+    that line moves every job. A job that skips the install, or runs a uv command in a `run`
+    step before it, fails here.
     """
-    job = _load("image.yml")["jobs"]["wheels"]
-    (step,) = [step for step in job["steps"] if "setup-uv" in step.get("uses", "")]
-    # A name changes nothing. `if`, `env` or `continue-on-error` could skip the check.
-    assert set(step) - {"name", "id"} == {"uses", "with"}
-    assert re.fullmatch(r"astral-sh/setup-uv@[0-9a-f]{40}", step["uses"])
-    # Every input is named, so none that supplies another checksum or list, such as
-    # `checksum` or `manifest-file`, can join them here.
-    assert step["with"] == {
-        "version": "latest-known",
-        "require-checksums": True,
-        "enable-cache": False,
+    jobs = _jobs_that_run_uv()
+    # The set is named, so a job that stops matching does not drop out of the check unseen.
+    assert set(jobs) == {
+        ("ci.yml", "test"),
+        ("ci.yml", "replication"),
+        ("ci.yml", "slow-data"),
+        ("image.yml", "wheels"),
+        ("promote.yml", "promote"),
     }
+    for (workflow, name), steps in jobs.items():
+        where = f"{workflow}:{name}"
+        assert not [s for s in steps if "setup-uv" in s.get("uses", "")], where
+        # No `if`, `env` or `continue-on-error` can skip the install or its checks.
+        installs = [i for i, s in enumerate(steps) if _is_install_uv(s)]
+        assert len(installs) == 1, where
+        first_uv = min(i for i, s in enumerate(steps) if RUNS_UV.search(s.get("run", "")))
+        assert installs[0] < first_uv, where
+        checkout = [i for i, s in enumerate(steps) if "actions/checkout@" in s.get("uses", "")]
+        assert checkout and checkout[0] < installs[0], where
+
+
+def test_no_action_named_for_uv_runs_in_any_workflow() -> None:
+    """An action named for uv, such as astral-sh/setup-uv by a tag or a commit, brings its own."""
+    found = [
+        f"{path.name}:{name}: {step['uses']}"
+        for path in _workflows()
+        for name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items()
+        for step in job.get("steps") or []
+        if "uv" in step.get("uses", "").split("@")[0].lower()
+    ]
+    assert found == []
+
+
+def test_nothing_but_the_install_adds_to_path_in_a_job_that_runs_uv() -> None:
+    """A folder added to PATH after the install goes ahead of it, so CI stays green on its uv.
+
+    So in a job that runs uv, no step but the install writes `$GITHUB_PATH` in its own
+    `run` text, the job runs in no container, and no step calls a local action, whose own
+    steps these tests do not read. These tests read only the workflow text, so any other
+    route, such as a remote action like setup-python that adds a folder to PATH, rests on
+    review.
+    """
+    workflows = {
+        path.name: yaml.safe_load(path.read_text(encoding="utf-8")) for path in _workflows()
+    }
+    for (workflow, name), steps in _jobs_that_run_uv().items():
+        where = f"{workflow}:{name}"
+        job = workflows[workflow]["jobs"][name]
+        assert "container" not in job, where
+        for step in steps:
+            if _is_install_uv(step):
+                continue
+            assert "GITHUB_PATH" not in step.get("run", ""), f"{where}: {step}"
+            assert not step.get("uses", "").startswith("./"), f"{where}: {step}"
+
+
+def _fake_docker(tmp_path: Path, arch: str, printed: str) -> tuple[Path, Path]:
+    """A `docker` on PATH that logs its calls and hands out a uv printing `printed`."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    log = tmp_path / "docker.log"
+    docker = bin_dir / "docker"
+    docker.write_text(
+        "#!/usr/bin/env bash\n"
+        f'echo "$*" >> "{log}"\n'
+        'case "$1" in\n'
+        "  pull) ;;\n"
+        f"  image) echo {arch} ;;\n"
+        "  create) echo cid ;;\n"
+        f'  cp) printf \'#!/bin/sh\\necho "{printed}"\\n\' > "$3"; chmod +x "$3" ;;\n'
+        "  rm) ;;\n"
+        "  *) exit 9 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    docker.chmod(0o755)
+    return bin_dir, log
+
+
+def _runner_platform() -> str:
+    return {"x86_64": "linux/amd64", "aarch64": "linux/arm64", "arm64": "linux/arm64"}[
+        os.uname().machine
+    ]
+
+
+def _install_uv(tmp_path: Path, bin_dir: Path, dockerfile: Path) -> subprocess.CompletedProcess:
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    env["GITHUB_PATH"] = str(tmp_path / "github_path")
+    return subprocess.run(
+        ["bash", str(ROOT / "scripts" / "install_uv.sh"), str(tmp_path / "uv"), str(dockerfile)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _dockerfile_uv() -> tuple[str, str]:
+    (line,) = re.findall(
+        r"^FROM (ghcr\.io/astral-sh/uv:(\S+)@sha256:[0-9a-f]{64}) AS uv$",
+        (ROOT / "Dockerfile").read_text(encoding="utf-8"),
+        flags=re.MULTILINE,
+    )
+    return line
+
+
+def test_install_uv_copies_the_dockerfiles_uv_by_its_digest(tmp_path: Path) -> None:
+    ref, version = _dockerfile_uv()
+    bin_dir, log = _fake_docker(tmp_path, _runner_platform(), f"uv {version} (abc 2026-12-11)")
+    result = _install_uv(tmp_path, bin_dir, ROOT / "Dockerfile")
+    assert result.returncode == 0, result.stderr
+    calls = log.read_text(encoding="utf-8").splitlines()
+    assert calls == [
+        f"pull --quiet {ref}",
+        f"image inspect --format {{{{.Os}}}}/{{{{.Architecture}}}} {ref}",
+        f"create {ref} /uv",
+        f"cp cid:/uv {tmp_path / 'uv' / 'uv'}",
+        f"cp cid:/uvx {tmp_path / 'uv' / 'uvx'}",
+        "rm cid",
+    ]
+    assert (tmp_path / "github_path").read_text(encoding="utf-8") == f"{tmp_path / 'uv'}\n"
+
+
+def test_install_uv_refuses_an_image_for_another_architecture(tmp_path: Path) -> None:
+    other = {"linux/amd64": "linux/arm64", "linux/arm64": "linux/amd64"}[_runner_platform()]
+    _, version = _dockerfile_uv()
+    bin_dir, log = _fake_docker(tmp_path, other, f"uv {version}")
+    result = _install_uv(tmp_path, bin_dir, ROOT / "Dockerfile")
+    assert result.returncode != 0
+    assert f"resolved to {other}" in result.stderr
+    assert "create" not in log.read_text(encoding="utf-8")
+    assert not (tmp_path / "github_path").exists()
+
+
+def test_install_uv_refuses_a_uv_that_prints_another_version(tmp_path: Path) -> None:
+    _, version = _dockerfile_uv()
+    bin_dir, _ = _fake_docker(tmp_path, _runner_platform(), f"uv {version}1 (abc 2026-12-11)")
+    result = _install_uv(tmp_path, bin_dir, ROOT / "Dockerfile")
+    assert result.returncode != 0
+    assert f"names uv {version}" in result.stderr
+    assert not (tmp_path / "github_path").exists()
+
+
+@pytest.mark.parametrize("copies", [0, 2])
+def test_install_uv_needs_exactly_one_uv_line(tmp_path: Path, copies: int) -> None:
+    ref, version = _dockerfile_uv()
+    dockerfile = tmp_path / "Dockerfile"
+    dockerfile.write_text(f"FROM {ref} AS uv\n" * copies + "FROM ubuntu AS installed\n")
+    bin_dir, log = _fake_docker(tmp_path, _runner_platform(), f"uv {version}")
+    result = _install_uv(tmp_path, bin_dir, dockerfile)
+    assert result.returncode != 0
+    assert "exactly one line" in result.stderr
+    assert not log.exists()
 
 
 def test_the_image_installs_from_wheels_alone_on_bases_pinned_by_digest() -> None:
