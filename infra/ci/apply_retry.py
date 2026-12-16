@@ -19,7 +19,8 @@ and goes round again.
    nothing and checks again, because the apply jobs take turns in their concurrency groups and
    that run may yet apply.
 2. **A job waits for the window.** For each apply job that checks the window, it takes the
-   newest of those runs where the job ran, and the job waits where it ran its
+   newest of those runs where the job ran, a job skipped or cancelled before it began counting
+   as not run, and the job waits where it ran its
    `Wait for the next window` step in that run's latest attempt. Where none waits, it re-runs
    shadow's deploy as the paragraph below says, and ends.
 3. **No job is started again after a start that came to nothing.** It reads this from
@@ -47,7 +48,7 @@ and goes round again.
    so a run that only shadow's or paper's apply needs leaves paper's VM alone. It dispatches
    nothing where `main`'s head's newest run failed its `tofu fmt` or a `tofu validate` job,
    which every apply needs, because the dispatched run would skip every apply, and it fails
-   and names that run. A check cancelled or timed out fails nothing in `main`, so a dispatch
+   and names that run. A check that was cancelled fails nothing in `main`, so a dispatch
    runs it again. Where any job
    waits in `main`'s head's run, that one goes first. The run it started is then unfinished,
    so the next time round waits for it, and the time after starts the next waiting job.
@@ -256,7 +257,10 @@ def waiting(
     for name in JOBS:
         for run in newest:
             job = next((j for j in jobs_of(call, repo, run, kept) if j.get("name") == name), None)
-            if job is None or job.get("conclusion") == "skipped":
+            # A job its run skipped, or cancelled before it began, never ran there, so an
+            # older run's wait still stands.
+            idle = job is not None and job.get("conclusion") == "cancelled" and not job.get("steps")
+            if job is None or job.get("conclusion") == "skipped" or idle:
                 continue
             if wait_for_checks.deferred(job):
                 found[name] = (run, job)
@@ -314,7 +318,7 @@ def checks_failed(
     """main's head's newest run, where its `tofu fmt` or a `tofu validate` job failed.
 
     Every apply job needs those checks, so a dispatch from main would skip them all. A check
-    that was cancelled or timed out fails nothing in main, and a dispatch runs it again.
+    that was cancelled fails nothing in main, and a dispatch runs it again.
     """
     run = next((r for r in newest if r.get("head_sha") == head), None)
     if run is None:
@@ -475,25 +479,12 @@ def once(
             return 1
         if disagree:
             refused.add(name)
-    # A job refused stops no other: the run starts the rest and fails once none is left.
+    # A refused job stops no re-run of another, and the run fails once none is left.
     found = {name: pair for name, pair in found.items() if name not in refused}
     if not found:
         return 1
-    for environment in sorted({JOBS[name] for name in found}):
-        reasons, faults = shut(environment, now, root)
-        if faults:
-            for fault in faults:
-                print(f"::error::{fault}", file=out)
-            return 1
-        if reasons:
-            print(
-                f"the window between sessions on {environment} is shut by the host's timers, "
-                "so nothing runs again now",
-                file=out,
-            )
-            for reason in reasons:
-                print(reason, file=out)
-            return None
+    # A refused apply and a failed check on main's head read GitHub alone, so the run fails
+    # on them at once rather than at the window's opening.
     head = main_head(call, repo)
     in_head = [(name, pair) for name, pair in found.items() if pair[0].get("head_sha") == head]
     # A dispatch runs shadow's and paper's applies whatever it is for, so a refused one of
@@ -516,6 +507,21 @@ def once(
                 file=out,
             )
             return 1
+    for environment in sorted({JOBS[name] for name in found}):
+        reasons, faults = shut(environment, now, root)
+        if faults:
+            for fault in faults:
+                print(f"::error::{fault}", file=out)
+            return 1
+        if reasons:
+            print(
+                f"the window between sessions on {environment} is shut by the host's timers, "
+                "so nothing runs again now",
+                file=out,
+            )
+            for reason in reasons:
+                print(reason, file=out)
+            return None
     if not turned_on(call, repo):
         return off(out)
     if in_head:
