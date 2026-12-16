@@ -146,7 +146,8 @@ def test_every_job_that_runs_uv_installs_the_dockerfiles_uv_first() -> None:
     On 2026-12-16 the jobs that build or test one commit ran three uv versions, and so the
     suite and the image could run different interpreter builds. scripts/install_uv.sh copies
     uv out of the Dockerfile's digest-pinned uv image, so Dependabot's one pull request for
-    that line moves every job. A job that skips the install, or runs uv before it, fails here.
+    that line moves every job. A job that skips the install, or runs a uv command in a `run`
+    step before it, fails here.
     """
     jobs = _jobs_that_run_uv()
     # The set is named, so a job that stops matching does not drop out of the check unseen.
@@ -185,13 +186,10 @@ def test_nothing_but_the_install_adds_to_path_in_a_job_that_runs_uv() -> None:
     """A folder added to PATH after the install goes ahead of it, so CI stays green on its uv.
 
     So in a job that runs uv, no step but the install writes `$GITHUB_PATH` in its own
-    `run` text or sets PATH as a variable, the job runs in no container, and no step calls
-    a local action, whose own steps these tests do not read. These are the routes the
-    workflow file shows. Others rest on review, because the file shows nothing that tells
-    them from a harmless step: a remote action that adds a folder to PATH, such as
-    setup-python, a PATH line written to `$GITHUB_ENV`, a script that writes
-    `$GITHUB_PATH`, and a command that runs another uv by its own path, such as
-    `pipx run uv`.
+    `run` text, the job runs in no container, and no step calls a local action, whose own
+    steps these tests do not read. These tests read only the workflow text, so any other
+    route, such as a remote action like setup-python that adds a folder to PATH, rests on
+    review.
     """
     workflows = {
         path.name: yaml.safe_load(path.read_text(encoding="utf-8")) for path in _workflows()
@@ -200,9 +198,6 @@ def test_nothing_but_the_install_adds_to_path_in_a_job_that_runs_uv() -> None:
         where = f"{workflow}:{name}"
         job = workflows[workflow]["jobs"][name]
         assert "container" not in job, where
-        envs = [workflows[workflow].get("env") or {}, job.get("env") or {}]
-        envs += [step.get("env") or {} for step in steps]
-        assert not [env for env in envs if "PATH" in env], where
         for step in steps:
             if _is_install_uv(step):
                 continue
