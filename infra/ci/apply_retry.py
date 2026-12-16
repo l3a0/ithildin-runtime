@@ -37,9 +37,9 @@ and goes round again.
    `main`'s head's run, it also dispatches nothing where that head's newest run failed its
    `tofu fmt` or a `tofu validate` job, which every apply needs, because the dispatched run
    would skip every apply, and it fails and names that run. A check that was cancelled fails
-   nothing in `main`, so a dispatch runs it again. Each of these reads GitHub alone, so once
-   nothing else it may start is left, the run fails on it at once, whether the window is open
-   or shut.
+   nothing in `main`, so a dispatch runs it again. Each of these reads GitHub alone, so where
+   every other waiting job is refused too or needs a dispatch that a refusal or a failed check
+   blocks, the run fails on it at once, whether the window is open or shut.
 4. **The window is open by the host's timers.** It asks infra/ci/apply_window.py's own rule
    whether the window is shut now on each waiting job's environment, with no session record
    read, so a weekday counts as in session from the start timer's firing until half an hour
@@ -68,7 +68,7 @@ this one ends, then starts the loop afresh. Before every start and every hand-ov
 whether `apply-retry.yml` is still turned on, and where it is not, it starts nothing, so
 `gh workflow disable` stops a run that is already waiting. Such a run passes even where it
 printed a refusal, unless every other waiting job is refused too or needs a dispatch that a
-refusal or a failed check blocks, when that line fails it.
+refusal or a failed check blocks, when it fails and its last error says why.
 
 The loop reads its clocks and sleeps only through the functions it is given, a time of day and
 an elapsed time, so tests drive the wait and the hand-over. It reads the host's timers and the

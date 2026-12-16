@@ -1225,6 +1225,34 @@ def test_a_turned_off_run_with_only_a_refused_job_left_fails() -> None:
     assert said.splitlines()[-1].startswith("::error::run 1's tofu apply (paper) job waited again")
 
 
+def test_a_turned_off_run_whose_dispatch_a_refusal_blocks_fails() -> None:
+    # Shadow's re-run is refused, and paper's VM job waits in an older run, which only a
+    # dispatch could start. The refusal blocks it, so the run fails though turned off.
+    shadow = _job(SHADOW, 2, waited=True, checked=datetime(2026, 12, 9, 2, 30, tzinfo=UTC))
+    skipped = {"name": VM, "conclusion": "skipped", "steps": []}
+    github = GitHub(
+        [_run(2, attempt=2), _run(1, OLDER)],
+        {2: [shadow, _job(PAPER, 2), skipped], 1: [_job(VM, 1, waited=True)]},
+        head=NEWER, now=OPEN + timedelta(hours=1),
+    )  # fmt: skip
+    github.state = "disabled_manually"
+    code, said = _main(github)
+    assert code == 1 and github.applied == []
+    assert said.splitlines()[-1].startswith("::error::a dispatch of infra.yml would start")
+
+
+def test_a_turned_off_run_whose_dispatch_a_failed_check_blocks_fails() -> None:
+    failed = {"name": "tofu fmt", "conclusion": "failure", "steps": []}
+    skipped = [{"name": name, "conclusion": "skipped", "steps": []} for name in (SHADOW, PAPER, VM)]
+    github = GitHub(
+        [_run(2), _run(1, OLDER)], {2: [*skipped, failed], 1: [_job(VM, 1, waited=True)]}
+    )
+    github.state = "disabled_manually"
+    code, said = _main(github)
+    assert code == 1 and github.applied == []
+    assert "failed its tofu fmt or a tofu validate job" in said.splitlines()[-1]
+
+
 def test_a_turned_off_run_with_another_job_to_start_passes_and_prints_the_refusal() -> None:
     checked = datetime(2026, 12, 9, 2, 30, tzinfo=UTC)
     shadow, paper = _job(SHADOW, 1, waited=True, checked=checked), _job(PAPER, 1, waited=True)
