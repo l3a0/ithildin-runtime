@@ -1047,12 +1047,16 @@ digest that fails.
   as setup-python adding to `PATH`, rests on review.
 - The image's base is Docker's official `ubuntu:26.04`, pulled from Amazon's
   public copy of those images, `public.ecr.aws/docker/library/ubuntu`, which
-  asks for no login. No `Dockerfile` or workflow pulls from Docker Hub, which can
-  refuse GitHub's shared runners and so stop every merge.
-  `tests/test_docker_hub.py` fails when one does, and its docstring says which
-  pulls it cannot see. The digest fixes the bytes, so the registry cannot change
-  what is built. The price is that the build rests on Amazon's public registry,
-  and a digest new on Docker Hub may reach the copy late.
+  asks for no login. The registry that CI's `units` job runs comes from there
+  too, named in `scripts/units_check.py`. No `Dockerfile`, workflow or script
+  pulls from Docker Hub, which refused GitHub's runners on 2026-12-16 and stopped
+  every merge. `tests/test_docker_hub.py` fails when one does, and its docstring
+  says which pulls it cannot see. The digest fixes the bytes, so the registry
+  cannot change what is built. The price is that the build rests on Amazon's
+  public registry, which also limits pulls with no login, to
+  [1 a second and 500 GB a month](https://docs.aws.amazon.com/AmazonECR/latest/public/public-service-quotas.html),
+  and [counts them by address](https://aws.amazon.com/ecr/pricing/). A digest new
+  on Docker Hub may also reach the copy late.
 - That base and the uv image it installs with are each pinned by digest in the
   `Dockerfile`, and Dependabot's `docker` entry proposes each new digest. That
   entry ignores a new Ubuntu release, such as 26.10, because the base follows the

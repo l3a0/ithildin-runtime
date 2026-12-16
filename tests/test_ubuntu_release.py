@@ -10,7 +10,8 @@ So .ubuntu-version names the release once, and these cases hold the rest to it.
 
 1. The file names one release that `scripts/image_check.py` knows the systemd major of.
    The image check itself reads the file in `.github/workflows/image.yml`.
-2. The `runtime` stage's base in `Dockerfile` is that release, pinned by digest.
+2. The `runtime` stage's base in `Dockerfile` is that release, from Amazon's public copy,
+   pinned by digest.
 3. Every job this repository's workflow files define runs on that release's runner, x86
    or arm64, and in no container, so a move of a runner is a change a pull request
    shows, never GitHub's choice. A workflow called from another repository picks its own
@@ -189,6 +190,9 @@ def test_prose_naming_another_release_or_systemd_fails() -> None:
     [
         # PR #339's base.
         (f"FROM {BASE}:26.04@sha256:" + "a" * 64 + " AS runtime", f"not {BASE}:24.04"),
+        # The release and a digest, from another registry.
+        ("FROM ubuntu:24.04@sha256:" + "a" * 64 + " AS runtime", f"not {BASE}:24.04"),
+        ("FROM ghcr.io/x/ubuntu:24.04@sha256:" + "a" * 64 + " AS runtime", f"not {BASE}:24.04"),
         (f"FROM {BASE}:24.04 AS runtime", f"not {BASE}:24.04 by digest"),
         (f"FROM {BASE}:24.04@sha256:" + "a" * 63 + " AS runtime", "by digest"),
         (f"FROM {BASE}:24.04.1@sha256:" + "a" * 64 + " AS runtime", f"not {BASE}:24.04"),
