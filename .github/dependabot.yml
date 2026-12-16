@@ -76,8 +76,10 @@ updates:
     # are listed. Its digest updates run apart from this filter. A move to another
     # release is the owner's ruling, as the one to 26.04 was:
     # https://github.com/l3a0/ithildin-runtime/issues/202#issuecomment-7324345906
+    # Dependabot names an image by its path without the registry, so this entry is the
+    # base's path in the Dockerfile, and an entry for `ubuntu` alone would not match it.
     ignore:
-      - dependency-name: ubuntu
+      - dependency-name: docker/library/ubuntu
         update-types:
           - version-update:semver-major
           - version-update:semver-minor

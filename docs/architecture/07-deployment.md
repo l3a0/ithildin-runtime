@@ -1045,10 +1045,18 @@ digest that fails.
   its own command, on a container and on a local action. It reads only the
   workflow text, so any other route to a second uv ahead of the script's, such
   as setup-python adding to `PATH`, rests on review.
-- The image's base, `ubuntu:26.04`, and the uv image it installs with are each
-  pinned by digest in the `Dockerfile`, and Dependabot's `docker` entry proposes
-  each new digest. That entry ignores a new Ubuntu release, such as 26.10,
-  because the base follows the VM's release. `.github/workflows/rescan.yml` rescans the image `main`'s head
+- The image's base is Docker's official `ubuntu:26.04`, pulled from Amazon's
+  public copy of those images, `public.ecr.aws/docker/library/ubuntu`, which
+  asks for no login. No `Dockerfile` or workflow pulls from Docker Hub, which can
+  refuse GitHub's shared runners and so stop every merge.
+  `tests/test_docker_hub.py` fails when one does, and its docstring says which
+  pulls it cannot see. The digest fixes the bytes, so the registry cannot change
+  what is built. The price is that the build rests on Amazon's public registry,
+  and a digest new on Docker Hub may reach the copy late.
+- That base and the uv image it installs with are each pinned by digest in the
+  `Dockerfile`, and Dependabot's `docker` entry proposes each new digest. That
+  entry ignores a new Ubuntu release, such as 26.10, because the base follows the
+  VM's release. `.github/workflows/rescan.yml` rescans the image `main`'s head
   published with grype, every day, so a run GitHub drops is followed by another within a day, and
   fails on a hole rated high or critical that a fixed version exists for. It
   checks the image's attestation names `sign.yml` on `main` and scans by that

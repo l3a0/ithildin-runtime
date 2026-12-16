@@ -44,6 +44,8 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 # build board's runs on `ubuntu-latest`, builds a page from GitHub's API and reads no
 # image and no journal.
 OUTSIDE_CALLS = {("board.yml", "board")}
+# Amazon's public copy of Docker's official Ubuntu image, which asks for no login (#792).
+BASE = "public.ecr.aws/docker/library/ubuntu"
 # The prose that names the release or its runner, which a move changes by hand.
 PROSE = ("Dockerfile", ".github/workflows/image.yml", "docs/architecture/07-deployment.md")
 # A release named after `ubuntu-`, `ubuntu:` or "Ubuntu ", as `ubuntu-26.04-arm`,
@@ -71,7 +73,7 @@ def _systemd() -> dict[str, int]:
 
 
 def base_problems(dockerfile: str, release: str) -> list[str]:
-    """Each way the `runtime` stage's base differs from `ubuntu:<release>@sha256:<digest>`."""
+    """Each way the `runtime` stage's base differs from `<BASE>:<release>@sha256:<digest>`."""
     stages = re.findall(r"^FROM\s+(\S+)\s+AS\s+runtime\s*$", dockerfile, re.MULTILINE)
     if len(stages) != 1:
         return [f"Dockerfile has {len(stages)} `runtime` stages"]
@@ -84,8 +86,10 @@ def base_problems(dockerfile: str, release: str) -> list[str]:
     while stages[0] in named and stages[0] not in seen:
         seen.add(stages[0])
         stages[0] = named[stages[0]]
-    if not re.fullmatch(rf"ubuntu:{re.escape(release)}@sha256:[0-9a-f]{{64}}", stages[0]):
-        return [f"the runtime stage's base is {stages[0]}, not ubuntu:{release} by digest"]
+    if not re.fullmatch(
+        rf"{re.escape(BASE)}:{re.escape(release)}@sha256:[0-9a-f]{{64}}", stages[0]
+    ):
+        return [f"the runtime stage's base is {stages[0]}, not {BASE}:{release} by digest"]
     return []
 
 
@@ -184,18 +188,18 @@ def test_prose_naming_another_release_or_systemd_fails() -> None:
     ("line", "said"),
     [
         # PR #339's base.
-        ("FROM ubuntu:26.04@sha256:" + "a" * 64 + " AS runtime", "not ubuntu:24.04"),
-        ("FROM ubuntu:24.04 AS runtime", "not ubuntu:24.04 by digest"),
-        ("FROM ubuntu:24.04@sha256:" + "a" * 63 + " AS runtime", "by digest"),
-        ("FROM ubuntu:24.04.1@sha256:" + "a" * 64 + " AS runtime", "not ubuntu:24.04"),
-        ("FROM ubuntu:24.04@sha256:" + "a" * 64 + " AS base", "0 `runtime` stages"),
+        (f"FROM {BASE}:26.04@sha256:" + "a" * 64 + " AS runtime", f"not {BASE}:24.04"),
+        (f"FROM {BASE}:24.04 AS runtime", f"not {BASE}:24.04 by digest"),
+        (f"FROM {BASE}:24.04@sha256:" + "a" * 63 + " AS runtime", "by digest"),
+        (f"FROM {BASE}:24.04.1@sha256:" + "a" * 64 + " AS runtime", f"not {BASE}:24.04"),
+        (f"FROM {BASE}:24.04@sha256:" + "a" * 64 + " AS base", "0 `runtime` stages"),
         (
-            "FROM ubuntu:24.04@sha256:" + "a" * 64 + " AS runtime\n"
-            "FROM ubuntu:26.04@sha256:" + "a" * 64 + " AS runtime",
+            f"FROM {BASE}:24.04@sha256:" + "a" * 64 + " AS runtime\n"
+            f"FROM {BASE}:26.04@sha256:" + "a" * 64 + " AS runtime",
             "2 `runtime` stages",
         ),
-        ("FROM ubuntu:24x04@sha256:" + "a" * 64 + " AS runtime", "not ubuntu:24.04"),
-        ("FROM ubuntu:24.04@sha256:" + "a" * 65 + " AS runtime", "by digest"),
+        (f"FROM {BASE}:24x04@sha256:" + "a" * 64 + " AS runtime", f"not {BASE}:24.04"),
+        (f"FROM {BASE}:24.04@sha256:" + "a" * 65 + " AS runtime", "by digest"),
     ],
 )
 def test_a_base_of_another_release_or_without_a_digest_fails(line, said) -> None:
@@ -204,16 +208,16 @@ def test_a_base_of_another_release_or_without_a_digest_fails(line, said) -> None
 
 
 def test_a_base_of_the_release_by_digest_passes() -> None:
-    line = "FROM ubuntu:24.04@sha256:" + "0" * 64 + " AS runtime"
+    line = f"FROM {BASE}:24.04@sha256:" + "0" * 64 + " AS runtime"
     assert base_problems(f"{line}\nFROM runtime AS test\n", "24.04") == []
 
 
 def test_a_runtime_built_on_an_earlier_stage_takes_that_stages_base() -> None:
-    line = "FROM ubuntu:{}@sha256:" + "0" * 64 + " AS installed\nFROM installed AS layer\n"
+    line = f"FROM {BASE}:{{}}@sha256:" + "0" * 64 + " AS installed\nFROM installed AS layer\n"
     tail = "FROM installed AS runtime\nFROM runtime AS test\n"
     assert base_problems(line.format("24.04") + tail, "24.04") == []
     (found,) = base_problems(line.format("26.04") + tail, "24.04")
-    assert "not ubuntu:24.04" in found
+    assert f"not {BASE}:24.04" in found
 
 
 @pytest.mark.parametrize(
