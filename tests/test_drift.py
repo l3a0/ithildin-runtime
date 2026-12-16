@@ -1048,6 +1048,8 @@ def test_a_run_cancelled_before_its_job_began_is_passed_over_but_not_one_cancell
     assert held(idle) == {"paper-vm"}
     began = _job("tofu apply (paper VM)", NOW, wait=False, conclusion="cancelled")
     assert held(began) == set()
+    failed = {**_job("tofu apply (paper VM)", NOW, conclusion="failure"), "steps": []}
+    assert held(failed) == set()
 
 
 def test_a_pull_request_run_never_holds_a_root_back() -> None:

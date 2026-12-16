@@ -65,9 +65,10 @@ A hosted job runs at most six hours, and a weekday's window can be shut for 13. 
 run has gone `HANDOVER` seconds, it dispatches `apply-retry.yml` from `main` at its next wait,
 in place of waiting, and ends. The new run waits in the `apply-retry` concurrency group until
 this one ends, then starts the loop afresh. Before every start and every hand-over it reads
-whether `apply-retry.yml` is still turned on, and where it is not, it starts nothing and
-passes, so `gh workflow disable` stops a run that is already waiting. A run that holds a
-refused job, or read a failed check on `main`'s head, still fails with that line.
+whether `apply-retry.yml` is still turned on, and where it is not, it starts nothing, so
+`gh workflow disable` stops a run that is already waiting. Such a run passes even where it
+printed a refusal, unless nothing else it may start is left, when the refusal or a failed
+check fails it.
 
 The loop reads its clocks and sleeps only through the functions it is given, a time of day and
 an elapsed time, so tests drive the wait and the hand-over. It reads the host's timers and the

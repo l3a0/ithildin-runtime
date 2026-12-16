@@ -9,7 +9,8 @@ write only its own report and its two metrics. A run does five things.
    for approval or not yet started included. A difference in such a root is the apply's own
    work, so it is reported in the account and pages no one. No workflow applies a bootstrap
    or a bucket root, so a run of `infra.yml` never holds back a difference in one. A root
-   whose newest apply job in a finished run ended on `Wait for the next window` has its
+   whose newest apply job that ran in a finished run, as `waits` reads it, ended on
+   `Wait for the next window` has its
    changes held back the same way for `WAIT_HOLD` after it waited, since
    infra/ci/apply_retry.py runs it again in the window. A stale lock or a VM off its
    version still pages there, because a job that waited took no lock and rolled nothing
@@ -299,7 +300,7 @@ def applying(environment: str, call: Run = run) -> set[str]:
 
 
 def waited(environment: str, call: Run = run, now: datetime | None = None) -> set[str]:
-    """The environment's roots whose newest apply job waited for the window, within the hold.
+    """The environment's roots whose newest apply job, as `waits` reads it, waited, within the hold.
 
     A job that ended on `WAIT_STEP` less than `WAIT_HOLD` ago holds its root's changes back,
     as an apply in flight does.

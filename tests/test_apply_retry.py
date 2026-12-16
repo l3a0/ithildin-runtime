@@ -1225,6 +1225,17 @@ def test_a_turned_off_run_that_holds_a_refused_job_still_fails() -> None:
     assert said.splitlines()[-1].startswith("::error::run 1's tofu apply (paper) job waited again")
 
 
+def test_a_turned_off_run_with_another_job_to_start_passes_and_prints_the_refusal() -> None:
+    checked = datetime(2026, 12, 9, 2, 30, tzinfo=UTC)
+    shadow, paper = _job(SHADOW, 1, waited=True, checked=checked), _job(PAPER, 1, waited=True)
+    github = GitHub([_run(1, attempt=2)], {1: [shadow, paper]}, now=OPEN + timedelta(hours=1))
+    github.first[1] = [{**shadow, "started_at": _stamp(MADE)}, paper]
+    github.state = "disabled_manually"
+    code, said = _main(github)
+    assert code == 0 and github.applied == []
+    assert "::error::run 1's tofu apply (shadow) job waited again" in said
+
+
 def test_a_failed_check_on_main_s_head_fails_the_run_while_the_window_is_shut() -> None:
     failed = {"name": "tofu fmt", "conclusion": "failure", "steps": []}
     skipped = [{"name": name, "conclusion": "skipped", "steps": []} for name in (SHADOW, PAPER, VM)]
