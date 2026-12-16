@@ -28,8 +28,8 @@ pages none of it.
    A unit that restarts, or whose state could not be read, pages once and again
    each `REPEAT` while it goes on, and any change of outcome pages at once. A
    provisioning step's page carries the last line host/ithildin_provision.py
-   wrote, which says why, and the credential writer, whose timer runs it again,
-   is held as a restart is. So a
+   wrote after its prefix, which says why and is never an alarm line, and the
+   credential writer, whose timer runs it again, is held as a restart is. So a
    crash loop cannot spend the push server's daily limit while each read of its
    state gets the same answer, and pages on each switch where systemd answers only
    some reads. A unit that stays down or reached its limit pages each time. It
