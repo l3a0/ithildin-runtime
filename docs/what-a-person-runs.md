@@ -775,6 +775,7 @@ The halt names each setting that differs by name, and the key of the stored `set
 - **The broker answered no configuration, or a whitelist that is not a list.** Treat it as a difference. The decision halts and recover holds the account, so read the stored read by the steps above before clearing the hold.
 - **The settings or the whitelist read was refused, or its page was not JSON.** The read is what failed, so the decision halts and holds nothing. The halt ends with `ConfigurationRefused` or `WhitelistRefused`, which says which request Alpaca refused. On paper, a `WhitelistRefused` is answered by [Leave paper's whitelist unread](#leave-papers-whitelist-unread). On live it halts until Alpaca answers the request. A `ConfigurationRefused` has no setting that skips it, so it goes to the owner on an issue. Any other ending, such as `Unreadable`, `RateLimited` or `ServerFailed`, means the read failed rather than was refused, so read the next decision, and take it to an issue where it repeats.
 - **The caps' `broker_account` section cannot be read.** The halt names the field at fault. The decision halts and holds nothing, so correct the section as steps 2 to 4 above write it, and the next decision reads it.
+- **The caps were rewritten while two instances ran one decision.** The halt says `caps.json` came from another caps blob than the one the attempt judged by, and recover holds the account. The two reads may differ, so follow the bullet on settings that changed between two attempts, then clear the hold.
 - **The whitelist was not read.** The stored read has no whitelist, and the caps now say it is read. The caps changed between two attempts at one decision, so read them back with `aws s3 cp`, then clear the hold.
 
 ##### Leave paper's whitelist unread
@@ -789,14 +790,14 @@ Write the field at any time, a session included. A release from before the field
    (umask 077 && aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/accounts/paper1/caps.json ~/.config/ithildin-runtime/caps-paper1.json && jq '.whitelist_read = false' ~/.config/ithildin-runtime/caps-paper1.json > ~/.config/ithildin-runtime/caps-paper1-new.json) && uv run python -c 'import sys; from pathlib import Path; from ithildinruntime.core.limits import parse_account_pins, parse_caps, parse_whitelist_read; d = Path(sys.argv[1]).expanduser().read_bytes(); parse_caps(d, "paper1"); parse_account_pins(d, "paper1"); print(parse_whitelist_read(d, "paper1"))' ~/.config/ithildin-runtime/caps-paper1-new.json
    ```
 
-2. **Write them**, only where step 1 printed `False`, and read them back. `cmp` prints nothing where the copy matches. Where either command fails or `cmp` prints anything, run both again. Where it still does, put the first copy back with the same `put-object` and `--body ~/.config/ithildin-runtime/caps-paper1.json`, and keep both copies until a read back matches one of them.
+2. **Write them**, only where step 1 printed `False`, and read them back. `cmp` prints nothing where the copy matches. Where either command fails or `cmp` prints anything, run both again. Where it still does, put the first copy back with the same `put-object` and `--body ~/.config/ithildin-runtime/caps-paper1.json`, and read back with `cmp - ~/.config/ithildin-runtime/caps-paper1.json`. Once that matches, the field is not written, so do step 3 and start again at step 1 another time.
 
    ```bash
    aws s3api put-object --profile ithildin-paper --region us-east-1 --bucket ithildin-runtime-paper --key accounts/paper1/caps.json --body ~/.config/ithildin-runtime/caps-paper1-new.json
    aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/accounts/paper1/caps.json - | cmp - ~/.config/ithildin-runtime/caps-paper1-new.json
    ```
 
-3. **Delete both copies** once a read back matches, or where step 1 stopped and nothing was written, with `rm -f ~/.config/ithildin-runtime/caps-paper1.json ~/.config/ithildin-runtime/caps-paper1-new.json`.
+3. **Delete both copies** once either read back matches, or where step 1 stopped and nothing was written, with `rm -f ~/.config/ithildin-runtime/caps-paper1.json ~/.config/ithildin-runtime/caps-paper1-new.json`.
 4. **Read the first decision of the next session** with `uv run --locked --extra ithildin ithildin status --account paper1`, after 10:00 New York time, at the `execution/recover` line of that day's run. No such line proves nothing yet. What its halt says decides the next step.
    - No halt means the whitelist was the request Alpaca refused.
    - A halt that says `the broker's settings failed with Refused` comes from a release from before the field, so read the next session's.

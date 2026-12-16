@@ -52,6 +52,8 @@ step` says why each comes where it does.
 A second attempt at one decision reads the broker again, and goes on from the
 first attempt's capture and from each file it stored. So the owner can rewrite the
 caps and the journal can grow between two attempts, and both end in the same files.
+An attempt that finds caps another instance stored from a later blob, after it read
+its own, halts and holds the account.
 Where the account itself moved between the two reads, the attempt halts.
 
 What a person reads shows a broker's order or fill id where it is one the journal
@@ -294,7 +296,7 @@ class RecoverStage:
 
         # Read ahead of the first file kept, since a stage reads nothing after it writes.
         copied = self._session_value(decision, book, view, snapshot, at)
-        caps = self._caps(decision, stored, blob)
+        caps = self._caps(decision, stored, blob, at, report)
         return (caps, *self._files(decision, book, view, snapshot, at, copied))
 
     def _data_held(self, at: datetime, report: Callable[[], None]) -> str:
@@ -498,11 +500,15 @@ class RecoverStage:
         decision: StageDecision,
         stored: Own[HardCaps] | None,
         blob: tuple[BlobRef, bytes] | None,
+        at: datetime,
+        report: Callable[[], None],
     ) -> BlobRef:
         """The stored caps file, whose header names the owner's blob it was parsed from.
 
         `stored` is the file an earlier attempt stored, and `blob` the owner's
-        blob this attempt read, each read before the account check.
+        blob this attempt read, each read before the account check. Caps that
+        did not judge this attempt's settings hold the account, since the other
+        instance's result may stand, and this attempt's halt with it lost.
         """
         key = caps_key(self._account.alias)
         if stored is None:
@@ -515,11 +521,12 @@ class RecoverStage:
             raise Halt(f"{stored.ref.key} does not name {key}, which its caps came from")
         if blob is not None and sha256 != blob[0].sha256:
             # Another instance stored the file while this one asked the broker, after a rewrite.
-            raise Halt(
+            why = (
                 f"{stored.ref.key} came from another caps blob than the one this attempt judged "
                 "the account's settings by, so the caps were rewritten while two instances ran "
                 "this decision"
             )
+            raise Halt(f"{why}{self._account.hold(ACCOUNT_SETTINGS, at, why, report)}")
         # The blob the stored file came from, whatever this attempt read.
         decision.names(BlobRef(key, sha256))
         return stored.ref

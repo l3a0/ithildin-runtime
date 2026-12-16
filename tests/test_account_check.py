@@ -455,8 +455,8 @@ def test_caps_rewritten_while_the_broker_answers_judge_nothing_and_are_not_named
 
 
 def test_caps_another_instance_stored_from_a_rewritten_blob_halt_this_attempt() -> None:
-    """Two instances overlap while the owner narrows the pins, so no decision goes on caps that
-    did not judge its settings."""
+    """Two instances overlap while the owner narrows the pins. The other's result may stand, so
+    this attempt holds the account, and no order goes out on settings the stored caps refuse."""
     made = pinned(ready(), PINS | {"crypto_status": ["ACTIVE", "INACTIVE"]})
     other = Other(made)
     seen: list[object] = []
@@ -477,6 +477,8 @@ def test_caps_another_instance_stored_from_a_rewritten_blob_halt_this_attempt() 
     assert seen[0] is not None and seen[0].halt is None, seen[0]
     assert result.halt is not None
     assert "came from another caps blob than the one this attempt judged" in result.halt.reason
+    assert "ACTIVE" not in result.halt.reason
+    assert ACCOUNT_SETTINGS in json.dumps([r["body"] for r in made.rows()])
 
 
 @pytest.mark.parametrize(
