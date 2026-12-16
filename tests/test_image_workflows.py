@@ -118,9 +118,18 @@ def test_id_token_reaches_the_test_role_job_and_the_sign_job_alone() -> None:
         assert job["permissions"] == {"contents": "read"}
 
 
-INSTALL_UV = {"name": "Install uv", "run": 'scripts/install_uv.sh "$RUNNER_TEMP/uv"'}
+# The install step, apart from its name, which changes nothing.
+INSTALL_UV = {"run": 'scripts/install_uv.sh "$RUNNER_TEMP/uv"'}
 # A command that starts uv or uvx, at the start of a line or after a shell separator.
 RUNS_UV = re.compile(r"(?:^|[\s;&|(])uvx?\s", flags=re.MULTILINE)
+# Another way to put a uv on PATH: an action whose name holds uv, or a command that
+# installs one, such as `pip install uv` or astral-sh's installer script.
+OTHER_UV_ACTION = re.compile(r"uv[^@]*@|/[^@]*uv", flags=re.IGNORECASE)
+OTHER_UV_RUN = re.compile(r"install[^\n]*\buvx?\b|astral\.sh/uv", flags=re.IGNORECASE)
+
+
+def _is_install_uv(step: dict) -> bool:
+    return {k: v for k, v in step.items() if k not in {"name", "id"}} == INSTALL_UV
 
 
 def _jobs_that_run_uv() -> dict[tuple[str, str], list[dict]]:
@@ -157,12 +166,45 @@ def test_every_job_that_runs_uv_installs_the_dockerfiles_uv_first() -> None:
         where = f"{workflow}:{name}"
         assert not [s for s in steps if "setup-uv" in s.get("uses", "")], where
         # No `if`, `env` or `continue-on-error` can skip the install or its checks.
-        installs = [i for i, s in enumerate(steps) if s == INSTALL_UV]
+        installs = [i for i, s in enumerate(steps) if _is_install_uv(s)]
         assert len(installs) == 1, where
         first_uv = min(i for i, s in enumerate(steps) if RUNS_UV.search(s.get("run", "")))
         assert installs[0] < first_uv, where
         checkout = [i for i, s in enumerate(steps) if "actions/checkout@" in s.get("uses", "")]
         assert checkout and checkout[0] < installs[0], where
+
+
+def test_no_step_puts_another_uv_on_path() -> None:
+    """A uv installed after the script would sit ahead of it on PATH, so CI stays green on it.
+
+    Every step of every workflow is read, not only those of the jobs above, so a job that
+    starts running uv cannot bring its own.
+    """
+    found = []
+    for path in _workflows():
+        for name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
+            for step in job.get("steps") or []:
+                if _is_install_uv(step):
+                    continue
+                if OTHER_UV_ACTION.search(step.get("uses", "")) or OTHER_UV_RUN.search(
+                    step.get("run", "")
+                ):
+                    found.append(f"{path.name}:{name}: {step}")
+    assert found == []
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"uses": "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951"},
+        {"uses": "some/install-uv-action@v1"},
+        {"run": "pip install uv"},
+        {"run": "pipx install uv==0.13.15"},
+        {"run": "curl -LsSf https://astral.sh/uv/install.sh | sh"},
+    ],
+)
+def test_the_patterns_see_each_other_way_to_install_uv(step: dict) -> None:
+    assert OTHER_UV_ACTION.search(step.get("uses", "")) or OTHER_UV_RUN.search(step.get("run", ""))
 
 
 def _fake_docker(tmp_path: Path, arch: str, printed: str) -> tuple[Path, Path]:

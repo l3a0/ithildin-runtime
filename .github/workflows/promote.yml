@@ -76,8 +76,7 @@ jobs:
           done
 
       # The uv the Dockerfile builds the image with, copied out of its image, which Docker
-      # checks against the digest that line pins. No cache, which a job with unpinned
-      # actions could have saved under the same key. uv.lock pins every wheel the job
+      # checks against the digest that line pins. uv.lock pins every wheel the job
       # installs by SHA-256.
       - name: Install uv
         run: scripts/install_uv.sh "$RUNNER_TEMP/uv"

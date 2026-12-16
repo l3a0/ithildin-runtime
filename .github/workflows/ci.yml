@@ -36,6 +36,7 @@ jobs:
       # image, so the suite runs the uv and the interpreter build the image does. Every job
       # that runs uv installs it this way, which tests/test_image_workflows.py checks, and
       # Dependabot's `docker` entry moves the one pin. The script says why setup-uv left.
+      # Nothing caches uv's downloads, so each run fetches the locked wheels again.
       - name: Install uv
         run: scripts/install_uv.sh "$RUNNER_TEMP/uv"
 
