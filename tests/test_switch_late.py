@@ -461,7 +461,8 @@ def test_a_journal_that_halts_or_a_check_that_raises_pages(
     assert ticked(world, watch, PULLED + CANCEL_LIMIT) == ["monitoring.switch-unread"]
     (alarm,) = [a for a in world.channel.alarms if a.cause.startswith("monitoring.switch-unread")]
     assert alarm.step == SWITCH_UNREAD.step and "broker's own site" in alarm.step
-    assert "no late cancel pages" in alarm.step and "restore monitoring's read" in alarm.step
+    assert "a late cancel may get no page of its own" in alarm.step
+    assert "restore monitoring's read" in alarm.step
     assert "broker's own site each time the switch is pulled" in alarm.step
     if isinstance(error, Halt):
         assert "entry 3 does not chain" in alarm.reason
@@ -469,8 +470,9 @@ def test_a_journal_that_halts_or_a_check_that_raises_pages(
         assert "the kill switch's pulls" in alarm.reason and "RuntimeError: a fault" in alarm.reason
 
 
+@pytest.mark.parametrize("error", [ValueError("a bad claim"), RuntimeError("a bad claim")])
 def test_a_fault_paging_one_late_pull_pages_unread_and_stops_no_other(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
     world.pull(PULLED, name="owner")
     world.pull(PULLED + timedelta(seconds=20), name="risk")
@@ -481,7 +483,7 @@ def test_a_fault_paging_one_late_pull_pages_unread_and_stops_no_other(
     def fails(alarm: Alarm, claim: str) -> object:
         if alarm.cause.startswith("monitoring.switch-late") and not failed:
             failed.append(alarm.reason)
-            raise ValueError("a bad claim")
+            raise error
         return page(alarm, claim)
 
     monkeypatch.setattr(watch._pages, "page", fails)
@@ -490,7 +492,27 @@ def test_a_fault_paging_one_late_pull_pages_unread_and_stops_no_other(
         "monitoring.switch-unread",
     ]
     (unread,) = [a for a in world.channel.alarms if a.cause.startswith("monitoring.switch-unread")]
-    assert "a page of a late pull" in unread.reason and "ValueError: a bad claim" in unread.reason
+    said = f"{type(error).__name__}: a bad claim"
+    assert "a page of a late pull" in unread.reason and said in unread.reason
+
+
+def test_a_fault_paging_a_late_pull_pages_though_a_read_fault_paged_this_hour(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.store.refused.add("journal/")
+    world.pull(PULLED)
+    watch = world.watch()
+    assert ticked(world, watch, PULLED) == ["monitoring.switch-unread"]
+    world.store.refused.clear()
+    page = watch._pages.page
+
+    def fails(alarm: Alarm, claim: str) -> object:
+        if alarm.cause.startswith("monitoring.switch-late"):
+            raise RuntimeError("a bad claim")
+        return page(alarm, claim)
+
+    monkeypatch.setattr(watch._pages, "page", fails)
+    assert ticked(world, watch, PULLED + CANCEL_LIMIT) == ["monitoring.switch-unread"] * 2
 
 
 def test_a_watch_handed_no_account_reads_no_pull(world: World) -> None:

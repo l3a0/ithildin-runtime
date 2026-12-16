@@ -445,7 +445,7 @@ class Watch:
         except Exception as error:
             # Any fault, not only a store's or a journal's, pages, since a check that raises on
             # every tick would otherwise leave a pull nothing serves with no page at all.
-            return [self._unread(now, key, error)]
+            return [self._unread(now, key, error, "switch-unread")]
         paged = []
         fault = None
         for alarm, claim in late:
@@ -457,10 +457,11 @@ class Watch:
                 fault = fault or error
         if fault is not None:
             key = f"a page of a late pull of the kill switch of {self._account}"
-            paged.append(self._unread(now, key, fault))
+            # Its own claim, so a read fault already paged this hour does not hold it quiet.
+            paged.append(self._unread(now, key, fault, "switch-unread-page"))
         return paged
 
-    def _unread(self, now: datetime, key: str, error: Exception) -> Paged:
+    def _unread(self, now: datetime, key: str, error: Exception, name: str) -> Paged:
         said = error.reason if isinstance(error, Halt) else f"{type(error).__name__}: {error}"
         alarm = SWITCH_UNREAD(
             f"monitoring could not read or judge {key}: {said}. While it stays so, a pull "
@@ -468,7 +469,7 @@ class Watch:
             scope=self._account,
         )
         hour = now.strftime("%Y%m%dT%HZ")
-        claim = page_claim_key(self._deployment, self._run, f"switch-unread-{hour}")
+        claim = page_claim_key(self._deployment, self._run, f"{name}-{hour}")
         return self._pages.page(alarm, claim)
 
     def _late_pulls(

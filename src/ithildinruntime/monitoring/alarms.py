@@ -147,8 +147,9 @@ SWITCH_UNREAD = Kind(
     STATUS,
     Clears.NOBODY,
     "Where the account's kill switch is pulled, cancel each order still open in the account at "
-    "the broker's own site, and leave the kill switch pulled. While this lasts no late cancel "
-    "pages, so check the account at the broker's own site each time the switch is pulled, and "
+    "the broker's own site, and leave the kill switch pulled. While this lasts a late cancel may "
+    "get no page of its own, so check the account at the broker's own site each time the switch "
+    "is pulled, and "
     "restore monitoring's read of the journal, the run's plan and its stop, or where all three "
     "read, find the check's fault on the MONITORING line of the host's journal. "
     f"{ON_SHADOW}",
