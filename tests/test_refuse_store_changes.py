@@ -46,6 +46,13 @@ def test_the_protected_buckets_hold_each_bucket_the_account_table_names() -> Non
     assert {account.bucket for account in ACCOUNTS.values()} <= check.PROTECTED
 
 
+def test_a_protected_name_leaves_only_by_an_edit_here() -> None:
+    # A plain revert of the change that created a store would take its name out of both
+    # PROTECTED and the account table, and the test above would still pass. So the names
+    # are written here too, and one leaves only in the change that retires its store.
+    assert check.PROTECTED >= {"ithildin-runtime-shadow", "ithildin-runtime-paper"}
+
+
 @pytest.mark.parametrize("actions", [["delete"], ["delete", "create"], ["create", "delete"]])
 def test_a_planted_delete_of_a_protected_store_whose_block_is_gone_is_refused(actions) -> None:
     # The block is gone from the code, so only the state's address and its stored name say
