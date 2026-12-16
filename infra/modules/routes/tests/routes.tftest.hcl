@@ -78,7 +78,8 @@ run "a_reader_with_several_rules_gets_one_queue_that_admits_each_of_them" {
     error_message = "The book queue's policy does not admit exactly book's two rules."
   }
 
-  # A policy that denied, or let in another caller, would keep every event out of the queue.
+  # A policy that denied would keep every event out of the queue, and one that let in another
+  # caller would admit what no rule sent.
   assert {
     condition = alltrue([for s in values(output.queue_settings) : (
       length(s.queue_policy.Statement) == 1

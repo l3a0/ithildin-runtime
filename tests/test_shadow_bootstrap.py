@@ -301,10 +301,26 @@ ROWS = [
         ("execution", action, queue("execution"), True)
         for action in ("sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueUrl")
     ],
-    # No apply after a merge changes a role a worker runs as, so no merge drops a grant.
+    # Another account's records are not its own, so a grant widened past its account fails here.
     *[
-        ("apply", "iam:PutRolePolicy", f"arn:aws:iam::000000000000:role/{name}", False)
-        for name in ("ithildin-shadow-execution", "ithildin-shadow-supervisor")
+        ("execution", action, obj(key), False)
+        for action in ("s3:PutObject", "s3:GetObject")
+        for key in (
+            keys.journal_entry_key(OTHER_ACCOUNT, 7),
+            keys.account_lease_key(OTHER_ACCOUNT),
+            keys.loss_stop_key(OTHER_ACCOUNT),
+            keys.account_halt_key(OTHER_ACCOUNT, "execution", "loss", AT, 1),
+        )
+    ],
+    # No apply after a merge changes what a role a worker, the VM or the apply runs as may do,
+    # or who may act as it, so no merge drops a grant or hands one out.
+    *[
+        ("apply", action, f"arn:aws:iam::000000000000:role/ithildin-shadow-{name}", False)
+        for action in ("iam:PutRolePolicy", "iam:UpdateAssumeRolePolicy")
+        for name in (
+            *("data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring"),
+            *("supervisor", "vm", "apply", "deploy", "drift"),
+        )
     ],
     # The account's lease is execution's, and the plans' leases nobody's here.
     ("execution", "s3:PutObject", obj(keys.account_lease_key(ACCOUNT)), True),
