@@ -3391,7 +3391,7 @@ Where the run's halt was stored, the next session's start holds every strategy, 
 
 Clear the holds after that session's first decision, at 10:00 New York time, has stored its send result. The order close−20 sent fills on shadow only when that decision runs, and no hold clears before the outcome match has judged the order, as [Clearing a hold waits for the match](architecture/06-runtime.md#clearing-a-hold-waits-for-the-match) says. A clear tried sooner is refused and changes nothing, so run it again a few minutes later. Where close−20 sent no order, the clear can pass before 10:00. Until the clear, the strategies send no new order.
 
-List the holds with `uv run --locked --extra ithildin ithildin halt explain --account shadow1`, and clear each whose id holds `supervisor-unclean_stop-<YYYYMMDD>`, with the drill session's date, with [`ithildin halt clear --account <a> <haltid> --reason <why>`](#ithildin-halt-clear---account-a-haltid---reason-why). Any other halt it lists has a cause of its own, so follow that halt's page. The drill's own halt stands for its session and needs no clear.
+List the holds with `uv run --locked --extra ithildin ithildin halt explain --account shadow1`, and clear each whose reason reads `<YYYY-MM-DD> ended uncleanly`, with the drill session's date, with [`ithildin halt clear --account <a> <haltid> --reason <why>`](#ithildin-halt-clear---account-a-haltid---reason-why). Any other halt it lists has a cause of its own, so follow that halt's page. The drill's own halt stands for its session and needs no clear.
 
 ### Drill a release that fails a Startup check on paper
 

@@ -1078,11 +1078,10 @@ def test_the_restart_cap_drill_runs_once_no_decision_is_left_to_send() -> None:
     # The hold the next start stores is released by its own id, and the run's halt has none.
     assert "a run's halt has no id for `ithildin halt clear` to take" in section
     # The listing names every open halt, and a hold of another session, or of a check that could
-    # not finish, shares this id but for its date, which is the drill's own session's.
-    assert (
-        "clear each whose id holds `supervisor-unclean_stop-<YYYYMMDD>`, with the drill session's "
-        "date" in section
-    )
+    # not finish, shares the id's cause. Only the reason names the run that stored no stop, as
+    # tests/test_supervisor.py pins.
+    words = "clear each whose reason reads `<YYYY-MM-DD> ended uncleanly`, with the drill session's"
+    assert words in section
 
 
 def test_the_restart_cap_row_names_shadow_and_the_drill_starts_the_supervisor_again() -> None:
