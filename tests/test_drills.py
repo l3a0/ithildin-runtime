@@ -313,6 +313,7 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
         ("Load nears the 1x limit", []),
         ("The comparison with the replay passes half the time", ["stored-halt"]),
         ("A replay's folder nears its limit", ["stored-halt"]),
+        ("An execution start that took too long to serve the kill switch", ["switch-cancel-late"]),
         ("The comparison with the replay halts", ["stored-halt"]),
         ("The forwarder's unit fails", ["supervisor-restarted"]),
         ("A decision is not compared with the replay", ["stored-halt"]),

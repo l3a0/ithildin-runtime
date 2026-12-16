@@ -854,7 +854,7 @@ def next_start(container: str, known: int) -> dict[str, object]:
 
 
 def execution_halts_past_its_restarts(push: PushServer) -> None:
-    """Rules 6 to 8 of #649 under real systemd, on execution@1.
+    """Rules 6 and 7 of #649, and rule 8's 30-second delay, under real systemd, on execution@1.
 
     1. Crashes 1 to 4: each start is handed its runner, the starts one below the
        written number and at it come up trading, and the start after crash 4 comes
