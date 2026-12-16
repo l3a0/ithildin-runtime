@@ -112,8 +112,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILT = "ithildin-runtime:build"
-# The registry, pinned by the digest of its multi-platform index.
-REGISTRY = "registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
+# The registry, pinned by the digest of its multi-platform index, from Amazon's public copy
+# of Docker's official images, since Docker Hub can refuse GitHub's runners (#792).
+REGISTRY = "public.ecr.aws/docker/library/registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"  # noqa: E501
 REPOSITORY = "localhost:5000/ithildin-runtime"
 # The release table's `ci` row asks these two, and the host's pages go to the third.
 TIME_SERVERS = ("192.0.2.1", "192.0.2.2")
