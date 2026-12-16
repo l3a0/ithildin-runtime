@@ -589,8 +589,9 @@ def test_2_a_caps_blob_missing_or_refused(blob: object, said: str, read: bool) -
         # A broker's account number in place of the alias is never shown.
         wrong = caps_blob(world.caps, SECRET) if blob == "other" else blob
         world.store.put(caps_key(ACCOUNT), wrong)  # type: ignore[arg-type]
-    inputs = CAPTURED | {SETTINGS} | ({caps_key(ACCOUNT)} if read else set())
-    halts(world, said, ["account.json", "settings.json"], ["read", "fill"], inputs)
+    # The caps say what the settings read asks for, so it halts before that read.
+    inputs = CAPTURED | ({caps_key(ACCOUNT)} if read else set())
+    halts(world, said, ["account.json"], ["read", "fill"], inputs)
 
 
 def test_2_a_held_instrument_with_no_bar_of_the_session_valued_halts() -> None:

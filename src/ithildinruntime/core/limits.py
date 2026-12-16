@@ -58,6 +58,8 @@ RISK_SECTION = "risk"
 # field of `limits` it does not know, and a rollback would then halt on the pins.
 ACCOUNT_SECTION = "broker_account"
 _PINS = frozenset({"crypto_status", "configuration"})
+# The section's one optional field: whether the whitelist of withdrawal addresses is read.
+_WHITELIST_READ = "whitelist_read"
 _FORMAT = 1
 # A caps blob is written by hand and read before every order, so one far past
 # any a person would write is refused before it is parsed.
@@ -184,21 +186,25 @@ class AccountPins:
 
     `crypto` is every crypto status the account may report, and `configuration`
     each setting of its configuration with its value as `setting_text` gives it.
+    `whitelist_read` says whether the account's whitelist of withdrawal
+    addresses is read, which it is unless the section says otherwise.
     """
 
     crypto: frozenset[str]
     configuration: Mapping[str, str]
+    whitelist_read: bool = True
 
 
 def parse_account_pins(data: bytes, account: str) -> AccountPins | None:
     """The caps' `broker_account` section, or `None` where the blob holds none.
 
     The owner writes it by hand, and the platform never writes it. It is a JSON
-    object of exactly two fields: `crypto_status`, a list of one or more
-    distinct strings, and `configuration`, an object of each setting and its
-    value as the broker answers it. Anything else halts naming the field, as a
-    blob of another format or account does. A value is never shown, since it is
-    the account's own.
+    object of two fields: `crypto_status`, a list of one or more distinct
+    strings, and `configuration`, an object of each setting and its value as
+    the broker answers it. It may hold a third, `whitelist_read`, which is
+    `true` or `false`, and one left out reads as `true`. Anything else halts
+    naming the field, as a blob of another format or account does. A value is
+    never shown, since it is the account's own.
     """
     _limits(data, account)
     if ACCOUNT_SECTION not in (blob := _json(data)):
@@ -209,7 +215,7 @@ def parse_account_pins(data: bytes, account: str) -> AccountPins | None:
         raise Halt(f"{where} is no JSON object")
     if absent := sorted(_PINS - set(section)):
         raise Halt(f"{where} holds no {absent[0]}")
-    if unknown := sorted(set(section) - _PINS):
+    if unknown := sorted(set(section) - _PINS - {_WHITELIST_READ}):
         raise Halt(f"{where} holds {shown(unknown[0])}, which this release does not read")
     crypto = section["crypto_status"]
     if (
@@ -223,7 +229,10 @@ def parse_account_pins(data: bytes, account: str) -> AccountPins | None:
     if not isinstance(configuration, dict):
         raise Halt(f"{where}'s configuration is no JSON object")
     pinned = {name: setting_text(value) for name, value in configuration.items()}
-    return AccountPins(frozenset(crypto), pinned)
+    whitelist_read = section.get(_WHITELIST_READ, True)
+    if type(whitelist_read) is not bool:
+        raise Halt(f"{where}'s {_WHITELIST_READ} is neither true nor false")
+    return AccountPins(frozenset(crypto), pinned, whitelist_read)
 
 
 def setting_text(value: object) -> str:

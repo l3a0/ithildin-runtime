@@ -9,7 +9,9 @@ close runs it once the session has closed. It works in four steps.
 
 1. **It reads** the account's settings through `OrderPath.settings`, beside the
    cash read the stage already stored, so it asks the broker twice: for the
-   configuration and for the whitelisted withdrawal addresses. The crypto
+   configuration and for the whitelisted withdrawal addresses. Where the pins
+   of step 3 say the whitelist is not read, it asks for the configuration
+   alone, and the capture shows that no whitelist came. The crypto
    status comes from the account page the cash came from. A read that fails
    halts the decision as any failed read of the broker does.
 2. **It stores the read** as the stage's `settings.json` capture before
@@ -17,19 +19,24 @@ close runs it once the session has closed. It works in four steps.
    that key, because the pages hold the account's own values. A second
    attempt at one decision judges the first attempt's capture and its own read.
 3. **It reads the pins** from the caps blob's `broker_account` section,
-   through `core.parse_account_pins`. Where an earlier attempt at the decision
-   already stored the stage's caps file, which it writes only once its
-   settings passed, the caps that judged them are the stored ones, whatever
-   the blob holds now. That attempt's capture stands as judged, and this
-   attempt's own read passes only where it equals the capture, so a resumed
-   recover never judges by caps it did not store.
+   through `core.parse_account_pins`, before it asks the broker, because they
+   say whether the whitelist is read. The capture's header does not name the
+   caps, so a resumed attempt's capture has the same header. Caps that are
+   missing or cannot be read halt the decision before the broker is asked.
+   Where an earlier attempt at the decision already stored the stage's caps
+   file, which it writes only once its settings passed, the caps that judged
+   them are the stored ones, whatever the blob holds now. That attempt's
+   capture stands as judged, and this attempt's own read passes only where it
+   equals the capture, so a resumed recover never judges by caps it did not
+   store. It asks for the whitelist where that capture holds one.
 4. **It judges the read against the pins.** Only a read that matches every pin
    passes, and each of six differences halts:
     1. a setting differs from its pin;
     2. the answer holds a setting the section does not pin;
     3. a pinned setting is missing from the answer;
     4. the crypto status is outside the set the section states;
-    5. the whitelist holds any entry, or is not a list;
+    5. the whitelist holds any entry, is not a list, or was not read where the
+       caps do not say so;
     6. the broker answers no configuration where its kind can hold one, or the
        caps pin none where it reports one.
 
@@ -83,9 +90,23 @@ def checked_settings(
     stored the caps file that follows a pass. The caller decides what a
     failure halts and holds.
     """
+    pins = caps = None
+    if judged:
+        first = decision.own(SETTINGS_OUTPUT, AccountSettings)
+        whitelist = first is None or not first.entry.whitelist_unread
+    else:
+        caps, data = decision.unnamed(caps_key(account))
+        try:
+            pins = parse_account_pins(data, account)
+        except Halt:
+            decision.names(caps)
+            raise
+        whitelist = pins is None or pins.whitelist_read
     try:
-        made = path.settings(cash)
+        made = path.settings(cash, whitelist=whitelist)
     except BrokerUnavailable as error:
+        if caps is not None:
+            decision.names(caps)
         raise Halt(f"{error}") from None
     capture = decision.capture(SETTINGS_OUTPUT, AccountSettings, made, _explained)
     if judged:
@@ -97,7 +118,8 @@ def checked_settings(
             f"decision, after the caps that judged the first, as {capture.ref.key} holds it, "
             f"were stored{later}"
         )
-    pins = parse_account_pins(decision.blob(caps_key(account)), account)
+    if caps is not None:
+        decision.names(caps)
     found = settings_differences(pins, capture.entry, holds_settings=holds_settings)
     if capture.entry != made:
         # The later read is stored apart, and its page names it, so its lines say they are its.
@@ -157,7 +179,11 @@ def settings_differences(
         ]
     if pins is not None and (read.crypto is None or read.crypto not in pins.crypto):
         found.append("the crypto status is outside the set the caps pin")
-    found += _whitelist(read.whitelist)
+    if read.whitelist_unread:
+        if pins is None or pins.whitelist_read:
+            found.append("the whitelist of withdrawal addresses was not read")
+    else:
+        found += _whitelist(read.whitelist)
     return found
 
 

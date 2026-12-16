@@ -1433,13 +1433,13 @@ class StoredBrokers:
     def activities(self, since: datetime) -> RecordsRead:
         return self._stored("a read of activities", since).records
 
-    def settings(self, account: CashRead) -> AccountSettings:
+    def settings(self, account: CashRead, *, whitelist: bool = True) -> AccountSettings:
         stored = self._answers.settings
         if stored is not None:
             return stored
         if not self._answers.predates:
             raise self._missed("a read of the account's settings")
-        del account
+        del account, whitelist
         body = encode({"configuration": None, "crypto_status": None, "whitelist": []})
         return AccountSettings(None, None, (), (ReceivedPage(body, self._clock.now()),), True)
 

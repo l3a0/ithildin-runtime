@@ -138,7 +138,7 @@ class FakeBroker:
     def account(self) -> object:
         return self._answer("account", CashRead(Decimal(5), self._pages, True))
 
-    def settings(self, account: CashRead) -> object:
+    def settings(self, account: CashRead, *, whitelist: bool = True) -> object:
         return self._answer("settings", AccountSettings(None, None, (), self._pages, True))
 
     def fills(self, since: datetime) -> object:

@@ -1221,11 +1221,13 @@ class AccountSettings(_BrokerRead):
       value as canonical JSON text, or is `None` where the broker answered none.
     - `whitelist` holds each whitelisted withdrawal address by its entry's id,
       never the address, with an empty id for an entry whose id cannot be read.
-      It is `None` where the broker's answer was not a list.
+      It is `None` where the broker's answer was not a list, and where the caps
+      say the whitelist is not read, which `whitelist_unread` tells apart.
 
     `received` holds the configuration's page and then the whitelist's, as they
-    came. A broker that holds no configuration, as the simulated one, answers
-    `None`, an empty whitelist and no crypto status, on one page of its own.
+    came, and the configuration's alone where the whitelist was not read. A
+    broker that holds no configuration, as the simulated one, answers `None`,
+    an empty whitelist and no crypto status, on one page of its own.
     """
 
     crypto: str | None
@@ -1233,6 +1235,11 @@ class AccountSettings(_BrokerRead):
     whitelist: tuple[str, ...] | None
     received: tuple[ReceivedPage, ...]
     whole: bool
+
+    @property
+    def whitelist_unread(self) -> bool:
+        """Whether nobody asked for the whitelist, so no page of it came."""
+        return self.whitelist is None and len(self.received) == 1
 
 
 @dataclass(frozen=True)

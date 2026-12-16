@@ -1709,7 +1709,7 @@ Each request that leaves takes a token, so each page of a paged read takes one a
 | Requests | How many | How often | Bucket |
 | --- | --- | --- | --- |
 | Recover's read of the account | 5 | Each decision | Orders |
-| The account check's read of the account's settings, at recover and at the read after the close | 2 on paper and live, its configuration and its whitelist, and 1 on shadow | Each decision at recover, and once a session at the read after the close | Orders |
+| The account check's read of the account's settings, at recover and at the read after the close | 2 on paper and live, its configuration and its whitelist, or 1 where the caps say the whitelist is not read, and 1 on shadow | Each decision at recover, and once a session at the read after the close | Orders |
 | The send stage's read of the account | 5 | Each decision | Orders |
 | The send stage's orders | 2 a new order, its read of the broker's clock and its submit, 1 more for each pass of its checks made again, and 1 more for each order in doubt | Each decision | Orders |
 | The read after the close | 5 | Once a session, at its last decision | Orders |
