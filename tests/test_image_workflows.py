@@ -485,8 +485,11 @@ def test_dependabot_proposes_the_bases_and_the_rescan_runs_on_a_schedule() -> No
     docker = next(u for u in updates["updates"] if u["package-ecosystem"] == "docker")
     assert {"package-ecosystem": "docker", "directory": "/"}.items() <= docker.items()
     # The base follows the VM's release, so Dependabot proposes digests and no new release.
+    # It names an image by its path without the registry, so the entry must be the base's own.
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    (base,) = re.findall(r"^FROM [^/\s]+\.[^/\s]+/(\S*ubuntu):", dockerfile, re.MULTILINE)
     assert {
-        "dependency-name": "ubuntu",
+        "dependency-name": base,
         "update-types": ["version-update:semver-major", "version-update:semver-minor"],
     } in docker["ignore"]
     rescan = _load("rescan.yml")
