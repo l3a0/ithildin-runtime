@@ -184,11 +184,14 @@ def test_no_action_named_for_uv_runs_in_any_workflow() -> None:
 def test_nothing_but_the_install_adds_to_path_in_a_job_that_runs_uv() -> None:
     """A folder added to PATH after the install goes ahead of it, so CI stays green on its uv.
 
-    So in a job that runs uv, no step but the install writes `$GITHUB_PATH` or sets PATH,
-    the job runs in no container, and no step calls a local action, whose own steps these
-    tests do not read. That shuts the routes by which a second uv goes ahead of the
-    Dockerfile's. A command that runs another uv by its own path, such as `pipx run uv`,
-    leaves no mark on the workflow that a reading of it can tell from a harmless one.
+    So in a job that runs uv, no step but the install writes `$GITHUB_PATH` in its own
+    `run` text or sets PATH as a variable, the job runs in no container, and no step calls
+    a local action, whose own steps these tests do not read. These are the routes the
+    workflow file shows. Others rest on review, because the file shows nothing that tells
+    them from a harmless step: a remote action that adds a folder to PATH, such as
+    setup-python, a PATH line written to `$GITHUB_ENV`, a script that writes
+    `$GITHUB_PATH`, and a command that runs another uv by its own path, such as
+    `pipx run uv`.
     """
     workflows = {
         path.name: yaml.safe_load(path.read_text(encoding="utf-8")) for path in _workflows()
