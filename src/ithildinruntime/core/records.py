@@ -1829,7 +1829,7 @@ class Heartbeat(_Record):
     format: int
     writer: str
     at: datetime
-    restarts: tuple[SwitchPosition, ...] | None = None
+    restarts: tuple[SwitchPosition, ...] | None
 
 
 @dataclass(frozen=True)

@@ -6,6 +6,7 @@ import io
 import json
 
 import pytest
+from botocore.exceptions import ClientError
 
 from ithildinruntime.core import account
 from ithildinruntime.runtime import ithildin
@@ -16,10 +17,9 @@ PAPER = account("paper1")
 NAME = "/ithildin/paper/restart/risk"
 
 
-class Error(Exception):
-    def __init__(self, code: str) -> None:
-        super().__init__("the account 123456789012 said no")
-        self.response = {"Error": {"Code": code, "Message": "names 123456789012"}}
+def Error(code: str) -> ClientError:  # noqa: N802 - it stands in for an error class
+    """botocore's own error, whose message names the account."""
+    return ClientError({"Error": {"Code": code, "Message": "names 123456789012"}}, "PutParameter")
 
 
 class Ssm:

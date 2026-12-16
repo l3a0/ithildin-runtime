@@ -31,6 +31,7 @@ import json
 from collections.abc import Callable
 from typing import Any
 
+from ithildinruntime.adapters import error_code
 from ithildinruntime.core import Account
 
 from .release_check import Refused, Unreachable
@@ -132,7 +133,7 @@ def _call(method: Callable[..., object], name: str, **given: object) -> str | No
     try:
         method(**given)
     except Exception as error:  # noqa: BLE001 - botocore's errors carry their code here
-        code = getattr(error, "response", {}).get("Error", {}).get("Code") or type(error).__name__
+        code = error_code(error)
         if code == "ParameterNotFound":
             return code
         if code in ("AccessDeniedException", "AccessDenied", "ParameterMaxVersionLimitExceeded"):

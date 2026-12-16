@@ -22,6 +22,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
+from ithildinruntime.adapters import error_code
+
 from .units import MOST
 
 __all__ = [
@@ -77,12 +79,6 @@ class SwitchReadError(Exception):
     """
 
 
-def _code(error: Exception) -> str:
-    response = getattr(error, "response", None)
-    code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
-    return str(code) if code else type(error).__name__
-
-
 def parameter_switches(ssm: Any, environment: str) -> Read:
     """A read of every switch from Parameter Store, in one call of `ssm`, a boto3 client."""
     names = {switch_name(environment, c): c for c in COMPONENTS}
@@ -91,7 +87,7 @@ def parameter_switches(ssm: Any, environment: str) -> Read:
         try:
             answer = ssm.get_parameters(Names=list(names))
         except Exception as error:  # noqa: BLE001 - botocore's errors carry their code here
-            raise SwitchReadError(_code(error)) from None
+            raise SwitchReadError(error_code(error)) from None
         found = dict.fromkeys(COMPONENTS, "unread")
         for name in answer.get("InvalidParameters", []):
             if name in names:

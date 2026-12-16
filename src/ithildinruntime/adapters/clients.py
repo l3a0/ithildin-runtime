@@ -71,6 +71,7 @@ __all__ = [
     "RoleNotOpened",
     "SecretParameter",
     "SsmAnswers",
+    "error_code",
     "of_profile",
     "profile_source",
 ]
@@ -702,4 +703,16 @@ def _code(error: Exception) -> str:
     """An AWS error's code, or another error's type, never a message, which can name an account."""
     if isinstance(error, ClientError):
         return str(error.response.get("Error", {}).get("Code", "")) or "an error with no code"
+    return type(error).__name__
+
+
+def error_code(error: BaseException) -> str:
+    """An AWS error's code, or its type's name for any other error.
+
+    Never its message, which for a refusal names the caller's ARN, and so the account.
+    """
+    if isinstance(error, ClientError):
+        code = error.response.get("Error", {}).get("Code")
+        if code:
+            return str(code)
     return type(error).__name__

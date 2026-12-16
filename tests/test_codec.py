@@ -141,7 +141,7 @@ def test_encode_refuses_a_value_of_the_wrong_type_for_its_field() -> None:
     with pytest.raises(CodecError, match="Verdict.adding is not a bool"):
         encode(dataclasses.replace(sample(core.Verdict), adding=1))
     with pytest.raises(CodecError):
-        encode(core.Heartbeat(format=1, writer="w", at=None))  # type: ignore[arg-type]
+        encode(core.Heartbeat(format=1, writer="w", at=None, restarts=None))  # type: ignore[arg-type]
 
 
 def test_an_integer_just_below_two_to_the_fifty_third_is_written() -> None:

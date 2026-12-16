@@ -355,7 +355,7 @@ def test_status_shows_each_recent_run_its_digests_and_each_stages_latest_result(
     put(
         store,
         heartbeat_key("shadow", "supervisor", NOW - timedelta(minutes=2)),
-        encode(Heartbeat(1, "sup-1", NOW - timedelta(minutes=2))),
+        encode(Heartbeat(1, "sup-1", NOW - timedelta(minutes=2), None)),
     )
     put(
         store,
@@ -946,7 +946,7 @@ def test_status_reads_the_newest_heartbeat_and_none_older_than_a_day() -> None:
         put(
             store,
             heartbeat_key("shadow", "supervisor", at),
-            encode(Heartbeat(1, f"s{minutes}", at)),
+            encode(Heartbeat(1, f"s{minutes}", at, None)),
         )
     old = NOW - timedelta(days=2)
     put(store, heartbeat_key("shadow", "monitoring", old), encode(PingRecord(1, "m", old, False)))
