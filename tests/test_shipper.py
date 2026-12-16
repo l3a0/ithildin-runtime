@@ -31,10 +31,11 @@ import pytest
 
 from ithildinruntime.core import Alarm
 from ithildinruntime.monitoring.ping import SETTLED_AFTER
-from ithildinruntime.runtime import units
+from ithildinruntime.runtime import entry, units
 from ithildinruntime.runtime.alarms import SHIPPER_BEHIND, SHIPPER_LOAD, SHIPPER_SUPPRESSED
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
-from ithildinruntime.runtime.forwarder import Entry, Forwarder, ForwarderState, runtime_component
+from ithildinruntime.runtime.forwarder import Entry, runtime_component
+from ithildinruntime.runtime.settings import read_forwarder_settings
 
 ROOT = Path(__file__).resolve().parent.parent
 if "ithildin_provision" in sys.modules:
@@ -354,23 +355,34 @@ def test_the_shipper_that_ship_runs_prints_each_alarm_so_the_forwarder_pages_it(
         stopping=stopping,
     )
     printed = capsys.readouterr().out.splitlines()
+    # The forwarder the host runs, built as its unit builds it, pushes to a stand-in topic.
+    address = "https://ntfy.example/drill-topic"
+    (tmp_path / "topic").write_text(f"{address}\n")
+    (tmp_path / "forwarder").mkdir()
+    named = tmp_path / "forwarder.toml"
+    named.write_text(
+        f'environment = "shadow"\npush_topic = "{tmp_path / "topic"}"\n'
+        f'state = "{tmp_path / "forwarder"}"\n'
+    )
+    pushed: list[tuple[str, dict]] = []
 
-    class Pager:
-        def __init__(self) -> None:
-            self.offered: list[tuple[str, Alarm]] = []
+    def post(to, body, headers) -> int:
+        assert to == address
+        pushed.append((body.decode(), headers))
+        return 200
 
-        def offer(self, component, alarm, at):
-            self.offered.append((component, alarm))
-
-    pager = Pager()
-    forwarder = Forwarder(
-        journal=lambda after: iter(()), pager=pager, state=ForwarderState(tmp_path / "fwd")
+    forwarder = entry.forwarder_for(
+        read_forwarder_settings({"ITHILDIN_SETTINGS": str(named)}), post=post
     )
     for n, said in enumerate(printed):
         forwarder.handle(Entry(f"c{n}", "ithildin-shipper.service", said, NOW))
-    ((component, alarm),) = pager.offered
-    assert component == "shipper"
-    assert alarm.cause == "shipper.suppressed:ithildin-risk.service"
+    ((body, headers),) = pushed
+    kind = SHIPPER_SUPPRESSED
+    # The page names the runbook's row and step and leaves the reason out.
+    said = f"{kind.row}. {kind.step}" if kind.step else kind.row
+    assert body.split("\n")[0] == f"shadow shipper: {said}"
+    assert headers["Title"] == f"ithildin shadow: {kind.cause}"
+    assert "dropped 12 lines" not in body
     # Only a line that is not an alarm keeps the prefix the host's page of a failed
     # provisioning unit quotes, so that page never quotes an alarm as the unit's last line.
     provision.say("the run starts")
