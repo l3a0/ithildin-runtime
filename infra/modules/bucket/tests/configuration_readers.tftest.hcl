@@ -4,16 +4,17 @@
 mock_provider "aws" {}
 
 variables {
-  name                    = "example-runtime"
-  allowed_principal_arns  = ["arn:aws:iam::000000000000:role/runtime"]
-  runtime_principal_arns  = ["arn:aws:iam::000000000000:role/runtime"]
-  settings_principal_arns = ["arn:aws:iam::000000000000:role/owner"]
-  owner_principal_arns    = ["arn:aws:iam::000000000000:role/owner"]
-  switch_clearer_arns     = ["arn:aws:iam::000000000000:role/owner"]
-  stop_clearer_arns       = ["arn:aws:iam::000000000000:role/owner"]
-  off_switch_clearer_arns = ["arn:aws:iam::000000000000:role/owner"]
-  caps_writer_arns        = ["arn:aws:iam::000000000000:role/owner"]
-  lifecycle_rules         = []
+  name                        = "example-runtime"
+  allowed_principal_arns      = ["arn:aws:iam::000000000000:role/runtime"]
+  runtime_principal_arns      = ["arn:aws:iam::000000000000:role/runtime"]
+  settings_principal_arns     = ["arn:aws:iam::000000000000:role/owner"]
+  owner_principal_arns        = ["arn:aws:iam::000000000000:role/owner"]
+  switch_clearer_arns         = ["arn:aws:iam::000000000000:role/owner"]
+  stop_clearer_arns           = ["arn:aws:iam::000000000000:role/owner"]
+  off_switch_clearer_arns     = ["arn:aws:iam::000000000000:role/owner"]
+  caps_writer_arns            = ["arn:aws:iam::000000000000:role/owner"]
+  promotion_pause_writer_arns = ["arn:aws:iam::000000000000:role/owner"]
+  lifecycle_rules             = []
 }
 
 run "a_reader_is_admitted_and_refused_every_call_but_the_settings_reads" {

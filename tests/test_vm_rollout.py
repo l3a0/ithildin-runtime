@@ -1531,7 +1531,49 @@ def test_a_head_that_cannot_be_read_applies_nothing_and_says_why(tmp_path: Path,
     done = run_head_step(tmp_path, "", code=code)
     assert done.returncode == 1
     assert "did not say which commit is main's head, so this run applies nothing" in done.stdout
+    assert "not main's head" not in done.stdout
     assert "Apply paper's VM from main's head" in done.stdout
+
+
+#: The deploy and the promotion jobs check `main`'s head in a step of their own before their
+#: role, as paper's VM job does, so each runs here under the same stand-in `git`.
+HEAD_CHECKED_ELSEWHERE = {
+    ("publish.yml", "deploy"): "deploys nothing to shadow",
+    ("promote.yml", "promote"): "promotes nothing",
+}
+
+
+def _head_step_of(workflow: str, job: str) -> str:
+    jobs = yaml.safe_load((ROOT / ".github" / "workflows" / workflow).read_text())["jobs"]
+    return next(s for s in jobs[job]["steps"] if s.get("name") == HEAD_STEP)["run"]
+
+
+def _run(tmp_path: Path, script: str, answer: str, code: int = 0) -> subprocess.CompletedProcess:
+    bin_ = tmp_path / "bin"
+    bin_.mkdir(parents=True)
+    (bin_ / "git").write_text(f"#!/bin/bash\nprintf '{answer}'\nexit {code}\n")
+    (bin_ / "git").chmod(0o755)
+    return subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", script],
+        env={"PATH": f"{bin_}:/usr/bin:/bin", "COMMIT": "a" * 40},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+@pytest.mark.parametrize("where", sorted(HEAD_CHECKED_ELSEWHERE))
+def test_the_deploy_and_the_promotion_go_on_only_at_main_s_head(tmp_path: Path, where) -> None:
+    script, what = _head_step_of(*where), HEAD_CHECKED_ELSEWHERE[where]
+    assert _run(tmp_path / "head", script, "a" * 40 + "\\trefs/heads/main\\n").returncode == 0
+    older = _run(tmp_path / "older", script, "b" * 40 + "\\trefs/heads/main\\n")
+    assert older.returncode == 1
+    assert f"the run's commit is not main's head, so it {what}" in older.stdout
+    for code in (2, 128):
+        unread = _run(tmp_path / f"unread-{code}", script, "", code=code)
+        assert unread.returncode == 1
+        assert f"did not say which commit is main's head, so this run {what}" in unread.stdout
+        assert "not main's head" not in unread.stdout
 
 
 def test_an_older_run_is_told_to_rerun_the_newest_or_dispatch(tmp_path: Path) -> None:
@@ -1708,18 +1750,21 @@ def _watched_pathspec() -> str:
     return " ".join([*plain, *WINDOW_INPUTS, *(p for p in spec if p.startswith(":"))])
 
 
-@pytest.mark.parametrize("job", ["apply-shadow", "apply-paper"])
-def test_every_run_of_shadow_or_paper_reads_main_s_head_before_the_window(
-    tmp_path: Path, job: str
-) -> None:
+@pytest.mark.parametrize("job", ["apply", "apply-shadow", "apply-paper"])
+def test_every_run_of_an_apply_reads_main_s_head_before_its_role(tmp_path: Path, job: str) -> None:
     # A push's first attempt included: an older merge's run can join the job's
     # concurrency group after a newer one applied, once its validate jobs finish.
     steps = WORKFLOW["jobs"][job]["steps"]
     names = [s.get("name") for s in steps]
     step = steps[names.index(RERUN_STEP)]
-    assert names.index(RERUN_STEP) < names.index("Check the window between sessions")
+    first_role = next(
+        i for i, s in enumerate(steps) if "configure-aws-credentials" in s.get("uses", "")
+    )
+    assert names.index(RERUN_STEP) < first_role
+    if "Check the window between sessions" in names:
+        assert names.index(RERUN_STEP) < names.index("Check the window between sessions")
     assert "if" not in step
-    environment = job.removeprefix("apply-")
+    environment = "test" if job == "apply" else job.removeprefix("apply-")
     same, other = "a" * 40, "b" * 40
     for head, fetched, differs, code, said in [
         (same, 0, 0, 0, ""),

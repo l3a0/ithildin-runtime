@@ -138,6 +138,7 @@ ROWS = [
     (core.deploy_record_key(f"sha256:{SHA}"), f"release/deploys/sha256:{SHA}.json"),
     (core.blocked_record_key(f"sha256:{SHA}"), f"release/blocked/sha256:{SHA}.json"),
     (core.promotion_record_key(f"sha256:{SHA}"), f"release/promotions/sha256:{SHA}.json"),
+    (core.promotion_pause_key(), "release/promotion-pause.json"),
     (core.pin_change_key(HELD), "release/changes/20261102T204001.123456Z.json"),
     (core.drill_record_key("push-topic", HELD), "drills/push-topic/20261102T204001.123456Z.json"),
 ]
