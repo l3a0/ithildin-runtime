@@ -294,9 +294,9 @@ finished. Each quality has a home in these two docs.
    delivery, which caps one deployment at about a decision a minute, as
    `### Strategies, schedules and decisions` says, and each component's
    pool of handlers keeps one slow item from holding up the rest.
-9. **Usability.** The owner's time is the scarce thing, so `ithildin status`
-   and `ithildin halt explain` answer what happened in one command, each cause
-   alarms once, and each report names the next step.
+9. **Usability.** The owner's time is the scarce thing, so `ithildin status`,
+   `ithildin halt explain` and `ithildin alarm explain` answer what happened in
+   one command, each cause alarms once, and each report names the next step.
 10. **Deployment.** One container image pinned by digest, a provenance
     check before it runs, promotion from shadow to paper each night or on the
     owner's dispatch, never inside paper's session hours, with live moved by
@@ -993,7 +993,8 @@ reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 The metric was whether any pushed page can carry an instrument, a quantity,
 an order id, a price or an account figure, which a test on `page_of` holds.
 The price is that a page no longer says which leg to cancel or which key
-failed, so a person reads the reason on the laptop or on the VM before
+failed, so a person reads the reason on the laptop, where `ithildin alarm
+explain` prints each line the host's log shipper copied, or on the VM, before
 taking the step, and two pages of one kind with different scopes read
 alike on the phone.
 
