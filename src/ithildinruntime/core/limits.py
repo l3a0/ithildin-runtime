@@ -202,9 +202,11 @@ def parse_account_pins(data: bytes, account: str) -> AccountPins | None:
     object of two fields: `crypto_status`, a list of one or more distinct
     strings, and `configuration`, an object of each setting and its value as
     the broker answers it. It may hold a third, `whitelist_read`, which is
-    `true` or `false`, and one left out reads as `true`. Anything else halts
-    naming the field, as a blob of another format or account does. A value is
-    never shown, since it is the account's own.
+    `true` or `false`, and one left out reads as `true`. `false` halts where
+    `release_needs_blob` reads as set, as live's caps have it, so no live
+    account leaves its whitelist unread. Anything else halts naming the field,
+    as a blob of another format or account does. A value is never shown, since
+    it is the account's own.
     """
     _limits(data, account)
     if ACCOUNT_SECTION not in (blob := _json(data)):
@@ -232,6 +234,11 @@ def parse_account_pins(data: bytes, account: str) -> AccountPins | None:
     whitelist_read = section.get(_WHITELIST_READ, True)
     if type(whitelist_read) is not bool:
         raise Halt(f"{where}'s {_WHITELIST_READ} is neither true nor false")
+    if not whitelist_read and parse_release_needs_blob(data, account):
+        raise Halt(
+            f"{where}'s {_WHITELIST_READ} is false, which only caps whose release_needs_blob is "
+            "false may hold, so live's whitelist is always read"
+        )
     return AccountPins(frozenset(crypto), pinned, whitelist_read)
 
 

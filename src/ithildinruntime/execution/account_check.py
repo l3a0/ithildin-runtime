@@ -22,7 +22,8 @@ close runs it once the session has closed. It works in four steps.
    through `core.parse_account_pins`, before it asks the broker, because they
    say whether the whitelist is read. The capture's header does not name the
    caps, so a resumed attempt's capture has the same header. Caps that are
-   missing or cannot be read halt the decision before the broker is asked.
+   missing or cannot be read, or that skip the whitelist where they need a
+   release blob as live's do, halt the decision before the broker is asked.
    Where an earlier attempt at the decision already stored the stage's caps
    file, which it writes only once its settings passed, the caps that judged
    them are the stored ones, whatever the blob holds now. That attempt's

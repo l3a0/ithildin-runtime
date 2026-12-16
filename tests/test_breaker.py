@@ -1096,6 +1096,22 @@ def test_the_store_breakers_refusal_reads_no_loss_and_the_brokers_does() -> None
     assert read == [] and "the store breaker is open" in reason
 
 
+@pytest.mark.parametrize("whitelist", [True, False])
+def test_the_counted_broker_hands_on_whether_the_whitelist_is_read(whitelist: bool) -> None:
+    """Paper's stages reach Alpaca through this wrapper, so a choice it dropped would be lost."""
+    asked: list[object] = []
+
+    class Asked:
+        def settings(self, account: object, *, whitelist: bool = True) -> object:
+            asked.append((account, whitelist))
+            return "read"
+
+    one = Breaker("broker", Clock(DECIDED), lambda b: None)  # type: ignore[arg-type]
+    counted = module._CountedBroker(Asked(), one)  # type: ignore[arg-type]
+    assert counted.settings("cash", whitelist=whitelist) == "read"  # type: ignore[arg-type]
+    assert asked == [("cash", whitelist)]
+
+
 def test_the_counted_broker_calls_each_order_method_of_its_broker_once() -> None:
     """The order sweep lets `breaker.py` name these three, so each is one pass-through call."""
     import ast

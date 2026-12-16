@@ -89,8 +89,10 @@ def unread() -> AccountSettings:
     return replace(read(whitelist=None), received=page())
 
 
-def pins(section: object = PINS):
+def pins(section: object = PINS, **top: object):
+    """The pins of caps that need no release blob, as paper's are, unless `top` says otherwise."""
     blob = {"format": 1, "account": ACCOUNT, "limits": {}, ACCOUNT_SECTION: section}
+    blob |= {"release_needs_blob": False} | top
     return parse_account_pins(json.dumps(blob).encode(), ACCOUNT)
 
 
@@ -121,6 +123,20 @@ def test_the_whitelist_is_read_unless_the_section_says_false() -> None:
     ):
         found = pins(section)
         assert found is not None and found.whitelist_read is reads
+
+
+@pytest.mark.parametrize("needs", [True, "false", None])
+def test_caps_that_need_a_release_blob_as_lives_do_may_not_skip_the_whitelist(needs) -> None:
+    skips = PINS | {"whitelist_read": False}
+    with pytest.raises(Halt, match="only caps whose release_needs_blob is false may hold"):
+        pins(skips, release_needs_blob=needs)
+    # An absent field reads as set, which is how live's caps carry it.
+    blob = {"format": 1, "account": ACCOUNT, "limits": {}, ACCOUNT_SECTION: skips}
+    with pytest.raises(Halt, match="only caps whose release_needs_blob is false may hold"):
+        parse_account_pins(json.dumps(blob).encode(), ACCOUNT)
+    for section in (PINS, PINS | {"whitelist_read": True}):
+        found = pins(section, release_needs_blob=needs)
+        assert found is not None and found.whitelist_read
 
 
 @pytest.mark.parametrize(
@@ -220,6 +236,10 @@ def test_6_caps_that_pin_nothing_where_the_broker_reports_a_configuration_differ
 def test_an_unread_whitelist_passes_only_where_the_caps_say_it_is_not_read() -> None:
     skips = pins(PINS | {"whitelist_read": False})
     assert settings_differences(skips, unread(), holds_settings=True) == []
+    assert settings_differences(None, unread(), holds_settings=True) == [
+        "the caps pin no configuration, where the account's broker reports one",
+        "the whitelist of withdrawal addresses was not read",
+    ]
     # Skipping the read excuses nothing else, an entry that was read included.
     moved = replace(unread(), crypto="ACTIVE")
     assert settings_differences(skips, moved, holds_settings=True) == [
@@ -258,7 +278,7 @@ def test_6_the_kind_decides_what_may_be_held_never_the_answer(given, answer, sai
 
 def pinned(made: RecoverWorld, section: dict[str, object] = PINS) -> RecoverWorld:
     """`made` with the caps blob pinning `section`, written after the days before it."""
-    made.caps_top = {ACCOUNT_SECTION: section}
+    made.caps_top = {ACCOUNT_SECTION: section, "release_needs_blob": False}
     made.store.put(caps_key(ACCOUNT), caps_blob(made.caps, ACCOUNT, made.caps_top))
     return made
 
@@ -323,6 +343,22 @@ def test_recover_asks_for_the_whitelist_unless_the_caps_say_not(section, asked) 
     assert asks == [asked]
     (stored,) = decode_output(made.store.blobs[made.key(SETTINGS_OUTPUT)], AccountSettings).entries
     assert stored.whitelist_unread is not asked
+
+
+def test_caps_with_no_section_still_have_the_whitelist_read() -> None:
+    made = ready()
+    asks, stage = asked_by(made)
+    result = made.attempt(stage)
+    assert result.halt is not None and "the caps pin no configuration" in result.halt.reason
+    assert asks == [True]
+
+
+def test_caps_whose_section_is_refused_halt_before_the_broker_is_asked_and_are_named() -> None:
+    made = pinned(ready(), PINS | {"whitelist_read": "false"})
+    asks, stage = asked_by(made)
+    result = made.attempt(stage)
+    assert result.halt is not None and "neither true nor false" in result.halt.reason
+    assert asks == [] and caps_key(ACCOUNT) in result.header.inputs
 
 
 @pytest.mark.parametrize("skipped", [True, False])
