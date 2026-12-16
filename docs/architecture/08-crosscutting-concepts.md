@@ -428,7 +428,7 @@ S3 checks every blob at rest on its own schedule and repairs corruption from red
 
 1. Every write through `BlobStore` sends its SHA-256, and S3 refuses an upload whose bytes do not match it.
 2. Before live, a recorded blob not found in the second account's bucket within a written bound raises an alarm that reaches the owner.
-3. A restore drill restores to a scratch place and checks counts and checksums, on a schedule whose maximum interval sits beside the code. A mismatch it finds pages at once, naming the key and both hashes or the prefix and both counts. A blob missing because of a removal under a legal duty to delete, such as a vendor's license terms, which appends its own record, is expected and no mismatch. Monitoring also pages when its last passing run is older than that interval, and a run that fails before it compares is no passing run.
+3. A restore drill restores to a scratch place and checks counts and checksums, on a schedule whose maximum interval sits beside the code. A mismatch it finds pages at once, and its reason names the key and both hashes or the prefix and both counts. A blob missing because of a removal under a legal duty to delete, such as a vendor's license terms, which appends its own record, is expected and no mismatch. Monitoring also pages when its last passing run is older than that interval, and a run that fails before it compares is no passing run.
 
 This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that it holds the restore drill and the replication alarm, their routes to the owner and their drills, which its body does not yet name. Each drill shows its alarm firing and leaves nothing in live's journal, captures or replica that a replay reads.
 

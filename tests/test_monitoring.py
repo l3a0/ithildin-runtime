@@ -2000,7 +2000,12 @@ def real_channel(world: World, topic: Topic) -> None:
         load=Load(250, 188),
     )
     world.pinged = False
-    alerts = NtfyAlerts(pager, world.timer.now, ping=lambda: setattr(world, "pinged", True))
+    alerts = NtfyAlerts(
+        pager,
+        world.timer.now,
+        ping=lambda: setattr(world, "pinged", True),
+        record=lambda line: None,
+    )
     world.pages = Pages(
         storage=world.storage,
         store=world.store,

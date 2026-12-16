@@ -188,9 +188,9 @@ How the loop runs, in order.
     either raises goes to standard error and stops neither the ticker nor the
     handler that stored the result. Its `owed` names each entry the worker
     keeps for its journal that the journal has not taken, which item 9's
-    alarm names beside each blob. Its `step` is given what a page names and
-    returns what a person does about it, which the hold's page and a dropped
-    halt's page add.
+    alarm names beside each blob. Its `step` is given what a reason names and
+    returns what a person does about it, which the hold's reason and a dropped
+    halt's reason add.
 
 Every limit is measured on the timer's monotonic reading.
 """
@@ -346,8 +346,8 @@ class Beside:
     - `owed` names each entry the worker keeps for its journal that the
       journal has not taken, which the hold's alarm names beside each blob,
       since a kill loses those too. Execution's names its account's.
-    - `step` is given what a page names, and returns what a person does
-      about it, or "" for nothing, which the page adds. The hold's alarm gives
+    - `step` is given what a reason names, and returns what a person does
+      about it, or "" for nothing, which the reason adds. The hold's alarm gives
       it the entries `owed` named, and a dropped halt's alarm each blob the
       halt named, by its key and SHA-256. Execution's tells the person to pull
       the account's kill switch where one is a loss stop's firing or its
@@ -771,7 +771,7 @@ class ReceiveLoop:
             return (f"what the worker keeps for its journal, unread: {type(error).__name__}",)
 
     def _step(self, kept: tuple[str, ...]) -> str:
-        """What a person does about what a page names, or "" where the worker cannot say."""
+        """What a person does about what a reason names, or "" where the worker cannot say."""
         if (beside := self._beside) is None:
             return ""
         try:
@@ -854,7 +854,7 @@ class ReceiveLoop:
         """Page a halt whose key holds another result, and say whether it did.
 
         The result that stands is final for the decision, as `Storage.put_result`
-        says, so the halt is dropped, and its page names what it carried.
+        says, so the halt is dropped, and its alarm's reason names what it carried.
         """
         if halt.halt is None or stored == halt:
             return False
@@ -866,7 +866,7 @@ class ReceiveLoop:
         reason = halt.halt.reason if halt.halt is not None else ""
         unstored = halt.halt.unstored if halt.halt is not None else ()
         # Each blob the halt names, such as a fired loss stop's stop.json, which the run's stop
-        # waits for only through a halt it can read, so the page names them for a person.
+        # waits for only through a halt it can read, so the reason names them for a person.
         names = "".join(
             f". It names {ref.key} with SHA-256 {ref.sha256}, which S3 had not stored"
             for ref in unstored

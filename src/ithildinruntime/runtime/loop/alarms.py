@@ -11,6 +11,7 @@ capture says who clears by the mode.
 from __future__ import annotations
 
 from ithildinruntime.core import EXPLAIN, Clears, Kind
+from ithildinruntime.core.broker_step import PULL_OWED, pull_named
 
 __all__ = [
     "COULD_NOT_FINISH",
@@ -39,6 +40,7 @@ HOLDING = Kind(
     _OPERATIONS,
     "A worker stopped receiving and holds a halt or a capture S3 has not stored",
     clears=Clears.BY_MODE,
+    step=pull_named("loss-stop-unjournaled"),
 )
 HALT_UNSTORED = Kind(
     "loop.halt-unstored",
@@ -54,4 +56,7 @@ HALT_DROPPED = Kind(
     "found another result at its key",
     EXPLAIN,
     Clears.BY_MODE,
+    # The halt it dropped is carried whole, so its pull may be under any entry, and a firing
+    # S3 never stored still needs a pull where the reason cannot be read at once.
+    PULL_OWED,
 )

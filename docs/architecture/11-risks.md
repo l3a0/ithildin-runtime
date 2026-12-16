@@ -86,6 +86,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 
 ## Prices in what a person runs
 
+- [Where an alarm's reason is read](../what-a-person-runs.md#where-an-alarms-reason-is-read)
 - [Write a row of the record of splits](../what-a-person-runs.md#write-a-row-of-the-record-of-splits)
 - [What all of this costs](../what-a-person-runs.md#what-all-of-this-costs)
 - [Set the dead-man check's schedule](../what-a-person-runs.md#set-the-dead-man-checks-schedule)

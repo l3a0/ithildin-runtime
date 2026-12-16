@@ -524,8 +524,8 @@ class ExecutionWorker:
         )
 
     def _step(self, named: tuple[str, ...]) -> str:
-        """The kill-switch step where a page names a loss stop's firing or this account's
-        `stop.json`, which a dropped halt's page names by its key."""
+        """The kill-switch step where a reason names a loss stop's firing or this account's
+        `stop.json`, which a dropped halt's reason names by its key."""
         if _fired(named):
             return _hold(self._name)
         key = loss_stop_key(self._name)
