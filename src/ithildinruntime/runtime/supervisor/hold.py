@@ -621,10 +621,10 @@ def _alarm(
 def book_steps(
     mode: Mode, strategies: str, today: date, sessions: SessionTable, at: datetime
 ) -> str:
-    """A held strategy's steps for its book at the broker's site, as a page gives them.
+    """A held strategy's steps for its book at the broker's site, as a reason gives them.
 
-    `strategies` names the held strategies as the page writes them, and `at` is
-    when the page is sent. The page names no position or order, so the steps
+    `strategies` names the held strategies as the reason writes them, and `at` is
+    when the alarm is raised. The reason names no position or order, so the steps
     send the reader to `ithildin halt explain` for them. Nothing on the platform
     cancels a held strategy's working orders until #306's sort lands, so the
     steps give the cancel cutoff, when the closing auction stops taking cancels,

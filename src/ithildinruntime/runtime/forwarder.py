@@ -337,8 +337,10 @@ class Forwarder:
         beat_every: float = BEAT_EVERY,
         stuck_after: float = STUCK_AFTER,
         clock: Callable[[], float] = time.monotonic,
+        record: Callable[[Alarm], None] = lambda alarm: None,
     ) -> None:
         self._journal = journal
+        self._record = record
         self._pager = pager
         self._state = state
         self._beat = beat
@@ -397,4 +399,10 @@ class Forwarder:
                 f"{entry.at:%Y-%m-%dT%H:%M:%S}Z",
                 scope=str(entry.unit),
             )
+            try:
+                # The page leaves the reason out, so the forwarder's own alarm is written whole
+                # first, as its own unit's `ALARM` line, which no forwarder pages.
+                self._record(alarm)
+            except Exception:
+                pass
         return self._pager.offer(component, alarm, entry.at)

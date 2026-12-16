@@ -1,16 +1,19 @@
-"""The step a page gives a person at the broker for one strategy's pair of legs.
+"""The step an alarm's reason gives a person at the broker for one strategy's pair of legs.
 
-Four pages give it: the send stage's page when a plan stops with a leg that
-may be alone at the broker, the same page after a takeover of a dead runner's
-stage, the send stage's page on a pair's last leg left in doubt by its
-lookups, and the supervisor's page for a cancel left unsettled past its
-deadline.
+A page carries none of it, since a page leaves the platform for a third-party
+channel. A kind whose reason may ask for a step that cannot wait carries a
+fixed step instead, built from the texts here, which names no order, quantity
+or price. Four alarms' reasons give the pair's step: the send stage's alarm
+when a plan stops with a leg that may be alone at the broker, the same alarm
+after a takeover of a dead runner's stage, the send stage's alarm on a pair's
+last leg left in doubt by its lookups, and the supervisor's alarm for a cancel
+left unsettled past its deadline.
 All state one rule from here, so a person who reads them about one pair is
 never told two things, apart from one case. Where the supervisor or a takeover
 finds a cancel with no answer and the account's kill switch pulled, or cannot
-read the switch, its page says to cancel every order still open, since the
+read the switch, its reason says to cancel every order still open, since the
 switch cancels legs of a whole pair on purpose, and that step wins. The kill
-switch's own page on a cancel left pending past its deadline gives that same
+switch's own alarm on a cancel left pending past its deadline gives that same
 step, from `pulled_step`.
 
 The rule states what to check on the broker's site rather than what the
@@ -40,7 +43,7 @@ cancel unanswered. So two cases break a pair that filling would have kept: a
 partner in doubt that the broker in fact took, and, in a takeover of a dead
 runner's stage, a partner whose cancel the broker in fact lost.
 
-The send stage's page on a pair's last leg in doubt gives the same rule in
+The send stage's alarm on a pair's last leg in doubt gives the same rule in
 place of the test, with no reason, since it goes out before the stage's own
 cancels and a stop may end the process before any later page, so a cancel the
 stage sends after it would not be seen. A later page that names the plan's
@@ -65,8 +68,23 @@ shadow, and #424 covers them.
 from __future__ import annotations
 
 from .records import Mode, OrderIntent
+from .runs import CANCEL_CUTOFF
+from .switch import clear_step, pull_step
 
-__all__ = ["CONSOLE_STEP", "NO_SITE", "leg_name", "pair_step", "pulled_step", "site_step"]
+__all__ = [
+    "CANCEL_NOW",
+    "CONSOLE_STEP",
+    "NO_SITE",
+    "ON_SHADOW",
+    "PULL_ASKED",
+    "PULL_OWED",
+    "READ_REASON",
+    "leg_name",
+    "pair_step",
+    "pull_named",
+    "pulled_step",
+    "site_step",
+]
 
 # The step a page gives a person where no instance of execution serves cancels: the kill
 # switch's own pages, and the host's page on an execution unit that serves nothing.
@@ -80,6 +98,58 @@ NO_SITE = (
     "no step waits at a broker on shadow, whose broker is the simulated one, with no site to "
     "check or cancel at"
 )
+
+# What a kind's fixed step on a page says of shadow, since one text serves every environment.
+ON_SHADOW = (
+    "On shadow no step waits at a broker, since its broker is the simulated one, with no site to "
+    "check or cancel at"
+)
+
+# Where a person reads an alarm's reason, which a page leaves out because it can name orders,
+# positions and figures, and a push leaves the platform for a third-party channel.
+READ_REASON = (
+    "Read its reason now. The `ALARM` line of the VM's journal keeps it for every alarm, and "
+    "`ithildin halt explain` prints it only for a halt S3 stored"
+)
+
+# A kind's fixed step where its reason may ask for a cancel at the broker that cannot wait.
+CANCEL_NOW = (
+    "An order may rest at the broker with nothing on the platform to cancel it. "
+    f"{READ_REASON}. It names each order to look up at the broker's site and which to cancel "
+    f"there at once, by the platform's cancel cutoff, {CANCEL_CUTOFF} minutes before the close, "
+    "at the latest. Where the cutoff has passed, cancel those at once all the same, so none "
+    f"fills alone or rests into the next session. {ON_SHADOW}"
+)
+
+# A kind's fixed step where its reason may ask for a pull of the kill switch, under an entry
+# the reason names, at once.
+PULL_ASKED = (
+    f"{READ_REASON}. Where it asks for a pull of the account's kill switch, pull at once with "
+    "the command it gives"
+)
+
+# A kind's fixed step where its reason asks for a pull under an entry that varies on nearly every
+# alarm, or that only the halt it carries names, so a person who cannot read the reason at once
+# pulls under a name of the command's own.
+PULL_OWED = (
+    f"{PULL_ASKED}. Where the reason cannot be read at once, pull now with "
+    "`ithildin switch pull --account <account>`, which prints the name it gives the entry. Once "
+    "the reason's own entry is pulled, or once the reason is read and names no entry to pull, "
+    "clear the printed one with "
+    f"{clear_step('<account>', '<printed name>')}"
+)
+
+
+def pull_named(entry: str) -> str:
+    """A kind's fixed step where its reason may ask for a pull at once under the fixed `entry`.
+
+    The step names the entry itself, since the reason that names it is often one S3 or the
+    journal did not take, so `ithildin halt explain` cannot print it.
+    """
+    return (
+        f"{READ_REASON}. Where it asks for a pull of the account's kill switch, pull at once "
+        f"with {pull_step('<account>', entry)}"
+    )
 
 
 def site_step(mode: Mode | str | None, step: str) -> str:
@@ -95,7 +165,7 @@ def pair_step(
     unread: bool = False,
     early: bool = False,
 ) -> str:
-    """The rule for the legs `names`, as a page gives it, with no cutoff.
+    """The rule for the legs `names`, as a reason gives it, with no cutoff.
 
     `unanswered` names each of them whose cancel the platform sent, or tried to
     send after the page's last read, and holds no answer for, and its rule
