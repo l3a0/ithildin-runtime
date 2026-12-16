@@ -51,6 +51,7 @@ from botocore.exceptions import (
 )
 from botocore.exceptions import ConnectionError as StsConnectionError
 
+from .logs import LogReader
 from .sqs import LONGEST_WAIT, READ_MARGIN
 
 __all__ = [
@@ -276,6 +277,15 @@ class AwsClients:
             return str(client.describe_api_destination(Name=name)["ApiDestinationArn"])
         except (BotoCoreError, ClientError, KeyError, TypeError) as error:
             raise DestinationUnread(_code(error)) from None
+
+    def logs(self, group: str) -> LogReader:
+        """A reader of the log group `group`, which `ithildin alarm explain` reads alarms from.
+
+        CloudWatch Logs allows a few `FilterLogEvents` calls a second in a region,
+        so the client retries a throttled call in botocore's standard mode.
+        """
+        config = Config(retries={"mode": "standard", "total_max_attempts": 4})
+        return LogReader(self._session.client("logs", config=config), group)
 
     def sqs(self) -> Any:
         return self._session.client(

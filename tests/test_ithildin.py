@@ -1615,7 +1615,7 @@ def test_a_profile_the_tool_cannot_narrow_names_the_step_that_sets_it_up(
     assert code == ithildin.UNREACHABLE
     assert said == (
         "ithildin: not reached: the AWS profile ithildin-paper names no role and source_profile "
-        "to assume it from, so its session cannot be narrowed to the account's bucket. Set it "
+        "to assume it from, so its session cannot be narrowed. Set it "
         f"up as {SETUP} says, and run it again\n"
     )
     assert "111111111111" not in said
