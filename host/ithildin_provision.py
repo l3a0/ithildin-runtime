@@ -230,7 +230,13 @@ def run(
 
 
 def say(line: str) -> None:
-    print(f"ithildin-provision: {line}", flush=True)
+    """Print one line to the journal, an alarm line as it is and any other after the prefix.
+
+    The forwarder pages only a line that starts `ALARM `, so an alarm line carries no
+    prefix. The host's `provision_said` quotes only prefixed lines in a failed unit's page,
+    so it never quotes an alarm line.
+    """
+    print(line if line.startswith("ALARM ") else f"ithildin-provision: {line}", flush=True)
 
 
 class Failed(Exception):
@@ -2021,7 +2027,8 @@ class Shipper:
     cursor once nothing read is unwritten, reports, and tells systemd's watchdog it is
     alive. So a shipper whose pass stops ends in the watchdog's kill and a restart, which
     pages, and a store that refuses keeps the lines unwritten, the cursor where it was, and the
-    lag growing until it pages, with the store's last refusal in the page.
+    lag growing until it pages, with the store's last refusal in the alarm's reason in the
+    shipper's own journal, which the page leaves out.
     """
 
     def __init__(
