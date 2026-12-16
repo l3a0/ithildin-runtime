@@ -16,8 +16,8 @@ there without a sign-in to the VM.
    shows when it arrived, usually a second or a minute after the line. So the
    read starts `MARGIN` before `--since`, and the first line names that start
    in UTC, so a time given in the phone's own zone shows at once. A page can
-   also arrive hours later, once the forwarder restarts or the next session
-   starts, which `CLOSING` says.
+   also arrive hours or days later, once the forwarder restarts or the next
+   session starts, which `CLOSING` says.
 3. **One line a journal line.** Each line names the account, the line's UTC time
    and the unit that wrote it. An `ALARM` line `core.Alarm.from_line` reads
    prints its component, its cause, its reason and its row. Any other line it
@@ -85,14 +85,16 @@ _PREFIXES = ("ALARM ", "MONITORING ")
 _ACTION = "logs:FilterLogEvents"
 # Where a person reads a line the group does not hold.
 FALLBACK = "docs/what-a-person-runs.md's `#### Where an alarm's reason is read`"
-# The line that ends each account's listing. A page can reach the phone long after its
-# line, since the forwarder pages a backlog once it restarts and a page written outside a
-# session once the next one starts. The newest line may not be shipped yet.
+# The line that ends each account's listing. A page can reach the phone hours or days after
+# its line, since the forwarder pages a backlog once it restarts and a page written outside a
+# session once the next one starts. Its line is then no earlier than the start of the trading
+# day before the page, unless the forwarder was down longer. The newest line may not be
+# shipped yet.
 CLOSING = (
-    "a page can arrive long after its line, once the forwarder restarts or the next session "
-    "starts, so where its reason is not listed, run it again with a --since as early as the "
-    "last session's start. Lines the shipper has not copied yet, its own alarms and any run it "
-    f"withheld as shaped like a credential are read in the VM's journal, as {FALLBACK} says"
+    "listing ends. A page can arrive hours or days after its line, so where its reason is "
+    "missing, run it again with a --since at or before the start of the trading day before "
+    "the page. Lines not copied yet, the shipper's own alarms and withheld runs are read in "
+    f"the VM's journal, as {FALLBACK} says"
 )
 # How far past now a `--since` may fall: a cut's `--since` is up to `MARGIN` and a second on.
 LATEST = MARGIN + timedelta(minutes=1)

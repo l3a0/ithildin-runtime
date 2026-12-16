@@ -117,7 +117,7 @@ Test 1 to test 4 are the acceptance tests in [architecture/10-quality.md](archit
 
 ### Alarms on data
 
-Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. A page AWS raises, and the shipper's own alarms, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. The shipper's own alarms, and any other page, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 **Table:** Data alarms, the reason each writes, and its drill
 
@@ -188,7 +188,7 @@ bytes. A stop and `MemoryError` leave the read.
 
 ### Alarms on the alpha model
 
-Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. A page AWS raises, and the shipper's own alarms, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. The shipper's own alarms, and any other page, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 Each row halts one strategy's alpha stage for its decision and leaves its positions as they are. Each drill names its cases, in `tests/test_alpha.py` or `tests/test_alpha_quotes.py`, which read the stored halt's reason, its inputs and its empty cause. One row differs. The read of data's snapshot is the same code in the alpha, cost, risk and portfolio stages, so its cases are in `tests/test_cost.py`. Their stored halt names data's result, and the snapshot where storage accepted it.
 
@@ -211,7 +211,7 @@ Each row halts one strategy's alpha stage for its decision and leaves its positi
 
 ### Alarms on the order path
 
-Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. A page AWS raises, and the shipper's own alarms, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. The shipper's own alarms, and any other page, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 **Table:** Order path alarms, the reason each writes, and its drill
 
@@ -357,7 +357,7 @@ Recover's tests hold the first half of step 1 today: `tests/test_broker_records.
 
 ### Alarms on leases and takeover
 
-Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. A page AWS raises, and the shipper's own alarms, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. The shipper's own alarms, and any other page, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 The figure below is a C4 dynamic diagram.
 
@@ -426,7 +426,7 @@ The diagram shows a lease's take, renewal and takeover, so look for the 412 that
 
 ### Alarms on deployment and release
 
-Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. A page AWS raises, and the shipper's own alarms, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. The shipper's own alarms, and any other page, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 **Table:** Deployment and release alarms, the reason each writes, and its drill
 
@@ -470,7 +470,7 @@ Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alar
 
 ### Alarms on storage and backups
 
-Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. A page AWS raises, and the shipper's own alarms, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. The shipper's own alarms, and any other page, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 **Table:** Storage and backup alarms, the reason each writes, and its drill
 
@@ -491,7 +491,7 @@ Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alar
 
 ### Alarms on operations
 
-Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. A page AWS raises, and the shipper's own alarms, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. The shipper's own alarms, and any other page, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 **Table:** Operations alarms, the reason each writes, and its drill
 
@@ -549,7 +549,7 @@ Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alar
 
 ### Alarms of the supervisor and the commands
 
-Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. A page AWS raises, and the shipper's own alarms, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. The shipper's own alarms, and any other page, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 These rows say what to check first for each alarm the supervisor and the commands raise, which `runtime/supervisor/` and `runtime/entry.py` hold. The exit codes they end with are in [What each exit code means](what-a-person-runs.md#what-each-exit-code-means), and [The commands that read](what-a-person-runs.md#the-commands-that-read) says what `ithildin status` and `ithildin halt explain`, which their pages name first, show.
 
@@ -575,7 +575,7 @@ These rows say what to check first for each alarm the supervisor and the command
 
 ### Alarms of monitoring
 
-Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. A page AWS raises, and the shipper's own alarms, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. The shipper's own alarms, and any other page, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 These rows cover monitoring, the last stage of each decision, which `monitoring/` holds. It reads every other stage's result for a decision but the read after the close, whose halt the row for that read covers, the daily report and the comparison with a replay of the same day, whose halts each have their own row below. It pages each stored halt that names no earlier one, each move or below-the-low flag, each target a limit cut below what its strategy holds, and a daily report past its bound, then pings the dead-man check. Between decisions its watch reads the clock, the supervisor's heartbeat and the VM's memory and CPU, takes each ping-only entry of the plan, and pages the load the release fixes once as it starts. Every page first tries a create-only claim, so two instances, or one restarted, page each fault once while the store takes the claim, and rarely more where it does not or a push gets no answer. A claim left unsent past two minutes is pushed again. The supervisor's heartbeat, a flag, a clock past its bound and a cut target page under the rows above that already named them.
 
@@ -670,7 +670,7 @@ These tests check the table:
 
 ### Alarms of the alert channel
 
-Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. A page AWS raises, and the shipper's own alarms, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. The shipper's own alarms, and any other page, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 These rows cover the forwarder on the host, which reads the runtime's alarm lines from the host's journal and pages them, and the measure of the channel's own load. A page the push server refuses turns into a dead-man page, because monitoring reads the forwarder's marker before each ping, as the dead-man rows under [Alarms on operations](#alarms-on-operations) say.
 
@@ -684,7 +684,7 @@ These rows cover the forwarder on the host, which reads the runtime's alarm line
 
 ### Alarms on strategy samples
 
-Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. A page AWS raises, and the shipper's own alarms, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. The shipper's own alarms, and any other page, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 **Table:** Strategy sample alarms, the reason each writes, and its drill
 
@@ -707,7 +707,7 @@ While paper has no registered sample open, the promotion job does not wait for a
 
 ### Alarms on a fill and a quote
 
-Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. A page AWS raises, and the shipper's own alarms, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+Where a row's alarm is an `ALARM` or `MONITORING` line on the VM, `ithildin alarm explain --since "<the phone's time in UTC>"` prints its reason on the laptop, and `ithildin halt explain` a halt's. The shipper's own alarms, and any other page, are read where their rows say, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 Each row here has fired before a sample opens on Paper, under [A fill is measured from the decision](design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control). Each drill meets the three conditions that section states.
 
