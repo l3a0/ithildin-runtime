@@ -8,7 +8,8 @@ receive loop's kinds are in `runtime/loop/alarms.py`, and the supervisor's in
 
 from __future__ import annotations
 
-from ithildinruntime.core import Kind
+from ithildinruntime.core import Kind, pull_step
+from ithildinruntime.core.broker_step import ON_SHADOW, READ_REASON
 
 __all__ = [
     "EXECUTION_HALTED",
@@ -34,7 +35,14 @@ SETTING = Kind(
 )
 # A deployment's strategy file that `core.load_strategies` refuses, so no stage table builds.
 STRATEGY_UNLOADED = Kind(
-    "command.strategy-unloaded", _SUPERVISOR, "A strategy file that does not load"
+    "command.strategy-unloaded",
+    _SUPERVISOR,
+    "A strategy file that does not load",
+    # `runtime.entry.STRATEGY_UNLOADED_ENTRY` names the entry, which a test holds equal.
+    step=(
+        f"{READ_REASON}. Where it says workers run on with no supervisor, pull the kill switch "
+        f"at once with {pull_step('<account>', 'strategy-unloaded')}"
+    ),
 )
 
 # An execution instance that comes up halted past its restarts in a session, which
@@ -43,6 +51,13 @@ EXECUTION_HALTED = Kind(
     "command.execution-halted",
     _SUPERVISOR,
     "An execution instance that came up halted past its restarts",
+    # `runtime.restarts.HALTED_ENTRY` names the entry, which a test holds equal.
+    step=(
+        "Where no instance trades and a leg may rest unhedged, first pull the kill switch at "
+        "once with "
+        f"{pull_step('<account>', 'halted-start')} for each account `ithildin status` lists, "
+        f"then look each planned order up at the broker's site. {ON_SHADOW}"
+    ),
 )
 
 # The forwarder's own. `adapters.ntfy` holds the alarm on the channel's load

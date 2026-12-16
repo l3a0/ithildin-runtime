@@ -176,7 +176,7 @@ def past_deadline(
     """Each order in doubt or unsettled cancel whose deadline `now` is past, as its halt says.
 
     `site` gives a step at the broker's site as the account's mode gives it, so on
-    shadow, whose simulated broker has none, the page says so.
+    shadow, whose simulated broker has none, the reason says so.
 
     `partners` names, by an unsettled cancel's client order id, each other leg
     of its strategy's decision as a step names it, by broker id where the
@@ -185,7 +185,7 @@ def past_deadline(
     could not be read, or `None` where no blob stands. Under a pulled switch an
     unsettled cancel's step is to cancel every order still open, since the
     switch cancels legs of a whole pair on purpose. A switch that could not be
-    read reads as pulled, and the page says it could not be read.
+    read reads as pulled, and the reason says it could not be read.
     """
     read: list[str | None] = []
 
@@ -225,7 +225,7 @@ def past_deadline(
                     rule = f"The account's kill switch is pulled, so {every}"
                 else:
                     # Any answer but no such blob reads as pulled, as `core.read_kill_switch`
-                    # says, so the page gives the pulled step and says why.
+                    # says, so the reason gives the pulled step and says why.
                     rule = (
                         f"The account's kill switch could not be read ({state}), which reads as "
                         f"pulled, so {every}"
