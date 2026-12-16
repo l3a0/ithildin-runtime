@@ -4731,14 +4731,44 @@ def test_a_flip_between_reads_alarms_once_and_turning_one_on_says_it_restarts_no
             switches.positions["execution"] = "off"
         if w.ticks == 20:
             switches.positions["execution"] = "on"
+        if w.ticks == 30:
+            switches.positions["execution"] = "off"
 
     _run_beats(world, switches, flip, ticks=40)
-    reasons = [a.reason for a in _switch_alarms(world)]
-    assert len(reasons) == 2
+    alarms = _switch_alarms(world)
+    reasons = [a.reason for a in alarms]
+    assert len(reasons) == 3
+    # Each flip has a cause of its own, so a pager that holds a repeat of one cause for
+    # fifteen minutes still pages a flip back and a flip off again within them.
+    assert len({a.cause for a in alarms}) == 3
+    assert all(
+        a.cause.startswith(f"supervisor.restart-switch:{DEPLOYMENT}:execution:") for a in alarms
+    )
     assert "the restart switch of execution was turned from on to off" in reasons[0]
     assert "execution restarts halted" in reasons[0]
     assert "the restart switch of execution was turned from off to on" in reasons[1]
     assert "Turning it on restarts nothing" in reasons[1]
+    assert "the restart switch of execution was turned from on to off" in reasons[2]
+
+
+def test_a_read_that_fails_again_after_one_succeeds_alarms_again_and_carries_no_positions(
+    world: World,
+) -> None:
+    switches = Switches()
+
+    def weather(w: World) -> None:
+        if w.ticks == 10:
+            switches.fails = RuntimeError("no answer")
+        if w.ticks == 20:
+            switches.fails = None
+        if w.ticks == 30:
+            switches.fails = RuntimeError("no answer")
+
+    _run_beats(world, switches, weather, ticks=40)
+    assert len(_switch_alarms(world)) == 2
+    beats = _beats(world)
+    # The beats after a read that failed carry no positions, never the last ones read.
+    assert beats[0].restarts is not None and beats[-1].restarts is None
 
 
 def test_a_read_that_fails_alarms_once_and_its_beats_carry_no_positions(world: World) -> None:

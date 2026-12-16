@@ -51,7 +51,9 @@ waits on no caller lookup, GitHub or the journal.
    role is assumed under a session policy, `_policy`, that allows the four S3
    actions `adapters.S3Store` needs on the account's own bucket and denies every
    `ssm:`, `kms:` and `sts:` action, so a fault in the tool cannot read the
-   broker key, write a parameter or reach IAM. `ithildin dashboard` assumes it
+   broker key, write a parameter or reach IAM. `ithildin restart` assumes it under
+   `restarts.policy`, which allows only reading and writing the environment's
+   restart switches. `ithildin dashboard` assumes it
    under `_read_policy`, which allows only getting and listing and denies every
    other action, because its page stays open for hours. It also refuses the
    keys that `RefuseTheBrokersPages` in the bootstrap module's `roles.tf` names.

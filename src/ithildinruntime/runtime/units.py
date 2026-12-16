@@ -1414,7 +1414,7 @@ def _caps(place: Environment) -> str:
             units = [f"ithildin-{component}@{n}.service" for n in INSTANCES]
         else:
             units = [f"ithildin-{component}.service"]
-        keeps = _PREVENT.get(_kind(component), "") if component != "watchdog" else ""
+        keeps = _keeps(component) if component != "watchdog" else ""
         lines += [
             "",
             f"[{component}]",
@@ -1440,9 +1440,20 @@ def _release_tables(templated: set[str]) -> list[str]:
             f"cap = {cap}",
             f"order_path = {'true' if order_path(component) else 'false'}",
             f'unit = "{unit}"',
-            f"keeps = [{', '.join(_PREVENT[_kind(component)].split())}]",
+            f"keeps = [{', '.join(_keeps(component).split())}]",
         ]
     return lines
+
+
+def _keeps(component: str) -> str:
+    """The exits after which the failure handler reads `component`'s unit as neither down nor up.
+
+    These are the exits its unit does not restart, apart from the restart switch's
+    refusal: a refused unit is down, so a component the order path depends on that
+    no instance runs reaches its cap and halts the run.
+    """
+    codes = _PREVENT.get(_kind(component), "").split()
+    return " ".join(code for code in codes if code != str(RESTART_REFUSED))
 
 
 def _place_lines(place: Environment) -> list[str]:

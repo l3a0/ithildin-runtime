@@ -138,7 +138,7 @@ def test_each_unit_restarts_up_to_its_cap_and_pages_each_failure(component: str)
     restart = "always" if component == "forwarder" else "on-failure"
     assert setting(text, "Restart") == [restart]
     assert setting(text, "RestartSec") == ["15s"]
-    # Each capped container keeps 7, its restart switch's refusal, from a restart too.
+    # Each capped container keeps 8, its restart switch's refusal, from a restart too.
     prevent = {"supervisor": ["2 3 4 5 6 8"], "forwarder": ["2 8"], "watchdog": []}
     assert setting(text, "RestartPreventExitStatus") == prevent.get(component, ["2 6 8"])
 
@@ -339,7 +339,7 @@ def test_each_container_is_fenced_and_mounts_only_its_own_but_executions_stop_re
     # Execution reads the time its start began first, so the digest's read counts in it.
     began = 't=$$(/usr/bin/date +%%s.%%N 2>/dev/null); case "$$t" in *[!0-9.]*|"") t=;; esac; '
     # Every container reads its restart switch after the digest, within 10 seconds. A capped
-    # one's restart ends with 7 unless the switch reads on, and execution hands it in.
+    # one's restart ends with 8 unless the switch reads on, and execution hands it in.
     switch = (
         "s=$$(/usr/bin/timeout 10 /usr/bin/python3 /usr/lib/ithildin/ithildin_host.py "
         "restart-switch %n 2>/dev/null); "
@@ -823,3 +823,41 @@ def test_the_runbooks_start_after_the_evening_stop_names_the_targets_own_units()
     started = set(line.removeprefix("sudo systemctl start ").split())
     wanted = set(setting(SHADOW["systemd/ithildin.target"], "Wants")[0].split())
     assert started | {"ithildin-supervisor.service"} == wanted
+
+
+@pytest.mark.parametrize(
+    ("printed", "count", "code"),
+    [
+        ("on", "0", 0),
+        ("on", "3", 0),
+        ("on", "", 0),
+        # The morning's start, and a start by hand after a reset, run whatever the switch reads.
+        ("off", "0", 0),
+        ("absent", "0", 0),
+        ("garbage", "0", 0),
+        # A restart runs only where the switch reads on, a count systemd did not give included.
+        ("off", "1", units.RESTART_REFUSED),
+        ("off", "", units.RESTART_REFUSED),
+        ("absent", "2", units.RESTART_REFUSED),
+        ("unread", "1", units.RESTART_REFUSED),
+        ("garbage", "1", units.RESTART_REFUSED),
+        ("", "1", units.RESTART_REFUSED),
+    ],
+)
+def test_a_capped_containers_start_runs_or_refuses_by_its_switch_and_its_count(
+    printed: str, count: str, code: int
+) -> None:
+    """#651: the unit's shell itself, run with the host script and systemctl stubbed."""
+    shell = " ".join(units._switch_read(command="SWITCH", bound="") + units._restart_check())
+    shell = shell.replace("/usr/bin/systemctl show -P NRestarts %n", "COUNT")
+    shell = shell.replace("SWITCH restart-switch %n", "SWITCH").replace("%n", "u")
+    script = f'SWITCH(){{ printf "%s" "{printed}"; }}; COUNT(){{ printf "%s" "{count}"; }}; '
+    ran = subprocess.run(["/bin/sh", "-c", script + shell + " echo RUN"], capture_output=True)
+    assert ran.returncode == code
+    assert (b"RUN" in ran.stdout) == (code == 0)
+    if code:
+        assert b"so it takes no restart" in ran.stderr
+
+
+def test_executions_unit_restarts_on_the_refusal_code_since_it_never_ends_with_it() -> None:
+    assert str(units.RESTART_REFUSED) not in units._PREVENT["execution"].split()

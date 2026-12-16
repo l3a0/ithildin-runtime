@@ -24,7 +24,14 @@ from typing import Any
 
 from .units import MOST
 
-__all__ = ["COMPONENTS", "folder_switches", "parameter_switches", "position", "switch_name"]
+__all__ = [
+    "COMPONENTS",
+    "SwitchReadError",
+    "folder_switches",
+    "parameter_switches",
+    "position",
+    "switch_name",
+]
 
 # The containers whose restarts a switch governs, in the order a beat lists them.
 COMPONENTS: tuple[str, ...] = tuple(MOST)
@@ -53,11 +60,27 @@ def folder_switches(folder: Path) -> Read:
                 found[component] = position((folder / "restart" / component).read_text())
             except FileNotFoundError:
                 found[component] = "absent"
-            except UnicodeDecodeError:
+            except (OSError, UnicodeDecodeError):
+                # A file that is there and cannot be read reads as one switch unread.
                 found[component] = "unread"
         return found
 
     return read
+
+
+class SwitchReadError(Exception):
+    """A read of the switches that failed, naming the error's code alone.
+
+    The message of an AWS refusal names the caller's role ARN and the account, and
+    the supervisor's alarm reaches the host's journal and its log group, so only the
+    code leaves this module.
+    """
+
+
+def _code(error: Exception) -> str:
+    response = getattr(error, "response", None)
+    code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+    return str(code) if code else type(error).__name__
 
 
 def parameter_switches(ssm: Any, environment: str) -> Read:
@@ -65,7 +88,10 @@ def parameter_switches(ssm: Any, environment: str) -> Read:
     names = {switch_name(environment, c): c for c in COMPONENTS}
 
     def read() -> dict[str, str]:
-        answer = ssm.get_parameters(Names=list(names))
+        try:
+            answer = ssm.get_parameters(Names=list(names))
+        except Exception as error:  # noqa: BLE001 - botocore's errors carry their code here
+            raise SwitchReadError(_code(error)) from None
         found = dict.fromkeys(COMPONENTS, "unread")
         for name in answer.get("InvalidParameters", []):
             if name in names:

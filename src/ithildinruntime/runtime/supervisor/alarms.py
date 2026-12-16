@@ -90,8 +90,6 @@ UNCLEAN_HOLD = Kind(
     Clears.BY_MODE,
     _HELD_STEP,
 )
-# A start on another boot mid-session, which pages, and holds past the session's limit of
-# unplanned replacements, as `hold` says.
 # A container's restart switch the supervisor reads off, absent or unreadable at its first read,
 # flipped between two reads, or every switch unread. It asks nothing at the phone, so its row
 # holds the step.
@@ -100,6 +98,8 @@ RESTART_SWITCH = Kind(
     _OPERATIONS,
     "A restart or scaling switch found off at a session's start, flipped or unreadable",
 )
+# A start on another boot mid-session, which pages, and holds past the session's limit of
+# unplanned replacements, as `hold` says.
 MACHINE_CHANGED = Kind(
     "supervisor.machine-changed",
     _SUPERVISOR,

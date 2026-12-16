@@ -96,5 +96,37 @@ def test_aws_reads_every_switch_by_name_in_one_call() -> None:
 
 
 def test_a_read_that_fails_as_a_whole_raises() -> None:
-    with pytest.raises(RuntimeError):
+    with pytest.raises(restart_switches.SwitchReadError, match="^RuntimeError$"):
         parameter_switches(Ssm(RuntimeError("refused")), "paper")()
+
+
+def test_a_refused_read_names_its_code_and_never_the_account_or_role() -> None:
+    """A refusal's message names the caller's ARN, so only the code leaves the read."""
+    from botocore.exceptions import ClientError
+
+    class Refusing:
+        def get_parameters(self, Names: list[str]) -> dict:  # noqa: N803 - boto3's keyword
+            raise ClientError(
+                {
+                    "Error": {
+                        "Code": "AccessDeniedException",
+                        "Message": "User: arn:aws:sts::918273645501:assumed-role/zqxRole/i-0abc "
+                        "is not authorized",
+                    }
+                },
+                "GetParameters",
+            )
+
+    with pytest.raises(restart_switches.SwitchReadError) as raised:
+        parameter_switches(Refusing(), "paper")()
+    assert str(raised.value) == "AccessDeniedException"
+
+
+def test_a_switch_file_that_cannot_be_read_reads_unread_and_the_others_still_read(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "restart").mkdir()
+    (tmp_path / "restart" / "execution").mkdir()
+    (tmp_path / "restart" / "data").write_text("on\n")
+    read = folder_switches(tmp_path)()
+    assert (read["execution"], read["data"], read["alpha"]) == ("unread", "on", "absent")

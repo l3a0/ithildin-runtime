@@ -302,6 +302,20 @@ def test_every_instance_of_the_supervisor_down_halts_trading(tmp_path: Path) -> 
     assert "No instance of it runs" in files.pages[0][1]
 
 
+@pytest.mark.parametrize("component", ["alpha", "risk", "monitoring"])
+def test_every_instance_refused_by_its_restart_switch_halts_trading(
+    tmp_path: Path, component: str
+) -> None:
+    """#651: a restart the switch refused ends on 8, which reads as down, never as kept."""
+    refused = KEPT.replace("NRestarts=0", "NRestarts=1").format(n=units.RESTART_REFUSED)
+    files = Host(tmp_path)
+    systemd = Systemd({f"ithildin-{component}@{n}.service": refused for n in (1, 2)})
+    assert files.check(f"ithildin-{component}@1.service", systemd) == 0
+    assert decode(files.record(component).read_bytes(), CapReached).running == 0
+    assert files.halt().exists()
+    assert "No instance of it runs" in files.pages[0][1]
+
+
 def test_a_persons_stop_of_the_supervisor_halts_trading(tmp_path: Path) -> None:
     # A `systemctl stop` before the run's stop is stored ends the supervisor on 7, which its
     # unit restarts after a SIGTERM from outside systemd, so it reads as down.

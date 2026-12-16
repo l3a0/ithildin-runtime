@@ -35,6 +35,7 @@ from ithildinruntime.runtime import entry
 from ithildinruntime.runtime.alarms import SETTING
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS
 from ithildinruntime.runtime.settings import STOPS, SettingError, read_settings
+from ithildinruntime.runtime.units import MOST
 
 COMMANDS = {f"ithildin-{w}": f"{w}_main" for w in (*WORKERS, "supervisor", "forwarder")}
 BIN = Path(sys.executable).parent
@@ -674,6 +675,21 @@ class StandInClients:
         # STS's answer, made up, because the stand-in sends nothing.
         return "arn:aws:sts::000000000000:assumed-role/stand-in/session"
 
+    def parameters(self) -> StandInParameters:
+        self.store = StandInParameters()
+        return self.store
+
+
+class StandInParameters:
+    """Parameter Store with no network: every name it is asked for reads `off`."""
+
+    def __init__(self) -> None:
+        self.asked: list[list[str]] = []
+
+    def get_parameters(self, Names: list[str]) -> dict:  # noqa: N803 - boto3's own keyword
+        self.asked.append(list(Names))
+        return {"Parameters": [{"Name": n, "Value": "off"} for n in Names]}
+
 
 class FixedTimer:
     def __init__(self, at) -> None:
@@ -863,7 +879,8 @@ def test_the_supervisors_command_wires_its_environment(tmp_path: Path, boot: Pat
     settings = _settings_of(tmp_path, boot)
     timer = FixedTimer(datetime(2026, 11, 30, 14, 0, tzinfo=UTC))
     stop = threading.Event()
-    made = entry.supervisor_for(settings, stop, clients=StandInClients(), timer=timer)
+    clients = StandInClients()
+    made = entry.supervisor_for(settings, stop, clients=clients, timer=timer)
     assert (made._mode, made._deployment, made._account) == (Mode.SHADOW, "shadow", "shadow1")
     assert made._release == "sha256:pinned" and made._boot == settings.boot
     assert made._release_file == tmp_path / "local" / "release"
@@ -874,6 +891,10 @@ def test_the_supervisors_command_wires_its_environment(tmp_path: Path, boot: Pat
     assert len(made._schedules["drill_rest"]) == 18
     # It reports to its own deployment's session-ready check.
     assert made._ready._deployment == "shadow"
+    # #651: it reads its own environment's restart switches from Parameter Store, in one call.
+    read = made._switches()
+    assert clients.store.asked == [[f"/ithildin/shadow/restart/{c}" for c in MOST]]
+    assert read == dict.fromkeys(MOST, "off")
 
 
 def test_the_supervisor_on_a_vm_reads_its_launch_file(
@@ -1114,6 +1135,11 @@ def test_the_supervisor_on_one_machine_writes_to_the_folder_and_reports_no_ready
     assert made._launch is None
     assert made._ready is entry._no_ready and made._ready() is None
     assert made._release == "sha256:pinned"
+    # #651: one machine reads its restart switches from the store's own folder.
+    (tmp_path / "store" / "restart").mkdir(parents=True)
+    (tmp_path / "store" / "restart" / "execution").write_text("off\n")
+    read = made._switches()
+    assert read["execution"] == "off" and read["data"] == "absent"
 
 
 def test_every_setting_reaches_its_field(tmp_path: Path, boot: Path) -> None:
@@ -1928,3 +1954,24 @@ def test_monitorings_command_hands_its_own_state_down_to_its_pages(
     assert (built["load"], built["host"], built["boot"]) == ("load", "host", None)
     # And the account whose journal the daily report reads, with the stress records.
     assert (built["account"], built["stress_moves"]) == ("shadow1", "moves")
+
+
+@pytest.mark.parametrize(
+    ("switch", "restarts", "halted"),
+    [("off", "1", "restart switch is off"), ("on", "1", None), ("absent", "0", "absent")],
+)
+def test_the_units_switch_reaches_executions_start_through_its_settings(
+    tmp_path: Path, boot: Path, switch: str, restarts: str, halted: str | None
+) -> None:
+    """#651: the position the unit hands in reaches `start_halt` through `Settings.runner`."""
+    from ithildinruntime.runtime.restarts import start_halt
+
+    variables = _write(tmp_path, GOOD) | {
+        "ITHILDIN_VM": "i-0123456789abcdef0",
+        "ITHILDIN_CONTAINER": "ithildin-execution-1",
+        "INVOCATION_ID": "0123456789abcdef0123456789abcdef",
+        "ITHILDIN_RESTARTS": restarts,
+        "ITHILDIN_RESTART_SWITCH": switch,
+    }
+    said = start_halt(read_settings(variables, boot).runner)
+    assert (said is None) if halted is None else (halted in (said or ""))

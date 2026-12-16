@@ -85,8 +85,9 @@ otherwise only with an error, when the journal ends or gives an entry it cannot
 read. Its unit restarts it from its saved cursor, as `runtime/forwarder.py` says.
 
 #202's units restart a process that ends with 1 or 7 or by a signal. The
-supervisor's unit carries `RestartPreventExitStatus=2 3 4 5 6` and each worker's
-but execution's `RestartPreventExitStatus=2 6`, because a restart into the same
+supervisor's unit carries `RestartPreventExitStatus=2 3 4 5 6 8` and each worker's
+but execution's `RestartPreventExitStatus=2 6 8`, where 8 is a restart its switch
+refused, because a restart into the same
 setting, halt, stall, failed hold, plan or strategy file that does not load
 raises the same alarm again and spends
 the day's restarts. Execution's units have no start limit and restart on any

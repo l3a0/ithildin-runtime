@@ -149,7 +149,7 @@ The tool runs on a laptop from a checkout of this repository, under the person's
 
 1. Sign in to AWS with `aws login --profile ithildin-owner`, and to GitHub with `gh auth login`. The four commands that read need only the AWS login.
 
-   The tool reaches each account through the AWS profile named for its environment, `ithildin-<environment>`, so `shadow1` through `ithildin-shadow` and `paper1` through `ithildin-paper`. Each assumes its account's role from `ithildin-owner`, and step 2 of [Reach the shadow account](#reach-the-shadow-account) and of [Reach the paper account](#reach-the-paper-account) adds it. The tool assumes that role afresh, under a session policy that allows only reading, writing, deleting and listing the account's own bucket, `ithildin-runtime-<environment>`, and denies every `ssm:`, `kms:` and `sts:` action, so a fault in the tool cannot read the broker key, write a parameter or reach IAM. `ithildin dashboard` assumes the role under a narrower policy, which allows only getting and listing the bucket and denies every other action outright, because the page stays open for hours. It also refuses getting the account and settings pages that execution's recover and close stages store under each run, and the send stage's reads of the broker, since the dashboard reads none of them. The settings pages hold the account's whitelist of withdrawal addresses. `RefuseTheBrokersPages`, in the bootstrap module's `roles.tf`, lists these keys. An explicit deny wins over any allow, so not even a bucket policy can grant that session a write. `ithildin alarm explain` assumes the role under a policy that allows only `logs:FilterLogEvents` on the account's host log group, `/ithildin/<environment>/host`, and denies every other action, so its session cannot reach the bucket or any other log group. The profile itself keeps the whole role, because OpenTofu and the AWS CLI use it too, so the session policy does not guard against other code running in the tool's process. A profile that names no role, or no `source_profile` to assume it from, cannot be narrowed, so the command ends for that account in one line that names this step. A profile the laptop lacks ends the command for that account in one line that names it, and `ithildin status`, `ithildin halt explain` or `ithildin alarm explain` with no `--account` still prints every other account. The named profile wins over keys a runbook step exported into the shell, so a tab holding one account's keys still reaches each account with its own role.
+   The tool reaches each account through the AWS profile named for its environment, `ithildin-<environment>`, so `shadow1` through `ithildin-shadow` and `paper1` through `ithildin-paper`. Each assumes its account's role from `ithildin-owner`, and step 2 of [Reach the shadow account](#reach-the-shadow-account) and of [Reach the paper account](#reach-the-paper-account) adds it. The tool assumes that role afresh, under a session policy that allows only reading, writing, deleting and listing the account's own bucket, `ithildin-runtime-<environment>`, and denies every `ssm:`, `kms:` and `sts:` action, so a fault in the tool cannot read the broker key, write a parameter or reach IAM. `ithildin restart off` and `ithildin restart on` are the exception. They assume the role under a policy that allows only reading and writing the environment's restart switches, under `/ithildin/<environment>/restart/`, and denies every other action and every other parameter. `ithildin dashboard` assumes the role under a narrower policy, which allows only getting and listing the bucket and denies every other action outright, because the page stays open for hours. It also refuses getting the account and settings pages that execution's recover and close stages store under each run, and the send stage's reads of the broker, since the dashboard reads none of them. The settings pages hold the account's whitelist of withdrawal addresses. `RefuseTheBrokersPages`, in the bootstrap module's `roles.tf`, lists these keys. An explicit deny wins over any allow, so not even a bucket policy can grant that session a write. `ithildin alarm explain` assumes the role under a policy that allows only `logs:FilterLogEvents` on the account's host log group, `/ithildin/<environment>/host`, and denies every other action, so its session cannot reach the bucket or any other log group. The profile itself keeps the whole role, because OpenTofu and the AWS CLI use it too, so the session policy does not guard against other code running in the tool's process. A profile that names no role, or no `source_profile` to assume it from, cannot be narrowed, so the command ends for that account in one line that names this step. A profile the laptop lacks ends the command for that account in one line that names it, and `ithildin status`, `ithildin halt explain` or `ithildin alarm explain` with no `--account` still prints every other account. The named profile wins over keys a runbook step exported into the shell, so a tab holding one account's keys still reaches each account with its own role.
 2. Run a command as `uv run --locked --extra ithildin ithildin <command>`, such as `uv run --locked --extra ithildin ithildin stop clear --account shadow1 --fired <entry> --reason "<why>"`. The `ithildin` extra adds what botocore needs to read a login made with `aws login`.
 3. Read the one line each step prints. Each entry a person's command journals, `clear`, `stop_cleared`, `switch_pull_named`, `switch_clear_named`, `strategy_off` and `strategy_on`, names the caller's ARN, which AWS's STS gives, as `by`, and the reason the person gave. The `stop_fired` and `stop_stored` it writes to complete a firing carry no `by`, as the latch's do not.
 
@@ -535,7 +535,7 @@ A blank or missing reason is a usage error, with exit code 2. Expect a line that
 
 #### What a command outside the stop group asks of a person
 
-Every writing command outside the stop group does these things, apart from the four that act on no live account. `account open` opens a shadow or paper account and takes no `--reason`, `drill record` takes `--note` in place of it, and `promotion pause` and `promotion resume` act on paper's promotion rather than on an account, so they take no `--account`, and `promotion resume` takes no `--reason`.
+Every writing command outside the stop group does these things, apart from the four that act on no live account. `account open` opens a shadow or paper account and takes no `--reason`, `drill record` takes `--note` in place of it, and `promotion pause` and `promotion resume` act on paper's promotion rather than on an account, so they take no `--account`, and `promotion resume` takes no `--reason`. `restart off` and `restart on` write a parameter rather than journal an entry. `restart off` takes a reason of its own when none is given, so a switch is never held back by a missing word, and neither prints a plan or asks to confirm before it writes.
 
 - They take a required `--reason`.
 - They print what they will do and to which account.
@@ -2341,9 +2341,9 @@ Each component has a restart switch, so an incident's evidence is not restarted 
 | --- | --- |
 | `supervisor`, `data`, `alpha`, `cost`, `risk`, `portfolio`, `monitoring` | The unit ends with 8 and stays down. This counts as its restart cap reached, so the run halts and one page names it, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says |
 | `execution` | The unit restarts, and execution comes up halted. It serves the kill switch and every cancel but a plan's own, sends no new order and pages. Only the owner's restart of it by hand on the VM brings it back trading |
-| `forwarder` | The unit ends with 8, stays down and pages |
+| `forwarder` | The unit ends with 8, stays down and pages. A restart whose read of the switch fails refuses too, so one failed read turns the forwarder's next crash into an outage until a person starts it |
 
-A unit's start counts as a restart when systemd restarted it on its own. The morning's start, and a start by hand after `systemctl reset-failed`, are not restarts, so they run whatever the switch reads. Execution comes up halted at any start where its switch is absent or cannot be read.
+A unit's start counts as a restart when systemd restarted it on its own. The morning's start, a boot of the VM inside the session's window, and a start by hand after `systemctl reset-failed`, are not restarts, so they run whatever the switch reads. Execution comes up halted at any start where its switch is absent or cannot be read.
 
 ##### Who may flip it
 
@@ -2352,29 +2352,44 @@ The owner, and the operator outside a live account, may flip a switch. Until [#4
 ##### Flip it
 
 1. **Turn it off,** from the laptop, with `ithildin restart off --account <account> --component <component> --reason "<why>"`.
-2. **Confirm the page.** Within a minute the supervisor pages that the switch flipped, naming the component and its position. `ithildin status --account <account>` prints a line on restart switches that names each one not on.
+2. **Confirm the page.** During a session, within a minute the supervisor pages that the switch flipped, naming the component and its position. `ithildin status --account <account>` prints a line on restart switches that names each one not on.
 3. **Read the incident** while the component stays as it is, as [Read a unit that failed or reached its start limit](#read-a-unit-that-failed-or-reached-its-start-limit) says.
-4. **Turn it back on** with `ithildin restart on --account <account> --component <component> --reason "<why>"` once the evidence is read. A unit that stayed down waits for the next session's start, or for the owner to start it by hand on the VM, as [What each exit code means](#what-each-exit-code-means) says for a unit at its limit.
+4. **Turn it back on** with `ithildin restart on --account <account> --component <component> --reason "<why>"` once the evidence is read. A unit that stayed down waits for the next session's start, or for the owner to start it by hand on the VM, as [What each exit code means](#what-each-exit-code-means) says for a unit at its limit. On the VM that is the two commands below for a unit that stayed down, with the unit's name from the page, and `sudo systemctl restart <unit>` for execution's. For a component the order path depends on, the run's halt stays until it is cleared as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says.
+
+   ```bash
+   sudo systemctl reset-failed <unit>
+   ```
+
+   ```bash
+   sudo systemctl start <unit>
+   ```
 
 A switch left off pages again at the next session's start, naming the component.
 
 ##### Where each flip is recorded
 
-Each flip is a new version of the parameter. Parameter Store keeps the writer's ARN, the time and the description, which carries the reason, and CloudTrail's event history records the call. Read the history with the owner's profile.
+Each flip is a new version of the parameter. Parameter Store keeps the writer's ARN, the time and the description, which carries the reason, and CloudTrail's event history records the call. Read the history with the owner's profile, where `<environment>` is `shadow` or `paper`.
 
 ```bash
-aws ssm get-parameter-history --profile ithildin-paper --region us-east-1 --name /ithildin/paper/restart/<component> --query 'Parameters[].[Version,LastModifiedDate,LastModifiedUser,Value,Description]' --output text
+aws ssm get-parameter-history --profile ithildin-<environment> --region us-east-1 --name /ithildin/<environment>/restart/<component> --query 'Parameters[].[Version,LastModifiedDate,LastModifiedUser,Value,Description]' --output text
 ```
 
 The store keeps the newest 100 versions, and CloudTrail's event history keeps 90 days, so a flip older than both is gone.
 
 ##### When a switch cannot be read
 
-The host reads a container's switch at each of its starts, under the VM's role, and the supervisor reads every switch once a minute. A read that fails or takes over 10 seconds reads as `unread`, which takes no restart and pages once for each fault. Check that the environment's bootstrap was applied from the commit that added the switches, and that Parameter Store answers.
+Two readers can fail, and each fails its own way.
+
+1. **The host's read at a start.** It reads the container's own switch under the VM's role. A read that fails or takes over 10 seconds prints `unread`, so a restart is refused, and execution comes up halted at any start.
+2. **The supervisor's read each minute.** A failed read pages once as the fault begins and not again while it lasts. Each beat until a read succeeds carries no positions, and `ithildin status` prints that the switches were not read in this beat.
+
+For either, check that the environment's bootstrap was applied from the commit that added the switches, and that Parameter Store answers.
 
 ##### Before the merge that adds the switches
 
 The switches and the roles' grants to read them come from the environment's bootstrap, which only the owner applies. A host that runs the new units with no switch to read refuses every restart and brings execution up halted at every start. So, before merging the change that adds them, apply each environment's bootstrap as [Set up the shadow environment](#set-up-the-shadow-environment) and [Set up the paper environment](#set-up-the-paper-environment) say. The apply writes each of the nine switches `on`. A later apply leaves each switch's position alone, so a flip is no drift.
+
+To roll the change back, revert the merge first and let each environment's VM apply finish, so no unit reads a switch. Only then remove the switches by applying the bootstrap from before them, since a unit that still reads one finds it absent and refuses every restart.
 
 #### Restart an execution instance whose sync thread stopped
 

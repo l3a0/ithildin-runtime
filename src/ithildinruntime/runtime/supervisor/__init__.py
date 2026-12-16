@@ -908,18 +908,22 @@ class Supervisor:
             before = None if self._seen is None else self._seen.get(component)
             if self._seen is None and position != "on":
                 said = f"is {_POSITIONS.get(position, position)} at this supervisor's start"
+                scope = component
             elif self._seen is not None and before != position:
                 said = (
                     f"was turned from {_POSITIONS.get(before or '', before)} to "
                     f"{_POSITIONS.get(position, position)}"
                 )
+                # Each flip pages under a cause of its own, since a pager holds a repeat of
+                # one cause for a while and a flip back within it would otherwise not page.
+                scope = f"{component}:{self._timer.now():%Y%m%dT%H%M%SZ}"
             else:
                 continue
             self._raise(
                 RESTART_SWITCH,
                 f"{self._deployment}: the restart switch of {component} {said}. "
                 f"{_SWITCH_DOES.get(position, '')}",
-                scope=component,
+                scope=scope,
             )
         self._seen = read
         self._positions = tuple(SwitchPosition(c, p) for c, p in read.items())
