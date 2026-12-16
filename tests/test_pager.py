@@ -358,6 +358,7 @@ STEPPED = {
     "monitoring.switch-unread",
     "supervisor.cancel-unsettled",
     "supervisor.hold-unfinished",
+    "supervisor.launch-unread",
     "supervisor.machine-changed",
     "supervisor.outcome-mismatch",
     "supervisor.run-halt-in-place",

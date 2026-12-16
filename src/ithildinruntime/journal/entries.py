@@ -530,8 +530,9 @@ class PauseEntry:
     - `strategies` names each strategy held, in sorted order.
     - `reason` says why the stop counts as unclean.
     - `boots` names, in sorted order, the boot name of each failed read of
-      the run's start records that a start held for, and `ended` says whether
-      the run had ended. A pause journaled before 2026-12-15 may name the
+      the run's start records that a start held for, or the boot of a start
+      that was the session's unplanned replacement past its limit, and `ended`
+      says whether the run had ended. A pause journaled before 2026-12-15 may name the
       boots of machines a start then judged lost, and reads the same way. A
       pause covers only what it names: one written while the run still went
       on covers those boots and not the run's own end, so a later unclean end

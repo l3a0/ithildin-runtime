@@ -23,6 +23,7 @@ from ithildinruntime.core.runs import CANCEL_CUTOFF
 __all__ = [
     "HALT_STANDS",
     "HOLD_UNFINISHED",
+    "LAUNCH_UNREAD",
     "MACHINE_CHANGED",
     "MATCH_STOPPED",
     "OUTCOME_MISMATCH",
@@ -87,16 +88,29 @@ UNCLEAN_HOLD = Kind(
     Clears.BY_MODE,
     _HELD_STEP,
 )
-# A start on another boot mid-session, which pages and holds nothing, as `hold` says.
+# A start on another boot mid-session, which pages, and holds past the session's limit of
+# unplanned replacements, as `hold` says.
 MACHINE_CHANGED = Kind(
     "supervisor.machine-changed",
     _SUPERVISOR,
     "A machine that changed mid-session",
+    # The page carries no reason, so the step says nothing of whether this change held.
     step=(
-        "No strategy is held. Take the four reads the row names, since replacing or rebooting "
+        "Read the alarm's reason for whether this change held the strategies, since a hold "
+        "pages on its own. Take the four reads the row names, since replacing or rebooting "
         "the VM emptied monitoring's withheld-ping state, and confirm each position and working "
         f"order at the broker's site. {ON_SHADOW}"
     ),
+)
+# A boot's first start whose VM's launch could not be read, so a change of machine counts as
+# unplanned. It pages before the first replacement rather than at the second.
+LAUNCH_UNREAD = Kind(
+    "supervisor.launch-unread",
+    _SUPERVISOR,
+    "A VM whose launch could not be read",
+    # The page carries no reason, so it points at the reason, which gives each cause's step.
+    step="Read the alarm's reason for the first step for its cause, and run "
+    "`sudo journalctl -u ithildin-settings` on the VM for the step that wrote its launch file.",
 )
 PLAN_UNSTORED = Kind("supervisor.plan-unstored", _SUPERVISOR, "A plan that could not be stored")
 RELEASE_UNWRITTEN = Kind(

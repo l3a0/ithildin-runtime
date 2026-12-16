@@ -76,6 +76,21 @@
     },
     {
       "Action": [
+        "autoscaling:DescribeScalingActivities"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "us-east-1"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "ReadWhyItsGroupLaunchedIt"
+    },
+    {
+      "Action": [
         "ssm:UpdateInstanceInformation"
       ],
       "Effect": "Allow",
