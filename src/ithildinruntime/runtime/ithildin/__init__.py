@@ -2,6 +2,8 @@
 
     uv run --locked --extra ithildin ithildin status [--account <a>]
     uv run --locked --extra ithildin ithildin halt explain [--account <a> [<haltid>]]
+    uv run --locked --extra ithildin ithildin alarm explain [--account <a>] \
+        [--since "<YYYY-MM-DD HH:MM>"]
     uv run --locked --extra ithildin ithildin dashboard [--port <p>]
     uv run --locked --extra ithildin ithildin halt clear --account <a> <haltid> --reason <why>
     uv run --locked --extra ithildin ithildin stop clear --account <a> --fired <entry> \
@@ -23,7 +25,8 @@
 
 docs/what-a-person-runs.md's `### The commands` says what each command is for
 and who may run it. This package holds the tool, its two reading commands in
-`reads.py`, the page `ithildin dashboard` serves in `dashboard.py` from what
+`reads.py`, the alarm lines `ithildin alarm explain` reads from the host's log
+group in `alarms.py`, the page `ithildin dashboard` serves in `dashboard.py` from what
 `health.py` reads, its two clears in `clears.py`, its four switch commands in
 `switches.py`, the opening of a shadow or paper account in `accounts.py`, a drill's
 record in `drills.py` and the pause on promotion to paper in `pauses.py`, and the
@@ -46,6 +49,8 @@ waits on no caller lookup, GitHub or the journal.
    under `_read_policy`, which allows only getting and listing and denies every
    other action, because its page stays open for hours. It also refuses the
    keys that `RefuseTheBrokersPages` in the bootstrap module's `roles.tf` names.
+   `ithildin alarm explain` assumes it under `alarms.policy`, which allows only
+   reading the account's host log group and denies every other action.
    The profile itself stays the
    role's, so code in the tool's process can still open a session of its own. It
    may import only `core`, `adapters`, `journal` and `runtime.opening`, the
@@ -86,7 +91,9 @@ from decimal import Decimal, InvalidOperation
 from typing import NoReturn, TextIO
 
 from ithildinruntime.adapters import (
+    AwsClients,
     CannotNarrow,
+    LogsUnread,
     NoLogin,
     NoProfile,
     NoRole,
@@ -99,6 +106,9 @@ from ithildinruntime.adapters import (
 from ithildinruntime.core import ACCOUNTS, Account, StoreError, account
 
 from .accounts import account_open
+from .alarms import Lines, alarm_explain, since_of
+from .alarms import group as _alarm_group
+from .alarms import policy as _logs_policy
 from .clears import Tools, halt_clear, stop_clear
 from .dashboard import Board, Unservable, serve
 from .drills import drill_record
@@ -151,6 +161,10 @@ def _parser() -> argparse.ArgumentParser:
     groups = parser.add_subparsers(dest="group", required=True, parser_class=_Parser)
     shown = groups.add_parser("status", allow_abbrev=False)
     shown.add_argument("--account")
+    alarm = groups.add_parser("alarm").add_subparsers(dest="command", required=True)
+    read = alarm.add_parser("explain", allow_abbrev=False)
+    read.add_argument("--account")
+    read.add_argument("--since")
     served = groups.add_parser("dashboard", allow_abbrev=False)
     served.add_argument("--port", type=_port, default=0)
     halt = groups.add_parser("halt").add_subparsers(dest="command", required=True)
@@ -312,18 +326,32 @@ def _readers(place: Account) -> Tools:
 def _tools(place: Account, policy: Callable[[str], str] = _policy) -> Tools:
     """The tools a command runs with on a laptop: the account's AWS profile, and `gh`.
 
+    The profile's role is assumed under `policy` of the account's bucket, once,
+    by `_session`.
+    """
+    clients = _session(place, policy(place.bucket))
+    return Tools(S3Store(clients.s3(), place.bucket), clients.caller, GhCli(), SystemTimer().now)
+
+
+def _loggers(place: Account) -> Lines:
+    """What `ithildin alarm explain` reads with: the account's host log group, and nothing more."""
+    return _session(place, _logs_policy(place)).logs(_alarm_group(place))
+
+
+def _session(place: Account, policy: str) -> AwsClients:
+    """The clients of the account's AWS profile, its role assumed under `policy`, once, here.
+
     The profile is the account's environment's, `PROFILE`. Its role is assumed
-    from the profile's `source_profile` under `_policy`, once, here. Each way
-    that fails ends the command unreached in one line, which names the profile
-    to add, to set up or to sign in to. A role's profile is signed in
-    through its `source_profile`. Only an error's code or type is said, never its
-    text, which can name the AWS account.
+    from the profile's `source_profile`. Each way that fails ends the command
+    unreached in one line, which names the profile to add, to set up or to sign
+    in to. A role's profile is signed in through its `source_profile`. Only an
+    error's code or type is said, never its text, which can name the AWS account.
     """
     profile = PROFILE.format(environment=place.environment)
     signed = profile
     try:
         signed = profile_source(profile) or profile
-        clients = of_profile(profile, place.region, policy(place.bucket), SESSION)
+        return of_profile(profile, place.region, policy, SESSION)
     except NoProfile as error:
         raise Unreachable(
             f"no AWS profile {error.profile} was found. Add it to ~/.aws/config as {_SETUP} "
@@ -332,7 +360,7 @@ def _tools(place: Account, policy: Callable[[str], str] = _policy) -> Tools:
     except (NoRole, CannotNarrow):
         raise Unreachable(
             f"the AWS profile {profile} names no role and source_profile to assume it from, so "
-            f"its session cannot be narrowed to the account's bucket. Set it up as {_SETUP} says, "
+            f"its session cannot be narrowed. Set it up as {_SETUP} says, "
             "and run it again"
         ) from None
     except NoLogin:
@@ -358,7 +386,6 @@ def _tools(place: Account, policy: Callable[[str], str] = _policy) -> Tools:
         raise Unreachable(
             f"the AWS login of profile {profile} could not be loaded ({name}). {cure}"
         ) from None
-    return Tools(S3Store(clients.s3(), place.bucket), clients.caller, GhCli(), SystemTimer().now)
 
 
 def main(
@@ -366,6 +393,7 @@ def main(
     *,
     tools: Callable[[Account], Tools] = _tools,
     readers: Callable[[Account], Tools] = _readers,
+    loggers: Callable[[Account], Lines] = _loggers,
     serving: Callable[[Board, int, Callable[[str], None]], None] = serve,
     out: TextIO | None = None,
     err: TextIO | None = None,
@@ -383,6 +411,24 @@ def main(
             return _each(
                 places, tools, lambda made, place: status(made.store, place, made.now(), say), err
             )
+        if given.group == "alarm":
+            try:
+                since = since_of(given.since, SystemTimer().now())
+            except ValueError as error:
+                raise _Usage(str(error)) from None
+            places = [_place(given.account)] if given.account else list(ACCOUNTS.values())
+
+            def lines(place: Account) -> int:
+                reader = loggers(place)
+                try:
+                    return alarm_explain(reader, place, since, say)
+                except LogsUnread as error:
+                    said = f"{reader.group} gave no lines ({error.code})"
+                    if error.refused:
+                        raise Refused(f"{said}. A rerun gets the same answer") from None
+                    raise Unreachable(f"{said}. Run it again") from None
+
+            return _each_place(places, lines, err)
         if given.group == "dashboard":
 
             def shown(line: str) -> None:
@@ -496,7 +542,12 @@ def _each(
     command: Callable[[Tools, Account], int],
     err: TextIO,
 ) -> int:
-    """Run a reading command on each account, so a fault on one hides none of the others.
+    """Run a reading command on each account, so a fault on one hides none of the others."""
+    return _each_place(places, lambda place: command(tools(place), place), err)
+
+
+def _each_place(places: Sequence[Account], command: Callable[[Account], int], err: TextIO) -> int:
+    """Run `command` on each account, so a fault on one hides none of the others.
 
     It returns the worst exit code of them all, and says each fault in one line
     naming its account.
@@ -504,7 +555,7 @@ def _each(
     worst = DONE
     for place in places:
         try:
-            worst = max(worst, command(tools(place), place))
+            worst = max(worst, command(place))
         except Refused as error:
             print(f"ithildin: {place.name}: refused: {_one_line(str(error))}", file=err)
             worst = max(worst, REFUSED)
