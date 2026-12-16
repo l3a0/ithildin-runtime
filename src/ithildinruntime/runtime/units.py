@@ -63,7 +63,8 @@ writes, so the timers, the restart caps and the mounts have one source.
    The failure handler also counts a capped component's restarts across its
    instances, from `caps.toml`, which this module writes beside the units:
    each capped component's N, its class in `CLASSES`, its units, the exit
-   codes its unit does not restart, the environment's accounts, which a page
+   codes its unit does not restart other than 8, a restart its switch refused,
+   which reads as down, the environment's accounts, which a page
    names to pull, and where the run's halt is stored. It also holds execution's
    `EXECUTION_HALTED_PAST`, past which an execution instance's next start comes
    up halted, each instance counting its own, and the step at the broker's interface that an
@@ -1379,7 +1380,7 @@ def _caps(place: Environment) -> str:
     switch on, and where the run's halt is stored: the bucket on AWS, or the
     folder an environment on one machine keeps in place of S3. Then, for each
     component with a cap, its N, its class, its units and the exit codes its unit
-    does not restart, which keep the outcome docs/what-a-person-runs.md's table
+    does not restart, other than 8, which keep the outcome docs/what-a-person-runs.md's table
     gives them and never count toward the cap. The cap and those codes are also
     in each unit, as its start limit and the codes it does not restart, from the
     same tables here, and the file states them again so the handler reads the

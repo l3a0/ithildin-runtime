@@ -75,7 +75,8 @@ def restart_off(
     _flip(ssm, place, component, "off", f"off: {reason}", say)
     say(
         f"{place.environment}: the restart switch of {component} is off. A crash of it now takes "
-        "no restart, which for a component the order path depends on halts trading, and "
+        "no restart, which for a component the order path depends on halts trading once no "
+        "instance of it runs, and "
         "execution restarts halted. The next session's start still starts it"
     )
 

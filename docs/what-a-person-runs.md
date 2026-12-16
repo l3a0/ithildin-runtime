@@ -2339,7 +2339,7 @@ Each component has a restart switch, so an incident's evidence is not restarted 
 
 | Component | What a crash does |
 | --- | --- |
-| `supervisor`, `data`, `alpha`, `cost`, `risk`, `portfolio`, `monitoring` | The unit ends with 8 and stays down. This counts as its restart cap reached, so the run halts and one page names it, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says |
+| `supervisor`, `data`, `alpha`, `cost`, `risk`, `portfolio`, `monitoring` | The unit ends with 8, stays down and pages. Once no instance of the component runs, which for the supervisor is at once and for every other component is once both its instances are down, this counts as its restart cap reached. The run then halts, and a second page names the cap, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says. While the other instance runs, trading goes on |
 | `execution` | The unit restarts, and execution comes up halted. It serves the kill switch and every cancel but a plan's own, sends no new order and pages. Only the owner's restart of it by hand on the VM brings it back trading |
 | `forwarder` | The unit ends with 8, stays down and pages. A restart whose read of the switch fails refuses too, so one failed read turns the forwarder's next crash into an outage until a person starts it |
 
@@ -2352,9 +2352,9 @@ The owner, and the operator outside a live account, may flip a switch. Until [#4
 ##### Flip it
 
 1. **Turn it off,** from the laptop, with `ithildin restart off --account <account> --component <component> --reason "<why>"`.
-2. **Confirm the page.** During a session, within a minute the supervisor pages that the switch flipped, naming the component and its position. `ithildin status --account <account>` prints a line on restart switches that names each one not on.
+2. **Confirm the page.** During a session, within a minute the supervisor pages that the switch flipped, naming the component and its position. A switch turned off and back on between two of its reads, a minute apart, pages nothing, and only the parameter's history keeps that flip. `ithildin status --account <account>` prints a line on restart switches that names each one not on.
 3. **Read the incident** while the component stays as it is, as [Read a unit that failed or reached its start limit](#read-a-unit-that-failed-or-reached-its-start-limit) says.
-4. **Turn it back on** with `ithildin restart on --account <account> --component <component> --reason "<why>"` once the evidence is read. A unit that stayed down waits for the next session's start, or for the owner to start it by hand on the VM, as [What each exit code means](#what-each-exit-code-means) says for a unit at its limit. On the VM that is the two commands below for a unit that stayed down, with the unit's name from the page, and `sudo systemctl restart <unit>` for execution's. For a component the order path depends on, the run's halt stays until it is cleared as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says.
+4. **Turn it back on** with `ithildin restart on --account <account> --component <component> --reason "<why>"` once the evidence is read. A unit that stayed down waits for the next session's start, or for the owner to start it by hand on the VM, as [What each exit code means](#what-each-exit-code-means) says for a unit at its limit. On the VM that is the two commands below, with the unit's name from the page. For execution's unit, run the first, then `sudo systemctl restart <unit>` in place of the second. While its switch was off, execution kept restarting halted, and `reset-failed` clears that count, so the restart comes up trading. For a component the order path depends on, the run's halt stays until it is cleared as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says.
 
    ```bash
    sudo systemctl reset-failed <unit>

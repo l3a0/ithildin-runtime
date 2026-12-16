@@ -302,18 +302,50 @@ def test_every_instance_of_the_supervisor_down_halts_trading(tmp_path: Path) -> 
     assert "No instance of it runs" in files.pages[0][1]
 
 
-@pytest.mark.parametrize("component", ["alpha", "risk", "monitoring"])
+@pytest.mark.parametrize("environment", ["ci", "shadow", "paper"])
+@pytest.mark.parametrize("component", ["supervisor", "alpha", "risk", "monitoring"])
 def test_every_instance_refused_by_its_restart_switch_halts_trading(
-    tmp_path: Path, component: str
+    tmp_path: Path, component: str, environment: str
 ) -> None:
-    """#651: a restart the switch refused ends on 8, which reads as down, never as kept."""
+    """#651: a restart the switch refused ends on 8, which reads as down, never as kept.
+
+    Shadow's and paper's own tables are read too, with their bucket swapped for the
+    test's folder, since ci reads these components from the release's table.
+    """
     refused = KEPT.replace("NRestarts=0", "NRestarts=1").format(n=units.RESTART_REFUSED)
-    files = Host(tmp_path)
-    systemd = Systemd({f"ithildin-{component}@{n}.service": refused for n in (1, 2)})
-    assert files.check(f"ithildin-{component}@1.service", systemd) == 0
+    files = Host(tmp_path, environment)
+    if environment != "ci":
+        table = re.sub(
+            r"^bucket = .*\nregion = .*$",
+            f'folder = "{files.store}"',
+            files.caps.read_text(),
+            count=1,
+            flags=re.M,
+        )
+        assert f'folder = "{files.store}"' in table
+        files.caps.write_text(table)
+    # The supervisor runs one unit with no instance number, and every other two.
+    names = (
+        ["ithildin-supervisor.service"]
+        if component == "supervisor"
+        else [f"ithildin-{component}@{n}.service" for n in (1, 2)]
+    )
+    systemd = Systemd(dict.fromkeys(names, refused))
+    assert files.check(names[0], systemd) == 0
     assert decode(files.record(component).read_bytes(), CapReached).running == 0
     assert files.halt().exists()
     assert "No instance of it runs" in files.pages[0][1]
+
+
+def test_one_instance_refused_by_its_switch_halts_nothing_while_its_twin_runs(
+    tmp_path: Path,
+) -> None:
+    """#651: a refusal is one instance down, which halts only once no instance runs."""
+    refused = KEPT.replace("NRestarts=0", "NRestarts=1").format(n=units.RESTART_REFUSED)
+    files = Host(tmp_path)
+    systemd = alpha(refused, RUNS.format(n=0))
+    assert files.check("ithildin-alpha@1.service", systemd) == 0
+    assert not files.halt().exists()
 
 
 def test_a_persons_stop_of_the_supervisor_halts_trading(tmp_path: Path) -> None:

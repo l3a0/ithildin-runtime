@@ -991,8 +991,10 @@ def kept(state: Mapping[str, str], keeps: Iterable[int]) -> bool:
 def down(state: Mapping[str, str], keeps: Iterable[int]) -> bool:
     """Whether a unit is down for the cap: failed on an exit its unit would restart.
 
-    An exit on a code the unit does not restart keeps the outcome
-    docs/what-a-person-runs.md's table gives it, and a clean end, or a stop by
+    An exit on a code the caps table lists in `keeps` keeps the outcome
+    docs/what-a-person-runs.md's table gives it. The table leaves out 8, a restart
+    the unit's switch refused, so that unit is down though systemd restarts it no
+    further. A clean end, or a stop by
     the stop timer or a person, leaves the unit inactive rather than failed, so
     neither is down. The supervisor is the one exception: a person's stop of it
     mid-session ends it on exit 7, which its unit restarts after a SIGTERM from
@@ -1016,7 +1018,7 @@ def reached(
 
     The cap of N is reached when the instances' restarts together pass N, or
     when no instance runs and one is down. An instance that ended cleanly, or on
-    an exit its unit does not restart, is neither down nor running, so instances
+    an exit `keeps` lists, is neither down nor running, so instances
     that all ended that way reach nothing. One instance at its own limit, N
     restarts, reaches nothing while another runs.
     """

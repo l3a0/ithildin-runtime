@@ -889,7 +889,8 @@ class Supervisor:
         try:
             read = {str(c): str(p) for c, p in self._switches().items()}
         except Exception as error:
-            fault = type(error).__name__
+            # A read's error names its code, so a refusal after a lost connection alarms again.
+            fault = f"{type(error).__name__}: {error}"
             if fault != self._switch_fault:
                 self._raise(
                     RESTART_SWITCH,
@@ -1340,7 +1341,8 @@ _SWITCH_DOES = {
     ),
     "off": (
         "A crash of it now takes no restart, which for a component the order path depends on "
-        "halts trading, and execution restarts halted. The next session's start still starts it"
+        "halts trading once no instance of it runs, and execution restarts halted. The next "
+        "session's start still starts it"
     ),
     "absent": (
         "Neither does a crash of it take a restart, and execution comes up halted at any "
