@@ -46,7 +46,7 @@ def test_the_protected_buckets_hold_each_bucket_the_account_table_names() -> Non
     assert {account.bucket for account in ACCOUNTS.values()} <= check.PROTECTED
 
 
-def test_a_protected_name_leaves_only_by_an_edit_here() -> None:
+def test_shadow_and_paper_stay_protected() -> None:
     # Pins today's two names, so a change that drops either from PROTECTED edits this line
     # too. A store added later is not held here, as #771 says.
     assert check.PROTECTED >= {"ithildin-runtime-shadow", "ithildin-runtime-paper"}
