@@ -292,6 +292,12 @@ def test_recover_halts_on_each_difference_and_holds_the_account(case: str) -> No
     assert "settings.json" in made.stored()
     assert "hold" in made.kinds(made.before)
     assert ACCOUNT_SETTINGS in json.dumps([r["body"] for r in made.rows()])
+    # The halt names the caps that judged it. The stored read does not, so a resumed attempt that
+    # never reads them stores the same file.
+    assert caps_key(ACCOUNT) in result.header.inputs
+    assert (
+        caps_key(ACCOUNT) not in decode_output(made.store.blobs[key], AccountSettings).header.inputs
+    )
 
 
 def asked_by(made: RecoverWorld) -> tuple[list[bool], object]:
