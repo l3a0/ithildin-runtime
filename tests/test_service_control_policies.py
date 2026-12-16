@@ -393,8 +393,9 @@ def principals(environment: str) -> set[str]:
     return made | named | planted | standing
 
 
-# The bootstrap module's workers other than execution, as its roles file lists them.
-WORKERS = ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "monitoring"]
+# The bootstrap module's process roles other than execution, as its roles file lists them:
+# the workers, and the host's log shipper.
+WORKERS = ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "monitoring", "shipper"]
 
 
 def needed(environment: str) -> list[tuple[str, str, str]]:

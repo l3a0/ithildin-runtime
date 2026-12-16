@@ -59,7 +59,8 @@
         "arn:aws:iam::000000000000:role/ithildin-paper-risk",
         "arn:aws:iam::000000000000:role/ithildin-paper-portfolio",
         "arn:aws:iam::000000000000:role/ithildin-paper-execution",
-        "arn:aws:iam::000000000000:role/ithildin-paper-monitoring"
+        "arn:aws:iam::000000000000:role/ithildin-paper-monitoring",
+        "arn:aws:iam::000000000000:role/ithildin-paper-shipper"
       ],
       "Sid": "AssumeEachProcesssRole"
     },

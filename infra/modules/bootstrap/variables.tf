@@ -132,3 +132,14 @@ variable "push_destination_arn" {
     error_message = "The push destination is an EventBridge API destination's ARN, named ithildin-<environment>-push, in us-east-1."
   }
 }
+
+variable "log_retention_days" {
+  description = "How many days each line of the host's log group and the image build's log group is kept."
+  type        = number
+  default     = 30
+
+  validation {
+    condition     = contains([1, 3, 5, 7, 14, 30], var.log_retention_days)
+    error_message = "log_retention_days is a retention CloudWatch Logs offers, of a month or less: 1, 3, 5, 7, 14 or 30."
+  }
+}

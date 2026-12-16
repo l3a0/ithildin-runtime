@@ -106,8 +106,11 @@ def test_the_target_holds_every_unit_and_the_workers_start_on_the_release_file()
         if name.startswith("systemd/ithildin-") and not name.endswith(
             ("alarm@.service", "start.service", "stop.service", "boot.service", ".timer")
         ):
-            # The provisioning step runs once a boot, or on its own timer, outside the run.
-            outside = name.removeprefix("systemd/") in PROVISIONING and name != PIN
+            # The provisioning step runs once a boot, or on its own timer, outside the run, and
+            # the log shipper from boot to shutdown.
+            outside = (
+                name.removeprefix("systemd/") in PROVISIONING and name != PIN
+            ) or name == "systemd/ithildin-shipper.service"
             assert setting(text, "PartOf") == ([] if outside else ["ithildin.target"]), name
 
 
@@ -581,18 +584,24 @@ def test_the_release_units_are_shadows_with_the_vm_layers_values_read_from_it() 
 def test_cis_vm_layer_differs_from_shadow_only_in_its_folders_registry_and_provisioning() -> None:
     released = {name for name in RELEASE if name.startswith("systemd/")}
     provisioning = {f"systemd/{name}" for name in PROVISIONING}
-    assert set(SHADOW) - set(CI) == released | (provisioning - {PIN}) | {"machine.toml"}
+    # AWS's alone: the log shipper and journald's bounds on its buffer, CI's runner's journal
+    # being GitHub's.
+    shipping = {"systemd/ithildin-shipper.service", "journald.conf.d/ithildin.conf"}
+    assert set(SHADOW) - set(CI) == released | (provisioning - {PIN}) | {"machine.toml"} | shipping
     # CI's stand-in for the pin step, and the file each release unit reads its values from.
     assert set(CI) - set(SHADOW) == {"units.env"}
     assert "layer --image localhost:5000/ithildin-runtime" in CI[PIN]
     for name, text in CI.items():
         if name in ("units.env", PIN):
             continue
+        # The log shipper's user and folders are AWS's alone.
+        shadows = [line for line in SHADOW[name].splitlines() if "shipper" not in line]
+        if name == "sysusers.d/ithildin.conf":
+            assert text.splitlines() == [line for line in shadows if "HOST_USERS" not in line]
+            continue
         if name == "tmpfiles.d/ithildin.conf":
             kept = [line for line in text.splitlines() if "/srv/ithildin" not in line]
-            assert [line for line in kept if not line.startswith("# The folders")] == (
-                SHADOW[name].splitlines()
-            )
+            assert [line for line in kept if not line.startswith("# The folders")] == shadows
             continue
         if name == "caps.toml":
             # The VM's part and the release's, read as one, are shadow's table, except that
@@ -634,7 +643,7 @@ def test_every_tmpfiles_line_names_a_path_a_mode_and_an_owner(name: str) -> None
         assert kind in ("d", "A+") and path.startswith("/") and " " not in path, line
         if kind == "d":
             assert re.fullmatch(r"0[0-7]{3}", mode) and not argument, line
-            names = {"root", *(f"ithildin-{c}" for c in USERS)}
+            names = {"root", *(f"ithildin-{c}" for c in (*USERS, *units.HOST_USERS))}
             assert user in names and group in names, line
             assert user == group or (user == "root" and path.startswith("/run/ithildin/stops/"))
             assert age in ("-", "7d"), line

@@ -23,8 +23,8 @@
 #    image build's role, which EC2 Image Builder's build instance holds through its own
 #    instance profile while it bakes the VM's image. Each account bakes the image it launches.
 # 5. One role per process that calls AWS, each trusting only the VM's role by its exact
-#    ARN: the supervisor and the seven workers. The forwarder calls no AWS service, so it
-#    has none.
+#    ARN: the supervisor, the seven workers and the log shipper. The forwarder calls no AWS
+#    service, so it has none.
 # 6. Where another environment promotes into this one, the promotion job's role and the
 #    route of the promotion check, which promotion.tf holds.
 #
@@ -116,8 +116,9 @@ locals {
   # The session-ready check's schedule group and alarms, infra/modules/session_ready's names.
   session_ready = "${local.queue_prefix}-session-ready-${local.deployment}"
 
-  # The processes that call AWS. runtime/deployment.py's WORKERS, and the supervisor.
-  components = ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring"]
+  # The processes that call AWS. runtime/deployment.py's WORKERS, the supervisor, and the log
+  # shipper, which runs on the host from runtime/units.py's HOST_USERS.
+  components = ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring", "shipper"]
 
   # The one parameter execution reads where broker_key_read is set, a SecureString under
   # the account's AWS managed aws/ssm key, whose key policy lets any principal of the
@@ -375,6 +376,16 @@ locals {
   }
 
   grants = merge(local.stage_worker, {
+    # The log shipper creates streams in the environment's host log group and writes to
+    # them, and nothing else, so it cannot read a line, delete one or change a retention.
+    shipper = [
+      {
+        Sid      = "WriteTheHostsLogLines"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = ["arn:aws:logs:us-east-1:${local.account_id}:log-group:${local.host_log_group}:log-stream:*"]
+      },
+    ]
     supervisor = [
       local.list_the_bucket,
       local.reads_runs,
@@ -1384,10 +1395,12 @@ resource "aws_iam_role_policy" "image" {
         Resource = ["arn:aws:s3:::ec2imagebuilder*"]
       },
       {
+        # Into the one group logs.tf makes with its retention, which the image names, so the
+        # build makes no group of its own.
         Sid      = "WriteTheBuildsLog"
         Effect   = "Allow"
-        Action   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = ["arn:aws:logs:us-east-1:${local.account_id}:log-group:/aws/imagebuilder/*"]
+        Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = ["arn:aws:logs:us-east-1:${local.account_id}:log-group:${local.image_log_group}:log-stream:*"]
       },
       {
         Sid      = "RegisterWithSystemsManager"

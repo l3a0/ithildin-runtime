@@ -40,13 +40,12 @@
     },
     {
       "Action": [
-        "logs:CreateLogGroup",
         "logs:CreateLogStream",
         "logs:PutLogEvents"
       ],
       "Effect": "Allow",
       "Resource": [
-        "arn:aws:logs:us-east-1:000000000000:log-group:/aws/imagebuilder/*"
+        "arn:aws:logs:us-east-1:000000000000:log-group:/aws/imagebuilder/ithildin-shadow-vm:log-stream:*"
       ],
       "Sid": "WriteTheBuildsLog"
     },

@@ -161,8 +161,8 @@ run "the_vm_role_is_ec2s_and_each_process_trusts_only_the_vm_role" {
   }
 
   assert {
-    condition     = jsonencode(sort(keys(aws_iam_role.process))) == jsonencode(["alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "supervisor"])
-    error_message = "The processes with a role are not the supervisor and the seven workers."
+    condition     = jsonencode(sort(keys(aws_iam_role.process))) == jsonencode(["alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "shipper", "supervisor"])
+    error_message = "The processes with a role are not the supervisor, the seven workers and the log shipper."
   }
 
   assert {
@@ -438,7 +438,7 @@ run "each_role_holds_its_one_inline_policy_and_only_the_apply_role_a_managed_one
   command = plan
 
   assert {
-    condition     = jsonencode(sort(keys(aws_iam_role_policies_exclusive.each))) == jsonencode(sort(["apply", "deploy", "vm", "image", "alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "supervisor"]))
+    condition     = jsonencode(sort(keys(aws_iam_role_policies_exclusive.each))) == jsonencode(sort(["apply", "deploy", "vm", "image", "alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "shipper", "supervisor"]))
     error_message = "A role is missing from the exclusive list of inline policies."
   }
 
@@ -453,7 +453,7 @@ run "each_role_holds_its_one_inline_policy_and_only_the_apply_role_a_managed_one
   assert {
     condition = alltrue([for k, v in aws_iam_role_policy_attachments_exclusive.each :
       v.role_name == "ithildin-shadow-${k}" && length(v.policy_arns) == (k == "apply" ? 1 : 0)
-    ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 12
+    ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 13
     error_message = "A role other than the apply role may hold an attached managed policy, or the apply role holds more or fewer than one."
   }
 
