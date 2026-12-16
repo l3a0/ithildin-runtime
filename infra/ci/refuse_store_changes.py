@@ -29,9 +29,11 @@ point's own resource, which names the bucket. A plan cannot show two other write
 bucket's policy and the organization's policy hold them: a schedule whose target calls S3's
 API, and a provisioner's command.
 
-Three kinds of change pass. A `no-op` and a `read` change nothing. A `forget`, which a
-`removed` block with `destroy = false` plans, leaves the bucket and its data where they are
-and takes it out of the state, which is how a rollback detaches a store.
+Three kinds of change that import nothing pass. A `no-op` and a `read` change nothing. A
+`forget`, which a `removed` block with `destroy = false` plans, leaves the bucket and its data
+where they are and takes it out of the state, which is how a rollback detaches a store. A
+change that names a protected bucket and lists no actions is a plan the check cannot read, so
+it is refused.
 
 A roll forward brings a detached store back with an `import` block, which the plan shows as
 `importing` beside the change's actions. The bucket, its policy, its lifecycle rules, its
@@ -176,11 +178,12 @@ def refused(plan: Mapping[str, Any]) -> list[str]:
         detail = change.get("change") or {}
         actions = detail.get("actions") or []
         importing = detail.get("importing") is not None
-        if not importing and set(actions) <= PASSES:
+        # A change with no actions is a plan that cannot be read, so it passes nothing.
+        if actions and not importing and set(actions) <= PASSES:
             continue
         if not _protected(change) or (importing and _imports_its_own_bucket(detail)):
             continue
-        done = ["import", *actions] if importing else actions
+        done = ["import", *actions] if importing else actions or ["no actions"]
         found.append(f"{address_without_keys(change.get('address', ''))}: {'/'.join(done)}")
     return sorted(found)
 

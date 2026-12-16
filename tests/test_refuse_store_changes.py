@@ -210,12 +210,43 @@ def test_an_import_that_also_changes_a_lifecycle_rule_is_refused() -> None:
     ],
 )
 def test_an_import_whose_resource_does_not_name_the_imported_bucket_is_refused(sides) -> None:
-    assert _run(_import("aws_s3_bucket_replication_configuration", SHADOW, **sides))[0] == 1
+    kind = "aws_s3_bucket_replication_configuration"
+    code, said = _run(_import(kind, SHADOW, **sides))
+    # The refusal line shows the check refused on purpose, rather than failed to read the plan.
+    assert code == 1 and f"module.bucket.{kind}.this: import/no-op" in said
 
 
 @pytest.mark.parametrize("name", [f"{SHADOW},123456789012", f"{SHADOW}/journal/x", None, [SHADOW]])
 def test_an_import_by_more_or_other_than_the_bucket_s_name_is_refused(name) -> None:
-    assert _run(_import("aws_s3_bucket_lifecycle_configuration", name))[0] == 1
+    kind = "aws_s3_bucket_lifecycle_configuration"
+    code, said = _run(_import(kind, name))
+    assert code == 1 and f"module.bucket.{kind}.this: import/no-op" in said
+
+
+@pytest.mark.parametrize("actions", [["read"], ["forget"]])
+def test_an_import_that_plans_anything_but_no_op_is_refused(actions) -> None:
+    # OpenTofu plans an import that changes nothing as `no-op`, so any other action on an
+    # import is a change, or a plan the check does not know.
+    code, said = _run(_import("aws_s3_bucket", SHADOW, actions))
+    assert code == 1 and f"module.bucket.aws_s3_bucket.this: import/{actions[0]}" in said
+
+
+def test_an_import_by_another_bucket_s_name_as_opentofu_plans_it_is_refused() -> None:
+    # The import reads the other bucket into `before`, and the code still names this one, so
+    # OpenTofu plans a replace beside the import.
+    paper = "ithildin-runtime-paper"
+    imported = _import("aws_s3_bucket", paper, ["delete", "create"], before={"bucket": paper})
+    code, said = _run(imported)
+    assert code == 1 and "module.bucket.aws_s3_bucket.this: import/delete/create" in said
+
+
+@pytest.mark.parametrize("detail", [{}, {"actions": []}, {"actions": None}])
+def test_a_change_to_a_protected_store_that_lists_no_actions_is_refused(detail) -> None:
+    # A missing input stops the apply rather than reading as a change that passes.
+    change = {"address": "aws_s3_bucket.this", "type": "aws_s3_bucket"}
+    change["change"] = {**detail, "before": {"bucket": SHADOW}, "after": None}
+    code, said = _run(change)
+    assert code == 1 and "aws_s3_bucket.this: no actions" in said
 
 
 def test_an_import_of_another_bucket_that_writes_into_the_store_is_refused() -> None:
