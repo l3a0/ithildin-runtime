@@ -2,12 +2,13 @@
 
 `core.alarms` says what a `Kind` carries. Each names the opening words of its
 row in `docs/halts-and-drills.md`, which `tests/test_alarms.py` checks. A flag,
-the clock, a cut target and the kill switch's two name the rows their own
-sections already held, and the rest are under `### Alarms of monitoring`.
+the clock and a cut target name the rows their own sections already held, the
+kill switch's two are under `### Alarms on the order path`, and the rest are
+under `### Alarms of monitoring`.
 
-Only `SWITCH_LATE` carries a fixed step, since nothing on the platform is
-cancelling when it pages. A claim stores no step, so `STEPS` gives it back by
-the alarm's cause when a claim is pushed again.
+Only the kill switch's two carry a fixed step, since a person at the phone may
+need to cancel at the broker's site at once. A claim stores no step, so
+`STEPS` gives it back by the alarm's cause when a claim is pushed again.
 """
 
 from __future__ import annotations
@@ -123,9 +124,10 @@ REPLAY_SLOW = Kind(
     _OPERATIONS,
     "The comparison with the replay passes half the time from the close to the stall",
 )
-# Execution has not journaled a pull's cancels done by the pull's deadline, so nothing on the
-# platform is cancelling, and the step is the broker's site. On shadow, whose simulated broker
-# has no site, a pull again is the one step, and the owner hears of one that fails the same way.
+# Execution has not journaled a pull's cancels done by the pull's deadline, so it may have stopped
+# or may still be cancelling, and the step is the broker's site either way. On shadow, whose
+# simulated broker has no site, a pull again is the one step, and the owner hears of one that
+# fails the same way.
 SWITCH_LATE = Kind(
     "monitoring.switch-late",
     _ORDERS,
@@ -136,12 +138,18 @@ SWITCH_LATE = Kind(
     f"{CONSOLE_STEP}. {ON_SHADOW}, so there pull the switch again at once, and tell the owner "
     "if its cancels are again not done",
 )
-# A journal monitoring cannot read starts and ends no pull's deadline, so it pages.
+# Monitoring cannot judge the switch's pulls, so no late pull pages while it lasts, and where the
+# switch is pulled the broker's site is the step.
 SWITCH_UNREAD = Kind(
     "monitoring.switch-unread",
     _ORDERS,
-    "Monitoring cannot list a sort's causes or read the journal",
+    "Monitoring cannot read the journal, the run's plan or its stop to judge the kill switch's "
+    "pulls",
+    STATUS,
+    Clears.NOBODY,
+    "Where the account's kill switch is pulled, cancel each order still open in the account at "
+    f"the broker's own site, and leave the kill switch pulled. {ON_SHADOW}",
 )
 
 # The fixed step of each kind monitoring raises that has one, by its cause.
-STEPS = {kind.cause: kind.step for kind in (SWITCH_LATE,) if kind.step}
+STEPS = {kind.cause: kind.step for kind in (SWITCH_LATE, SWITCH_UNREAD) if kind.step}

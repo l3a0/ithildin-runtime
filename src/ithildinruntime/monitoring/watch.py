@@ -52,9 +52,16 @@ seconds from its start through the session, and each tick does seven things.
    leaves it no longer standing. A run's halt does not pause it, since
    execution serves the kill switch through a halt. Past the deadline it pages
    once, under a claim named by the pull's version, with the step at the
-   broker's site. A journal, a plan or a stop it cannot read pages once an hour,
-   since a read that cannot run starts and ends no deadline. A pull written by
-   hand journals no entry, so this sees none.
+   broker's site. A journal, a plan or a stop it cannot read, or any other
+   fault of the check, pages once an hour, since a check that cannot run starts
+   and ends no deadline. A pull written by hand journals no entry, so this sees
+   none. A pull stored in the second of the run's stop counts in this run. The
+   watch ends with monitoring at the run's stop, so a deadline that falls after
+   it pages at the next run's start plus the limit. The deadline is the one the
+   `ithildin` tool waits for, with two differences: the tool names the broker's
+   site at once for a pull at or past the cutoff, or where the session table
+   cannot say when the cutoff falls, where the watch gives the whole limit, and
+   the tool counts from the pull alone.
 
 A tick that raises is caught, so one bad read stops no later tick. A watch
 whose thread has stopped is caught by the next decision, which pages it as
@@ -432,22 +439,21 @@ class Watch:
             stopped = _stored_at(self._store, key)
             key = f"the journal of {self._account}"
             view = self._journal.view()
-        except (StoreError, Halt) as error:
+            key = f"the kill switch's pulls in the journal of {self._account}"
+            late = self._late_pulls(view, self._run_start, stopped, now)
+        except Exception as error:
+            # Any fault, not only a store's or a journal's, pages, since a check that raises on
+            # every tick would otherwise leave a pull nothing serves with no page at all.
             said = error.reason if isinstance(error, Halt) else type(error).__name__
             alarm = SWITCH_UNREAD(
-                f"monitoring could not read {key} to judge the kill switch's pulls on "
-                f"{self._account}: {said}. No pull's deadline starts or ends while it stays "
-                "unread, so no page says that a pull's cancels are late. Where the switch is "
-                "pulled, check at the broker's site that each order is cancelled",
+                f"monitoring could not read or judge {key}: {said}. No pull's deadline starts "
+                "or ends while it stays so, so no page says that a pull's cancels are late",
                 scope=self._account,
             )
             hour = now.strftime("%Y%m%dT%HZ")
             claim = page_claim_key(self._deployment, self._run, f"switch-unread-{hour}")
             return [self._pages.page(alarm, claim)]
-        return [
-            self._pages.page(alarm, claim)
-            for alarm, claim in self._late_pulls(view, self._run_start, stopped, now)
-        ]
+        return [self._pages.page(alarm, claim) for alarm, claim in late]
 
     def _late_pulls(
         self, view: View, start: datetime, stopped: datetime | None, now: datetime
@@ -661,9 +667,9 @@ def _late(
         f"the kill switch of {account} was pulled{name} in entry {seq}, the version {pull.switch} "
         f"stored {pull.pulled_at:%Y-%m-%dT%H:%M:%S}Z, and no entry says execution's cancels for "
         f"it are done by its deadline, {deadline:%Y-%m-%dT%H:%M:%S}Z, {since}. The journal "
-        f"holds these orders open: {held or 'none'}. Nothing on the platform is cancelling, so "
-        "cancel each order still open in the account at the broker's own site, and leave the "
-        "switch pulled"
+        f"holds these orders open: {held or 'none'}. Execution may still be cancelling or may "
+        "have stopped, so cancel each order still open in the account at the broker's own site, "
+        "and leave the switch pulled"
     )
 
 

@@ -6,6 +6,7 @@ the pull's and the plan's stored times set by hand. The rules are #662's.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -14,6 +15,7 @@ from ithildinruntime.adapters.ntfy import page_of
 from ithildinruntime.core import (
     CANCEL_LIMIT,
     BlobRef,
+    Halt,
     Retry,
     Storage,
     StoredBlob,
@@ -28,6 +30,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core import runs as core_runs
 from ithildinruntime.journal import (
     Journal,
+    SwitchClearEntry,
     SwitchClearNamedEntry,
     SwitchDoneEntry,
     SwitchPullEntry,
@@ -132,11 +135,6 @@ class World:
         seq = add(self.journal, read())
         add(self.journal, SwitchDoneEntry(tag, at, seq))
 
-    def at(self, when: datetime) -> list[str]:
-        """Tick `watch` at `when`, and the causes it paged of this alarm's two kinds."""
-        self.timer.at = when
-        return self.late()
-
     def late(self) -> list[str]:
         return [
             c.partition(":")[0]
@@ -178,6 +176,27 @@ def test_a_pull_a_minute_before_the_cutoff_pages_at_the_cutoff(world: World) -> 
     watch = world.watch()
     assert ticked(world, watch, CUTOFF - timedelta(seconds=1)) == []
     assert ticked(world, watch, CUTOFF) == ["monitoring.switch-late"]
+
+
+def test_a_pull_at_the_cutoff_has_two_minutes(world: World) -> None:
+    assert switch_deadline(CUTOFF) == CUTOFF + CANCEL_LIMIT
+    world.pull(CUTOFF)
+    watch = world.watch()
+    assert ticked(world, watch, CUTOFF + CANCEL_LIMIT - timedelta(seconds=1)) == []
+    assert ticked(world, watch, CUTOFF + CANCEL_LIMIT) == ["monitoring.switch-late"]
+
+
+def test_a_session_table_that_cannot_place_the_pull_gives_the_whole_limit(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unplaced(at: datetime) -> datetime:
+        raise Halt("the session table holds no session for the day")
+
+    monkeypatch.setattr(monitoring_watch, "switch_deadline", unplaced)
+    world.pull(PULLED)
+    watch = world.watch()
+    assert ticked(world, watch, PULLED + CANCEL_LIMIT - timedelta(seconds=1)) == []
+    assert ticked(world, watch, PULLED + CANCEL_LIMIT) == ["monitoring.switch-late"]
 
 
 def test_a_pull_past_the_cutoff_has_two_minutes(world: World) -> None:
@@ -223,6 +242,14 @@ def test_a_pull_after_the_runs_stop_waits_for_the_next_run(world: World) -> None
     world.pull(stopped + timedelta(seconds=1))
     watch = world.watch()
     assert ticked(world, watch, stopped + timedelta(hours=1)) == []
+
+
+def test_a_pull_in_the_second_of_the_runs_stop_counts_in_this_run(world: World) -> None:
+    stopped = datetime(2026, 12, 15, 21, 30, tzinfo=UTC)
+    world.store.put(run_stop_key(DEPLOYMENT, RUN), stopped)
+    world.pull(stopped)
+    watch = world.watch()
+    assert ticked(world, watch, stopped + CANCEL_LIMIT) == ["monitoring.switch-late"]
 
 
 def test_a_pull_before_the_runs_stop_still_pages_after_it(world: World) -> None:
@@ -296,7 +323,37 @@ def test_a_pull_then_a_clear_then_a_pull_each_start_their_own_deadline(world: Wo
     assert ticked(world, watch, again + CANCEL_LIMIT) == ["monitoring.switch-late"]
 
 
-# Rule 5: no state on the VM, one page across instances.
+def test_a_pull_in_doubt_beside_a_clear_of_another_version_still_pages(world: World) -> None:
+    # A clear of another tag in the pull's own second leaves the pull in doubt, which reads as
+    # standing, so a missed page is never the cost of the doubt.
+    world.pull(PULLED, tag='"mine"')
+    add(world.journal, SwitchClearEntry('"other"', PULLED, "done", BY))
+    watch = world.watch()
+    assert ticked(world, watch, PULLED + CANCEL_LIMIT) == ["monitoring.switch-late"]
+
+
+# Rule 5: no state on the VM, one page for each pull's version.
+
+
+def test_two_late_pulls_of_two_causes_page_twice(world: World) -> None:
+    world.pull(PULLED, name="owner")
+    world.pull(PULLED + timedelta(seconds=20), name="risk")
+    watch = world.watch()
+    assert ticked(world, watch, PULLED + timedelta(minutes=3)) == ["monitoring.switch-late"] * 2
+
+
+def test_two_pulls_of_one_tag_at_two_times_page_twice(world: World) -> None:
+    world.pull(PULLED, name="owner", tag='"same"')
+    world.pull(PULLED + timedelta(minutes=1), name="risk", tag='"same"')
+    watch = world.watch()
+    assert ticked(world, watch, PULLED + timedelta(minutes=4)) == ["monitoring.switch-late"] * 2
+
+
+def test_two_entries_of_one_version_page_once(world: World) -> None:
+    world.pull(PULLED, name="owner", tag='"one"')
+    world.pull(PULLED, name="risk", tag='"one"')
+    watch = world.watch()
+    assert ticked(world, watch, PULLED + CANCEL_LIMIT) == ["monitoring.switch-late"]
 
 
 def test_a_second_monitoring_started_mid_deadline_pages_once_between_the_two(
@@ -358,23 +415,49 @@ def test_a_claim_pushed_again_keeps_the_kinds_step() -> None:
         alarm.clears.value,
     )
     assert claim.alarm() == alarm
-    assert monitoring_alarms.STEPS == {SWITCH_LATE.cause: SWITCH_LATE.step}
+    scoped = SWITCH_LATE("the reason", scope="an-account")
+    assert replace(claim, cause=scoped.cause).alarm() == scoped
+    assert monitoring_alarms.STEPS == {
+        SWITCH_LATE.cause: SWITCH_LATE.step,
+        SWITCH_UNREAD.cause: SWITCH_UNREAD.step,
+    }
 
 
 # Rule 7: a read that fails pages.
 
 
-@pytest.mark.parametrize("refused", ["journal/", plan_key(DEPLOYMENT, RUN)])
-def test_a_journal_or_plan_monitoring_cannot_read_pages_once_an_hour(
+@pytest.mark.parametrize(
+    "refused", ["journal/", plan_key(DEPLOYMENT, RUN), run_stop_key(DEPLOYMENT, RUN)]
+)
+def test_a_journal_plan_or_stop_monitoring_cannot_read_pages_once_an_hour(
     world: World, refused: str
 ) -> None:
+    world.store.put(run_stop_key(DEPLOYMENT, RUN), datetime(2026, 12, 15, 21, 30, tzinfo=UTC))
     world.pull(PULLED)
     world.store.refused.add(refused)
     watch = world.watch()
     assert ticked(world, watch, PULLED) == ["monitoring.switch-unread"]
     assert ticked(world, watch, PULLED + timedelta(minutes=10)) == ["monitoring.switch-unread"]
     assert ticked(world, watch, PULLED + timedelta(hours=1)) == ["monitoring.switch-unread"] * 2
-    assert SWITCH_UNREAD.step == ""
+
+
+@pytest.mark.parametrize("error", [Halt("entry 3 does not chain"), RuntimeError("a fault")])
+def test_a_journal_that_halts_or_a_check_that_raises_pages(
+    world: World, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    world.pull(PULLED)
+    watch = world.watch()
+
+    def fails(*args: object) -> None:
+        raise error
+
+    if isinstance(error, Halt):
+        monkeypatch.setattr(watch._journal, "view", fails)
+    else:
+        monkeypatch.setattr(monitoring_watch, "cancels_done", fails)
+    assert ticked(world, watch, PULLED + CANCEL_LIMIT) == ["monitoring.switch-unread"]
+    (alarm,) = [a for a in world.channel.alarms if a.cause.startswith("monitoring.switch-unread")]
+    assert alarm.step == SWITCH_UNREAD.step and "broker's own site" in alarm.step
 
 
 def test_a_watch_handed_no_account_reads_no_pull(world: World) -> None:
