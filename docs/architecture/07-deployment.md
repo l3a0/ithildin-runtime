@@ -1069,9 +1069,22 @@ digest that fails.
   them, and the interpreter uv installs sit outside both the base's digest and
   Dependabot. It scans `main`'s head, which the deploy pins on shadow. It holds
   no AWS role and does not read the pin, so after a rollback the digest that runs
-  can differ from the one scanned. Like
-  `lake-pin.yml`, a failed or missed rescan is a red run, or no run, that pages
-  nobody.
+  can differ from the one scanned. Like `lake-pin.yml`, a failed or missed rescan is a
+  red run, or no run, that pages nobody.
+- Each build upgrades the base's packages from Ubuntu's archive, so any merge
+  clears a rescan that names an Ubuntu package whose fix is published. Waiting
+  for the next base digest instead left the rescan red from 2026-12-10, and a
+  red run that stays red hides the next hole. The price is that a package of the
+  base can move in a merge whose diff does not name it. The build already took
+  systemd and its libraries that way, the image check and the `aws` suite run on
+  the bytes that ship, and what is published is never rebuilt on the way to
+  another environment.
+- The build deletes `/usr/bin/pebble`, a service manager written in Go that
+  Canonical puts in the Ubuntu base. No package owns the file, so no upgrade
+  reaches it, and each hole in the Go release it was built with would turn the
+  rescan red. Nothing in the image runs it. The image check fails when it is back
+  on `PATH`. An exception for its findings in the rescan was rejected, because it
+  would need a new entry for each hole and would keep a program nothing uses.
 - The base is Ubuntu 26.04, the VM's own release, so the image's `journalctl` is
   the same systemd 259 that writes the host's journal. The image names
   `libzstd1` among its packages, because that `journalctl` loads zstd only when

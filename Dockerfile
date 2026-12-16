@@ -55,9 +55,18 @@ FROM public.ecr.aws/docker/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe6
 # journal needs it, and the host writes its journal in zstd. The Ubuntu 26.04 base holds
 # libzstd1 already, and naming it keeps it if a later base digest drops it, which no
 # build step would notice.
+#
+# The upgrade takes each fix Ubuntu has published for the base's own packages, which the
+# base's digest holds back until Docker's next one.
+#
+# /usr/bin/pebble is a service manager Canonical puts in the base. No package owns it, so
+# no upgrade reaches it, and nothing here runs it. scripts/image_check.py fails an image
+# that has it on PATH.
 RUN apt-get update \
+    && apt-get upgrade --yes \
     && apt-get install --yes --no-install-recommends ca-certificates libzstd1 systemd \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && rm -f /usr/bin/pebble
 
 ENV UV_PYTHON_INSTALL_DIR=/opt/python \
     PATH=/opt/venv/bin:$PATH \

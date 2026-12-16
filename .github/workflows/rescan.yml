@@ -3,8 +3,14 @@
 # Dependabot proposes a new base image digest, and raises an alert for a package uv.lock
 # pins from PyPI. Neither reads the packages the image adds from Ubuntu's archive, systemd
 # among them, or the interpreter uv installs, so this scans the whole image with grype and
-# fails on any hole rated high or critical that a fixed version exists for. The fix is a
-# merge that rebuilds the image, such as Dependabot's next base digest.
+# fails on any hole rated high or critical that a fixed version exists for.
+#
+# What clears a red run depends on what the finding names.
+#
+# 1. An Ubuntu package: any merge, because each build upgrades the base's packages from
+#    Ubuntu's archive.
+# 2. CPython or a Python package: a pull request that moves .python-version or uv.lock.
+# 3. A file no package owns, as /usr/bin/pebble was: a change to the Dockerfile.
 #
 # It scans main's head, which publish.yml's deploy pins on shadow. It holds no AWS role and
 # does not read the pin, so after a rollback the digest that runs can differ from the one
