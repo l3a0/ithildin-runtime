@@ -67,8 +67,8 @@ in place of waiting, and ends. The new run waits in the `apply-retry` concurrenc
 this one ends, then starts the loop afresh. Before every start and every hand-over it reads
 whether `apply-retry.yml` is still turned on, and where it is not, it starts nothing, so
 `gh workflow disable` stops a run that is already waiting. Such a run passes even where it
-printed a refusal, unless nothing else it may start is left, when the refusal or a failed
-check fails it.
+printed a refusal, unless every other waiting job is refused too or needs a dispatch that a
+refusal or a failed check blocks, when that line fails it.
 
 The loop reads its clocks and sleeps only through the functions it is given, a time of day and
 an elapsed time, so tests drive the wait and the hand-over. It reads the host's timers and the

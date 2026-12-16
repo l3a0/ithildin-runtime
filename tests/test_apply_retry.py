@@ -1216,7 +1216,7 @@ def test_both_refused_applies_are_named() -> None:
     )
 
 
-def test_a_turned_off_run_that_holds_a_refused_job_still_fails() -> None:
+def test_a_turned_off_run_with_only_a_refused_job_left_fails() -> None:
     paper = _job(PAPER, 1, waited=True, checked=datetime(2026, 12, 9, 2, 30, tzinfo=UTC))
     github = GitHub([_run(1, attempt=2)], {1: [paper]}, now=OPEN + timedelta(hours=1))
     github.state = "disabled_manually"
