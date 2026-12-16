@@ -26,12 +26,14 @@ there without a sign-in to the VM.
    terminal, so it reads at most `LIMIT` events, the earliest, and then names a
    `--since`, to the second, whose read starts at the last event read. Where
    that is no later than this read's start, more than `LIMIT` events share one
-   second, and the line sends the person to the VM's journal.
+   second, and the line sends the person to the VM's journal for that second
+   and names the `--since` past it.
 6. **What it cannot see.** A line reaches the group at the shipper's next pass,
    so a line a minute old may not be there yet, and the group keeps 30 days.
    The shipper's own alarms are about the shipper, so they may never arrive.
-   An empty listing says so, and names the VM's own journal, as
-   docs/what-a-person-runs.md's `#### Where an alarm's reason is read` says.
+   So each account's listing ends with `CLOSING`, which names the VM's own
+   journal, as docs/what-a-person-runs.md's `#### Where an alarm's reason is
+   read` says, whether it printed lines or none.
 """
 
 from __future__ import annotations
@@ -46,6 +48,8 @@ from ithildinruntime.core import Account, Alarm, AlarmUnread
 
 __all__ = [
     "LIMIT",
+    "CLOSING",
+    "EARLIEST",
     "FALLBACK",
     "LOOKBACK",
     "MARGIN",
@@ -77,6 +81,13 @@ _PREFIXES = ("ALARM ", "MONITORING ")
 _ACTION = "logs:FilterLogEvents"
 # Where a person reads a line the group does not hold.
 FALLBACK = "docs/what-a-person-runs.md's `#### Where an alarm's reason is read`"
+# The line that ends each account's listing, since the newest line may not be shipped yet.
+CLOSING = (
+    "lines the shipper has not copied yet, its own alarms and any run it withheld as shaped "
+    f"like a credential are read in the VM's journal, as {FALLBACK} says"
+)
+# The earliest `--since`, so a read never starts before the epoch.
+EARLIEST = datetime(2000, 1, 1, tzinfo=UTC)
 
 
 class Lines(Protocol):
@@ -144,7 +155,7 @@ def alarm_explain(lines: Lines, place: Account, since: datetime, say: Callable[[
     start_ms = int(start.timestamp() * 1000)
     say(
         f"{place.name} reading {lines.group} from {_at(start_ms)}, "
-        f"{_minutes(MARGIN)} before --since {since.strftime(SINCE_SECONDS)} UTC"
+        f"{_minutes(MARGIN)} before {since.strftime(SINCE_SECONDS)} UTC"
     )
     found, cut = lines.events(start_ms, PATTERN, LIMIT)
     seen: set[str] = set()
@@ -160,20 +171,18 @@ def alarm_explain(lines: Lines, place: Account, since: datetime, say: Callable[[
         shown.append((event.timestamp, cursor or "", text))
     shown.sort(key=lambda each: (each[0], each[1]))
     if not shown and not cut:
-        say(
-            f"{place.name} no alarm or monitoring line in {lines.group} from {_at(start_ms)}. A "
-            "line not shipped yet, and the shipper's own alarms, are read in the VM's journal, "
-            f"as {FALLBACK} says"
-        )
+        say(f"{place.name} no alarm or monitoring line in {lines.group} from {_at(start_ms)}")
     for _, _, text in shown:
         say(text)
     if cut:
         last = max(event.timestamp for event in found)
         second = datetime.fromtimestamp(last // 1000, UTC)
         if second <= start:
+            past = (second + timedelta(seconds=1) + MARGIN).strftime(SINCE_SECONDS)
             say(
                 f"{place.name} stopped after {LIMIT} events of {lines.group}, all in the second "
-                f"from {_at(start_ms)}. Read that second in the VM's journal, as {FALLBACK} says"
+                f"from {_at(start_ms)}. Read that second in the VM's journal, as {FALLBACK} says, "
+                f'and run it again with --since "{past}" for the rest'
             )
         else:
             go_on = (second + MARGIN).strftime(SINCE_SECONDS)
@@ -181,6 +190,7 @@ def alarm_explain(lines: Lines, place: Account, since: datetime, say: Callable[[
                 f"{place.name} stopped after {LIMIT} events of {lines.group}, the last at "
                 f'{_at(last)}. Run it again with --since "{go_on}" for the rest'
             )
+    say(f"{place.name} {CLOSING}")
     return 0
 
 
@@ -226,6 +236,9 @@ def since_of(text: str | None, now: datetime) -> datetime:
             f"--since {text!r} is not a UTC time as YYYY-MM-DD HH:MM. A page holds no time, so "
             "give the time the phone shows, in UTC"
         )
-    if given > now:
+    # A cut line names a --since up to `MARGIN` past its last event, which can be after now.
+    if given > now + MARGIN:
         raise ValueError(f"--since {text!r} is later than now, {now.strftime(SINCE)} UTC")
+    if given < EARLIEST:
+        raise ValueError(f"--since {text!r} is before {EARLIEST.year}")
     return given

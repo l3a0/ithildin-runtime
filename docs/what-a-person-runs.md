@@ -161,7 +161,7 @@ The tool has exit codes of its own, apart from the workers' in [What each exit c
 
 | Code | Meaning | What a person does |
 | --- | --- | --- |
-| 0 | Done, or nothing to do, with the entry that already did it named | Nothing |
+| 0 | Done, or nothing to do, with the entry that already did it named. `ithildin alarm explain` also ends with 0 where it stopped at its bound, and its last line before the closing one names the `--since` to go on from | Nothing, apart from the rerun a cut listing names |
 | 1 | Refused, with what the tool found and what it wrote before it stopped. A command that reads ends with 1 where the store gave an answer a rerun will not change, such as a refusal or a session token it rejects, or holds a blob this checkout cannot read, after printing everything else | Read the line, fix what it names, and run the command again. A rerun of `switch pull` or `strategy off` that was written but not journaled writes and journals a stop of its own. A pull refused over a body that cannot be read wrote nothing over a switch that stands, and a rerun changes nothing, so tell the owner. A refusal over a deploy or promotion record also says to tell the owner, and to write no record by hand. A refusal over the pin at `release/pin.json` also means telling the owner. A pull refused past a cap also wrote nothing, and its line says to clear an entry whose cause has ended, or to pull under another name, which past 32 entries must be a name that stands |
 | 2 | The arguments are wrong | Run the command with the arguments the line names |
 | 3 | A store, STS or GitHub did not answer, with what the tool wrote before it stopped. A command that reads ends with 3 where a read went unanswered or the store answered with a 5xx error, after printing everything else. A login or a profile the laptop cannot find, refresh or narrow, and a role STS does not open, send no read at all, so they end with 3 too, and each line names the profile to sign in to, to add or to set up | Sign in again with `aws login --profile <the profile the line names>` where the line says so, or add or set up the profile the line names, or check that the profile the line names may assume the role. Run the command again once it answers. A rerun goes on from what the first run wrote, and journals each entry once, apart from `switch pull` and `strategy off`, whose rerun writes and journals a stop of its own |
@@ -218,7 +218,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
 3. **`ithildin alarm explain [--account <a>] [--since "<YYYY-MM-DD HH:MM>"]`** prints each alarm's reason that no halt stores, for every account or the one `--account` names, without a sign-in to the VM. It reads the account's host log group, `/ithildin/<environment>/host`, where the host's log shipper copies each line a runtime unit writes to the VM's journal, as [Where an alarm's reason is read](#where-an-alarms-reason-is-read) says.
 
-   `--since` is a UTC time, to the minute or the second. A page holds no time, so give the time the phone shows for it, converted to UTC. The read starts 5 minutes before `--since`, because a page reaches the phone a moment after its line, and the first line names that start in UTC, so a time given in the phone's own zone shows at once. With no `--since` it reads the last 24 hours. Each line after the first starts with the account's name, the line's UTC time and the unit that wrote it.
+   `--since` is a UTC time, to the minute or the second. A page holds no time, so give the time the phone shows for it, converted to UTC. The read starts 5 minutes before `--since`, because a page reaches the phone a moment after its line, and each account's first line names that start in UTC, so a time given in the phone's own zone shows at once. With no `--since` it reads the last 24 hours and the 5 minutes before them. Each journal line it prints starts with the account's name, the line's UTC time and the unit that wrote it.
 
    - an `ALARM` line prints its component, its cause, its reason and its row's title
    - a `MONITORING` line prints as monitoring wrote it, with the alarm's kind, its reason and its row
@@ -226,11 +226,11 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
    The group holds what the shipper wrote, and the shipper withholds any run shaped like a credential, so a reason with such a run reads in full only in the VM's journal. The shipper sends each line at least once, and a line it sent twice prints once.
 
-   After 500 events of one account it stops. Its last line names a `--since`, to the second, whose read starts at the last event read, so a rerun goes on from there and repeats the lines of that one second. Where more than 500 events fall in one second, the line says to read that second in the VM's journal.
+   After 500 events of one account it stops. Its last line names a `--since`, to the second, whose read starts at the last event read, so a rerun goes on from there and repeats the lines of that one second. Where more than 500 events fall in one second, the line says to read that second in the VM's journal, and names the `--since` that goes on past it.
 
-   A line reaches the group at the shipper's next pass, so a line a minute old may not be there yet, and the group keeps 30 days. So where it finds no line, it says so and names the VM's journal, and that is where to look next. Each line that ends an account names what to do.
+   A line reaches the group at the shipper's next pass, so a line a minute old may not be there yet, and the group keeps 30 days. So each account's listing ends with a line naming the VM's journal, where a line not copied yet, the shipper's own alarms and a withheld run are read, whether the listing printed lines or none. Where the reason a page is about is not listed, that is where to look next. Each line that ends an account early names what to do.
 
-   - A login AWS no longer takes ends the account with 1, and the line names the profile to sign in to.
+   - A login that cannot open the account's session ends the account with 3, and a token AWS rejects during the read ends it with 1. Both lines name the profile to sign in to.
    - A group that does not exist, or a read the role refuses, ends the account with 1, and the line says to read the VM's journal and tell the owner.
    - A read that goes unanswered ends it with 3, and the line says to run it again or read the VM's journal.
 

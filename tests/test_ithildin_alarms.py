@@ -76,23 +76,27 @@ class Fake:
 
 
 READING = (
-    "shadow1 reading /ithildin/shadow/host from 2026-12-15T14:55:00Z, 5 minutes before --since "
+    "shadow1 reading /ithildin/shadow/host from 2026-12-15T14:55:00Z, 5 minutes before "
     "2026-12-15 15:00:00 UTC"
 )
-EMPTY = (
-    "shadow1 no alarm or monitoring line in /ithildin/shadow/host from 2026-12-15T14:55:00Z. A "
-    "line not shipped yet, and the shipper's own alarms, are read in the VM's journal, as "
-    f"{alarms.FALLBACK} says"
+EMPTY = "shadow1 no alarm or monitoring line in /ithildin/shadow/host from 2026-12-15T14:55:00Z"
+CLOSING = (
+    "shadow1 lines the shipper has not copied yet, its own alarms and any run it withheld as "
+    "shaped like a credential are read in the VM's journal, as docs/what-a-person-runs.md's "
+    "`#### Where an alarm's reason is read` says"
 )
 
 
 def shown(fake: Fake, place: Account = SHADOW) -> list[str]:
-    """What the command prints for `fake`, after its first line, which names where it reads from."""
+    """What the command prints for `fake` between its first line and its closing line.
+
+    The first names where it reads from, and the closing line names the VM's journal, whether
+    the listing printed lines or none.
+    """
     said: list[str] = []
     assert alarms.alarm_explain(fake, place, SINCE, said.append) == 0
-    if place is SHADOW:
-        assert said[0] == READING
-    return said[1:]
+    assert (said[0], said[-1]) == (READING, CLOSING)
+    return said[1:-1]
 
 
 ALARM = PLAN_UNRUN("the plan names a stage this worker lacks", scope="run").line("data")
@@ -216,6 +220,14 @@ def test_a_cut_listing_names_a_since_that_starts_at_the_last_event() -> None:
     ) - alarms.MARGIN == (SINCE + dt.timedelta(seconds=125))
 
 
+def test_a_cut_line_names_a_since_a_rerun_takes_when_its_last_event_is_fresh() -> None:
+    """The last event can be under the margin old, so its --since is after now."""
+    now = SINCE + dt.timedelta(seconds=126)
+    found = shown(Fake([event(ALARM, 125, n=1)], cut=True))
+    named = found[-1].split('--since "')[1].split('"')[0]
+    assert alarms.since_of(named, now) - alarms.MARGIN == SINCE + dt.timedelta(seconds=125)
+
+
 def test_a_cut_listing_of_lines_passed_over_names_only_where_to_go_on() -> None:
     found = shown(Fake([event("ALARMED", 1, n=1), event("ALARMED", 2, n=2)], cut=True))
     assert len(found) == 1 and found[0].startswith("shadow1 stopped after")
@@ -242,7 +254,8 @@ def test_a_cut_inside_one_second_sends_the_person_to_the_journal() -> None:
     assert found[-1] == (
         f"shadow1 stopped after {alarms.LIMIT} events of /ithildin/shadow/host, all in the second "
         "from 2026-12-15T14:55:00Z. Read that second in the VM's journal, as "
-        f"{alarms.FALLBACK} says"
+        f'{alarms.FALLBACK} says, and run it again with --since "2026-12-15 15:00:01" for '
+        "the rest"
     )
 
 
@@ -256,7 +269,10 @@ def test_since_reads_utc_to_the_minute_or_second_and_defaults_to_the_lookback() 
     )
     assert alarms.since_of("2026-12-16 01:15", now) == now
     assert alarms.since_of(None, now) == now - alarms.LOOKBACK
-    for bad in ("2026-12-15", "15:40", "2026-12-15T15:40Z", "2026-12-16 01:16"):
+    # A cut line names a --since up to the margin past its last event, which a rerun takes.
+    assert alarms.since_of("2026-12-16 01:20", now) == now + alarms.MARGIN
+    assert alarms.since_of("2000-01-01 00:00", now) == alarms.EARLIEST
+    for bad in ("2026-12-15", "15:40", "2026-12-15T15:40Z", "2026-12-16 01:21", "1999-12-31 23:59"):
         with pytest.raises(ValueError, match="--since"):
             alarms.since_of(bad, now)
 
@@ -383,7 +399,7 @@ def test_with_no_account_it_reads_every_account_and_a_fault_hides_none(
     }
     code, out, err = run(["alarm", "explain", "--since", "2026-12-15 15:00"], fakes)
     assert code == ithildin.REFUSED
-    assert out == [READING, SEEN, READING.replace("shadow", "paper")]
+    assert out == [READING, SEEN, CLOSING, READING.replace("shadow", "paper")]
     assert err == [
         "ithildin: paper1: refused: /ithildin/paper/host gave no lines "
         "(ResourceNotFoundException). The account has no host log group yet, so read the VM's "
