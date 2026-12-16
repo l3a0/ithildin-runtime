@@ -1082,7 +1082,10 @@ digest that fails.
   systemd and its libraries that way, the image check and the `aws` suite run on
   the bytes that ship, and what is published is never rebuilt on the way to
   another environment. A revert does not undo such a move, because its build
-  takes the same package again, so the rollback is a pin to the earlier digest.
+  takes the same package again, and so does every later merge. So the rollback is
+  a pin to the earlier digest, and then a `Dockerfile` change that holds the
+  package back, as
+  [Roll shadow back](../what-a-person-runs.md#roll-shadow-back) says.
 - The build deletes `/usr/bin/pebble`, a service manager written in Go that
   Canonical puts in the Ubuntu base. No package owns the file, so no upgrade
   reaches it, and a hole rated high or critical in the Go release it was built

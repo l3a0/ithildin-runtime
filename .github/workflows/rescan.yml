@@ -5,8 +5,9 @@
 # among them, or the interpreter uv installs, so this scans the whole image with grype and
 # fails on any hole rated high or critical that a fixed version exists for.
 #
-# A run that fails before the scan says in its error what to read. What clears a finding
-# depends on what it names.
+# A run that fails before the scan names no finding. Where its error says main's head
+# published no image, read that commit's Publish run. What clears a finding depends on
+# what it names.
 #
 # 1. An Ubuntu package: any merge whose Publish run passes, because each build upgrades the
 #    base's packages from Ubuntu's archive. A package the build's log lists as kept back

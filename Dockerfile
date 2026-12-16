@@ -58,8 +58,8 @@ FROM public.ecr.aws/docker/library/ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe6
 #
 # The upgrade takes each fix Ubuntu has published for the base's own packages, which the
 # base's digest holds back until Docker's next one. `--error-on=any` fails the build when
-# any list does not arrive. Without it a build that missed the security list passes, and
-# ships without that list's fixes.
+# any list does not arrive. Without it a build that missed the security list to a network
+# error can pass, and ship without that list's fixes.
 #
 # /usr/bin/pebble is a service manager Canonical puts in the base. No package owns it, so
 # no upgrade reaches it, and nothing here runs it. scripts/image_check.py fails an image
