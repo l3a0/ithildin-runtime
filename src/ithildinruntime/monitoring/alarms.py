@@ -2,13 +2,18 @@
 
 `core.alarms` says what a `Kind` carries. Each names the opening words of its
 row in `docs/halts-and-drills.md`, which `tests/test_alarms.py` checks. A flag,
-the clock and a cut target name the rows their own sections already held, and
-the rest are under `### Alarms of monitoring`.
+the clock, a cut target and the kill switch's two name the rows their own
+sections already held, and the rest are under `### Alarms of monitoring`.
+
+Only `SWITCH_LATE` carries a fixed step, since nothing on the platform is
+cancelling when it pages. A claim stores no step, so `STEPS` gives it back by
+the alarm's cause when a claim is pushed again.
 """
 
 from __future__ import annotations
 
-from ithildinruntime.core import EXPLAIN, Clears, Kind
+from ithildinruntime.core import EXPLAIN, STATUS, Clears, Kind
+from ithildinruntime.core.broker_step import CONSOLE_STEP, ON_SHADOW
 
 __all__ = [
     "BELOW_LOW_FLAG",
@@ -30,7 +35,10 @@ __all__ = [
     "REPORT_FIGURE",
     "REPORT_HALT",
     "REPORT_LATE",
+    "STEPS",
     "SUPERVISOR_STALE",
+    "SWITCH_LATE",
+    "SWITCH_UNREAD",
     "WATCH_SILENT",
 ]
 
@@ -115,3 +123,25 @@ REPLAY_SLOW = Kind(
     _OPERATIONS,
     "The comparison with the replay passes half the time from the close to the stall",
 )
+# Execution has not journaled a pull's cancels done by the pull's deadline, so nothing on the
+# platform is cancelling, and the step is the broker's site. On shadow, whose simulated broker
+# has no site, a pull again is the one step, and the owner hears of one that fails the same way.
+SWITCH_LATE = Kind(
+    "monitoring.switch-late",
+    _ORDERS,
+    "The kill switch was pulled and execution has not journaled its cancels done within the "
+    "deadline",
+    STATUS,
+    Clears.BY_MODE,
+    f"{CONSOLE_STEP}. {ON_SHADOW}, so there pull the switch again at once, and tell the owner "
+    "if its cancels are again not done",
+)
+# A journal monitoring cannot read starts and ends no pull's deadline, so it pages.
+SWITCH_UNREAD = Kind(
+    "monitoring.switch-unread",
+    _ORDERS,
+    "Monitoring cannot list a sort's causes or read the journal",
+)
+
+# The fixed step of each kind monitoring raises that has one, by its cause.
+STEPS = {kind.cause: kind.step for kind in (SWITCH_LATE,) if kind.step}

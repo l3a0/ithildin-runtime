@@ -354,6 +354,7 @@ STEPPED = {
     "execution.taken-over",
     "loop.halt-dropped",
     "loop.holding",
+    "monitoring.switch-late",
     "supervisor.cancel-unsettled",
     "supervisor.hold-unfinished",
     "supervisor.machine-changed",
@@ -372,6 +373,7 @@ SITE_STEPPED = {
     "execution.switch-cancel-late",
     "execution.switch-not-done",
     "execution.taken-over",
+    "monitoring.switch-late",
     "supervisor.cancel-unsettled",
     "supervisor.machine-changed",
     "supervisor.outcome-mismatch",
@@ -519,14 +521,16 @@ def test_each_step_keeps_its_urgency_and_the_act_its_reason_asks_for() -> None:
     assert "pull now" not in PULL_ASKED
 
 
-def test_no_kind_monitoring_pages_has_a_step() -> None:
-    # Monitoring's claim on a page stores the alarm's fields without a step, so a step there
-    # would be dropped from its page.
+def test_each_kind_monitoring_pages_with_a_step_is_one_its_claim_gives_back() -> None:
+    # Monitoring's claim on a page stores the alarm's fields without a step, so a claim pushed
+    # again takes its kind's step back from `monitoring.alarms.STEPS` by its cause. A kind with a
+    # step missing there would lose it on a page pushed again.
+    from ithildinruntime.monitoring.alarms import STEPS
     from tests.test_alarms import every_kind
 
-    for kind in every_kind():
-        if kind.step:
-            assert not kind.cause.startswith("monitoring."), kind.cause
+    stepped = {k.cause: k.step for k in every_kind() if k.cause.startswith("monitoring.")}
+    assert STEPS == {cause: step for cause, step in stepped.items() if step}
+    assert STEPS
 
 
 def test_a_title_is_plain_ascii_for_the_header() -> None:

@@ -63,7 +63,7 @@ from ithildinruntime.core import (
     encode,
 )
 
-from .alarms import CLAIM_UNREAD
+from .alarms import CLAIM_UNREAD, STEPS
 from .ping import unreadable
 
 __all__ = [
@@ -104,8 +104,10 @@ class PageClaim:
     clears: str
 
     def alarm(self) -> Alarm:
+        """The alarm whole, its kind's fixed step taken back from `alarms.STEPS` by its cause."""
+        step = STEPS.get(self.cause.partition(":")[0], "")
         return Alarm(
-            self.cause, self.reason, self.section, self.row, self.first, Clears(self.clears)
+            self.cause, self.reason, self.section, self.row, self.first, Clears(self.clears), step
         )
 
 
