@@ -24,7 +24,8 @@ close runs it once the session has closed. It works in four steps.
    asks the broker, and stores its caps file from the same bytes, so the caps
    it stores are the ones that judged the settings. The capture's header does
    not name the blob, so a resumed attempt's capture has the same header. A
-   caps blob that is missing halts the decision before the broker is asked.
+   caps blob that is missing halts the decision before the settings are asked
+   for.
    Where an earlier attempt at the decision already stored the stage's caps
    file, which it writes only once its settings passed, the caps that judged
    them are the stored ones, whatever the blob holds now. That attempt's

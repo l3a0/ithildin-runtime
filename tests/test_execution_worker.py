@@ -554,10 +554,11 @@ def test_659_only_paper_and_live_hold_a_configuration_the_account_check_reads(mo
 @pytest.mark.parametrize("mode", list(Mode))
 def test_786_only_papers_caps_may_leave_the_whitelist_unread(case: Case, mode: Mode) -> None:
     assert execution_worker._may_skip_whitelist(mode) is (mode is Mode.PAPER)
-    if mode in (Mode.SHADOW, Mode.PAPER):
+    if mode in (Mode.SHADOW, Mode.PAPER, Mode.LIVE):
         worker = case.worker(mode)
         assert worker.recover._may_skip_whitelist is (mode is Mode.PAPER)
-        assert worker.close is None or worker.close._may_skip_whitelist is (mode is Mode.PAPER)
+        assert worker.close is not None
+        assert worker.close._may_skip_whitelist is (mode is Mode.PAPER)
 
 
 @pytest.mark.parametrize("which", ["broker", "store"])

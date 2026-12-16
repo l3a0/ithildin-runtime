@@ -212,11 +212,11 @@ def parse_account_pins(data: bytes, account: str) -> AccountPins | None:
     """The caps' `broker_account` section, or `None` where the blob holds none.
 
     The owner writes it by hand, and the platform never writes it. It is a JSON
-    object of two fields: `crypto_status`, a list of one or more distinct
-    strings, and `configuration`, an object of each setting and its value as
-    the broker answers it. Anything else halts naming the field, as a blob of
-    another format or account does. A value is never shown, since it is the
-    account's own.
+    object of exactly two fields: `crypto_status`, a list of one or more
+    distinct strings, and `configuration`, an object of each setting and its
+    value as the broker answers it. Anything else halts naming the field, as a
+    blob of another format or account does. A value is never shown, since it is
+    the account's own.
     """
     _limits(data, account)
     if ACCOUNT_SECTION not in (blob := _json(data)):

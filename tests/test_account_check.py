@@ -60,6 +60,7 @@ from tests.test_close import MOC, closed, traded
 from tests.test_close import stage as close_stage
 from tests.test_recover import (
     DAYS,
+    Other,
     _other_row,
     broker_fill,
     doctored,
@@ -435,10 +436,12 @@ def test_caps_rewritten_while_the_broker_answers_judge_nothing_and_are_not_named
 ) -> None:
     """One read of the caps judges the settings and is what the stage's caps file came from."""
     made = pinned(ready(), before)
+    caps = made.caps
     first = sha256_of(made.store.blobs[caps_key(ACCOUNT)])
 
     def answers(cash: object, whitelist: bool = True) -> AccountSettings:
-        pinned(made, after)
+        made.caps_top = {ACCOUNT_SECTION: after}
+        made.rewrite_caps(max_open_orders=caps.max_open_orders + 1)
         return read()
 
     result = made.attempt(made.stage(brokers=doctored(made, settings=answers), holds_settings=True))
@@ -448,6 +451,50 @@ def test_caps_rewritten_while_the_broker_answers_judge_nothing_and_are_not_named
     if not halts:
         stored = decode_output(made.store.blobs[made.key("caps")], HardCaps)
         assert stored.header.inputs[caps_key(ACCOUNT)] == first
+        assert stored.entries == (caps,)
+
+
+def test_caps_another_instance_stored_from_a_rewritten_blob_halt_this_attempt() -> None:
+    """Two instances overlap while the owner narrows the pins, so no decision goes on caps that
+    did not judge its settings."""
+    made = pinned(ready(), PINS | {"crypto_status": ["ACTIVE", "INACTIVE"]})
+    other = Other(made)
+    seen: list[object] = []
+
+    def answers(cash: object, whitelist: bool = True) -> AccountSettings:
+        if not seen:
+            seen.append(None)
+            pinned(made)
+            seen[0] = other.attempt(
+                lambda world: world.stage(
+                    brokers=doctored(world, settings=lambda cash, whitelist=True: read()),
+                    holds_settings=True,
+                )
+            )
+        return read(crypto="ACTIVE")
+
+    result = made.attempt(made.stage(brokers=doctored(made, settings=answers), holds_settings=True))
+    assert seen[0] is not None and seen[0].halt is None, seen[0]
+    assert result.halt is not None
+    assert "came from another caps blob than the one this attempt judged" in result.halt.reason
+
+
+@pytest.mark.parametrize(
+    ("now", "later", "said"),
+    [
+        (False, replace(unread(), crypto="ACTIVE"), "the crypto status is outside the set"),
+        (True, read(whitelist=(ENTRY,)), f"the whitelist holds the entry {ENTRY}"),
+    ],
+    ids=["still skipped", "now read"],
+)
+def test_a_later_read_after_an_unread_first_is_judged_too(now, later, said) -> None:
+    made = pinned(ready(), **SKIPS)
+    _, stage = asked_by(made)
+    killed(made, stage, "/settings.json")
+    pinned(made, whitelist_read=now)
+    brokers = doctored(made, settings=lambda cash, whitelist=True: later)
+    result = made.attempt(made.stage(brokers=brokers, holds_settings=True, may_skip_whitelist=True))
+    assert result.halt is not None and f"in a later read, {said}" in result.halt.reason
 
 
 ADDRESS = "0x9f3a00000000000000000000000000000000f0a"
@@ -585,7 +632,7 @@ def test_shadow_reads_the_simulated_none_and_passes_with_no_pins() -> None:
 
 
 def test_shadow_caps_that_pin_a_configuration_halt() -> None:
-    made = pinned(ready(), **SKIPS)
+    made = pinned(ready())
     result = made.attempt()
     assert result.halt is not None
     assert "which this deployment's broker cannot hold" in result.halt.reason

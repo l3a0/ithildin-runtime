@@ -40,12 +40,13 @@ step` says why each comes where it does.
 8. A second view, and `core.reconcile`. A difference holds the account.
 9. The account check of `execution/account_check.py`: the account's settings,
    read and stored as `settings.json` before they are judged against the caps'
-   pins. A difference holds the account under `ACCOUNT_SETTINGS`.
+   pins. The caps blob is read once, before the settings are asked for. A
+   difference holds the account under `ACCOUNT_SETTINGS`.
 10. The session's valuation, where an earlier decision of the session stored it,
    and whether each instrument it or the book holds or works is of one series in
    both decisions' snapshots, with the close it holds. The reads come before the
    first file is kept.
-11. The hard caps.
+11. The hard caps, parsed from the blob step 9 read.
 12. `caps.json`, `book.json`, `valuation.json` and the result.
 
 A second attempt at one decision reads the broker again, and goes on from the
@@ -167,7 +168,7 @@ class RecoverStage:
         release: str,
         config_hashes: Mapping[str, str],
         holds_settings: bool,
-        may_skip_whitelist: bool = False,
+        may_skip_whitelist: bool,
     ) -> None:
         if not release:
             raise ValueError("recover names its release, which a second attempt checks")
@@ -512,6 +513,13 @@ class RecoverStage:
         sha256 = stored.header.inputs.get(key)
         if sha256 is None:
             raise Halt(f"{stored.ref.key} does not name {key}, which its caps came from")
+        if blob is not None and sha256 != blob[0].sha256:
+            # Another instance stored the file while this one asked the broker, after a rewrite.
+            raise Halt(
+                f"{stored.ref.key} came from another caps blob than the one this attempt judged "
+                "the account's settings by, so the caps were rewritten while two instances ran "
+                "this decision"
+            )
         # The blob the stored file came from, whatever this attempt read.
         decision.names(BlobRef(key, sha256))
         return stored.ref

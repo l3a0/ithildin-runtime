@@ -156,7 +156,7 @@ class CloseStage:
         release: str,
         config_hashes: Mapping[str, str],
         holds_settings: bool,
-        may_skip_whitelist: bool = False,
+        may_skip_whitelist: bool,
         reported: Halt | None = None,
     ) -> None:
         if not release:
