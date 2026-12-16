@@ -20,7 +20,8 @@ One start runs in this order.
    plan and no release file. A weekday market holiday runs, with a plan of
    ping-only entries and no decision, as `core/plan.py` says.
 2. It reads today's start records, so the hold can tell a machine that changed
-   mid-session, which pages, from a restart, which does not.
+   mid-session, which pages, from a restart, which does not, and count the
+   session's unplanned replacements from the launch each record names.
 3. Outside a backtest it runs the hold after an unclean stop, as `hold` says,
    and alarms on each strategy a halt still holds from before. A hold check
    that cannot finish writes no plan and no release file.
@@ -29,7 +30,9 @@ One start runs in this order.
    workers, and a clear of the hold after an unclean stop waits for a match run
    past it.
 4. It records its own start, numbered one past the newest of its boot, only now
-   that the hold has finished, so a start that died mid-hold leaves none.
+   that the hold has finished, so a start that died mid-hold leaves none. The
+   record names the VM's instance id and, on a machine that changed, whether an
+   instance refresh launched it, as `hold` says.
 5. It stores the run's plan, create-only. An equal plan already stored is
    done, and a different one ends the start.
 6. It writes the local release file, naming the plan's release, the run and
@@ -93,7 +96,10 @@ from functools import partial
 from pathlib import Path
 
 from ithildinruntime.core import (
+    LAUNCH_REFRESH,
+    LAUNCH_UNPLANNED,
     RUN_RECORD_FORMAT,
+    SUPERVISOR_START_FORMAT,
     Alerts,
     BlobHeader,
     BlobStore,
@@ -127,6 +133,7 @@ from ithildinruntime.core import (
     ping_times,
     plan_key,
     read_kill_switch,
+    read_start,
     result_key,
     run_halt_key,
     run_part,
@@ -144,6 +151,7 @@ from ithildinruntime.runtime.loop import Table
 from .alarms import (
     CANCEL_UNSETTLED,
     HALT_STANDS,
+    LAUNCH_UNREAD,
     MATCH_STOPPED,
     PLAN_UNSTORED,
     RELEASE_UNWRITTEN,
@@ -171,10 +179,14 @@ from .deadline import (
 from .hold import COMPONENT as HOLD_COMPONENT
 from .hold import (
     HoldFailed,
+    Launch,
     Starts,
     Unclean,
     clears_of,
     hold_after_unclean_stops,
+    launch_step,
+    launch_unread,
+    replaced,
     who,
     write_halts,
 )
@@ -266,6 +278,7 @@ class Supervisor:
         say: Callable[[str], None] = print,
         ready: Callable[[], None] | None = None,
         ready_every: float = READY_EVERY,
+        launch: Launch | None = None,
     ) -> None:
         self._mode = Mode(mode)
         if (self._mode is Mode.BACKTEST) != (span is not None):
@@ -278,6 +291,9 @@ class Supervisor:
         self._schedules = schedules
         self._release = release
         self._boot = boot
+        # Why Auto Scaling launched this VM, from the provisioning step, or `None` where nothing
+        # handed one in, which counts a changed machine as an unplanned replacement.
+        self._launch = launch
         self._timer = timer
         self._alerts = alerts
         # Who clears each alarm is read from the mode here, once, and no call site passes it.
@@ -339,11 +355,26 @@ class Supervisor:
             # other.
             unknown = f"unknown-{secrets.token_hex(4)}"
             starts = Starts(
-                self._plan_may_stand(run), (), False, self._released_here(run), unread=unknown
+                self._plan_may_stand(run),
+                (),
+                False,
+                self._released_here(run),
+                unread=unknown,
+                boot=self._boot,
+                launch=self._launch,
             )
             self._raise(
                 STARTS_UNREAD,
                 f"{self._deployment}: the start records of {run} could not be read: {_said(error)}",
+            )
+        unread_launch = launch_unread(self._launch)
+        if unread_launch is not None and self._launch is not None and not starts.this_boot:
+            self._raise(
+                LAUNCH_UNREAD,
+                f"{self._deployment}: this VM cannot tell a deploy from an unplanned replacement, "
+                f"because {unread_launch}. Until it can, a change of machine in this session "
+                f"counts as unplanned, and the second holds every strategy, a deploy included. "
+                f"{launch_step(self._launch)}",
             )
         found: tuple[Unclean, ...] = ()
         standing: list[str] = []
@@ -387,7 +418,7 @@ class Supervisor:
         # hold failed, never makes its restart read as supervised. Without this boot's record,
         # a later start could not tell that this machine changed, so a start that cannot record
         # itself, and whose boot has no record yet, releases no worker.
-        recorded = count is not None and self._record_start(run, count, starts.this_boot)
+        recorded = count is not None and self._record_start(run, count, starts)
         if not recorded and not starts.this_boot:
             after = (
                 "the workers it released earlier run on with no supervisor"
@@ -497,15 +528,40 @@ class Supervisor:
     # Starting
 
     def _read_starts(self, run: str) -> tuple[Starts, int]:
-        """What today's start records say, and the count this start's record will take."""
+        """What today's start records say, and the count this start's record will take.
+
+        Each other boot's records are read whole, for the instance each names and
+        whether one counted an unplanned replacement. A record that cannot be read
+        fails the whole read, which holds.
+        """
         prefix = starts_prefix(self._deployment, run)
         counts: dict[str, int] = {}
+        unplanned: set[str] = set()
+        instances: set[str] = set()
         for key in self._store.list(prefix, None):
             boot, _, name = key.removeprefix(prefix).partition("/")
             counts[boot] = max(counts.get(boot, 0), int(name.removesuffix(".json")))
+            if boot == self._boot:
+                continue
+            record = read_start(self._storage.read_blob(key))
+            if (record.deployment, record.run, record.boot) != (self._deployment, run, boot):
+                raise CodecError(f"{key} holds the start of {record.run} on boot {record.boot}")
+            if record.launch == LAUNCH_UNPLANNED:
+                unplanned.add(boot)
+            if record.instance is not None:
+                instances.add(record.instance)
         plan_stored = self._storage.exists(plan_key(self._deployment, run))
         others = tuple(sorted(b for b in counts if b != self._boot))
-        starts = Starts(plan_stored, others, self._boot in counts, self._released_here(run))
+        starts = Starts(
+            plan_stored,
+            others,
+            self._boot in counts,
+            self._released_here(run),
+            boot=self._boot,
+            launch=self._launch,
+            unplanned=tuple(sorted(unplanned)),
+            instances=tuple(sorted(instances)),
+        )
         return starts, counts.get(self._boot, 0) + 1
 
     def _plan_may_stand(self, run: str) -> bool:
@@ -522,16 +578,26 @@ class Supervisor:
         named = read_release_file(self._release_file)
         return named is not None and named[1:] == (run, self._boot)
 
-    def _record_start(self, run: str, count: int, this_boot: bool) -> bool:
-        """Record this start on its boot, which a later start reads, and say whether it landed."""
+    def _record_start(self, run: str, count: int, starts: Starts) -> bool:
+        """Record this start on its boot, which a later start reads, and say whether it landed.
+
+        The record names this VM's instance and, where the machine changed,
+        whether an instance refresh launched it, so a later start counts the
+        session's unplanned replacements.
+        """
+        this_boot = starts.this_boot
+        change = replaced(starts)
+        launch = None if change is None else LAUNCH_REFRESH if change.planned else LAUNCH_UNPLANNED
         record = SupervisorStart(
-            format=RUN_RECORD_FORMAT,
+            format=SUPERVISOR_START_FORMAT,
             deployment=self._deployment,
             run=run,
             boot=self._boot,
             count=count,
             release=self._release,
             started_at=self._timer.now(),
+            instance=self._launch.instance if self._launch is not None else None,
+            launch=launch,
         )
         try:
             self._storage.keep(
@@ -891,8 +957,7 @@ class Supervisor:
         prefix = starts_prefix(self._deployment, run)
         try:
             starts = [
-                decode(self._storage.read_blob(key), SupervisorStart)
-                for key in self._store.list(prefix, None)
+                read_start(self._storage.read_blob(key)) for key in self._store.list(prefix, None)
             ]
         except Exception as error:
             # The halt that follows names the order, and this line says why it did not wait.
