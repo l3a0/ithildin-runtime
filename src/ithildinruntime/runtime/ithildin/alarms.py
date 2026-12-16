@@ -47,6 +47,7 @@ from ithildinruntime.adapters import LogEvent
 from ithildinruntime.core import Account, Alarm, AlarmUnread
 
 __all__ = [
+    "LATEST",
     "LIMIT",
     "CLOSING",
     "EARLIEST",
@@ -86,6 +87,8 @@ CLOSING = (
     "lines the shipper has not copied yet, its own alarms and any run it withheld as shaped "
     f"like a credential are read in the VM's journal, as {FALLBACK} says"
 )
+# How far past now a `--since` may fall: a cut's `--since` is up to `MARGIN` and a second on.
+LATEST = MARGIN + timedelta(minutes=1)
 # The earliest `--since`, so a read never starts before the epoch.
 EARLIEST = datetime(2000, 1, 1, tzinfo=UTC)
 
@@ -195,7 +198,15 @@ def alarm_explain(lines: Lines, place: Account, since: datetime, say: Callable[[
 
 
 # The codes of a login AWS no longer takes, which a sign-in cures.
-_SIGN_IN = frozenset({"ExpiredToken", "ExpiredTokenException", "UnrecognizedClientException"})
+_SIGN_IN = frozenset(
+    {
+        "ExpiredToken",
+        "ExpiredTokenException",
+        "InvalidClientTokenId",
+        "InvalidToken",
+        "UnrecognizedClientException",
+    }
+)
 
 
 def unread(name: str, code: str, refused: bool, signed: str) -> str:
@@ -236,9 +247,13 @@ def since_of(text: str | None, now: datetime) -> datetime:
             f"--since {text!r} is not a UTC time as YYYY-MM-DD HH:MM. A page holds no time, so "
             "give the time the phone shows, in UTC"
         )
-    # A cut line names a --since up to `MARGIN` past its last event, which can be after now.
-    if given > now + MARGIN:
-        raise ValueError(f"--since {text!r} is later than now, {now.strftime(SINCE)} UTC")
+    # A cut line names a --since up to `MARGIN` and a second past its last event, which can
+    # be after now, so the bound allows `MARGIN` and a minute.
+    if given > now + LATEST:
+        raise ValueError(
+            f"--since {text!r} is more than {_minutes(LATEST)} after now, "
+            f"{now.strftime(SINCE_SECONDS)} UTC"
+        )
     if given < EARLIEST:
         raise ValueError(f"--since {text!r} is before {EARLIEST.year}")
     return given

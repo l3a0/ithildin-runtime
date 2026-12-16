@@ -278,13 +278,28 @@ def test_since_reads_utc_to_the_minute_or_second_and_defaults_to_the_lookback() 
     )
     assert alarms.since_of("2026-12-16 01:15", now) == now
     assert alarms.since_of(None, now) == now - alarms.LOOKBACK
-    # A cut line names a --since up to the margin past its last event, which a rerun takes.
-    assert alarms.since_of("2026-12-16 01:20", now) == now + alarms.MARGIN
+    # A cut line names a --since up to the margin and a second past its last event, which a
+    # rerun takes, so the bound is the margin and a minute.
+    assert alarms.LATEST == alarms.MARGIN + dt.timedelta(minutes=1)
+    assert alarms.since_of("2026-12-16 01:21", now) == now + alarms.LATEST
     assert alarms.since_of("2000-01-01 00:00", now) == alarms.EARLIEST
     with pytest.raises(ValueError) as later:
-        alarms.since_of("2026-12-16 01:21", now)
-    assert str(later.value) == "--since '2026-12-16 01:21' is later than now, 2026-12-16 01:15 UTC"
-    for bad in ("2026-12-15", "15:40", "2026-12-15T15:40Z", "2026-12-16 01:21", "1999-12-31 23:59"):
+        alarms.since_of("2026-12-16 01:21:01", now)
+    assert str(later.value) == (
+        "--since '2026-12-16 01:21:01' is more than 6 minutes after now, 2026-12-16 01:15:00 UTC"
+    )
+    with pytest.raises(ValueError) as early:
+        alarms.since_of("1999-12-31 23:59:59", now)
+    assert str(early.value) == "--since '1999-12-31 23:59:59' is before 2000"
+    for bad in (
+        "2026-12-15",
+        "15:40",
+        "2026-12-15T15:40Z",
+        "2026-12-16 01:21:01",
+        "2026-12-16 01:22",
+        "1999-12-31 23:59:59",
+        "1999-12-31 23:59",
+    ):
         with pytest.raises(ValueError, match="--since"):
             alarms.since_of(bad, now)
 
@@ -363,6 +378,16 @@ def test_the_reader_calls_filter_log_events_alone() -> None:
         ),
         (
             "ExpiredToken",
+            True,
+            "Sign in again with aws login --profile ithildin-owner and run it again",
+        ),
+        (
+            "InvalidClientTokenId",
+            True,
+            "Sign in again with aws login --profile ithildin-owner and run it again",
+        ),
+        (
+            "InvalidToken",
             True,
             "Sign in again with aws login --profile ithildin-owner and run it again",
         ),

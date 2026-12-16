@@ -65,8 +65,9 @@ class LogReader:
     def events(self, start: int, pattern: str, limit: int) -> tuple[list[LogEvent], bool]:
         """The events matching `pattern` from `start`, in milliseconds, up to `limit` of them.
 
-        It returns the events in the order CloudWatch gives them, which is by time,
-        and whether it stopped at `limit` with more to read. A page can come back
+        It returns the events in the order CloudWatch gives them, which AWS's
+        FilterLogEvents reference documents as sorted by event timestamp, and whether
+        it stopped at `limit` with more to read. A page can come back
         empty with a token for the next, so it reads until no token comes.
         """
         found: list[LogEvent] = []

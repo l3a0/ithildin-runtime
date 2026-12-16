@@ -534,7 +534,7 @@ When there is nothing to do, a command says what it found and who acted on it, r
 
 #### What an alarm says
 
-A page leaves the platform for a third-party channel, ntfy, on its way to the owner's phone. So a page carries no order, position, quantity, price, account figure or order id, and never the alarm's reason, which names what the one call that raised it saw and often names the book. The page says what kind of thing happened and what to do first. The reason stays where only the owner reads it, as [Where an alarm's reason is read](#where-an-alarms-reason-is-read) says. On the laptop, `ithildin halt explain` prints a halt's reason, and `ithildin alarm explain` prints every other alarm's.
+A page leaves the platform for a third-party channel, ntfy, on its way to the owner's phone. So a page carries no order, position, quantity, price, account figure or order id, and never the alarm's reason, which names what the one call that raised it saw and often names the book. The page says what kind of thing happened and what to do first. The reason stays where only the owner reads it, as [Where an alarm's reason is read](#where-an-alarms-reason-is-read) says. On the laptop, `ithildin halt explain` prints a halt's reason, and `ithildin alarm explain` prints the reason of every other alarm a runtime unit or monitoring writes.
 
 Each line of a page has one job.
 
