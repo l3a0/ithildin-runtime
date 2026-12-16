@@ -14,7 +14,7 @@ from __future__ import annotations
 import threading
 import time
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -47,9 +47,11 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import NO_SITE
 from ithildinruntime.execution.alarms import TAKEN_OVER, TAKEOVER_WAIT_LONG
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults, OrderFault, ReadFault
+from ithildinruntime.execution.lease import LeaseHeld
 from ithildinruntime.execution.order_path import LOOKUPS_FOR, OrderPath
+from ithildinruntime.execution.runner import claim_of
 from ithildinruntime.execution.send import POLL, REPEAT, WAITED_LONG
-from ithildinruntime.execution.start import ENDED_EVERY, StartSettle
+from ithildinruntime.execution.start import AGAIN_FOR, StartSettle
 from ithildinruntime.execution.switch import KillSwitch
 from tests.support.recover_world import HASHES, Polls
 from tests.support.send_world import CHAN, ONE, RESTARTED, TWO, SendWorld, lapsing
@@ -555,13 +557,15 @@ def _halted(made: SendWorld, reason: str) -> DecisionResult:
     return DecisionResult(header, (), HaltRecord(reason, None, (), (), ()))
 
 
-def start(made: SendWorld, runner=RESTARTED, ended: Path | None = None) -> StartSettle:
+def start(
+    made: SendWorld, runner=RESTARTED, ended: Path | None = None, decisions=()
+) -> StartSettle:
     return StartSettle(
         made.account,
         lambda at: made.broker(),
         made.storage(),
         made.clock,  # type: ignore[arg-type]
-        decisions=(made.at,),
+        decisions=decisions or (made.at,),
         day=FULL,
         deployment=DEPLOYMENT,
         run=made.run,
@@ -1189,15 +1193,207 @@ def test_a_look_takes_over_no_stage_this_vm_claimed_and_none_after_its_clock(
     assert made.states() == {first: "Sending"}
 
 
-def test_a_look_that_meets_a_fault_returns_it_once(tmp_path: Path) -> None:
+def test_a_look_that_meets_a_fault_returns_it_once_and_the_next_look_tries_again(
+    tmp_path: Path,
+) -> None:
+    made = world()
+    first_leg_sending(made)
+    first, second = legs(made)
+    made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
+    settle = start(made, NEW_VM, ended_list(tmp_path, ONE.vm))
+    brokers = settle._brokers
+    settle._brokers = lambda at: (_ for _ in ()).throw(Halt("no key"))  # type: ignore[assignment]
+    (fault,) = looks(settle)
+    assert fault.startswith(f"the takeover of the send stage at {made.at.isoformat()}")
+    assert fault.endswith("Execution tries that takeover again every 20 seconds")
+    # A fault that lasts is returned once, and the stage waits for a look that meets none.
+    assert looks(settle) == () and made.states() == {first: "Sending"}
+    settle._brokers = brokers
+    assert looks(settle) == ()
+    assert made.states() == {first: "Cancelled", second: "Abandoned"}
+    assert made.submits() == [first] and made.kinds().count("cancel") == 1
+
+
+@pytest.mark.parametrize("what", ["claim.json", "journal/", "leases/"])
+def test_a_store_that_fails_inside_a_later_takeover_leaves_it_for_the_next_look(
+    tmp_path: Path, what: str
+) -> None:
+    made = world()
+    first_leg_sending(made)
+    first, second = legs(made)
+    made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
+    settle = start(made, NEW_VM, ended_list(tmp_path, ONE.vm))
+    seen: list[str] = []
+
+    def before(number: int, op: str, key: str) -> None:
+        if what in key:
+            seen.append(key)
+            # The look's own first read of the claim answers, so the takeover begins.
+            if what != "claim.json" or len(seen) > 1:
+                raise StoreUnavailable(key, "the store did not answer")
+
+    made.store.before = before
+    assert len(looks(settle)) == 1 and seen
+    assert made.states() == {first: "Sending"}
+    made.store.before = lambda number, op, key: None
+    assert looks(settle) == ()
+    assert made.states() == {first: "Cancelled", second: "Abandoned"}
+    assert made.submits() == [first] and made.kinds().count("cancel") == 1
+
+
+@pytest.mark.parametrize("what", ["a journal write", "a broker read"])
+def test_a_takeover_that_left_a_leg_resting_is_made_again_by_the_next_look(
+    tmp_path: Path, what: str
+) -> None:
+    """It ran to its end and raised nothing, so only what it left says to look again."""
+    made = world()
+    first_leg_sending(made)
+    first, second = legs(made)
+    made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
+    settle = start(made, NEW_VM, ended_list(tmp_path, ONE.vm))
+    if what == "a broker read":
+        unlisted(made)
+    else:
+
+        def before(number: int, op: str, key: str) -> None:
+            if op == "create" and key.startswith("journal/"):
+                raise StoreUnavailable(key, "the store did not answer")
+
+        made.store.before = before
+    looks(settle)
+    assert made.states()[first] in ("Sending", "InDoubt") and not settle._looked
+    made.store.before = lambda number, op, key: None
+    assert looks(settle) == ()
+    assert made.states() == {first: "Cancelled", second: "Abandoned"}
+    assert made.submits() == [first] and settle._looked == {made.at}
+
+
+def test_a_stage_a_takeover_cannot_finish_is_taken_over_for_ten_minutes_and_no_longer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     made = world()
     first_leg_sending(made)
     made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
     settle = start(made, NEW_VM, ended_list(tmp_path, ONE.vm))
-    settle._brokers = lambda at: (_ for _ in ()).throw(Halt("no key"))  # type: ignore[assignment]
-    (fault,) = looks(settle)
-    assert fault.startswith(f"the takeover of the send stage at {made.at.isoformat()}")
+    taken: list[datetime] = []
+    monkeypatch.setattr(settle, "_take", lambda at, *a: taken.append(at) or "left as it was")
+    at = [0.0]
+    monkeypatch.setattr(made.clock, "monotonic", lambda: at[0])
+    assert AGAIN_FOR == 600.0
+    for at[0] in (0.0, 599.0, 600.0, 620.0):
+        assert looks(settle) == ()
+    assert taken == [made.at] * 3 and settle._looked == {made.at}
+
+
+@pytest.mark.parametrize("earlier", ["no result", "a claim that reads as alive"])
+def test_a_look_passes_an_earlier_decision_it_leaves_and_takes_the_later_one_over(
+    tmp_path: Path, earlier: str
+) -> None:
+    made = world()
+    first_leg_sending(made)
+    first, second = legs(made)
+    made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
+    before = made.at - timedelta(minutes=5)
+    if earlier != "no result":
+        alive = replace(ONE, vm="i-0aaaaaaaaaaaaaaaa")
+        halt = _halted(made, "a halt")
+        halt = replace(halt, header=replace(halt.header, decision_at=before))
+        made.store.put(result_key(DEPLOYMENT, made.run, before, SEND_STAGE), encode(halt))
+        claim = claim_of("dead", "f" * 32, alive)
+        made.store.put(claim_key(DEPLOYMENT, made.run, before), encode(claim))
+    settle = start(made, NEW_VM, ended_list(tmp_path, ONE.vm), decisions=(before, made.at))
     assert looks(settle) == ()
+    assert made.states() == {first: "Cancelled", second: "Abandoned"}
+    assert settle._looked == {made.at}
+
+
+def _a_later_decision(tmp_path: Path) -> tuple[SendWorld, StartSettle, datetime]:
+    """A stored stage of an ended VM an hour before the close, and the decision 20 minutes after it.
+
+    The broker still takes a cancel there, so a takeover that should not run would show."""
+    made = SendWorld(CLOSES, faults=Faults())
+    made.ready(close_of(after(FULL)) - timedelta(minutes=60), PAIR)
+    first_leg_sending(made)
+    made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
+    later = made.at + timedelta(minutes=20)
+    ended = ended_list(tmp_path, ONE.vm)
+    return made, start(made, NEW_VM, ended, decisions=(made.at, later)), later
+
+
+def test_no_look_takes_a_stage_over_once_a_later_decision_is_due_and_it_says_so_once(
+    tmp_path: Path,
+) -> None:
+    """The later plan may count on the leg a takeover would cancel, which would leave it alone."""
+    made, settle, later = _a_later_decision(tmp_path)
+    states, kinds = made.states(), made.kinds()
+    made.clock.at = later
+    (said,) = looks(settle)
+    assert f"the decision at {later.isoformat()} has come due" in said and "console" in said
+    assert looks(settle) == () and settle._looked == {made.at}
+    assert made.states() == states and made.kinds() == kinds
+
+
+def test_a_look_takes_a_stage_over_until_the_next_decision_is_due(tmp_path: Path) -> None:
+    made, settle, later = _a_later_decision(tmp_path)
+    first, second = legs(made)
+    made.clock.at = later - timedelta(seconds=1)
+    assert looks(settle) == ()
+    assert made.states() == {first: "Cancelled", second: "Abandoned"}
+
+
+def test_a_settled_stage_passed_by_a_later_decision_says_nothing(tmp_path: Path) -> None:
+    made, settle, later = _a_later_decision(tmp_path)
+    assert looks(start(made, NEW_VM, ended_list(tmp_path, ONE.vm))) == ()
+    made.clock.at = later
+    assert looks(settle) == () and settle._looked == {made.at}
+
+
+def test_a_store_that_fails_at_a_passed_stage_leaves_it_for_the_next_look(tmp_path: Path) -> None:
+    made, settle, later = _a_later_decision(tmp_path)
+    made.clock.at = later
+
+    def before(number: int, op: str, key: str) -> None:
+        if key.startswith("journal/"):
+            raise StoreUnavailable(key, "the store did not answer")
+
+    made.store.before = before
+    assert looks(settle) == () and settle._looked == set()
+    made.store.before = lambda number, op, key: None
+    assert len(looks(settle)) == 1
+
+
+def test_a_takeover_waiting_on_the_lease_ends_once_the_next_decision_is_due(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made, settle, later = _a_later_decision(tmp_path)
+    states = made.states()
+
+    def held(*args: object, **kwargs: object) -> None:
+        raise LeaseHeld("another handler holds the lease")
+
+    monkeypatch.setattr(OrderPath, "take_over", held)
+    waits: list[float] = []
+
+    def pause(seconds: float) -> bool:
+        waits.append(seconds)
+        made.clock.at = later
+        assert len(waits) < 3, "the wait goes on past the next decision"
+        return False
+
+    assert settle.ended(lambda: False, pause) == () and len(waits) == 1
+    monkeypatch.undo()
+    (said,) = looks(settle)
+    assert "has come due" in said and made.states() == states
+
+
+def test_a_look_in_a_process_that_is_ending_moves_nothing(tmp_path: Path) -> None:
+    made = world()
+    first_leg_sending(made)
+    first, _ = legs(made)
+    made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "a halt")))
+    settle = start(made, NEW_VM, ended_list(tmp_path, ONE.vm))
+    assert settle.ended(lambda: True, lambda seconds: True) == ()
+    assert made.states() == {first: "Sending"} and settle._looked == set()
 
 
 def test_a_look_the_store_does_not_answer_is_made_again(tmp_path: Path) -> None:
@@ -1260,8 +1456,3 @@ def test_execution_looks_again_for_an_ended_vms_stage_until_the_process_ends(
     assert not thread.is_alive()
     assert made.states() == {first: "Cancelled", second: "Abandoned"}
     assert made.submits() == [first]
-
-
-def test_the_list_is_read_often_enough_to_beat_the_cancel_cutoff() -> None:
-    # A decision at close-20 has 10 minutes to its cancel cutoff.
-    assert 2 * ENDED_EVERY < 60

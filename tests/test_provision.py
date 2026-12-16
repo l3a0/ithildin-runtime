@@ -14,8 +14,10 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import threading
 import tomllib
 import urllib.parse
 import urllib.request
@@ -30,6 +32,7 @@ from botocore.credentials import Credentials
 from ithildinruntime.adapters import clients, time_servers
 from ithildinruntime.core import LAUNCH_REFRESH, Mode, Plan, PlanDecision, keys
 from ithildinruntime.core.codec import encode
+from ithildinruntime.execution import start
 from ithildinruntime.execution.runner import Runner, ended_vms
 from ithildinruntime.runtime import deployment, entry, settings, units
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
@@ -1859,6 +1862,67 @@ def test_a_failed_read_leaves_the_list_standing_and_a_long_one_ends_the_step(
     assert ended_vms(path) == {OLD}
     failed = waits.at - (good - 1) * provision.ENDED_EVERY
     assert provision.ENDED_LIMIT < failed <= provision.ENDED_LIMIT + 2 * provision.ENDED_EVERY
+
+
+def test_a_takeover_starts_within_about_a_minute_of_the_groups_record() -> None:
+    """The host's read and the start's look each wait their period, as the runbook's row says."""
+    assert provision.ENDED_EVERY + start.ENDED_EVERY < 60
+
+
+def test_the_list_is_owned_by_executions_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its mode is 0400, so a list root owned would name nobody to execution."""
+    owners: list[int] = []
+    fake = Fake()
+    fake.activities = [[(ENDS + OLD, REFRESHED)]]
+    monkeypatch.setattr(provision.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(provision.os, "fchown", lambda fd, uid, gid: owners.append(uid))
+    (tmp_path / "own" / "execution").mkdir(parents=True)
+    provision.keep_ended(
+        MACHINE,
+        64001,
+        fake,
+        clock=lambda: NOW,
+        pause=lambda _: None,
+        root=tmp_path,
+        notify=lambda _: None,
+        wait=lambda _: True,
+    )
+    assert owners == [64001]
+
+
+def test_each_read_of_the_ended_vms_takes_the_vms_credential_afresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It expires within hours, and the step runs from boot to shutdown."""
+    reads: list[object] = []
+    real = provision.metadata
+    monkeypatch.setattr(provision, "metadata", lambda *a: reads.append(a) or real(*a))
+    kept(tmp_path, Fake(), Passes(3))
+    assert len(reads) == 3
+
+
+def test_the_step_waits_its_period_between_reads_until_it_is_told_to_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "own" / "execution").mkdir(parents=True)
+    handlers: dict[int, object] = {}
+    waits: list[float] = []
+
+    class Stop(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            waits.append(timeout or 0.0)
+            if len(waits) == 2:
+                handlers[signal.SIGTERM](signal.SIGTERM, None)  # type: ignore[operator]
+            return self.is_set()
+
+    monkeypatch.setattr(provision.threading, "Event", Stop)
+    monkeypatch.setattr(provision.signal, "signal", lambda n, h: handlers.update({n: h}))
+    provision.keep_ended(
+        MACHINE, os.getuid(), Fake(), clock=lambda: NOW, root=tmp_path, notify=lambda _: None
+    )
+    assert waits == [provision.ENDED_EVERY] * 2
 
 
 def test_the_command_writes_the_list_for_executions_user(

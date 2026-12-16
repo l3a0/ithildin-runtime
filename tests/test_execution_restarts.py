@@ -576,7 +576,8 @@ def test_a_trading_and_a_halted_start_both_look_again_for_an_ended_vms_stage(
             if looked.count("ended") == 2:
                 twice.set()
                 ending.set()
-            return ()
+                return ()
+            return ("a takeover met a fault",)
 
     class Loop:
         def wait_started(self, timeout: float | None = None) -> bool:
@@ -588,12 +589,17 @@ def test_a_trading_and_a_halted_start_both_look_again_for_an_ended_vms_stage(
     kind = execution_worker.SwitchWorker if halted else execution_worker.ExecutionWorker
     made = object.__new__(kind)
     made.start = Start()
-    made.account, made._name, made._owner_step = _Owed([]), "shadow1", "step"
+    account, paged = _Owed([]), []
+    account.alarm = lambda alarm, report: paged.append(alarm)  # type: ignore[attr-defined]
+    made.account, made._name, made._owner_step = account, "shadow1", "step"
     if halted:
         made.run(Loop())  # type: ignore[arg-type]
     else:
         made._start(Loop(), ending)  # type: ignore[arg-type]
     assert looked[:3] == ["start", "ended", "ended"]
+    # A later look's fault pages, since nothing else says a leg may rest unhedged.
+    assert paged[0].cause.startswith("execution.start-fault")
+    assert "a takeover met a fault" in paged[0].reason
 
 
 def test_a_switch_worker_tells_its_start_the_loop_ended_before_the_last_settle() -> None:

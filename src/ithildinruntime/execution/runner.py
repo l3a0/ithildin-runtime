@@ -178,7 +178,7 @@ def gone(
     if not there.whole:
         return False
     if there.vm != here.vm:
-        return there.vm in ended_vms(ended)
+        return there.vm in (ended_vms(ended) or ())
     if there.boot != here.boot:
         return True
     if there.container == here.container:
@@ -186,17 +186,17 @@ def gone(
     return stops is not None and _removed(there, stops)
 
 
-def ended_vms(path: Path | None) -> frozenset[str]:
-    """Each VM the host's list at `path` names, or none where the list is not whole."""
+def ended_vms(path: Path | None) -> frozenset[str] | None:
+    """Each VM the host's list at `path` names, or `None` where no whole list can be read."""
     data = None if path is None else _bytes(path, ENDED_CAP)
     if data is None:
-        return frozenset()
+        return None
     try:
         *lines, rest = data.decode("ascii").split("\n")
     except UnicodeDecodeError:
-        return frozenset()
+        return None
     if rest or not all(_VM.fullmatch(line) for line in lines):
-        return frozenset()
+        return None
     return frozenset(lines)
 
 

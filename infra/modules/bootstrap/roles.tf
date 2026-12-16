@@ -1302,7 +1302,9 @@ resource "aws_iam_role_policy" "vm" {
       },
       {
         # The settings step reads why the group launched this VM, so the supervisor can tell
-        # a deploy from an unplanned replacement, as #744 asks. The service authorization
+        # a deploy from an unplanned replacement, as #744 asks. The host's `ended` step reads
+        # which VMs the group has ended, so execution can take over a send stage one of them
+        # claimed, as #788 asks. The service authorization
         # reference lists no resource type and no condition key of its own for this action,
         # so it takes no resource but "*", and the global key aws:RequestedRegion holds it
         # to the region the group runs in. It only reads, and the answer names no secret.

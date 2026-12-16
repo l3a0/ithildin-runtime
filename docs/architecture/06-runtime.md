@@ -1306,7 +1306,10 @@ The restart runs the same first phase as any trading day.
    each such cancel, as
    [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage)
    says. That covers a halt the supervisor stored first, which the loop never
-   hands out again.
+   hands out again. On a VM that replaced another, the old VM may not have ended
+   yet, so execution looks again every 20 seconds until the process ends, and
+   takes such a stage over once the Auto Scaling group has ended the old VM,
+   unless a later decision has come due by then.
 3. The supervisor gives that start 15 minutes, `START_SETTLE_LIMIT`, counted
    from the run's first start record, so a restart of the supervisor gives an
    order no second wait. Until then it leaves out an order planned before the

@@ -246,7 +246,7 @@ from .orders import order_type, plan_orders
 from .recover import fills_since
 from .retrying import BOUND, INTERVAL, PAUSE, TRIES, window_end
 from .retrying import MARGIN as RETRY_MARGIN
-from .runner import Claim, Runner, claim_of, gone, read_claim
+from .runner import Claim, Runner, claim_of, ended_vms, gone, read_claim
 from .sync import Keep, clock_keeper, journal_read, keeper, read_broker, recorded
 
 __all__ = ["MARGIN", "OUTCOME_OUTPUT", "POLL", "WAITED_LONG", "SendStage", "take_over"]
@@ -634,7 +634,16 @@ class SendStage:
                         raise Stopped(f"asked to stop while waiting on the claim at {key}")
                     continue
                 alarmed = waited
-                said = _waiting(key, at, self._account.alias, read, claim, self._runner, waited)
+                said = _waiting(
+                    key,
+                    at,
+                    self._account.alias,
+                    read,
+                    claim,
+                    self._runner,
+                    waited,
+                    listed=ended_vms(self._ended_file) is not None,
+                )
                 self._account.alarm(CLAIM_WAIT_LONG(said, scope=key), report)
             report()
             if report.wait_for_stop(POLL):
@@ -1645,12 +1654,15 @@ def _waiting(
     claim: Claim | None,
     here: Runner | None,
     waited: float,
+    *,
+    listed: bool,
 ) -> str:
     """What the alarm on a long wait says: whose claim, whether it can be judged, and the step.
 
     A claim is read from the store, so it names the claim's container, VM and
     invocation only where every runner field is well formed, and the handler
-    only where it is a writer's 32 hex digits.
+    only where it is a writer's 32 hex digits. `listed` says whether the host's
+    list of ended VMs could be read whole.
     """
     if not read:
         whose = "a claim this call could not read, so it cannot tell whether its runner is gone"
@@ -1665,10 +1677,16 @@ def _waiting(
                 "whether that runner is gone"
             )
         elif claim.vm != here.vm:
+            why = (
+                "which the host's list of ended VMs does not name, so its runner reads as alive"
+                if listed
+                else "and the host's list of ended VMs is missing or cannot be read, so its "
+                "runner reads as alive and no takeover comes until `ithildin-ended.service` "
+                "writes that list"
+            )
             whose = (
                 f"the claim{by} in {claim.container} on another VM, "
-                f"{claim.vm}, not this one, {here.vm}, which the host's list of ended VMs does "
-                "not name, so its runner reads as alive"
+                f"{claim.vm}, not this one, {here.vm}, {why}"
             )
         else:
             whose = (

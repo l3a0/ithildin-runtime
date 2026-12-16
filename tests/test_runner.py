@@ -255,7 +255,6 @@ def test_the_list_of_ended_vms_judges_no_claim_of_this_vm_and_none_that_is_not_w
 @pytest.mark.parametrize(
     "text",
     [
-        "",
         OLD_VM,  # cut short before its line end
         f"{OLD_VM}\ni-0aaaaaaaaaaaaaaaa",
         f"{OLD_VM}\n\n",
@@ -268,6 +267,12 @@ def test_the_list_of_ended_vms_judges_no_claim_of_this_vm_and_none_that_is_not_w
 )
 def test_a_list_of_ended_vms_that_is_not_whole_names_none(tmp_path: Path, text: str) -> None:
     path = listed(tmp_path, text)
+    assert ended_vms(path) is None
+    assert not gone(claimed(ELSEWHERE), ONE, stops_of(tmp_path), path)
+
+
+def test_an_empty_list_of_ended_vms_is_whole_and_names_none(tmp_path: Path) -> None:
+    path = listed(tmp_path, "")
     assert ended_vms(path) == frozenset()
     assert not gone(claimed(ELSEWHERE), ONE, stops_of(tmp_path), path)
 
@@ -276,8 +281,8 @@ def test_a_list_of_ended_vms_that_is_missing_or_a_link_names_none(tmp_path: Path
     path = listed(tmp_path, f"{OLD_VM}\n")
     assert ended_vms(path) == {OLD_VM}
     (tmp_path / "link").symlink_to(path)
-    assert ended_vms(tmp_path / "link") == ended_vms(tmp_path / "none") == frozenset()
-    assert ended_vms(None) == ended_vms(tmp_path) == frozenset()
+    for unread in (tmp_path / "link", tmp_path / "none", None, tmp_path):
+        assert ended_vms(unread) is None
 
 
 def test_the_most_ids_the_host_writes_fit_the_lists_cap(tmp_path: Path) -> None:
@@ -414,7 +419,14 @@ def test_the_runbooks_planted_claim_reads_as_alive_until_its_runner_restarts(
     assert gone(claim, replace(TWO, invocation="c" * 32), stops)
     # The page names the container and the start, and says the runner reads as alive.
     said = _waiting(
-        "k", datetime(2026, 12, 14, 20, 40, tzinfo=UTC), "shadow1", True, claim, ONE, 71
+        "k",
+        datetime(2026, 12, 14, 20, 40, tzinfo=UTC),
+        "shadow1",
+        True,
+        claim,
+        ONE,
+        71,
+        listed=True,
     )
     assert (
         f"in ithildin-execution-2 on this VM, invocation {TWO.invocation}, "

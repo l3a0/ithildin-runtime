@@ -470,10 +470,22 @@ def test_the_long_wait_on_another_vms_claim_names_both_vms(tmp_path: Path) -> No
     made = ready()
     other = replace(TWO, vm="i-0fedcba9876543210")
     made.claimed_by(other)
-    page = long_page(made, made.sender(runner=ONE, stops=stops_of(tmp_path)))
+    ended = tmp_path / "ended"
+    ended.write_text("i-0aaaaaaaaaaaaaaaa\n")
+    page = long_page(made, made.sender(runner=ONE, stops=stops_of(tmp_path), ended=ended))
     assert f"on another VM, {other.vm}, not this one, {VM}" in page
     assert "the host's list of ended VMs does not name, so its runner reads as alive" in page
     assert STEP in page
+
+
+def test_the_long_wait_says_so_where_the_list_of_ended_vms_cannot_be_read(tmp_path: Path) -> None:
+    made = ready()
+    made.claimed_by(replace(TWO, vm="i-0fedcba9876543210"))
+    stage = made.sender(runner=ONE, stops=stops_of(tmp_path), ended=tmp_path / "none")
+    page = long_page(made, stage)
+    assert "list of ended VMs is missing or cannot be read" in page
+    assert "no takeover comes until `ithildin-ended.service` writes that list" in page
+    assert "does not name" not in page and STEP in page
 
 
 def test_the_long_wait_on_a_claim_with_no_runner_says_none_can_judge_it(tmp_path: Path) -> None:
