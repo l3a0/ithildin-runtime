@@ -1890,7 +1890,7 @@ def test_the_walk_back_passes_a_session_with_no_plan(world: World) -> None:
 
 
 def _changed_pages(world: World) -> list[str]:
-    """The reason of each page that the machine running the run changed mid-session."""
+    """The reason of each alarm that the machine running the run changed mid-session."""
     return [a.reason for a in world.raised() if a.cause.startswith("supervisor.machine-changed")]
 
 
@@ -2086,6 +2086,10 @@ def test_a_second_unplanned_replacement_holds_every_strategy(world: World) -> No
     assert "every strategy is held" in page and "supervisor.unclean-hold" in page
     hold = [a for a in world.raised() if a.cause.startswith("supervisor.unclean-hold")]
     assert hold, world.alarms()
+    # The phone gets no reason, so its page must not say the opposite of the hold.
+    (phone,) = _phone_pages(world, "supervisor.machine-changed")
+    assert "holds every strategy" in phone and "supervisor.unclean-hold" in phone
+    assert "No strategy is held" not in phone
     assert _own_record(world, "boot-new").launch == LAUNCH_UNPLANNED
     # A restart on the same boot, before the run's stop, holds no second time and pages no more.
     (world.root / run_stop_key(DEPLOYMENT, TODAY.isoformat())).unlink()
@@ -2283,7 +2287,17 @@ def test_a_start_record_at_another_boots_key_holds_every_strategy(
 
 
 def _launch_pages(world: World) -> list[str]:
+    """The reason of each alarm that a VM's launch could not be read."""
     return [a.reason for a in world.raised() if a.cause.startswith("supervisor.launch-unread")]
+
+
+def _phone_pages(world: World, cause: str) -> list[str]:
+    """The body each alarm of `cause` sends to the phone, which carries no reason."""
+    from ithildinruntime.adapters.ntfy import page_of
+
+    return [
+        page_of("paper", "supervisor", a).body for a in world.raised() if a.cause.startswith(cause)
+    ]
 
 
 _FILE = (
@@ -2314,6 +2328,9 @@ def test_a_launch_that_could_not_be_read_pages_once_a_boot(
     assert why in page and step in page
     # Only a failed read leaves its code in the settings step's log, and only it names the grant.
     assert ("ReadWhyItsGroupLaunchedIt" in page) == (cause == "unread")
+    # The phone gets no reason, so its page sends the person to the reason and the VM's log.
+    (phone,) = _phone_pages(world, "supervisor.launch-unread")
+    assert "the alarm's reason" in phone and "sudo journalctl -u ithildin-settings" in phone
     # A restart on the same boot pages no more.
     (world.root / run_stop_key(DEPLOYMENT, TODAY.isoformat())).unlink(missing_ok=True)
     world.supervisor(boot="boot-a", launch=launch).run(TODAY)

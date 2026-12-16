@@ -94,15 +94,25 @@ MACHINE_CHANGED = Kind(
     "supervisor.machine-changed",
     _SUPERVISOR,
     "A machine that changed mid-session",
+    # The page carries no reason, so the step holds for each of a change's outcomes.
     step=(
-        "No strategy is held. Take the four reads the row names, since replacing or rebooting "
+        "A second change in a session that no deploy explains holds every strategy and pages "
+        "supervisor.unclean-hold, and any other change holds none. Read the alarm's reason for "
+        "which it was. Take the four reads the row names, since replacing or rebooting "
         "the VM emptied monitoring's withheld-ping state, and confirm each position and working "
         f"order at the broker's site. {ON_SHADOW}"
     ),
 )
 # A boot's first start whose VM's launch could not be read, so a change of machine counts as
 # unplanned. It pages before the first replacement rather than at the second.
-LAUNCH_UNREAD = Kind("supervisor.launch-unread", _SUPERVISOR, "A VM whose launch could not be read")
+LAUNCH_UNREAD = Kind(
+    "supervisor.launch-unread",
+    _SUPERVISOR,
+    "A VM whose launch could not be read",
+    # The page carries no reason, so it points at the reason, which gives each cause's step.
+    step="Read the alarm's reason for the first step for its cause, and run "
+    "`sudo journalctl -u ithildin-settings` on the VM for the step that wrote its launch file.",
+)
 PLAN_UNSTORED = Kind("supervisor.plan-unstored", _SUPERVISOR, "A plan that could not be stored")
 RELEASE_UNWRITTEN = Kind(
     "supervisor.release-unwritten", _SUPERVISOR, "A release file that could not be written"
