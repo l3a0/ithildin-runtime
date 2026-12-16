@@ -117,6 +117,8 @@ def test_a_line_just_before_since_prints_because_the_read_starts_before_it() -> 
     fake = Fake([event(ALARM, -1)])
     assert shown(fake) == [SEEN.replace("15:00:41Z", "14:59:59Z")]
     assert fake.asked == [(int((SINCE - alarms.MARGIN).timestamp() * 1000), alarms.PATTERN, 500)]
+    # The fake reads no pattern, so the pattern CloudWatch runs is pinned as written.
+    assert alarms.PATTERN == '{ ($.message = "ALARM*") || ($.message = "MONITORING*") }'
     assert alarms.MARGIN == dt.timedelta(minutes=5)
 
 
@@ -192,6 +194,8 @@ NOT_FORM = "shadow1 2026-12-15T15:00:00Z an event not in the shipper's form"
             ["shadow1 2026-12-15T15:00:00Z u MONITORING a"] * 2,
         ),
         # Two lines with no cursor at one time both print.
+        ([raw([1, 2])], [NOT_FORM]),
+        ([raw(7)], [NOT_FORM]),
         (
             [
                 raw({"unit": "u", "message": "MONITORING a"}),
@@ -280,6 +284,7 @@ def test_since_reads_utc_to_the_minute_or_second_and_defaults_to_the_lookback() 
     )
     assert alarms.since_of("2026-12-16 01:15", now) == now
     assert alarms.since_of(None, now) == now - alarms.LOOKBACK
+    assert alarms.LOOKBACK == dt.timedelta(hours=24)
     # A cut line names a --since up to the margin and a second past its last event, which a
     # rerun takes, so the bound is the margin and a minute.
     assert alarms.LATEST == alarms.MARGIN + dt.timedelta(minutes=1)
@@ -454,6 +459,18 @@ def test_with_no_account_it_reads_every_account_and_a_fault_hides_none(
     ]
 
 
+def test_a_refused_read_tells_the_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ithildin, "profile_source", lambda profile: "ithildin-owner")
+    fakes = {"shadow1": Fake([], error=LogsUnread("AccessDeniedException", refused=True))}
+    code, out, err = run(["alarm", "explain", "--account", "shadow1"], fakes)
+    assert code == ithildin.REFUSED
+    assert err == [
+        "ithildin: shadow1: refused: /ithildin/shadow/host gave no lines "
+        "(AccessDeniedException). The role may not read the group, so read the VM's journal, "
+        f"as {alarms.FALLBACK} says, and tell the owner"
+    ]
+
+
 def test_an_unanswered_read_ends_with_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ithildin, "profile_source", lambda profile: "ithildin-owner")
     fakes = {"shadow1": Fake([], error=LogsUnread("ThrottlingException", refused=False))}
@@ -562,6 +579,7 @@ def test_the_reader_reads_past_an_empty_page_until_no_token_comes() -> None:
     client = Client(page(token="a"), page(1, 2, token="b"), page(3))
     found, cut = LogReader(client, "g").events(5, "p", 10)
     assert ([e.timestamp for e in found], cut) == ([1, 2, 3], False)
+    assert [e.message for e in found] == ["m1", "m2", "m3"]
     assert client.asked[0] == {"logGroupName": "g", "startTime": 5, "filterPattern": "p"}
     assert [a.get("nextToken") for a in client.asked] == [None, "a", "b"]
 
