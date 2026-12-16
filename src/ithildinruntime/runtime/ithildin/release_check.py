@@ -59,10 +59,9 @@ from ithildinruntime.core import (
     BlobStore,
     CodecError,
     StoreError,
-    SupervisorStart,
-    decode,
     deploy_record_key,
     promotion_record_key,
+    read_start,
     release_pin_key,
 )
 
@@ -198,7 +197,7 @@ def running(store: BlobStore, account: Account, now: datetime) -> dict[str, str]
     for run in sorted(set(runs) - stopped):
         for key in runs[run]:
             try:
-                start = decode(store.get(key), SupervisorStart)
+                start = read_start(store.get(key))
             except CodecError as error:
                 raise Refused(
                     f"{key} is no supervisor start this checkout reads: {error}"

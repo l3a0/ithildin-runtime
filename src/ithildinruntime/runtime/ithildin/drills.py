@@ -56,6 +56,7 @@ from ithildinruntime.core import (
     drill_record_key,
     encode,
     plan_key,
+    read_start,
     sha256_of,
     starts_prefix,
 )
@@ -212,7 +213,7 @@ def _started_on(made: Tools, place: Account, session: str, release: str) -> None
     starts: list[tuple[str, SupervisorStart]] = []
     for key in keys:
         try:
-            starts.append((key, decode(made.store.get(key), SupervisorStart)))
+            starts.append((key, read_start(made.store.get(key))))
         except StoreError as error:
             raise Unreachable(f"{key} could not be read: {error.answer}") from None
         except CodecError as error:

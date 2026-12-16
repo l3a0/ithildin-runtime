@@ -85,6 +85,7 @@ from tests.support.journals import (
     unmatched_record,
     verdict,
 )
+from tests.support.starts import format_one
 
 NAME = "shadow1"
 SHADOW = account(NAME)
@@ -340,7 +341,7 @@ def test_a_clear_journaled_before_the_entry_it_names_released_nothing() -> None:
 def test_status_shows_each_recent_run_its_digests_and_each_stages_latest_result() -> None:
     store, _ = base()
     start = SupervisorStart(1, "shadow", RUN, "boot1", 1, DIGEST, NOW)
-    put(store, supervisor_start_key("shadow", RUN, "boot1", 1), encode(start))
+    put(store, supervisor_start_key("shadow", RUN, "boot1", 1), format_one(start))
     earlier = DECISION - timedelta(hours=1)
     put(store, result_key("shadow", RUN, earlier, "data"), result("data", record("old")))
     put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))

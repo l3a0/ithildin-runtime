@@ -85,6 +85,7 @@ from tests.support.journals import (
     unmatched_record,
     verdict,
 )
+from tests.support.starts import format_one
 
 NAME = "shadow1"
 SHADOW = account(NAME)
@@ -289,7 +290,7 @@ def test_the_check_passes_when_the_pin_and_each_open_run_read_the_kind() -> None
     store, hub = Memory(), Hub(holds={OLDER: True})
     released(store)
     started = SupervisorStart(1, "shadow", "2026-12-01", "boot1", 1, OLD, NOW)
-    put(store, supervisor_start_key("shadow", "2026-12-01", "boot1", 1), encode(started))
+    put(store, supervisor_start_key("shadow", "2026-12-01", "boot1", 1), format_one(started))
     put(store, deploy_record_key(OLD), json.dumps({"digest": OLD, "commit": OLDER}).encode())
     check(store, SHADOW, ["clear"], hub, NOW)
     assert hub.asked == [f"pull {READERS['clear']}", "compare cccc", "compare dddd"]
