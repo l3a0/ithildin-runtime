@@ -47,9 +47,8 @@ def test_the_protected_buckets_hold_each_bucket_the_account_table_names() -> Non
 
 
 def test_a_protected_name_leaves_only_by_an_edit_here() -> None:
-    # A plain revert of the change that created a store would take its name out of both
-    # PROTECTED and the account table, and the test above would still pass. So the names
-    # are written here too, and one leaves only in the change that retires its store.
+    # Pins today's two names, so a change that drops either from PROTECTED edits this line
+    # too. A store added later is not held here, as #771 says.
     assert check.PROTECTED >= {"ithildin-runtime-shadow", "ithildin-runtime-paper"}
 
 

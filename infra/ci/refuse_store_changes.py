@@ -76,7 +76,8 @@ from plan_summary import address_without_keys  # noqa: E402
 
 # Every environment's runtime bucket whose data cannot be recaptured. A test checks that every
 # bucket `core.ACCOUNTS` names is here. A name stays here while a rollback holds its store
-# detached, after its account has left the table.
+# detached, after its account has left the table. Another test pins today's names, and a
+# store added later is not held by it, as #771 says.
 # Test's bucket expires every object within days, so it is not one.
 PROTECTED = frozenset({"ithildin-runtime-shadow", "ithildin-runtime-paper"})
 
