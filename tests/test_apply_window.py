@@ -700,6 +700,62 @@ def test_each_apply_job_checks_the_store_after_the_plan_and_before_the_apply(
     assert "continue-on-error" not in step and "if" not in step
 
 
+_STORES = "Refuse a plan that changes a protected store"
+_ROUTES = "Refuse a plan that removes or disables a queue, rule, target or queue policy"
+_ROLLOUT = [
+    "Renew the credentials for the rollout",
+    "Roll the VM out",
+    "Renew the credentials for the rest of the rollout",
+    "Finish rolling the VM out",
+]
+
+
+@pytest.mark.parametrize(
+    ("job", "expected"),
+    [
+        (
+            "apply-shadow",
+            [
+                "Refuse an empty secret",
+                "Refuse a re-run that is not main's head",
+                "Initialise",
+                "Find the commit that last changed shadow's host files",
+                "Plan",
+                "Summarise the plan",
+                _ROUTES,
+                _STORES,
+                "Read what the plan does to the VM",
+                "Apply",
+                *_ROLLOUT,
+            ],
+        ),
+        (
+            "apply-paper",
+            [
+                "Refuse an empty secret",
+                "Refuse a re-run that is not main's head",
+                "Initialise",
+                "Plan",
+                "Summarise the plan",
+                _ROUTES,
+                _STORES,
+                "Apply",
+            ],
+        ),
+    ],
+)
+def test_an_apply_job_runs_these_steps_alone_and_a_refusal_ends_it(job, expected) -> None:
+    """A step added between the plan's checks and its apply could plan again unchecked."""
+    held = yaml.safe_load(WORKFLOW.read_text())["jobs"][job]
+    assert "continue-on-error" not in held and "defaults" not in held
+    steps = held["steps"]
+    assert [s["name"] for s in steps if "name" in s] == expected
+    assert all(set(s) == {"uses", "with"} for s in steps if "name" not in s)
+    for name in (_ROUTES, _STORES, "Apply"):
+        # No shell of its own, condition or `continue-on-error` can let a refused plan through.
+        assert set(_one(steps, name)) == {"name", "run"}
+
+
 def test_no_apply_but_papers_vm_waits_for_the_time_of_day() -> None:
     # Every job of every workflow, so a window check that came back on another apply fails.
     waiting = {

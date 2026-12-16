@@ -286,6 +286,26 @@ ROWS = [
         for role in ("data", "alpha", "cost", "risk", "portfolio", "monitoring", "supervisor")
         for action in ("s3:PutObject", "s3:GetObject")
     ],
+    # The reads, the list and the queue's calls a cancel needs: the pass reads the journal, the
+    # run's plan, the lease, the loss stop and the halts, and hands its event back or ends it.
+    ("execution", "s3:ListBucket", BUCKET, True),
+    ("execution", "s3:GetObject", obj(keys.plan_key(DEPLOYMENT, RUN)), True),
+    ("execution", "s3:GetObject", obj(keys.journal_entry_key(ACCOUNT, 7)), True),
+    ("execution", "s3:GetObject", obj(keys.account_lease_key(ACCOUNT)), True),
+    ("execution", "s3:GetObject", obj(keys.loss_stop_key(ACCOUNT)), True),
+    *[
+        ("execution", action, obj(keys.account_halt_key(ACCOUNT, "execution", "loss", AT, 1)), True)
+        for action in ("s3:PutObject", "s3:GetObject")
+    ],
+    *[
+        ("execution", action, queue("execution"), True)
+        for action in ("sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueUrl")
+    ],
+    # No apply after a merge changes a role a worker runs as, so no merge drops a grant.
+    *[
+        ("apply", "iam:PutRolePolicy", f"arn:aws:iam::000000000000:role/{name}", False)
+        for name in ("ithildin-shadow-execution", "ithildin-shadow-supervisor")
+    ],
     # The account's lease is execution's, and the plans' leases nobody's here.
     ("execution", "s3:PutObject", obj(keys.account_lease_key(ACCOUNT)), True),
     ("execution", "s3:PutObject", obj(keys.plan_lease_key(DEPLOYMENT, RUN)), False),
@@ -848,6 +868,26 @@ def _paper_rows() -> list[tuple[str, str, str, bool]]:
         for role, action, resource, expected in ROWS
         if role in PAPER_ROLES
     ]
+
+
+@pytest.mark.parametrize("environment", ["shadow", "paper"])
+def test_a_row_holds_each_call_executions_role_is_granted(environment: str) -> None:
+    """So no grant a cancel needs can go with every test green, whatever the pinned files say."""
+    folder = POLICIES if environment == "shadow" else PAPER_POLICIES
+    rows = ROWS if environment == "shadow" else _paper_rows()
+    held = [(action, resource) for role, action, resource, ok in rows if role == "execution" and ok]
+    if environment == "paper":
+        # `test_papers_execution_reads_its_broker_key_and_nothing_else` holds this one.
+        held.append(("ssm:GetParameter", parameter("/ithildin/paper/broker/key")))
+    unheld = [
+        (statement["Sid"], action, pattern)
+        for statement in _policy("execution", folder)
+        if statement["Effect"] == "Allow"
+        for action in _listed(statement["Action"])
+        for pattern in _listed(statement["Resource"])
+        if not any(a == action and _matches([pattern], resource) for a, resource in held)
+    ]
+    assert unheld == []
 
 
 def test_paper_grants_one_call_shadow_refuses_and_a_row_names_it() -> None:

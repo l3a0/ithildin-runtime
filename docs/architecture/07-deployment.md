@@ -532,7 +532,7 @@ The possible loss is `6059fc44`, merged in the evening, which costs 2026-12-04 o
 2. `8a7f3b70` merged at 10:08 New York time, which costs 2026-12-10.
 3. `81b24de5`'s publish run failed, which costs 2026-12-11, and 2026-12-10 as well, which `8a7f3b70` already costs. Shadow ran `7aa3482d`'s digest that day while paper's VM, with the bound written, would have held `81b24de5`'s files.
 
-The replay lets shadow's VM refresh mid-session, as shadow's VM does, since no apply on shadow waits for the time of day.
+The replay refreshes shadow's VM as soon as its change merges, during a session too, because no apply on shadow waits for the time of day.
 
 The same nights leave a second fault. After such a night paper's VM runs newer host files than paper's pin, and paper's next session runs the old release on them, a pair shadow never ran. Such a pair halts a session or words a page wrongly, as when the failure handler judges execution's restarts against a cap the older release does not enforce. Any order it sends still passes the risk gate, whatever the host's files say.
 
@@ -1244,8 +1244,8 @@ Execution's check of the account's lease tag before every broker call stops a wo
 
 **A new VM image rolls out by instance refresh, at any time on shadow and outside sessions on paper and live.** Paper's VM joins shadow's once its release takes over a send stage an ended VM left unfinished, as [#788](https://github.com/l3a0/ithildin-runtime/issues/788) says. A change to the VM itself, such as an OS patch, a Docker upgrade or a new machine image in the launch template, rolls out through the group's instance refresh. The apply that makes the new launch template version starts it, and on live that apply waits for the owner, while on paper it follows the owner's merge in the next window between sessions. The rest of this item is this doc's proposal for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), apart from four rules that [design.md's decisions](../design.md#decisions) settle.
 
-1. The apply starts a refresh only inside the window between sessions that [When a refresh may run](#when-a-refresh-may-run) defines, apart from an emergency rollback the owner overrides it for. On shadow it starts the refresh right after its apply, whatever the time, as [How many VMs a refresh replaces at a time](#how-many-vms-a-refresh-replaces-at-a-time) says. On paper, `tofu apply (paper VM)` checks the window, whose bound is four hours, when it starts, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says.
-2. A session refuses to start unless AWS reports no refresh on its group, or the latest one as succeeded or rolled back.
+1. On paper and live, the apply starts a refresh only inside the window between sessions that [When a refresh may run](#when-a-refresh-may-run) defines, apart from an emergency rollback the owner overrides it for. On shadow it starts the refresh right after its apply, whatever the time, as [How many VMs a refresh replaces at a time](#how-many-vms-a-refresh-replaces-at-a-time) says. On paper, `tofu apply (paper VM)` checks the window, whose bound is four hours, when it starts, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says.
+2. A session refuses to start where the latest refresh on its group was cancelled or its rollback failed, and on paper and live also while one still runs, as [What a session checks before it starts](#what-a-session-checks-before-it-starts) says. Nothing builds this check yet.
 3. The apply passes the new version to the refresh as its desired configuration, and never changes the group's launch template itself. The group names a specific numbered version, never `$Latest` or `$Default`, and no AMI alias from Parameter Store.
 4. An apply that finds itself outside the window changes nothing, and waits for the next window, as [What a refused apply does](#what-a-refused-apply-does) says.
 
@@ -1278,7 +1278,7 @@ On shadow, a refresh may run at any time. On paper and live, an apply whose plan
 
 On shadow and paper, none does. Each applies as soon as it is merged or the owner runs it, and [Infrastructure code: when a change that can stop a cancel applies](../design.md#infrastructure-code-when-a-change-that-can-stop-a-cancel-applies) names the checks that stand between a bad one and a cancel.
 
-On live, which has no VM yet, the same window holds for an apply that touches any of these.
+On live, which has no VM yet, the same window holds for an apply that touches any of these. One refused there changes nothing, alarms and waits for the next window, and only the owner overrides it, for an incident.
 
 - Execution.
 - Its roles and grants.
@@ -1304,7 +1304,7 @@ The next start is the host's timer's next firing. The job reads it from the time
 
 ###### Why the bound keeps a refresh from meeting a session
 
-The host's timer starts a session's supervisor at a time known in advance, as the scheduler in this page's deployment diagram shows, and nothing else starts a session. So the bound keeps a refresh from starting while a session is about to. A way to start a session added later still meets the check of AWS's refresh status below, which every session start makes. The bound covers the longest refresh, including the hour AWS's automatic rollback keeps trying replacements before it fails ([Undo changes with a manual or auto rollback](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-rollback.html)).
+The host's timer starts a session's supervisor at a time known in advance, as the scheduler in this page's deployment diagram shows, and nothing else starts a session. So the bound keeps a refresh from starting while a session is about to. A way to start a session added later will meet the check of AWS's refresh status below, which every session start makes once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it. The bound covers the longest refresh, including the hour AWS's automatic rollback keeps trying replacements before it fails ([Undo changes with a manual or auto rollback](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-rollback.html)).
 
 ###### How long the bound is
 
@@ -1336,7 +1336,7 @@ A session is open while its run's plan exists, its stop does not and the run's e
 
 ###### What a session checks before it starts
 
-A session refuses to start unless AWS reports no instance refresh on its group, or reports the latest one as `Successful` or `RollbackSuccessful`. The runtime's role holds a read of Auto Scaling's refresh status for this.
+A session refuses to start where the latest instance refresh on its group may have left two VM images on it. Nothing builds this check yet. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it, with the read of Auto Scaling's refresh status the runtime's role needs for it.
 
 **Table:** What a session does with each answer about its group's instance refresh
 
@@ -1344,17 +1344,18 @@ A session refuses to start unless AWS reports no instance refresh on its group, 
 | --- | --- |
 | No instance refresh on the group | Passes this check |
 | The latest refresh as `Successful` or `RollbackSuccessful` | Passes this check |
-| Any other status, an unknown one included | Refuses, because a refresh that was cancelled or whose rollback failed can leave the group on two images |
+| A refresh still running: `Pending`, `InProgress`, `Baking`, `Cancelling` or `RollbackInProgress` | On shadow, passes this check, because a VM there may be replaced at any time, during a session too. On paper until the window is off its VM, and on live, refuses |
+| Any other status, such as `Failed`, `Cancelled`, `RollbackFailed` or an unknown one | Refuses, because a refresh that was cancelled or whose rollback failed can leave the group on two images |
 | A status the session cannot read | Refuses |
 
 A refusal gives the reason "session refused: instance refresh open", and the refusal alarms.
 
-The check catches two kinds of refresh, because AWS's status shows every refresh that has started.
+Where a running refresh refuses a session, the check catches two kinds of refresh, because AWS's status shows every refresh that has started.
 
 1. A refresh that outruns the bound.
 2. One started by a job's runner that still acts after GitHub has marked the job ended.
 
-So a session never starts on a group with two VM images in it.
+So, where the window holds, a session never starts on a group with two VM images in it.
 
 ##### How two applies are kept from meeting
 
@@ -1435,9 +1436,9 @@ A VM whose checks fail sets off four steps, in order.
 
 ##### What rolls back a VM image that fails after its refresh
 
-A VM image that passes its refresh and fails later rolls back by a revert commit on `main`, merged by the owner like any VM change, with live's reviewer approving it on live. That commit's apply waits for the same window, as [When a refresh may run](#when-a-refresh-may-run) describes, and only then starts a refresh whose desired configuration is the previous launch template version.
+A VM image that passes its refresh and fails later rolls back by a revert commit on `main`, merged by the owner like any VM change, with live's reviewer approving it on live. That commit's apply starts a refresh whose desired configuration is the previous launch template version. On shadow it starts at once. On paper and live it waits for the window [When a refresh may run](#when-a-refresh-may-run) describes.
 
-In an emergency the owner may override the window for that rollback, so it runs while a session is open. The override is the owner's alone and is recorded with its reason. The owner gives it by dispatching a run of `infra.yml` with the reason and `window_during_session`, as for the incident override of an apply that touches execution, which [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) lays out. An overridden rollback runs in three steps.
+In an emergency the owner may override the window for that rollback, so it runs while a session is open. The override is the owner's alone and is recorded with its reason. The owner gives it by dispatching a run of `infra.yml` with the reason and `window_during_session`, as for the incident override of a change to paper's VM, which [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) lays out. An overridden rollback runs in three steps.
 
 1. It pulls the kill switch of every account the release's environment table names for its environment, under the entry `image-rollback` beside any entry that stands, and journals each pull as a `switch_pull_named`. Each pull writes a new version of the switch blob even where the switch is already set, so it starts a fresh cancel pass.
 2. It waits until, for every one of those accounts, execution's entry saying the cancels are done names the switch version that pull wrote, or a version stored after it, since another cause's pull or clear writes a later version that the pass serves in its place, as `ithildin switch pull`'s own wait reads it. Where one is missing by the pull's deadline, the pull's alarm fires and the rollback starts no refresh.

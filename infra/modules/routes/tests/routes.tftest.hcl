@@ -78,6 +78,17 @@ run "a_reader_with_several_rules_gets_one_queue_that_admits_each_of_them" {
     error_message = "The book queue's policy does not admit exactly book's two rules."
   }
 
+  # A policy that denied, or let in another caller, would keep every event out of the queue.
+  assert {
+    condition = alltrue([for s in values(output.queue_settings) : (
+      length(s.queue_policy.Statement) == 1
+      && s.queue_policy.Statement[0].Effect == "Allow"
+      && jsonencode(s.queue_policy.Statement[0].Action) == jsonencode("sqs:SendMessage")
+      && jsonencode(s.queue_policy.Statement[0].Principal) == jsonencode({ Service = "events.amazonaws.com" })
+    )])
+    error_message = "A queue's policy does not let EventBridge send to it, or says anything more."
+  }
+
   assert {
     condition = (
       output.rules["book-000000000001"].target == "arn:aws:sqs:us-east-1:000000000000:example-book"
