@@ -478,7 +478,7 @@ time is the scarce resource, so work reaches the owner already reviewed.
 
 - **Protects:** a test means what it claims.
 - **Does:** holds every test to what it claims, under the duties below, grouped by the question each answers.
-  1. **What is written before the build, and what runs on every change.** Writes acceptance tests from the issue before the builder starts, without seeing the implementation. Runs mutation testing on every change, using the `fast-mutation` skill, because a test that still passes when the code is broken holds nothing.
+  1. **What is written before the build, and what runs on every change.** Writes acceptance tests from the issue before the builder starts, without seeing the implementation. Runs mutation testing on every change, using the `/l3a0:fast-mutation` skill, because a test that still passes when the code is broken holds nothing.
   2. **What the replay suite holds and runs.** Maintains the replay suite, which runs recorded market data through the full loop and pins the orders it emits. Restores a copy of the starting book, positions and journal into the replay's own store before each replay, since a replay against the wrong state runs a different code path (AoS L5989). A replay never reads or writes the paper or live journal. Runs the design doc's comparison of each release with the one before it. Replays the open sample's sessions for each release under the design doc's rules for judging a strategy.
   3. **How an anomaly ends.** Every anomaly ends one of three ways (AoS L5888).
      1. Explained.
@@ -627,11 +627,12 @@ time is the scarce resource, so work reaches the owner already reviewed.
 
 Agile here means small vertical slices, shipped, used, and allowed to set the
 order of what comes next. The ceremonies map onto machinery that runs here.
-`decompose-problem`, `fast-mutation` and `loop-cost` are skills in the owner's
-`~/.claude/skills/`. `ask-team`, `ask-board`, `update-build-board` and
-`sync-prune-next` are skills in the owner's `l3a0` Claude Code plugin, from
+`decompose-problem`, `fast-mutation`, `loop-cost`, `ask-team`, `ask-board`,
+`update-build-board` and `sync-prune-next` are skills in the owner's `l3a0`
+Claude Code plugin, from
 [l3a0/claude-plugins](https://github.com/l3a0/claude-plugins), and run as
-`/l3a0:<name>`. `/l3a0:ask-team` seats the eight roles below, from the
+`/l3a0:<name>`. Plugin 0.6.84 is the first release that holds all seven.
+`/l3a0:ask-team` seats the eight roles below, from the
 architect to the security reviewer, as role agents, one per role, each run once
 for one review and then ended. Each agent reads this
 charter's section for its role first, and that section overrides the plugin's
@@ -649,7 +650,7 @@ what a session sets for the board to read.
 | Agile practice | What runs here |
 | --- | --- |
 | Backlog | One GitHub issue per deliverable, with a milestone, a label and its blocked-by links. The issue is authoritative for scope |
-| Refinement | The `decompose-problem` loop: audit the plan against the code, compact it, split it when compaction stops paying |
+| Refinement | The `/l3a0:decompose-problem` loop: audit the plan against the code, compact it, split it when compaction stops paying |
 | Sprint planning | The delivery lead takes the next card from the build board's ranked view, which orders cards by their `band:N` labels and puts a card behind the open issues its "blocked by" links name. [CLAUDE.md](../CLAUDE.md)'s `## Keep the build board current` says what each band means |
 | Daily standup | A status round with the `/l3a0:sync-prune-next` skill: fetch, prune the worktrees and branches whose work is safe on GitHub, build the board from GitHub, name what to take next from its ranked list, and review the `## Risks` list of the slice whose card it names |
 | Build | One session per issue in its own worktree, test-first against the test engineer's acceptance tests |
@@ -916,7 +917,7 @@ running, each placed where it is cheapest (AoS L6250, L6377).
 ### 7. Report cost
 
 Every plan, build and review loop reports its cost in tokens and dollars from
-its agents' transcripts (`loop-cost`), and posts it on the issue it tracks.
+its agents' transcripts (`/l3a0:loop-cost`), and posts it on the issue it tracks.
 The next `## Estimate` of the same kind compares that `## Cost` with the
 estimate before it, so estimates draw on measured loops rather than memory
 (RD p. 178).
