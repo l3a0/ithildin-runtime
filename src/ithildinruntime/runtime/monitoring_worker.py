@@ -121,7 +121,8 @@ class MonitoringWorker:
         stress_moves: Path = STRESS_MOVES,
         replay_root: Path | None = None,
     ) -> None:
-        """`account` is the deployment's account, whose journal the daily report reads.
+        """`account` is the deployment's account, whose journal the daily report and the watch's
+        check of the kill switch's pulls read.
 
         A worker that names none writes a report with each figure it reads from the
         journal missing, which pages.
@@ -197,6 +198,7 @@ class MonitoringWorker:
                 load=None if load is None else lambda: load(plan),
                 host=host,
                 boot=boot,
+                account=account,
             )
             if trading
             else None
