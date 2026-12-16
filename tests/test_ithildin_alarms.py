@@ -194,6 +194,10 @@ NOT_FORM = "shadow1 2026-12-15T15:00:00Z an event not in the shipper's form"
         ),
         # Two lines with no cursor at one time both print.
         ([raw([1, 2])], [NOT_FORM]),
+        (
+            [raw({"unit": None, "message": "MONITORING a"})],
+            ["shadow1 2026-12-15T15:00:00Z no unit MONITORING a"],
+        ),
         ([raw(7)], [NOT_FORM]),
         (
             [
@@ -470,6 +474,38 @@ def test_a_refused_read_tells_the_owner(monkeypatch: pytest.MonkeyPatch) -> None
     ]
 
 
+def test_with_no_since_the_read_starts_a_day_and_the_margin_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = dt.datetime(2026, 12, 16, 1, 15, tzinfo=dt.UTC)
+    monkeypatch.setattr(ithildin, "SystemTimer", lambda: type("T", (), {"now": lambda s: now})())
+    fakes = {"shadow1": Fake([])}
+    code, _, _ = run(["alarm", "explain", "--account", "shadow1"], fakes)
+    assert code == 0
+    start = now - dt.timedelta(hours=24) - dt.timedelta(minutes=5)
+    assert fakes["shadow1"].asked[0][0] == int(start.timestamp() * 1000)
+
+
+def test_a_refusal_after_an_unreached_account_still_ends_with_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ithildin, "profile_source", lambda profile: "ithildin-owner")
+    fakes = {
+        "shadow1": Fake([], error=LogsUnread("ThrottlingException", refused=False)),
+        "paper1": Fake(
+            [],
+            group="/ithildin/paper/host",
+            error=LogsUnread("AccessDeniedException", refused=True),
+        ),
+    }
+    code, _, err = run(["alarm", "explain"], fakes)
+    assert code == ithildin.UNREACHABLE
+    assert [line.split(":")[1:3] for line in err] == [
+        [" shadow1", " not reached"],
+        [" paper1", " refused"],
+    ]
+
+
 def test_an_unanswered_read_ends_with_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ithildin, "profile_source", lambda profile: "ithildin-owner")
     fakes = {"shadow1": Fake([], error=LogsUnread("ThrottlingException", refused=False))}
@@ -581,6 +617,14 @@ def test_the_reader_reads_past_an_empty_page_until_no_token_comes() -> None:
     assert [e.message for e in found] == ["m1", "m2", "m3"]
     assert client.asked[0] == {"logGroupName": "g", "startTime": 5, "filterPattern": "p"}
     assert [a.get("nextToken") for a in client.asked] == [None, "a", "b"]
+
+
+def test_the_reader_stops_at_an_empty_token_and_reads_a_missing_message_as_empty() -> None:
+    empty = {"events": [{"timestamp": 1, "message": "m1"}], "nextToken": ""}
+    found, cut = LogReader(Client(empty), "g").events(0, "p", 10)
+    assert ([e.timestamp for e in found], cut) == ([1], False)
+    client = Client({"events": [{"timestamp": 4}]})
+    assert [e.message for e in LogReader(client, "g").events(0, "p", 10)[0]] == [""]
 
 
 def test_the_reader_stops_at_its_bound_only_with_more_to_read() -> None:
