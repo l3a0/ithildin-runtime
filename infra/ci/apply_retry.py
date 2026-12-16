@@ -24,14 +24,13 @@ and goes round again.
    shadow's deploy as the paragraph below says, and ends.
 3. **No job is started again after a start that came to nothing.** It reads this from
    GitHub's records alone, so every run of this, and a run after a hand-over, reads the same.
-   A wait in a run that a re-run or a dispatch made, by this retry or by a person, whose
-   deciding window check ran while the host's timers count the window open, fails the run,
-   because the session records and the timers disagree and a start would only wait again. The
-   deciding check is the last of the job's two window checks that ran. A wait older than a
-   dispatch run that skipped the job fails the run too, and names that run, because a start
-   from `main` would skip it again, as it does where `main`'s head fails `tofu fmt` or
-   `tofu validate`. A push's first wait, in a run newer than any such dispatch, is always
-   started.
+   A wait that a re-run or a dispatch made, by this retry or by a person, whose deciding
+   window check ran while the host's timers count the window open, is refused, because the
+   session records and the timers disagree and a start would only wait again. A job counts as
+   re-run only where it began with its run's latest attempt, since a re-run of one job carries
+   the others into the new attempt unrun. The deciding check is the last of the job's two
+   window checks that ran. A refused job stops no other: the run starts the rest, and fails
+   once only refused jobs are left. A push's first wait is never refused as a second start.
 4. **The window is open by the host's timers.** It asks infra/ci/apply_window.py's own rule
    whether the window is shut now on each waiting job's environment, with no session record
    read, so a weekday counts as in session from the start timer's firing until half an hour
@@ -43,7 +42,10 @@ and goes round again.
    own run is the one that passes, which scripts/deploy_shadow.py and scripts/promote_paper.py
    read. Otherwise it dispatches a run of infra.yml from `main`, which applies `main`'s head
    and so carries every earlier change, with `paper_vm` set only where paper's VM job waits,
-   so a run that only shadow's or paper's apply needs leaves paper's VM alone. Where any job
+   so a run that only shadow's or paper's apply needs leaves paper's VM alone. It dispatches
+   nothing where `main`'s head's newest run failed its `infra` job, which needs `tofu fmt` and
+   `tofu validate` as every apply does, because the dispatched run would skip every apply,
+   and it fails and names that run. Where any job
    waits in `main`'s head's run, that one goes first. The run it started is then unfinished,
    so the next time round waits for it, and the time after starts the next waiting job.
 
@@ -118,8 +120,8 @@ CHECK_EVERY = 600
 # How long, in seconds, the run goes before it hands over to a new run at its next wait, and
 # how long one call to GitHub may take before the run fails. The hand-over, a check, a start
 # and the hand-over's own settle fit inside the job's `timeout-minutes` in apply-retry.yml,
-# with room for slow calls, and that fits inside GitHub's six hours. A test
-# holds both.
+# with room for 25 more calls each just short of `READS`, and that fits inside GitHub's six
+# hours. A test holds both.
 HANDOVER = 4 * 3600 + 45 * 60
 READS = 60
 # This workflow, which the run reads to learn whether it is turned on, and dispatches to hand
@@ -190,8 +192,9 @@ def _runs(
     listed = found.get("workflow_runs") if isinstance(found, Mapping) else None
     if not isinstance(listed, list):
         raise Failed(f"GitHub's answer holds no list of {workflow}'s runs")
-    # GitHub ignores a filter it does not know, so each run is checked itself.
-    return [
+    # GitHub ignores a filter it does not know, so each run is checked itself. Its reference
+    # promises no order for the list, so the runs are put newest first by when each was made.
+    kept = [
         run
         for run in listed
         if isinstance(run, Mapping)
@@ -199,6 +202,7 @@ def _runs(
         and run.get("head_branch") == "main"
         and run.get("path") == f".github/workflows/{workflow}"
     ]
+    return sorted(kept, key=lambda run: (str(run.get("created_at") or ""), run["id"]), reverse=True)
 
 
 def runs(call: Call, repo: str) -> list[Mapping]:
@@ -215,42 +219,35 @@ def jobs(call: Call, repo: str, run: Mapping) -> list[Mapping]:
     return [job for job in listed if isinstance(job, Mapping)]
 
 
+def jobs_of(call: Call, repo: str, run: Mapping, kept: dict) -> list[Mapping]:
+    """A run's jobs, kept under its id and attempt once it has completed.
+
+    A completed attempt's jobs do not change, and a re-run makes a new attempt. A run that is
+    not completed, or names no attempt, is read every time.
+    """
+    attempt = run.get("run_attempt")
+    key = (run["id"], attempt)
+    if key in kept:
+        return kept[key]
+    listed = jobs(call, repo, run)
+    if run.get("status") == "completed" and isinstance(attempt, int):
+        kept[key] = listed
+    return listed
+
+
 def waiting(
     call: Call, repo: str, newest: Sequence[Mapping], kept: dict | None = None
-) -> dict[str, tuple[Mapping, Mapping, Mapping | None]]:
-    """Each apply job that waits for the window, with the run and the job that waited.
-
-    The third item is the newest dispatch run, newer than the wait, that skipped the job, or
-    None. `kept` holds the jobs of completed runs already read, under each run's id and
-    attempt. A run that is not completed, or names no attempt, is read every time.
-    """
+) -> dict[str, tuple[Mapping, Mapping]]:
+    """Each apply job that waits for the window, with the run and the job that waited."""
     kept = {} if kept is None else kept
-    read: dict[Any, list[Mapping]] = {}
     found = {}
     for name in JOBS:
-        skipped_in = None
         for run in newest:
-            if run["id"] not in read:
-                attempt = run.get("run_attempt")
-                key = (run["id"], attempt)
-                done = run.get("status") == "completed" and isinstance(attempt, int)
-                if done and key in kept:
-                    read[run["id"]] = kept[key]
-                else:
-                    read[run["id"]] = jobs(call, repo, run)
-                    if done:
-                        kept[key] = read[run["id"]]
-            job = next((j for j in read[run["id"]] if j.get("name") == name), None)
+            job = next((j for j in jobs_of(call, repo, run, kept) if j.get("name") == name), None)
             if job is None or job.get("conclusion") == "skipped":
-                if (
-                    job is not None
-                    and skipped_in is None
-                    and run.get("event") == "workflow_dispatch"
-                ):
-                    skipped_in = run
                 continue
             if wait_for_checks.deferred(job):
-                found[name] = (run, job, skipped_in)
+                found[name] = (run, job)
             break
     return found
 
@@ -299,6 +296,22 @@ def turned_on(call: Call, repo: str) -> bool:
     return state == "active"
 
 
+def checks_failed(
+    call: Call, repo: str, newest: Sequence[Mapping], head: str, kept: dict
+) -> Mapping | None:
+    """main's head's newest run, where its `infra` job, which needs fmt and validate, failed.
+
+    Every apply job needs fmt and validate too, so a dispatch from main would skip them all.
+    """
+    run = next((r for r in newest if r.get("head_sha") == head), None)
+    if run is None:
+        return None
+    gate = next((j for j in jobs_of(call, repo, run, kept) if j.get("name") == "infra"), None)
+    if gate is None or gate.get("conclusion") in ("success", "skipped"):
+        return None
+    return run
+
+
 def off(out) -> int:
     print(f"{RETRY} is turned off, so nothing runs again", file=out)
     return 0
@@ -308,13 +321,19 @@ def started_again(run: Mapping, name: str, job: Mapping, root: Path, out) -> tup
     """Whether a wait in a re-run or a dispatch came while the timers had the window open.
 
     Such a job waited on the session records alone, so the records and the timers disagree,
-    and a start would wait again. A push's first attempt is never judged so, since nothing
-    started it in the window. The deciding check is the last of the two window checks that
-    ran, and both of its ends are asked, so a check that ran across the window's edge counts
-    as a wait the timers called for.
+    and a start would wait again. A push's first wait is never judged so, since nothing
+    started it in the window. A re-run of one job makes a new attempt of the whole run, and
+    a job carried into it unrun keeps the time it began, before the attempt's, so only a job
+    that began with the run's latest attempt counts as re-run. The deciding check is the last
+    of the two window checks that ran, and both of its ends are asked, so a check that ran
+    across the window's edge counts as a wait the timers called for.
     """
     attempt = run.get("run_attempt")
-    if run.get("event") != "workflow_dispatch" and not (isinstance(attempt, int) and attempt > 1):
+    rerun = isinstance(attempt, int) and attempt > 1
+    began, latest = _when(job.get("started_at")), _when(run.get("run_started_at"))
+    if rerun and began is not None and latest is not None and began < latest:
+        rerun = False
+    if run.get("event") != "workflow_dispatch" and not rerun:
         return False, []
     checks = [
         step
@@ -423,24 +442,21 @@ def once(
     if not found:
         print("no apply waits for the window between sessions", file=out)
         return follow_deploy(call, repo, newest, out, sleep)
-    for name, (run, _, _) in found.items():
+    for name, (run, _) in found.items():
         print(f"run {run['id']}'s {name} job waits for the window between sessions", file=out)
-    for name, (run, job, skipped_in) in found.items():
-        if skipped_in is not None:
-            print(
-                f"::error::run {run['id']}'s {name} job still waits for the window, and run "
-                f"{skipped_in['id']}, a dispatch of {WORKFLOW} after it, skipped that job, so it "
-                f"does not start again. Read run {skipped_in['id']}'s log for why",
-                file=out,
-            )
-            return 1
+    refused = set()
+    for name, (run, job) in found.items():
         disagree, faults = started_again(run, name, job, root, out)
         if faults:
             for fault in faults:
                 print(f"::error::{fault}", file=out)
             return 1
         if disagree:
-            return 1
+            refused.add(name)
+    # A job refused stops no other: the run starts the rest and fails once none is left.
+    found = {name: pair for name, pair in found.items() if name not in refused}
+    if not found:
+        return 1
     for environment in sorted({JOBS[name] for name in found}):
         reasons, faults = shut(environment, now, root)
         if faults:
@@ -458,10 +474,20 @@ def once(
             return None
     head = main_head(call, repo)
     in_head = [(name, pair) for name, pair in found.items() if pair[0].get("head_sha") == head]
+    if not in_head:
+        failed = checks_failed(call, repo, newest, head, kept)
+        if failed is not None:
+            print(
+                f"::error::run {failed['id']}, main's head's newest {WORKFLOW} run, failed its "
+                f"tofu fmt or tofu validate checks, so a dispatch from main would skip every "
+                f"apply and nothing is dispatched. Read run {failed['id']}'s log for why",
+                file=out,
+            )
+            return 1
     if not turned_on(call, repo):
         return off(out)
     if in_head:
-        first, (run, job, _) = in_head[0]
+        first, (run, job) = in_head[0]
         _api(call, "--method", "POST", f"repos/{repo}/actions/jobs/{job['id']}/rerun")
         print(f"re-ran run {run['id']}'s {first} job, whose commit is main's head", file=out)
         settle(call, repo, lambda: unfinished(call, repo, run["id"]), sleep)

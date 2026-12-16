@@ -1998,12 +1998,12 @@ Nothing needs doing. The waiting run's own end starts `.github/workflows/apply-r
 
 To see a retry waiting, run `gh run list --repo l3a0/ithildin-runtime --workflow apply-retry.yml --status in_progress`, then `gh run view <run> --repo l3a0/ithildin-runtime --log`. Each check prints a line naming the job that waits and why the window is shut.
 
-A retry run fails rather than start a job again after a start that came to nothing, with one of two lines.
+A retry run fails rather than start a job again after a start that came to nothing, with one of two lines. Either stops only that start, so the run still starts every other waiting job first.
 
-1. "still waits for the window, and run ..., a dispatch of infra.yml after it, skipped that job" means a dispatched run never ran the job, such as where `main`'s head fails `tofu fmt` or `tofu validate`. Read the dispatched run's log, which the line names, for why. A dispatch with `paper_vm=false` after paper's VM job waited also skips it, so dispatch again with `-f paper_vm=true`.
-2. "waited again ... when the host's timers count the window between sessions open" means the session records and the host's timers disagree, such as a session with no stop record. Its log links the job, whose own log names what its window check read.
+1. "main's head's newest infra.yml run, failed its tofu fmt or tofu validate checks" means a dispatch from `main` would skip every apply, so the retry dispatches nothing. Read the named run's log, and fix `main`. The merge that fixes it runs shadow's and paper's applies itself. Paper's VM job runs on a push only where its inputs changed, so where it waited, dispatch `gh workflow run infra.yml --repo l3a0/ithildin-runtime --ref main` between sessions, which runs it, since `paper_vm` defaults to true.
+2. "waited again ... when the host's timers count the window between sessions open" means the session records and the host's timers disagree, such as a session with no stop record. Its log links the job, whose own log names what its window check read. Find why the records disagree before running the apply again by hand.
 
-Every later run of the retry reads the same records and fails the same way until a newer run of the job, from a merge or a dispatch by hand, settles it. Find the cause before running the apply again by hand.
+Every later run of the retry reads the same records and fails the same way until a newer run of the job settles it.
 
 The drift check reports the waiting difference in the account without paging for 24 hours after the job waited. Past that it pages, and the report's line "An apply of ... waited at ... and has not run since" means the retry did not apply it. The drift check itself runs on a thin schedule, so the page can come later than that, which [#772](https://github.com/l3a0/ithildin-runtime/issues/772) tracks. First read whether the retry is turned off, with `gh workflow view apply-retry.yml --repo l3a0/ithildin-runtime`, and turn it on as the next paragraph says where it reads disabled. Then read the retry's newest runs with `gh run list --repo l3a0/ithildin-runtime --workflow apply-retry.yml --limit 5`. A failed one names what it could not read or start in its log. Re-run it once GitHub answers, or start the job by hand with `gh workflow run apply-retry.yml --repo l3a0/ithildin-runtime` between sessions.
 
