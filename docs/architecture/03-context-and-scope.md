@@ -904,7 +904,7 @@ The price is seven things.
 
 1. Two threads in each instance of three components, six processes on slice 1's one machine and nine across a cluster. At nine processes an environment sends at most 33.8 asks a minute to the link-local server and 8.4 to the public one while every ask is answered, and more while they fail. AWS allows [1,024 packets a second](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/configure-ec2-ntp.html) to its link-local services together, and no page of its read here states a limit for the public one.
 2. A reply of 48 bytes that nothing authenticates, parsed in the process that holds the broker key.
-3. Outbound UDP 123 and DNS, for the public server. Its address comes from a lookup nothing authenticates, so the rule that lets it out reaches any address unless [#32](https://github.com/l3a0/ithildin-runtime/issues/32) can pin the server's.
+3. Outbound UDP 123 and DNS, for the public server. Its address comes from a lookup nothing authenticates, so the rule that lets it out reaches any address. No rule pins the server's address, because AWS moves it, and a rule naming today's addresses would cut the VM off from the server once they move.
 4. A 300-second outage of either server, or of DNS for the public one, halts. Each halt is final for its decision, its exits included. Nobody has measured how often that happens, so shadow reports it first, on [#166](https://github.com/l3a0/ithildin-runtime/issues/166).
 5. At scale-out the first capture of a decision wins, so one VM's bad clock halts that decision for the deployment.
 6. A worker started just before a decision, with no answer by then, halts it for good.

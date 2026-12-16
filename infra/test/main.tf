@@ -54,14 +54,15 @@ module "bucket" {
 
   name = "ithildin-runtime-test"
 
-  allowed_principal_arns  = [local.test_role, local.apply_role, local.owner_role]
-  runtime_principal_arns  = [local.test_role]
-  settings_principal_arns = [local.apply_role, local.owner_role]
-  owner_principal_arns    = [local.owner_role]
-  switch_clearer_arns     = [local.owner_role]
-  stop_clearer_arns       = [local.owner_role]
-  off_switch_clearer_arns = [local.owner_role]
-  caps_writer_arns        = [local.owner_role]
+  allowed_principal_arns      = [local.test_role, local.apply_role, local.owner_role]
+  runtime_principal_arns      = [local.test_role]
+  settings_principal_arns     = [local.apply_role, local.owner_role]
+  owner_principal_arns        = [local.owner_role]
+  switch_clearer_arns         = [local.owner_role]
+  stop_clearer_arns           = [local.owner_role]
+  off_switch_clearer_arns     = [local.owner_role]
+  caps_writer_arns            = [local.owner_role]
+  promotion_pause_writer_arns = [local.owner_role]
 
   # The drift check reads the bucket's settings and no object. infra/test/bootstrap creates
   # its role.
