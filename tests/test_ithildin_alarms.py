@@ -196,6 +196,10 @@ NOT_FORM = "shadow1 2026-12-15T15:00:00Z an event not in the shipper's form"
         # Two lines with no cursor at one time both print.
         ([raw([1, 2])], [NOT_FORM]),
         (
+            [raw({"unit": 7, "message": "MONITORING a"})],
+            ["shadow1 2026-12-15T15:00:00Z no unit MONITORING a"],
+        ),
+        (
             [raw({"unit": None, "message": "MONITORING a"})],
             ["shadow1 2026-12-15T15:00:00Z no unit MONITORING a"],
         ),
@@ -485,6 +489,16 @@ def test_with_no_since_the_read_starts_a_day_and_the_margin_back(
     assert code == 0
     start = now - dt.timedelta(hours=24) - dt.timedelta(minutes=5)
     assert fakes["shadow1"].asked[0][0] == int(start.timestamp() * 1000)
+
+
+def test_with_no_account_it_reads_on_past_an_account_that_answered() -> None:
+    fakes = {
+        "shadow1": Fake([event(ALARM, 41)]),
+        "paper1": Fake([event(ALARM, 41)], group="/ithildin/paper/host"),
+    }
+    code, out, err = run(["alarm", "explain", "--since", "2026-12-15 15:00"], fakes)
+    paper = [line.replace("shadow", "paper") for line in (READING, SEEN, CLOSING)]
+    assert (code, out, err) == (0, [READING, SEEN, CLOSING, *paper], [])
 
 
 def test_a_refusal_after_an_unreached_account_still_ends_with_unreachable(
