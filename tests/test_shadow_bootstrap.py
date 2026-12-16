@@ -175,7 +175,7 @@ def stage(stage_name: str, name: str = "result") -> str:
     return obj(keys.output_key(DEPLOYMENT, RUN, AT, stage_name, name))
 
 
-PROCESSES = ("supervisor", *WORKERS)
+PROCESSES = ("supervisor", *WORKERS, "shipper")
 EVERY_ROLE = ("apply", "deploy", "vm", "image", "drift", *PROCESSES)
 
 
@@ -189,6 +189,10 @@ KEYED = "ithildin-shadow-vm-0123456789abcdef"
 
 def log_group(name: str) -> str:
     return f"arn:aws:logs:{REGION_ACCOUNT}:log-group:{name}:*"
+
+
+def stream(group: str, name: str = "ithildin-data@1.service/0a") -> str:
+    return f"arn:aws:logs:{REGION_ACCOUNT}:log-group:{group}:log-stream:{name}"
 
 
 def image(name: str = "ami-1") -> str:
@@ -553,7 +557,32 @@ ROWS = [
     ("image", "imagebuilder:GetComponent", imagebuilder(f"component/{KEYED}/1.0.0/1"), True),
     ("image", "imagebuilder:GetComponent", imagebuilder("component/other/1.0.0/1"), False),
     ("image", "ec2messages:GetMessages", "*", True),
-    ("image", "logs:PutLogEvents", log_group("/aws/imagebuilder/x"), True),
+    # It writes the build's log into the one group the bootstrap makes, and makes no group.
+    ("image", "logs:PutLogEvents", stream("/aws/imagebuilder/ithildin-shadow-vm"), True),
+    ("image", "logs:CreateLogStream", stream("/aws/imagebuilder/ithildin-shadow-vm"), True),
+    ("image", "logs:PutLogEvents", stream("/aws/imagebuilder/ithildin-shadow-vm-0a"), False),
+    ("image", "logs:CreateLogGroup", log_group("/aws/imagebuilder/ithildin-shadow-vm-0a"), False),
+    # The log shipper writes the host's lines into the host's group, and nothing more: it
+    # reads no line, removes none and changes no retention, and makes no group.
+    ("shipper", "logs:CreateLogStream", stream("/ithildin/shadow/host"), True),
+    ("shipper", "logs:PutLogEvents", stream("/ithildin/shadow/host"), True),
+    ("shipper", "logs:PutLogEvents", stream("/ithildin/shadow/drift"), False),
+    ("shipper", "logs:PutLogEvents", stream("/ithildin/paper/host"), False),
+    *[
+        ("shipper", action, resource, False)
+        for action, resource in (
+            ("logs:GetLogEvents", stream("/ithildin/shadow/host")),
+            ("logs:FilterLogEvents", log_group("/ithildin/shadow/host")),
+            ("logs:StartQuery", log_group("/ithildin/shadow/host")),
+            ("logs:DeleteLogStream", stream("/ithildin/shadow/host")),
+            ("logs:DeleteLogGroup", log_group("/ithildin/shadow/host")),
+            ("logs:PutRetentionPolicy", log_group("/ithildin/shadow/host")),
+            ("logs:CreateLogGroup", log_group("/ithildin/shadow/other")),
+            ("s3:GetObject", obj(keys.release_pin_key())),
+            ("s3:ListBucket", BUCKET),
+            ("sqs:ReceiveMessage", queue("data")),
+        )
+    ],
     *[
         ("image", action, resource, False)
         for action, resource in (
@@ -1097,7 +1126,10 @@ def test_the_bucket_names_what_the_release_names() -> None:
     assert _local(main, "name") == SHADOW.bucket
     found = re.findall(r"for c in \[([^\]]*)\]", main.read_text())
     assert len(found) == 1
-    assert sorted(re.findall(r'"([^"]+)"', found[0])) == sorted(PROCESSES)
+    # The log shipper writes log lines alone, so the bucket admits it to nothing.
+    assert sorted(re.findall(r'"([^"]+)"', found[0])) == sorted(
+        p for p in PROCESSES if p != "shipper"
+    )
 
 
 def test_the_session_ready_grants_name_the_namespace_the_supervisor_writes() -> None:
@@ -1131,7 +1163,15 @@ def test_each_role_holds_one_inline_policy_and_only_the_vm_change_credential_a_m
     # configuration is read as text. The module calls one module, the drift check's, whose
     # configuration is read beside it, so a role made there is held here too.
     read, own = _configuration(MODULE)
-    assert read == ["drift.tf", "main.tf", "outputs.tf", "promotion.tf", "roles.tf", "variables.tf"]
+    assert read == [
+        "drift.tf",
+        "logs.tf",
+        "main.tf",
+        "outputs.tf",
+        "promotion.tf",
+        "roles.tf",
+        "variables.tf",
+    ]
     assert re.findall(r'^module\s+"([^"]+)"\s+\{\n\s*source\s*=\s*"([^"]+)"', own, re.M) == [
         ("drift", "../drift")
     ]
@@ -1375,6 +1415,8 @@ def test_shadows_moved_blocks_carry_every_resource_it_held_into_the_module() -> 
         *(f"{kind}.{name}" for kind, name in _resources((MODULE / "promotion.tf").read_text())),
         # The state bucket's policy, which came with the drift check.
         *(f"{kind}.{name}" for kind, name in _resources((MODULE / "drift.tf").read_text())),
+        # The host's log group and the image build's, which came with the log store.
+        *(f"{kind}.{name}" for kind, name in _resources((MODULE / "logs.tf").read_text())),
     }
     counted = {"aws_iam_policy.apply_vm", "aws_iam_role.deploy", "aws_iam_role_policy.deploy"}
     _, module = _configuration(MODULE)

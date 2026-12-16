@@ -1,5 +1,5 @@
 """The VM's provisioning step: settings, credentials, pin, firewall, hook, install, clock, abandon,
-layer.
+layer, ship.
 
 The units under host/<environment>/systemd run each command as root on a VM in AWS,
 never on CI's one machine, whose units check writes its own stand-ins. Like
@@ -85,6 +85,24 @@ SHA-256, and installs them with item 6.
    it, and the VM waits for the hook's heartbeat as before.
 9. `layer --image <repository>` is CI's stand-in for `pin`: it installs the release's
    layer of the digest the pin file names, from that repository, as `pin` does.
+10. `ship --log-group /ithildin/<environment>/host --region <region>` is the log
+   shipper, which `ithildin-shipper.service` runs as its own user, never root, in the
+   `systemd-journal` group. It reads the whole host journal after its own cursor, kept
+   under /var/lib/ithildin/shipper so a reboot keeps it, and writes each line of a
+   platform unit, and journald's own lines, to the environment's log group in
+   CloudWatch Logs, under its own role's credential, which `credentials` writes as it
+   writes every process's. Each line goes to a stream named by the unit journald
+   recorded for it and the boot, and carries its journal cursor, so a reader tells a
+   line sent twice after a restart from a second line of the same text. A run shaped like
+   a credential is withheld from every line. The journal is the buffer, with the bounds
+   `JOURNAL_MAX_USE` and `JOURNAL_RETENTION`, and the lag has its own, `SHIP_LAG_BOUND`.
+   The shipper counts each line rotation removed before it was written, and each line
+   journald suppressed, and pages each, and pages once the journal's fill or the lag
+   passes `SHIP_WARN` of its bound. The lag runs from the oldest line read and not
+   written, or from the newest line the journal holds and the reader has not reached,
+   so a reader that stalls reads as behind. A pass that stops ends in systemd's
+   watchdog's kill and a restart, which pages as any unit's failure does. Told to stop, it
+   drains what the journal holds for `DRAIN_SECONDS`, up to a call's worth, before it ends.
 
 Nothing it prints names a credential, an account or an address other than a time
 server's, so no AWS answer's message is printed, only its code. Each failure ends with 1
@@ -106,10 +124,12 @@ import hmac
 import json
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 import urllib.error
@@ -157,6 +177,9 @@ ADVISORY = dt.timedelta(minutes=15)
 
 # The processes that call no AWS service, and so get no role and no credential file.
 NO_ROLE = frozenset({"forwarder"})
+# The processes that run no container, and so read no settings file: runtime/units.py's
+# HOST_USERS. The log shipper takes its group and region on its command line.
+NO_SETTINGS = frozenset({"shipper"})
 
 # How often a call to AWS or the registry is tried, and how long between tries.
 TRIES = 3
@@ -718,6 +741,8 @@ def write_settings(
         toml({"environment": machine.environment, "push_topic": str(host / "push_topic")}),
     )
     for component, uid in users.items():
+        if component in NO_SETTINGS:
+            continue
         own = root / "own" / component
         if component in ("forwarder", "monitoring"):
             write_file(own / "push_topic", topic + "\n", uid=uid)
@@ -1417,6 +1442,10 @@ def install(host: Path, environment: str, root: Path = Path("/"), runner: Run = 
             (units / kind / "ithildin.conf").read_bytes(),
             0o644,
         )
+    # journald's bounds, AWS's alone, since the journal is the log shipper's buffer there.
+    journald = units / "journald.conf.d" / "ithildin.conf"
+    if journald.exists():
+        listing[root / "etc/systemd/journald.conf.d/ithildin.conf"] = (journald.read_bytes(), 0o644)
     lib = root / "usr/lib/ithildin"
     for script in ("ithildin_host.py", "ithildin_provision.py"):
         listing[lib / script] = ((host / script).read_bytes(), 0o755)
@@ -1439,12 +1468,13 @@ def install(host: Path, environment: str, root: Path = Path("/"), runner: Run = 
         ["systemd-tmpfiles", "--create", str(root / "etc/tmpfiles.d/ithildin.conf")],
     ]
     journal = root / "var/log/journal"
-    if not journal.is_dir():
+    made = not journal.is_dir()
+    if made:
         journal.mkdir(parents=True)
-        steps += [
-            ["systemd-tmpfiles", "--create", "--prefix", "/var/log/journal"],
-            ["systemctl", "restart", "systemd-journald"],
-        ]
+        steps += [["systemd-tmpfiles", "--create", "--prefix", "/var/log/journal"]]
+    if made or journald.exists():
+        # journald reads its settings only as it starts.
+        steps += [["systemctl", "restart", "systemd-journald"]]
     steps += [["journalctl", "--flush"], ["systemctl", "daemon-reload"]]
     for step in steps:
         done = runner(step, None, 120)
@@ -1523,6 +1553,745 @@ def keep_time(
     )
 
 
+# -- 10. ship ---------------------------------------------------------------------------
+
+# The host's journal is the buffer between each unit and the log store, and these are its
+# bounds, which runtime/units.py writes into journald's settings and tests/test_shipper.py
+# holds equal. It keeps seven days, past `SETTLED_AFTER` in monitoring/ping.py, the six days
+# of refused pages a person reads before a VM is replaced. The lag has a bound of its own, one
+# day, so a store that stops taking lines pages within a day, not within a week. Past
+# `SHIP_WARN` of the size or of the lag's bound, the shipper pages.
+JOURNAL_MAX_USE = 2 * 1024**3
+JOURNAL_RETENTION = dt.timedelta(days=7)
+SHIP_LAG_BOUND = dt.timedelta(days=1)
+SHIP_WARN = 0.75
+# The lines a second the host's journal takes, every entry counted, over one report's minute,
+# at which planning a shipper of another shape starts, under docs/design.md's rule on log
+# lines. It is read from the journal's sequence numbers, so a catch-up after an outage does
+# not reach it.
+SHIP_PLAN_RATE = 1_000.0
+# The first command a page of the shipper's names: its own lines, which say why it is behind.
+SHIP_FIRST = "journalctl -u ithildin-shipper.service"
+JOURNAL_FOLDER = Path("/var/log/journal")
+# The shipper's cursor outlives a reboot, so lines a reboot cut off are still shipped.
+SHIP_STATE = Path("/var/lib/ithildin/shipper")
+SHIP_CREDENTIAL = RUN / "own" / "shipper" / "credentials"
+# The units whose lines are shipped: the platform's own, by the unit journald records for
+# each line, and journald's own lines, which say what it suppressed.
+SHIPPED_UNIT = re.compile(r"ithildin-[A-Za-z0-9_.@:-]+\.(?:service|timer|path|target)")
+JOURNALD_UNIT = "systemd-journald.service"
+SUPPRESSED = re.compile(r"Suppressed (\d+) messages from (\S+)")
+# What one PutLogEvents call takes: 10,000 events and 1,048,576 bytes, each event counted
+# as its message's bytes and 26 more, and an event of at most 262,144 bytes, kept short of.
+BATCH_EVENTS = 10_000
+BATCH_BYTES = 1_000_000
+EVENT_BYTES = 200_000
+# How long the shipper gathers lines before it writes them, and how often it reports.
+SHIP_EVERY = 5.0
+REPORT_EVERY = 60.0
+# The longest one pass spends writing before it keeps what is left for the next pass, so a
+# store that answers slowly cannot hold a pass past systemd's watchdog.
+FLUSH_BUDGET = 30.0
+# How long a shipper told to stop keeps reading what the journal holds, up to a call's worth,
+# before it writes them once. A clean shutdown loses the lines past that.
+DRAIN_SECONDS = 20.0
+# The lines read and not yet written, past which the reader waits, so a store that does not
+# answer leaves the rest in the journal rather than in memory.
+SHIP_QUEUE = BATCH_EVENTS
+# A run of 16 or more characters from base64's and base64url's alphabets, with the `-` and
+# `%` of a key written in groups or a percent-escaped secret and the `\` of JSON's escaped
+# slash, that holds a capital and a digit once the platform's own UTC times are set aside, or
+# that holds a part of 40 or more between `=` signs with both cases: the shape of an AWS key
+# id, an AWS secret key, which one time in about 780 holds no digit, a session token and a
+# broker's key or secret.
+# A token's dotted parts are each such a run. A hex digest as Python and AWS write one, a
+# boot id, a unit's name, a word, a dotted name such as `urllib3.exceptions.MaxRetryError`,
+# and a decision time, an order id or a store key the platform writes pass. A shorter
+# credential with no capital or no digit passes too, which is the price of withholding by
+# shape.
+SECRET_SHAPED = re.compile(r"[A-Za-z0-9+/=_%\\-]{16,}")
+SECRET_LONG = 40
+# The compact UTC times core/keys.py writes, to the second or the microsecond, or to the hour.
+PLATFORM_TIME = re.compile(r"\d{8}T\d{2}(?:\d{4}(?:\d{6})?)?Z")
+WITHHELD = "[withheld: shaped like a credential]"
+# Each alarm line the shipper writes, in runtime/alarms.py's form, which the forwarder pages.
+# tests/test_shipper.py holds each equal to that module's kind.
+ALARM_FORMAT = 1
+SHIP_SECTION = "Alarms on operations"
+SHIP_ROWS = {
+    "shipper.behind": "The log buffer's fill or the shipping lag passes 75% of its bound",
+    "shipper.suppressed": "The host's journal suppressed lines of a runtime unit",
+    "shipper.load": (
+        "The host's journal takes log lines at the rate where planning another log shipper starts"
+    ),
+}
+
+
+class ShipEnded(Failed):
+    """The journal reader stopped, or gave an entry that is not one."""
+
+
+@dataclass(frozen=True)
+class JournalLine:
+    """One entry of the host's journal, as much of it as the shipper reads."""
+
+    cursor: str
+    unit: str | None
+    message: str
+    at: dt.datetime
+    boot: str
+    priority: str
+
+
+def journal_line(record: object) -> JournalLine:
+    """An entry from one object of `journalctl --output=json`, or `ShipEnded`."""
+    if not isinstance(record, dict) or not isinstance(record.get("__CURSOR"), str):
+        raise ShipEnded("the journal gave an entry with no cursor")
+    message = record.get("MESSAGE")
+    if isinstance(message, list):
+        # journalctl gives a message that is not UTF-8 as its bytes.
+        try:
+            message = bytes(message).decode(errors="replace")
+        except (TypeError, ValueError):
+            message = None
+    try:
+        at = dt.datetime.fromtimestamp(int(record["__REALTIME_TIMESTAMP"]) / 1_000_000, dt.UTC)
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
+        raise ShipEnded("the journal gave an entry with no time") from None
+    unit = record.get("_SYSTEMD_UNIT")
+    boot = record.get("_BOOT_ID")
+    priority = record.get("PRIORITY")
+    return JournalLine(
+        record["__CURSOR"],
+        unit if isinstance(unit, str) else None,
+        message if isinstance(message, str) else "",
+        at,
+        boot if isinstance(boot, str) and re.fullmatch(r"[0-9a-f]{32}", boot) else "unknown",
+        priority if isinstance(priority, str) else "",
+    )
+
+
+def seqnum(cursor: str) -> tuple[str, int] | None:
+    """The journal's sequence: its id and this entry's number in it, from a cursor."""
+    fields = dict(part.split("=", 1) for part in cursor.split(";") if "=" in part)
+    try:
+        return fields["s"], int(fields["i"], 16)
+    except (KeyError, ValueError):
+        return None
+
+
+def rotated_past(previous: str | None, cursor: str) -> int | None:
+    """How many entries journald removed between two the shipper read one after the other.
+
+    The shipper reads every entry, of every unit, so two it reads in a row are numbered one
+    apart in the journal's sequence unless rotation removed what lay between. `None` where
+    the two are of different sequences, whose gap cannot be counted.
+    """
+    if previous is None:
+        return 0
+    before, after = seqnum(previous), seqnum(cursor)
+    if before is None or after is None or before[0] != after[0]:
+        return None
+    return max(after[1] - before[1] - 1, 0)
+
+
+def _secret_shaped(word: str) -> bool:
+    rest = PLATFORM_TIME.sub("", word)
+    upper = any(c.isupper() for c in rest)
+    if upper and any(c.isdigit() for c in rest):
+        return True
+    # Each part between `=` signs is judged alone, so a store key's `name=value` parts under
+    # 40 characters pass and a key written as `NAME=value` is still withheld.
+    return any(
+        len(part) >= SECRET_LONG
+        and any(c.isupper() for c in part)
+        and any(c.islower() for c in part)
+        for part in rest.split("=")
+    )
+
+
+def withhold_secrets(text: str) -> str:
+    """`text` with each run shaped like a credential replaced by `WITHHELD`."""
+    return SECRET_SHAPED.sub(
+        lambda found: WITHHELD if _secret_shaped(found.group()) else found.group(), text
+    )
+
+
+def stream_of(line: JournalLine) -> str:
+    """The stream a line is filed under: the unit journald recorded for it, then its boot.
+
+    No process names its own unit, and a VM's boot keeps two VMs, and two boots of one VM,
+    apart. CloudWatch Logs refuses a `:` or a `*` in a stream's name.
+    """
+    unit = (line.unit or "none").replace(":", "_").replace("*", "_")
+    return f"{unit}/{line.boot}"
+
+
+def ship_event(line: JournalLine) -> dict[str, object]:
+    """One line as CloudWatch Logs takes it, with its cursor, so a reader tells a repeat."""
+    message = withhold_secrets(line.message)
+    if len(message.encode()) > EVENT_BYTES:
+        message = message.encode()[:EVENT_BYTES].decode(errors="ignore") + " [cut short]"
+    body = {
+        "cursor": line.cursor,
+        "unit": line.unit,
+        "priority": line.priority,
+        "message": message,
+    }
+    return {
+        "timestamp": int(line.at.timestamp() * 1000),
+        "message": json.dumps(body, ensure_ascii=False, sort_keys=True),
+    }
+
+
+def shipped(line: JournalLine) -> bool:
+    """Whether a line goes to the store: a platform unit's, or journald's own."""
+    return line.unit == JOURNALD_UNIT or bool(line.unit and SHIPPED_UNIT.fullmatch(line.unit))
+
+
+def alarm_line(cause: str, reason: str) -> str:
+    """The journal line of one of the shipper's alarms, as runtime/alarms.py's kind writes it."""
+    kind = cause.split(":", 1)[0]
+    body = {
+        "format": ALARM_FORMAT,
+        "cause": cause,
+        "reason": " ".join(reason.split()),
+        "section": SHIP_SECTION,
+        "row": SHIP_ROWS[kind],
+        "first": SHIP_FIRST,
+        "clears": "nobody needed",
+    }
+    return f"ALARM shipper {json.dumps(body, ensure_ascii=False)}"
+
+
+def read_credential(path: Path, now: dt.datetime) -> Credential:
+    """The `[default]` credential `credentials` wrote for the shipper, or `Failed`."""
+    import configparser
+
+    parser = configparser.ConfigParser(interpolation=None)
+    try:
+        parser.read_string(path.read_text())
+        found = parser["default"]
+        return Credential(
+            found["aws_access_key_id"],
+            found["aws_secret_access_key"],
+            found["aws_session_token"],
+            now + SESSION,
+        )
+    except (OSError, UnicodeDecodeError, configparser.Error, KeyError):
+        raise Failed(f"the shipper's credential file {path} cannot be read") from None
+
+
+def journal_usage(folder: Path = JOURNAL_FOLDER) -> int:
+    """The bytes the journal's files take, which journald holds under `JOURNAL_MAX_USE`.
+
+    A folder that is missing or cannot be read, or that holds no journal file, raises
+    `OSError`, so the report reads the fill as full and never as empty. A file rotation
+    removed between the listing and its size is skipped, since journald freed it.
+    """
+
+    def unread(error: OSError) -> None:
+        raise error
+
+    used = 0
+    found = False
+    for here, _, names in os.walk(folder, onerror=unread):
+        for name in names:
+            if name.endswith((".journal", ".journal~")):
+                try:
+                    used += os.stat(os.path.join(here, name)).st_size
+                except FileNotFoundError:
+                    continue
+                found = True
+    if not found:
+        raise FileNotFoundError(f"no journal file under {folder}")
+    return used
+
+
+def journal_newest(command: tuple[str, ...] = ("journalctl",)) -> JournalLine | None:
+    """The newest entry the host's journal holds, `None` where it holds none, or `OSError`."""
+    try:
+        done = subprocess.run(
+            [*command, "--output=json", "--lines=1", "--no-pager", "--quiet"],
+            capture_output=True,
+            timeout=TIMEOUT,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise OSError("journalctl did not answer for the newest entry") from None
+    if done.returncode != 0:
+        raise OSError(f"journalctl ended with exit code {done.returncode}")
+    text = done.stdout.strip()
+    if not text:
+        return None
+    try:
+        return journal_line(json.loads(text.splitlines()[-1]))
+    except (ValueError, ShipEnded):
+        raise OSError("journalctl gave a newest entry that cannot be read") from None
+
+
+class Logs:
+    """CloudWatch Logs' two calls the shipper makes, under its own role's credential."""
+
+    def __init__(self, aws: Aws, group: str) -> None:
+        self.aws = aws
+        self.group = group
+        self.made: set[str] = set()
+
+    def _call(self, action: str, body: Mapping[str, object]) -> tuple[int, bytes]:
+        return self.aws.call(
+            "logs",
+            f"https://logs.{self.aws.region}.amazonaws.com/",
+            method="POST",
+            body=json.dumps(body).encode(),
+            **{
+                "Content-Type": "application/x-amz-json-1.1",
+                "X-Amz-Target": f"Logs_20140328.{action}",
+            },
+        )
+
+    def make_stream(self, stream: str) -> None:
+        status, body = self._call(
+            "CreateLogStream", {"logGroupName": self.group, "logStreamName": stream}
+        )
+        if status != 200 and _code(body) != "ResourceAlreadyExistsException":
+            raise Failed(f"logs refused CreateLogStream with {status} {_code(body)}")
+        self.made.add(stream)
+
+    def put(self, stream: str, events: list[dict[str, object]]) -> int:
+        """Write one stream's events, making the stream where it is new, and return how
+        many the store refused as too old or too new."""
+        if stream not in self.made:
+            self.make_stream(stream)
+        body = {"logGroupName": self.group, "logStreamName": stream, "logEvents": events}
+        status, answer = self._call("PutLogEvents", body)
+        if status == 400 and _code(answer) == "ResourceNotFoundException":
+            self.made.discard(stream)
+            self.make_stream(stream)
+            status, answer = self._call("PutLogEvents", body)
+        if status != 200:
+            raise Failed(f"logs refused PutLogEvents with {status} {_code(answer)}")
+        return refused_events(answer, len(events))
+
+
+def refused_events(answer: bytes, count: int) -> int:
+    """How many of `count` events PutLogEvents' answer says it refused."""
+    try:
+        info = json.loads(answer or b"{}").get("rejectedLogEventsInfo") or {}
+    except (ValueError, AttributeError):
+        return 0
+    refused: set[int] = set()
+    new = info.get("tooNewLogEventStartIndex")
+    if isinstance(new, int):
+        refused |= set(range(new, count))
+    for key in ("tooOldLogEventEndIndex", "expiredLogEventEndIndex"):
+        end = info.get(key)
+        if isinstance(end, int):
+            refused |= set(range(0, min(end + 1, count)))
+    return len(refused)
+
+
+def _size(event: Mapping[str, object]) -> int:
+    return len(str(event["message"]).encode()) + 26
+
+
+def held_streams(lines: list[JournalLine]) -> dict[str, list[JournalLine]]:
+    """Each stream's lines in the order of their time, which PutLogEvents asks for."""
+    streams: dict[str, list[JournalLine]] = {}
+    for line in lines:
+        streams.setdefault(stream_of(line), []).append(line)
+    for held in streams.values():
+        held.sort(key=lambda line: line.at)
+    return streams
+
+
+def parts(held: list[JournalLine]) -> list[list[JournalLine]]:
+    """`held` cut into PutLogEvents calls, each within `BATCH_EVENTS` and `BATCH_BYTES`."""
+    cut: list[list[JournalLine]] = [[]]
+    size = 0
+    for line in held:
+        grows = _size(ship_event(line))
+        if cut[-1] and (size + grows > BATCH_BYTES or len(cut[-1]) >= BATCH_EVENTS):
+            cut.append([])
+            size = 0
+        cut[-1].append(line)
+        size += grows
+    return cut if cut[-1] else []
+
+
+@dataclass
+class ShipCounts:
+    """What the shipper counted since it started, which its report gives."""
+
+    shipped: int = 0
+    rotated: int = 0
+    unmeasured: int = 0
+    suppressed: int = 0
+    refused: int = 0
+
+
+def sd_notify(state: bytes, environ: Mapping[str, str] = os.environ) -> None:
+    """Tell systemd `state` through `$NOTIFY_SOCKET`, where the unit gave one."""
+    import socket
+
+    where = environ.get("NOTIFY_SOCKET", "")
+    if not where:
+        return
+    if where.startswith("@"):
+        where = "\0" + where[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        sock.connect(where)
+        sock.sendall(state)
+
+
+class Shipper:
+    """Reads the host's journal after its own cursor and writes the platform's lines to the
+    environment's log group, at least once each.
+
+    One pass of `step` takes what the reader has read, up to a batch, writes it, saves the
+    cursor once nothing read is unwritten, reports, and tells systemd's watchdog it is
+    alive. So a shipper whose pass stops ends in the watchdog's kill and a restart, which
+    pages, and a store that refuses keeps the lines unwritten, the cursor where it was, and the
+    lag growing until it pages, with the store's last refusal in the page.
+    """
+
+    def __init__(
+        self,
+        *,
+        write: Callable[[str, list[dict[str, object]]], int],
+        state: Path = SHIP_STATE,
+        usage: Callable[[], int] = journal_usage,
+        newest: Callable[[], JournalLine | None] = journal_newest,
+        clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
+        tell: Callable[[str], None] = say,
+        notify: Callable[[bytes], None] = sd_notify,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self._write = write
+        self._cursor_file = state / "cursor"
+        self._usage = usage
+        self._newest = newest
+        self._clock = clock
+        self._tell = tell
+        self._notify = notify
+        self._monotonic = monotonic
+        self.counts = ShipCounts()
+        self.pending: list[JournalLine] = []
+        self._last_read: str | None = self.cursor()
+        self._last_at: dt.datetime | None = None
+        self._saved = self._last_read
+        self._started = clock()
+        self._reported: float | None = None
+        self._shipped_then = 0
+        self._ticked = monotonic()
+        self._written_then: tuple[str, int] | None = None
+        self.refusal: str | None = None
+
+    def cursor(self) -> str | None:
+        try:
+            text = self._cursor_file.read_text().strip()
+        except FileNotFoundError:
+            return None
+        return text or None
+
+    def _save(self, cursor: str) -> None:
+        part = self._cursor_file.with_name(".cursor.part")
+        part.unlink(missing_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        with open(part, "w", opener=lambda p, _: os.open(p, flags, 0o600)) as file:
+            file.write(cursor)
+        os.replace(part, self._cursor_file)
+        self._saved = cursor
+
+    def take(self, line: JournalLine) -> None:
+        """Count what a line says of drops, and hold it for the store where it is shipped."""
+        gap = rotated_past(self._last_read, line.cursor)
+        if gap is None:
+            self.counts.unmeasured += 1
+            self._tell(
+                alarm_line(
+                    "shipper.behind:unmeasured",
+                    "the journal's sequence changed between two lines the shipper read, as "
+                    "it does when journald's files were removed or replaced, so how many "
+                    "lines the log store lacks cannot be counted. Read the host's journal "
+                    f"before {line.at:%Y-%m-%dT%H:%M:%S}Z",
+                )
+            )
+        elif gap:
+            self.counts.rotated += gap
+            self._tell(
+                alarm_line(
+                    "shipper.behind:rotated",
+                    f"journald's rotation removed {gap} lines before the shipper wrote them "
+                    "to the log store, so the store lacks them. Read the host's journal "
+                    f"before {line.at:%Y-%m-%dT%H:%M:%S}Z",
+                )
+            )
+        self._last_read = line.cursor
+        self._last_at = line.at
+        if line.unit == JOURNALD_UNIT:
+            found = SUPPRESSED.fullmatch(line.message.strip())
+            if found and SHIPPED_UNIT.fullmatch(found.group(2)):
+                count, unit = int(found.group(1)), found.group(2)
+                self.counts.suppressed += count
+                self._tell(
+                    alarm_line(
+                        f"shipper.suppressed:{unit}",
+                        f"journald's limit on lines a unit writes dropped {count} lines of "
+                        f"{unit} at {line.at:%Y-%m-%dT%H:%M:%S}Z. Neither the host's journal "
+                        "nor the log store holds them, and an alarm line among them never "
+                        "paged",
+                    )
+                )
+        if shipped(line):
+            self.pending.append(line)
+
+    def room(self) -> bool:
+        """Whether another line fits the next batch."""
+        return len(self.pending) < BATCH_EVENTS
+
+    def flush(self) -> bool:
+        """Write what is held, stream by stream, and save the cursor once all is written.
+
+        Stops at the first stream the store refuses, keeping it and every later one, so
+        one pass never waits on more than one refusal, and once `FLUSH_BUDGET` has passed,
+        keeping what is left for the next pass. True where all was written.
+        """
+        began = self._monotonic()
+        for stream, held in held_streams(self.pending).items():
+            for part in parts(held):
+                if self._monotonic() - began >= FLUSH_BUDGET:
+                    return False
+                try:
+                    self.counts.refused += self._write(stream, [ship_event(x) for x in part])
+                except Failed as error:
+                    self.refusal = error.args[0]
+                    self._tell(f"no line written to the log store: {self.refusal}")
+                    return False
+                self.refusal = None
+                self.counts.shipped += len(part)
+                written = {id(line) for line in part}
+                self.pending = [line for line in self.pending if id(line) not in written]
+        if self._last_read is not None and self._last_read != self._saved:
+            self._save(self._last_read)
+        return True
+
+    def lag(self, now: dt.datetime) -> dt.timedelta:
+        """How long the oldest line read and not yet written has waited."""
+        if not self.pending:
+            return dt.timedelta(0)
+        return max(now - min(line.at for line in self.pending), dt.timedelta(0))
+
+    def unread(self, now: dt.datetime) -> dt.timedelta:
+        """How far the reader is behind the newest line the journal holds, or `OSError`.
+
+        Nothing read yet counts from the shipper's start, so a reader that never reads
+        reads as behind too.
+        """
+        return self._unread(now, self._newest())
+
+    def _unread(self, now: dt.datetime, newest: JournalLine | None) -> dt.timedelta:
+        if newest is None or newest.cursor == self._last_read:
+            return dt.timedelta(0)
+        if self._last_read is not None:
+            before, after = seqnum(self._last_read), seqnum(newest.cursor)
+            if before and after and before[0] == after[0] and after[1] <= before[1]:
+                return dt.timedelta(0)
+        since = self._last_at if self._last_at is not None else self._started
+        return max(newest.at - since, dt.timedelta(0))
+
+    def report(self) -> None:
+        """Say the fill, the lag, the rates and the counts, and page past `SHIP_WARN` and at
+        `SHIP_PLAN_RATE`.
+
+        The fill is read from the journal's files and the reader's place from the
+        journal's newest entry, so a reading that fails reads as full, never as empty. The
+        entries the journal took each second come from the journal's sequence numbers, so a
+        shipper slower than the units still sees their rate.
+        """
+        now = self._clock()
+        tick = self._monotonic()
+        seconds = tick - self._ticked
+        try:
+            fill = self._usage() / JOURNAL_MAX_USE
+        except OSError:
+            fill = 1.0
+        newest: JournalLine | None = None
+        try:
+            newest = self._newest()
+            behind = max(self.lag(now), self._unread(now, newest))
+            lag = behind / SHIP_LAG_BOUND
+        except OSError:
+            lag = 1.0
+        counts = self.counts
+        rate = (counts.shipped - self._shipped_then) / seconds if seconds > 0 else 0.0
+        place = seqnum(newest.cursor) if newest is not None else None
+        then = self._written_then
+        written = (
+            (place[1] - then[1]) / seconds
+            if place and then and place[0] == then[0] and seconds > 0
+            else None
+        )
+        measured = "not measured" if written is None else f"{written:.1f}"
+        self._tell(
+            f"fill {fill:.0%} of the journal's {JOURNAL_MAX_USE // 1024**3} GiB, lag "
+            f"{lag:.0%} of its {SHIP_LAG_BOUND.days} day, {measured} lines a second "
+            f"written to the journal, {rate:.1f} lines a second shipped, "
+            f"{counts.shipped} lines shipped, {counts.rotated} removed by rotation unshipped, "
+            f"{counts.unmeasured} gaps not counted, {counts.suppressed} suppressed, "
+            f"{counts.refused} refused by the store"
+        )
+        if fill >= SHIP_WARN or lag >= SHIP_WARN:
+            why = f" The store's last refusal: {self.refusal}." if self.refusal else ""
+            self._tell(
+                alarm_line(
+                    "shipper.behind",
+                    f"the host's journal holds {fill:.0%} of its size bound and the log "
+                    f"store is {lag:.0%} of its one-day bound behind the journal.{why} At "
+                    "100% of the size bound journald removes lines the store lacks",
+                )
+            )
+        if written is not None and written >= SHIP_PLAN_RATE:
+            self._tell(
+                alarm_line(
+                    "shipper.load",
+                    f"the host's journal took {written:.0f} lines a second over "
+                    f"the last minute, past the {SHIP_PLAN_RATE:.0f} at which planning a "
+                    f"shipper of another shape starts. The shipper wrote {rate:.0f} a second "
+                    "to the log store in the same time",
+                )
+            )
+        self._reported = tick
+        self._ticked = tick
+        self._shipped_then = counts.shipped
+        self._written_then = place
+
+    def step(self, lines: Callable[[float], JournalLine | None]) -> None:
+        """One pass: take lines for up to `SHIP_EVERY` seconds, write, report, beat.
+
+        `lines` waits up to the seconds given for the next line read, and gives `None`
+        where none came.
+        """
+        started = self._monotonic()
+        while self.room():
+            left = SHIP_EVERY - (self._monotonic() - started)
+            if left <= 0:
+                break
+            line = lines(left)
+            if line is None:
+                break
+            self.take(line)
+        self.flush()
+        if self._reported is None or self._monotonic() - self._reported >= REPORT_EVERY:
+            self.report()
+        self._notify(b"WATCHDOG=1")
+
+    def drain(self, lines: Callable[[float], JournalLine | None]) -> None:
+        """Take what the journal holds for up to `DRAIN_SECONDS`, until a second passes with
+        no line, the reader ends or a call's worth is held, and write it once. A reader that
+        ends here is the stop's own end, as when its `journalctl` was told to stop too, so it
+        raises nothing."""
+        started = self._monotonic()
+        while True:
+            left = DRAIN_SECONDS - (self._monotonic() - started)
+            if left <= 0:
+                break
+            try:
+                line = lines(min(left, 1.0))
+            except ShipEnded:
+                break
+            if line is None:
+                break
+            self.take(line)
+            if not self.room():
+                break
+        self.flush()
+
+
+def journal_reader(after: str | None, command: tuple[str, ...] = ("journalctl",)):
+    """Start reading the whole journal after `after`, and give a function that waits up to
+    the seconds given for the next line, `None` where none came, and raises `ShipEnded`
+    once the reader has stopped."""
+    import queue
+
+    lines: queue.Queue[JournalLine | ShipEnded] = queue.Queue(maxsize=SHIP_QUEUE)
+    args = [*command, "--output=json", "--follow", "--no-tail", "--no-pager"]
+    if after is not None:
+        args.append(f"--after-cursor={after}")
+
+    def read() -> None:
+        try:
+            with subprocess.Popen(args, stdout=subprocess.PIPE) as reader:
+                assert reader.stdout is not None
+                for raw in reader.stdout:
+                    try:
+                        record = json.loads(raw)
+                    except ValueError:
+                        raise ShipEnded("journalctl gave a line that is not JSON") from None
+                    lines.put(journal_line(record))
+                code = reader.wait()
+            raise ShipEnded(f"journalctl ended with exit code {code}")
+        except ShipEnded as ended:
+            lines.put(ended)
+        except Exception as error:  # noqa: BLE001 - the main thread ends on any fault
+            lines.put(ShipEnded(f"the journal's reader failed: {type(error).__name__}"))
+
+    threading.Thread(target=read, name="shipper-read", daemon=True).start()
+
+    def next_line(wait: float) -> JournalLine | None:
+        try:
+            got = lines.get(timeout=wait)
+        except queue.Empty:
+            return None
+        if isinstance(got, ShipEnded):
+            raise got
+        return got
+
+    return next_line
+
+
+def ship_writer(
+    logs: Logs,
+    credential: Path = SHIP_CREDENTIAL,
+    clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
+) -> Callable[[str, list[dict[str, object]]], int]:
+    """A writer that reads the shipper's credential file again before each write, since
+    `credentials` replaces it well inside each credential's hour."""
+
+    def write(stream: str, events: list[dict[str, object]]) -> int:
+        logs.aws.credential = read_credential(credential, clock())
+        return logs.put(stream, events)
+
+    return write
+
+
+def ship(
+    group: str,
+    region: str,
+    opener: Open = open_url,
+    reader: Callable[[str | None], Callable[[float], JournalLine | None]] | None = None,
+    stopping: threading.Event | None = None,
+) -> None:
+    """Ship the journal to `group` until told to stop, which drains up to a call's worth
+    and returns, or until the reader ends, which raises `ShipEnded` and ends the process
+    with 1, so its unit pages."""
+    if not re.fullmatch(r"/ithildin/[a-z0-9-]{1,20}/host", group):
+        raise Failed("ship takes --log-group, the environment's log group /ithildin/<name>/host")
+    if not re.fullmatch(r"[a-z]{2}-[a-z]+-[0-9]", region):
+        raise Failed("ship takes --region, the environment's region")
+    logs = Logs(Aws(region, Credential("", "", "", dt.datetime.now(dt.UTC)), opener=opener), group)
+    shipper = Shipper(write=ship_writer(logs, SHIP_CREDENTIAL), state=SHIP_STATE)
+    lines = (reader or journal_reader)(shipper.cursor())
+    if stopping is None:
+        stopping = threading.Event()
+        signal.signal(signal.SIGTERM, lambda number, frame: stopping.set())
+    sd_notify(b"READY=1")
+    while not stopping.is_set():
+        shipper.step(lines)
+    sd_notify(b"STOPPING=1")
+    shipper.drain(lines)
+
+
 # -- the commands -----------------------------------------------------------------------
 
 
@@ -1547,6 +2316,7 @@ def main(
             "clock",
             "abandon",
             "layer",
+            "ship",
         ),
     )
     parser.add_argument("host", nargs="?", type=Path, help="install: the folder holding host/")
@@ -1554,6 +2324,8 @@ def main(
     parser.add_argument("--group", help="abandon: the Auto Scaling group")
     parser.add_argument("--hook", help="abandon: the group's launch hook")
     parser.add_argument("--image", help="layer: the repository the pinned digest is pulled from")
+    parser.add_argument("--log-group", help="ship: the environment's log group")
+    parser.add_argument("--region", help="ship: the environment's region")
     args = parser.parse_args(argv)
     command = args.command
     try:
@@ -1561,6 +2333,9 @@ def main(
             if args.host is None or args.environment is None:
                 raise Failed("install takes the host folder and the environment")
             install(args.host, args.environment, runner=runner)
+            return 0
+        if command == "ship":
+            ship(args.log_group or "", args.region or "", opener)
             return 0
         if command == "firewall":
             write_firewall(runner)

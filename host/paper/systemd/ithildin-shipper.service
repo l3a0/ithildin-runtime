@@ -1,0 +1,35 @@
+[Unit]
+Description=ithildin: ship the platform's journal lines to the environment's log group
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+Wants=network-online.target
+After=network-online.target systemd-journald.service ithildin-credentials.service
+OnFailure=ithildin-alarm@%n.service
+StartLimitIntervalSec=1d
+StartLimitBurst=4
+ConditionPathExists=!/var/lib/ithildin/shipper.stop
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=300s
+TimeoutAbortSec=10s
+TimeoutStopSec=600s
+KillMode=mixed
+Restart=always
+RestartSec=30s
+User=ithildin-shipper
+Group=ithildin-shipper
+SupplementaryGroups=systemd-journal
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/ithildin/shipper
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CPUWeight=20
+MemoryMax=1G
+ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py ship --log-group /ithildin/paper/host --region us-east-1
+
+[Install]
+WantedBy=multi-user.target

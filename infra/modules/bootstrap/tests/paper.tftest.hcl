@@ -210,7 +210,7 @@ run "the_vm_role_is_ec2s_and_each_process_trusts_only_the_vm_role" {
         Principal = { AWS = "arn:aws:iam::000000000000:role/ithildin-paper-vm" }
         Action    = "sts:AssumeRole"
       }]
-    ]) && length(aws_iam_role.process) == 8
+    ]) && length(aws_iam_role.process) == 9
     error_message = "A paper process's role is not trusted by the VM's role alone, by its exact ARN, for sessions of an hour."
   }
 }
@@ -513,7 +513,7 @@ run "only_the_vm_change_role_holds_a_managed_policy" {
   }
 
   assert {
-    condition     = jsonencode(sort(keys(aws_iam_role_policies_exclusive.each))) == jsonencode(sort(["apply", "vm", "image", "vm-change", "alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "supervisor", "promotion", "promotion-route"]))
+    condition     = jsonencode(sort(keys(aws_iam_role_policies_exclusive.each))) == jsonencode(sort(["apply", "vm", "image", "vm-change", "alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "shipper", "supervisor", "promotion", "promotion-route"]))
     error_message = "A paper role is missing from the exclusive list of inline policies, or a deploy role is on it."
   }
 
@@ -527,7 +527,7 @@ run "only_the_vm_change_role_holds_a_managed_policy" {
   assert {
     condition = alltrue([for k, v in aws_iam_role_policy_attachments_exclusive.each :
       v.role_name == "ithildin-paper-${k}" && length(v.policy_arns) == (k == "vm-change" ? 1 : 0)
-    ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 14
+    ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 15
     error_message = "A paper role other than the VM change role may hold an attached managed policy, or the VM change role holds more or fewer than one."
   }
 
