@@ -20,10 +20,13 @@ waited. It stops at the first of these that leaves it nothing to do, and otherwi
    newest of those runs where the job ran, and the job waits where it ran its
    `Wait for the next window` step in that run's latest attempt. Where none waits, it re-runs
    shadow's deploy as the paragraph below says, and ends.
-3. **No job waited while the timers had the window open.** Where a waiting job's own window
-   check ran while the host's timers count the window open, the session records and the timers
-   disagree, so starting it again would only wait again. The run names the job and fails, and
-   so each job starts at most once in a window.
+3. **No job waits again after a start.** A job this run started that still waits fails the
+   run, whether it waited again or the run that was to apply it never ran it. A wait in a run
+   that a re-run or a dispatch made, by this retry or by a person, whose deciding window check
+   ran while the host's timers count the window open, also fails the run, because the session
+   records and the timers disagree and a start would only wait again. The deciding check is
+   the last of the job's two window checks that ran. A push's first wait is always started.
+   So each job starts at most once in a window.
 4. **The window is open by the host's timers.** It asks infra/ci/apply_window.py's own rule
    whether the window is shut now on each waiting job's environment, with no session record
    read, so a weekday counts as in session from the start timer's firing until half an hour
@@ -53,8 +56,13 @@ whether `apply-retry.yml` is still turned on, and where it is not, it starts not
 passes, so `gh workflow disable` stops a run that is already waiting.
 
 The loop reads its clocks and sleeps only through the functions it is given, a time of day and
-an elapsed time, so tests drive the wait and the hand-over. A read of GitHub that fails, a
-timer it cannot read, or a start GitHub refuses exits 1, so the job fails. Standard library
+an elapsed time, so tests drive the wait and the hand-over. It reads the host's timers and the
+session table from the checkout its job started on, so a merge that changes them reaches the
+loop at its next hand-over, while every apply it starts checks them on `main`'s head. A
+completed run's jobs are read once per run of this and kept under the run's attempt, since a
+re-run makes a new attempt, so a time round costs a few reads of GitHub rather than one per
+run. A read of GitHub that fails or takes longer than `READS` seconds, a timer it cannot read,
+or a start GitHub refuses exits 1, so the job fails. Standard library
 only, so the workflow runs it with the runner's own `python3`.
 
 Usage: `python3 infra/ci/apply_retry.py <owner/repo>`, from the repository's root, with a
@@ -112,7 +120,7 @@ READS = 600
 # This workflow, which the run reads to learn whether it is turned on, and dispatches to hand
 # over, and the step of an apply job that runs the window check.
 RETRY = "apply-retry.yml"
-CHECK_STEP = "Check the window between sessions"
+CHECK_STEPS = ("Check the window between sessions", "Check the window between sessions again")
 
 Call = Callable[[list[str]], subprocess.CompletedProcess]
 
@@ -122,11 +130,14 @@ class Failed(Exception):
 
 
 def _call(command: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(command, capture_output=True, text=True, check=False)
+    return subprocess.run(command, capture_output=True, text=True, check=False, timeout=READS)
 
 
 def _api(call: Call, *args: str) -> Any:
-    done = call(["gh", "api", *args])
+    try:
+        done = call(["gh", "api", *args])
+    except subprocess.TimeoutExpired as error:
+        raise Failed(f"gh api {args[-1].split('?')[0]} took longer than {READS} seconds") from error
     if done.returncode != 0:
         raise Failed(f"gh api {args[-1].split('?')[0]} failed with exit code {done.returncode}")
     try:
@@ -164,23 +175,30 @@ def shut(environment: str, now: datetime, root: Path = ROOT) -> tuple[list[str],
     return reasons, faults
 
 
-def runs(call: Call, repo: str) -> list[Mapping]:
-    """infra.yml's newest push and dispatch runs on main, newest first."""
+def _runs(
+    call: Call, repo: str, workflow: str, events: Sequence[str], per_page: int
+) -> list[Mapping]:
+    """A workflow's newest runs on main from these events, newest first."""
     found = _api(
-        call, f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?branch=main&per_page={RUNS_READ}"
+        call, f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&per_page={per_page}"
     )
     listed = found.get("workflow_runs") if isinstance(found, Mapping) else None
     if not isinstance(listed, list):
-        raise Failed(f"GitHub's answer holds no list of {WORKFLOW}'s runs")
+        raise Failed(f"GitHub's answer holds no list of {workflow}'s runs")
     # GitHub ignores a filter it does not know, so each run is checked itself.
     return [
         run
         for run in listed
         if isinstance(run, Mapping)
-        and run.get("event") in EVENTS
+        and run.get("event") in events
         and run.get("head_branch") == "main"
-        and run.get("path") == f".github/workflows/{WORKFLOW}"
+        and run.get("path") == f".github/workflows/{workflow}"
     ]
+
+
+def runs(call: Call, repo: str) -> list[Mapping]:
+    """infra.yml's newest push and dispatch runs on main, newest first."""
+    return _runs(call, repo, WORKFLOW, EVENTS, RUNS_READ)
 
 
 def jobs(call: Call, repo: str, run: Mapping) -> list[Mapping]:
@@ -192,14 +210,29 @@ def jobs(call: Call, repo: str, run: Mapping) -> list[Mapping]:
     return [job for job in listed if isinstance(job, Mapping)]
 
 
-def waiting(call: Call, repo: str, newest: Sequence[Mapping]) -> dict[str, tuple[Mapping, Mapping]]:
-    """Each apply job that waits for the window, with the run and the job that waited."""
+def waiting(
+    call: Call, repo: str, newest: Sequence[Mapping], kept: dict | None = None
+) -> dict[str, tuple[Mapping, Mapping]]:
+    """Each apply job that waits for the window, with the run and the job that waited.
+
+    `kept` holds the jobs of completed runs already read, under each run's id and attempt. A
+    run that is not completed, or names no attempt, is read every time.
+    """
+    kept = {} if kept is None else kept
     read: dict[Any, list[Mapping]] = {}
     found = {}
     for name in JOBS:
         for run in newest:
             if run["id"] not in read:
-                read[run["id"]] = jobs(call, repo, run)
+                attempt = run.get("run_attempt")
+                key = (run["id"], attempt)
+                done = run.get("status") == "completed" and isinstance(attempt, int)
+                if done and key in kept:
+                    read[run["id"]] = kept[key]
+                else:
+                    read[run["id"]] = jobs(call, repo, run)
+                    if done:
+                        kept[key] = read[run["id"]]
             job = next((j for j in read[run["id"]] if j.get("name") == name), None)
             if job is None or job.get("conclusion") == "skipped":
                 continue
@@ -237,18 +270,7 @@ def _when(text: Any) -> datetime | None:
 def dispatched(call: Call, repo: str, asked: datetime, workflow: str = WORKFLOW) -> bool:
     """Whether GitHub lists a dispatch run of `workflow` on main created since `asked`."""
     since = asked.timestamp() - 5
-    if workflow == WORKFLOW:
-        listed: list = runs(call, repo)
-    else:
-        found = _api(
-            call, f"repos/{repo}/actions/workflows/{workflow}/runs?branch=main&per_page=20"
-        )
-        listed = found.get("workflow_runs") if isinstance(found, Mapping) else None
-        if not isinstance(listed, list):
-            raise Failed(f"GitHub's answer holds no list of {workflow}'s runs")
-    for run in listed:
-        if not isinstance(run, Mapping) or run.get("event") != "workflow_dispatch":
-            continue
+    for run in _runs(call, repo, workflow, ("workflow_dispatch",), 20):
         made = _when(run.get("created_at"))
         if made is not None and made.timestamp() >= since:
             return True
@@ -269,22 +291,26 @@ def off(out) -> int:
     return 0
 
 
-def again(run: Mapping, name: str, job: Mapping, root: Path, out) -> tuple[bool, list[str]]:
-    """Whether a waiting job's own window check ran while the timers had the window open.
+def started_again(run: Mapping, name: str, job: Mapping, root: Path, out) -> tuple[bool, list[str]]:
+    """Whether a wait in a re-run or a dispatch came while the timers had the window open.
 
     Such a job waited on the session records alone, so the records and the timers disagree,
-    and a start would wait again. Both ends of the check's step are asked, so a check that
-    ran across the window's edge counts as a wait the timers called for.
+    and a start would wait again. A push's first attempt is never judged so, since nothing
+    started it in the window. The deciding check is the last of the two window checks that
+    ran, and both of its ends are asked, so a check that ran across the window's edge counts
+    as a wait the timers called for.
     """
-    step = next(
-        (
-            s
-            for s in job.get("steps") or []
-            if isinstance(s, Mapping) and s.get("name") == CHECK_STEP
-        ),
-        None,
-    )
-    ends = [_when(step.get(key)) for key in ("started_at", "completed_at")] if step else []
+    attempt = run.get("run_attempt")
+    if run.get("event") != "workflow_dispatch" and not (isinstance(attempt, int) and attempt > 1):
+        return False, []
+    checks = [
+        step
+        for step in job.get("steps") or []
+        if isinstance(step, Mapping)
+        and step.get("name") in CHECK_STEPS
+        and step.get("conclusion") != "skipped"
+    ]
+    ends = [_when(checks[-1].get(key)) for key in ("started_at", "completed_at")] if checks else []
     if len(ends) != 2 or None in ends:
         raise Failed(f"run {run['id']}'s {name} job names no time its window check ran")
     for when in ends:
@@ -335,21 +361,8 @@ def follow_deploy(
     shadow = next((j for j in jobs(call, repo, infra_run) if j.get("name") == SHADOW), None)
     if shadow is None or shadow.get("conclusion") != "success" or wait_for_checks.deferred(shadow):
         return 0
-    found = _api(call, f"repos/{repo}/actions/workflows/{PUBLISH}/runs?branch=main&per_page=20")
-    listed = found.get("workflow_runs") if isinstance(found, Mapping) else None
-    if not isinstance(listed, list):
-        raise Failed(f"GitHub's answer holds no list of {PUBLISH}'s runs")
     published = next(
-        (
-            r
-            for r in listed
-            if isinstance(r, Mapping)
-            and r.get("event") == "push"
-            and r.get("head_branch") == "main"
-            and r.get("head_sha") == head
-            and r.get("path") == f".github/workflows/{PUBLISH}"
-        ),
-        None,
+        (r for r in _runs(call, repo, PUBLISH, ("push",), 20) if r.get("head_sha") == head), None
     )
     if published is None or published.get("status") != "completed":
         return 0
@@ -371,9 +384,21 @@ def follow_deploy(
 
 
 def once(
-    call: Call, repo: str, now: datetime, root: Path, out, sleep: Callable[[float], None]
+    call: Call,
+    repo: str,
+    clock: Callable[[], datetime],
+    root: Path,
+    out,
+    sleep: Callable[[float], None],
+    started: dict[str, str],
+    kept: dict,
 ) -> int | None:
-    """One time round: an exit code where the run ends, or None to wait and go round again."""
+    """One time round: an exit code where the run ends, or None to wait and go round again.
+
+    `started` names each job this run has started, with what started it, and `kept` holds the
+    jobs of completed runs already read.
+    """
+    now = clock()
     newest = runs(call, repo)
     busy = [run for run in newest if run.get("status") != "completed"]
     if busy:
@@ -383,14 +408,21 @@ def once(
             file=out,
         )
         return None
-    found = waiting(call, repo, newest)
+    found = waiting(call, repo, newest, kept)
     if not found:
         print("no apply waits for the window between sessions", file=out)
         return follow_deploy(call, repo, newest, out, sleep)
     for name, (run, _) in found.items():
         print(f"run {run['id']}'s {name} job waits for the window between sessions", file=out)
     for name, (run, job) in found.items():
-        disagree, faults = again(run, name, job, root, out)
+        if name in started:
+            print(
+                f"::error::run {run['id']}'s {name} job still waits for the window after this run "
+                f"{started[name]}, so it does not start again. Read that run's log for why",
+                file=out,
+            )
+            return 1
+        disagree, faults = started_again(run, name, job, root, out)
         if faults:
             for fault in faults:
                 print(f"::error::{fault}", file=out)
@@ -419,10 +451,12 @@ def once(
     if in_head:
         first, (run, job) = in_head[0]
         _api(call, "--method", "POST", f"repos/{repo}/actions/jobs/{job['id']}/rerun")
+        started[first] = f"re-ran it in run {run['id']}"
         print(f"re-ran run {run['id']}'s {first} job, whose commit is main's head", file=out)
         settle(call, repo, lambda: unfinished(call, repo, run["id"]), sleep)
         return None
     paper_vm = "true" if PAPER_VM in found else "false"
+    asked = clock()
     _api(
         call,
         "--method",
@@ -433,15 +467,20 @@ def once(
         "-f",
         f"inputs[paper_vm]={paper_vm}",
     )
+    for name in found:
+        started[name] = f"dispatched {WORKFLOW} for it"
     print(f"dispatched {WORKFLOW} from main, with paper_vm={paper_vm}", file=out)
-    settle(call, repo, lambda: dispatched(call, repo, now), sleep)
+    settle(call, repo, lambda: dispatched(call, repo, asked), sleep)
     return None
 
 
-def hand_over(call: Call, repo: str, now: datetime, out, sleep: Callable[[float], None]) -> int:
+def hand_over(
+    call: Call, repo: str, clock: Callable[[], datetime], out, sleep: Callable[[float], None]
+) -> int:
     """Dispatch apply-retry.yml from main, so a new run goes on where this one stops."""
     if not turned_on(call, repo):
         return off(out)
+    asked = clock()
     _api(
         call,
         "--method",
@@ -455,7 +494,7 @@ def hand_over(call: Call, repo: str, now: datetime, out, sleep: Callable[[float]
         "GitHub's limit of six hours a job",
         file=out,
     )
-    settle(call, repo, lambda: dispatched(call, repo, now, RETRY), sleep)
+    settle(call, repo, lambda: dispatched(call, repo, asked, RETRY), sleep)
     return 0
 
 
@@ -472,13 +511,15 @@ def main(
     """The loop. `clock` gives the time of day and `elapsed` a count of seconds that only rises."""
     (repo,) = argv
     begun = elapsed()
+    started: dict[str, str] = {}
+    kept: dict = {}
     try:
         while True:
-            ended = once(call, repo, clock(), root, out, sleep)
+            ended = once(call, repo, clock, root, out, sleep, started, kept)
             if ended is not None:
                 return ended
             if elapsed() - begun >= HANDOVER:
-                return hand_over(call, repo, clock(), out, sleep)
+                return hand_over(call, repo, clock, out, sleep)
             print(f"checks again in {CHECK_EVERY // 60} minutes", file=out)
             sleep(CHECK_EVERY)
     except Failed as error:
