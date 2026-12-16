@@ -296,8 +296,7 @@ finished. Each quality has a home in these two docs.
    pool of handlers keeps one slow item from holding up the rest.
 9. **Usability.** The owner's time is the scarce thing, so `ithildin status`,
    `ithildin halt explain` and `ithildin alarm explain` answer what happened in
-   one command, each cause
-   alarms once, and each report names the next step.
+   one command, each cause alarms once, and each report names the next step.
 10. **Deployment.** One container image pinned by digest, a provenance
     check before it runs, promotion from shadow to paper each night or on the
     owner's dispatch, never inside paper's session hours, with live moved by
