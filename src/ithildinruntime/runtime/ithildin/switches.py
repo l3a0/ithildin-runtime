@@ -42,7 +42,6 @@ from datetime import datetime
 from typing import NoReturn
 
 from ithildinruntime.core import (
-    CANCEL_LIMIT,
     NO_CLEAR,
     SWITCH_ENTRIES,
     SWITCH_PULLS,
@@ -68,6 +67,7 @@ from ithildinruntime.core import (
     read_body,
     sha256_of,
     strategy_halts_prefix,
+    switch_deadline,
 )
 from ithildinruntime.core.broker_step import NO_SITE, site_step
 from ithildinruntime.journal import (
@@ -80,6 +80,7 @@ from ithildinruntime.journal import (
     SwitchClearNamedEntry,
     SwitchPullNamedEntry,
     View,
+    cancels_done,
     standing_pulls,
 )
 
@@ -1152,7 +1153,7 @@ def _served(
             f"the pull is past its session's cancel cutoff, {cutoff.isoformat()}, so {console}",
         )
     now = tools.now()
-    deadline = min(pull.stored_at + CANCEL_LIMIT, cutoff)
+    deadline = switch_deadline(pull.stored_at)
     if now < deadline:
         say(
             f"waiting until {deadline.isoformat()} for execution's entry saying the cancels are "
@@ -1178,20 +1179,11 @@ def _served(
 
 
 def _done(view: View, pull: StoredBlob) -> int | None:
-    """The `switch_done` that covers `pull`'s cancels: its own version's, or a later one's.
+    """The `switch_done` that covers `pull`'s cancels, under `journal.cancels_done`'s rule.
 
-    Execution journals `switch_done` only on a broker read made after it read
-    the version it names, so one for a version stored strictly later covers
-    this pull's cancels too. Stored times have a grain of one second, so a
-    version in the same second, under another tag, may be older, and counts
-    for nothing. A rewrite by another cause makes a new version, so without
-    this a pull's wait would be defeated by any other cause's pull or clear.
+    Monitoring's watch pages under the same rule, so the two read one copy.
     """
-    own = view.switched.get((pull.etag, pull.stored_at))
-    if own is not None:
-        return own
-    later = [seq for (_, at), seq in view.switched.items() if at > pull.stored_at]
-    return min(later) if later else None
+    return cancels_done(view, pull.etag, pull.stored_at)
 
 
 def _end(failed: Refused | Unreachable | None, said: str) -> NoReturn:
