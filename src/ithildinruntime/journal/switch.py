@@ -1,4 +1,4 @@
-"""Which of the kill switch's pulls the journal holds standing: the one fold of its four kinds.
+"""Which of the kill switch's pulls stand, and which `switch_done` covers a pull's cancels.
 
 Monitoring's replay reads it to explain an order missing from shadow, and the
 `ithildin` tool's clear reads it before it deletes, so the two disagree only
@@ -37,6 +37,12 @@ doubt falls, by the error that costs it less.
   it is gone, it would explain every difference where shadow stopped, so the
   replay would stay silent until a clear of a later second, while read as
   removed it pages.
+
+`cancels_done` is the one rule for which `switch_done` covers a pull: its own
+version's, or one of a version stored strictly later, since execution journals
+`switch_done` only on a broker read made after it read the version it names.
+The `ithildin` tool reads it at a pull's deadline, and monitoring's watch pages
+where it finds none by then.
 """
 
 from __future__ import annotations
@@ -47,6 +53,7 @@ from types import MappingProxyType
 
 from ithildinruntime.core import UNNAMED
 
+from .book import View
 from .entries import (
     Record,
     SwitchClearEntry,
@@ -55,7 +62,24 @@ from .entries import (
     SwitchPullNamedEntry,
 )
 
-__all__ = ["standing_pulls"]
+__all__ = ["cancels_done", "standing_pulls"]
+
+
+def cancels_done(view: View, tag: str, stored_at: datetime) -> int | None:
+    """The number of the `switch_done` that covers the pull of version `tag` at `stored_at`.
+
+    It is the pull's own version's, or else the first of a version stored
+    strictly later. Stored times have a grain of one second, so a version in
+    the same second, under another tag, may be older, and counts for nothing.
+    A rewrite by another cause makes a new version, so without the later
+    versions a pull's wait would be defeated by any other cause's pull or clear.
+    `None` says no entry covers it.
+    """
+    own = view.switched.get((tag, stored_at))
+    if own is not None:
+        return own
+    later = [seq for (_, at), seq in view.switched.items() if at > stored_at]
+    return min(later) if later else None
 
 
 def standing_pulls(
