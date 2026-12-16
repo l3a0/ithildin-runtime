@@ -14,6 +14,7 @@ import pytest
 from ithildinruntime.adapters.ntfy import page_of
 from ithildinruntime.core import (
     CANCEL_LIMIT,
+    Alarm,
     BlobRef,
     Halt,
     Retry,
@@ -158,7 +159,8 @@ def world() -> World:
     return World()
 
 
-# Rule 1: the deadline is the tool's, 2 minutes or the session's cancel cutoff.
+# Rule 1: the deadline is `core.switch_deadline`, 2 minutes or the session's cancel cutoff, which
+# the tool reads too for a pull before the cutoff.
 
 
 def test_a_pull_pages_at_two_minutes_and_not_a_second_before(world: World) -> None:
@@ -398,6 +400,7 @@ def test_the_page_carries_the_row_title_and_the_step_and_no_order(world: World) 
     # The reason names the account, the pull and the open order, and `NtfyAlerts` writes it to
     # the MONITORING line of the host's journal instead.
     assert ACCOUNT in alarm.reason and "entry" in alarm.reason and order in alarm.reason
+    assert "may still be cancelling or may have stopped" in alarm.reason
 
 
 def test_a_claim_pushed_again_keeps_the_kinds_step() -> None:
@@ -458,6 +461,30 @@ def test_a_journal_that_halts_or_a_check_that_raises_pages(
     assert ticked(world, watch, PULLED + CANCEL_LIMIT) == ["monitoring.switch-unread"]
     (alarm,) = [a for a in world.channel.alarms if a.cause.startswith("monitoring.switch-unread")]
     assert alarm.step == SWITCH_UNREAD.step and "broker's own site" in alarm.step
+    assert "no late cancel pages" in alarm.step and "restore monitoring's read" in alarm.step
+    if isinstance(error, Halt):
+        assert "entry 3 does not chain" in alarm.reason
+    else:
+        assert "the kill switch's pulls" in alarm.reason and "RuntimeError" in alarm.reason
+
+
+def test_a_pager_fault_on_a_late_pull_is_no_unread_page(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.pull(PULLED)
+    watch = world.watch()
+
+    page = watch._pages.page
+
+    def fails(alarm: Alarm, claim: str) -> object:
+        if alarm.cause.startswith("monitoring.switch-late"):
+            raise ValueError("a bad claim")
+        return page(alarm, claim)
+
+    monkeypatch.setattr(watch._pages, "page", fails)
+    ticked(world, watch, PULLED + CANCEL_LIMIT)
+    assert not [a for a in world.channel.alarms if a.cause.startswith("monitoring.switch-")]
+    assert any('"watch": "watch_switch"' in line for line in world.lines)
 
 
 def test_a_watch_handed_no_account_reads_no_pull(world: World) -> None:

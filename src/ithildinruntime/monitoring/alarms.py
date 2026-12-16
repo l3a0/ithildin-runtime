@@ -143,12 +143,15 @@ SWITCH_LATE = Kind(
 SWITCH_UNREAD = Kind(
     "monitoring.switch-unread",
     _ORDERS,
-    "Monitoring cannot read the journal, the run's plan or its stop to judge the kill switch's "
-    "pulls",
+    "Monitoring cannot read or judge the kill switch's pulls",
     STATUS,
     Clears.NOBODY,
     "Where the account's kill switch is pulled, cancel each order still open in the account at "
-    f"the broker's own site, and leave the kill switch pulled. {ON_SHADOW}",
+    "the broker's own site, and leave the kill switch pulled. While this lasts no late cancel "
+    "pages, so check the account at the broker's own site each time the switch is pulled, and "
+    "restore monitoring's read of the journal, the run's plan and its stop, or where all three "
+    "read, find the check's fault on the MONITORING line of the host's journal. "
+    f"{ON_SHADOW}",
 )
 
 # The fixed step of each kind monitoring raises that has one, by its cause.
