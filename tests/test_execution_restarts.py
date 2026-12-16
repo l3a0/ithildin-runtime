@@ -1013,6 +1013,7 @@ def test_a_restart_with_its_switch_off_comes_up_halted() -> None:
             f"its restart switch is off and it restarted {count} times on this boot"
         ), count
         assert "Turning the switch on restarts nothing" in reason
+        assert "until the next session's start" in reason
 
 
 def test_the_mornings_start_and_the_owners_by_hand_trade_with_the_switch_off() -> None:

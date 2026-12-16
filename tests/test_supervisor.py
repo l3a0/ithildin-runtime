@@ -4720,7 +4720,9 @@ def test_a_switch_found_off_at_the_supervisors_start_alarms_naming_its_component
     by = {a.cause.rsplit(":", 1)[1]: a.reason for a in alarms}
     for component in ("data", "risk"):
         assert "takes no restart, apart from execution's, which comes up halted" in by[component]
-    assert "ask the owner to apply the environment's bootstrap" in by["data"]
+    assert "`ithildin restart on` refuses a switch that is absent, so ask the owner" in by["data"]
+    assert "apply the environment's bootstrap, which writes it on" in by["data"]
+    assert "The next session's start still starts it" in by["execution"]
     assert "Write the switch back on or off" in by["risk"]
     assert all(a.row == RESTART_SWITCH.row for a in alarms)
     # The beat carries each as read.

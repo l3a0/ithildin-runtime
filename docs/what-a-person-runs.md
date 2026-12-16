@@ -2383,7 +2383,7 @@ Two readers can fail, and each fails its own way.
 1. **The host's read at a start.** It reads the container's own switch under the VM's role. A read that fails or takes over 10 seconds prints `unread`, so a restart is refused, and execution comes up halted at any start.
 2. **The supervisor's read each minute.** A failed read pages once as the fault begins and not again while it lasts. Each beat until a read succeeds carries no positions, and `ithildin status` prints that the switches were not read in this beat.
 
-For either, check that the environment's bootstrap was applied from the commit that added the switches, and that Parameter Store answers.
+For either, check that the environment's bootstrap was applied from the commit that added the switches, and that Parameter Store answers. A switch that is absent comes back `on` with the owner's next apply of that bootstrap. A value that is neither `on` nor `off` stays through an apply, so write it again with `ithildin restart on` or `ithildin restart off`.
 
 ##### Before the merge that adds the switches
 
@@ -3398,7 +3398,7 @@ Paper's gate needs the Startup checks seen failing where they run, as the charte
 | The release's own digest | Before 09:00 New York time | Paper's pin, which it points at a digest with no record | No unit of the run starts, a page names the refused pin and the broker's interface, and a kill switch pull goes unserved |
 | A check other than the digest, journal and store checks | Between two decisions | Each execution instance's restart count, which it raises past 3 | Each instance comes up halted, sends no new order, and serves a kill switch pull |
 
-The second case uses the restart count because it is the one Startup check of that kind a start of execution runs: the clock is judged at each decision and before each new order, and the risk gate's hard caps at each submit, so a halt on either does not show a start's check fired. Only the start's check writes why an instance came up halted, in its page and in its start's record, so the drill reads both.
+The second case uses the restart count, because raising it needs no switch flipped. The count and the restart switch are the only two Startup checks of that kind a start of execution runs: the clock is judged at each decision and before each new order, and the risk gate's hard caps at each submit, so a halt on either does not show a start's check fired. Only the start's check writes why an instance came up halted, in its page and in its start's record, so the drill reads both.
 
 Every step makes a check read something it refuses, and none edits or deletes a record of the journal or a protected store. The pin is the one thing written by hand, and it is written back. The rest is what `ithildin switch` and each start write on their own, and none of it replaces an earlier record. Each step is undone the same day, so the next session starts clean.
 
