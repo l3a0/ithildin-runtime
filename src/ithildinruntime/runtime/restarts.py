@@ -47,7 +47,16 @@ for, which the instance still trading needs. It pages under
 
 Every start this checks stores a `core.ExecutionStart` once its loop serves the
 kill switch, naming how long that took from the unit's start. design.md's
-written limit on execution's maximum restart delay plus that time reads it.
+written limit asks that execution's maximum restart delay plus that time sit
+below `core.CANCEL_LIMIT`, the 2 minutes a pull of the kill switch has to get
+its cancels done. So `slow_start` finds a start whose time plus
+`EXECUTION_MAX_DELAY` passes `SLOW_BOUND`, 75% of that limit, and the start
+raises `EXECUTION_SLOW_START` once: as soon as its wait to serve passes the
+bound, while it still waits, or as it stores its record. The alarm's reason, in
+the host's journal, names the instance and the seconds. A start that hangs
+after building its loop and never serves the kill switch stores no record, and
+still raises the alarm once its wait passes the bound. One that hangs before
+its loop is built starts no recorder, so raises nothing here.
 """
 
 from __future__ import annotations
@@ -57,9 +66,10 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from ithildinruntime.core import (
+    CANCEL_LIMIT,
     RUN_RECORD_FORMAT,
     BlobMissing,
     BlobStore,
@@ -75,16 +85,19 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.execution.runner import Runner
 
-from .units import EXECUTION_HALTED_PAST
+from .units import EXECUTION_HALTED_PAST, EXECUTION_MAX_DELAY
 
 __all__ = [
     "HALTED_POLL",
+    "SLOW_BOUND",
     "UNNAMED",
     "WatchQueue",
     "checks_restarts",
     "halted_words",
     "instance_of",
     "record_start",
+    "slow_start",
+    "slow_words",
     "start_halt",
 ]
 
@@ -93,6 +106,9 @@ __all__ = [
 HALTED_POLL = 5.0
 # The instance a start's record names where systemd handed it no container's name.
 UNNAMED = "unnamed"
+# The most a start's time to serve the kill switch plus execution's longest restart delay may
+# take before it pages: 75% of the time a pull has to get its cancels done, so 90 seconds.
+SLOW_BOUND = CANCEL_LIMIT * 3 / 4
 # The modes a host's unit runs execution in.
 _HOSTED = frozenset({Mode.SHADOW, Mode.PAPER, Mode.LIVE})
 # An execution container's name, as `runtime/units.py` names it.
@@ -223,22 +239,86 @@ def record_start(
     return key
 
 
+def slow_start(
+    started_at: datetime, serving_at: datetime, *, max_delay: int = EXECUTION_MAX_DELAY
+) -> timedelta | None:
+    """How long a start took to serve the kill switch, where that plus `max_delay` passes the bound.
+
+    `max_delay` is execution's longest restart delay, in seconds. It returns
+    `None` where the sum is at or within `SLOW_BOUND`.
+    """
+    took = serving_at - started_at
+    return took if took + timedelta(seconds=max_delay) > SLOW_BOUND else None
+
+
+def slow_words(
+    scope: str,
+    runner: Runner,
+    took: timedelta,
+    unit_time: bool,
+    *,
+    served: bool = True,
+    max_delay: int = EXECUTION_MAX_DELAY,
+) -> str:
+    """The alarm that a start was so slow to serve the kill switch a pull's cancels may be late.
+
+    `served` says whether the start served it after `took`, or still waits.
+    It names the instance and the seconds, and no order or position.
+    """
+    instance = instance_of(runner)
+    named = instance or "an execution instance with no container's name"
+    unit = instance.replace("ithildin-execution-", "ithildin-execution@") if instance else None
+    seconds = took.total_seconds()
+    since = (
+        "its unit's start"
+        if unit_time
+        else "its process's start, which leaves out the container's own start, so it took "
+        "longer still"
+    )
+    lines = f"`journalctl -u {unit}`" if unit else "`journalctl -u 'ithildin-execution@*'`"
+    did = (
+        f"took {seconds:.0f} seconds from {since} to serving the kill switch"
+        if served
+        else f"has not served the kill switch {seconds:.0f} seconds after {since}"
+    )
+    return (
+        f"{scope}: {named} {did}. "
+        f"With execution's longest restart delay of {max_delay} seconds that is "
+        f"{seconds + max_delay:.0f} seconds, past {SLOW_BOUND.total_seconds():.0f}, 75% of the "
+        f"{CANCEL_LIMIT.total_seconds():.0f} seconds a pull of the kill switch has to get its "
+        "cancels done. So a pull made while it restarts may have its cancels late, which "
+        f"monitoring pages at the deadline. Read {lines} on the VM for what the start waited on"
+    )
+
+
 def recorder(
     started: Callable[[float], bool],
     ending: Callable[[], bool],
     store: Callable[[datetime], object],
     now: Callable[[], datetime],
+    waiting: Callable[[datetime], object] | None = None,
 ) -> threading.Thread:
     """A thread that stores the start's record once `started` says the loop serves the switch.
 
     `started` is the loop's `wait_started`, asked each second, and `ending` says
-    the process is ending, which stores nothing.
+    the process is ending, which stores nothing. `waiting`, where given, is
+    handed the time after each second the loop does not yet serve, so a start
+    that hangs can raise its alarm before it serves or without serving. An
+    error in it is written to standard error and stops neither the wait nor the
+    record.
     """
 
     def wait() -> None:
         while not started(1.0):
             if ending():
                 return
+            if waiting is not None:
+                try:
+                    waiting(now())
+                except Exception as error:  # noqa: BLE001 - an alarm's error loses no record
+                    sys.stderr.write(
+                        f"execution: the wait's alarm on this start failed: {error_name(error)}\n"
+                    )
         store(now())
 
     return threading.Thread(target=wait, name="execution-start-record", daemon=True)
