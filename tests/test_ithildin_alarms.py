@@ -522,6 +522,36 @@ def test_a_refusal_after_an_unreached_account_still_ends_with_unreachable(
     ]
 
 
+@pytest.mark.parametrize(
+    ("refused", "code", "said"),
+    [
+        (
+            True,
+            ithildin.REFUSED,
+            "refused: /ithildin/shadow/host gave no lines (Bad\\x1b[2J Code). "
+            "The role may not read the group, so read the VM's journal, as "
+            f"{alarms.FALLBACK} says, and tell the owner",
+        ),
+        (
+            False,
+            ithildin.UNREACHABLE,
+            "not reached: /ithildin/shadow/host gave no lines "
+            "(Bad\\x1b[2J Code). Run it again, or read the VM's journal, as "
+            f"{alarms.FALLBACK} says",
+        ),
+    ],
+)
+def test_an_error_code_with_control_characters_prints_as_one_escaped_line(
+    monkeypatch: pytest.MonkeyPatch, refused: bool, code: int, said: str
+) -> None:
+    monkeypatch.setattr(ithildin, "profile_source", lambda profile: "ithildin-owner")
+    error = LogsUnread("Bad\x1b[2J\nCode", refused=refused)
+    got, _, err = run(
+        ["alarm", "explain", "--account", "shadow1"], {"shadow1": Fake([], error=error)}
+    )
+    assert (got, err) == (code, [f"ithildin: shadow1: {said}"])
+
+
 def test_an_unanswered_read_ends_with_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ithildin, "profile_source", lambda profile: "ithildin-owner")
     fakes = {"shadow1": Fake([], error=LogsUnread("ThrottlingException", refused=False))}
