@@ -240,6 +240,7 @@ from .order_path import (
     TakenOver,
     Unread,
     UnreadFired,
+    later_send,
     unhedged_legs,
 )
 from .orders import order_type, plan_orders
@@ -1834,8 +1835,8 @@ def _took_over(
             # for a late cancel gives it, since the switch cancels legs of a whole pair on purpose.
             said = account.site(step) if state is None else _pulled(unanswered, state, at, account)
             alarm = TAKEN_OVER(
-                f"{said}. After the takeover of {key}, whose runner is gone, "
-                f"{strategy}'s legs stand so: {standing}",
+                f"{_counted_since(view, at)}{said}. After the takeover of {key}, whose runner is "
+                f"gone, {strategy}'s legs stand so: {standing}",
                 scope=f"{key}#{strategy}",
             )
             added = account.alarm(alarm, report) or added
@@ -2330,6 +2331,18 @@ def _standing(view: View, at: datetime) -> tuple[str, list[str]]:
                 f"{', '.join(sent)} of {strategy} went and its partner {', '.join(unsent)} did not"
             )
     return "; ".join(said) or "the plan holds no order", doubts
+
+
+def _counted_since(view: View | None, at: datetime) -> str:
+    """What a page on the plan at `at` says first where a later decision's send began since."""
+    later = None if view is None else later_send(view, at)
+    if later is None:
+        return ""
+    return (
+        f"The decision at {later.isoformat()} has read the account since, and its plan may "
+        "count on an order named here. So before cancelling one, look whether that decision sent "
+        "its partner, and leave it where it did. "
+    )
 
 
 def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRead) -> None:

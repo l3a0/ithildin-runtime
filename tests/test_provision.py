@@ -173,7 +173,10 @@ class Fake:
         """One page of the group's scaling activities, with a NextToken where more follow."""
         self.pages.append(form)
         if self.activities_status != 200:
-            return self.activities_status, b"<ErrorResponse><Error><Code>AccessDenied</Code>"
+            return self.activities_status, (
+                f"<ErrorResponse><Error><Code>AccessDenied</Code><Message>User: {ACCOUNT} is not "
+                "authorized</Message></Error></ErrorResponse>"
+            ).encode()
         page = int(form.get("NextToken", "0") or 0)
         members = "".join(
             f"<member><ActivityId>a-{page}-{n}</ActivityId>"
@@ -1862,6 +1865,14 @@ def test_a_failed_read_leaves_the_list_standing_and_a_long_one_ends_the_step(
     assert ended_vms(path) == {OLD}
     failed = waits.at - (good - 1) * provision.ENDED_EVERY
     assert provision.ENDED_LIMIT < failed <= provision.ENDED_LIMIT + 2 * provision.ENDED_EVERY
+
+
+def test_a_group_that_has_ended_no_vm_gets_an_empty_list(tmp_path: Path) -> None:
+    """A list that is missing reads as one nobody could write, and pages so."""
+    fake = Fake()
+    fake.activities = [[]]
+    path, _ = kept(tmp_path, fake, Passes(1, {}))
+    assert path.is_file() and ended_vms(path) == frozenset()
 
 
 def test_a_takeover_starts_within_about_a_minute_of_the_groups_record() -> None:

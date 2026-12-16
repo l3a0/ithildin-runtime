@@ -262,7 +262,8 @@ START_FAULT = Kind(
     "execution.start-fault",
     _ORDER,
     "Execution's start met a fault looking up what an earlier session left unsettled, "
-    "or making a pull of the kill switch still owed",
+    "or making a pull of the kill switch still owed, or taking over a send stage whose "
+    "runner is gone",
     STATUS,
     Clears.BY_MODE,
     step=PULL_ASKED,

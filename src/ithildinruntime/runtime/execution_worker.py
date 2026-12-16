@@ -715,9 +715,17 @@ def _start_then_watch(
 
     The second part looks every `ENDED_EVERY` seconds, as `execution/start.py`'s step 7 says.
     """
+
+    def passed(at: datetime, said: str) -> None:
+        # Its own cause, so a page of a takeover's fault just before does not hold it back.
+        scope = f"passed-{at:%Y%m%dT%H%M%SZ}"
+        account.alarm(
+            START_FAULT(f"{said}. The owner's step: {owner_step}", scope=scope), lambda: None
+        )
+
     _run_start(start, account, owner_step, loop, ending, pulls_first)
     while start is not None and start.watches and not ending.wait(ENDED_EVERY):
-        _looked(lambda: start.ended(ending.is_set, ending.wait), account, owner_step)
+        _looked(lambda: start.ended(ending.is_set, ending.wait, passed), account, owner_step)
 
 
 def _looked(look: Callable[[], tuple[str, ...]], account: Account, owner_step: str) -> None:

@@ -80,9 +80,10 @@ One start runs in seven steps.
    no answer rather than sending it again, and it sends again one the broker
    refused. No look takes a stage over once a later decision's time has come,
    because that decision's plan may count on an order the takeover would
-   cancel, and a cancel journaled between its recover and its send would halt
-   it. Where such a stage still holds something, the look returns that once, so
-   a person looks. A stage with no stored result stays the send handler's.
+   cancel, and a cancel journaled between its recover and its send's read of
+   the account would halt it. Where an order of such a stage may still be at
+   the broker, the look says so once, so a person looks. A stage with no
+   stored result stays the send handler's.
 
 Two instances that start together look the same order up twice, and the order
 path journals its end once, as it does for recover. Two that take one stage
@@ -143,8 +144,6 @@ AGAIN_FOR = 600.0
 
 # An order an earlier session can leave unsettled, which the start looks up.
 _LOOKED_UP = frozenset({OrderState.SENDING, OrderState.IN_DOUBT, OrderState.CANCEL_SENT})
-# An order of a gone runner's plan that a takeover still has to end or settle.
-_LEFT = frozenset({*NOT_SENT, *_LOOKED_UP})
 
 
 class StartSettle:
@@ -363,7 +362,12 @@ class StartSettle:
         )
 
     @reserving
-    def ended(self, ending: Callable[[], bool], pause: Callable[[float], bool]) -> tuple[str, ...]:
+    def ended(
+        self,
+        ending: Callable[[], bool],
+        pause: Callable[[float], bool],
+        passed: Callable[[datetime, str], None],
+    ) -> tuple[str, ...]:
         """Step 7: take over each stored stage another VM claimed, once that VM has ended.
 
         The caller asks again and again, so each decision is looked at until its
@@ -374,8 +378,11 @@ class StartSettle:
         seconds, and returns nothing, because it pages what it left. A read
         here that the store does not answer leaves the decision for the next
         call and returns nothing, because the store pages its own outage. Once
-        a later decision's time has come the stage is never taken over, and
-        where it still holds something, that is returned once.
+        a later decision's time has come no look starts a takeover, and where
+        an order of the stage may still be at the broker, `passed` is handed
+        the decision and what to say, once, so it pages apart from a fault. A
+        takeover that began before then cancels nothing once the later
+        decision's send has read the account, as `OrderPath.take_over` says.
         """
         runner, strategies, brokers = self._runner, self._strategies, self._brokers
         if runner is None or strategies is None or isinstance(brokers, Halt):
@@ -406,16 +413,17 @@ class StartSettle:
             later = self._later(at)
             if elsewhere and later is not None and self._clock.now() >= later:
                 try:
-                    left = self._left(at, runner)
+                    left = self._left(at, runner, sent=True)
                 except Halt:
                     continue
                 if left:
-                    faults.append(
+                    passed(
+                        at,
                         f"the send stage at {at.isoformat()}, whose VM has ended, left an order "
-                        "unsettled, unsent or with no partner, and is not taken over, because the "
+                        "unsettled or with no partner, and is not taken over, because the "
                         f"decision at {later.isoformat()} has come due and its plan may count on "
                         "that order. Look each order of the earlier decision up in the broker's "
-                        "console, and cancel one resting with no partner there"
+                        "console, and cancel there one whose partner neither decision sent",
                     )
             elif elsewhere:
                 met: list[str] = []
@@ -450,8 +458,11 @@ class StartSettle:
         except Halt:
             return True
 
-    def _left(self, at: datetime, runner: Runner) -> bool:
-        """Whether the send stage at `at` holds a result and a gone runner's plan to settle."""
+    def _left(self, at: datetime, runner: Runner, sent: bool = False) -> bool:
+        """Whether the send stage at `at` holds a result and a gone runner's plan to settle.
+
+        `sent` counts only what may be at the broker, so an order never sent leaves nothing.
+        """
         storage, deployment, run = self._storage, self._deployment, self._run_name
         if storage.read_result(result_key(deployment, run, at, SEND_STAGE), at) is None:
             # The send handler's to take over, which the loop still hands out.
@@ -464,7 +475,10 @@ class StartSettle:
         plan = () if seq is None else view.decisions[seq].orders
         for order in plan:
             found = view.orders.get(order.client_order_id)
-            if found is None or found.state in _LEFT:
+            if found is None or found.state in NOT_SENT:
+                if not sent:
+                    return True
+            elif found.state in _LOOKED_UP:
                 return True
         return bool(unhedged_legs(view, plan))
 
