@@ -465,20 +465,21 @@ def test_a_cancel_not_settled_halts_the_next_plan_naming_the_brokers_id() -> Non
         _no_cancel_pending(journal.view())
 
 
-def test_the_page_keeps_the_step_whatever_the_legs_and_the_rest_say() -> None:
+def test_the_reason_keeps_the_step_and_the_page_names_no_leg() -> None:
     made = stranded(CancelFault.LOSE_REQUEST)
     made.send_attempt()
-    # The step the code itself wrote leads, so a plan of many legs after it cannot push it out.
-    page = made.alarms.sent[-1].removeprefix(f"account {ACCOUNT}: ")
-    step = page[: page.index(CUTOFF) + len(CUTOFF)]
+    # The step the code itself wrote leads the reason, which the host's journal keeps whole.
+    said = made.alarms.sent[-1].removeprefix(f"account {ACCOUNT}: ")
+    step = said[: said.index(CUTOFF) + len(CUTOFF)]
     # The cancel was lost before it reached the broker, so it has no answer.
     assert step == step_of(*legs_of("sim-o-1"), unanswered=("sim-o-1",))
-    rest = page[len(step) :]
-    assert rest.startswith(". The plan's orders stand so:")
-    alarm = LEGS_STAND(f"{step}. The plan's orders stand so: {'x' * PAGE_BYTES}{rest}", scope=FIRST)
-    page = page_of("paper", "execution", alarm)
+    assert said[len(step) :].startswith(". The plan's orders stand so:")
+    # A page leaves the platform, so it carries the kind's row and none of the legs.
+    page = page_of("paper", "execution", LEGS_STAND(said, scope=FIRST))
     assert len(page.body.encode()) <= PAGE_BYTES
-    assert step in page.body
+    assert page.body.startswith(f"paper execution: {LEGS_STAND.row}. {LEGS_STAND.step}\n")
+    for named in ("sim-o-1", FIRST, GLD, USO, CUTOFF):
+        assert named not in page.body and named not in page.title
 
 
 def test_a_fake_broker_refuses_a_cancel_with_no_cancel_entry_stored() -> None:

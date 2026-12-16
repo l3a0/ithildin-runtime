@@ -64,11 +64,12 @@ the judging of every later decision until it leaves flight.
 2. For each strategy with no outcome, it writes the strategy's halt through
    `write_halts`, at the decision's time, so a run that crashes before its
    record reuses the unreleased key rather than raising a second firing. Then it
-   pages each strategy under a cause of its own, naming it, the decision and
-   why, with no order named, though the halt names each. For its positions and
-   its working orders that add to a position, which a person cancels before
-   today's cancel cutoff until #306 does, the page sends the reader to the
-   broker's site and to `ithildin halt explain`, and names none of them.
+   pages each strategy under a cause of its own, whose reason names it, the
+   decision and why, with no order named, though the halt names each. For its
+   positions and its working orders that add to a position, which a person
+   cancels before today's cancel cutoff until #306 does, the reason sends the
+   reader to the broker's site and to `ithildin halt explain`, and names none of
+   them.
 3. It judges each request once. The position moves past every entry it judged,
    matched or not, so a halt a person cleared is never raised again for the
    same request.

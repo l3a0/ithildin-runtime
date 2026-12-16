@@ -196,7 +196,8 @@ class OutsidePulls:
         words = (
             f"The {kind} may have landed as entry {seq} with its answer lost, and then it owes a "
             f"pull of the kill switch under {name}. Where entry {seq} is an unmatched order or "
-            f"fill and `ithildin status` shows no switch, pull it by hand: "
+            f"fill and `ithildin status` prints no `kill switch entry {name}` line, pull it by "
+            f"hand: "
             f"{pull_step(self._account, name)}"
         )
         return self._said_once(name, words, OUTSIDE_LOST)

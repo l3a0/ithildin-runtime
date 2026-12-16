@@ -897,4 +897,4 @@ def test_many_restarts_of_one_unit_page_once_and_other_pages_still_arrive(tmp_pa
     )
     made.run()
     (body,) = sent
-    assert body.startswith("shadow execution: the kill switch is not done")
+    assert body.startswith("shadow execution: The kill switch's pass met a fault. Cancel each")
