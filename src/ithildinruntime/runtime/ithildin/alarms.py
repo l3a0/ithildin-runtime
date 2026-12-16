@@ -92,7 +92,8 @@ FALLBACK = "docs/what-a-person-runs.md's `#### Where an alarm's reason is read`"
 # was down longer. The newest line may not be shipped yet.
 CLOSING = (
     "listing ends. A page can arrive hours or days after its line, so where its reason is "
-    'missing, run it again with --since "<the weekday before the page> 00:00", or earlier '
+    'missing, run it again with --since "<YYYY-MM-DD of the weekday before the page in UTC, '
+    'Friday for a Monday> 00:00", or earlier '
     "where the forwarder was down longer. Lines not copied yet, the shipper's own alarms and "
     f"withheld runs are read in the VM's journal, as {FALLBACK} says"
 )
