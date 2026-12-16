@@ -79,7 +79,11 @@ READING = (
     "shadow1 reading /ithildin/shadow/host from 2026-12-15T14:55:00Z, 5 minutes before "
     "2026-12-15 15:00:00 UTC"
 )
-EMPTY = "shadow1 no alarm or monitoring line in /ithildin/shadow/host from 2026-12-15T14:55:00Z"
+EMPTY = (
+    "shadow1 no alarm or monitoring line in /ithildin/shadow/host from 2026-12-15T14:55:00Z. "
+    "A page can arrive long after its line, once the forwarder restarts or the next session "
+    "starts, so run it again with an earlier --since, or with none for the last 24 hours"
+)
 CLOSING = (
     "shadow1 lines the shipper has not copied yet, its own alarms and any run it withheld as "
     "shaped like a credential are read in the VM's journal, as docs/what-a-person-runs.md's "

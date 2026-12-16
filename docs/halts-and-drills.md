@@ -117,6 +117,8 @@ Test 1 to test 4 are the acceptance tests in [architecture/10-quality.md](archit
 
 ### Alarms on data
 
+A row's reason, where a runtime unit or monitoring writes it, is printed on the laptop by `ithildin alarm explain --since "<the phone's time in UTC>"`, and a halt's by `ithildin halt explain`, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+
 **Table:** Data alarms, the reason each writes, and its drill
 
 | Alarm | Reason it writes | Drill | Built on | Gate |
@@ -186,6 +188,8 @@ bytes. A stop and `MemoryError` leave the read.
 
 ### Alarms on the alpha model
 
+A row's reason, where a runtime unit or monitoring writes it, is printed on the laptop by `ithildin alarm explain --since "<the phone's time in UTC>"`, and a halt's by `ithildin halt explain`, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+
 Each row halts one strategy's alpha stage for its decision and leaves its positions as they are. Each drill names its cases, in `tests/test_alpha.py` or `tests/test_alpha_quotes.py`, which read the stored halt's reason, its inputs and its empty cause. One row differs. The read of data's snapshot is the same code in the alpha, cost, risk and portfolio stages, so its cases are in `tests/test_cost.py`. Their stored halt names data's result, and the snapshot where storage accepted it.
 
 **Table:** Alpha alarms, the reason each writes, and its drill
@@ -206,6 +210,8 @@ Each row halts one strategy's alpha stage for its decision and leaves its positi
 | A strategy's alpha section is missing, leaves a key out, or holds one its model refuses, such as an entry no z-score can reach, which would read flat at every decision | The strategy, its file, the key and what is wrong | The cases of `test_a_section_the_model_refuses_halts_with_its_inputs_and_no_cause`, and one run through the receive loop expecting the halt stored. In a test environment, a strategy with no alpha section, expecting the stored halt and the push | [#6](https://github.com/l3a0/ithildin-runtime/issues/6), [#11](https://github.com/l3a0/ithildin-runtime/issues/11) | paper |
 
 ### Alarms on the order path
+
+A row's reason, where a runtime unit or monitoring writes it, is printed on the laptop by `ithildin alarm explain --since "<the phone's time in UTC>"`, and a halt's by `ithildin halt explain`, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 **Table:** Order path alarms, the reason each writes, and its drill
 
@@ -351,6 +357,8 @@ Recover's tests hold the first half of step 1 today: `tests/test_broker_records.
 
 ### Alarms on leases and takeover
 
+A row's reason, where a runtime unit or monitoring writes it, is printed on the laptop by `ithildin alarm explain --since "<the phone's time in UTC>"`, and a halt's by `ithildin halt explain`, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+
 The figure below is a C4 dynamic diagram.
 
 ```mermaid
@@ -418,6 +426,8 @@ The diagram shows a lease's take, renewal and takeover, so look for the 412 that
 
 ### Alarms on deployment and release
 
+A row's reason, where a runtime unit or monitoring writes it, is printed on the laptop by `ithildin alarm explain --since "<the phone's time in UTC>"`, and a halt's by `ithildin halt explain`, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+
 **Table:** Deployment and release alarms, the reason each writes, and its drill
 
 | Alarm | Reason it writes | Drill | Built on | Gate |
@@ -460,6 +470,8 @@ The diagram shows a lease's take, renewal and takeover, so look for the 412 that
 
 ### Alarms on storage and backups
 
+A row's reason, where a runtime unit or monitoring writes it, is printed on the laptop by `ithildin alarm explain --since "<the phone's time in UTC>"`, and a halt's by `ithildin halt explain`, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+
 **Table:** Storage and backup alarms, the reason each writes, and its drill
 
 | Alarm | Reason it writes | Drill | Built on | Gate |
@@ -478,6 +490,8 @@ The diagram shows a lease's take, renewal and takeover, so look for the 412 that
 | A protected store missing, created again, empty or behind, or a comparison with a copy that cannot finish | The store, the copy, whether any instance can serve, and the broker's interface when none can | Remove or empty each store in the test account, block a copy, and make a journal store's first-start record unreadable | [#32](https://github.com/l3a0/ithildin-runtime/issues/32) | paper |
 
 ### Alarms on operations
+
+A row's reason, where a runtime unit or monitoring writes it, is printed on the laptop by `ithildin alarm explain --since "<the phone's time in UTC>"`, and a halt's by `ithildin halt explain`, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 **Table:** Operations alarms, the reason each writes, and its drill
 
@@ -535,6 +549,8 @@ The diagram shows a lease's take, renewal and takeover, so look for the 412 that
 
 ### Alarms of the supervisor and the commands
 
+A row's reason, where a runtime unit or monitoring writes it, is printed on the laptop by `ithildin alarm explain --since "<the phone's time in UTC>"`, and a halt's by `ithildin halt explain`, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+
 These rows say what to check first for each alarm the supervisor and the commands raise, which `runtime/supervisor/` and `runtime/entry.py` hold. The exit codes they end with are in [What each exit code means](what-a-person-runs.md#what-each-exit-code-means), and [The commands that read](what-a-person-runs.md#the-commands-that-read) says what `ithildin status` and `ithildin halt explain`, which their pages name first, show.
 
 **Table:** Supervisor and command alarms, what to check, and the test that fires each
@@ -558,6 +574,8 @@ These rows say what to check first for each alarm the supervisor and the command
 | A setting, a credential file or a pin file a command cannot use | The settings file the unit names, the credential file it names and the release pin file. The command exits with 2, and the unit does not restart it, so start it again once the file is fixed | `test_a_command_with_no_settings_exits_2_naming_them`, `test_a_credential_file_that_cannot_be_read_exits_2_with_an_alarm` and `test_a_pin_the_supervisor_cannot_use_exits_2_with_an_alarm` | [#200](https://github.com/l3a0/ithildin-runtime/issues/200), [#257](https://github.com/l3a0/ithildin-runtime/issues/257) | paper |
 
 ### Alarms of monitoring
+
+A row's reason, where a runtime unit or monitoring writes it, is printed on the laptop by `ithildin alarm explain --since "<the phone's time in UTC>"`, and a halt's by `ithildin halt explain`, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 These rows cover monitoring, the last stage of each decision, which `monitoring/` holds. It reads every other stage's result for a decision but the read after the close, whose halt the row for that read covers, the daily report and the comparison with a replay of the same day, whose halts each have their own row below. It pages each stored halt that names no earlier one, each move or below-the-low flag, each target a limit cut below what its strategy holds, and a daily report past its bound, then pings the dead-man check. Between decisions its watch reads the clock, the supervisor's heartbeat and the VM's memory and CPU, takes each ping-only entry of the plan, and pages the load the release fixes once as it starts. Every page first tries a create-only claim, so two instances, or one restarted, page each fault once while the store takes the claim, and rarely more where it does not or a push gets no answer. A claim left unsent past two minutes is pushed again. The supervisor's heartbeat, a flag, a clock past its bound and a cut target page under the rows above that already named them.
 
@@ -652,6 +670,8 @@ These tests check the table:
 
 ### Alarms of the alert channel
 
+A row's reason, where a runtime unit or monitoring writes it, is printed on the laptop by `ithildin alarm explain --since "<the phone's time in UTC>"`, and a halt's by `ithildin halt explain`, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
+
 These rows cover the forwarder on the host, which reads the runtime's alarm lines from the host's journal and pages them, and the measure of the channel's own load. A page the push server refuses turns into a dead-man page, because monitoring reads the forwarder's marker before each ping, as the dead-man rows under [Alarms on operations](#alarms-on-operations) say.
 
 **Table:** Alert channel alarms, what to check, and the test that fires each
@@ -663,6 +683,8 @@ These rows cover the forwarder on the host, which reads the runtime's alarm line
 | The forwarder's unit fails, reaches its restart limit, or stops beating | The forwarder's own journal. It ends with an error when the journal ends or gives an entry it cannot read, and its unit restarts it from its saved cursor, so a line written meanwhile still pages. It ends with 2 on a setting it cannot use, whose alarm line stays in its own unit's journal, since the forwarder pages no line of its own. It touches its heartbeat file as it starts and every 10 seconds, and stops once one line has been in hand for 30 seconds, such as a push that hangs, so the host's watchdog kills it and its unit restarts it, which pages that line again. Its `OnFailure` handler pages its first failure, and again where the restarts run out. The beat does not catch a journal read that stalls without ending, which reads as a quiet host, and a line sent through the forwarder on a schedule is proposed on [#268](https://github.com/l3a0/ithildin-runtime/issues/268) | `test_a_forwarder_started_again_reads_on_from_its_cursor`, `test_a_journal_that_ends_ends_the_forwarder`, `test_the_forwarder_beats_while_it_runs`, `test_a_forwarder_stuck_in_a_push_stops_beating` and `test_the_forwarder_beats_again_once_a_line_is_done` in `tests/test_forwarder.py`. [#320](https://github.com/l3a0/ithildin-runtime/issues/320) built its unit, its handler and the watchdog's read of its heartbeat, which `tests/test_host_units.py` and ci.yml's `units` check hold, and the host's `OnFailure` handler sends each page. `tests/test_host_script.py`'s `test_the_page_says_whether_the_unit_restarts` pins the words saying whether any unit restarts, and `test_a_kill_names_the_watchdog_as_one_cause` pins that a killed unit's page names the watchdog, so `supervisor-restarted`'s shadow record carries their push, as [Which shadow record carries each page's path](#which-shadow-record-carries-each-pages-path) says | [#257](https://github.com/l3a0/ithildin-runtime/issues/257), [#202](https://github.com/l3a0/ithildin-runtime/issues/202) | paper |
 
 ### Alarms on strategy samples
+
+A row's reason, where a runtime unit or monitoring writes it, is printed on the laptop by `ithildin alarm explain --since "<the phone's time in UTC>"`, and a halt's by `ithildin halt explain`, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 **Table:** Strategy sample alarms, the reason each writes, and its drill
 
@@ -684,6 +706,8 @@ These rows cover the forwarder on the host, which reads the runtime's alarm line
 While paper has no registered sample open, the promotion job does not wait for a shadow session on a digest before it promotes it, so paper can already run a digest when shadow's comparison first pages on it. The page then reaches paper's next session too, since the hold above stops only a later promotion. Whoever reads the page tells the owner, who decides before paper's next session, at 09:00 New York time on the next weekday, whether paper keeps the digest. Where the difference would change paper's orders, the owner rolls paper back as [Roll paper back](what-a-person-runs.md#roll-paper-back) says, whose block record keeps the promotion from putting the digest back. A page that arrives during paper's session takes route 2 of [Roll paper back](what-a-person-runs.md#roll-paper-back), after [Roll a release back during a session](what-a-person-runs.md#roll-a-release-back-during-a-session)'s first step.
 
 ### Alarms on a fill and a quote
+
+A row's reason, where a runtime unit or monitoring writes it, is printed on the laptop by `ithildin alarm explain --since "<the phone's time in UTC>"`, and a halt's by `ithildin halt explain`, as [Where an alarm's reason is read](what-a-person-runs.md#where-an-alarms-reason-is-read) says.
 
 Each row here has fired before a sample opens on Paper, under [A fill is measured from the decision](design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control). Each drill meets the three conditions that section states.
 

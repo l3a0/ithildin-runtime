@@ -47,6 +47,7 @@ from ithildinruntime.adapters import LogEvent
 from ithildinruntime.core import Account, Alarm, AlarmUnread
 
 __all__ = [
+    "LATE",
     "LATEST",
     "LIMIT",
     "CLOSING",
@@ -89,6 +90,12 @@ CLOSING = (
 )
 # How far past now a `--since` may fall: a cut's `--since` is up to `MARGIN` and a second on.
 LATEST = MARGIN + timedelta(minutes=1)
+# A page can reach the phone long after its line: the forwarder pages a backlog once it
+# restarts, and a page written outside a session once the next one starts.
+LATE = (
+    "A page can arrive long after its line, once the forwarder restarts or the next session "
+    "starts, so run it again with an earlier --since, or with none for the last 24 hours"
+)
 # The earliest `--since`, so a read never starts before the epoch.
 EARLIEST = datetime(2000, 1, 1, tzinfo=UTC)
 
@@ -174,7 +181,10 @@ def alarm_explain(lines: Lines, place: Account, since: datetime, say: Callable[[
         shown.append((event.timestamp, cursor or "", text))
     shown.sort(key=lambda each: (each[0], each[1]))
     if not shown and not cut:
-        say(f"{place.name} no alarm or monitoring line in {lines.group} from {_at(start_ms)}")
+        say(
+            f"{place.name} no alarm or monitoring line in {lines.group} from {_at(start_ms)}. "
+            f"{LATE}"
+        )
     for _, _, text in shown:
         say(text)
     if cut:
