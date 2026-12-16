@@ -30,6 +30,7 @@ from .clients import (
 from .clocks import HistoryClock, SystemTimer, WallClock
 from .folder import Faults, FolderStore
 from .host import ProcHost
+from .logs import LogEvent, LogReader, LogsUnread
 from .pipe import PipeQueue
 from .ready import CloudWatchReady
 from .s3 import S3Store
@@ -58,6 +59,9 @@ __all__ = [
     "HistoryClock",
     "DestinationUnread",
     "IamAnswers",
+    "LogEvent",
+    "LogReader",
+    "LogsUnread",
     "IamUnanswered",
     "KeyUnreadable",
     "LogAlerts",
