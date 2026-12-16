@@ -87,14 +87,14 @@ _ACTION = "logs:FilterLogEvents"
 FALLBACK = "docs/what-a-person-runs.md's `#### Where an alarm's reason is read`"
 # The line that ends each account's listing. A page can reach the phone hours or days after
 # its line, since the forwarder pages a backlog once it restarts and a page written outside a
-# session once the next one starts. Its line is then no earlier than the start of the trading
-# day before the page, unless the forwarder was down longer. The newest line may not be
-# shipped yet.
+# session once the next one starts. Its line is then no earlier than 00:00 UTC on the weekday
+# before the page, which is before that weekday's 09:00 New York start, unless the forwarder
+# was down longer. The newest line may not be shipped yet.
 CLOSING = (
     "listing ends. A page can arrive hours or days after its line, so where its reason is "
-    "missing, run it again with a --since at or before the start of the trading day before "
-    "the page. Lines not copied yet, the shipper's own alarms and withheld runs are read in "
-    f"the VM's journal, as {FALLBACK} says"
+    'missing, run it again with --since "<the weekday before the page> 00:00", or earlier '
+    "where the forwarder was down longer. Lines not copied yet, the shipper's own alarms and "
+    f"withheld runs are read in the VM's journal, as {FALLBACK} says"
 )
 # How far past now a `--since` may fall: a cut's `--since` is up to `MARGIN` and a second on.
 LATEST = MARGIN + timedelta(minutes=1)

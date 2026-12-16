@@ -82,9 +82,10 @@ READING = (
 EMPTY = "shadow1 no alarm or monitoring line in /ithildin/shadow/host from 2026-12-15T14:55:00Z"
 CLOSING = (
     "shadow1 listing ends. A page can arrive hours or days after its line, so where its reason "
-    "is missing, run it again with a --since at or before the start of the trading day before "
-    "the page. Lines not copied yet, the shipper's own alarms and withheld runs are read in the "
-    "VM's journal, as docs/what-a-person-runs.md's `#### Where an alarm's reason is read` says"
+    'is missing, run it again with --since "<the weekday before the page> 00:00", or earlier '
+    "where the forwarder was down longer. Lines not copied yet, the shipper's own alarms and "
+    "withheld runs are read in the VM's journal, as docs/what-a-person-runs.md's "
+    "`#### Where an alarm's reason is read` says"
 )
 
 
