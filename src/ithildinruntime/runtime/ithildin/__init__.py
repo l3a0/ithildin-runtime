@@ -20,6 +20,10 @@
     uv run --locked --extra ithildin ithildin drill record --account <a> --drill <d> \
         --session <YYYY-MM-DD> --outcome held|failed [--push arrived|missing] \
         [--email arrived|missing] --note <what it showed>
+    uv run --locked --extra ithildin ithildin restart off --account <a> --component <c> \
+        [--reason <why>]
+    uv run --locked --extra ithildin ithildin restart on --account <a> --component <c> \
+        --reason <why>
     uv run --locked --extra ithildin ithildin promotion pause --reason <why>
     uv run --locked --extra ithildin ithildin promotion resume
 
@@ -28,7 +32,9 @@ and who may run it. This package holds the tool, its two reading commands in
 `reads.py`, the alarm lines `ithildin alarm explain` reads from the host's log
 group in `alarms.py`, the page `ithildin dashboard` serves in `dashboard.py` from what
 `health.py` reads, its two clears in `clears.py`, its four switch commands in
-`switches.py`, the opening of a shadow or paper account in `accounts.py`, a drill's
+`switches.py`, the flip of a container's restart switch in `restarts.py`, which assumes
+the account's role under its own `restarts.policy`, the opening of a shadow or paper
+account in `accounts.py`, a drill's
 record in `drills.py` and the pause on promotion to paper in `pauses.py`, and the
 commands #354 to #356 add join it here. The two stops in
 `switches.py` write their blob before anything else but the opening of the
@@ -88,7 +94,7 @@ import json
 import sys
 from collections.abc import Callable, Sequence
 from decimal import Decimal, InvalidOperation
-from typing import NoReturn, TextIO
+from typing import Any, NoReturn, TextIO
 
 from ithildinruntime.adapters import (
     AwsClients,
@@ -115,6 +121,8 @@ from .drills import drill_record
 from .pauses import paper_account, promotion_pause, promotion_resume
 from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
+from .restarts import COMPONENTS, restart_off, restart_on
+from .restarts import policy as _restart_policy
 from .switches import (
     STOP_REASON,
     Unserved,
@@ -145,6 +153,8 @@ _SETUP = "docs/what-a-person-runs.md's `#### How to run the tool`"
 
 # The two commands that stop trading, which take a default reason.
 _STOPS = {("switch", "pull"), ("strategy", "off")}
+# A restart switch turned off, which a person flips mid-incident, so it takes one too.
+_DEFAULTED = {*_STOPS, ("restart", "off")}
 
 
 class _Usage(Exception):
@@ -211,6 +221,12 @@ def _parser() -> argparse.ArgumentParser:
     paused = promoting.add_parser("pause", allow_abbrev=False)
     paused.add_argument("--reason", required=True)
     promoting.add_parser("resume", allow_abbrev=False)
+    restart = groups.add_parser("restart").add_subparsers(dest="command", required=True)
+    for name, needed in (("off", False), ("on", True)):
+        command = restart.add_parser(name, allow_abbrev=False)
+        command.add_argument("--account", required=True)
+        command.add_argument("--component", required=True, choices=COMPONENTS)
+        _reason(command, needed)
     strategy = groups.add_parser("strategy").add_subparsers(dest="command", required=True)
     for name, needed in (("off", False), ("on", True)):
         command = strategy.add_parser(name, allow_abbrev=False)
@@ -333,6 +349,11 @@ def _tools(place: Account, policy: Callable[[str], str] = _policy) -> Tools:
     return Tools(S3Store(clients.s3(), place.bucket), clients.caller, GhCli(), SystemTimer().now)
 
 
+def _parameters(place: Account) -> Any:
+    """What `ithildin restart` flips with: the environment's restart switches, and nothing more."""
+    return _session(place, _restart_policy(place)).parameters()
+
+
 def _loggers(place: Account) -> Lines:
     """What `ithildin alarm explain` reads with: the account's host log group, and nothing more."""
     return _session(place, _logs_policy(place)).logs(_alarm_group(place))
@@ -403,6 +424,7 @@ def main(
     tools: Callable[[Account], Tools] = _tools,
     readers: Callable[[Account], Tools] = _readers,
     loggers: Callable[[Account], Lines] = _loggers,
+    parameters: Callable[[Account], Any] = _parameters,
     serving: Callable[[Board, int, Callable[[str], None]], None] = serve,
     out: TextIO | None = None,
     err: TextIO | None = None,
@@ -496,11 +518,15 @@ def main(
             )
             return DONE
         reason = given.reason.strip()
-        if not reason and (given.group, given.command) in _STOPS:
+        if not reason and (given.group, given.command) in _DEFAULTED:
             # A stop never waits on its reason, so a blank one reads as none given.
             reason = STOP_REASON
         elif not reason:
             raise _Usage("--reason gives no reason")
+        if given.group == "restart":
+            flip = restart_off if given.command == "off" else restart_on
+            flip(parameters(place), place, given.component, reason, say)
+            return DONE
         try:
             made = tools(place)
         except Unreachable as error:

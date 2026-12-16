@@ -33,6 +33,7 @@ from ithildinruntime.core import (
     StoreUnavailable,
     StrategyHalt,
     SupervisorStart,
+    SwitchPosition,
     account,
     account_lease_key,
     caps_key,
@@ -951,11 +952,36 @@ def test_status_reads_the_newest_heartbeat_and_none_older_than_a_day() -> None:
     put(store, heartbeat_key("shadow", "monitoring", old), encode(PingRecord(1, "m", old, False)))
     _, out, _ = run(store, "status")
     assert lines_of(out, "supervisor's") == [
-        f"{NAME} supervisor's last heartbeat: 2026-12-01T19:58:00Z, 2 minutes ago, from s2"
+        f"{NAME} supervisor's last heartbeat: 2026-12-01T19:58:00Z, 2 minutes ago, from s2",
+        f"{NAME} supervisor's last heartbeat: restart switches not read in this beat",
     ]
     assert lines_of(out, "newest ping record") == [
         f"{NAME} newest ping record: none stored since 2026-11-30T20:00:00Z"
     ]
+
+
+@pytest.mark.parametrize(
+    ("positions", "said"),
+    [
+        ((("supervisor", "on"), ("execution", "on")), "all on (2)"),
+        (
+            (("supervisor", "on"), ("execution", "off"), ("risk", "absent")),
+            "on but for execution off, risk absent",
+        ),
+    ],
+)
+def test_status_names_each_restart_switch_the_beat_carries_that_is_not_on(positions, said):
+    """#651: the switch's position travels in every heartbeat, which status prints."""
+    store, _ = base()
+    at = NOW - timedelta(minutes=1)
+    restarts = tuple(SwitchPosition(c, p) for c, p in positions)
+    put(
+        store,
+        heartbeat_key("shadow", "supervisor", at),
+        encode(Heartbeat(2, "s1", at, restarts)),
+    )
+    _, out, _ = run(store, "status")
+    assert f"{NAME} supervisor's last heartbeat: restart switches {said}" in out
 
 
 def test_a_ping_record_whose_time_has_no_zone_is_shown_as_stored() -> None:

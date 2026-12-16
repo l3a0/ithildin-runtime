@@ -96,6 +96,7 @@ from functools import partial
 from pathlib import Path
 
 from ithildinruntime.core import (
+    HEARTBEAT_FORMAT,
     LAUNCH_REFRESH,
     LAUNCH_UNPLANNED,
     RUN_RECORD_FORMAT,
@@ -120,6 +121,7 @@ from ithildinruntime.core import (
     StoreError,
     StrategyHalt,
     SupervisorStart,
+    SwitchPosition,
     SwitchUnreadable,
     Timer,
     build_plan,
@@ -155,6 +157,7 @@ from .alarms import (
     MATCH_STOPPED,
     PLAN_UNSTORED,
     RELEASE_UNWRITTEN,
+    RESTART_SWITCH,
     RUN_HALT_IN_PLACE,
     RUN_HALT_STORED,
     RUN_HALT_UNREAD,
@@ -218,6 +221,9 @@ EXIT_ASKED = 7
 # How often the supervisor reports to the session-ready check once its plan is stored or read.
 # The check's alarm reads five-minute periods, so this puts several reports in each.
 READY_EVERY = 60.0
+# The least time between two reads of the restart switches, in seconds, so a beat each tick costs
+# one call a minute. Each beat between carries the last read's positions.
+SWITCHES_EVERY = 60.0
 # The cause a strategy's halt names where it stands in for a run's halt that could not be stored.
 RUN_HALT_CAUSE = "run_halt"
 # How a strategy's halt that stands in for the run's own begins its reason.
@@ -279,6 +285,8 @@ class Supervisor:
         ready: Callable[[], None] | None = None,
         ready_every: float = READY_EVERY,
         launch: Launch | None = None,
+        switches: Callable[[], Mapping[str, str]] | None = None,
+        switches_every: float = SWITCHES_EVERY,
     ) -> None:
         self._mode = Mode(mode)
         if (self._mode is Mode.BACKTEST) != (span is not None):
@@ -318,6 +326,16 @@ class Supervisor:
         self._match: Match | None = None
         self._matched_at: datetime | None = None
         self._match_fault: str | None = None
+        # The read of every container's restart switch, `runtime.restart_switches`'s, or `None`
+        # where nothing hands one in. Each beat carries the last read's positions, `None` until
+        # a read and after one that failed. `_seen` is the last read that succeeded, which a
+        # flip is told from, and `_switch_fault` the type of the error the last read met.
+        self._switches = switches
+        self._switches_every = switches_every
+        self._switches_last: float | None = None
+        self._positions: tuple[SwitchPosition, ...] | None = None
+        self._seen: dict[str, str] | None = None
+        self._switch_fault: str | None = None
 
     @property
     def _trading(self) -> bool:
@@ -831,7 +849,14 @@ class Supervisor:
         standard error names the error's type each time a fault starts, so a
         stale-heartbeat page on a running supervisor has its cause in the journal.
         """
-        beat = encode(Heartbeat(format=1, writer=f"{_COMPONENT}@{self._boot}", at=now))
+        beat = encode(
+            Heartbeat(
+                format=HEARTBEAT_FORMAT,
+                writer=f"{_COMPONENT}@{self._boot}",
+                at=now,
+                restarts=self._read_switches(),
+            )
+        )
         try:
             self._store.create(
                 heartbeat_key(self._deployment, _COMPONENT, now), beat, sha256_of(beat)
@@ -845,6 +870,60 @@ class Supervisor:
             self._beat_fault = fault
         else:
             self._beat_fault = None
+
+    def _read_switches(self) -> tuple[SwitchPosition, ...] | None:
+        """Every restart switch's position for this beat, read at most each `switches_every`.
+
+        The first read of this process alarms for each switch that is not on, which at
+        the morning's start is the session's start. A later read alarms for each switch
+        whose position changed since the last read that succeeded. A read that fails
+        alarms once as its fault starts, and its beats carry no positions until a read
+        succeeds. Any error is caught, so a beat still goes out and no halt waits on it.
+        """
+        if self._switches is None:
+            return None
+        moment = self._timer.monotonic()
+        if self._switches_last is not None and moment - self._switches_last < self._switches_every:
+            return self._positions
+        self._switches_last = moment
+        try:
+            read = {str(c): str(p) for c, p in self._switches().items()}
+        except Exception as error:
+            fault = type(error).__name__
+            if fault != self._switch_fault:
+                self._raise(
+                    RESTART_SWITCH,
+                    f"{self._deployment}: the restart switches could not be read: "
+                    f"{_said(error)}. The supervisor reads them again each minute, and its "
+                    "heartbeat carries no position until a read succeeds. The host reads each "
+                    "container's own switch at its start, so a capped container takes no "
+                    "restart and execution comes up halted only where that read fails too",
+                    scope="read",
+                )
+            self._switch_fault = fault
+            self._positions = None
+            return None
+        self._switch_fault = None
+        for component, position in read.items():
+            before = None if self._seen is None else self._seen.get(component)
+            if self._seen is None and position != "on":
+                said = f"is {_POSITIONS.get(position, position)} at this supervisor's start"
+            elif self._seen is not None and before != position:
+                said = (
+                    f"was turned from {_POSITIONS.get(before or '', before)} to "
+                    f"{_POSITIONS.get(position, position)}"
+                )
+            else:
+                continue
+            self._raise(
+                RESTART_SWITCH,
+                f"{self._deployment}: the restart switch of {component} {said}. "
+                f"{_SWITCH_DOES.get(position, '')}",
+                scope=component,
+            )
+        self._seen = read
+        self._positions = tuple(SwitchPosition(c, p) for c, p in read.items())
+        return self._positions
 
     def _report_ready(self) -> None:
         """Report to the session-ready check, at most every `ready_every` seconds.
@@ -1241,6 +1320,33 @@ def _end(plan: Plan, sessions: SessionTable) -> datetime:
     if close is not None:
         ends.append(close)
     return max(ends)
+
+
+# How a switch's position reads in an alarm, and what it does from then on.
+_POSITIONS = {
+    "on": "on",
+    "off": "off",
+    "absent": "absent from the store",
+    "unread": "neither on nor off",
+}
+_SWITCH_DOES = {
+    "on": (
+        "Turning it on restarts nothing: a unit that stayed down while it was off waits for "
+        "the next session's start or the owner's restart by hand on the VM"
+    ),
+    "off": (
+        "A crash of it now takes no restart, which for a component the order path depends on "
+        "halts trading, and execution restarts halted. The next session's start still starts it"
+    ),
+    "absent": (
+        "Neither does a crash of it take a restart, and execution comes up halted at any "
+        "start. Write the switch back on before the next session's start"
+    ),
+    "unread": (
+        "Neither does a crash of it take a restart, and execution comes up halted at any "
+        "start. Write the switch back on or off before the next session's start"
+    ),
+}
 
 
 def _said(error: BaseException) -> str:

@@ -193,7 +193,12 @@ def test_decode_refuses_a_decimal_not_in_plain_notation(price: str) -> None:
 )
 def test_decode_refuses_a_time_in_another_form(at: str) -> None:
     with pytest.raises(CodecError):
-        decode(('{"at":' + at + ',"format":1,"writer":"w"}').encode(), core.Heartbeat)
+        decode(
+            ('{"at":' + at + ',"format":2,"restarts":null,"writer":"w"}').encode(), core.Heartbeat
+        )
+    # A format 1 beat is read through its own type, which refuses the same times.
+    with pytest.raises(CodecError):
+        core.read_heartbeat(('{"at":' + at + ',"format":1,"writer":"w"}').encode())
 
 
 def test_a_received_body_is_kept_as_text_or_as_base64() -> None:
@@ -444,7 +449,7 @@ def test_a_decimal_too_large_to_write_is_refused() -> None:
             "a list where a mapping is",
         ),
         (
-            b'{"at":"2026-19-02T20:40:00.000000Z","format":1,"writer":"w"}',
+            b'{"at":"2026-19-02T20:40:00.000000Z","format":2,"restarts":null,"writer":"w"}',
             core.Heartbeat,
             "a time no clock holds",
         ),

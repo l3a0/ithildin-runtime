@@ -1768,3 +1768,170 @@ def test_each_repeat_of_a_unit_that_did_not_start_pages() -> None:
     # Nothing restarts it, so a repeat comes only after a person starts it.
     assert host.due({"outcome": "unstarted", "at": 1000.0}, "unstarted", 1001.0)
     assert not host.due({"outcome": "timer unstarted", "at": 1000.0}, "timer unstarted", 1001.0)
+
+
+# -- The restart switch, #651
+
+
+def test_the_refusal_the_host_reads_is_the_one_the_units_end_with() -> None:
+    assert host.REFUSED == str(units.RESTART_REFUSED)
+    assert units.SWITCH_POSITIONS == ("on", "off", "absent", "unread")
+
+
+def _folder_caps(tmp_path: Path) -> Path:
+    caps = tmp_path / "caps.toml"
+    caps.write_text(f'deployment = "ci"\nfolder = "{tmp_path / "store"}"\n')
+    return caps
+
+
+@pytest.mark.parametrize(
+    ("stored", "expected"),
+    [
+        ("on\n", "on"),
+        ("off", "off"),
+        (" off \n", "off"),
+        ("On", "unread"),
+        ("", "unread"),
+        (None, "absent"),
+    ],
+)
+def test_one_machine_reads_the_switch_from_its_folder(tmp_path: Path, stored, expected) -> None:
+    caps = _folder_caps(tmp_path)
+    if stored is not None:
+        (tmp_path / "store" / "restart").mkdir(parents=True)
+        (tmp_path / "store" / "restart" / "alpha").write_text(stored)
+    assert host.restart_switch("ithildin-alpha@2.service", caps) == expected
+    # The switch is the component's, so every instance reads the same one.
+    assert host.restart_switch("ithildin-alpha@1.service", caps) == expected
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["ithildin-alpha", "ithildin-alpha@0.service", "ithildin-Alpha@1.service", "alpha@1.service"],
+)
+def test_a_unit_that_names_no_component_reads_as_unread(tmp_path: Path, unit: str) -> None:
+    caps = _folder_caps(tmp_path)
+    (tmp_path / "store" / "restart").mkdir(parents=True)
+    (tmp_path / "store" / "restart" / "alpha").write_text("on")
+    assert host.restart_switch(unit, caps) == "unread"
+
+
+def test_a_caps_table_that_cannot_be_read_reads_as_unread(tmp_path: Path) -> None:
+    assert host.restart_switch("ithildin-risk@1.service", tmp_path / "missing.toml") == "unread"
+    (tmp_path / "bad.toml").write_text("folder = [")
+    assert host.restart_switch("ithildin-risk@1.service", tmp_path / "bad.toml") == "unread"
+
+
+_PROVISION = """
+import json
+from types import SimpleNamespace
+
+ANSWER = {answer!r}
+CALLS = []
+
+
+def metadata():
+    if ANSWER == "no credential":
+        raise RuntimeError("no credential")
+    return SimpleNamespace(region="us-east-1"), "credential"
+
+
+class Aws:
+    def __init__(self, region, credential):
+        self.region = region
+
+    def call(self, service, url, *, method="GET", body=b"", **headers):
+        CALLS.append((service, url, method, json.loads(body), headers))
+        if ANSWER == "raises":
+            raise OSError("dropped")
+        return ANSWER[0], json.dumps(ANSWER[1]).encode()
+"""
+
+
+def _aws_switch(tmp_path: Path, answer: object, unit: str = "ithildin-supervisor.service") -> str:
+    caps = tmp_path / "caps.toml"
+    caps.write_text('deployment = "paper"\nbucket = "b"\n')
+    machine = tmp_path / "machine.toml"
+    machine.write_text('environment = "paper"\n')
+    provision = tmp_path / "provision.py"
+    provision.write_text(_PROVISION.format(answer=answer))
+    return host.restart_switch(unit, caps, machine, provision)
+
+
+_NAME = "/ithildin/paper/restart/supervisor"
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        ((200, {"Parameters": [{"Name": _NAME, "Value": "on"}], "InvalidParameters": []}), "on"),
+        ((200, {"Parameters": [{"Name": _NAME, "Value": "off"}]}), "off"),
+        ((200, {"Parameters": [{"Name": _NAME, "Value": "of"}]}), "unread"),
+        ((200, {"Parameters": [], "InvalidParameters": [_NAME]}), "absent"),
+        ((200, {"Parameters": []}), "unread"),
+        (
+            (200, {"Parameters": [{"Name": "/ithildin/paper/restart/risk", "Value": "on"}]}),
+            "unread",
+        ),
+        ((400, {"__type": "AccessDeniedException"}), "unread"),
+        ((500, {}), "unread"),
+        ("raises", "unread"),
+        ("no credential", "unread"),
+    ],
+)
+def test_aws_reads_the_switch_from_its_parameter_under_the_vms_role(
+    tmp_path: Path, answer, expected
+) -> None:
+    assert _aws_switch(tmp_path, answer) == expected
+    if isinstance(answer, tuple):
+        calls = sys.modules["ithildin_provision"].CALLS  # type: ignore[attr-defined]
+        assert calls == [
+            (
+                "ssm",
+                "https://ssm.us-east-1.amazonaws.com/",
+                "POST",
+                {"Names": [_NAME]},
+                {
+                    "Content-Type": "application/x-amz-json-1.1",
+                    "X-Amz-Target": "AmazonSSM.GetParameters",
+                },
+            )
+        ]
+
+
+def test_the_switchs_name_is_the_one_the_bootstrap_declares() -> None:
+    assert host.switch_name("shadow", "execution") == "/ithildin/shadow/restart/execution"
+    text = (ROOT / "infra" / "modules" / "bootstrap" / "restart.tf").read_text()
+    assert '"/ithildin/${local.environment}/restart/${each.key}"' in text
+
+
+def test_the_command_prints_the_position(tmp_path: Path, monkeypatch, capsys) -> None:
+    caps = _folder_caps(tmp_path)
+    monkeypatch.setattr(host, "VM_CAPS", caps)
+    monkeypatch.setattr(
+        host.restart_switch, "__defaults__", (caps, host.MACHINE_VALUES, host.PROVISION)
+    )
+    assert host.main(["restart-switch", "ithildin-risk@1.service"]) == 0
+    assert capsys.readouterr().out == "absent\n"
+
+
+def test_a_refused_restart_pages_that_turning_the_switch_on_restarts_nothing() -> None:
+    state = {
+        "ActiveState": "failed",
+        "SubState": "failed",
+        "Result": "exit-code",
+        "NRestarts": "1",
+        "ExecMainCode": "1",
+        "ExecMainStatus": "8",
+        "StartLimitBurst": "4",
+    }
+    title, body = host.alarm_text("ithildin-risk@1.service", "paper", state)
+    assert title == "ithildin paper: ithildin-risk@1.service failed and stays down"
+    assert "A status of 8 is its restart switch refusing a restart" in body
+    assert "Turning the switch on restarts nothing" in body
+    assert "the next morning's start or the owner's restart by hand on the VM" in body
+    # Another status says nothing of the switch.
+    title, body = host.alarm_text(
+        "ithildin-risk@1.service", "paper", {**state, "ExecMainStatus": "6"}
+    )
+    assert "restart switch" not in body

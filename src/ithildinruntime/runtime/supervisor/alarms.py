@@ -21,6 +21,7 @@ from ithildinruntime.core.broker_step import (
 from ithildinruntime.core.runs import CANCEL_CUTOFF
 
 __all__ = [
+    "RESTART_SWITCH",
     "HALT_STANDS",
     "HOLD_UNFINISHED",
     "LAUNCH_UNREAD",
@@ -45,6 +46,7 @@ __all__ = [
 ]
 
 _SUPERVISOR = "Alarms of the supervisor and the commands"
+_OPERATIONS = "Alarms on operations"
 _ORDER = "Alarms on the order path"
 _START = "A start that could not be recorded"
 _SAMPLES = "Alarms on strategy samples"
@@ -90,6 +92,14 @@ UNCLEAN_HOLD = Kind(
 )
 # A start on another boot mid-session, which pages, and holds past the session's limit of
 # unplanned replacements, as `hold` says.
+# A container's restart switch the supervisor reads off, absent or unreadable at its first read,
+# flipped between two reads, or every switch unread. It asks nothing at the phone, so its row
+# holds the step.
+RESTART_SWITCH = Kind(
+    "supervisor.restart-switch",
+    _OPERATIONS,
+    "A restart or scaling switch found off at a session's start, flipped or unreadable",
+)
 MACHINE_CHANGED = Kind(
     "supervisor.machine-changed",
     _SUPERVISOR,

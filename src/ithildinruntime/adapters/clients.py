@@ -238,6 +238,20 @@ class AwsClients:
         client = self._session.client("ssm", config=Config(retries={"total_max_attempts": 1}))
         return SsmAnswers(client)
 
+    def parameters(self) -> Any:
+        """A Parameter Store client of one try, which waits at most `SECRET_TIMEOUT` a part.
+
+        The supervisor reads every restart switch through it once a minute, and its
+        heartbeat waits on the read, so a store that sends nothing costs a beat a few
+        seconds rather than the full default timeouts.
+        """
+        config = Config(
+            retries={"total_max_attempts": 1},
+            connect_timeout=SECRET_TIMEOUT,
+            read_timeout=SECRET_TIMEOUT,
+        )
+        return self._session.client("ssm", config=config)
+
     def secret(self, name: str) -> SecretParameter:
         """One `SecureString` the process reads decrypted, such as paper's broker key.
 

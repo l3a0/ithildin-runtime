@@ -70,6 +70,14 @@ pages none of it.
 7. `digest <path>` prints the one release digest a pin or release file holds,
    read in one open that refuses a link, a pipe or anything but a regular file,
    or ends with 2. Each container's unit reads its image's digest through it.
+8. `restart-switch <unit>` prints the position of the unit's component's restart
+   switch: `on`, `off`, `absent` where the store holds none, or `unread` on any
+   fault. On AWS it reads the parameter `/ithildin/<environment>/restart/<component>`
+   under the VM's own role, and on one machine the file `restart/<component>` under
+   the caps table's folder. Each container's unit reads it at every start. A capped
+   container's restart then ends with 8, which its unit does not restart, unless the
+   switch reads on, and execution hands the position to its container, as
+   runtime/restarts.py says.
 """
 
 from __future__ import annotations
@@ -386,6 +394,9 @@ CONSOLE = (
 )
 # The exit with which an execution start that could not confirm its image's digest ends.
 NO_DIGEST = "2"
+# The exit with which a capped container's restart ends where its restart switch does not read
+# on, runtime/units.py's RESTART_REFUSED, which tests/test_host_script.py pins it to.
+REFUSED = "8"
 
 
 def failed_count(state: Mapping[str, str]) -> int | None:
@@ -501,6 +512,13 @@ def alarm_text(
         if happened == "unread"
         else ""
     )
+    if status == REFUSED and happened == "down":
+        # The switch refused a restart, so the owner's restart by hand is what brings it back.
+        killed += (
+            f" A status of {REFUSED} is its restart switch refusing a restart, because the "
+            "switch did not read on. Turning the switch on restarts nothing, so the unit waits "
+            "for the next morning's start or the owner's restart by hand on the VM."
+        )
     why = f" It said: {said}" if said else ""
     again = f"run `systemctl reset-failed {unit}` and start it again."
     if unit in RUN_ENTRY and (unit == "ithildin-pin.service" or happened == "unstarted"):
@@ -1788,6 +1806,92 @@ def digest(path: Path) -> str:
     return found
 
 
+# -- The restart switch
+# The VM layer's part of the caps table, whose `folder` names an environment on one machine
+# that keeps its switches as files, and AWS's environment values, which name the environment
+# whose Parameter Store holds them. The provisioning script signs the read under the VM's role.
+VM_CAPS = Path("/usr/lib/ithildin/caps.toml")
+MACHINE_VALUES = Path("/usr/lib/ithildin/machine.toml")
+PROVISION = Path("/usr/lib/ithildin/ithildin_provision.py")
+# A container's unit: `ithildin-<component>.service` or `ithildin-<component>@<n>.service`.
+SWITCHED_UNIT = re.compile(r"ithildin-([a-z]+)(?:@[1-9][0-9]{0,2})?\.service")
+
+
+def switch_position(text: str) -> str:
+    """`on` or `off` for a switch's stored value, and `unread` for any other value."""
+    value = text.strip()
+    return value if value in ("on", "off") else "unread"
+
+
+def switch_name(environment: str, component: str) -> str:
+    """The Parameter Store name of `component`'s restart switch in `environment`."""
+    return f"/ithildin/{environment}/restart/{component}"
+
+
+def load_provision(path: Path) -> object:
+    """The provisioning script at `path`, for its signer and the VM's own credential."""
+    spec = importlib.util.spec_from_file_location("ithildin_provision", path)
+    if spec is None or spec.loader is None:
+        raise OSError(f"{path} cannot be loaded")
+    module = importlib.util.module_from_spec(spec)
+    # dataclasses looks a class's module up by name, so the module is registered first.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def restart_switch(
+    unit: str,
+    caps: Path = VM_CAPS,
+    machine: Path = MACHINE_VALUES,
+    provision: Path = PROVISION,
+) -> str:
+    """The position of `unit`'s component's restart switch: `on`, `off`, `absent` or `unread`.
+
+    On one machine it is the file `restart/<component>` under the caps table's folder.
+    On AWS it is the parameter `switch_name` names, read under the VM's own role. A
+    switch the store does not hold is `absent`. Any fault, a value other than `on`
+    or `off` and a unit that names no component read as `unread`, so the caller
+    refuses a restart and execution comes up halted.
+    """
+    found = SWITCHED_UNIT.fullmatch(unit)
+    if found is None:
+        return "unread"
+    component = found.group(1)
+    try:
+        table = tomllib.loads(caps.read_text())
+        folder = table.get("folder")
+        if isinstance(folder, str):
+            try:
+                return switch_position((Path(folder) / "restart" / component).read_text())
+            except FileNotFoundError:
+                return "absent"
+        environment = tomllib.loads(machine.read_text())["environment"]
+        name = switch_name(str(environment), component)
+        module = load_provision(provision)
+        identity, credential = module.metadata()  # type: ignore[attr-defined]
+        aws = module.Aws(identity.region, credential)  # type: ignore[attr-defined]
+        status, body = aws.call(
+            "ssm",
+            f"https://ssm.{identity.region}.amazonaws.com/",
+            method="POST",
+            body=json.dumps({"Names": [name]}).encode(),
+            **{
+                "Content-Type": "application/x-amz-json-1.1",
+                "X-Amz-Target": "AmazonSSM.GetParameters",
+            },
+        )
+        if status != 200:
+            return "unread"
+        answer = json.loads(body)
+        if name in answer.get("InvalidParameters", []):
+            return "absent"
+        values = [p["Value"] for p in answer.get("Parameters", []) if p.get("Name") == name]
+        return switch_position(values[0]) if len(values) == 1 else "unread"
+    except Exception:  # noqa: BLE001 - any fault reads as a switch that cannot be read
+        return "unread"
+
+
 def _guarded(unit: str, sent: set[str]) -> int:
     """The cap check, where whatever it raises still lets the handler's own page go out."""
     try:
@@ -1812,6 +1916,7 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("start")
     commands.add_parser("stop").add_argument("--within", type=float, required=True)
     commands.add_parser("digest").add_argument("path", type=Path)
+    commands.add_parser("restart-switch").add_argument("unit")
     args = parser.parse_args(argv)
     if args.command == "stopped":
         stopped(args.unit)
@@ -1832,6 +1937,8 @@ def main(argv: list[str] | None = None) -> int:
         boot(args.start, args.stop, args.zone)
     elif args.command == "start":
         return start()
+    elif args.command == "restart-switch":
+        print(restart_switch(args.unit))
     elif args.command == "digest":
         try:
             print(digest(args.path))

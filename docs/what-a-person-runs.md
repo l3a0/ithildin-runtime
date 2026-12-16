@@ -251,7 +251,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
 Writing commands take more friction the more they can resume trading, so they are grouped by what they do to trading.
 
-**Table:** The fourteen writing commands, grouped by what they do to trading
+**Table:** The sixteen writing commands, grouped by what they do to trading
 
 | # | Group | Command | What it does |
 | --- | --- | --- | --- |
@@ -269,6 +269,8 @@ Writing commands take more friction the more they can resume trading, so they ar
 | 12 | Record a drill's run | `ithildin drill record` | Writes one run of a drill's record, create-only |
 | 13 | Hold promotion to paper | `ithildin promotion pause` | Writes the pause on promotion, which refuses every promotion to paper while it stands |
 | 14 | Hold promotion to paper | `ithildin promotion resume` | Deletes the pause on promotion |
+| 15 | Hold a container's restarts | `ithildin restart off` | Turns one component's restart switch off, so a crash of it takes no restart |
+| 16 | Hold a container's restarts | `ithildin restart on` | Turns one component's restart switch back on, which restarts nothing |
 
 ##### Stop trading
 
@@ -518,6 +520,18 @@ A gate counts a drill only by its record, so each run of a drill leaves one, a f
 4. It names the caller by the ARN STS gives the login, and writes nothing over a record that stands.
 
 It takes `--note` in place of `--reason`, and asks GitHub nothing, because no release reads a drill's record.
+
+##### Hold a container's restarts
+
+These two flip one component's restart switch, the parameter `/ithildin/<environment>/restart/<component>` in AWS Systems Manager Parameter Store. They assume the account's role under a session policy that reaches only the environment's restart switches. They refuse where the parameter is absent, because only the bootstrap's apply creates it. [Turn a container's restarts off](#turn-a-containers-restarts-off) says when to run them and what follows.
+
+###### `ithildin restart off --account <a> --component <c> [--reason <why>]`
+
+This takes a default reason, like a stop, because it is flipped mid-incident. `<c>` is one of `supervisor`, `data`, `alpha`, `cost`, `risk`, `portfolio`, `execution`, `monitoring` and `forwarder`. Expect a line that the switch is off, that a crash of the component now takes no restart, and that the next session's start still starts it.
+
+###### `ithildin restart on --account <a> --component <c> --reason <why>`
+
+A blank or missing reason is a usage error, with exit code 2. Expect a line that the switch is on and that turning it on restarted nothing.
 
 #### What a command outside the stop group asks of a person
 
@@ -1083,9 +1097,10 @@ After any boot, inside 09:00 to 17:30 or outside it, take the four reads in [Wha
 | 5 | The hold check after an unclean stop could not finish, or this start could not be recorded or its records read, so no plan and no release file are written. Workers this machine released earlier in the session run on with no supervisor, and no other worker starts | Read the alarm, which names what failed, and start the supervisor's unit again once the cause is fixed. The strategies it held stay held after a later start succeeds, and each later start alarms on them until they are cleared. An alarm that says the check stored no halt of its own means it held nothing, though a halt written earlier may still stand: pull the account's kill switch |
 | 6 | The supervisor could not store the day's plan or write the local release file, or a worker found a plan it cannot read or one of another mode, or, for execution, a run's day the session table cannot place, such as a weekend or a date past the table's range, or a run that names no date. A worker but execution, or the supervisor, also ends with 6 where a strategy file the deployment names does not load. The supervisor then writes no local release file, so on a host no worker starts on that release. Where the supervisor ends this way, workers this machine released earlier in the session run on with no supervisor until a person starts its unit and the start succeeds. A start on a release other than the stored plan's ends with 6 again | Read the alarm, which names the step. A plan of another release means a pin moved during the session. Where a strategy file does not load, pull the kill switch at once with `--name strategy-unloaded`, as the supervisor's alarm and [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps) say, and clear it once a start of the supervisor's unit writes the local release file again, which on paper waits until the owner has read a passing record of the `named-pulls` drill. `sudo stat -c %y /run/ithildin/release/release` prints a time after that start once it has, because a start that fails leaves the earlier file. Its row in [Alarms of the supervisor and the commands](halts-and-drills.md#alarms-of-the-supervisor-and-the-commands) says when a start in this session helps. Otherwise start the unit again once the cause is fixed. Execution's unit restarts it on its own, and the alarm repeats until the cause is fixed |
 | 7 | SIGTERM ended the supervisor before the run's stop was stored, so nothing watches the rest of the session. It alarms | The host restarts it only after a SIGTERM from outside systemd. After a `systemctl stop` or a shutdown, start the supervisor's unit by hand, after the stop timer's 17:30 or a boot outside 09:00 to 17:30 once the units the stop also stopped run, as [After the stop timer's 17:30](#after-the-stop-timers-1730) says. A `systemctl stop` of it during a session, once it has written this boot's release file, also stores the run's halt and a restart cap record, or else pages to pull the kill switch, so the next session's start holds every strategy, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says. |
+| 8 | A container's restart switch did not read on, so its unit's start refused a restart and the unit stays down. Execution's unit never ends with 8: it restarts halted instead | Read why it crashed, then follow [Turn a container's restarts off](#turn-a-containers-restarts-off). The unit waits for the next session's start, or for the owner to start it by hand on the VM |
 | 1, or any other | A failure, whose traceback is in the host's journal, or a run's halt the supervisor could not read or store, which alarms | The host restarts it. Read the journal. Where the alarm says the run's halt could not be stored, each strategy the alarm names is halted in its place, and pull the account's kill switch first. A start in this session that finds one of those halts stores the run's halt from it and ends with 3, and one that cannot read those halts at the stop stores no stop and ends with 1. A restart that ends with 5 or 6 does not try the halt again, and the host does not restart one that a `systemctl stop` or a shutdown ended, so where `systemctl status` shows the unit is not running, start it by hand in this session once the store answers. A start in a later session holds every strategy instead. Where no halt of any strategy could be stored in its place either, the supervisor does not end: it tries the halt again on each tick until one lands, and alarms once it does, unless it is asked to stop, when it ends with 3. The store alarms on each try it fails. |
 
-The host restarts a process that ends with 1 or 7, or that a signal ends, such as one killed for running out of memory. The supervisor's unit carries `RestartPreventExitStatus=2 3 4 5 6`, and each worker's but execution's `RestartPreventExitStatus=2 6`, so a setting, a halt, a stall, a failed hold, a plan it cannot run or a strategy file that does not load raises its alarm once rather than once for each restart, and spends none of the day's restarts. Execution's units restart on any exit until the stop timer stops the run's units, with no start limit, so a cancel and the kill switch are served again once the cause of an exit is fixed. While execution ends with 2 or 6 it serves neither, and its alarm says to check the account's orders and positions on the broker's own site, or on shadow says no step waits at a broker, since the simulated broker has none. The units are under `host/<environment>/systemd/`, as [Rule 7](architecture/07-deployment.md#rule-7-systemd-keeps-every-process-running-up-to-a-limit) says.
+The host restarts a process that ends with 1 or 7, or that a signal ends, such as one killed for running out of memory. The supervisor's unit carries `RestartPreventExitStatus=2 3 4 5 6 8`, each worker's but execution's `RestartPreventExitStatus=2 6 8`, and the forwarder's `RestartPreventExitStatus=2 8`, so a setting, a halt, a stall, a failed hold, a plan it cannot run or a strategy file that does not load raises its alarm once rather than once for each restart, and spends none of the day's restarts. A restart its switch refused, which ends with 8, stays down the same way. Execution's units restart on any exit until the stop timer stops the run's units, with no start limit, so a cancel and the kill switch are served again once the cause of an exit is fixed. While execution ends with 2 or 6 it serves neither, and its alarm says to check the account's orders and positions on the broker's own site, or on shadow says no step waits at a broker, since the simulated broker has none. The units are under `host/<environment>/systemd/`, as [Rule 7](architecture/07-deployment.md#rule-7-systemd-keeps-every-process-running-up-to-a-limit) says.
 
 A unit that reached its start limit refuses a start by hand. Its page says it reached its start limit, and `systemctl status` shows it failed with the result `exit-code`, with "Start request repeated too quickly" in its journal. The result reads `start-limit-hit` only once a start by hand has been refused. Clear it first, then start it, as the start timer's service does for every unit each morning.
 
@@ -2313,6 +2328,53 @@ A page titled `<component> reached its restart cap, and trading halts` says a co
 3. **Clear once the next session's start has run.** The component stays down until the next morning's start clears its count, or until the owner restarts it by hand on the VM. Every `ithildin halt clear` on the account refuses while the newest run from yesterday on, in UTC, up to today holds the cap's record, naming the component, and the run's halt stands for its session either way.
 
 A page that says the halt could not be stored, that no run is named to halt, or that the cap could not be checked, means trading may go on. Pull the kill switch at once with the `ithildin switch pull --account <a>` the page names for each account of its environment, then read the unit as above.
+
+#### Turn a container's restarts off
+
+Each component has a restart switch, so an incident's evidence is not restarted away. While a component's switch is off, a running component keeps running, and a crash of it takes no restart. Turning the switch back on restarts nothing. [Automatic restarts: the switch that turns healing off](design.md#automatic-restarts-the-switch-that-turns-healing-off) gives the reasons.
+
+##### What a switch that is off does
+
+**Table:** What a crash does while a component's restart switch is off
+
+| Component | What a crash does |
+| --- | --- |
+| `supervisor`, `data`, `alpha`, `cost`, `risk`, `portfolio`, `monitoring` | The unit ends with 8 and stays down. This counts as its restart cap reached, so the run halts and one page names it, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says |
+| `execution` | The unit restarts, and execution comes up halted. It serves the kill switch and every cancel but a plan's own, sends no new order and pages. Only the owner's restart of it by hand on the VM brings it back trading |
+| `forwarder` | The unit ends with 8, stays down and pages |
+
+A unit's start counts as a restart when systemd restarted it on its own. The morning's start, and a start by hand after `systemctl reset-failed`, are not restarts, so they run whatever the switch reads. Execution comes up halted at any start where its switch is absent or cannot be read.
+
+##### Who may flip it
+
+The owner, and the operator outside a live account, may flip a switch. Until [#481](https://github.com/l3a0/ithildin-runtime/issues/481) gives the operator a principal of their own, only the owner's role writes one, since every role the runtime runs is refused.
+
+##### Flip it
+
+1. **Turn it off,** from the laptop, with `ithildin restart off --account <account> --component <component> --reason "<why>"`.
+2. **Confirm the page.** Within a minute the supervisor pages that the switch flipped, naming the component and its position. `ithildin status --account <account>` prints a line on restart switches that names each one not on.
+3. **Read the incident** while the component stays as it is, as [Read a unit that failed or reached its start limit](#read-a-unit-that-failed-or-reached-its-start-limit) says.
+4. **Turn it back on** with `ithildin restart on --account <account> --component <component> --reason "<why>"` once the evidence is read. A unit that stayed down waits for the next session's start, or for the owner to start it by hand on the VM, as [What each exit code means](#what-each-exit-code-means) says for a unit at its limit.
+
+A switch left off pages again at the next session's start, naming the component.
+
+##### Where each flip is recorded
+
+Each flip is a new version of the parameter. Parameter Store keeps the writer's ARN, the time and the description, which carries the reason, and CloudTrail's event history records the call. Read the history with the owner's profile.
+
+```bash
+aws ssm get-parameter-history --profile ithildin-paper --region us-east-1 --name /ithildin/paper/restart/<component> --query 'Parameters[].[Version,LastModifiedDate,LastModifiedUser,Value,Description]' --output text
+```
+
+The store keeps the newest 100 versions, and CloudTrail's event history keeps 90 days, so a flip older than both is gone.
+
+##### When a switch cannot be read
+
+The host reads a container's switch at each of its starts, under the VM's role, and the supervisor reads every switch once a minute. A read that fails or takes over 10 seconds reads as `unread`, which takes no restart and pages once for each fault. Check that the environment's bootstrap was applied from the commit that added the switches, and that Parameter Store answers.
+
+##### Before the merge that adds the switches
+
+The switches and the roles' grants to read them come from the environment's bootstrap, which only the owner applies. A host that runs the new units with no switch to read refuses every restart and brings execution up halted at every start. So, before merging the change that adds them, apply each environment's bootstrap as [Set up the shadow environment](#set-up-the-shadow-environment) and [Set up the paper environment](#set-up-the-paper-environment) say. The apply writes each of the nine switches `on`. A later apply leaves each switch's position alone, so a flip is no drift.
 
 #### Restart an execution instance whose sync thread stopped
 

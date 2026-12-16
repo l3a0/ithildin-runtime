@@ -74,6 +74,11 @@ One more, `ITHILDIN_STARTED`, is the time the unit started this start, in
 seconds since the epoch, which execution's record of the start measures its
 time to serve the kill switch from. `Settings.unit_started` reads it, and a
 value that is absent or no such time reads as `None`.
+
+The last, `ITHILDIN_RESTART_SWITCH`, is the position of execution's restart switch
+the unit read at this start: `on`, `off`, `absent` or `unread`. A unit that hands
+none in at all is one written before the switch, which `Settings.runner` passes
+on as `None`, and `runtime.restarts` reads that as a host with no switch yet.
 """
 
 from __future__ import annotations
@@ -96,6 +101,7 @@ __all__ = [
     "LAUNCH",
     "LAYERED",
     "RUNNER_VARIABLES",
+    "SWITCH_VARIABLE",
     "STOPS",
     "SETTINGS_VARIABLE",
     "STARTED_VARIABLE",
@@ -120,6 +126,8 @@ RUNNER_VARIABLES: Mapping[str, str] = {
 }
 # The time execution's unit started this start, in seconds since the epoch.
 STARTED_VARIABLE = "ITHILDIN_STARTED"
+# The position of execution's restart switch its unit read at this start.
+SWITCH_VARIABLE = "ITHILDIN_RESTART_SWITCH"
 BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 # Where execution's container sees each execution instance's folder of stop records, which
 # `runtime/units.py`'s `CONTAINER_PATHS` names too and a test holds equal.
@@ -169,6 +177,9 @@ class Settings:
     restarts: str | None = None
     # The time the unit started this start, as the environment handed it, or `None`.
     started: str | None = None
+    # The restart switch's position the unit handed in, as given, or `None` where it handed
+    # none, even an empty one.
+    switch: str | None = None
     # How many execution instances run across the deployment, where the VM runs the release's
     # layer and so names them, or `None` where the reader keeps its own table's count.
     executions: int | None = None
@@ -196,6 +207,7 @@ class Settings:
             restart_count=int(count)
             if count is not None and count.isascii() and count.isdigit()
             else None,
+            restart_switch=self.switch,
         )
 
     def release(self) -> str:
@@ -293,6 +305,8 @@ def _runner_facts(variables: Mapping[str, str]) -> dict[str, str | None]:
     facts = {field: value or None for field, value in named.items()}
     facts["restarts"] = facts.pop("restart_count")
     facts["started"] = variables.get(STARTED_VARIABLE) or None
+    # An empty position is still one the unit handed in, which reads as unread.
+    facts["switch"] = variables.get(SWITCH_VARIABLE)
     return facts
 
 

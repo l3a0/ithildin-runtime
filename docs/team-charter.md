@@ -555,9 +555,10 @@ time is the scarce resource, so work reaches the owner already reviewed.
   its data outside its normal use, such as a deploy, a config edit or a
   credential rotation (AoS L3991, L3995). Whoever makes a change writes its
   line at the time: code changes come from git and the deploy tags, an
-  override or a strategy's switch flip goes in the journal, and a restart or
-  scaling switch's flip and a change on the host go off the machine, where
-  [#32](https://github.com/l3a0/ithildin-runtime/issues/32) names. In an incident, once
+  override or a strategy's switch flip goes in the journal, a restart switch's
+  flip goes in its parameter's own history in Parameter Store, which
+  [#651](https://github.com/l3a0/ithildin-runtime/issues/651) builds, and a scaling switch's flip and a change on
+  the host go off the machine, where [#32](https://github.com/l3a0/ithildin-runtime/issues/32) names. In an incident, once
   trading is halted and the journal preserved, asks what changed most
   recently and proposes undoing it before diagnosing anything (AoS L4028).
   The owner performs the undo when it is a deploy, apart from a release's rollback

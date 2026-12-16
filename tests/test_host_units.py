@@ -138,8 +138,9 @@ def test_each_unit_restarts_up_to_its_cap_and_pages_each_failure(component: str)
     restart = "always" if component == "forwarder" else "on-failure"
     assert setting(text, "Restart") == [restart]
     assert setting(text, "RestartSec") == ["15s"]
-    prevent = {"supervisor": ["2 3 4 5 6"], "forwarder": ["2"], "watchdog": []}
-    assert setting(text, "RestartPreventExitStatus") == prevent.get(component, ["2 6"])
+    # Each capped container keeps 7, its restart switch's refusal, from a restart too.
+    prevent = {"supervisor": ["2 3 4 5 6 8"], "forwarder": ["2 8"], "watchdog": []}
+    assert setting(text, "RestartPreventExitStatus") == prevent.get(component, ["2 6 8"])
 
 
 def test_every_unit_but_execution_has_a_cap_and_monitorings_keeps_its_pages_under_the_warning():
@@ -337,13 +338,32 @@ def test_each_container_is_fenced_and_mounts_only_its_own_but_executions_stop_re
     )
     # Execution reads the time its start began first, so the digest's read counts in it.
     began = 't=$$(/usr/bin/date +%%s.%%N 2>/dev/null); case "$$t" in *[!0-9.]*|"") t=;; esac; '
+    # Every container reads its restart switch after the digest, within 10 seconds. A capped
+    # one's restart ends with 7 unless the switch reads on, and execution hands it in.
+    switch = (
+        "s=$$(/usr/bin/timeout 10 /usr/bin/python3 /usr/lib/ithildin/ithildin_host.py "
+        "restart-switch %n 2>/dev/null); "
+        'case "$$s" in on|off|absent|unread) ;; *) s=unread;; esac; '
+    )
+    if component != "execution":
+        switch += (
+            "c=$$(/usr/bin/systemctl show -P NRestarts %n 2>/dev/null); "
+            'case "$$s:$$c" in on:*|*:0) ;; *) echo "ithildin: the restart switch of %n reads '
+            "$$s, so it takes no restart. Turning the switch on restarts nothing: the unit "
+            "waits for the start of the next session, or for the owner to restart it by hand on "
+            'the VM" >&2; exit 8;; esac; '
+        )
+        # The command sits inside single quotes, so its words hold none.
+        assert "'" not in start.removeprefix("/bin/sh -c '").removesuffix("'")
+    else:
+        assert '--env "ITHILDIN_RESTART_SWITCH=$$s"' in start
     assert start.startswith(
         f"/bin/sh -c '{began if component == 'execution' else ''}"
         "d=$$(/usr/bin/timeout 10 /usr/bin/python3 "
         "/usr/lib/ithildin/ithildin_host.py digest "
         f'/run/ithildin/{source}) || {{ echo "ithildin: no one sha256 digest was read '
         f'from /run/ithildin/{source} in time" >&2; exit 2; }}; '
-        f"{facts if component == 'execution' else ''}exec /usr/bin/docker run "
+        f"{switch}{facts if component == 'execution' else ''}exec /usr/bin/docker run "
     )
     assert ' "ghcr.io/l3a0/ithildin-runtime@$$d" ' in start
     assert "--tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m" in start
@@ -577,7 +597,11 @@ def test_the_release_units_are_shadows_with_the_vm_layers_values_read_from_it() 
     for name in sorted(released):
         assert _as_shadows(name, RELEASE[name]) == SHADOW[name], name
         if name.endswith(".service"):
-            assert units.HOST_SCRIPT not in RELEASE[name]
+            # The release's units run the release's own code, except the restart switch's
+            # read, which needs the signer only the VM layer's host script holds. So a VM that
+            # runs the release's layer applies a VM layer with `restart-switch` first.
+            read = f"{units.HOST_SCRIPT} restart-switch %n"
+            assert RELEASE[name].count(units.HOST_SCRIPT) == RELEASE[name].count(read) == 1
             assert '"$$ITHILDIN_IMAGE@$$d"' in RELEASE[name]
 
 
