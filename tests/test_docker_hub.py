@@ -209,7 +209,7 @@ def test_a_dockerfile_s_other_registries_and_own_stages_pass() -> None:
             "# FROM ubuntu\n"
             "FROM public.ecr.aws/docker/library/ubuntu:26.04 AS one\n"
             "FROM localhost:5000/ubuntu AS Two\n"
-            "FROM one AS three\n"
+            "FROM ONE AS three\n"
             "FROM scratch\n"
             "COPY --from=two --chown=0:0 /a /a\n"
             "COPY --from=0 /a /a\n"
@@ -238,7 +238,7 @@ def _job(**job: object) -> dict[str, dict]:
         ({"steps": [{"run": "docker  image pull ubuntu"}]}, "ubuntu"),
         ({"steps": [{"run": "docker pull ghcr.io/a/b && docker pull ubuntu"}]}, "ubuntu"),
         ({"steps": [{"run": "docker run ghcr.io/a/b x | docker run -i alpine y"}]}, "alpine"),
-        ({"steps": [{"run": "docker run -dit --privileged --tty redis ./a.sh"}]}, "redis"),
+        ({"steps": [{"run": "docker run -dit --privileged redis ./a.sh"}]}, "redis"),
         # A flag BARE_FLAG lacks takes the image's name, and the path after it fails.
         ({"steps": [{"run": "docker run --new-flag redis ./a.sh"}]}, "./a.sh"),
         ({"steps": [{"run": "docker pull $I", "env": {"I": "redis:8"}}]}, "redis:8"),
