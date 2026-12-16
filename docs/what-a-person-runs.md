@@ -1998,10 +1998,11 @@ Nothing needs doing. The waiting run's own end starts `.github/workflows/apply-r
 
 To see a retry waiting, run `gh run list --repo l3a0/ithildin-runtime --workflow apply-retry.yml --status in_progress`, then `gh run view <run> --repo l3a0/ithildin-runtime --log`. Each check prints a line naming the job that waits and why the window is shut.
 
-A retry run fails rather than start a job again after a start that came to nothing, with one of two lines. Either stops only that start, so the run still starts every other waiting job first.
+A retry run fails rather than start a job again after a start that came to nothing, with one of three lines. Each stops only what it names, so the run still starts every other waiting job it can first.
 
-1. "main's head's newest infra.yml run, failed its tofu fmt or tofu validate checks" means a dispatch from `main` would skip every apply, so the retry dispatches nothing. Read the named run's log, and fix `main`. The merge that fixes it runs shadow's and paper's applies itself. Paper's VM job runs on a push only where its inputs changed, so where it waited, dispatch `gh workflow run infra.yml --repo l3a0/ithildin-runtime --ref main` between sessions, which runs it, since `paper_vm` defaults to true.
+1. "main's head's newest infra.yml run, failed its tofu fmt or a tofu validate job" means a dispatch from `main` would skip every apply, so the retry dispatches nothing. Read the named run's log, and fix `main`. The merge that fixes it runs shadow's and paper's applies itself, and its run's end starts the retry, which then dispatches paper's VM job where that job waited.
 2. "waited again ... when the host's timers count the window between sessions open" means the session records and the host's timers disagree, such as a session with no stop record. Its log links the job, whose own log names what its window check read. Find why the records disagree before running the apply again by hand.
+3. "a dispatch of infra.yml would start tofu apply (shadow) again" or "(paper) again" follows the second line. A dispatch runs shadow's and paper's applies whatever it is for, so while either is refused, the retry dispatches nothing, even for another job. Settle the second line first.
 
 Every later run of the retry reads the same records and fails the same way until a newer run of the job settles it.
 

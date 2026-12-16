@@ -132,6 +132,14 @@ class GitHub:
         self.took = 1800
         # How many seconds of the time of day each call to GitHub takes.
         self.tick = 0
+        # The jobs of each re-run run's first attempt, as they were before its first re-run.
+        # Every job of a run a test builds at a later attempt was re-run, so it began earlier
+        # in the first attempt.
+        self.first: dict[int, list[dict]] = {
+            run["id"]: [{**job, "started_at": _stamp(MADE)} for job in jobs.get(run["id"], [])]
+            for run in runs
+            if run.get("run_attempt", 1) > 1
+        }
         self.due: list[tuple[float, int, object]] = []
         self.retries: list[dict] = []
         self.made = itertools.count(1000)
@@ -178,6 +186,9 @@ class GitHub:
             out = {"workflow_runs": self.retries}
         elif path.endswith("/git/ref/heads/main"):
             out = {"object": {"sha": self.head}}
+        elif "/attempts/1/jobs?" in path:
+            ran = int(path.split("/runs/")[1].split("/")[0])
+            out = {"jobs": self.first.get(ran, self.jobs[ran])}
         elif "/jobs?" in path:
             ran = int(path.split("/runs/")[1].split("/")[0])
             self.reads[ran] = self.reads.get(ran, 0) + 1
@@ -193,9 +204,11 @@ class GitHub:
         return subprocess.CompletedProcess(command, 0, json.dumps(out), "")
 
     def _ended(self, name: str, ran: int) -> dict:
+        """A job that began `took` seconds ago, as GitHub records it, and ends now."""
         waits = self.outcome.get(name) == "waits"
         job = _job(name, ran, waited=waits, checked=self.now, job_id=next(self.made))
-        return {**job, "completed_at": _stamp(self.now)}
+        began = self.now - timedelta(seconds=self.took)
+        return {**job, "started_at": _stamp(began), "completed_at": _stamp(self.now)}
 
     def _start(self, path: str, command: list[str]) -> None:
         if path.endswith("/apply-retry.yml/dispatches"):
@@ -217,7 +230,7 @@ class GitHub:
                         {"id": next(self.made), "name": name, "conclusion": "skipped", "steps": []}
                         for name in (SHADOW, PAPER, VM)
                     ]
-                    self.jobs[ran].append({"id": next(self.made), "name": "infra",
+                    self.jobs[ran].append({"id": next(self.made), "name": "tofu fmt",
                                            "conclusion": "failure", "steps": []})  # fmt: skip
                     run["status"] = "completed"
                     return
@@ -231,9 +244,10 @@ class GitHub:
         job = int(path.split("/jobs/")[1].split("/")[0])
         ran = next(r for r, listed in self.jobs.items() if any(j.get("id") == job for j in listed))
         run = next(r for r in [*self.runs, *self.published] if r["id"] == ran)
+        if run not in self.published:
+            self.first.setdefault(ran, [dict(listed) for listed in self.jobs[ran]])
         run["status"] = "queued"
         run["run_attempt"] = run.get("run_attempt", 1) + 1
-        run["run_started_at"] = _stamp(self.now)
         if run not in self.published:
             name = next(j["name"] for j in self.jobs[ran] if j.get("id") == job)
             self.applied.append((self.now, name))
@@ -679,7 +693,7 @@ def test_a_wait_in_a_dispatch_run_whose_check_ran_in_an_open_window_is_not_start
 def test_a_wait_that_names_no_time_its_check_ran_fails_the_run() -> None:
     waited = _job(PAPER, 1, waited=True)
     del waited["steps"][0]["completed_at"]
-    github = GitHub([_run(1, attempt=2)], {1: [waited]})
+    github = GitHub([_run(1, event="workflow_dispatch")], {1: [waited]})
     code, said = _main(github)
     assert code == 1 and github.posts == []
     assert said.splitlines()[-1] == (
@@ -889,21 +903,21 @@ def test_a_dispatch_whose_checks_failed_fails_every_later_run_after_one_start() 
         code, said = _main(github)
         assert code == 1 and [name for _, name in github.applied] == ["dispatch"]
         assert said.splitlines()[-1] == (
-            "::error::run 1000, main's head's newest infra.yml run, failed its tofu fmt or tofu "
-            "validate checks, so a dispatch from main would skip every apply and nothing is "
+            "::error::run 1000, main's head's newest infra.yml run, failed its tofu fmt or a tofu "
+            "validate job, so a dispatch from main would skip every apply and nothing is "
             "dispatched. Read run 1000's log for why"
         )
 
 
 def test_a_head_whose_checks_failed_is_never_dispatched() -> None:
-    gate = {"name": "infra", "conclusion": "failure", "steps": []}
+    gate = {"name": "tofu validate and test (paper/vm)", "conclusion": "failure", "steps": []}
     skipped = [{"name": name, "conclusion": "skipped", "steps": []} for name in (SHADOW, PAPER, VM)]
     github = GitHub([_run(2), _run(1, OLDER)], {2: [*skipped, gate], 1: [_job(VM, 1, waited=True)]})
     code, said = _main(github)
     assert code == 1 and github.posts == []
     assert said.splitlines()[-1] == (
-        "::error::run 2, main's head's newest infra.yml run, failed its tofu fmt or tofu "
-        "validate checks, so a dispatch from main would skip every apply and nothing is "
+        "::error::run 2, main's head's newest infra.yml run, failed its tofu fmt or a tofu "
+        "validate job, so a dispatch from main would skip every apply and nothing is "
         "dispatched. Read run 2's log for why"
     )
 
@@ -1097,10 +1111,22 @@ def test_a_second_wait_in_a_push_s_run_is_started_after_the_first_is_re_run() ->
     assert [name for _, name in github.applied] == [SHADOW, PAPER]
 
 
-def test_a_job_refused_stops_no_other_job() -> None:
-    # Paper's re-run waited again at 02:30 while the timers count the window open, so it is
-    # refused. Paper's VM job waited in an older run, and is still dispatched. The run then
-    # fails, since paper's job is left waiting.
+def test_a_job_refused_stops_no_re_run_of_another() -> None:
+    # Shadow's re-run waited again at 02:30 while the timers count the window open, so it is
+    # refused. Paper's first wait sits in the same run, main's head, and is re-run alone. The
+    # run then fails, since shadow's job is left waiting.
+    checked = datetime(2026, 12, 9, 2, 30, tzinfo=UTC)
+    shadow, paper = _job(SHADOW, 1, waited=True, checked=checked), _job(PAPER, 1, waited=True)
+    github = GitHub([_run(1, attempt=2)], {1: [shadow, paper]}, now=OPEN + timedelta(hours=1))
+    github.first[1] = [{**shadow, "started_at": _stamp(MADE)}, paper]
+    code, said = _main(github)
+    assert code == 1 and [name for _, name in github.applied] == [PAPER]
+    assert said.splitlines()[-1].startswith("::error::run 1's tofu apply (shadow) job waited again")
+
+
+def test_a_refused_shadow_or_paper_apply_stops_every_dispatch() -> None:
+    # Paper's re-run waited again at 02:30, so it is refused. Paper's VM job waited in an
+    # older run, but a dispatch for it would start paper's apply too, so none is sent.
     paper = _job(PAPER, 2, waited=True, checked=datetime(2026, 12, 9, 2, 30, tzinfo=UTC))
     skipped = {"name": VM, "conclusion": "skipped", "steps": []}
     github = GitHub(
@@ -1108,14 +1134,48 @@ def test_a_job_refused_stops_no_other_job() -> None:
         {2: [_job(SHADOW, 2), paper, skipped], 1: [_job(VM, 1, waited=True)]},
         now=OPEN + timedelta(hours=1),
     )
-    # The dispatch runs paper's apply too, which waits again on the same session records.
-    github.outcome[PAPER] = "waits"
+    code, said = _main(github)
+    assert code == 1 and github.posts == []
+    assert said.splitlines()[-1] == (
+        "::error::a dispatch of infra.yml would start tofu apply (paper) again, so nothing is "
+        "dispatched"
+    )
+
+
+def test_a_refused_vm_job_lets_a_dispatch_that_leaves_it_out_go_ahead() -> None:
+    # Paper's VM re-run waited again, so it is refused, and shadow's wait in an older run is
+    # dispatched without it. main's head has no infra.yml run.
+    vm = _job(VM, 2, waited=True, checked=datetime(2026, 12, 9, 2, 30, tzinfo=UTC))
+    skipped = {"name": SHADOW, "conclusion": "skipped", "steps": []}
+    github = GitHub(
+        [_run(2, attempt=2), _run(1, OLDER)],
+        {2: [skipped, _job(PAPER, 2), vm], 1: [_job(SHADOW, 1, waited=True)]},
+        head=NEWER, now=OPEN + timedelta(hours=1),
+    )  # fmt: skip
     code, said = _main(github)
     assert code == 1 and [name for _, name in github.applied] == ["dispatch"]
-    assert github.posts[0][-1] == "inputs[paper_vm]=true"
-    assert said.splitlines()[-1].startswith(
-        "::error::run 1000's tofu apply (paper) job waited again"
+    assert github.posts[0][-1] == "inputs[paper_vm]=false"
+
+
+def test_two_waits_in_one_run_whose_records_disagree_each_start_once() -> None:
+    # Shadow and paper waited in push run 1 on records that disagree with the timers, and
+    # each start waits again. A re-run of one carries the other into the new attempt unrun,
+    # so the retry reads each job's first attempt to know which it has started.
+    checked = datetime(2026, 12, 9, 1, 0, tzinfo=UTC)
+    waits = [_job(name, 1, waited=True, checked=checked) for name in (SHADOW, PAPER)]
+    github = GitHub([_run(1)], {1: waits})
+    github.outcome[SHADOW] = github.outcome[PAPER] = "waits"
+    codes, said = _chain(github)
+    assert codes[-1] == 1 and [name for _, name in github.applied] == [SHADOW, PAPER]
+
+
+def test_a_cancelled_check_on_main_s_head_still_lets_the_dispatch_go() -> None:
+    cancelled = {"name": "tofu fmt", "conclusion": "cancelled", "steps": []}
+    skipped = [{"name": name, "conclusion": "skipped", "steps": []} for name in (SHADOW, PAPER, VM)]
+    github = GitHub(
+        [_run(2), _run(1, OLDER)], {2: [*skipped, cancelled], 1: [_job(VM, 1, waited=True)]}
     )
+    assert _main(github)[0] == 0 and [name for _, name in github.applied] == ["dispatch"]
 
 
 def test_the_runs_are_read_newest_first_whatever_order_github_lists_them_in() -> None:
@@ -1127,3 +1187,60 @@ def test_the_runs_are_read_newest_first_whatever_order_github_lists_them_in() ->
         return _main(github)[0], [name for _, name in github.applied]
 
     assert verdict(list) == verdict(lambda runs: runs[::-1]) == (0, [SHADOW])
+
+
+def test_the_runs_are_ordered_by_when_github_made_them_then_by_id() -> None:
+    # Run 1 was made after run 2, so its wait is shadow's newest, and is dispatched for. Two
+    # runs made in the same second go by id, so run 2's apply is shadow's newest, though
+    # GitHub lists run 1 first.
+    def applied(made: dict) -> list:
+        runs = [_run(1, OLDER), _run(2)]
+        for run in runs:
+            run["created_at"] = made[run["id"]]
+        github = GitHub(runs, {2: [_job(SHADOW, 2)], 1: [_job(SHADOW, 1, waited=True)]})
+        _main(github)
+        return [name for _, name in github.applied]
+
+    assert applied({1: _stamp(MADE + timedelta(hours=1)), 2: _stamp(MADE)}) == ["dispatch"]
+    assert applied({1: _stamp(MADE), 2: _stamp(MADE)}) == []
+
+
+def test_a_head_with_no_run_is_not_judged_by_an_older_run_s_checks() -> None:
+    failed = {"name": "tofu fmt", "conclusion": "failure", "steps": []}
+    skipped = [{"name": name, "conclusion": "skipped", "steps": []} for name in (SHADOW, PAPER, VM)]
+    github = GitHub(
+        [_run(2), _run(1, OLDER)],
+        {2: [*skipped, failed], 1: [_job(VM, 1, waited=True)]},
+        head=NEWER,
+    )
+    code, said = _main(github)
+    assert code == 0 and [name for _, name in github.applied] == ["dispatch"]
+    assert "::error::" not in said
+
+
+@pytest.mark.parametrize("first", [None, "missing time"])
+def test_a_re_run_job_that_cannot_be_matched_to_its_first_attempt_is_judged(first) -> None:
+    # A job missing from the first attempt, or naming no time it began, counts as re-run.
+    paper = _job(PAPER, 1, waited=True, checked=datetime(2026, 12, 9, 2, 30, tzinfo=UTC))
+    github = GitHub([_run(1, attempt=2)], {1: [paper]}, now=OPEN + timedelta(hours=1))
+    if first is None:
+        github.first[1] = []
+    else:
+        del paper["started_at"]
+        github.first[1] = [dict(paper)]
+    code, said = _main(github)
+    assert code == 1 and github.applied == []
+    assert said.splitlines()[-1].startswith("::error::run 1's tofu apply (paper) job waited again")
+
+
+def test_a_run_s_jobs_are_kept_only_once_it_has_completed_and_names_its_attempt() -> None:
+    github = GitHub([], {1: [_job(SHADOW, 1)]})
+    call = github
+    for run in (_run(1, status="in_progress"), {**_run(1), "run_attempt": None}):
+        kept: dict = {}
+        retry.jobs_of(call, "l3a0/ithildin-runtime", run, kept)
+        retry.jobs_of(call, "l3a0/ithildin-runtime", run, kept)
+        assert kept == {}
+    kept = {}
+    retry.jobs_of(call, "l3a0/ithildin-runtime", _run(1), kept)
+    assert kept == {(1, 1): github.jobs[1]}

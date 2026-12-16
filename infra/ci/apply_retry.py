@@ -27,10 +27,12 @@ and goes round again.
    A wait that a re-run or a dispatch made, by this retry or by a person, whose deciding
    window check ran while the host's timers count the window open, is refused, because the
    session records and the timers disagree and a start would only wait again. A job counts as
-   re-run only where it began with its run's latest attempt, since a re-run of one job carries
-   the others into the new attempt unrun. The deciding check is the last of the job's two
-   window checks that ran. A refused job stops no other: the run starts the rest, and fails
-   once only refused jobs are left. A push's first wait is never refused as a second start.
+   re-run where the time it began differs from its run's first attempt's, since a re-run of
+   one job carries the others into every later attempt unrun, with the time each began. The
+   deciding check is the last of the job's two window checks that ran. A refused job stops no
+   re-run of another, and the run fails once only refused jobs are left. A dispatch runs
+   shadow's and paper's applies whatever it is for, so a refused one of them stops every
+   dispatch. A push's first wait is never refused as a second start.
 4. **The window is open by the host's timers.** It asks infra/ci/apply_window.py's own rule
    whether the window is shut now on each waiting job's environment, with no session record
    read, so a weekday counts as in session from the start timer's firing until half an hour
@@ -43,9 +45,10 @@ and goes round again.
    read. Otherwise it dispatches a run of infra.yml from `main`, which applies `main`'s head
    and so carries every earlier change, with `paper_vm` set only where paper's VM job waits,
    so a run that only shadow's or paper's apply needs leaves paper's VM alone. It dispatches
-   nothing where `main`'s head's newest run failed its `infra` job, which needs `tofu fmt` and
-   `tofu validate` as every apply does, because the dispatched run would skip every apply,
-   and it fails and names that run. Where any job
+   nothing where `main`'s head's newest run failed its `tofu fmt` or a `tofu validate` job,
+   which every apply needs, because the dispatched run would skip every apply, and it fails
+   and names that run. A check cancelled or timed out fails nothing in `main`, so a dispatch
+   runs it again. Where any job
    waits in `main`'s head's run, that one goes first. The run it started is then unfinished,
    so the next time round waits for it, and the time after starts the next waiting job.
 
@@ -210,9 +213,10 @@ def runs(call: Call, repo: str) -> list[Mapping]:
     return _runs(call, repo, WORKFLOW, EVENTS, RUNS_READ)
 
 
-def jobs(call: Call, repo: str, run: Mapping) -> list[Mapping]:
-    """The jobs of a run's latest attempt."""
-    found = _api(call, f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")
+def jobs(call: Call, repo: str, run: Mapping, first: bool = False) -> list[Mapping]:
+    """The jobs of a run's latest attempt, or of its first where `first` is set."""
+    attempt = "/attempts/1" if first else ""
+    found = _api(call, f"repos/{repo}/actions/runs/{run['id']}{attempt}/jobs?per_page=100")
     listed = found.get("jobs") if isinstance(found, Mapping) else None
     if not isinstance(listed, list):
         raise Failed(f"GitHub's list of run {run['id']}'s jobs cannot be read")
@@ -233,6 +237,14 @@ def jobs_of(call: Call, repo: str, run: Mapping, kept: dict) -> list[Mapping]:
     if run.get("status") == "completed" and isinstance(attempt, int):
         kept[key] = listed
     return listed
+
+
+def first_jobs(call: Call, repo: str, run: Mapping, kept: dict) -> list[Mapping]:
+    """The jobs of a run's first attempt, which never change once it has ended."""
+    key = (run["id"], "first")
+    if key not in kept:
+        kept[key] = jobs(call, repo, run, first=True)
+    return kept[key]
 
 
 def waiting(
@@ -299,17 +311,20 @@ def turned_on(call: Call, repo: str) -> bool:
 def checks_failed(
     call: Call, repo: str, newest: Sequence[Mapping], head: str, kept: dict
 ) -> Mapping | None:
-    """main's head's newest run, where its `infra` job, which needs fmt and validate, failed.
+    """main's head's newest run, where its `tofu fmt` or a `tofu validate` job failed.
 
-    Every apply job needs fmt and validate too, so a dispatch from main would skip them all.
+    Every apply job needs those checks, so a dispatch from main would skip them all. A check
+    that was cancelled or timed out fails nothing in main, and a dispatch runs it again.
     """
     run = next((r for r in newest if r.get("head_sha") == head), None)
     if run is None:
         return None
-    gate = next((j for j in jobs_of(call, repo, run, kept) if j.get("name") == "infra"), None)
-    if gate is None or gate.get("conclusion") in ("success", "skipped"):
-        return None
-    return run
+    for job in jobs_of(call, repo, run, kept):
+        name = str(job.get("name") or "")
+        checks = name == "tofu fmt" or name.startswith("tofu validate and test")
+        if checks and job.get("conclusion") == "failure":
+            return run
+    return None
 
 
 def off(out) -> int:
@@ -317,24 +332,31 @@ def off(out) -> int:
     return 0
 
 
-def started_again(run: Mapping, name: str, job: Mapping, root: Path, out) -> tuple[bool, list[str]]:
+def started_again(
+    call: Call, repo: str, run: Mapping, name: str, job: Mapping, root: Path, out, kept: dict
+) -> tuple[bool, list[str]]:
     """Whether a wait in a re-run or a dispatch came while the timers had the window open.
 
     Such a job waited on the session records alone, so the records and the timers disagree,
     and a start would wait again. A push's first wait is never judged so, since nothing
-    started it in the window. A re-run of one job makes a new attempt of the whole run, and
-    a job carried into it unrun keeps the time it began, before the attempt's, so only a job
-    that began with the run's latest attempt counts as re-run. The deciding check is the last
-    of the two window checks that ran, and both of its ends are asked, so a check that ran
-    across the window's edge counts as a wait the timers called for.
+    started it in the window. A re-run of one job makes a new attempt of the whole run and
+    carries the others into it unrun, with the time each began in the first attempt. So a
+    job counts as re-run where the time it began differs from its first attempt's, which
+    holds however many attempts later. The deciding check is the last of the two window
+    checks that ran, and both of its ends are asked, so a check that ran across the window's
+    edge counts as a wait the timers called for.
     """
     attempt = run.get("run_attempt")
-    rerun = isinstance(attempt, int) and attempt > 1
-    began, latest = _when(job.get("started_at")), _when(run.get("run_started_at"))
-    if rerun and began is not None and latest is not None and began < latest:
-        rerun = False
-    if run.get("event") != "workflow_dispatch" and not rerun:
+    if run.get("event") == "workflow_dispatch":
+        pass
+    elif not (isinstance(attempt, int) and attempt > 1):
         return False, []
+    else:
+        listed = first_jobs(call, repo, run, kept)
+        first = next((j for j in listed if j.get("name") == name), None)
+        began = job.get("started_at")
+        if first is not None and began is not None and first.get("started_at") == began:
+            return False, []
     checks = [
         step
         for step in job.get("steps") or []
@@ -446,7 +468,7 @@ def once(
         print(f"run {run['id']}'s {name} job waits for the window between sessions", file=out)
     refused = set()
     for name, (run, job) in found.items():
-        disagree, faults = started_again(run, name, job, root, out)
+        disagree, faults = started_again(call, repo, run, name, job, root, out, kept)
         if faults:
             for fault in faults:
                 print(f"::error::{fault}", file=out)
@@ -474,12 +496,22 @@ def once(
             return None
     head = main_head(call, repo)
     in_head = [(name, pair) for name, pair in found.items() if pair[0].get("head_sha") == head]
+    # A dispatch runs shadow's and paper's applies whatever it is for, so a refused one of
+    # them stops every dispatch, and the run fails once nothing else can start.
+    carried = sorted(refused - {PAPER_VM})
+    if not in_head and carried:
+        print(
+            f"::error::a dispatch of {WORKFLOW} would start {' and '.join(carried)} again, "
+            "so nothing is dispatched",
+            file=out,
+        )
+        return 1
     if not in_head:
         failed = checks_failed(call, repo, newest, head, kept)
         if failed is not None:
             print(
                 f"::error::run {failed['id']}, main's head's newest {WORKFLOW} run, failed its "
-                f"tofu fmt or tofu validate checks, so a dispatch from main would skip every "
+                f"tofu fmt or a tofu validate job, so a dispatch from main would skip every "
                 f"apply and nothing is dispatched. Read run {failed['id']}'s log for why",
                 file=out,
             )
