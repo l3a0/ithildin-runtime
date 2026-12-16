@@ -5,12 +5,18 @@
 # among them, or the interpreter uv installs, so this scans the whole image with grype and
 # fails on any hole rated high or critical that a fixed version exists for.
 #
-# What clears a red run depends on what the finding names.
+# A run that fails before the scan says in its error what to read. What clears a finding
+# depends on what it names.
 #
-# 1. An Ubuntu package: any merge, because each build upgrades the base's packages from
-#    Ubuntu's archive.
-# 2. CPython or a Python package: a pull request that moves .python-version or uv.lock.
-# 3. A file no package owns, as /usr/bin/pebble was: a change to the Dockerfile.
+# 1. An Ubuntu package: any merge whose Publish run passes, because each build upgrades the
+#    base's packages from Ubuntu's archive. A package the build's log lists as kept back
+#    needs a change to the Dockerfile.
+# 2. CPython: a pull request that moves .python-version, and the Dockerfile's uv too when
+#    that uv does not know the release yet.
+# 3. A Python package: a pull request that moves uv.lock.
+# 4. A file no package owns, as /usr/bin/pebble was: a change to the Dockerfile.
+#
+# The next daily run shows the result, and so does a dispatch of this workflow.
 #
 # It scans main's head, which publish.yml's deploy pins on shadow. It holds no AWS role and
 # does not read the pin, so after a rollback the digest that runs can differ from the one

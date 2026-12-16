@@ -1071,20 +1071,24 @@ digest that fails.
   no AWS role and does not read the pin, so after a rollback the digest that runs
   can differ from the one scanned. Like `lake-pin.yml`, a failed or missed rescan is a
   red run, or no run, that pages nobody.
-- Each build upgrades the base's packages from Ubuntu's archive, so any merge
-  clears a rescan that names an Ubuntu package whose fix is published. Waiting
+- Each build upgrades the base's packages from Ubuntu's archive, so the next
+  merge that publishes an image clears a rescan that names an Ubuntu package
+  whose fix is published. The exception is a fix that needs a package added or
+  removed, which `apt-get upgrade` keeps back and lists in the build's log. The
+  build fails when any of the archive's package lists does not arrive. Waiting
   for the next base digest instead left the rescan red from 2026-12-10, and a
   red run that stays red hides the next hole. The price is that a package of the
   base can move in a merge whose diff does not name it. The build already took
   systemd and its libraries that way, the image check and the `aws` suite run on
   the bytes that ship, and what is published is never rebuilt on the way to
-  another environment.
+  another environment. A revert does not undo such a move, because its build
+  takes the same package again, so the rollback is a pin to the earlier digest.
 - The build deletes `/usr/bin/pebble`, a service manager written in Go that
   Canonical puts in the Ubuntu base. No package owns the file, so no upgrade
-  reaches it, and each hole in the Go release it was built with would turn the
-  rescan red. Nothing in the image runs it. The image check fails when it is back
-  on `PATH`. An exception for its findings in the rescan was rejected, because it
-  would need a new entry for each hole and would keep a program nothing uses.
+  reaches it, and a hole rated high or critical in the Go release it was built
+  with turns the rescan red. Nothing in the image runs it. The image check fails when it is back
+  on `PATH`. An exception for it in the rescan was rejected, because that
+  would keep a program nothing uses and hide every later hole in it.
 - The base is Ubuntu 26.04, the VM's own release, so the image's `journalctl` is
   the same systemd 259 that writes the host's journal. The image names
   `libzstd1` among its packages, because that `journalctl` loads zstd only when
@@ -1106,7 +1110,8 @@ digest that fails.
   runner jobs run the x86_64 build the same uv picks, so the `aws` suite and the
   image check are what run on the image's own interpreter. A patch release moves
   only by a pull request that changes that file, which a person opens when a
-  rescan names CPython or a 3.12 security release is announced.
+  rescan names CPython or a 3.12 security release is announced. It moves the
+  `Dockerfile`'s uv too when that uv does not know the release yet.
 - `.dockerignore` lets in `dist/image` alone, the wheels and lists the wheels job
   writes, so `.git`, `.venv`, every `.env` file and `.claude/` stay out. The
   Dockerfile copies nothing and mounts that folder only for the install, so no

@@ -520,10 +520,10 @@ def test_each_stage_checks_its_install_and_ends_on_a_user_other_than_root() -> N
     assert stages["test"].startswith("runtime AS test")
     assert 'test -n "$PYTHON_VERSION"' in stages["installed"]
     assert 'uv python install --no-cache "$PYTHON_VERSION"' in stages["installed"]
-    # One layer upgrades the base's packages, from an archive list it has just read.
+    # One layer upgrades the base's packages, from archive lists that all arrived.
     (system,) = re.findall(r"^RUN apt-get(?:[^\n]*\\\n)*[^\n]*", stages["installed"], re.MULTILINE)
     steps = [" ".join(step.split()) for step in system.replace("\\\n", " ").split("&&")]
-    assert steps[:2] == ["RUN apt-get update", "apt-get upgrade --yes"]
+    assert steps[:2] == ["RUN apt-get update --error-on=any", "apt-get upgrade --yes"]
 
 
 # -- the steps' own shell, run under bash with stand-in commands ---------------------
