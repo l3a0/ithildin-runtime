@@ -1077,8 +1077,12 @@ def test_the_restart_cap_drill_runs_once_no_decision_is_left_to_send() -> None:
     assert words in section and "A clear tried sooner is refused and changes nothing" in section
     # The hold the next start stores is released by its own id, and the run's halt has none.
     assert "a run's halt has no id for `ithildin halt clear` to take" in section
-    # The listing names every open halt, and the drill clears only the ones it caused.
-    assert "clear each whose id holds `supervisor-unclean_stop-`" in section
+    # The listing names every open halt, and a hold of another session, or of a check that could
+    # not finish, shares this id but for its date, which is the drill's own session's.
+    assert (
+        "clear each whose id holds `supervisor-unclean_stop-<YYYYMMDD>`, with the drill session's "
+        "date" in section
+    )
 
 
 def test_the_restart_cap_row_names_shadow_and_the_drill_starts_the_supervisor_again() -> None:
@@ -1105,4 +1109,6 @@ def test_the_restart_cap_row_names_shadow_and_the_drill_starts_the_supervisor_ag
     # The supervisor started again ends once more after the close, and that page is expected.
     assert f"it ends on code {EXIT_HALTED} and stores no stop" in section
     # The host titles every exit that stays down alike, so only the status tells them apart.
-    assert f"ended with status {EXIT_HALTED}, it needs no action" in section
+    # A late order ends it on the same status, with an alarm that names the order.
+    quiet = "and no alarm of the supervisor's came with it, it needs no action"
+    assert f"ended with status {EXIT_HALTED} {quiet}" in section
