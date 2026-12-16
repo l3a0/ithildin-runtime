@@ -322,7 +322,8 @@ def waits(environment: str, call: Run = run) -> dict[str, datetime]:
     """Each of the environment's roots whose newest apply job waited, and when that job ended.
 
     It reads infra.yml's newest finished push and dispatch runs on main, and for each apply
-    job of the environment takes the newest run where the job ran.
+    job of the environment takes the newest run where the job ran. A job skipped, or cancelled
+    before it began, did not run, as infra/ci/apply_retry.py reads it too.
     """
     done = call(
         [
@@ -362,7 +363,8 @@ def waits(environment: str, call: Run = run) -> dict[str, datetime]:
             )
         for job in json.loads(jobs.stdout).get("jobs", []):
             root = pending.get(job.get("name"))
-            if root is None or job.get("conclusion") == "skipped":
+            idle = job.get("conclusion") == "cancelled" and not job.get("steps")
+            if root is None or job.get("conclusion") == "skipped" or idle:
                 continue
             del pending[job["name"]]
             wait = any(

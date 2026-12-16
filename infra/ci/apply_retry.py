@@ -33,7 +33,13 @@ and goes round again.
    deciding check is the last of the job's two window checks that ran. A refused job stops no
    re-run of another, and the run fails once only refused jobs are left. A dispatch runs
    shadow's and paper's applies whatever it is for, so a refused one of them stops every
-   dispatch. A push's first wait is never refused as a second start.
+   dispatch. A push's first wait is never refused as a second start. Where no job waits in
+   `main`'s head's run, it also dispatches nothing where that head's newest run failed its
+   `tofu fmt` or a `tofu validate` job, which every apply needs, because the dispatched run
+   would skip every apply, and it fails and names that run. A check that was cancelled fails
+   nothing in `main`, so a dispatch runs it again. Each of these reads GitHub alone, so once
+   nothing else it may start is left, the run fails on it at once, whether the window is open
+   or shut.
 4. **The window is open by the host's timers.** It asks infra/ci/apply_window.py's own rule
    whether the window is shut now on each waiting job's environment, with no session record
    read, so a weekday counts as in session from the start timer's firing until half an hour
@@ -45,11 +51,7 @@ and goes round again.
    own run is the one that passes, which scripts/deploy_shadow.py and scripts/promote_paper.py
    read. Otherwise it dispatches a run of infra.yml from `main`, which applies `main`'s head
    and so carries every earlier change, with `paper_vm` set only where paper's VM job waits,
-   so a run that only shadow's or paper's apply needs leaves paper's VM alone. It dispatches
-   nothing where `main`'s head's newest run failed its `tofu fmt` or a `tofu validate` job,
-   which every apply needs, because the dispatched run would skip every apply, and it fails
-   and names that run. A check that was cancelled fails nothing in `main`, so a dispatch
-   runs it again. Where any job
+   so a run that only shadow's or paper's apply needs leaves paper's VM alone. Where any job
    waits in `main`'s head's run, that one goes first. The run it started is then unfinished,
    so the next time round waits for it, and the time after starts the next waiting job.
 
@@ -64,7 +66,8 @@ run has gone `HANDOVER` seconds, it dispatches `apply-retry.yml` from `main` at 
 in place of waiting, and ends. The new run waits in the `apply-retry` concurrency group until
 this one ends, then starts the loop afresh. Before every start and every hand-over it reads
 whether `apply-retry.yml` is still turned on, and where it is not, it starts nothing and
-passes, so `gh workflow disable` stops a run that is already waiting.
+passes, so `gh workflow disable` stops a run that is already waiting. A run that holds a
+refused job, or read a failed check on `main`'s head, still fails with that line.
 
 The loop reads its clocks and sleeps only through the functions it is given, a time of day and
 an elapsed time, so tests drive the wait and the hand-over. It reads the host's timers and the

@@ -1034,6 +1034,22 @@ def test_a_newer_run_that_applied_settles_an_older_wait_and_a_skipped_job_is_pas
     assert drift.waited("paper", skipped_only, NOW) == {"paper-vm"}
 
 
+def test_a_run_cancelled_before_its_job_began_is_passed_over_but_not_one_cancelled_after() -> None:
+    # GitHub records every job of a cancelled run as cancelled with no steps, as run
+    # 49445900199 shows. A job cancelled after it began ran there.
+    def held(newer: dict) -> set:
+        call = _waited_call(
+            [{"id": 3, "event": "push"}, {"id": 1, "event": "push"}],
+            {3: [newer], 1: [_job("tofu apply (paper VM)", NOW - timedelta(hours=2))]},
+        )
+        return drift.waited("paper", call, NOW)
+
+    idle = {**_job("tofu apply (paper VM)", NOW, conclusion="cancelled"), "steps": []}
+    assert held(idle) == {"paper-vm"}
+    began = _job("tofu apply (paper VM)", NOW, wait=False, conclusion="cancelled")
+    assert held(began) == set()
+
+
 def test_a_pull_request_run_never_holds_a_root_back() -> None:
     call = _waited_call(
         [{"id": 2, "event": "pull_request"}], {2: [_job("tofu apply (shadow)", NOW)]}

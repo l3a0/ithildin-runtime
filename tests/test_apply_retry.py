@@ -1136,6 +1136,26 @@ def test_a_job_cancelled_after_it_began_ends_the_search_for_an_older_wait() -> N
     assert github.posts == [] and "no apply waits for the window between sessions" in said
 
 
+def test_a_job_that_failed_before_any_step_ends_the_search_for_an_older_wait() -> None:
+    failed = {"name": SHADOW, "conclusion": "failure", "steps": []}
+    github = GitHub([_run(2), _run(1, OLDER)], {2: [failed], 1: [_job(SHADOW, 1, waited=True)]})
+    code, said = _main(github)
+    assert github.posts == [] and "no apply waits for the window between sessions" in said
+
+
+def test_a_wait_in_main_s_head_s_run_is_re_run_whatever_a_newer_run_s_checks_say() -> None:
+    # A dispatch on the same head failed its checks and skipped every apply. The push's own
+    # run holds shadow's wait, which a re-run starts, so the gate is not asked.
+    failed = {"name": "tofu validate and test (shadow)", "conclusion": "failure", "steps": []}
+    skipped = [{"name": name, "conclusion": "skipped", "steps": []} for name in (SHADOW, PAPER, VM)]
+    github = GitHub(
+        [_run(2, event="workflow_dispatch"), _run(1)],
+        {2: [*skipped, failed], 1: [_job(SHADOW, 1, waited=True), _job(PAPER, 1), _job(VM, 1)]},
+    )
+    code, said = _main(github)
+    assert code == 0 and [name for _, name in github.applied] == [SHADOW]
+
+
 def test_a_job_is_matched_by_its_own_name_in_the_first_attempt() -> None:
     # Shadow was re-run, so its time differs from the first attempt's. Paper was carried
     # unrun with its first time, so its wait is a push's first and is started, though its
@@ -1165,10 +1185,16 @@ def test_a_run_s_first_attempt_is_read_once() -> None:
     ],
 )
 def test_the_gate_reads_every_check_and_only_the_checks(job, dispatched) -> None:
-    skipped = [{"name": name, "conclusion": "skipped", "steps": []} for name in (SHADOW, PAPER, VM)]
+    # A failed check skips every apply. A failed apply ran beside shadow's and paper's.
+    vm = {"name": VM, "conclusion": "skipped", "steps": []}
+    applies = (
+        [_job(SHADOW, 2), _job(PAPER, 2)]
+        if dispatched
+        else [{"name": name, "conclusion": "skipped", "steps": []} for name in (SHADOW, PAPER)]
+    )
     github = GitHub(
         [_run(2), _run(1, OLDER)],
-        {2: [*skipped, {**job, "steps": []}], 1: [_job(VM, 1, waited=True)]},
+        {2: [*applies, vm, {**job, "steps": []}], 1: [_job(VM, 1, waited=True)]},
     )
     code, _ = _main(github)
     assert (code, bool(github.posts)) == ((0, True) if dispatched else (1, False))
@@ -1188,6 +1214,28 @@ def test_both_refused_applies_are_named() -> None:
         "::error::a dispatch of infra.yml would start tofu apply (paper) and tofu apply "
         "(shadow) again, so nothing is dispatched"
     )
+
+
+def test_a_turned_off_run_that_holds_a_refused_job_still_fails() -> None:
+    paper = _job(PAPER, 1, waited=True, checked=datetime(2026, 12, 9, 2, 30, tzinfo=UTC))
+    github = GitHub([_run(1, attempt=2)], {1: [paper]}, now=OPEN + timedelta(hours=1))
+    github.state = "disabled_manually"
+    code, said = _main(github)
+    assert code == 1 and github.applied == []
+    assert said.splitlines()[-1].startswith("::error::run 1's tofu apply (paper) job waited again")
+
+
+def test_a_failed_check_on_main_s_head_fails_the_run_while_the_window_is_shut() -> None:
+    failed = {"name": "tofu fmt", "conclusion": "failure", "steps": []}
+    skipped = [{"name": name, "conclusion": "skipped", "steps": []} for name in (SHADOW, PAPER, VM)]
+    github = GitHub(
+        [_run(2), _run(1, OLDER)],
+        {2: [*skipped, failed], 1: [_job(VM, 1, waited=True)]},
+        now=IN_SESSION,
+    )
+    code, said = _main(github)
+    assert code == 1 and github.posts == []
+    assert "failed its tofu fmt or a tofu validate job" in said.splitlines()[-1]
 
 
 def test_a_refused_apply_fails_the_run_while_the_window_is_shut() -> None:
