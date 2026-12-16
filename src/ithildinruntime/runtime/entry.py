@@ -182,7 +182,13 @@ from ithildinruntime.execution.retrying import STOP_TIMEOUT
 from ithildinruntime.execution.runner import Runner
 from ithildinruntime.monitoring import LoadFinding
 
-from .alarms import EXECUTION_HALTED, PLAN_UNRUN, SETTING, STRATEGY_UNLOADED
+from .alarms import (
+    EXECUTION_HALTED,
+    EXECUTION_SLOW_START,
+    PLAN_UNRUN,
+    SETTING,
+    STRATEGY_UNLOADED,
+)
 from .alpha_worker import alpha_handlers
 from .cost_worker import cost_handlers
 from .data_worker import DataBuckets, data_buckets, data_handler
@@ -205,6 +211,8 @@ from .restarts import (
     instance_of,
     record_start,
     recorder,
+    slow_start,
+    slow_words,
     start_halt,
 )
 from .risk_worker import risk_handler
@@ -594,21 +602,28 @@ def run_execution(
         if runner is None or started_at is None or run_id not in checked:
             return
         reason = halted.get(run_id)
-        recorder(
-            loop.wait_started,
-            worker.stop.is_set,
-            lambda at: record_start(
+        timed_from = started_at
+
+        def store(at: datetime) -> None:
+            record_start(
                 worker.storage,
                 deployment=worker.deployment,
                 run=run_id,
                 runner=runner,
                 halted=reason,
-                started_at=started_at,
+                started_at=timed_from,
                 unit_time=unit_time,
                 serving_at=at,
-            ),
-            worker.timer.now,
-        ).start()
+            )
+            # The page goes whether or not the store took the record, which is only a measurement.
+            took = slow_start(timed_from, at)
+            if took is not None:
+                instance = instance_of(runner)
+                scope = f"execution@{worker.deployment}" + (f"/{instance}" if instance else "")
+                words = slow_words(scope, runner, took, unit_time)
+                worker.alerts.alarm(EXECUTION_SLOW_START(words, scope=scope))
+
+        recorder(loop.wait_started, worker.stop.is_set, store, worker.timer.now).start()
 
     def wait() -> None:
         if measured and servers is not None:

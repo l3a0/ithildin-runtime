@@ -13,6 +13,7 @@ from ithildinruntime.core.broker_step import ON_SHADOW, READ_REASON
 
 __all__ = [
     "EXECUTION_HALTED",
+    "EXECUTION_SLOW_START",
     "FORWARDER_UNREAD",
     "PLAN_UNRUN",
     "SETTING",
@@ -58,6 +59,15 @@ EXECUTION_HALTED = Kind(
         f"{pull_step('<account>', 'halted-start')} for each account `ithildin status` lists, "
         f"then look each planned order up at the broker's site. {ON_SHADOW}"
     ),
+)
+
+# An execution start that took so long to serve the kill switch that, after the longest restart
+# delay, it passes 75% of a pull's deadline, which `runtime.restarts.slow_start` decides. It asks
+# nothing at the phone, so its row holds the step.
+EXECUTION_SLOW_START = Kind(
+    "command.execution-slow-start",
+    _SUPERVISOR,
+    "An execution start that took too long to serve the kill switch",
 )
 
 # The forwarder's own. `adapters.ntfy` holds the alarm on the channel's load

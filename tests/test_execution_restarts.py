@@ -9,6 +9,8 @@
    a loop that reads no queue, and pages.
 4. Every start it checks stores its record once its loop serves the kill switch.
 5. `WatchQueue` hears a blob by its tag, and nothing else.
+6. A start whose time to serve the kill switch, plus the longest restart delay,
+   passes 75% of a pull's deadline pages, whether or not its record was stored.
 """
 
 from __future__ import annotations
@@ -18,13 +20,15 @@ import re
 import shlex
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from ithildinruntime.adapters import FolderStore
 from ithildinruntime.core import (
+    CANCEL_LIMIT,
     ExecutionStart,
     Mode,
     Plan,
@@ -39,11 +43,11 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.execution.runner import Runner
 from ithildinruntime.runtime import entry, ithildin, restarts
-from ithildinruntime.runtime.alarms import EXECUTION_HALTED
+from ithildinruntime.runtime.alarms import EXECUTION_HALTED, EXECUTION_SLOW_START
 from ithildinruntime.runtime.deployment import switch_table
 from ithildinruntime.runtime.loop import Kept, ReceiveLoop
 from ithildinruntime.runtime.restarts import WatchQueue, start_halt
-from ithildinruntime.runtime.units import EXECUTION_HALTED_PAST
+from ithildinruntime.runtime.units import EXECUTION_HALTED_PAST, EXECUTION_MAX_DELAY
 from tests.support.queues import Alarms, SystemTimer, storage
 from tests.test_commands import RUNNER_VM, _idle_worker
 
@@ -278,8 +282,10 @@ def test_a_start_past_its_limit_comes_up_halted_and_serves_the_kill_switch(
 ) -> None:
     worker, seen = _wired(tmp_path, monkeypatch)
     made = runner(EXECUTION_HALTED_PAST + 1)
+    # Started just now, so the start serves the kill switch well inside the slow start's bound.
+    started = datetime.now(UTC)
     code = entry.run_execution(
-        worker, clock=object(), measured=False, servers=None, runner=made, started=STARTED
+        worker, clock=object(), measured=False, servers=None, runner=made, started=started
     )  # type: ignore[arg-type]
     assert code == 0 and seen.ran == ["halted"]
     # No stage, so no new order and no plan's own cancel, and the switch's pass kept.
@@ -317,8 +323,8 @@ def test_a_start_past_its_limit_comes_up_halted_and_serves_the_kill_switch(
     )
     record = _start_record(worker)
     assert record.halted is not None and record.count == 4 and record.limit == 3
-    assert record.started_at == STARTED and record.unit_time is True
-    assert record.serving_at >= STARTED
+    assert record.started_at == started and record.unit_time is True
+    assert record.serving_at >= started
 
 
 def test_a_start_at_its_limit_comes_up_trading_and_records_its_start(tmp_path, monkeypatch) -> None:
@@ -817,3 +823,94 @@ def test_a_start_records_with_its_instance_named_unnamed_where_it_has_none(kept)
     record = decode(store.get(key), ExecutionStart)
     assert record.count is None and record.halted == "no name"
     assert encode(record) == store.get(key)
+
+
+# 7. A slow start
+
+
+def test_the_slow_starts_bound_is_three_quarters_of_a_pulls_deadline() -> None:
+    assert CANCEL_LIMIT == timedelta(minutes=2) and EXECUTION_MAX_DELAY == 30
+    assert restarts.SLOW_BOUND == timedelta(seconds=90)
+
+
+def test_a_start_that_serves_within_the_bound_after_the_longest_delay_is_not_slow() -> None:
+    # 60 seconds plus the 30 second delay is 90, at the bound and not past it.
+    assert restarts.slow_start(STARTED, STARTED + timedelta(seconds=60)) is None
+    assert restarts.slow_start(STARTED, STARTED) is None
+
+
+def test_a_start_past_the_bound_after_the_longest_delay_is_slow() -> None:
+    took = timedelta(seconds=60, microseconds=1)
+    assert restarts.slow_start(STARTED, STARTED + took) == took
+    # The delay counts: a start of 31 seconds is slow where the delay were 60.
+    late = timedelta(seconds=31)
+    assert restarts.slow_start(STARTED, STARTED + late) is None
+    assert restarts.slow_start(STARTED, STARTED + late, max_delay=60) == late
+
+
+def _store_of(tmp_path, monkeypatch, made: Runner, started: datetime | None = STARTED):
+    """The function the start hands its recorder, called by the test rather than a thread."""
+    worker, _seen = _wired(tmp_path, monkeypatch)
+    stores: list = []
+
+    def recorder(started_, ending, store, now):
+        stores.append(store)
+        return SimpleNamespace(start=lambda: None)
+
+    monkeypatch.setattr(entry, "recorder", recorder)
+    entry.run_execution(
+        worker, clock=object(), measured=False, servers=None, runner=made, started=started
+    )  # type: ignore[arg-type]
+    (store,) = stores
+    return worker, store
+
+
+def test_a_slow_start_pages_naming_the_instance_and_the_seconds(tmp_path, monkeypatch) -> None:
+    worker, store = _store_of(tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST))
+    store(STARTED + timedelta(seconds=64))
+    (alarm,) = worker.alerts.alarms
+    assert alarm.row == EXECUTION_SLOW_START.row and alarm.step == ""
+    assert alarm.cause == f"{EXECUTION_SLOW_START.cause}:execution@ci/{FIRST}"
+    assert f"{FIRST} took 64 seconds from its unit's start to serving the kill switch" in (
+        alarm.reason
+    )
+    assert "restart delay of 30 seconds that is 94 seconds, past 90, 75% of the 120" in (
+        alarm.reason
+    )
+    assert "`journalctl -u ithildin-execution@1`" in alarm.reason
+    # The record is stored too, timed the same.
+    record = _start_record(worker)
+    assert record.serving_at - record.started_at == timedelta(seconds=64)
+
+
+def test_a_start_within_the_bound_pages_nothing(tmp_path, monkeypatch) -> None:
+    worker, store = _store_of(tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST))
+    store(STARTED + timedelta(seconds=60))
+    assert worker.alerts.alarms == []
+    assert _start_record(worker).serving_at == STARTED + timedelta(seconds=60)
+
+
+def test_a_halted_start_that_is_slow_pages_both(tmp_path, monkeypatch) -> None:
+    worker, store = _store_of(tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST + 1))
+    store(STARTED + timedelta(seconds=61))
+    assert [alarm.row for alarm in worker.alerts.alarms] == [
+        EXECUTION_HALTED.row,
+        EXECUTION_SLOW_START.row,
+    ]
+
+
+def test_a_slow_start_whose_record_the_store_refuses_still_pages(tmp_path, monkeypatch) -> None:
+    worker, store = _store_of(tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST))
+    monkeypatch.setattr(entry, "record_start", lambda *given, **named: None)
+    store(STARTED + timedelta(seconds=61))
+    (alarm,) = worker.alerts.alarms
+    assert alarm.row == EXECUTION_SLOW_START.row
+
+
+def test_a_slow_start_timed_from_its_process_says_it_took_longer_still() -> None:
+    words = restarts.slow_words(
+        "execution@ci", runner(0, container=None), timedelta(seconds=61), unit_time=False
+    )
+    assert "an execution instance with no container's name took 61 seconds" in words
+    assert "from its process's start, which leaves out the container's own start" in words
+    assert "`journalctl -u 'ithildin-execution@*'`" in words
