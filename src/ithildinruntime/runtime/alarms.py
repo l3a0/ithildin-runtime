@@ -16,11 +16,15 @@ __all__ = [
     "FORWARDER_UNREAD",
     "PLAN_UNRUN",
     "SETTING",
+    "SHIPPER_BEHIND",
+    "SHIPPER_LOAD",
+    "SHIPPER_SUPPRESSED",
     "STRATEGY_UNLOADED",
 ]
 
 _SUPERVISOR = "Alarms of the supervisor and the commands"
 _CHANNEL = "Alarms of the alert channel"
+_OPERATIONS = "Alarms on operations"
 
 # The commands'
 PLAN_UNRUN = Kind("command.plan-unrun", _SUPERVISOR, "A worker's plan it cannot run")
@@ -59,4 +63,27 @@ EXECUTION_HALTED = Kind(
 # The forwarder's own. `adapters.ntfy` holds the alarm on the channel's load
 FORWARDER_UNREAD = Kind(
     "forwarder.unread", _CHANNEL, "A line of a runtime unit that starts `ALARM` and is not an alarm"
+)
+
+# The log shipper's, which host/ithildin_provision.py's `ship` writes as lines of this form,
+# since the VM holds no copy of the package, and tests/test_shipper.py holds equal.
+# Each names the shipper's own lines first, which say why it is behind and what it counted.
+_SHIPPER_LINES = "journalctl -u ithildin-shipper.service"
+SHIPPER_BEHIND = Kind(
+    "shipper.behind",
+    _OPERATIONS,
+    "The log buffer's fill or the shipping lag passes 75% of its bound",
+    first=_SHIPPER_LINES,
+)
+SHIPPER_LOAD = Kind(
+    "shipper.load",
+    _OPERATIONS,
+    "The host's journal takes log lines at the rate where planning another log shipper starts",
+    first=_SHIPPER_LINES,
+)
+SHIPPER_SUPPRESSED = Kind(
+    "shipper.suppressed",
+    _OPERATIONS,
+    "The host's journal suppressed lines of a runtime unit",
+    first=_SHIPPER_LINES,
 )

@@ -225,6 +225,12 @@ resource "aws_imagebuilder_image" "vm" {
     image_tests_enabled = false
   }
 
+  # The one group the environment's bootstrap makes with its retention, since Image Builder
+  # would otherwise make a group named for each image, whose name carries its key.
+  logging_configuration {
+    log_group_name = "/aws/imagebuilder/${local.vm_name}"
+  }
+
   tags = local.vm_tags
 
   timeouts {

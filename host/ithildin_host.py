@@ -328,11 +328,12 @@ def outcome(state: Mapping[str, str]) -> str:
     return "down" if state.get("ActiveState") == "failed" else "restarts"
 
 
-# The provisioning step's units. Its script writes one line saying why it failed, which
-# names no secret and no account, so the page carries that line.
+# The provisioning step's units, and the log shipper, which runs the same script. It writes
+# one line saying why it failed, which names no secret and no account, so the page carries
+# that line.
 PROVISIONING = frozenset(
     f"ithildin-{name}.service"
-    for name in ("settings", "firewall", "credentials", "pin", "hook", "clock")
+    for name in ("settings", "firewall", "credentials", "pin", "hook", "clock", "shipper")
 )
 PROVISION_SAYS = "ithildin-provision: "
 # The pin check and the two units that require it. Starting one alone starts no run, so a
@@ -1608,14 +1609,29 @@ def pin_paged(why: str, since: int, runner: Run = run) -> str:
     return ""
 
 
-def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path = ALARMS) -> int:
+# The log shipper's unit, which only a VM on AWS has, as runtime/units.py writes it.
+SHIPPER_UNIT = Path("/etc/systemd/system/ithildin-shipper.service")
+
+
+def start(
+    *,
+    runner: Run = run,
+    release_file: Path = RELEASE_FILE,
+    alarms: Path = ALARMS,
+    shipper: Path = SHIPPER_UNIT,
+) -> int:
     """Clear the last run's failures, remove its release file, and start the run's units.
 
     A target or any unit of it that already runs, which a person started by hand or the
     stop timer did not stop, is left alone and fails this start, which pages, since it
-    may run on the last run's release.
+    may run on the last run's release. Where the VM ships its logs, it also starts the log
+    shipper, which runs outside the run and stays down once it passes its start limit,
+    so a shipper that failed yesterday ships again from today's start.
     """
     runner(["systemctl", "reset-failed", "ithildin-*"])
+    if shipper.is_file():
+        # Its own page says why it failed. Starting a running unit does nothing.
+        runner(["systemctl", "start", "--no-block", shipper.name])
     # A new run's first failure of each unit pages again. A record left only holds back
     # one repeat, so a failure to remove it never stops the run.
     try:

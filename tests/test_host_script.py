@@ -146,6 +146,21 @@ def test_the_morning_start_clears_failures_removes_the_last_release_file_and_sta
     assert list(alarms.iterdir()) == []
 
 
+def test_the_morning_start_starts_a_log_shipper_its_start_limit_left_down(tmp_path: Path) -> None:
+    unit = tmp_path / "ithildin-shipper.service"
+    runner = Runner({("systemctl", "is-active"): (3, "")})
+    host.start(runner=runner, release_file=tmp_path / "r", alarms=tmp_path / "a", shipper=unit)
+    start = ["systemctl", "start", "--no-block", "ithildin-shipper.service"]
+    # A VM with no log shipper, CI's, starts none.
+    assert start not in runner.calls
+    unit.write_text("[Unit]\n")
+    runner = Runner({("systemctl", "is-active"): (3, "")})
+    host.start(runner=runner, release_file=tmp_path / "r", alarms=tmp_path / "a", shipper=unit)
+    assert runner.calls[:2] == [["systemctl", "reset-failed", "ithildin-*"], start]
+    assert host.SHIPPER_UNIT.name == "ithildin-shipper.service"
+    assert "systemd/ithildin-shipper.service" in units.host_files(ENVIRONMENTS["shadow"])
+
+
 def test_a_start_while_the_target_runs_keeps_its_release_file_and_fails(tmp_path: Path) -> None:
     release = tmp_path / "release"
     release.write_text("sha256:today\nrun\nboot\n")
