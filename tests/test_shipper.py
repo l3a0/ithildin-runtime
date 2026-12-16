@@ -34,7 +34,7 @@ from ithildinruntime.monitoring.ping import SETTLED_AFTER
 from ithildinruntime.runtime import entry, units
 from ithildinruntime.runtime.alarms import SHIPPER_BEHIND, SHIPPER_LOAD, SHIPPER_SUPPRESSED
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
-from ithildinruntime.runtime.forwarder import Entry, runtime_component
+from ithildinruntime.runtime.forwarder import entry_of, runtime_component
 from ithildinruntime.runtime.settings import read_forwarder_settings
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -375,10 +375,17 @@ def test_the_shipper_that_ship_runs_prints_each_alarm_so_the_forwarder_pages_it(
         read_forwarder_settings({"ITHILDIN_SETTINGS": str(named)}), post=post
     )
     for n, said in enumerate(printed):
-        forwarder.handle(Entry(f"c{n}", "ithildin-shipper.service", said, NOW))
+        # Each line as `journalctl --output=json` gives it, filed under the shipper's unit.
+        record = {
+            "__CURSOR": f"c{n}",
+            "_SYSTEMD_UNIT": "ithildin-shipper.service",
+            "MESSAGE": said,
+            "__REALTIME_TIMESTAMP": str(int(NOW.timestamp() * 1_000_000)),
+        }
+        forwarder.handle(entry_of(record))
     ((body, headers),) = pushed
     kind = SHIPPER_SUPPRESSED
-    # The page names the runbook's row and step and leaves the reason out.
+    # The page names the runbook's row and step, and none of the reason's words.
     said = f"{kind.row}. {kind.step}" if kind.step else kind.row
     assert body.split("\n")[0] == f"shadow shipper: {said}"
     assert headers["Title"] == f"ithildin shadow: {kind.cause}"
