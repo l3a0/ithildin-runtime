@@ -632,6 +632,11 @@ order of what comes next. The ceremonies map onto machinery that runs here.
 Claude Code plugin, from
 [l3a0/claude-plugins](https://github.com/l3a0/claude-plugins), and run as
 `/l3a0:<name>`. Plugin 0.6.84 is the first release that holds all seven.
+`/l3a0:fast-mutation` needs 0.6.94 or later here, because an earlier runner
+could test the checkout's code instead of the mutated copy's, and then report
+that no test caught the change. A session without `/l3a0:decompose-problem`,
+`/l3a0:fast-mutation` or `/l3a0:loop-cost` at the release it needs stops at the
+step that calls for it and reports that, rather than skipping the step.
 `/l3a0:ask-team` seats the eight roles below, from the
 architect to the security reviewer, as role agents, one per role, each run once
 for one review and then ended. Each agent reads this
