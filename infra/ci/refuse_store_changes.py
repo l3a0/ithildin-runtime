@@ -74,9 +74,10 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from plan_summary import address_without_keys  # noqa: E402
 
-# Every environment's runtime bucket whose data cannot be recaptured: each bucket
-# `core.ACCOUNTS` names, which tests/test_refuse_store_changes.py holds equal. Test's bucket
-# expires every object within days, so it is not one.
+# Every environment's runtime bucket whose data cannot be recaptured. A test checks that every
+# bucket `core.ACCOUNTS` names is here. A name stays here while a rollback holds its store
+# detached, after its account has left the table.
+# Test's bucket expires every object within days, so it is not one.
 PROTECTED = frozenset({"ithildin-runtime-shadow", "ithildin-runtime-paper"})
 
 # What a create leaves unknown that names no other bucket: a bucket's own outputs, an

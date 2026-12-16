@@ -40,8 +40,10 @@ def _run(*changes: dict, argv: list[str] | None = None) -> tuple[int, str]:
     return code, out.getvalue()
 
 
-def test_the_protected_buckets_are_each_bucket_the_account_table_names() -> None:
-    assert check.PROTECTED == {account.bucket for account in ACCOUNTS.values()}
+def test_the_protected_buckets_hold_each_bucket_the_account_table_names() -> None:
+    # A name may stay protected after its account leaves the table, as while a rollback
+    # holds a store detached, but no account's bucket may go unprotected.
+    assert {account.bucket for account in ACCOUNTS.values()} <= check.PROTECTED
 
 
 @pytest.mark.parametrize("actions", [["delete"], ["delete", "create"], ["create", "delete"]])
@@ -234,8 +236,8 @@ def test_an_import_that_plans_anything_but_no_op_is_refused(actions) -> None:
 def test_an_import_by_another_bucket_s_name_as_opentofu_plans_it_is_refused() -> None:
     # The import reads the other bucket into `before`, and the code still names this one, so
     # OpenTofu plans a replace beside the import.
-    # This pins the plan's measured shape, which three checks each refuse alone, so it guards
-    # none of them. The tests above guard each one.
+    # This pins the plan's measured shape, which two checks each refuse alone, the actions and
+    # the resource's bucket after the import, so it guards neither. The tests above guard each.
     paper = "ithildin-runtime-paper"
     imported = _import("aws_s3_bucket", paper, ["delete", "create"], before={"bucket": paper})
     code, said = _run(imported)
