@@ -12,6 +12,7 @@ handler's pipe, and once not at all, where the process must still exit.
 
 from __future__ import annotations
 
+import json
 import os
 import select
 import signal
@@ -875,6 +876,27 @@ def test_the_supervisors_command_wires_its_environment(tmp_path: Path, boot: Pat
     assert made._ready._deployment == "shadow"
 
 
+def test_the_supervisor_on_a_vm_reads_its_launch_file(
+    tmp_path: Path, boot: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#744: the VM's supervisor reads why its VM was launched, and one machine reads none."""
+    import threading
+    from datetime import UTC, datetime
+
+    from ithildinruntime.runtime.supervisor.hold import Launch
+
+    launch = tmp_path / "launch"
+    launch.write_text("i-0123456789abcdef0\nrefresh\n")
+    monkeypatch.setattr(entry, "LAUNCH", launch)
+    settings = _settings_of(tmp_path, boot)
+    timer = FixedTimer(datetime(2026, 11, 30, 14, 0, tzinfo=UTC))
+    made = entry.supervisor_for(settings, threading.Event(), clients=StandInClients(), timer=timer)
+    assert made._launch == Launch("i-0123456789abcdef0", "refresh")
+    launch.unlink()
+    made = entry.supervisor_for(settings, threading.Event(), clients=StandInClients(), timer=timer)
+    assert made._launch == Launch(None, "missing")
+
+
 def _settings_in(tmp_path: Path, boot: Path, name: str):
     """Settings for the release table's environment `name`, on AWS or on one machine."""
     import dataclasses
@@ -1088,6 +1110,8 @@ def test_the_supervisor_on_one_machine_writes_to_the_folder_and_reports_no_ready
     timer = FixedTimer(datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
     made = entry.supervisor_for(settings, threading.Event(), timer=timer)
     assert isinstance(made._store, FolderStore) and made._store._root == tmp_path / "store"
+    # One machine has no Auto Scaling group, so nothing hands its supervisor a launch.
+    assert made._launch is None
     assert made._ready is entry._no_ready and made._ready() is None
     assert made._release == "sha256:pinned"
 
@@ -1671,7 +1695,7 @@ def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
     alerts.alarm(kind("one", scope="1"))
     alerts.alarm(kind("two", scope="2"))
     assert [a for a, _ in posts] == ["https://ntfy.example/secret-topic"] * 3
-    assert b"188 pages went out today" in posts[-1][1]
+    assert b"Pages a day reach 75% of the push server's daily limit" in posts[-1][1]
     alerts.heartbeat()
     # The ping goes through its own post, which reads the answer, and never the pager's.
     assert pinged == ["https://hc-ping.example/secret-uuid"] and len(posts) == 3
@@ -1745,6 +1769,55 @@ def test_monitorings_refused_push_is_one_line_of_the_hosts_journal(
     line = capsys.readouterr().err.strip()
     assert line.startswith("MONITORING ") and '"refused": "test.kind"' in line
     assert "secret" not in line
+
+
+def test_monitorings_channel_writes_each_alarm_whole_to_the_hosts_journal(
+    tmp_path: Path, boot: Path, capsys
+) -> None:
+    from datetime import UTC, datetime
+
+    from ithildinruntime.core import Kind
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    settings = read_monitoring_settings(_write(tmp_path, _monitoring_values(tmp_path)), boot)
+    at = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+    bodies: list[bytes] = []
+    alerts = entry.monitoring_alerts(
+        settings, FixedTimer(at), lambda a, body, h: bodies.append(body) or 200
+    )
+    alerts.alarm(Kind("test.kind", "Alarms on operations", "A worker restarted")("AAPL 1234"))
+    line = capsys.readouterr().err.strip()
+    assert line.startswith("MONITORING ") and '"reason": "AAPL 1234"' in line
+    assert len(bodies) == 1 and b"AAPL" not in bodies[0]
+
+
+def test_monitorings_warning_on_the_days_count_is_a_monitoring_line_of_the_journal(
+    tmp_path: Path, boot: Path, capsys, monkeypatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from ithildinruntime.core import Kind
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    monkeypatch.setattr(entry, "PAGES_WARN_AT", 2)
+    settings = read_monitoring_settings(_write(tmp_path, _monitoring_values(tmp_path)), boot)
+    at = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+    bodies: list[bytes] = []
+    alerts = entry.monitoring_alerts(
+        settings, FixedTimer(at), lambda a, body, h: bodies.append(body) or 200
+    )
+    for n in range(2):
+        # A cause of its own each, so neither is held as a repeat of the other.
+        kind = Kind("test.kind", "Alarms on operations", "A worker restarted")
+        alerts.alarm(kind(str(n), scope=str(n)))
+    near = [
+        json.loads(line.removeprefix("MONITORING "))
+        for line in capsys.readouterr().err.splitlines()
+        if '"alarm": "channel.pages-near-limit"' in line
+    ]
+    # A MONITORING line, never an ALARM line, which the forwarder would page a second time.
+    assert len(near) == 1 and "2 pages went out today" in near[0]["reason"]
+    assert b"2 pages went out today" not in bodies[-1]
 
 
 def test_a_journal_that_cannot_take_a_refused_push_changes_no_outcome(

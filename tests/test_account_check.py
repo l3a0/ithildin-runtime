@@ -787,6 +787,9 @@ def test_a_lost_answer_on_a_journal_that_stays_down_gives_the_pull_by_hand() -> 
     name = f"outside-{row['seq']}"
     assert f"The unmatched_fill may have landed as entry {row['seq']}" in result.halt.reason
     assert f"Where entry {row['seq']} is an unmatched order or fill" in result.halt.reason
+    # The pull is owed until the entry's own line shows, since a person's fallback pull under
+    # another name makes the switch show without it.
+    assert f"prints no `kill switch entry {name}` line" in result.halt.reason
     assert f"ithildin switch pull --account {ACCOUNT} --name {name}" in result.halt.reason
     # The words page as a kind of their own under the pull's name, so neither the store's outage
     # page nor a later page that the pull did not land holds them back.
@@ -855,6 +858,7 @@ def test_a_lookup_whose_row_is_lost_on_a_journal_that_stays_down_gives_the_pull_
     (row,) = [r for r in world.rows() if r["body"]["kind"] == "unmatched_order"]
     name = f"outside-{row['seq']}"
     assert f"The unmatched_order may have landed as entry {row['seq']}" in result.halt.reason
+    assert f"prints no `kill switch entry {name}` line" in result.halt.reason
     assert f"ithildin switch pull --account {ACCOUNT} --name {name}" in result.halt.reason
 
 

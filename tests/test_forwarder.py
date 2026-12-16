@@ -18,7 +18,7 @@ import pytest
 
 from ithildinruntime.adapters import LogAlerts
 from ithildinruntime.adapters.ntfy import Refusal, Sent
-from ithildinruntime.core import Kind
+from ithildinruntime.core import Alarm, Kind
 from ithildinruntime.runtime import entry
 from ithildinruntime.runtime.forwarder import (
     Entry,
@@ -115,7 +115,7 @@ def test_a_runtime_units_alarm_line_pages_naming_its_component_by_its_unit(setti
     journal.add("ithildin-execution@shadow1.service", line("supervisor", "a stall"))
     forwarder(settings_file, journal, topic).run()
     (body,) = topic.bodies
-    assert body.startswith("shadow execution: a stall\n")
+    assert body.startswith("shadow execution: A stall\n")
     assert 'Row: "A stall"' in body
 
 
@@ -143,9 +143,11 @@ def test_a_line_that_starts_alarm_and_is_not_one_pages_naming_the_unit_alone(set
     journal.add("ithildin-alpha.service", "ALARM alpha: the account arn:aws:iam::1:role/x said no")
     forwarder(settings_file, journal, topic).run()
     (body,) = topic.bodies
-    assert "a line of ithildin-alpha.service starts ALARM and is not an alarm" in body
+    # The unit and the time stay in the reason, which the page never carries.
+    assert body.startswith(
+        "shadow alpha: A line of a runtime unit that starts `ALARM` and is not an alarm\n"
+    )
     assert "arn:aws" not in body and "said no" not in body
-    assert "2026-11-27T14:00:00Z" in body
 
 
 def test_one_cause_from_two_instances_of_a_host_pages_once(settings_file) -> None:
@@ -176,7 +178,10 @@ def test_a_forwarder_started_again_reads_on_from_its_cursor(settings_file) -> No
     )
     forwarder(settings_file, journal, topic).run()
     assert journal.asked == [None, "c0"]
-    assert [b.split("\n")[0] for b in topic.bodies] == ["shadow data: first", "shadow risk: second"]
+    assert [b.split("\n")[0] for b in topic.bodies] == [
+        "shadow data: A stall",
+        "shadow risk: A stall",
+    ]
 
 
 def test_a_refused_push_writes_its_marker_with_no_address(settings_file, tmp_path) -> None:
@@ -429,6 +434,41 @@ def test_a_state_write_that_fails_leaves_the_cursor_before_the_line(
     with pytest.raises(OSError):
         made.run()
     assert (tmp_path / "state" / "cursor").read_text() == "c0", "a restart reads the line again"
+
+
+def test_the_forwarders_own_alarm_is_written_whole_to_its_own_unit_before_its_page(
+    settings_file, capsys
+) -> None:
+    journal, topic = Journal(), Topic()
+    journal.add("ithildin-alpha@b.service", "ALARM alpha: old form")
+    forwarder(settings_file, journal, topic).run()
+    written = capsys.readouterr().err.strip()
+    component, alarm = Alarm.from_line(written)
+    assert component == "forwarder" and alarm.cause == "forwarder.unread:ithildin-alpha@b.service"
+    assert "ithildin-alpha@b.service" in alarm.reason and "2026-" in alarm.reason
+    (body,) = topic.bodies
+    assert "ithildin-alpha@b.service" not in body
+    # The forwarder's own unit is not a runtime unit, so its line pages nothing.
+    again, quiet = Journal(), Topic()
+    again.add("ithildin-forwarder.service", written)
+    forwarder(settings_file, again, quiet).run()
+    assert quiet.bodies == []
+
+
+def test_the_forwarders_warning_on_the_days_count_is_an_alarm_line_of_its_own_unit(
+    settings_file, capsys, monkeypatch
+) -> None:
+    monkeypatch.setattr(entry, "PAGES_WARN_AT", 2)
+    journal, topic = Journal(), Topic()
+    # Two causes, so neither page is held as a repeat of the other.
+    journal.add("ithildin-data.service", "ALARM data: old form")
+    journal.add("ithildin-risk.service", "ALARM risk: old form", seconds=1)
+    forwarder(settings_file, journal, topic).run()
+    written = [Alarm.from_line(said) for said in capsys.readouterr().err.splitlines()]
+    near = [alarm for component, alarm in written if alarm.cause == "channel.pages-near-limit"]
+    assert all(component == "forwarder" for component, _ in written)
+    assert len(near) == 1 and "2 pages went out today" in near[0].reason
+    assert "2 pages went out today" not in topic.bodies[-1]
 
 
 def test_two_units_unreadable_lines_page_apart(settings_file) -> None:

@@ -38,6 +38,7 @@ from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.drills import drill_record
 from tests.support.journals import BY, Memory
+from tests.support.starts import format_one
 from tests.test_alarms import every_kind
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
@@ -70,7 +71,7 @@ def started(
 ) -> None:
     """Store one supervisor start of the session, on `release`."""
     start = SupervisorStart(1, deployment, SESSION, boot, count, release, at)
-    store.blobs[supervisor_start_key(deployment, SESSION, boot, count)] = encode(start)
+    store.blobs[supervisor_start_key(deployment, SESSION, boot, count)] = format_one(start)
     store._keys = sorted(store.blobs)
 
 

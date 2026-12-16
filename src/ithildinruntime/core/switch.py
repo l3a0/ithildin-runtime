@@ -171,7 +171,7 @@ def is_switch_name(value: object) -> bool:
 
 
 def pull_step(account: str, name: str) -> str:
-    """The command a page gives a person to pull `account`'s kill switch under the entry `name`.
+    """The command that pulls `account`'s kill switch under the entry `name`, for a reason or step.
 
     Each cause that tells a person to pull names its own entry, so a clear of
     that cause ends its pull and no other.

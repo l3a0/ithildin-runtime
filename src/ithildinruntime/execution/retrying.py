@@ -18,8 +18,8 @@ send stage that sent it looks it up through `OrderPath.settle` every
    as `runtime.supervisor.deadline.START_SETTLE_LIMIT` counts it.
 4. **The send stage's own failure takes up to `FAILED`**, five steps around the
    cancel that keeps a pair whole. Before it come the read after the last try,
-   the order's in-doubt page and `_failed`'s read, and after it come a read
-   and the page that names the plan's legs. `_failed` reads again only after an
+   the order's in-doubt alarm and `_failed`'s read, and after it come a read
+   and the alarm whose reason names the plan's legs. `_failed` reads again only after an
    abandon, and `_kept_whole` only after a settle, so a pair whose second leg
    the lookups leave in doubt takes at most these five, and four where a stop
    sent the page before the last try.
