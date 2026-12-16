@@ -1031,3 +1031,21 @@ def test_the_restart_cap_drill_runs_once_no_decision_is_left_to_send() -> None:
     # The hold the next start stores is released by its own id, and the run's halt has none.
     assert "After the next session's start and before its first decision" in section
     assert "a run's halt has no id for `ithildin halt clear` to take" in section
+
+
+def test_the_restart_cap_row_names_shadow_and_the_drill_starts_the_supervisor_again() -> None:
+    # A row that names no environment needs a record from paper too, as the page's `### How a
+    # drill counts toward a gate` says, and a supervisor left down watches nothing.
+    row = next(
+        line
+        for line in DOC.read_text().splitlines()
+        if line.startswith(f"| {DRILLS['restart-cap'].row} |")
+    )
+    assert "On shadow, stop the supervisor's unit" in row
+    assert "record it as `restart-cap`" in row and "#drill-a-restart-cap-on-shadow" in row
+    assert "Shadow's record alone passes the row" in row
+    section = _restart_cap_drill()
+    stop = section.index("sudo systemctl stop ithildin-supervisor.service")
+    reset = section.index("sudo systemctl reset-failed ithildin-supervisor.service")
+    start = section.index("sudo systemctl start ithildin-supervisor.service")
+    assert stop < reset < start
