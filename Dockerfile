@@ -37,13 +37,18 @@
 # `test` adds the dev group and git, for the `aws` suite that .github/workflows/publish.yml
 # runs inside it against a checkout mounted at run time.
 #
+# The Ubuntu base is Docker's official image, pulled from Amazon's public copy of those
+# images, which asks for no login. Docker Hub, where `FROM ubuntu` pulls from, refused
+# GitHub's runners on 2026-12-16 (#792). tests/test_docker_hub.py fails when a base
+# here, or an image a workflow or a script names, comes from Docker Hub.
+#
 # Both bases are pinned by digest. Dependabot's `docker` entry in .github/dependabot.yml
 # proposes each new one, and .github/workflows/rescan.yml rescans the published image
 # every day.
 
 FROM ghcr.io/astral-sh/uv:0.13.16@sha256:492bbd8e3e2c99944a4c1d7b27710e89394d969552b744997797029223094c09 AS uv
 
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS installed
+FROM public.ecr.aws/docker/library/ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS installed
 
 # ca-certificates for TLS to AWS and the push service, and systemd for `journalctl`
 # alone. No unit runs inside a container. systemd 256 and later load zstd only when a
