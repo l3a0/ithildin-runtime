@@ -962,13 +962,14 @@ def test_the_restart_cap_drill_expects_what_the_hosts_handler_stores_and_pages(
     # what never comes.
     from ithildinruntime.core.keys import run_cap_key, run_halt_key
     from ithildinruntime.core.runs import CapReached
+    from ithildinruntime.runtime.supervisor import EXIT_ASKED
     from ithildinruntime.runtime.supervisor.alarms import STOP_ASKED
     from tests.test_restart_cap import KEPT, RUN, Host, Systemd, host
 
     # CI's environment keeps a folder in place of shadow's bucket, so the handler runs as CI's
     # and its page's title is read past the environment's name, which shadow's page gives.
     files = Host(tmp_path)
-    state = KEPT.format(n=7)
+    state = KEPT.format(n=EXIT_ASKED)
     systemd = Systemd({"ithildin-supervisor.service": state})
     assert files.check("ithildin-supervisor.service", systemd) == 0
     ((title, _body),) = files.pages
@@ -978,7 +979,8 @@ def test_the_restart_cap_drill_expects_what_the_hosts_handler_stores_and_pages(
     assert "sudo systemctl stop ithildin-supervisor.service" in section
     assert f"`ithildin shadow: {title.removeprefix(prefix)}`" in section
     record = decode(files.record("supervisor").read_bytes(), CapReached)
-    assert record.last_exit.endswith("status 7") and "ends `status 7`" in section
+    assert record.last_exit.endswith(f"status {EXIT_ASKED}")
+    assert f"ends `status {EXIT_ASKED}`" in section
 
     # The listing and the read name the keys the handler wrote, with the run as a placeholder.
     def shadows(key: str) -> str:
@@ -1006,18 +1008,46 @@ def test_the_restart_cap_drill_expects_what_the_hosts_handler_stores_and_pages(
     assert f"`{STOP_ASKED.row}`" in section
 
 
-def test_the_restart_cap_drill_pulls_the_switch_on_each_page_that_lets_trading_go_on() -> None:
+def test_the_restart_cap_drill_pulls_the_switch_on_each_page_that_lets_trading_go_on(
+    tmp_path: Path,
+) -> None:
     # The handler's three pages that leave trading going on each send the reader to the kill
-    # switch. The drill names each, and records them as a failed run, never as one that held.
+    # switch. Each is raised here as shadow's host raises it, and the runbook names it in the
+    # words its title carries. The drill records them as a failed run, never as one that held.
+    from ithildinruntime.runtime.supervisor import EXIT_ASKED
+    from tests.test_restart_cap import KEPT, Host, Refusing, Systemd
+
+    unit = "ithildin-supervisor.service"
+    systemd = Systemd({unit: KEPT.format(n=EXIT_ASKED)})
+    hosts = []
+    for name in ("refused", "unnamed", "unread"):
+        (tmp_path / name).mkdir()
+        hosts.append(Host(tmp_path / name))
+    refused, unnamed, unread = hosts
+    assert refused.check(unit, systemd, store=lambda table: Refusing()) == 1
+    unnamed.release.unlink()
+    assert unnamed.check(unit, systemd) == 1
+    unread.caps.write_text("deployment = \n")
+    assert unread.check(unit, systemd) == 1
     section = _restart_cap_drill()
-    for words in (
-        "the run's halt could not be stored",
-        "no run is named to halt",
-        "the cap could not be checked",
-        "listing shows no `halt.json`",
+    for files, words in (
+        (refused, "the run's halt could not be stored"),
+        (unnamed, "no run is named to halt"),
+        (unread, "cap could not be checked"),
     ):
+        ((title, body),) = files.pages
+        assert title.endswith(words) and "ithildin switch pull" in body, title
         assert words in section, words
-    assert "Pull `shadow1`'s kill switch" in section
+    assert "shows no `halt.json` 3 minutes after the stop" in section
+    assert "Pull `shadow1`'s kill switch at once" in section
+    assert "Then start the supervisor as step 5 says" in section
+    # A listing that errors is neither answer, so it neither passes nor fails the drill.
+    assert "neither that the halt is there nor that it is missing" in section
+    # The pull carries a name, and the section clears that name, so no entry is left standing.
+    entry = "--account shadow1 --name restart-cap-drill --reason"
+    assert section.index(f"ithildin switch pull {entry}") < section.index(
+        f"ithildin switch clear {entry}"
+    )
     assert "Record with `--outcome failed` in every other case" in section
     assert "--drill restart-cap --session <YYYY-MM-DD> --outcome held --push arrived" in section
 
@@ -1028,12 +1058,26 @@ def test_the_restart_cap_drill_runs_once_no_decision_is_left_to_send() -> None:
     section = _restart_cap_drill()
     assert "between the session's last decision, at close−20, and the close" in section
     assert "once that decision's send result is stored" in section
+    assert "1. **No decision is left to send.**" in section
+    assert "2. **The run holds no halt yet,**" in section
+    # The list of drills says no other drill acts on that decision or after it.
+    (order,) = (
+        line
+        for line in RUNBOOK.read_text().splitlines()
+        if "[Drill a restart cap on shadow](#drill-a-restart-cap-on-shadow)," in line
+    )
+    assert "no other drill acts on that decision or after it" in order
+    # On shadow an order on the close is in flight until the next session's first decision
+    # runs its recover, and `ithildin halt clear` refuses a hold the match has not judged past.
+    words = "Clear the holds after that session's first decision, at 10:00 New York time"
+    assert words in section and "A clear tried sooner is refused and changes nothing" in section
     # The hold the next start stores is released by its own id, and the run's halt has none.
-    assert "After the next session's start and before its first decision" in section
     assert "a run's halt has no id for `ithildin halt clear` to take" in section
 
 
 def test_the_restart_cap_row_names_shadow_and_the_drill_starts_the_supervisor_again() -> None:
+    from ithildinruntime.runtime.supervisor import EXIT_HALTED
+
     # A row that names no environment needs a record from paper too, as the page's `### How a
     # drill counts toward a gate` says, and a supervisor left down watches nothing.
     row = next(
@@ -1043,9 +1087,15 @@ def test_the_restart_cap_row_names_shadow_and_the_drill_starts_the_supervisor_ag
     )
     assert "On shadow, stop the supervisor's unit" in row
     assert "record it as `restart-cap`" in row and "#drill-a-restart-cap-on-shadow" in row
-    assert "Shadow's record alone passes the row" in row
+    assert "Paper needs no drill of its own" in row
     section = _restart_cap_drill()
     stop = section.index("sudo systemctl stop ithildin-supervisor.service")
     reset = section.index("sudo systemctl reset-failed ithildin-supervisor.service")
     start = section.index("sudo systemctl start ithildin-supervisor.service")
     assert stop < reset < start
+    # `halt explain` names the cap in the steps a `held` record claims, not only at the clear.
+    explain = "4. **Expect the tool to name the cap.** `uv run --locked --extra ithildin"
+    assert f"{explain} ithildin halt explain --account shadow1`" in section
+    # The supervisor started again ends once more after the close, and that page is expected.
+    assert f"it ends on code {EXIT_HALTED} and stores no stop" in section
+    assert "That page needs no action." in section
