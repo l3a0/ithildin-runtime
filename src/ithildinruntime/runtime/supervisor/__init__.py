@@ -1344,12 +1344,12 @@ _SWITCH_DOES = {
         "The next session's start still starts it"
     ),
     "absent": (
-        "Neither does a crash of it take a restart, and execution comes up halted at any "
-        "start. Write the switch back on before the next session's start"
+        "A crash of it takes no restart, apart from execution's, which comes up halted at "
+        "any start. Write the switch back on before the next session's start"
     ),
     "unread": (
-        "Neither does a crash of it take a restart, and execution comes up halted at any "
-        "start. Write the switch back on or off before the next session's start"
+        "A crash of it takes no restart, apart from execution's, which comes up halted at "
+        "any start. Write the switch back on or off before the next session's start"
     ),
 }
 
