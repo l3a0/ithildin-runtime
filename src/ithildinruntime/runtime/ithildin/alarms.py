@@ -13,9 +13,11 @@ there without a sign-in to the VM.
    every other action, that read on any other group included. No line names the
    account's id, because the policy writes `*` in its place.
 2. **It reads from before the page.** A page carries no time, and the phone
-   shows when it arrived, which can be a second or a minute after the line.
-   So the read starts `MARGIN` before `--since`, and the first line names that
-   start in UTC, so a time given in the phone's own zone shows at once.
+   shows when it arrived, usually a second or a minute after the line. So the
+   read starts `MARGIN` before `--since`, and the first line names that start
+   in UTC, so a time given in the phone's own zone shows at once. A page can
+   also arrive hours later, once the forwarder restarts or the next session
+   starts, which `CLOSING` says.
 3. **One line a journal line.** Each line names the account, the line's UTC time
    and the unit that wrote it. An `ALARM` line `core.Alarm.from_line` reads
    prints its component, its cause, its reason and its row. Any other line it
@@ -31,9 +33,10 @@ there without a sign-in to the VM.
 6. **What it cannot see.** A line reaches the group at the shipper's next pass,
    so a line a minute old may not be there yet, and the group keeps 30 days.
    The shipper's own alarms are about the shipper, so they may never arrive.
-   So each account's listing ends with `CLOSING`, which names the VM's own
-   journal, as docs/what-a-person-runs.md's `#### Where an alarm's reason is
-   read` says, whether it printed lines or none.
+   So each account's listing ends with `CLOSING`, whether it printed lines or
+   none. It says to read further back for a page that arrived late, and names
+   the VM's own journal, as docs/what-a-person-runs.md's `#### Where an alarm's
+   reason is read` says.
 """
 
 from __future__ import annotations
@@ -47,7 +50,6 @@ from ithildinruntime.adapters import LogEvent
 from ithildinruntime.core import Account, Alarm, AlarmUnread
 
 __all__ = [
-    "LATE",
     "LATEST",
     "LIMIT",
     "CLOSING",
@@ -83,19 +85,17 @@ _PREFIXES = ("ALARM ", "MONITORING ")
 _ACTION = "logs:FilterLogEvents"
 # Where a person reads a line the group does not hold.
 FALLBACK = "docs/what-a-person-runs.md's `#### Where an alarm's reason is read`"
-# The line that ends each account's listing, since the newest line may not be shipped yet.
+# The line that ends each account's listing. A page can reach the phone long after its
+# line, since the forwarder pages a backlog once it restarts and a page written outside a
+# session once the next one starts. The newest line may not be shipped yet.
 CLOSING = (
-    "lines the shipper has not copied yet, its own alarms and any run it withheld as shaped "
-    f"like a credential are read in the VM's journal, as {FALLBACK} says"
+    "a page can arrive long after its line, once the forwarder restarts or the next session "
+    "starts, so where its reason is not listed, run it again with a --since as early as the "
+    "last session's start. Lines the shipper has not copied yet, its own alarms and any run it "
+    f"withheld as shaped like a credential are read in the VM's journal, as {FALLBACK} says"
 )
 # How far past now a `--since` may fall: a cut's `--since` is up to `MARGIN` and a second on.
 LATEST = MARGIN + timedelta(minutes=1)
-# A page can reach the phone long after its line: the forwarder pages a backlog once it
-# restarts, and a page written outside a session once the next one starts.
-LATE = (
-    "A page can arrive long after its line, once the forwarder restarts or the next session "
-    "starts, so run it again with an earlier --since, or with none for the last 24 hours"
-)
 # The earliest `--since`, so a read never starts before the epoch.
 EARLIEST = datetime(2000, 1, 1, tzinfo=UTC)
 
@@ -181,10 +181,7 @@ def alarm_explain(lines: Lines, place: Account, since: datetime, say: Callable[[
         shown.append((event.timestamp, cursor or "", text))
     shown.sort(key=lambda each: (each[0], each[1]))
     if not shown and not cut:
-        say(
-            f"{place.name} no alarm or monitoring line in {lines.group} from {_at(start_ms)}. "
-            f"{LATE}"
-        )
+        say(f"{place.name} no alarm or monitoring line in {lines.group} from {_at(start_ms)}")
     for _, _, text in shown:
         say(text)
     if cut:
