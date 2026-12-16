@@ -94,11 +94,10 @@ MACHINE_CHANGED = Kind(
     "supervisor.machine-changed",
     _SUPERVISOR,
     "A machine that changed mid-session",
-    # The page carries no reason, so the step holds for each of a change's outcomes.
+    # The page carries no reason, so the step says nothing of whether this change held.
     step=(
-        "A second change in a session that no deploy explains holds every strategy and pages "
-        "supervisor.unclean-hold, and any other change holds none. Read the alarm's reason for "
-        "which it was. Take the four reads the row names, since replacing or rebooting "
+        "Read the alarm's reason for whether this change held the strategies, since a hold "
+        "pages on its own. Take the four reads the row names, since replacing or rebooting "
         "the VM emptied monitoring's withheld-ping state, and confirm each position and working "
         f"order at the broker's site. {ON_SHADOW}"
     ),

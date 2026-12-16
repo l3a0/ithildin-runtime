@@ -2088,7 +2088,7 @@ def test_a_second_unplanned_replacement_holds_every_strategy(world: World) -> No
     assert hold, world.alarms()
     # The phone gets no reason, so its page must not say the opposite of the hold.
     (phone,) = _phone_pages(world, "supervisor.machine-changed")
-    assert "holds every strategy" in phone and "supervisor.unclean-hold" in phone
+    assert "whether this change held the strategies" in phone
     assert "No strategy is held" not in phone
     assert _own_record(world, "boot-new").launch == LAUNCH_UNPLANNED
     # A restart on the same boot, before the run's stop, holds no second time and pages no more.
