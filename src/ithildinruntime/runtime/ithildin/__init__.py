@@ -75,7 +75,7 @@ waits on no caller lookup, GitHub or the journal.
    prints. `dashboard` is the one reading command that serves a page in place
    of lines, and it shows each item it could not read in its panel, while the
    rest still shows. Each refusal, each answer the store refuses and
-   each store, STS or GitHub it cannot reach prints one line on stderr naming
+   each store, log group, STS or GitHub it cannot reach prints one line on stderr naming
    what it found and what it wrote before it stopped, never a trace, and ends
    with one of the exit codes below. They are the tool's own, apart from
    `runtime/entry.py`'s, which the host's units read.

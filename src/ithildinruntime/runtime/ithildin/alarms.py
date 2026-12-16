@@ -244,7 +244,7 @@ def since_of(text: str | None, now: datetime) -> datetime:
             continue
     if given is None:
         raise ValueError(
-            f"--since {text!r} is not a UTC time as YYYY-MM-DD HH:MM. A page holds no time, so "
+            f"--since {text!r} is not a UTC time as YYYY-MM-DD HH:MM or YYYY-MM-DD HH:MM:SS. A page holds no time, so "
             "give the time the phone shows, in UTC"
         )
     # A cut line names a --since up to `MARGIN` and a second past its last event, which can

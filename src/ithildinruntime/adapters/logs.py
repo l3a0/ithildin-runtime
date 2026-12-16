@@ -30,8 +30,11 @@ _REFUSALS = frozenset(
     {
         "AccessDenied",
         "AccessDeniedException",
+        "ExpiredToken",
         "ExpiredTokenException",
+        "InvalidClientTokenId",
         "InvalidParameterException",
+        "InvalidToken",
         "ResourceNotFoundException",
         "UnrecognizedClientException",
     }

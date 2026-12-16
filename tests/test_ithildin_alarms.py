@@ -513,8 +513,8 @@ def test_a_bad_since_ends_with_usage_and_reads_nothing() -> None:
     code, out, err = run(["alarm", "explain", "--since", "yesterday"], fakes)
     assert (code, out) == (ithildin.USAGE, [])
     assert err == [
-        "ithildin: --since 'yesterday' is not a UTC time as YYYY-MM-DD HH:MM. A page holds no "
-        "time, so give the time the phone shows, in UTC"
+        "ithildin: --since 'yesterday' is not a UTC time as YYYY-MM-DD HH:MM or "
+        "YYYY-MM-DD HH:MM:SS. A page holds no time, so give the time the phone shows, in UTC"
     ]
     assert fakes["shadow1"].asked == []
 
@@ -592,6 +592,9 @@ def error(code: str, status: int) -> ClientError:
         (error("SomethingNew", 399), False),
         (error("SomethingNew", 500), False),
         (error("ExpiredTokenException", 0), True),
+        (error("ExpiredToken", 0), True),
+        (error("InvalidClientTokenId", 0), True),
+        (error("InvalidToken", 0), True),
         (error("AccessDeniedException", 0), True),
         (error("AccessDenied", 0), True),
         (error("ResourceNotFoundException", 0), True),
