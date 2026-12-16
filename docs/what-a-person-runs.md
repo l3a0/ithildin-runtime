@@ -28,6 +28,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Publish the runtime's image](#publish-the-runtimes-image)
   - [Deploy each merge to shadow](#deploy-each-merge-to-shadow)
   - [Apply main's ruleset after it changes](#apply-mains-ruleset-after-it-changes)
+  - [Check GitHub's settings against the repository](#check-githubs-settings-against-the-repository)
 
 ## What a person runs
 
@@ -232,7 +233,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
 Writing commands take more friction the more they can resume trading, so they are grouped by what they do to trading.
 
-**Table:** The twelve writing commands, grouped by what they do to trading
+**Table:** The fourteen writing commands, grouped by what they do to trading
 
 | # | Group | Command | What it does |
 | --- | --- | --- | --- |
@@ -248,6 +249,8 @@ Writing commands take more friction the more they can resume trading, so they ar
 | 10 | Change the release | `ithildin pin unblock` | Removes a block record |
 | 11 | Open an account | `ithildin account open` | Writes an account's opening: shadow's in its journal and its simulated broker, paper's in its journal alone |
 | 12 | Record a drill's run | `ithildin drill record` | Writes one run of a drill's record, create-only |
+| 13 | Hold promotion to paper | `ithildin promotion pause` | Writes the pause on promotion, which refuses every promotion to paper while it stands |
+| 14 | Hold promotion to paper | `ithildin promotion resume` | Deletes the pause on promotion |
 
 ##### Stop trading
 
@@ -447,6 +450,30 @@ The owner rolls back, or on shadow and paper the operator, in four steps. [A rol
 
 This removes a block record, so a digest blocked by mistake can be promoted again. Only the owner runs it. Until then a stray block holds paper on its current digest, which keeps trading, and stalls promotion.
 
+##### Hold promotion to paper
+
+A block record covers one digest, so the owner's next merge builds a new digest that can carry the same fault, and the promotion job promotes it to paper that night. A pause stops that until a person lifts it. It holds paper on the digest its pin names, which keeps trading, and changes nothing on shadow, where each merge still deploys. [Rule 6: a rollback is a pin to an earlier digest](architecture/07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) says why.
+
+Only the owner runs these two, because the bucket's policy lets the owner's role alone write or delete the pause. They reach paper's bucket through the `ithildin-paper` profile, take no `--account`, journal nothing and ask GitHub nothing, because no release reads the pause. Only the promotion job does.
+
+###### `ithildin promotion pause --reason <why>`
+
+This writes the pause, `release/promotion-pause.json` in paper's bucket, naming the caller's ARN as STS gives it, the time and the reason. A blank or missing reason is a usage error, with exit code 2.
+
+1. Expect `paused promotion to paper at release/promotion-pause.json`, with who set it.
+2. Where a pause already stands, it writes nothing, exits with code 0 and says who set the one that stands, when and why. So a rerun after a write with no answer finds its own pause.
+3. Every run of the promotion job that reaches its step 8 then refuses there, or at step 10 where the pause landed while the run read, under `promotion-paused`, as [When the promotion job refuses or waits](#when-the-promotion-job-refuses-or-waits) says. A run that ends before step 8, because paper already holds shadow's digest or the digest waits, reports no refusal, so it pages nothing, so a pause sends no page until shadow has a newer digest ready. The alarm `ithildin-paper-promotion-promotion-paused` pages on the first refusal and stays set while refusals keep coming within ten hours, so it may not page again on later nights. So read whether a pause stands with `aws s3 cp s3://ithildin-runtime-paper/release/promotion-pause.json -` in a tab holding paper's keys, rather than from the pages.
+4. A pause that lands after a run's step 10 does not stop that run, which goes on to write paper's pin. Route 2 of [Roll paper back](#roll-paper-back) turns the job off and waits for running runs to end before it pauses. After any other pause, wait until no run is in flight, with that route's `gh run list` command, then read paper's pin, and where it names a digest the pause was meant to hold back, roll paper back by route 2 of [Roll paper back](#roll-paper-back), because route 1 waits on a promotion the pause refuses. During a session, route 2's pin is the second of the four steps in [Roll a release back during a session](#roll-a-release-back-during-a-session), which hold trading before the pin and after it, so take all four.
+5. Until the owner applies `infra/paper/bootstrap` from the merge that adds the pause, no alarm exists for `promotion-paused`, so a refusal reaches the owner only through GitHub's email of the failed run, and the drift check pages the bootstrap that was not applied.
+
+###### `ithildin promotion resume`
+
+This lifts the pause. It reads the pause's tag, then deletes the pause on that tag, and prints who set it and why. The bucket keeps the deleted version, which records the pause after it is lifted.
+
+1. Where no pause stands, it says so, writes nothing and exits with code 0.
+2. Where someone sets the pause again between the read and the delete, it refuses with exit code 1 and the pause stands. Run it again, which reads the new pause and lifts it.
+3. The next promotion run promotes shadow's release once its other checks pass. Run [Run the promotion job now](#run-the-promotion-job-now) where paper should not wait for the night.
+
 ##### Open an account
 
 ###### `ithildin account open --account <a> --cash <c>`
@@ -476,7 +503,7 @@ It takes `--note` in place of `--reason`, and asks GitHub nothing, because no re
 
 #### What a command outside the stop group asks of a person
 
-Every writing command outside the stop group does these things, apart from the two that act on no live account. `account open` opens a shadow or paper account and takes no `--reason`, and `drill record` takes `--note` in place of it.
+Every writing command outside the stop group does these things, apart from the four that act on no live account. `account open` opens a shadow or paper account and takes no `--reason`, `drill record` takes `--note` in place of it, and `promotion pause` and `promotion resume` act on paper's promotion rather than on an account, so they take no `--account`, and `promotion resume` takes no `--reason`.
 
 - They take a required `--reason`.
 - They print what they will do and to which account.
@@ -1709,7 +1736,7 @@ Paper's pin is written only by the promotion job, `.github/workflows/promote.yml
 1. **Create healthchecks.io's read-only key.** The job reads shadow's dead-man check, `ithildin-shadow-shadow`, with a key that can read checks and their status changes and can change nothing. On marketlake's healthchecks.io project's Settings page, under API Access, create the read-only key, and keep it for step 4. The key reads every check in marketlake's project, and pauses, pings and deletes none.
 2. **Apply paper's bootstrap**, from the build's branch, in a tab holding paper's keys, as [Reach the paper account](#reach-the-paper-account) says. It adds the promotion role, `ithildin-paper-promotion`, and the promotion check.
    1. Read the push destination's ARN, with `aws events describe-api-destination --name ithildin-paper-push --query ApiDestinationArn --output text`.
-   2. Run step 2's `init` of paper's setup, then `tofu -chdir=infra/paper/bootstrap apply -var state_bucket=<paper's state bucket> -var lake_bucket=<marketlake's bucket> -var push_destination_arn=<the ARN>`. Expect the plan to add the role and its policy, the route's role and policy, five alarms, five rules and their targets, a dead-letter queue and its policy, and the two lists each role's policies are held to, and to change the alarm topic's policy alone. Answer no to anything else.
+   2. Run step 2's `init` of paper's setup, then `tofu -chdir=infra/paper/bootstrap apply -var state_bucket=<paper's state bucket> -var lake_bucket=<marketlake's bucket> -var push_destination_arn=<the ARN>`. Expect the plan to add the role and its policy, the route's role and policy, six alarms, six rules and their targets, a dead-letter queue and its policy, and the two lists each role's policies are held to, and to change the alarm topic's policy alone. Answer no to anything else.
    3. Keep `tofu -chdir=infra/paper/bootstrap output -raw promotion_role_arn` for steps 3 and 4.
 3. **Admit the role to shadow's bucket**, in a tab holding shadow's keys, as [Reach the shadow account](#reach-the-shadow-account) says. S3 refuses a policy that names a role that does not exist, so this follows step 2.
    1. Write `~/.config/ithildin-runtime/shadow-bucket.tfvars` holding the one line `promotion_principal_arns = ["<the role's ARN>"]`. It names paper's account, so it stays out of every tracked file.
@@ -1765,7 +1792,7 @@ A refusal pages by email and push under its reason, with the alarm `ithildin-pap
 | "inside paper's session hours", failed | none | A dispatch reached the job's check between 09:00 and 17:30 New York time on a weekday | Nothing. Dispatch it again after 17:30, as [Run the promotion job now](#run-the-promotion-job-now) says, or let the night's slots run |
 | "this scheduled run started inside paper's session hours", passed | none. It reports nothing, so a night of only such runs can end in the silence page. `gh run view <its id> --repo l3a0/ithildin-runtime` shows the line | GitHub started a scheduled slot late, inside session hours, or a person re-ran a scheduled run there | Nothing. The next night's slots run as usual |
 | step 11 or 12, waits, "paper's session hours began while the run read" | none | The run started before 09:00 New York time on a weekday and reached its record or pin write after it | Nothing. Where step 11's record was written and step 12 waited, the next run outside session hours goes on from the record |
-| "the run's commit is not main's head" | none | A merge landed after the run started, or GitHub did not answer which commit is `main`'s head | Nothing. The next slot runs from `main`'s head, and the silence alarm pages if none does for a day |
+| `Refuse a commit that is not main's head`, or "the run's commit is not main's head" | none | A merge landed after the run started, or GitHub did not answer which commit is `main`'s head | Nothing. The next slot runs from `main`'s head, and the silence alarm pages if none does for a day |
 | no run in [the Promote workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/promote.yml) for a day | none, so the silence alarm pages | GitHub dropped every slot, or started every slot of a night late inside paper's session hours, where its runs can appear only after the page, turned the schedule off after 60 days with no activity in the repository, or the workflow is disabled | `gh workflow list --all --repo l3a0/ithildin-runtime` shows whether `Promote` is turned off. Where it is, run `gh workflow enable promote.yml --repo l3a0/ithildin-runtime`. Otherwise the next night's slots run as usual |
 | shadow names a digest, waits | none | A registered sample is open on paper, and shadow has no finished run, one with a stop record, in the last 14 days | Nothing while shadow is not running sessions |
 | shadow names a digest | `check-failed` | No registered sample is open on paper, and shadow's pin is missing or names no `sha256:` digest. Only the deploy job and a rollback write it | Tell the owner. Read shadow's pin with `aws s3 cp s3://ithildin-runtime-shadow/release/pin.json - --profile ithildin-shadow`, and the newest `Publish` run on `main`, whose `deploy` job writes it |
@@ -1780,7 +1807,8 @@ A refusal pages by email and push under its reason, with the alarm `ithildin-pap
 | the commit's apply to paper, where it has one, passed | `check-failed` | The push's `tofu apply (paper)` job failed, was cancelled or was skipped. A line saying GitHub named no single `infra.yml` run for the push means GitHub listed more than one push run for the commit, or one for another commit | Where the job holds a lock, clear it as [Clear a lock a failed apply leaves on paper](#clear-a-lock-a-failed-apply-leaves-on-paper) says, whose last step re-runs it. Otherwise re-run it as that section's step 3 says. A skipped apply follows a failed `fmt` or `validate` job and holds no lock, and "Re-run failed jobs" re-runs that job and the apply after it. Where that job fails again, the cause is in the code, so tell the owner. The next slot promotes once the apply passes. Where no single run was named, tell the owner, because a re-run keeps the same runs |
 | paper's VM runs the host files the digest's commit holds, waits | none | Paper's VM was built from a later commit than the digest's, with other host files, so shadow's next digest promotes. Or paper's VM is behind the digest's commit and a newer paper VM job is still running, waited for the window between sessions, or GitHub does not list it yet | Nothing. A later slot reads it again. A line naming a job it waits behind, which waits on a protection rule of the `paper-vm` environment, means someone added a reviewer or a wait timer there, so remove it as [Remove the reviewer from `paper-vm`](#remove-the-reviewer-from-paper-vm) says. Nothing pages shadow's pin staying on the digest while paper's VM is ahead, which [#347](https://github.com/l3a0/ithildin-runtime/issues/347) holds |
 | paper's VM runs the host files the digest's commit holds | `check-failed` | Paper's VM runs older host files, or an older `.ubuntu-version`, than the digest's commit holds, so it would run the digest on files shadow did not judge it on. The line names the commit paper's VM was built from and the newest paper VM job since, where one waits on a protection rule of `paper-vm` or failed before `Apply`. A line saying a job concluded after its `Apply` step started means paper's VM's host files are unknown. A line saying the passed job ran on a commit not on `main`'s history means a run from a ref other than `main`, such as a tag named `main` carrying an edited `infra.yml`, passed the job, so tell the owner. A line saying no paper VM job has passed means none has on `main` since the job was added | Apply `main`'s head to paper's VM, as [Apply paper's VM from main's head](#apply-papers-vm-from-mains-head) says: dispatch a run from `main`, between sessions. Where a job failed during its rollout, clear it first, as [Clear a failed VM rollout on paper](#clear-a-failed-vm-rollout-on-paper) says. The next slot promotes once a run of `main`'s head passes its paper VM job |
-| neither shadow's bucket nor paper's blocks the digest, or neither bucket blocks the digest still | `blocked` | A rollback blocked the digest | Nothing, unless the block was a mistake |
+| neither shadow's bucket nor paper's blocks the digest, and no pause on promotion stands, or neither bucket blocks the digest still, and no pause stands still | `blocked` | A rollback blocked the digest | Nothing, unless the block was a mistake |
+| the same step, "a person paused promotion to paper" | `promotion-paused` | A person ran [`ithildin promotion pause`](#ithildin-promotion-pause---reason-why), and the pause stands | Nothing, while the fault the pause holds back is still on `main`. Once a fix has merged and shadow has run it, lift the pause with [`ithildin promotion resume`](#ithildin-promotion-resume). Read who set it and why with `aws s3 cp s3://ithildin-runtime-paper/release/promotion-pause.json -` in a tab holding paper's keys |
 | paper is clear | `paper-not-clear` | Paper holds an open halt, a fired loss stop, a set kill switch, a pending override or a lease held past its expiry | Clear what stops paper, by its own row in [halts-and-drills.md](halts-and-drills.md). A set kill switch clears only once its last entry is cleared, each by its own name with [`ithildin switch clear`](#ithildin-switch-clear---account-a---name-n---reason-why), so `ithildin status --account paper1` lists what still holds it. The next slot promotes once nothing stops paper |
 | the promotion record exists | `check-failed` | S3 refused the record, or paper holds one naming another digest, or the one an earlier run created is gone | Re-run once. A record naming another digest, or one that is gone, cannot come from this job, so tell the owner |
 | paper's pin names the digest | `check-failed` | The pin write did not succeed, so the pin may name either digest | Re-run, which writes the same digest |
@@ -1814,9 +1842,11 @@ Two routes roll paper back, the same two [Roll shadow back](#roll-shadow-back) g
 2. **A block record, then a pin, by hand**, in a tab holding paper's keys. These are shadow's route 2 sub-steps, in paper's bucket, `ithildin-runtime-paper`, with these differences.
    1. Turn the job off with `gh workflow disable promote.yml --repo l3a0/ithildin-runtime`, so no slot starts a run while the pin moves. Then check that no run of [the Promote workflow](https://github.com/l3a0/ithildin-runtime/actions/workflows/promote.yml) has a status other than `completed`, such as `queued`, `pending`, `waiting` or `in_progress`, with `gh run list --workflow promote.yml --repo l3a0/ithildin-runtime --limit 5 --json databaseId,status --jq '.[] | "\(.databaseId) \(.status)"'`, which prints each run's id and status. Wait for any that has to end, or cancel it with `gh run cancel <run id> --repo l3a0/ithildin-runtime` and wait until it shows `completed`, because a write it already sent still lands after the cancel. The job's pin write does not check that the pin is the one it read, so only this wait keeps a run from writing over the pin by hand.
    2. Paper keeps promotion records, not deploy records. So list the digests paper took with `aws s3 ls s3://ithildin-runtime-paper/release/promotions/`, and pick one, `<earlier>`, that a paper session has run where one did, which `aws s3 ls s3://ithildin-runtime-paper/runs/paper/` and each run's plan show. Once paper's journal holds a contract-suite run, pick none built before [PR #544](https://github.com/l3a0/ithildin-runtime/pull/544) merged. The VM refuses a digest with no promotion record.
-   3. Write the block record for `<bad>` in paper's bucket, as shadow's sub-step 6 does, and then the pin. The promotion job reads paper's block record before it writes, so it never promotes `<bad>` to paper again. The block covers paper alone, so where shadow runs `<bad>` too, roll shadow back as well. Until shadow's pin names another digest, each night's run refuses `<bad>` under `blocked`, and that alarm stays set. While paper has a registered sample open, that lasts until shadow finishes a session on another digest, where shadow is healthy on `<bad>`. While none is open, it lasts until shadow's pin moves, unless step 3 holds `<bad>` first because a shadow session on it has no matching comparison. So it pages no block of any other digest until ten quiet hours after the last such refusal.
-   4. Turn the job back on with `gh workflow enable promote.yml --repo l3a0/ithildin-runtime`. A day with the job off pages under `ithildin-paper-promotion-silent`, and the next run clears it.
+   3. Write the block record for `<bad>` in paper's bucket, as shadow's sub-step 6 does. Where the fault stays on `main` past the next merge, as when its revert has not merged, pause promotion now with [`ithildin promotion pause`](#ithildin-promotion-pause---reason-why), so the next merge's digest is not promoted until the pause is lifted, once step 4 turns the job back on. Then write the pin. The promotion job reads paper's block record before it writes, so it never promotes `<bad>` to paper again. The block covers paper alone, so where shadow runs `<bad>` too, roll shadow back as well. Until shadow's pin names another digest, each night's run refuses `<bad>` under `blocked`, and that alarm stays set. While paper has a registered sample open, that lasts until shadow finishes a session on another digest, where shadow is healthy on `<bad>`. While none is open, it lasts until shadow's pin moves, unless step 3 holds `<bad>` first because a shadow session on it has no matching comparison. So it pages no block of any other digest until ten quiet hours after the last such refusal.
+   4. Where sub-step 3 paused, check that `aws s3 cp s3://ithildin-runtime-paper/release/promotion-pause.json -` prints the pause, and pause again if it does not. Then turn the job back on with `gh workflow enable promote.yml --repo l3a0/ithildin-runtime`. A day with the job off pages under `ithildin-paper-promotion-silent`, and the next run clears it.
    5. Record the rollback as a dated line on the issue of the fault, naming both digests and no account.
+
+Route 2's block covers `<bad>` alone, which is why its sub-step 3 pauses promotion where the fault stays on `main`. Lift the pause once a fix has merged and shadow has run it.
 
 Where the earlier digest pins another dead-man schedule or grace, set paper's check back to it before the next session, as [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) says.
 
@@ -3489,7 +3519,7 @@ A failed deploy pages nobody, and shadow keeps its earlier pin, so the next sess
 | --- | --- | --- |
 | `Refuse an empty secret` | The `shadow` environment has no `AWS_SHADOW_DEPLOY_ROLE_ARN` | Set it as step 8 of shadow's [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1) says, then re-run |
 | the commit is a merged pull request's | The commit reached `main` other than as a pull request's squash merge | Nothing. The next merge deploys |
-| the commit is main's head, or is still main's head | A newer merge reached `main` | Nothing. The newer merge's own run deploys |
+| `Refuse a commit that is not main's head`, or the commit is main's head, or is still main's head | A newer merge reached `main`, or GitHub did not say which commit is `main`'s head | Nothing. The newer merge's own run deploys. Where GitHub did not answer, re-run the job while its commit is still `main`'s head |
 | the merge's apply to shadow, where it has one, passed | The `tofu apply (shadow)` job of this push's `Infra` run failed, was cancelled, was skipped or waited for the window between sessions | Where it waited, at its `Wait for the next window` step, do nothing: the hourly retry runs it again in the next window and then re-runs this deploy, as [When an apply waits for the next window](#when-an-apply-waits-for-the-next-window) says. Where it holds a lock, clear it by [Clear a lock a failed apply leaves on shadow](#clear-a-lock-a-failed-apply-leaves-on-shadow), whose last step re-runs the apply. Otherwise re-run it as [Re-run a failed apply on shadow](#re-run-a-failed-apply-on-shadow) says, which re-runs nothing where a newer push that started an `Infra` run has reached `main`. Where it failed at a step that renews the credentials, first wait until 75 minutes have passed since the job's `Apply` step ended, the job's own limit for the rollout, which an image build in that step does not count against. Where it failed at `Check the window between sessions` or `Check the window between sessions again`, it could not read what it needed, so clear that as step 1 of [Override the window between sessions](#override-the-window-between-sessions) says, then re-run it. Where it failed at `Read what the plan does to the VM` with an error that the plan deletes, replaces or forgets an address, re-run nothing until the bullet on shadow's VM in [Roll back a bad apply on shadow](#roll-back-a-bad-apply-on-shadow) says to. Where it failed at `Roll the VM out` or `Finish rolling the VM out`, re-run nothing, and clear it as [Clear a failed VM rollout](#clear-a-failed-vm-rollout) says. Where it failed or was cancelled at `Apply` on the VM's image, clear it as [Clear a failed build of the VM's image](#clear-a-failed-build-of-the-vms-image) says. A dispatched `Infra` run does not count, because the deploy reads only the push's own run |
 | `configure-aws-credentials` | The deploy role's trust does not name `publish.yml` on `main` in `shadow`. The job takes the role's credentials after its wait for the apply, so this fails only once that wait ends | Apply `infra/shadow/bootstrap` from `main`, as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says, then re-run |
 | the digest is not blocked, or is still not blocked, with "blocked by a rollback's block record" | A rollback blocked this digest | Nothing, unless the block was a mistake, which `ithildin pin unblock` frees once [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds it |
@@ -3552,7 +3582,7 @@ A block covers `<bad>` alone, and never its commit. Until the revert merges, the
 
 Where the earlier digest pins another dead-man schedule or grace, set shadow's check back to it before the next session, as [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) says.
 
-Rolling shadow back leaves paper's pin as it is, and the promotion job never moves paper's pin to a digest shadow deployed before the one the pin names. So read paper's pin with `aws s3 cp s3://ithildin-runtime-paper/release/pin.json -` in a tab holding paper's keys, and where it names `<bad>`, roll paper back too, as [Roll paper back](#roll-paper-back) says.
+Rolling shadow back leaves paper's pin as it is, and the promotion job never moves paper's pin to a digest shadow deployed before the one the pin names. So once route 2 of [Roll paper back](#roll-paper-back)'s `gh run list` command shows no run of the promotion job in flight, read paper's pin with `aws s3 cp s3://ithildin-runtime-paper/release/pin.json -` in a tab holding paper's keys, and where it names `<bad>`, roll paper back too, as [Roll paper back](#roll-paper-back) says. Where the next merge may still carry the fault, pause promotion with [`ithildin promotion pause`](#ithildin-promotion-pause---reason-why), so paper does not take that merge's digest, then read paper's pin again as that command's step 4 says, and lift the pause once a fix has merged and shadow has run it.
 
 ### Apply main's ruleset after it changes
 
@@ -3581,3 +3611,26 @@ The owner takes both routes and the drill, as with the apply itself.
 2. **Through a pull request.** Merge a revert of the flag in `.github/rulesets/default.json`, then take steps 1 to 6 above, expecting `false` in step 5.
 
 Drill the first route once, right after the first apply: untick the box, read back `false`, tick it again, read back `true`, and record both reads on the issue.
+
+### Check GitHub's settings against the repository
+
+`main`'s ruleset and the deploy environments decide who can change what an environment runs, and a change made by hand under the repository's Settings leaves no trace in the repository. `CHECK=1 scripts/setup-repo.sh` compares GitHub's settings with what the repository commits, and writes nothing.
+
+1. **The ruleset.** Every field of `.github/rulesets/default.json` must equal the live ruleset's, and the live ruleset must return its bypass list. A bypass list left out means the login cannot change the ruleset, so the check cannot see who bypasses it, and it reports that as a difference.
+2. **Each environment the script makes**, `github-pages`, `test`, `shadow`, `paper`, `paper-promotion`, the three drift environments and `paper-vm`. Each must exist, name no required reviewer and no wait timer, and admit `main` alone through a custom branch policy.
+
+GitHub returns a ruleset's bypass list only to a login that may change the ruleset, and no workflow's token may, so the owner runs the check under their own `gh` login. It does not check the labels, CodeQL or Pages.
+
+#### When to run it
+
+1. After every run of `scripts/setup-repo.sh`, to read back what it wrote.
+2. After any change by hand under Settings, such as the first route of [Turn the up-to-date rule off again](#turn-the-up-to-date-rule-off-again), which leaves GitHub and the file apart until its second route merges.
+3. Before the Live step, so the owner switches on a repository whose settings match what it commits.
+
+#### Run it
+
+1. In a checkout of `main`, run `git pull`.
+2. Run `CHECK=1 scripts/setup-repo.sh l3a0/ithildin-runtime`.
+3. Expect it to end with `no difference: ruleset 'Default' and 9 environments match what the repository commits`, and exit with code 0.
+4. Otherwise it prints one `difference:` line for each setting that differs or could not be read, then a count, and exits with code 1. Where the change by hand was meant, merge a pull request that commits it, then run the script. Otherwise put GitHub back. Running the script, as [Apply main's ruleset after it changes](#apply-mains-ruleset-after-it-changes) says, puts back the ruleset, an environment that is missing, a branch rule or policy for `main` that is missing, and removes a required reviewer from `paper-vm`. It removes nothing else, so a reviewer on any other environment, a wait timer, a rule for protected branches or a policy for another branch is removed by hand, under the repository's Settings, Environments. A line saying a setting could not be read means `gh` failed or GitHub refused, so run the check again once `gh auth status` shows the owner's login.
+5. Record the result as a dated line on the issue that asked for the run, or on the pull request whose change it reads back. Give the count and the setting each line names, never the values it prints, because the issue is public and GitHub shows the ruleset's bypass list only to an administrator.

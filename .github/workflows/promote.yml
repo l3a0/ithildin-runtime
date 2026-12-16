@@ -88,6 +88,22 @@ jobs:
       - name: Install the runtime package
         run: uv sync --locked --no-dev
 
+      # A re-run keeps its first run's commit, so a re-run of an older run would act with
+      # older code under the role. The job reads main's head from GitHub before it assumes
+      # the role, and the script checks again once it holds it.
+      - name: Refuse a commit that is not main's head
+        env:
+          COMMIT: ${{ github.sha }}
+        run: |
+          head="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" || {
+            echo "::error::GitHub did not say which commit is main's head, so this run promotes nothing. The next scheduled run reads it again."
+            exit 1
+          }
+          if [ "$head" != "$COMMIT" ]; then
+            echo "::error::the run's commit is not main's head, so it promotes nothing. The next scheduled run starts from main's head."
+            exit 1
+          fi
+
       - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_PAPER_PROMOTION_ROLE_ARN }}
