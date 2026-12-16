@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import json
+import re
 from pathlib import Path
 from types import ModuleType
 
@@ -14,6 +15,7 @@ from ithildinruntime.core import ACCOUNTS
 
 SCRIPT = Path(__file__).parents[1] / "infra" / "ci" / "refuse_store_changes.py"
 RUNBOOK = Path(__file__).parents[1] / "docs" / "what-a-person-runs.md"
+BUCKET_MODULE = Path(__file__).parents[1] / "infra" / "modules" / "bucket" / "main.tf"
 
 
 def _load() -> ModuleType:
@@ -146,16 +148,94 @@ def test_a_forget_a_no_op_and_a_read_of_a_protected_store_pass(actions) -> None:
     assert (code, said) == (0, "the plan changes no protected store and nothing attached to one\n")
 
 
-def test_an_import_that_changes_nothing_passes() -> None:
-    imported = _change(
-        "module.bucket.aws_s3_bucket.this",
-        "aws_s3_bucket",
-        ["no-op"],
-        before={"bucket": SHADOW},
-        after={"bucket": SHADOW},
-        importing={"id": SHADOW},
+# What a roll forward imports: the store and each resource infra/modules/bucket attaches to
+# it, each by the bucket's name.
+ATTACHED = tuple(
+    re.findall(r'^resource "(aws_s3_\w+)"', BUCKET_MODULE.read_text(), flags=re.MULTILINE)
+)
+
+
+def test_the_roll_forward_covers_the_store_and_what_it_attaches() -> None:
+    # The lifecycle rules can expire the journal and the policy can expose it, so a list read
+    # from the module that missed them would test the wrong imports.
+    wanted = {"aws_s3_bucket", "aws_s3_bucket_lifecycle_configuration", "aws_s3_bucket_policy"}
+    assert wanted <= set(ATTACHED)
+
+
+def _import(kind: str, name: str, actions: list[str] | None = None, **sides) -> dict:
+    sides = {"before": {"bucket": SHADOW}, "after": {"bucket": SHADOW}, **sides}
+    return _change(
+        f"module.bucket.{kind}.this", kind, actions or ["no-op"], importing={"id": name}, **sides
     )
-    assert _run(imported)[0] == 0
+
+
+def test_a_roll_forward_that_imports_the_store_by_its_own_name_passes() -> None:
+    # OpenTofu 1.13.1 plans an import that changes nothing as `no-op` with `importing.id`
+    # beside it, as #657's plan audit measured.
+    code, said = _run(*(_import(kind, SHADOW) for kind in ATTACHED))
+    assert (code, said) == (0, "the plan changes no protected store and nothing attached to one\n")
+
+
+@pytest.mark.parametrize("kind", ATTACHED)
+def test_an_import_by_another_bucket_s_name_is_refused(kind) -> None:
+    # The id comparison alone refuses this: the import changes nothing, and it names a
+    # protected bucket, so without the comparison it would pass.
+    code, said = _run(_import(kind, "ithildin-runtime-paper"))
+    assert code == 1
+    assert f"module.bucket.{kind}.this: import/no-op" in said
+    # The id, which is a value, is never printed.
+    assert "ithildin-runtime-paper" not in said and SHADOW not in said
+
+
+def test_an_import_that_also_changes_a_lifecycle_rule_is_refused() -> None:
+    # A rule that expires a prefix would expire the journal, so an import of a store's
+    # lifecycle rules passes only where it changes nothing.
+    kind = "aws_s3_bucket_lifecycle_configuration"
+    expire = {"bucket": SHADOW, "rule": [{"expiration": [{"days": 1}], "filter": [{}]}]}
+    code, said = _run(_import(kind, SHADOW, ["update"], after=expire))
+    assert code == 1
+    assert f"module.bucket.{kind}.this: import/update" in said
+
+
+@pytest.mark.parametrize(
+    "sides",
+    [
+        # The store's name under another key, as a Cloud Control resource names it.
+        {"before": {"bucket_name": SHADOW}, "after": {"bucket_name": SHADOW}},
+        # A resource attached to another bucket that writes into the store.
+        {"before": {"bucket": "src", "to": SHADOW}, "after": {"bucket": "src", "to": SHADOW}},
+        # The configuration names one bucket and the import read another.
+        {"before": {"bucket": SHADOW}, "after": {"bucket": "ithildin-runtime-paper"}},
+        {"before": None, "after": {"bucket": SHADOW}},
+    ],
+)
+def test_an_import_whose_resource_does_not_name_the_imported_bucket_is_refused(sides) -> None:
+    assert _run(_import("aws_s3_bucket_replication_configuration", SHADOW, **sides))[0] == 1
+
+
+@pytest.mark.parametrize("name", [f"{SHADOW},123456789012", f"{SHADOW}/journal/x", None, [SHADOW]])
+def test_an_import_by_more_or_other_than_the_bucket_s_name_is_refused(name) -> None:
+    assert _run(_import("aws_s3_bucket_lifecycle_configuration", name))[0] == 1
+
+
+def test_an_import_of_another_bucket_that_writes_into_the_store_is_refused() -> None:
+    # Its id is its own bucket's name, yet the bucket it brings back is not a protected store,
+    # so it detached none, and what it writes into the store is a change to an attached
+    # resource.
+    sides = {"before": {"bucket": "src", "to": SHADOW}, "after": {"bucket": "src", "to": SHADOW}}
+    kind = "aws_s3_bucket_replication_configuration"
+    assert _run(_import(kind, "src", **sides))[0] == 1
+
+
+def test_an_import_by_a_protected_name_is_found_from_its_id_alone() -> None:
+    # The import's id names the store though neither side does, so the check reads the id too.
+    imported = _import("aws_s3_bucket", SHADOW, before={"bucket": "x"}, after={"bucket": "x"})
+    assert _run(imported)[0] == 1
+
+
+def test_an_import_of_another_bucket_passes() -> None:
+    sides = {"before": {"bucket": "src"}, "after": {"bucket": "src"}}
+    assert _run(_import("aws_s3_bucket", "src", ["update"], **sides))[0] == 0
 
 
 def test_a_change_to_another_bucket_or_another_kind_passes() -> None:

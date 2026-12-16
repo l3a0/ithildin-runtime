@@ -1890,7 +1890,7 @@ Two checks in `infra/ci/` stand between a plan and its apply on shadow and on pa
 
 #### Check a plan before an apply
 
-`infra/ci/refuse_store_changes.py` protects each environment's runtime bucket, which holds the journal, the halt state, the lease and the owner's records, none of which can be captured again. It refuses a plan that deletes, replaces, creates or updates that bucket. It also refuses one that creates, updates or deletes any other S3 resource naming it, such as a lifecycle rule, the bucket policy, an object, or a replication, log or inventory that writes into it. It finds the bucket by its name, its ARN or its domain name anywhere in a change, so it refuses the change whether or not the bucket's block is still in the code. A value the plan does not know yet counts as a protected bucket below a key naming a bucket or a destination, at any depth, in a Cloud Control resource's desired state, or where the plan knows nothing of the change, except a bucket's own outputs, an object's `bucket_key_enabled`, and the account that owns a bucket. A `no-op`, a `read` and a `forget`, which a `removed` block with `destroy = false` plans, pass. Its log names each refused change's address and actions, and no value.
+`infra/ci/refuse_store_changes.py` protects each environment's runtime bucket, which holds the journal, the halt state, the lease and the owner's records, none of which can be captured again. It refuses a plan that deletes, replaces, creates or updates that bucket. It also refuses one that creates, updates or deletes any other S3 resource naming it, such as a lifecycle rule, the bucket policy, an object, or a replication, log or inventory that writes into it. It finds the bucket by its name, its ARN or its domain name anywhere in a change, so it refuses the change whether or not the bucket's block is still in the code. A value the plan does not know yet counts as a protected bucket below a key naming a bucket or a destination, at any depth, in a Cloud Control resource's desired state, or where the plan knows nothing of the change, except a bucket's own outputs, an object's `bucket_key_enabled`, and the account that owns a bucket. A `no-op`, a `read` and a `forget`, which a `removed` block with `destroy = false` plans, pass. An import of the bucket or of a resource attached to it passes only where it changes nothing, its id is a protected bucket's name, and the resource names that bucket, which is how a roll forward brings a detached store back, as [Roll a change to a protected store back and forward](#roll-a-change-to-a-protected-store-back-and-forward) says. Its log names each refused change's address and actions, an import's starting with `import`, and no value.
 
 No apply job's configuration holds a bucket, so a job that fails at `Refuse a plan that changes a protected store` means a change brought a bucket into a configuration the workflow applies. Revert that change. The workflow takes no override for this check.
 
@@ -1904,6 +1904,39 @@ A bootstrap or a bucket is applied by hand, from the laptop. There, save the pla
 6. Where step 5's apply ran with `--override`, record it as a dated line on the issue of the pull request that merged the change. The line names the configuration, which checks were overridden and the reason, and no account or figure. A job's override is recorded in its run's log, while the laptop's warnings reach only the terminal.
 
 An apply of a bucket configuration that changes the bucket's settings is refused by step 3 on purpose, because it changes a protected store. Where the change is the one the merged pull request means, check that each refused line names an address that pull request changes. Read each lifecycle rule's change in `tofu -chdir=<root> show check.tfplan`, because a rule that expires a prefix of the journal reads as a plain `update` in step 3's list. Then add `--override "<reason>"` to the store check in steps 3 and 5, naming the pull request, on one printable line with no `::` or `%`. It prints the refused changes beside the reason and exits 0.
+
+#### Roll a change to a protected store back and forward
+
+A protected store holds data that cannot be captured again, so a rollback of the change that brought it under the code takes it out of OpenTofu's state and leaves it, and its data, where it is. A roll forward brings it back by the bucket's name. [Infrastructure code: rolling a change back and forward](design.md#infrastructure-code-rolling-a-change-back-and-forward) gives the reasoning. A protected store lives in a bucket configuration, `infra/<e>/bucket` or `infra/modules/bucket`, which the owner applies from the laptop. So no workflow applies either step, and each runs between sessions, because the window check counts a `forget` as a change.
+
+To roll back:
+
+1. In a pull request, revert the change. For each resource it brought under the code that names a protected bucket, the bucket and each resource attached to it, add a `removed` block naming its address with `lifecycle { destroy = false }`. Where the change added a whole module, one block naming the module, as `from = module.bucket`, covers every resource in it.
+2. Once it merges, apply the configuration from `main` as [Check a plan before an apply](#check-a-plan-before-an-apply) says. Expect each of those addresses planned as a forget, and nothing destroyed, created or changed. The store check passes with no override. A delete of any of them means a `removed` block is missing, and the store check refuses it.
+3. Run the drift check with `gh workflow run drift.yml --repo l3a0/ithildin-runtime`, and expect `pass:` for the environment.
+
+To roll forward:
+
+1. In a pull request, restore the change's code and delete the `removed` blocks. For each address step 1 detached, add an `import` block naming it, with `id` set to the bucket's name, which the restored code already holds. The bucket and each resource `infra/modules/bucket` attaches to it import by that name.
+2. Once it merges, apply the configuration from `main` as [Check a plan before an apply](#check-a-plan-before-an-apply) says. Expect each address planned as an import with no change, and the plan's last line to add, change and destroy nothing. The store check passes with no override. A line it refuses that starts `import` means the import's id is not the bucket's name, or the code no longer matches what AWS holds, such as a lifecycle rule that differs. Stop there with nothing applied, because applying it would change the store. Fix the code in a pull request, or give the `--override` that section describes once the change is the one meant.
+3. Run the drift check again, and expect `pass:`.
+
+The `import` blocks may stay. Once the import is applied, a plan that still holds them shows each address as `no-op`, with nothing imported again.
+
+Trading never waits for GitHub on either step, because sessions run on the VM and a bucket configuration is applied from the laptop. Where GitHub does not answer, the owner commits step 1 on a local branch from the last fetched `main`, and applies it from the laptop as step 2 says, between sessions, with the same checks. Once GitHub answers, open the pull request from that branch, and merge it. Until it merges, the drift check reports the configuration as a difference, because `main` still holds the change, and pages, which is the reminder to merge. A later apply from `main` before that merge plans the store as a create, which the store check refuses.
+
+#### Drill rolling a protected store back and forward
+
+This drill runs the steps above on paper, on paper's own bucket configuration, because it is the one protected store paper holds and the drift check already reads its settings. Run it between sessions, in a tab holding paper's keys, and record it on [#757](https://github.com/l3a0/ithildin-runtime/issues/757).
+
+1. Read the version of an object the bucket holds, the plan of paper's last session, with `aws s3api head-object --bucket ithildin-runtime-paper --key runs/<deployment>/<YYYY-MM-DD>/plan.json --query VersionId --output text`, and keep it in the terminal.
+2. Run the drift check, and expect `pass:` for paper.
+3. Roll back as the steps above say. The pull request removes the `module "bucket"` block from `infra/paper/bucket/main.tf`, with the tests that read it, and adds `removed { from = module.bucket }` with `lifecycle { destroy = false }`. Expect every resource of `module.bucket` planned as a forget, and the drift check to pass.
+4. Read step 1's version again, and expect the same.
+5. Roll forward as the steps above say, with one `import` block for each address step 3 detached, each with `id = "ithildin-runtime-paper"`. Expect each planned as an import with no change, the store check to pass with no override, and the drift check to pass.
+6. Read step 1's version again, and expect the same.
+
+Record it with `ithildin drill record --account paper1 --drill store-rollback --session <YYYY-MM-DD> --outcome held|failed --note <what it showed>`, naming the session whose plan step 1 read. A note says which step failed, if one did, and names no key or version.
 
 #### When an apply waits for the next window
 
@@ -2379,6 +2412,7 @@ The command takes the digest from the session's plan, names the deployment whose
 | `dead-man` | Dead-man | paper | Yes |
 | `startup-check` | A release fails a Startup check | paper | No |
 | `protected-stores-write` | Writing the protected stores | live | No |
+| `store-rollback` | Roll an infrastructure change back and forward again | paper | No |
 
 #### Drill the metadata fence
 

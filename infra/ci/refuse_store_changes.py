@@ -17,22 +17,31 @@ these to a protected bucket:
    `aws_s3control_*`, the Cloud Control provider's `awscc_s3*`, and the generic
    `aws_cloudcontrolapi_resource`.
 
-It finds a protected bucket by its name, its ARN or its domain name anywhere in what the
-change holds, before or after, never by its address, so it refuses the change whether or not
-the bucket's block is still in the code. A value the plan does not know yet counts as a
-protected bucket below a key naming a bucket or a destination, at any depth, in a Cloud Control
-resource's desired state, or where the plan knows nothing of the change, except a bucket's own
-outputs, an object's `bucket_key_enabled`, and the account that owns a bucket. So a fresh
-create of a bucket and its settings is refused until the owner overrides it. An access point's
-ARN holds no bucket name, so an object written through one is found only by the access point's
-own resource, which names the bucket. A plan cannot show two other writers, so the bucket's
-policy and the organization's policy hold them: a schedule whose target calls S3's API, and a
-provisioner's command.
+It finds a protected bucket by its name, its ARN or its domain name anywhere in what the change
+holds, before, after or in an import's id, never by its address, so it refuses the change
+whether or not the bucket's block is still in the code. A value the plan does not know yet
+counts as a protected bucket below a key naming a bucket or a destination, at any depth, in a
+Cloud Control resource's desired state, or where the plan knows nothing of the change, except a
+bucket's own outputs, an object's `bucket_key_enabled`, and the account that owns a bucket. So
+a fresh create of a bucket and its settings is refused until the owner overrides it. An access
+point's ARN holds no bucket name, so an object written through one is found only by the access
+point's own resource, which names the bucket. A plan cannot show two other writers, so the
+bucket's policy and the organization's policy hold them: a schedule whose target calls S3's
+API, and a provisioner's command.
 
 Three kinds of change pass. A `no-op` and a `read` change nothing. A `forget`, which a
 `removed` block with `destroy = false` plans, leaves the bucket and its data where they are
-and takes it out of the state, which is how a rollback detaches a store, as #657 builds. An
-import that changes nothing plans as `no-op`, so it passes too.
+and takes it out of the state, which is how a rollback detaches a store.
+
+A roll forward brings a detached store back with an `import` block, which the plan shows as
+`importing` beside the change's actions. The bucket, its policy, its lifecycle rules, its
+versioning and its Object Lock setting each import by the bucket's name. So an import that
+names a protected bucket passes only where it changes nothing, its id is a protected bucket's
+name, and that is the bucket the resource names, before and after. Any other import of one is
+refused, such as an import by another id or one that also changes a lifecycle rule, which
+could expire the journal. A resource that names its bucket under another key than `bucket`,
+such as a Cloud Control resource, or that imports by more than the name, such as an object,
+is refused too, and the owner overrides it.
 
 The owner may override a refusal, on the laptop only, with ``--override "<reason>"``, which
 prints the refused changes and the reason and exits 0. The reason is one printable line
@@ -115,10 +124,10 @@ def _strings(value: Any) -> Iterator[str]:
 
 
 def _protected(change: Mapping[str, Any]) -> bool:
-    """Whether a change names a protected bucket anywhere, before or after, or has a bucket
-    the plan does not know yet."""
+    """Whether a change names a protected bucket anywhere, before, after or in an import's id,
+    or has a bucket the plan does not know yet."""
     detail = change.get("change") or {}
-    for side in ("before", "after"):
+    for side in ("before", "after", "importing"):
         if any(_TOKEN.search(text) for text in _strings(detail.get(side))):
             return True
     unknown = detail.get("after_unknown")
@@ -145,17 +154,34 @@ def _unknown_bucket(unknown: Any, within: bool = False, key: str = "") -> bool:
     return False
 
 
+def _imports_its_own_bucket(detail: Mapping[str, Any]) -> bool:
+    """Whether an import changes nothing and brings back by its own name the protected bucket
+    the resource names, before and after."""
+    name = (detail.get("importing") or {}).get("id")
+    if detail.get("actions") != ["no-op"] or not isinstance(name, str) or name not in PROTECTED:
+        return False
+    return all(
+        isinstance(side := detail.get(key), Mapping) and side.get("bucket") == name
+        for key in ("before", "after")
+    )
+
+
 def refused(plan: Mapping[str, Any]) -> list[str]:
-    """One line per change to a protected bucket or a resource attached to one, sorted."""
+    """One line per change to a protected bucket or a resource attached to one, sorted. An
+    import's line starts its actions with `import`."""
     found = []
     for change in plan.get("resource_changes") or []:
         if not (change.get("type") or "").startswith(KINDS):
             continue
-        actions = (change.get("change") or {}).get("actions") or []
-        if set(actions) <= PASSES:
+        detail = change.get("change") or {}
+        actions = detail.get("actions") or []
+        importing = detail.get("importing") is not None
+        if not importing and set(actions) <= PASSES:
             continue
-        if _protected(change):
-            found.append(f"{address_without_keys(change.get('address', ''))}: {'/'.join(actions)}")
+        if not _protected(change) or (importing and _imports_its_own_bucket(detail)):
+            continue
+        done = ["import", *actions] if importing else actions
+        found.append(f"{address_without_keys(change.get('address', ''))}: {'/'.join(done)}")
     return sorted(found)
 
 
