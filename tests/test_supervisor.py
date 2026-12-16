@@ -4790,6 +4790,23 @@ def test_a_read_that_fails_alarms_once_and_its_beats_carry_no_positions(world: W
     assert beats[-1].restarts is not None
 
 
+def test_a_read_fault_of_another_kind_alarms_again(world: World) -> None:
+    """A refusal after a lost connection is a new fault, so it alarms though no read succeeded."""
+    from ithildinruntime.runtime.restart_switches import SwitchReadError
+
+    switches = Switches()
+    switches.fails = SwitchReadError("EndpointConnectionError")
+
+    def turn(w: World) -> None:
+        if w.ticks == 15:
+            switches.fails = SwitchReadError("AccessDeniedException")
+
+    _run_beats(world, switches, turn, ticks=30)
+    reasons = [a.reason for a in _switch_alarms(world)]
+    assert len(reasons) == 2
+    assert "EndpointConnectionError" in reasons[0] and "AccessDeniedException" in reasons[1]
+
+
 def test_a_supervisor_handed_no_read_carries_no_positions(world: World) -> None:
     world.opened()
     world.ran()

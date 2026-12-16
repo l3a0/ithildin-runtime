@@ -86,7 +86,9 @@ def restart_on(
 ) -> None:
     waits = (
         f"Turning it on restarts nothing: a unit of {component} that stayed down while it was "
-        "off waits for the next session's start or the owner's restart by hand on the VM"
+        "off waits for the next session's start or the owner's restart by hand on the VM. "
+        "Execution never stays down: it restarts halted until the owner runs `systemctl "
+        "reset-failed` and then `systemctl restart` on its unit"
     )
     _flip(ssm, place, component, "on", f"on: {reason}. {waits}", say)
     say(f"{place.environment}: the restart switch of {component} is on. {waits}")

@@ -1337,7 +1337,9 @@ _POSITIONS = {
 _SWITCH_DOES = {
     "on": (
         "Turning it on restarts nothing: a unit that stayed down while it was off waits for "
-        "the next session's start or the owner's restart by hand on the VM"
+        "the next session's start or the owner's restart by hand on the VM. Execution never "
+        "stays down: it restarts halted until the owner runs `systemctl reset-failed` and then "
+        "`systemctl restart` on its unit"
     ),
     "off": (
         "A crash of it now takes no restart, which for a component the order path depends on "

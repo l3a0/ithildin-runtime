@@ -106,7 +106,9 @@ def test_on_needs_a_reason_and_its_record_says_it_restarts_nothing_naming_the_co
     assert put["Value"] == "on"
     waits = (
         "Turning it on restarts nothing: a unit of risk that stayed down while it was off waits "
-        "for the next session's start or the owner's restart by hand on the VM"
+        "for the next session's start or the owner's restart by hand on the VM. Execution never "
+        "stays down: it restarts halted until the owner runs `systemctl reset-failed` and then "
+        "`systemctl restart` on its unit"
     )
     assert put["Description"] == f"on: fixed. {waits}"
     assert waits in out
