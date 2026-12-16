@@ -8,7 +8,7 @@ at its first tick. docs/architecture/06-runtime.md's `### A restart before the
 data is ready` gives the reasoning, and `runtime/supervisor/deadline.py` the
 bound the supervisor gives this start, `START_SETTLE_LIMIT`.
 
-One start runs in six steps.
+One start runs in seven steps.
 
 1. **It waits for the receive loop.** `ExecutionWorker.run`, or a halted
    start's `SwitchWorker.run`, starts it on a thread of its own once
@@ -66,6 +66,14 @@ One start runs in six steps.
    thread, which no handler's poll serves, until the lease is free or the
    process ends, and alarms past 70 seconds. A process handed no runner, and
    a run whose table has no send stage, takes nothing over.
+7. **It looks again for a stage another VM claimed, until that VM has ended.**
+   A refresh starts the new VM minutes before it ends the old one, so step 6
+   finds the old VM's claim alive. `StartSettle.ended` therefore runs every
+   `ENDED_EVERY` seconds until the process ends. It looks only at a decision
+   whose send result is stored and whose claim names another VM, waits until
+   the host's list of ended VMs names that VM, and then takes the stage over
+   once, as step 6 does. A stage with no stored result stays the send
+   handler's.
 
 Two instances that start together look the same order up twice, and the order
 path journals its end once, as it does for recover. Two that take one stage
@@ -106,14 +114,18 @@ from ithildinruntime.journal import NOT_SENT, RowCancel
 from .account import Account, broker_at
 from .alarms import NOT_SETTLED
 from .order_path import unhedged_legs
-from .runner import Runner, gone, read_claim
+from .runner import Runner, ended_vms, gone, read_claim
 from .send import take_over
 from .sync import keep_at
 
-__all__ = ["FORMAT", "StartSettle"]
+__all__ = ["ENDED_EVERY", "FORMAT", "StartSettle"]
 
 # The format of the lookups the start stores, which the order path writes.
 FORMAT = 1
+# The seconds between two looks for a stored stage an ended VM claimed. The host reads the group's
+# record every 20 seconds, so a takeover starts within about 40 seconds of the record, well
+# inside the 10 minutes from a decision at close-20 to its cancel cutoff.
+ENDED_EVERY = 20.0
 
 # An order an earlier session can leave unsettled, which the start looks up.
 _LOOKED_UP = frozenset({OrderState.SENDING, OrderState.IN_DOUBT, OrderState.CANCEL_SENT})
@@ -129,7 +141,8 @@ class StartSettle:
     `day` is the run's day, or `None` where no earlier session's order is
     looked up, as in a backtest, whose run spans its days. `runner` is the
     process's runner, `stops` the folder of each execution instance's stop
-    records, and `strategies` the run's, where its table has a send stage.
+    records, `ended` the host's list of the VMs the group has ended, and
+    `strategies` the run's, where its table has a send stage.
     Without a runner or strategies the start takes no send stage over.
     """
 
@@ -148,12 +161,16 @@ class StartSettle:
         config_hashes: dict[str, str],
         runner: Runner | None = None,
         stops: Path | None = None,
+        ended: Path | None = None,
         strategies: tuple[StrategyConfig, ...] | None = None,
     ) -> None:
         self._account = account
         self._storage = storage
         self._runner = runner
         self._stops = stops
+        self._ended_file = ended
+        # The decisions whose claim another VM could hold that need no further look.
+        self._looked: set[datetime] = set()
         self._strategies = strategies
         self._brokers = brokers
         self._clock = clock
@@ -279,22 +296,87 @@ class StartSettle:
         for at in self._decisions:
             if at > now or ending():
                 break
-            try:
-                if not self._left(at, runner):
-                    continue
-                said = self._take(at, brokers, strategies, pause)
-            except Stopped:
+            if not self._take_left(at, runner, brokers, strategies, pause, faults):
                 break
-            except Outage as outage:
-                faults.append(outage.reason)
-            except Halt as halt:
-                faults.append(f"the takeover of the send stage at {at.isoformat()}: {halt.reason}")
-            except Exception as error:
-                faults.append(
-                    f"the takeover of the send stage at {at.isoformat()} raised {error_name(error)}"
-                )
-            else:
+        return tuple(faults)
+
+    def _take_left(
+        self,
+        at: datetime,
+        runner: Runner,
+        brokers: Callable[[datetime], Broker],
+        strategies: tuple[StrategyConfig, ...],
+        pause: Callable[[float], bool],
+        faults: list[str],
+    ) -> bool:
+        """Take the send stage at `at` over where it left something, adding a fault it meets.
+
+        It returns whether to go on, which a process that is ending does not.
+        """
+        try:
+            if self._left(at, runner):
+                said = self._take(at, brokers, strategies, pause)
                 print(f"ithildin-execution: {said}", file=sys.stderr)
+        except Stopped:
+            return False
+        except Outage as outage:
+            faults.append(outage.reason)
+        except Halt as halt:
+            faults.append(f"the takeover of the send stage at {at.isoformat()}: {halt.reason}")
+        except Exception as error:
+            faults.append(
+                f"the takeover of the send stage at {at.isoformat()} raised {error_name(error)}"
+            )
+        return True
+
+    @property
+    def watches(self) -> bool:
+        """Whether `ended` can find anything, which needs a runner, a send stage and the list."""
+        return (
+            self._runner is not None
+            and self._strategies is not None
+            and self._ended_file is not None
+            and not isinstance(self._brokers, Halt)
+        )
+
+    @reserving
+    def ended(self, ending: Callable[[], bool], pause: Callable[[float], bool]) -> tuple[str, ...]:
+        """Step 7: take over each stored stage another VM claimed, once that VM has ended.
+
+        The caller asks again and again, so each decision is looked at until its
+        claim is known to be this VM's, to name no runner, or to be an ended
+        VM's whose stage was looked at once. A store that does not answer leaves
+        a decision for the next call, and the store pages its own outage.
+        """
+        runner, strategies, brokers = self._runner, self._strategies, self._brokers
+        if runner is None or strategies is None or isinstance(brokers, Halt):
+            return ()
+        if not ended_vms(self._ended_file):
+            return ()
+        faults: list[str] = []
+        now = self._clock.now()
+        for at in self._decisions:
+            if at > now or ending():
+                break
+            if at in self._looked:
+                continue
+            try:
+                key = result_key(self._deployment, self._run_name, at, SEND_STAGE)
+                if self._storage.read_result(key, at) is None:
+                    # The send handler's to take over, which the loop still hands out.
+                    continue
+                data = self._storage.find_blob(claim_key(self._deployment, self._run_name, at))
+            except Halt:
+                continue
+            if data is None:
+                continue
+            claim = read_claim(data)
+            elsewhere = claim is not None and claim.runner.whole and claim.vm != runner.vm
+            if elsewhere and not gone(claim, runner, self._stops, self._ended_file):
+                continue
+            if elsewhere and not self._take_left(at, runner, brokers, strategies, pause, faults):
+                break
+            self._looked.add(at)
         return tuple(faults)
 
     def _left(self, at: datetime, runner: Runner) -> bool:
@@ -304,7 +386,7 @@ class StartSettle:
             # The send handler's to take over, which the loop still hands out.
             return False
         data = storage.find_blob(claim_key(deployment, run, at))
-        if data is None or not gone(read_claim(data), runner, self._stops):
+        if data is None or not gone(read_claim(data), runner, self._stops, self._ended_file):
             return False
         view = self._account.view(_quiet)
         seq = view.decided.get(at)

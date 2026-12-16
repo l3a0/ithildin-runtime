@@ -1,5 +1,5 @@
 """The VM's provisioning step: settings, credentials, pin, firewall, hook, install, clock, abandon,
-layer, ship.
+layer, ship, ended.
 
 The units under host/<environment>/systemd run each command as root on a VM in AWS,
 never on CI's one machine, whose units check writes its own stand-ins. Like
@@ -109,6 +109,14 @@ SHA-256, and installs them with item 6.
    so a reader that stalls reads as behind. A pass that stops ends in systemd's
    watchdog's kill and a restart, which pages as any unit's failure does. Told to stop, it
    drains what the journal holds for `DRAIN_SECONDS`, up to a call's worth, before it ends.
+11. `ended`, which `ithildin-ended.service` runs from boot to shutdown, keeps the list of
+   the VMs this VM's group has ended, one instance id a line, in execution's own folder.
+   Execution on a new VM reads it to tell that the VM which claimed a send stage has gone,
+   as execution/runner.py says. It reads the group's newest scaling activities every
+   `ENDED_EVERY` seconds and names a VM only where its termination reads `Successful`. The
+   VM's own role reads them, so execution's role gains no grant. A read that fails leaves the
+   last list standing, because an ended VM never comes back. Once none has succeeded for
+   `ENDED_LIMIT` seconds it ends with 1, which pages, and systemd starts it again.
 
 Nothing it prints names a credential, an account or an address other than a time
 server's, so no AWS answer's message is printed, only its code. Each failure ends with 1
@@ -210,6 +218,13 @@ FIREWALL_TIMEOUT = 40
 REFRESH_CAUSE = "in response to an instance refresh"
 LAUNCH_RECORDS = 100
 LAUNCH_PAGES = 5
+# How often the list of ended VMs is read again, and how long without one read before the
+# step ends and pages. A new VM's send stage waits on an old one's claim until the list names
+# that VM, and slice 1's decision has 10 minutes to its cancel cutoff. One read takes the
+# group's newest `LAUNCH_RECORDS` activities, which hold 50 replacements of a VM.
+ENDED_EVERY = 20.0
+ENDED_LIMIT = 600.0
+TERMINATED = re.compile(r"Terminating EC2 instance: (i-[0-9a-f]{8,17})")
 METADATA = "http://169.254.169.254"
 METADATA_V6 = "fd00:ec2::254"
 
@@ -567,6 +582,29 @@ class Aws:
                 break
         return "unfound"
 
+    def ended_vms(self, group: str) -> list[str]:
+        """Each VM `group` has ended, as its newest scaling activities say, in id order.
+
+        An activity still under way, failed or cancelled names no ended VM, and neither
+        does a description of any other form.
+        """
+        tree = self._query(
+            "autoscaling",
+            "2011-01-01",
+            "DescribeScalingActivities",
+            AutoScalingGroupName=group,
+            MaxRecords=str(LAUNCH_RECORDS),
+        )
+        found: set[str] = set()
+        for member in tree.iter():
+            if _local(member.tag) != "member":
+                continue
+            said = {_local(field.tag): field.text or "" for field in member}
+            match = TERMINATED.fullmatch(said.get("Description", ""))
+            if match and said.get("StatusCode") == "Successful":
+                found.add(match.group(1))
+        return sorted(found)
+
     def complete_hook(
         self,
         group: str,
@@ -709,6 +747,8 @@ INSIDE = {
 OWN = "/run/ithildin/own"
 # Where the supervisor's container sees the launch file, runtime/settings.py's LAUNCH.
 LAUNCH = OWN + "/launch"
+# Where execution's container sees the list of ended VMs, runtime/settings.py's ENDED.
+ENDED = OWN + "/ended"
 
 
 def settings_of(
@@ -2368,6 +2408,60 @@ def ship(
     shipper.drain(lines)
 
 
+# -- 11. the VMs the group has ended ----------------------------------------------------
+
+
+def keep_ended(
+    machine: Machine,
+    uid: int,
+    opener: Open = open_url,
+    *,
+    clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
+    pause: Callable[[float], None] = time.sleep,
+    root: Path | None = None,
+    notify: Callable[[bytes], None] = sd_notify,
+    monotonic: Callable[[], float] = time.monotonic,
+    wait: Callable[[float], bool] | None = None,
+) -> None:
+    """Keep the list of VMs the group has ended until told to stop, for execution's `uid`.
+
+    The VM's credential is read afresh at each pass, since it expires. A failed read is
+    said once, as it starts, and the list stays as it was.
+    """
+    path = (root or RUN) / "own" / "execution" / Path(ENDED).name
+    if wait is None:
+        stopping = threading.Event()
+        signal.signal(signal.SIGTERM, lambda number, frame: stopping.set())
+        wait = stopping.wait
+    written: str | None = None
+    failing = False
+    read = monotonic()
+    notify(b"READY=1")
+    while True:
+        try:
+            identity, own = metadata(opener)
+            aws = Aws(identity.region, own, opener=opener, clock=clock, pause=pause)
+            text = "".join(f"{vm}\n" for vm in aws.ended_vms(machine.group))
+        except Failed as error:
+            if monotonic() - read > ENDED_LIMIT:
+                raise Failed(
+                    f"the VMs the group has ended were not read for {ENDED_LIMIT / 60:.0f} "
+                    f"minutes, so a send stage an ended VM claimed is not taken over: {error}"
+                ) from None
+            if not failing:
+                say(f"the VMs the group has ended could not be read, so the list stands: {error}")
+            failing = True
+        else:
+            read, failing = monotonic(), False
+            if text != written:
+                write_file(path, text, uid=uid)
+                say(f"wrote the list of ended VMs, which names {len(text.splitlines())}")
+                written = text
+        notify(b"WATCHDOG=1")
+        if wait(ENDED_EVERY):
+            return
+
+
 # -- the commands -----------------------------------------------------------------------
 
 
@@ -2393,6 +2487,7 @@ def main(
             "abandon",
             "layer",
             "ship",
+            "ended",
         ),
     )
     parser.add_argument("host", nargs="?", type=Path, help="install: the folder holding host/")
@@ -2444,6 +2539,9 @@ def main(
                 say("no launch hook waits on this instance, so nothing was abandoned")
             return 0
         machine = read_machine()
+        if command == "ended":
+            keep_ended(machine, components()["execution"], opener, clock=clock, pause=pause)
+            return 0
         identity, own = metadata(opener)
         aws = Aws(identity.region, own, opener=opener, clock=clock, pause=pause)
         if command == "settings":

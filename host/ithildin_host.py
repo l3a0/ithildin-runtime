@@ -328,12 +328,12 @@ def outcome(state: Mapping[str, str]) -> str:
     return "down" if state.get("ActiveState") == "failed" else "restarts"
 
 
-# The provisioning step's units, and the log shipper, which runs the same script. It writes
-# one line saying why it failed, which names no secret and no account, so the page carries
-# that line.
+# The provisioning step's units, and the log shipper and the reader of ended VMs, which run the
+# same script. It writes one line saying why it failed, which names no secret and no account, so
+# the page carries that line.
 PROVISIONING = frozenset(
     f"ithildin-{name}.service"
-    for name in ("settings", "firewall", "credentials", "pin", "hook", "clock", "shipper")
+    for name in ("settings", "firewall", "credentials", "pin", "hook", "clock", "shipper", "ended")
 )
 PROVISION_SAYS = "ithildin-provision: "
 # The pin check and the two units that require it. Starting one alone starts no run, so a

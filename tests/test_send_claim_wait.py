@@ -472,7 +472,8 @@ def test_the_long_wait_on_another_vms_claim_names_both_vms(tmp_path: Path) -> No
     made.claimed_by(other)
     page = long_page(made, made.sender(runner=ONE, stops=stops_of(tmp_path)))
     assert f"on another VM, {other.vm}, not this one, {VM}" in page
-    assert "no instance here can tell whether its runner is gone" in page and STEP in page
+    assert "the host's list of ended VMs does not name, so its runner reads as alive" in page
+    assert STEP in page
 
 
 def test_the_long_wait_on_a_claim_with_no_runner_says_none_can_judge_it(tmp_path: Path) -> None:

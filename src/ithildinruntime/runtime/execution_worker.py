@@ -140,7 +140,7 @@ from ithildinruntime.execution.lease import MARGIN, PERIOD
 from ithildinruntime.execution.recover import RecoverStage
 from ithildinruntime.execution.runner import Runner
 from ithildinruntime.execution.send import SendStage
-from ithildinruntime.execution.start import StartSettle
+from ithildinruntime.execution.start import ENDED_EVERY, StartSettle
 from ithildinruntime.execution.switch import KillSwitch
 from ithildinruntime.execution.sync_thread import SyncPass, SyncThread, SyncWatch
 from ithildinruntime.risk import Gate
@@ -216,9 +216,10 @@ class ExecutionWorker:
     the clock is judged against the time servers, and `wait` waits for their
     first answers before each decision of the send stage. Neither has a default.
     `runner` is the process's runner as the host handed it in, which the send
-    stage's claim and the account's lease name, and `stops` the folder of each
-    execution instance's stop records. A process built with neither, such as
-    a replay, has a send stage that never waits on another call's claim.
+    stage's claim and the account's lease name, `stops` the folder of each
+    execution instance's stop records, and `ended` the host's list of the VMs
+    the group has ended. A process built with none of them, such as a
+    replay, has a send stage that never waits on another call's claim.
     `caller` gives the ARN STS names the login by, and only a process given
     one, and no replay, pulls the kill switch for an order or fill it did not
     send, as `execution.outside_pull` says. `executions` is how many execution
@@ -252,6 +253,7 @@ class ExecutionWorker:
         key: Callable[[], str] | None = None,
         runner: Runner | None = None,
         stops: Path | None = None,
+        ended: Path | None = None,
         caller: Callable[[], str] | None = None,
         executions: int | None = None,
     ) -> None:
@@ -314,6 +316,7 @@ class ExecutionWorker:
         self._wait = wait
         self._runner = runner
         self._stops = stops
+        self._ended_file = ended
         made = (store, storage, account, clock, deployment, run, faults or Faults())
         # The replay's broker is chosen by this argument alone, on shadow alone.
         built: Callable[[datetime], Broker] | Halt = (
@@ -418,6 +421,7 @@ class ExecutionWorker:
             config_hashes=dict(hashes),
             runner=runner,
             stops=stops,
+            ended=ended,
             strategies=table.strategies if self.send is not None else None,
         )
         # The sync thread, over the kill switch's broker too, so a drill's faults blob that cannot
@@ -494,6 +498,7 @@ class ExecutionWorker:
             wait=self._wait,
             runner=self._runner,
             stops=self._stops,
+            ended=self._ended_file,
         )
 
     @property
@@ -606,7 +611,7 @@ class ExecutionWorker:
 
     def _start(self, loop: ReceiveLoop, ending: threading.Event) -> None:
         """Run the start's lookups once the loop has started, and page any fault they meet."""
-        _run_start(self.start, self.account, self._owner_step, loop, ending)
+        _start_then_watch(self.start, self.account, self._owner_step, loop, ending)
 
     def _settle(self) -> None:
         _settle(self.account, self._name, self._owner_step)
@@ -695,8 +700,30 @@ def _run_start(
         _pull_owed(account, owner_step)
     if start is None:
         return
+    _looked(lambda: start(ending.is_set, ending.wait), account, owner_step)
+
+
+def _start_then_watch(
+    start: StartSettle | None,
+    account: Account,
+    owner_step: str,
+    loop: ReceiveLoop,
+    ending: threading.Event,
+    pulls_first: bool = False,
+) -> None:
+    """Run the start's lookups, then look for a stage an ended VM claimed until the process ends.
+
+    The second part looks every `ENDED_EVERY` seconds, as `execution/start.py`'s step 7 says.
+    """
+    _run_start(start, account, owner_step, loop, ending, pulls_first)
+    while start is not None and start.watches and not ending.wait(ENDED_EVERY):
+        _looked(lambda: start.ended(ending.is_set, ending.wait), account, owner_step)
+
+
+def _looked(look: Callable[[], tuple[str, ...]], account: Account, owner_step: str) -> None:
+    """Make one look of the start's, and page any fault it returns or raises."""
     try:
-        faults = start(ending.is_set, ending.wait)
+        faults = look()
     except Exception as error:
         # Its traceback goes to the host's journal, each line behind a mark, as the kill
         # switch's does, since a page carries no error's own words.
@@ -786,6 +813,7 @@ class SwitchWorker:
         runner: Runner | None = None,
         settles: bool = False,
         stops: Path | None = None,
+        ended: Path | None = None,
         strategies: tuple[StrategyConfig, ...] | None = None,
         caller: Callable[[], str] | None = None,
         executions: int | None = None,
@@ -865,6 +893,7 @@ class SwitchWorker:
                 config_hashes=dict(hashes),
                 runner=runner,
                 stops=stops,
+                ended=ended,
                 strategies=strategies,
             )
             if settles
@@ -885,7 +914,7 @@ class SwitchWorker:
         """
         ending = threading.Event()
         threading.Thread(
-            target=_run_start,
+            target=_start_then_watch,
             args=(self.start, self.account, self._owner_step, loop, ending, True),
             name="execution-start",
             daemon=True,

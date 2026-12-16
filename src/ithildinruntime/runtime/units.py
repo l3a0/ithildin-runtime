@@ -73,7 +73,9 @@ writes, so the timers, the restart caps and the mounts have one source.
    values that step reads from this table. It also gets the log shipper's
    unit, which runs that script's `ship` as `HOST_USERS`' own user from boot to
    shutdown, and journald's settings, `JOURNAL_SETTINGS`, which bound the host's
-   journal as the shipper's buffer.
+   journal as the shipper's buffer. And it gets the reader of the VMs the
+   Auto Scaling group has ended, which runs that script's `ended` as root from
+   boot to shutdown and keeps execution's list of them.
    The pin check is part of `ithildin.target`, and the supervisor's and the
    forwarder's units require it, so a run starts on a checked pin and keeps it
    until the stop. CI's one machine has none of them, because its units check
@@ -131,6 +133,7 @@ __all__ = [
     "CREDENTIAL_INTERVAL",
     "EXECUTION_HALTED_PAST",
     "EXECUTION_MAX_DELAY",
+    "ENDED_WATCHDOG",
     "HOST_SCRIPT",
     "HOST_USERS",
     "JOURNAL_SETTINGS",
@@ -225,6 +228,10 @@ SHIPPER_WATCHDOG = 300
 # How long its stop may take before systemd kills it: the pass under way when told to stop,
 # then 20 seconds of draining, then one write bounded as a pass's is, 495 seconds.
 SHIPPER_STOP = 600
+# How long the reader of ended VMs may go without telling systemd it is alive: past its 20-second
+# wait and one pass's longest, four reads of the metadata service and one call to AWS tried three
+# times with its pauses, 90 seconds.
+ENDED_WATCHDOG = 180
 # The file that keeps the shipper from starting, on the VM's disk beside its saved place, so a
 # reboot keeps it as it keeps the journal, and the shipper itself cannot write or remove it.
 SHIPPER_STOPPED = "/var/lib/ithildin/shipper.stop"
@@ -912,6 +919,44 @@ def _shipper_unit(place: Environment) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _ended_unit() -> str:
+    """The reader of the VMs the group has ended, which the provisioning script runs as root.
+
+    Only root reaches the metadata service, and the VM's role alone reads the group's
+    activities. It runs from boot to shutdown, outside the run's target, as the shipper does.
+    """
+    lines = [
+        "[Unit]",
+        "Description=ithildin: keep execution's list of the VMs the group has ended",
+        f"Documentation={_DOCS}",
+        "Wants=network-online.target",
+        "After=network-online.target systemd-tmpfiles-setup.service",
+        _ALARM,
+        # It never stays down, because without it a send stage an ended VM claimed waits for a
+        # person. Each failure pages, a repeat held for an hour.
+        "StartLimitIntervalSec=0",
+        "",
+        "[Service]",
+        "Type=notify",
+        "NotifyAccess=main",
+        f"WatchdogSec={ENDED_WATCHDOG}s",
+        "TimeoutAbortSec=10s",
+        "Restart=always",
+        "RestartSec=30s",
+        "NoNewPrivileges=yes",
+        "ProtectSystem=strict",
+        "ProtectHome=yes",
+        "PrivateTmp=yes",
+        f"ReadWritePaths={_OWN}/execution",
+        "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
+        f"ExecStart={_PROVISION} ended",
+        "",
+        "[Install]",
+        "WantedBy=multi-user.target",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def _journald() -> str:
     """journald's settings, which bound the host's journal as the log store's buffer."""
     lines = [
@@ -1497,6 +1542,7 @@ def host_files(place: Environment) -> dict[str, str]:
     if place.machine is None:
         files.update({f"systemd/{name}": text for name, text in _provisioning().items()})
         files["systemd/ithildin-shipper.service"] = _shipper_unit(place)
+        files["systemd/ithildin-ended.service"] = _ended_unit()
         files["journald.conf.d/ithildin.conf"] = _journald()
         files["machine.toml"] = _machine(place)
     elif place.layered:

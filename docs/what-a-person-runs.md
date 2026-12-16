@@ -3119,7 +3119,12 @@ The drill holds the decision's one order, the market-on-close order of `drill_re
 
 One failure ends the drill early. Where execution@2 starts again between step 3's read and the send stage's claim, its new start reads the claim as gone at once, so the decision halts with no long-wait page. Step 5's check catches it. Make no pull then, since no wait stands, then record the run as failed and tell the owner.
 
-A wait on the planted claim leaves close−20's send result unstored, and only execution@2's restart ends it before the 17:30 stop. So where step 6's page has not come by close−15, read whether that result is stored, with step 2's command and close−20's time. A read that errors, such as on an expired login, is neither answer, so log in again and read again.
+A merge may replace shadow's VM while the drill runs, and nobody holds a merge for it. What to do depends on when the new VM came.
+
+1. **Before step 4 plants the claim.** Open a session on the new VM and start again from step 1, where close−21 has not passed. The values step 3 read belong to the old VM, so read them again.
+2. **After step 4.** The claim names the old VM, so execution on the new one waits on it until the Auto Scaling group has ended the old VM, then takes the decision over, sends nothing and stores its halt. No restart is needed, so skip step 8. Where step 6's page came, do steps 7, 9 and 10. Where it did not, make no pull. Either way record the run as failed, because step 8's restart ended no wait, and run the drill again in another session.
+
+A wait on the planted claim leaves close−20's send result unstored, and only execution@2's restart, or a replacement of the VM, ends it before the 17:30 stop. So where step 6's page has not come by close−15, read whether that result is stored, with step 2's command and close−20's time. A read that errors, such as on an expired login, is neither answer, so log in again and read again.
 
 1. **Not stored.** A claim of this drill may hold the decision, or the decision's own send may still be running. Do steps 7, 8 and 10 all the same, and record the run as failed. The pull may then cancel that send's market-on-close order, which is the order the drill gives up anyway. A wait left standing would stall the run, and the next session's start would hold every strategy until a person clears the hold.
 2. **Stored.** No wait stands, so make no pull, and record the run as failed.

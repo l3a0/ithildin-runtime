@@ -107,10 +107,11 @@ def test_the_target_holds_every_unit_and_the_workers_start_on_the_release_file()
             ("alarm@.service", "start.service", "stop.service", "boot.service", ".timer")
         ):
             # The provisioning step runs once a boot, or on its own timer, outside the run, and
-            # the log shipper from boot to shutdown.
-            outside = (
-                name.removeprefix("systemd/") in PROVISIONING and name != PIN
-            ) or name == "systemd/ithildin-shipper.service"
+            # the log shipper and the reader of ended VMs from boot to shutdown.
+            outside = (name.removeprefix("systemd/") in PROVISIONING and name != PIN) or name in (
+                "systemd/ithildin-shipper.service",
+                "systemd/ithildin-ended.service",
+            )
             assert setting(text, "PartOf") == ([] if outside else ["ithildin.target"]), name
 
 
@@ -584,9 +585,13 @@ def test_the_release_units_are_shadows_with_the_vm_layers_values_read_from_it() 
 def test_cis_vm_layer_differs_from_shadow_only_in_its_folders_registry_and_provisioning() -> None:
     released = {name for name in RELEASE if name.startswith("systemd/")}
     provisioning = {f"systemd/{name}" for name in PROVISIONING}
-    # AWS's alone: the log shipper and journald's bounds on its buffer, CI's runner's journal
-    # being GitHub's.
-    shipping = {"systemd/ithildin-shipper.service", "journald.conf.d/ithildin.conf"}
+    # AWS's alone: the reader of ended VMs, the log shipper and journald's bounds on its
+    # buffer, CI's runner's journal being GitHub's.
+    shipping = {
+        "systemd/ithildin-ended.service",
+        "systemd/ithildin-shipper.service",
+        "journald.conf.d/ithildin.conf",
+    }
     assert set(SHADOW) - set(CI) == released | (provisioning - {PIN}) | {"machine.toml"} | shipping
     # CI's stand-in for the pin step, and the file each release unit reads its values from.
     assert set(CI) - set(SHADOW) == {"units.env"}

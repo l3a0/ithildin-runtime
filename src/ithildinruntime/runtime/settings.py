@@ -93,6 +93,7 @@ from .deployment import ENVIRONMENTS, Environment, environment
 
 __all__ = [
     "BOOT_ID",
+    "ENDED",
     "LAUNCH",
     "LAYERED",
     "RUNNER_VARIABLES",
@@ -128,6 +129,10 @@ STOPS = Path("/run/ithildin/stops")
 # folder at boot: the VM's instance id and why Auto Scaling launched it, which
 # host/ithildin_provision.py's `LAUNCH` names too and a test holds equal.
 LAUNCH = Path("/run/ithildin/own/launch")
+# Where execution's container sees the list of VMs the Auto Scaling group has ended, one instance id
+# a line, which host/ithildin_provision.py's `ended` writes into execution's own folder and names
+# as `ENDED` too. A test holds the two equal.
+ENDED = Path("/run/ithildin/own/ended")
 _REQUIRED = (
     "environment",
     "mirror",

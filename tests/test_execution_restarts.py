@@ -433,12 +433,14 @@ def test_a_halted_starts_switch_builds_the_starts_takeover(tmp_path, monkeypatch
         servers=None,
         runner=made,
         stops=stops,
+        ended=tmp_path / "ended",
     )
     built = seen.switch_worker.start  # type: ignore[attr-defined]
     assert isinstance(built, StartSettle)
     # Over the switch's own account, so the lease and the journal are the pass's.
     assert built._account is seen.loop["kept"].handler._account
     assert built._runner is made and built._stops == stops
+    assert built._ended_file == tmp_path / "ended" and built.watches
     assert built._strategies == worker.table.strategies
     # Built for the plan's decisions and the run's day, as a trading start's is: with none, its
     # takeover loops over nothing and cancels no lone leg.
@@ -468,6 +470,8 @@ def test_a_switch_worker_runs_its_start_beside_the_loop_and_ends_it_with_the_loo
     ended: list[bool] = []
 
     class Start:
+        watches = False
+
         def __call__(self, ending, pause) -> tuple[str, ...]:
             ended.append(ending())
             called.set()
@@ -532,15 +536,64 @@ def test_a_trading_start_leaves_its_pulls_to_recover() -> None:
 
     looked: list = []
 
+    class Start:
+        watches = False
+
+        def __call__(self, ending, pause) -> tuple[str, ...]:
+            looked.append("looked")
+            return ()
+
     class Loop:
         def wait_started(self, timeout: float | None = None) -> bool:
             return True
 
     made = object.__new__(execution_worker.ExecutionWorker)
-    made.start = lambda ending, wait: looked.append("looked") or ()
+    made.start = Start()
     made.account, made._owner_step = _Owed(looked), "step"
     made._start(Loop(), threading.Event())  # type: ignore[arg-type]
     assert looked == ["looked"]
+
+
+@pytest.mark.parametrize("halted", [False, True])
+def test_a_trading_and_a_halted_start_both_look_again_for_an_ended_vms_stage(
+    monkeypatch, halted: bool
+) -> None:
+    from ithildinruntime.runtime import execution_worker
+
+    monkeypatch.setattr(execution_worker, "ENDED_EVERY", 0.01)
+    monkeypatch.setattr(execution_worker, "_settle", lambda account, name, step: None)
+    looked, twice, ending = [], threading.Event(), threading.Event()
+
+    class Start:
+        watches = True
+
+        def __call__(self, ended, pause) -> tuple[str, ...]:
+            looked.append("start")
+            return ()
+
+        def ended(self, ended, pause) -> tuple[str, ...]:
+            looked.append("ended")
+            if looked.count("ended") == 2:
+                twice.set()
+                ending.set()
+            return ()
+
+    class Loop:
+        def wait_started(self, timeout: float | None = None) -> bool:
+            return True
+
+        def run(self) -> None:
+            assert twice.wait(5), "no later look ran while the loop served"
+
+    kind = execution_worker.SwitchWorker if halted else execution_worker.ExecutionWorker
+    made = object.__new__(kind)
+    made.start = Start()
+    made.account, made._name, made._owner_step = _Owed([]), "shadow1", "step"
+    if halted:
+        made.run(Loop())  # type: ignore[arg-type]
+    else:
+        made._start(Loop(), ending)  # type: ignore[arg-type]
+    assert looked[:3] == ["start", "ended", "ended"]
 
 
 def test_a_switch_worker_tells_its_start_the_loop_ended_before_the_last_settle() -> None:
@@ -552,6 +605,8 @@ def test_a_switch_worker_tells_its_start_the_loop_ended_before_the_last_settle()
     seen: dict[str, bool] = {}
 
     class Start:
+        watches = False
+
         def __call__(self, ending, pause) -> tuple[str, ...]:
             held["ending"] = ending
             entered.set()

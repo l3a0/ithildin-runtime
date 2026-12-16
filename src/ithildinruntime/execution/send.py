@@ -307,7 +307,7 @@ class SendStage:
     a process built with no runner, such as a backtest, a replay or a test,
     which never waits on another call's claim and sends no alarm for a claim
     with no runner. `stops` is the folder of each execution instance's stop
-    records.
+    records, and `ended` the host's list of the VMs the group has ended.
     """
 
     def __init__(
@@ -329,10 +329,12 @@ class SendStage:
         wait: Callable[[], object],
         runner: Runner | None = None,
         stops: Path | None = None,
+        ended: Path | None = None,
     ) -> None:
         self._account = account
         self._runner = runner
         self._stops = stops
+        self._ended_file = ended
         self._brokers = brokers
         self._wait = wait
         self._storage = storage
@@ -592,7 +594,7 @@ class SendStage:
         """
         result = result_key(self._deployment, self._run.run, at, self._run.stage)
         read, claim = self._found(key)
-        if gone(claim, self._runner, self._stops):
+        if gone(claim, self._runner, self._stops, self._ended_file):
             # A runner that stored its result and then ended left the decision finished.
             self._if_stored(result, at)
             return
@@ -617,7 +619,7 @@ class SendStage:
             self._if_stored(result, at)
             if not read:
                 read, claim = self._found(key)
-            if gone(claim, self._runner, self._stops):
+            if gone(claim, self._runner, self._stops, self._ended_file):
                 # The runner may have stored its result between the read above and this one.
                 self._if_stored(result, at)
                 return
@@ -1665,8 +1667,8 @@ def _waiting(
         elif claim.vm != here.vm:
             whose = (
                 f"the claim{by} in {claim.container} on another VM, "
-                f"{claim.vm}, not this one, {here.vm}, so no instance here can tell whether its "
-                "runner is gone"
+                f"{claim.vm}, not this one, {here.vm}, which the host's list of ended VMs does "
+                "not name, so its runner reads as alive"
             )
         else:
             whose = (

@@ -696,6 +696,7 @@ def test_a_start_that_raises_pages_once_and_the_loop_serves_a_pulled_switch(
     def broken(ending: Callable[[], bool], pause: object = None) -> tuple[str, ...]:
         raise ValueError("a bug")
 
+    broken.watches = False  # type: ignore[attr-defined]
     worker.start = broken  # type: ignore[assignment,method-assign]
     beats: list[float] = []
     with world.serving(worker, beat=lambda: beats.append(time.monotonic())):
