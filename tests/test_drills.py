@@ -1014,11 +1014,20 @@ def test_the_restart_cap_drill_pulls_the_switch_on_each_page_that_lets_trading_g
         "the run's halt could not be stored",
         "no run is named to halt",
         "the cap could not be checked",
+        "listing shows no `halt.json`",
     ):
         assert words in section, words
     assert "Pull `shadow1`'s kill switch" in section
-    assert "--drill restart-cap --outcome failed" in section
-    assert "--drill restart-cap --push arrived" in section
-    # The drill halts the run, so it runs last in its session and asks for a clear after.
-    assert "last drill of its session" in section
-    assert "ithildin halt clear` on `shadow1`" in section
+    assert "Record with `--outcome failed` in every other case" in section
+    assert "--drill restart-cap --session <YYYY-MM-DD> --outcome held --push arrived" in section
+
+
+def test_the_restart_cap_drill_runs_once_no_decision_is_left_to_send() -> None:
+    # A run's halt explains no difference from the replay, as tests/test_replay.py holds, so a
+    # stop before the last decision's send would hold the digest from paper.
+    section = _restart_cap_drill()
+    assert "between the session's last decision, at close−20, and the close" in section
+    assert "once that decision's send result is stored" in section
+    # The hold the next start stores is released by its own id, and the run's halt has none.
+    assert "After the next session's start and before its first decision" in section
+    assert "a run's halt has no id for `ithildin halt clear` to take" in section

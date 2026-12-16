@@ -2375,7 +2375,7 @@ A change to either is a pull request of its own. The timer's unit reads `SESSION
 
 ### Drill shadow before paper's gate
 
-Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. Paper's gate is read at the Live step, which leaves paper, and a registered sample's opening reads the records that page names for it. While no registered sample is open on paper, paper starts and runs without any of these records, and its runs are exploratory, so a drill that fails, or that passed on an older release, does not stop paper's sessions. The `named-pulls` record still comes before a clear by name on paper, as its row under [Record a drill](#record-a-drill) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Seven drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel, the move flag, the day order's window and the kill switch. The dead-man check's drill runs from the laptop and healthchecks.io's web page. Seven mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run, the clock's halts, the sync thread's alarm, the claim with no runner, the long wait on a claim and the restart cap. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from nine that change it on purpose: the supervisor's restart, the kill switch's drill, which pulls and clears the kill switch and cancels the session's market-on-close order, the stored halt's drill, which halts the session's last decision, the late cancel's drill, which pulls the kill switch and halts the run, the clock's drill, which halts the session's last decision and then steps the host's clock before the close, the day order's window's drill, which halts the drill strategy for the rest of the session and halts the session's last decision in the send stage, the claim with no runner's drill, which restarts execution@1 twice and execution@2 where it started with no VM, and the long wait's drill, which pulls and clears the kill switch, halts the session's last decision, and restarts execution@2, and the restart cap's drill, which stops the supervisor and halts the run for the rest of the session. The sync thread's drill fails the broker's fills from the blob's write until close−8, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
+Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. Paper's gate is read at the Live step, which leaves paper, and a registered sample's opening reads the records that page names for it. While no registered sample is open on paper, paper starts and runs without any of these records, and its runs are exploratory, so a drill that fails, or that passed on an older release, does not stop paper's sessions. The `named-pulls` record still comes before a clear by name on paper, as its row under [Record a drill](#record-a-drill) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Seven drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel, the move flag, the day order's window and the kill switch. The dead-man check's drill runs from the laptop and healthchecks.io's web page. Seven mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run, the clock's halts, the sync thread's alarm, the claim with no runner, the long wait on a claim and the restart cap. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from nine that change it on purpose: the supervisor's restart, the kill switch's drill, which pulls and clears the kill switch and cancels the session's market-on-close order, the stored halt's drill, which halts the session's last decision, the late cancel's drill, which pulls the kill switch and halts the run, the clock's drill, which halts the session's last decision and then steps the host's clock before the close, the day order's window's drill, which halts the drill strategy for the rest of the session and halts the session's last decision in the send stage, the claim with no runner's drill, which restarts execution@1 twice and execution@2 where it started with no VM, the long wait's drill, which pulls and clears the kill switch, halts the session's last decision, and restarts execution@2, and the restart cap's drill, which stops the supervisor and halts the run once the session's last decision has sent. The sync thread's drill fails the broker's fills from the blob's write until close−8, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
 
 Before the first drill is recorded, the owner applies `infra/shadow/bucket` from a checkout of `main`, once [PR #433](https://github.com/l3a0/ithildin-runtime/pull/433), which made `drills/` create-only, has merged, with the `init` and `apply` of step 4 of [Set up the shadow environment](#set-up-the-shadow-environment). Until then nothing in the bucket refuses a rewrite or a delete of a record. Then read the policy back and expect `2`, one for each refusal that names the prefix:
 
@@ -2404,7 +2404,7 @@ Run them in this order, apart from drill 16, which opens the digest's first sess
 15. [Drill the long wait on a claim on shadow](#drill-the-long-wait-on-a-claim-on-shadow), in a session where no other drill acts on the decision at close−20, since it halts that decision. Its pull must stand until the session's close, or the session reads as unhealthy and holds the digest under test from paper, as [its steps](#drill-the-long-wait-on-a-claim-on-shadow) say. It may share the session of drill 14 once both instances carry their VM again.
 16. [Drill the dead-man check on shadow](#drill-the-dead-man-check-on-shadow), which this order does not bind. It runs on the morning of the digest's first session, between 09:05 and 09:45 New York time with its change of schedule saved by 09:30, since a `down` change of the check after a session's first expected ping holds that session's digest from paper while a registered sample is open there.
 17. [Drill the kill switch on shadow](#drill-the-kill-switch-on-shadow), in a session where no other drill acts on the decision at close−20, since it cancels that decision's order.
-18. [Drill a restart cap on shadow](#drill-a-restart-cap-on-shadow), as the last drill of its session, since it halts the run for the rest of that session and holds every strategy at the next session's start until `ithildin halt clear` runs.
+18. [Drill a restart cap on shadow](#drill-a-restart-cap-on-shadow), after the session's last decision, in a session where no other drill acts on that decision or after it, since it halts the run and holds every strategy at the next session's start until `ithildin halt clear` runs.
 
 The records of drills 7, 8, 9 and 10 also carry the push of every row that runs in test alone and whose page takes the same path, so those rows need no shadow drill of their own, as [Which shadow record carries each page's path](halts-and-drills.md#which-shadow-record-carries-each-pages-path) says. A record carries them only while shadow's VM in service is the one the drill ran on, because part of each path ships with the host's files, which reach a VM only at its first boot. Before counting such a record, check that each condition below holds. Where one does not, the drill runs again, in a session that condition 3 passes. A refresh or a replacement under way is the one exception, and condition 2 says to wait for it to end and read again.
 
@@ -3316,9 +3316,19 @@ Record nothing where step 1 printed a date or an error, where step 2 found the c
 
 A component the order path depends on that keeps crashing halts the run for the rest of the session. The host's failure handler does it by creating the run's halt and a record of the cap in the bucket. CI's units check runs that handler under real systemd, against a folder standing in for S3, so only this drill shows the VM's role creating both blobs in shadow's bucket. Where the create fails, the first real cap pages to pull the kill switch rather than halting the run. [What reaching a component's restart cap does](architecture/07-deployment.md#what-reaching-a-components-restart-cap-does) gives the reasoning.
 
-The drill stops the supervisor's unit. Its unit restarts on the supervisor's exit 7 only after a SIGTERM from outside systemd, so a `systemctl stop` reads as no instance running, and the cap is reached at once.
+The drill stops the supervisor's unit. That unit restarts on the supervisor's exit 7 only after a SIGTERM from outside systemd, so a `systemctl stop` reads as no instance running, and the cap is reached at once.
 
-Run it as the last drill of its session, since the halt stops every new order for the rest of that session. Run it after the plan is stored, between two of the session's decisions, once the earlier one's send result is stored and at least 5 minutes before the next, which `uv run --locked --extra ithildin ithildin status --account shadow1` shows. The halt also holds every strategy at the next session's start until `ithildin halt clear` runs, so that session runs no drill that needs trading before the clear.
+##### When to run the restart cap's drill
+
+Run it between the session's last decision, at close−20, and the close, once that decision's send result is stored, which `uv run --locked --extra ithildin ithildin status --account shadow1` shows. Three conditions hold.
+
+1. **No decision is left to send.** A run's halt stored before a decision stops its orders, and the comparison with the replay then reads that decision as `differs`, since a run's halt explains no difference. That pages, and it holds the digest from paper for as long as shadow keeps it, as [When the promotion job refuses or waits](#when-the-promotion-job-refuses-or-waits) says.
+2. **The run holds no halt yet,** which `ithildin status` shows too. The handler keeps an earlier halt, so the drill would not show it creating one.
+3. **No registered sample is open on paper.** While one is open, a session that halted its run holds its digest from paper until the session is more than 14 days old.
+
+The order close−20 sent rests until the close as usual, because the run's halt stops new orders and cancels none.
+
+##### The steps of the restart cap's drill
 
 1. **Stop the supervisor's unit** on shadow's VM, in a session opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says.
 
@@ -3328,10 +3338,8 @@ Run it as the last drill of its session, since the halt stops every new order fo
 
 2. **Expect three pages on the phone,** in no set order. The host's handler sends the first two, and the forwarder sends the third.
    1. The cap's page, titled `ithildin shadow: supervisor reached its restart cap, and trading halts`.
-   2. The page that the unit failed, titled `ithildin shadow: ithildin-supervisor.service failed and stays down`, which the handler sends after its cap check.
+   2. The page that the unit failed, titled `ithildin shadow: ithildin-supervisor.service failed and stays down`.
    3. The supervisor's own alarm on its exit 7, under the row `A stop asked before the run's stop` in [Alarms on operations](halts-and-drills.md#alarms-on-operations).
-
-   `--push arrived` speaks for the cap's page.
 3. **Expect the run's halt and the cap's record in shadow's bucket.** From the laptop, the listing shows `halt.json` and `caps/supervisor.json` under the session's run, and the record's last exit ends `status 7`.
 
    ```bash
@@ -3339,17 +3347,30 @@ Run it as the last drill of its session, since the halt stops every new order fo
    aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/caps/supervisor.json - | jq -r .last_exit
    ```
 
-4. **Expect the clear to refuse.** `uv run --locked --extra ithildin ithildin halt explain --account shadow1` names the supervisor's cap beside the run's halt. Then `uv run --locked --extra ithildin ithildin halt clear --account shadow1 <haltid> --reason "restart cap drill"`, with the run's halt id that `halt explain` printed, refuses while the run holds the cap's record, and its refusal names the supervisor. A refusal that names no supervisor is another check's, such as a mistyped id, so read the id again.
-5. **Start the supervisor again** on the VM, since nothing watches the rest of the session until it runs. It finds the run halted and stores no stop, so the next session's start holds every strategy.
+4. **Expect the tool to name the cap.** `uv run --locked --extra ithildin ithildin halt explain --account shadow1` prints the run's halt and, on the line after it, the supervisor's restart cap. The drill tries no clear, because a run's halt has no id for `ithildin halt clear` to take. `tests/test_ithildin.py` holds that a clear of an account's halt refuses while the run holds the record.
+5. **Start the supervisor again** on the VM, whatever steps 2 to 4 showed, since nothing watches the rest of the session until it runs.
 
    ```bash
    sudo systemctl reset-failed ithildin-supervisor.service
    sudo systemctl start ithildin-supervisor.service
    ```
 
-Record with `--drill restart-cap --push arrived` where steps 2 to 4 held. Where a page says the run's halt could not be stored, that no run is named to halt, or that the cap could not be checked, trading may go on. That is the fault this drill exists to catch. Pull `shadow1`'s kill switch at once, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says, start the supervisor again as step 5 says, and record with `--drill restart-cap --outcome failed`, with `--push arrived` where that page came and `--push missing` where none did. The note names each page that came and what step 3 listed, and names no boot id.
+   It finds the run halted, so about 30 minutes after the close it ends on code 3 and stores no stop. The host then pages once more that `ithildin-supervisor.service` failed and stays down. That page needs no action.
 
-After the next session's start, run one `ithildin halt clear` on `shadow1` for the hold that start stored, as [`ithildin halt clear --account <a> <haltid> --reason <why>`](#ithildin-halt-clear---account-a-haltid---reason-why) says. Every clear refuses until that start has run, because until then the newest run is the drill's, which holds the cap's record. The drill's own halt stands for its session and needs no clear.
+##### Where the restart cap's drill fails
+
+Pull `shadow1`'s kill switch at once, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says, in either of two cases, because trading may go on.
+
+1. A page says the run's halt could not be stored, that no run is named to halt, or that the cap could not be checked.
+2. Step 3's listing shows no `halt.json`, whatever pages came.
+
+Then start the supervisor as step 5 says. A halt the handler could not create is the fault this drill exists to catch.
+
+##### Record the restart cap's drill and clear its hold
+
+Record with `--drill restart-cap --session <YYYY-MM-DD> --outcome held --push arrived` where steps 2 to 4 held. `--push` speaks for the cap's page. Record with `--outcome failed` in every other case, with `--push arrived` where the cap's page came and `--push missing` where it did not. The note names each page that came and what step 3 listed, and names no boot id.
+
+After the next session's start and before its first decision, at 10:00 New York time, list the holds that start stored with `uv run --locked --extra ithildin ithildin halt explain --account shadow1`, and clear each with [`ithildin halt clear --account <a> <haltid> --reason <why>`](#ithildin-halt-clear---account-a-haltid---reason-why). The drill's own halt stands for its session and needs no clear.
 
 ### Drill a release that fails a Startup check on paper
 
