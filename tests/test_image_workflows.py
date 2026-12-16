@@ -122,10 +122,6 @@ def test_id_token_reaches_the_test_role_job_and_the_sign_job_alone() -> None:
 INSTALL_UV = {"run": 'scripts/install_uv.sh "$RUNNER_TEMP/uv"'}
 # A command that starts uv or uvx, at the start of a line or after a shell separator.
 RUNS_UV = re.compile(r"(?:^|[\s;&|(])uvx?\s", flags=re.MULTILINE)
-# Another way to put a uv on PATH: an action whose name holds uv, or a command that
-# installs one, such as `pip install uv` or astral-sh's installer script.
-OTHER_UV_ACTION = re.compile(r"uv[^@]*@|/[^@]*uv", flags=re.IGNORECASE)
-OTHER_UV_RUN = re.compile(r"install[^\n]*\buvx?\b|astral\.sh/uv", flags=re.IGNORECASE)
 
 
 def _is_install_uv(step: dict) -> bool:
@@ -150,8 +146,7 @@ def test_every_job_that_runs_uv_installs_the_dockerfiles_uv_first() -> None:
     On 2026-12-16 the jobs that build or test one commit ran three uv versions, and so the
     suite and the image could run different interpreter builds. scripts/install_uv.sh copies
     uv out of the Dockerfile's digest-pinned uv image, so Dependabot's one pull request for
-    that line moves every job. A step that installs uv another way, such as setup-uv by a
-    tag or a commit, or a uv command before the install, fails here.
+    that line moves every job. A job that skips the install, or runs uv before it, fails here.
     """
     jobs = _jobs_that_run_uv()
     # The set is named, so a job that stops matching does not drop out of the check unseen.
@@ -174,37 +169,42 @@ def test_every_job_that_runs_uv_installs_the_dockerfiles_uv_first() -> None:
         assert checkout and checkout[0] < installs[0], where
 
 
-def test_no_step_puts_another_uv_on_path() -> None:
-    """A uv installed after the script would sit ahead of it on PATH, so CI stays green on it.
-
-    Every step of every workflow is read, not only those of the jobs above, so a job that
-    starts running uv cannot bring its own.
-    """
-    found = []
-    for path in _workflows():
-        for name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items():
-            for step in job.get("steps") or []:
-                if _is_install_uv(step):
-                    continue
-                if OTHER_UV_ACTION.search(step.get("uses", "")) or OTHER_UV_RUN.search(
-                    step.get("run", "")
-                ):
-                    found.append(f"{path.name}:{name}: {step}")
+def test_no_action_named_for_uv_runs_in_any_workflow() -> None:
+    """An action named for uv, such as astral-sh/setup-uv by a tag or a commit, brings its own."""
+    found = [
+        f"{path.name}:{name}: {step['uses']}"
+        for path in _workflows()
+        for name, job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].items()
+        for step in job.get("steps") or []
+        if "uv" in step.get("uses", "").split("@")[0].lower()
+    ]
     assert found == []
 
 
-@pytest.mark.parametrize(
-    "step",
-    [
-        {"uses": "astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951"},
-        {"uses": "some/install-uv-action@v1"},
-        {"run": "pip install uv"},
-        {"run": "pipx install uv==0.13.15"},
-        {"run": "curl -LsSf https://astral.sh/uv/install.sh | sh"},
-    ],
-)
-def test_the_patterns_see_each_other_way_to_install_uv(step: dict) -> None:
-    assert OTHER_UV_ACTION.search(step.get("uses", "")) or OTHER_UV_RUN.search(step.get("run", ""))
+def test_nothing_but_the_install_adds_to_path_in_a_job_that_runs_uv() -> None:
+    """A folder added to PATH after the install goes ahead of it, so CI stays green on its uv.
+
+    So in a job that runs uv, no step but the install writes `$GITHUB_PATH` or sets PATH,
+    the job runs in no container, and no step calls a local action, whose own steps these
+    tests do not read. That shuts the routes by which a second uv goes ahead of the
+    Dockerfile's. A command that runs another uv by its own path, such as `pipx run uv`,
+    leaves no mark on the workflow that a reading of it can tell from a harmless one.
+    """
+    workflows = {
+        path.name: yaml.safe_load(path.read_text(encoding="utf-8")) for path in _workflows()
+    }
+    for (workflow, name), steps in _jobs_that_run_uv().items():
+        where = f"{workflow}:{name}"
+        job = workflows[workflow]["jobs"][name]
+        assert "container" not in job, where
+        envs = [workflows[workflow].get("env") or {}, job.get("env") or {}]
+        envs += [step.get("env") or {} for step in steps]
+        assert not [env for env in envs if "PATH" in env], where
+        for step in steps:
+            if _is_install_uv(step):
+                continue
+            assert "GITHUB_PATH" not in step.get("run", ""), f"{where}: {step}"
+            assert not step.get("uses", "").startswith("./"), f"{where}: {step}"
 
 
 def _fake_docker(tmp_path: Path, arch: str, printed: str) -> tuple[Path, Path]:

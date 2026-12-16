@@ -1039,8 +1039,10 @@ digest that fails.
   together. astral-sh's setup-uv could not hold that pin. A release of it
   carries checksums only for the uv versions out when it was cut, so a newer uv
   needs a checksum written into each step by hand.
-  `tests/test_image_workflows.py` fails when a job installs uv another way or
-  runs it before the script.
+  `tests/test_image_workflows.py` fails when a job runs uv before the script or
+  uses an action named for uv. It also fails when a step of a job that runs uv
+  adds a folder to `PATH` some other way, which would put a second uv ahead of
+  the script's.
 - The image's base, `ubuntu:26.04`, and the uv image it installs with are each
   pinned by digest in the `Dockerfile`, and Dependabot's `docker` entry proposes
   each new digest. That entry ignores a new Ubuntu release, such as 26.10,

@@ -43,7 +43,8 @@ jobs:
           persist-credentials: false
 
       # The uv the Dockerfile builds the image with, copied out of its image, which Docker
-      # checks against the digest that line pins.
+      # checks against the digest that line pins. No cache, which a job whose actions are
+      # pinned only by tag could have saved under the same key.
       - name: Install uv
         run: scripts/install_uv.sh "$RUNNER_TEMP/uv"
 
