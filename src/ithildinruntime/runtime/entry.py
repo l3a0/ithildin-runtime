@@ -182,7 +182,13 @@ from ithildinruntime.execution.retrying import STOP_TIMEOUT
 from ithildinruntime.execution.runner import Runner
 from ithildinruntime.monitoring import LoadFinding
 
-from .alarms import EXECUTION_HALTED, PLAN_UNRUN, SETTING, STRATEGY_UNLOADED
+from .alarms import (
+    EXECUTION_HALTED,
+    EXECUTION_SLOW_START,
+    PLAN_UNRUN,
+    SETTING,
+    STRATEGY_UNLOADED,
+)
 from .alpha_worker import alpha_handlers
 from .cost_worker import cost_handlers
 from .data_worker import DataBuckets, data_buckets, data_handler
@@ -205,6 +211,8 @@ from .restarts import (
     instance_of,
     record_start,
     recorder,
+    slow_start,
+    slow_words,
     start_halt,
 )
 from .risk_worker import risk_handler
@@ -578,6 +586,9 @@ def run_execution(
     stores its record once its loop serves the kill switch, timed from
     `started`, the unit's own start where the unit handed one in, or else from
     this call.
+    It raises `EXECUTION_SLOW_START` once, where `runtime.restarts.slow_start`
+    finds the start too slow, as soon as its wait to serve passes the bound or as
+    it stores its record, whether or not the store took the record.
     """
     made: list[ExecutionWorker] = []
     counts = runner is not None and checks_restarts(worker.mode, runner)
@@ -594,20 +605,40 @@ def run_execution(
         if runner is None or started_at is None or run_id not in checked:
             return
         reason = halted.get(run_id)
-        recorder(
-            loop.wait_started,
-            worker.stop.is_set,
-            lambda at: record_start(
+        timed_from = started_at
+        instance = instance_of(runner)
+        scope = f"execution@{worker.deployment}" + (f"/{instance}" if instance else "")
+        # Whether this start already raised its slow start's alarm, so it raises it once.
+        raised: list[bool] = []
+
+        def slow(at: datetime, served: bool) -> None:
+            took = slow_start(timed_from, at)
+            if took is None or raised:
+                return
+            raised.append(True)
+            words = slow_words(scope, runner, took, unit_time, served=served)
+            worker.alerts.alarm(EXECUTION_SLOW_START(words, scope=scope))
+
+        def store(at: datetime) -> None:
+            record_start(
                 worker.storage,
                 deployment=worker.deployment,
                 run=run_id,
                 runner=runner,
                 halted=reason,
-                started_at=started_at,
+                started_at=timed_from,
                 unit_time=unit_time,
                 serving_at=at,
-            ),
+            )
+            # The alarm goes whether or not the store took the record, which is only a measurement.
+            slow(at, served=True)
+
+        recorder(
+            loop.wait_started,
+            worker.stop.is_set,
+            store,
             worker.timer.now,
+            lambda at: slow(at, served=False),
         ).start()
 
     def wait() -> None:
