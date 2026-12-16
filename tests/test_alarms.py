@@ -153,6 +153,24 @@ def test_a_line_of_any_other_form_is_refused(line: str) -> None:
         Alarm.from_line(line)
 
 
+def test_a_kinds_step_rides_the_line_and_a_kind_with_none_writes_no_step() -> None:
+    stepped = Kind("test.step", "Alarms on operations", "A worker restarted", step="Do this")
+    component, back = Alarm.from_line(stepped("why").line("execution"))
+    assert (component, back.step, back.reason) == ("execution", "Do this", "why")
+    # A kind with no step writes the line it wrote before steps existed.
+    assert '"step"' not in KIND("why").line("data")
+    assert Alarm.from_line(KIND("why").line("data"))[1].step == ""
+
+
+def test_a_line_whose_step_is_empty_or_not_text_is_refused() -> None:
+    good = Kind("test.step", "Alarms on operations", "A worker restarted", step="Do this")
+    line = good("why").line("data")
+    with pytest.raises(AlarmUnread):
+        Alarm.from_line(line.replace('"step": "Do this"', '"step": " "'))
+    with pytest.raises(AlarmUnread):
+        Alarm.from_line(line.replace('"step": "Do this"', '"step": 3'))
+
+
 def test_a_line_with_a_field_missing_extra_or_empty_is_refused() -> None:
     good = KIND("why").line("data")
     with pytest.raises(AlarmUnread):
@@ -175,6 +193,8 @@ def test_a_blank_reason_still_makes_an_alarm_and_an_untyped_one_is_refused() -> 
         KIND(3)  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         Alarm("c", "", "s", "r", STATUS, Clears.NOBODY)
+    with pytest.raises(TypeError, match="step is text"):
+        Alarm("c", "why", "s", "r", STATUS, Clears.NOBODY, 3)  # type: ignore[arg-type]
 
 
 def test_log_alerts_writes_one_line_per_alarm() -> None:

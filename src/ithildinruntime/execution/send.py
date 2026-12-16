@@ -1998,16 +1998,16 @@ def _in_doubt_words(
     stopping: bool,
     looked: bool = True,
 ) -> tuple[str, str]:
-    """The step and the rest of the page on an order the send stage's lookups left in doubt.
+    """The step and the rest of the reason on an order the send stage's lookups left in doubt.
 
     The step comes first: look the order up on the broker's site by its client
     order id, and before the cancel cutoff cancel it if it is open where the
     plan has one order, and where a later leg of the pair comes after it, since
     that leg goes only once this one settles accepted and so was never sent.
     The pair's last leg gets the rule that holds whatever cancel this page
-    cannot see, since the page goes out before `_kept_whole` may cancel a leg
-    and a stop may end the process before any later page. The page that names
-    the plan's orders, where one follows, replaces either step. The rest says when the
+    cannot see, since the alarm goes out before `_kept_whole` may cancel a leg
+    and a stop may end the process before any later alarm. The alarm whose reason
+    names the plan's orders, where one follows, replaces either step. The rest says when the
     run halts, why, and under a stop that the platform sends no later order of
     the plan and cancels the order where a lookup finds it working and its
     partner was not sent. Where no lookup was made, because the journal could not

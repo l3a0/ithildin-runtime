@@ -15,7 +15,7 @@ process. So each page here goes through three steps.
    call whose answer was lost and that landed does. An instance also remembers
    each claim it has settled, and asks the store about it no more.
 2. **Push.** The alarm goes to the channel. A claim the store would not take,
-   for any reason but an existing key, still pushes, and its page says another
+   for any reason but an existing key, still pushes, and its reason says another
    instance, or this one after a restart, may page it too and names the broker's
    console. That push, where the channel takes it, writes a `MONITORING` line
    naming the key.

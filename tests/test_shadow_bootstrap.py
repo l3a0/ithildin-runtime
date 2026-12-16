@@ -329,6 +329,13 @@ ROWS = [
         (role, "s3:PutObject", obj(keys.release_pin_key()), False)
         for role in ("apply", "vm", *PROCESSES)
     ],
+    # #744: only the VM's role reads why the group launched a VM, under the region condition
+    # that `test_the_environments_values_come_from_the_releases_table` in
+    # tests/test_provision.py pins. No process's role or the deploy role reads it.
+    *[
+        (role, "autoscaling:DescribeScalingActivities", "*", False)
+        for role in ("deploy", "image", *PROCESSES)
+    ],
     ("vm", "s3:GetObject", obj(keys.release_pin_key()), True),
     ("vm", "s3:GetObject", obj(keys.blocked_record_key("sha256:" + SHA)), True),
     ("vm", "s3:PutObject", obj(keys.blocked_record_key("sha256:" + SHA)), False),
