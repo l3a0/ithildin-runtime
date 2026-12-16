@@ -528,11 +528,12 @@ A cause that lasts pages once, then again every 15 minutes for its first hour an
 
 #### Where an alarm's reason is read
 
-Every sentence of these pages that says what an alarm names or says, such as the legs a send's halt names, describes its reason, which a person reads in one of three places.
+Every sentence of these pages that says what an alarm names or says, such as the legs a send's halt names, describes its reason, which a person reads in one of four places.
 
 1. **A halt's reason** is stored with the halt, and `ithildin halt explain` prints it on the laptop.
 2. **An alarm of any process but monitoring** is one `ALARM` line in the VM's journal, under the unit that raised it. The forwarder's own alarms, on a line it cannot read and on the day's count of pages, are `ALARM` lines under the forwarder's own unit, which it never pages.
 3. **An alarm of monitoring's**, the warning on the day's count of pages included where monitoring's page reached it, is one `MONITORING` line in the VM's journal, under monitoring's unit, holding the alarm's kind, its reason and its row.
+4. **A page that AWS raises**, such as the promotion job's, carries fixed text that Terraform writes for each alarm. Where the page names a failed GitHub run, as the promotion job's does, that run's `::error::` line holds the reason. `gh run list --workflow <workflow> --limit 5` finds the run, and `gh run view <run id> --log-failed` prints the line.
 
 On the VM, `sudo journalctl -u 'ithildin-*' --since "<YYYY-MM-DD HH:MM> UTC" --output short-iso | grep -E ' (ALARM|MONITORING) '` lists the lines of items 2 and 3 from the page's time.
 
