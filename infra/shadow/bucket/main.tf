@@ -87,13 +87,14 @@ module "bucket" {
     [local.vm_role, local.deploy_role, local.apply_role, local.owner_role],
     var.promotion_principal_arns,
   )
-  runtime_principal_arns  = local.runtime_roles
-  settings_principal_arns = [local.owner_role]
-  owner_principal_arns    = [local.owner_role]
-  switch_clearer_arns     = [local.owner_role]
-  stop_clearer_arns       = [local.owner_role]
-  off_switch_clearer_arns = [local.owner_role]
-  caps_writer_arns        = [local.owner_role]
+  runtime_principal_arns      = local.runtime_roles
+  settings_principal_arns     = [local.owner_role]
+  owner_principal_arns        = [local.owner_role]
+  switch_clearer_arns         = [local.owner_role]
+  stop_clearer_arns           = [local.owner_role]
+  off_switch_clearer_arns     = [local.owner_role]
+  caps_writer_arns            = [local.owner_role]
+  promotion_pause_writer_arns = [local.owner_role]
 
   # The drift check reads the bucket's settings and no object. infra/shadow/bootstrap creates
   # its role.

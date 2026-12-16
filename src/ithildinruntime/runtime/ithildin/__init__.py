@@ -18,13 +18,15 @@
     uv run --locked --extra ithildin ithildin drill record --account <a> --drill <d> \
         --session <YYYY-MM-DD> --outcome held|failed [--push arrived|missing] \
         [--email arrived|missing] --note <what it showed>
+    uv run --locked --extra ithildin ithildin promotion pause --reason <why>
+    uv run --locked --extra ithildin ithildin promotion resume
 
 docs/what-a-person-runs.md's `### The commands` says what each command is for
 and who may run it. This package holds the tool, its two reading commands in
 `reads.py`, the page `ithildin dashboard` serves in `dashboard.py` from what
 `health.py` reads, its two clears in `clears.py`, its four switch commands in
-`switches.py`, the opening of a shadow or paper account in `accounts.py` and a drill's
-record in `drills.py`, and the
+`switches.py`, the opening of a shadow or paper account in `accounts.py`, a drill's
+record in `drills.py` and the pause on promotion to paper in `pauses.py`, and the
 commands #354 to #356 add join it here. The two stops in
 `switches.py` write their blob before anything else but the opening of the
 account's session, which asks STS to assume the account's role once, so a stop
@@ -100,6 +102,7 @@ from .accounts import account_open
 from .clears import Tools, halt_clear, stop_clear
 from .dashboard import Board, Unservable, serve
 from .drills import drill_record
+from .pauses import paper_account, promotion_pause, promotion_resume
 from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
 from .switches import (
@@ -190,6 +193,10 @@ def _parser() -> argparse.ArgumentParser:
     recorded.add_argument("--push", choices=("arrived", "missing"))
     recorded.add_argument("--email", choices=("arrived", "missing"))
     recorded.add_argument("--note", required=True)
+    promoting = groups.add_parser("promotion").add_subparsers(dest="command", required=True)
+    paused = promoting.add_parser("pause", allow_abbrev=False)
+    paused.add_argument("--reason", required=True)
+    promoting.add_parser("resume", allow_abbrev=False)
     strategy = groups.add_parser("strategy").add_subparsers(dest="command", required=True)
     for name, needed in (("off", False), ("on", True)):
         command = strategy.add_parser(name, allow_abbrev=False)
@@ -406,6 +413,17 @@ def main(
                 return halt_explain(made.store, place, haltid, made.now(), say)
 
             return _each(places, tools, explain, err)
+        if given.group == "promotion":
+            # The pause stands in paper's bucket, the one environment promotion reaches.
+            made = tools(paper_account())
+            if given.command == "resume":
+                promotion_resume(made, say)
+                return DONE
+            why = given.reason.strip()
+            if not why:
+                raise _Usage("--reason gives no reason")
+            promotion_pause(made, why, say)
+            return DONE
         place = _place(given.account)
         if given.group == "account":
             account_open(tools(place), place, given.cash, say)

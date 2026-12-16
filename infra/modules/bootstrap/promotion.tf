@@ -8,7 +8,7 @@
 #    the GitHub environment <environment>-promotion alone. It reads the source environment's
 #    records and its own environment's, and writes only this environment's pin and promotion
 #    records.
-# 2. The check is five CloudWatch alarms on the namespace the job reports to: one that fires
+# 2. The check is six CloudWatch alarms on the namespace the job reports to: one that fires
 #    on a day with no report, and one for each reason a refusal names. Each emails through
 #    the account's alarm topic and pushes through the API destination the owner creates, by
 #    one EventBridge rule each, as infra/modules/session_ready does.
@@ -32,10 +32,11 @@ locals {
   # No angle brackets, which the route's template would read as placeholders.
   promotion_first = "Run first: gh run list --workflow ${coalesce(var.promotion_workflow, "none")} --limit 5, then read the newest failed run's log, whose error line names the step that refused and why"
   promotion_reasons = {
-    "paper-not-clear" = "${local.environment} holds an open halt, a set kill switch, a fired loss stop, a pending override or a lease held by a lost VM"
-    "blocked"         = "a rollback blocked the release in one of the two buckets"
-    "read-failed"     = "a read of a bucket, GitHub or healthchecks.io failed"
-    "check-failed"    = "the release's attestation, its deploy record or its apply failed a check, paper's pin naming no digest, shadow's pin missing or naming no digest, paper's promotion record of the digest naming another digest, or shadow's deploy record of the digest or of the pinned one missing, naming another digest or naming no time, the promotion record or pin could not be written, or the job's own code raised"
+    "paper-not-clear"  = "${local.environment} holds an open halt, a set kill switch, a fired loss stop, a pending override or a lease held by a lost VM"
+    "blocked"          = "a rollback blocked the release in one of the two buckets"
+    "promotion-paused" = "a person paused promotion to ${local.environment}, and the pause stands until ithildin promotion resume lifts it"
+    "read-failed"      = "a read of a bucket, GitHub or healthchecks.io failed"
+    "check-failed"     = "the release's attestation, its deploy record or its apply failed a check, paper's pin naming no digest, shadow's pin missing or naming no digest, paper's promotion record of the digest naming another digest, or shadow's deploy record of the digest or of the pinned one missing, naming another digest or naming no time, the promotion record or pin could not be written, or the job's own code raised"
   }
   promotion_pages = merge(
     {

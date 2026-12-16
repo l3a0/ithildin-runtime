@@ -80,6 +80,7 @@ __all__ = [
     "match_keys",
     "match_prefix",
     "plan_lease_key",
+    "promotion_pause_key",
     "promotion_record_key",
     "read_heartbeat_time",
     "read_order_id",
@@ -768,6 +769,15 @@ def blocked_record_key(digest: str) -> str:
 
 def promotion_record_key(digest: str) -> str:
     return f"release/promotions/{_digest(digest)}.json"
+
+
+def promotion_pause_key() -> str:
+    """The pause on promotion, in paper's bucket, which refuses every promotion while it stands.
+
+    It sits under `release/` but outside the bucket's create-only prefixes, so `ithildin
+    promotion resume` can delete it.
+    """
+    return "release/promotion-pause.json"
 
 
 def pin_change_key(at: datetime) -> str:

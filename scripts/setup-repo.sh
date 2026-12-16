@@ -44,6 +44,18 @@
 # Usage:
 #   scripts/setup-repo.sh l3a0/new-repo
 #   DRY_RUN=1 scripts/setup-repo.sh l3a0/new-repo
+#   CHECK=1 scripts/setup-repo.sh l3a0/new-repo
+#
+# CHECK=1 only reads, and writes nothing. It compares the ruleset, its bypass
+# list included, with .github/rulesets/default.json, and each environment in
+# `environments` below with what this script makes of it: no required
+# reviewer, no wait timer, and custom branch policies that admit `main` alone.
+# It prints one line for each difference and exits 1 where it found one or
+# could not read a setting, and 0 where every setting matches. GitHub returns a
+# ruleset's bypass list only to a login that may change the ruleset, and no
+# workflow's token may, so the owner runs it, as docs/what-a-person-runs.md's
+# "Check GitHub's settings against the repository" says. It does not check the
+# labels, CodeQL or Pages.
 #
 # The ruleset requires five status checks by name. Four are jobs in
 # .github/workflows/ci.yml: `test`, `replication`, `slow-data` and `docs`. The
@@ -85,6 +97,13 @@ for file in "$ruleset_file" "$labels_file"; do
 done
 
 dry_run="${DRY_RUN:-}"
+check="${CHECK:-}"
+
+# The environments this script makes, each limited to `main` with no reviewer.
+# The calls of limit_environment_to_main below name the same list in the same
+# order, which tests/test_setup_repo_check.py holds, so CHECK=1 compares every
+# environment this script writes.
+environments=(github-pages test shadow paper paper-promotion test-drift shadow-drift paper-drift paper-vm)
 
 # The dry-run line goes to stderr. Every call site redirects this function's
 # stdout to /dev/null to hide gh's own output, and that redirection swallowed
@@ -131,6 +150,134 @@ ids = [
 print(name, ids[0] if ids else "")
 PY
 )"
+
+# --- Check mode --------------------------------------------------------------
+# Every read lands in a file of its own, and one Python step compares them all,
+# so one difference never hides another. A read that fails is a finding too:
+# the check says it could not read the setting, rather than reading it as
+# matching. Only a 404 of an environment reads as an environment that does not
+# exist, as in read_environment below.
+check_settings() {
+  local read_dir env_name
+  read_dir="$(mktemp -d)"
+  if [[ -n "$existing_id" ]]; then
+    if ! gh api "repos/$repo/rulesets/$existing_id" >"$read_dir/ruleset.json" 2>/dev/null; then
+      echo unreadable >"$read_dir/ruleset.json"
+    fi
+  fi
+  for env_name in "${environments[@]}"; do
+    if ! gh api "repos/$repo/environments/$env_name" >"$read_dir/env-$env_name.json" 2>/dev/null; then
+      if grep -q '"status":"404"' "$read_dir/env-$env_name.json"; then
+        rm -f "$read_dir/env-$env_name.json"
+      else
+        echo unreadable >"$read_dir/env-$env_name.json"
+      fi
+      continue
+    fi
+    if ! gh api "repos/$repo/environments/$env_name/deployment-branch-policies" \
+      >"$read_dir/policies-$env_name.json" 2>/dev/null; then
+      echo unreadable >"$read_dir/policies-$env_name.json"
+    fi
+  done
+  local status=0
+  python3 - "$ruleset_file" "$read_dir" "${environments[@]}" <<'PY' || status=$?
+import json
+import sys
+from pathlib import Path
+
+ruleset_file, read_dir, *environments = sys.argv[1:]
+here = Path(read_dir)
+want = json.load(open(ruleset_file))
+name = want["name"]
+found = []
+
+
+def read(file):
+    path = here / file
+    if not path.exists():
+        return None
+    try:
+        return json.loads(path.read_text())
+    except ValueError:
+        return "unreadable"
+
+
+live = read("ruleset.json")
+if live is None:
+    found.append(f"ruleset '{name}' does not exist")
+elif not isinstance(live, dict):
+    found.append(f"ruleset '{name}' could not be read")
+else:
+    if "bypass_actors" not in live:
+        found.append(
+            f"ruleset '{name}': GitHub did not return its bypass list, which it returns only to "
+            "a login that may change the ruleset, so run the check as the owner"
+        )
+    for key, value in want.items():
+        if key == "bypass_actors" and key not in live:
+            continue
+        if live.get(key) != value:
+            found.append(
+                f"ruleset '{name}': {key} is {json.dumps(live.get(key))}, and "
+                f".github/rulesets/default.json says {json.dumps(value)}"
+            )
+
+custom = {"protected_branches": False, "custom_branch_policies": True}
+for env in environments:
+    got = read(f"env-{env}.json")
+    if got is None:
+        found.append(f"environment {env} does not exist")
+        continue
+    if not isinstance(got, dict):
+        found.append(f"environment {env} could not be read")
+        continue
+    rules = got.get("protection_rules") or []
+    if any(r.get("type") == "required_reviewers" for r in rules):
+        found.append(f"environment {env} names a required reviewer, and this script names none")
+    waits = [r.get("wait_timer") or 0 for r in rules if r.get("type") == "wait_timer"]
+    if any(waits):
+        found.append(f"environment {env} waits {max(waits)} minutes, and this script sets no wait")
+    branch = got.get("deployment_branch_policy")
+    if branch != custom:
+        found.append(
+            f"environment {env}'s branch rule is {json.dumps(branch)}, and this script sets "
+            f"{json.dumps(custom)}"
+        )
+        continue
+    policies = read(f"policies-{env}.json")
+    if not isinstance(policies, dict):
+        found.append(f"environment {env}'s branch policies could not be read")
+        continue
+    admitted = sorted(
+        f"{p.get('type')} {p.get('name')}" for p in policies.get("branch_policies") or []
+    )
+    if admitted != ["branch main"]:
+        found.append(
+            f"environment {env} admits {', '.join(admitted) or 'nothing'}, and this script "
+            "admits branch main alone"
+        )
+
+for line in found:
+    print(f"difference: {line}")
+if found:
+    print(f"{len(found)} differences between GitHub's settings and the repository's")
+    sys.exit(1)
+print(
+    f"no difference: ruleset '{name}' and {len(environments)} environments match what the "
+    "repository commits"
+)
+PY
+  rm -rf "$read_dir"
+  return "$status"
+}
+
+if [[ -n "$check" ]]; then
+  # A difference exits 1 here, before any write below.
+  if check_settings; then
+    exit 0
+  fi
+  exit 1
+fi
 
 if [[ -n "$existing_id" ]]; then
   echo "updating ruleset '$ruleset_name' (id $existing_id)"

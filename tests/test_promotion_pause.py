@@ -1,0 +1,222 @@
+"""`ithildin promotion pause` and `resume`, for #645: the pause on promotion to paper.
+
+Each case runs the tool's `main` against a store in memory, so what the command writes is what
+`runtime.promotion.not_paused` then reads, and the refusals a bucket's policy makes are a
+stand-in store's answers.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+from datetime import UTC, datetime
+
+import pytest
+
+from ithildinruntime.core import StoreError, promotion_pause_key
+from ithildinruntime.runtime import ithildin, promotion
+from ithildinruntime.runtime.ithildin.clears import Tools
+from ithildinruntime.runtime.ithildin.pauses import paper_account
+from ithildinruntime.runtime.promotion import Reason, Refused
+from tests.support.journals import BY, Memory
+
+NOW = datetime(2026, 12, 15, 22, 0, tzinfo=UTC)
+KEY = promotion_pause_key()
+WHO = "assumed-role/owner/session"
+
+
+class Hub:
+    def merge_commit(self, pull_request: int) -> str | None:
+        raise AssertionError("a pause reads no GitHub")
+
+    def contains(self, commit: str, reader: str) -> bool:
+        raise AssertionError("a pause reads no GitHub")
+
+
+def run(store: Memory, *argv: str, caller=lambda: BY):
+    out, err, reached = io.StringIO(), io.StringIO(), []
+
+    def tools(place) -> Tools:
+        reached.append(place.name)
+        return Tools(store, caller, Hub(), lambda: NOW)
+
+    code = ithildin.main(["promotion", *argv], tools=tools, out=out, err=err)
+    return code, out.getvalue(), err.getvalue(), reached
+
+
+def test_a_pause_is_written_to_paper_s_bucket_with_who_when_and_why() -> None:
+    store = Memory()
+    code, out, err, reached = run(store, "pause", "--reason", "rolled back a fault")
+    assert (code, err) == (ithildin.DONE, "")
+    assert reached == ["paper1"] == [paper_account().name]
+    assert json.loads(store.blobs[KEY]) == {
+        "format": 1,
+        "by": BY,
+        "at": "2026-12-15T22:00:00Z",
+        "why": "rolled back a fault",
+    }
+    assert f"paused promotion to paper at {KEY}, by {WHO}" in out
+    assert "Every promotion run that reaches the pause check refuses, for promotion-paused" in out
+    # What the command wrote is what the promotion job refuses on.
+    with pytest.raises(Refused) as refused:
+        promotion.not_paused(store)
+    assert refused.value.reason is Reason.PAUSED
+
+
+def test_a_second_pause_writes_nothing_and_says_who_set_the_first() -> None:
+    store = Memory()
+    run(store, "pause", "--reason", "first")
+    before = dict(store.blobs)
+    code, out, _, _ = run(store, "pause", "--reason", "second", caller=lambda: "arn:aws:sts::1:x/y")
+    assert code == ithildin.DONE and store.blobs == before
+    assert (
+        f"nothing to do: a pause stands, set by {WHO} at 2026-12-15T22:00:00Z, because first" in out
+    )
+
+
+@pytest.mark.parametrize("argv", [["pause"], ["pause", "--reason", "  "]])
+def test_a_pause_needs_a_reason(argv: list[str]) -> None:
+    store = Memory()
+    code, _, err, _ = run(store, *argv)
+    assert code == ithildin.USAGE and KEY not in store.blobs
+    assert err.startswith("ithildin: ")
+
+
+def test_a_resume_lifts_the_pause_and_says_who_set_it() -> None:
+    store = Memory()
+    run(store, "pause", "--reason", "rolled back a fault")
+    code, out, err, reached = run(store, "resume")
+    assert (code, err, reached) == (ithildin.DONE, "", ["paper1"])
+    assert KEY not in store.blobs
+    assert f"lifted the pause on promotion at {KEY}, which a pause stands, set by {WHO}" in out
+    promotion.not_paused(store)
+
+
+def test_a_resume_with_no_pause_does_nothing() -> None:
+    code, out, _, _ = run(Memory(), "resume")
+    assert code == ithildin.DONE
+    assert f"nothing to do: no pause on promotion stands at {KEY}" in out
+
+
+class Racing(Memory):
+    """A store where a second pause replaces the first between the resume's read and delete.
+
+    It lands while the resume reads who set the pause, after the read of its tag, so a resume
+    that read the tag again just before its delete would lift the second pause unseen.
+    """
+
+    def __init__(self, at: str) -> None:
+        super().__init__()
+        self.at = at
+
+    def _again(self, key: str) -> None:
+        if key in self.blobs:
+            self.blobs[key] = b'{"format": 1, "by": "x", "at": "y", "why": "again"}'
+
+    def get(self, key: str) -> bytes:
+        if self.at == "get":
+            self._again(key)
+        return super().get(key)
+
+    def delete_if_match(self, key: str, etag: str) -> None:
+        if self.at == "delete":
+            self._again(key)
+        super().delete_if_match(key, etag)
+
+
+@pytest.mark.parametrize("at", ["get", "delete"])
+def test_a_resume_lifts_only_the_pause_it_read(at: str) -> None:
+    store = Racing(at="")
+    run(store, "pause", "--reason", "first")
+    store.at = at
+    code, _, err, _ = run(store, "resume")
+    assert code == ithildin.REFUSED and KEY in store.blobs
+    assert "was set again" in err
+
+
+class Unreadable(Memory):
+    """A store whose read of the pause's body fails, as S3 does under a policy or an outage."""
+
+    def get(self, key: str) -> bytes:
+        raise StoreError(key, "403 AccessDenied")
+
+
+@pytest.mark.parametrize("store", [Unreadable(), Memory()], ids=["refused", "not-json"])
+def test_a_pause_whose_record_cannot_be_read_still_stands_and_still_lifts(store) -> None:
+    store.blobs[KEY] = b"not json"
+    store._keys = [KEY]
+    code, out, _, _ = run(store, "pause", "--reason", "second")
+    assert code == ithildin.DONE and store.blobs[KEY] == b"not json"
+    assert "nothing to do: a pause stands, whose record cannot be read" in out
+    code, out, _, _ = run(store, "resume")
+    assert code == ithildin.DONE and KEY not in store.blobs
+    assert "which a pause stands, whose record cannot be read" in out
+
+
+class Answering(Memory):
+    """A store whose writes and deletes answer as S3 does under a policy or an outage."""
+
+    def __init__(self, answer: str) -> None:
+        super().__init__()
+        self.answer = answer
+
+    def create(self, key: str, data: bytes, sha256: str) -> str:
+        raise StoreError(key, self.answer)
+
+    def delete_if_match(self, key: str, etag: str) -> None:
+        raise StoreError(key, self.answer)
+
+
+class Unanswered(Memory):
+    """A store whose read of the pause's tag fails, as S3 does under a policy or an outage."""
+
+    def __init__(self, answer: str) -> None:
+        super().__init__()
+        self.answer = answer
+
+    def head(self, key: str):
+        raise StoreError(key, self.answer)
+
+
+@pytest.mark.parametrize(
+    ("answer", "code", "said"),
+    [
+        ("403 AccessDenied", ithildin.REFUSED, "owner's role alone write or delete the pause"),
+        ("503 SlowDown", ithildin.UNREACHABLE, "Run the command again once the store answers"),
+    ],
+)
+def test_a_pause_the_store_refuses_or_does_not_answer_says_so(
+    answer: str, code: int, said: str
+) -> None:
+    done, _, err, _ = run(Answering(answer), "pause", "--reason", "why")
+    assert done == code and said in err
+
+
+@pytest.mark.parametrize(
+    ("answer", "code", "said"),
+    [
+        ("403 AccessDenied", ithildin.REFUSED, "so it was not lifted"),
+        ("503 SlowDown", ithildin.UNREACHABLE, "may not have been lifted"),
+    ],
+)
+def test_a_resume_the_store_refuses_or_does_not_answer_says_so(
+    answer: str, code: int, said: str
+) -> None:
+    store = Answering(answer)
+    store.blobs[KEY] = b'{"format": 1, "by": "a", "at": "b", "why": "c"}'
+    store._keys = [KEY]
+    done, _, err, _ = run(store, "resume")
+    assert done == code and said in err and KEY in store.blobs
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [("403 AccessDenied", ithildin.REFUSED), ("503 SlowDown", ithildin.UNREACHABLE)],
+)
+def test_a_resume_that_cannot_read_the_pause_never_says_none_stands(answer: str, code: int) -> None:
+    store = Unanswered(answer)
+    store.blobs[KEY] = b'{"format": 1, "by": "a", "at": "b", "why": "c"}'
+    store._keys = [KEY]
+    done, out, err, _ = run(store, "resume")
+    assert done == code and KEY in store.blobs
+    assert "could not be read" in err and "no pause" not in out
