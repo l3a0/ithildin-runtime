@@ -1221,8 +1221,8 @@ class AccountSettings(_BrokerRead):
       value as canonical JSON text, or is `None` where the broker answered none.
     - `whitelist` holds each whitelisted withdrawal address by its entry's id,
       never the address, with an empty id for an entry whose id cannot be read.
-      It is `None` where the broker's answer was not a list, and where the caps
-      say the whitelist is not read, which `whitelist_unread` tells apart.
+      It is `None` where the broker's answer was not a list, and where paper's
+      caps leave the whitelist unread, which `whitelist_unread` tells apart.
 
     `received` holds the configuration's page and then the whitelist's, as they
     came, and the configuration's alone where the whitelist was not read. A

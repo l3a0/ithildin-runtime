@@ -41,6 +41,7 @@ __all__ = [
     "parse_holding_causes",
     "parse_loss_stop",
     "parse_release_needs_blob",
+    "parse_whitelist_read",
     "require_current",
     "require_valued",
     "setting_text",
@@ -58,8 +59,6 @@ RISK_SECTION = "risk"
 # field of `limits` it does not know, and a rollback would then halt on the pins.
 ACCOUNT_SECTION = "broker_account"
 _PINS = frozenset({"crypto_status", "configuration"})
-# The section's one optional field: whether the whitelist of withdrawal addresses is read.
-_WHITELIST_READ = "whitelist_read"
 _FORMAT = 1
 # A caps blob is written by hand and read before every order, so one far past
 # any a person would write is refused before it is parsed.
@@ -142,7 +141,7 @@ def parse_loss_stop(data: bytes, account: str) -> Decimal:
 
 
 def parse_release_needs_blob(data: bytes, account: str) -> bool:
-    """The caps' top-level `release_needs_blob`, which only the release test reads.
+    """The caps' top-level `release_needs_blob`, which the release test and the holding causes read.
 
     It sits beside `limits` rather than in it, because `parse_caps` halts on a
     field of `limits` it does not know. It never halts: only a blob of format 1
@@ -180,19 +179,33 @@ def parse_holding_causes(data: bytes, account: str) -> frozenset[str] | None:
     return frozenset(written)
 
 
+def parse_whitelist_read(data: bytes, account: str) -> bool:
+    """The caps' top-level `whitelist_read`: whether #659's check reads the withdrawal whitelist.
+
+    It sits beside `limits` and `broker_account` rather than in either, whose
+    readers halt on a field they do not know, so a release from before it
+    ignores it. It never halts: only a blob of format 1 naming `account` whose
+    field is the JSON boolean `false` leaves the whitelist unread, and anything
+    else, an absent field or a blob that cannot be read included, has it read.
+    """
+    try:
+        _limits(data, account)
+        written = _json(data).get("whitelist_read")
+    except Halt:
+        return True
+    return written is not False
+
+
 @dataclass(frozen=True)
 class AccountPins:
     """What the caps blob's `broker_account` section pins of the broker account.
 
     `crypto` is every crypto status the account may report, and `configuration`
     each setting of its configuration with its value as `setting_text` gives it.
-    `whitelist_read` says whether the account's whitelist of withdrawal
-    addresses is read, which it is unless the section says otherwise.
     """
 
     crypto: frozenset[str]
     configuration: Mapping[str, str]
-    whitelist_read: bool = True
 
 
 def parse_account_pins(data: bytes, account: str) -> AccountPins | None:
@@ -201,12 +214,9 @@ def parse_account_pins(data: bytes, account: str) -> AccountPins | None:
     The owner writes it by hand, and the platform never writes it. It is a JSON
     object of two fields: `crypto_status`, a list of one or more distinct
     strings, and `configuration`, an object of each setting and its value as
-    the broker answers it. It may hold a third, `whitelist_read`, which is
-    `true` or `false`, and one left out reads as `true`. `false` halts where
-    `release_needs_blob` reads as set, as live's caps have it, so no live
-    account leaves its whitelist unread. Anything else halts naming the field,
-    as a blob of another format or account does. A value is never shown, since
-    it is the account's own.
+    the broker answers it. Anything else halts naming the field, as a blob of
+    another format or account does. A value is never shown, since it is the
+    account's own.
     """
     _limits(data, account)
     if ACCOUNT_SECTION not in (blob := _json(data)):
@@ -217,7 +227,7 @@ def parse_account_pins(data: bytes, account: str) -> AccountPins | None:
         raise Halt(f"{where} is no JSON object")
     if absent := sorted(_PINS - set(section)):
         raise Halt(f"{where} holds no {absent[0]}")
-    if unknown := sorted(set(section) - _PINS - {_WHITELIST_READ}):
+    if unknown := sorted(set(section) - _PINS):
         raise Halt(f"{where} holds {shown(unknown[0])}, which this release does not read")
     crypto = section["crypto_status"]
     if (
@@ -231,15 +241,7 @@ def parse_account_pins(data: bytes, account: str) -> AccountPins | None:
     if not isinstance(configuration, dict):
         raise Halt(f"{where}'s configuration is no JSON object")
     pinned = {name: setting_text(value) for name, value in configuration.items()}
-    whitelist_read = section.get(_WHITELIST_READ, True)
-    if type(whitelist_read) is not bool:
-        raise Halt(f"{where}'s {_WHITELIST_READ} is neither true nor false")
-    if not whitelist_read and parse_release_needs_blob(data, account):
-        raise Halt(
-            f"{where}'s {_WHITELIST_READ} is false, which only caps whose release_needs_blob is "
-            "false may hold, so live's whitelist is always read"
-        )
-    return AccountPins(frozenset(crypto), pinned, whitelist_read)
+    return AccountPins(frozenset(crypto), pinned)
 
 
 def setting_text(value: object) -> str:

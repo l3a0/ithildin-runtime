@@ -349,6 +349,7 @@ class ExecutionWorker:
             release=release,
             config_hashes=table.hashes_for(stage.name),
             holds_settings=_holds_settings(mode),
+            may_skip_whitelist=_may_skip_whitelist(mode),
         )
 
         self.send: SendStage | None = None
@@ -379,6 +380,7 @@ class ExecutionWorker:
                 release=release,
                 config_hashes=table.hashes_for(close.name),
                 holds_settings=_holds_settings(mode),
+                may_skip_whitelist=_may_skip_whitelist(mode),
                 # Recover pages the worker's own halt at every decision, so the read does not.
                 reported=self._brokers if isinstance(self._brokers, Halt) else None,
             )
@@ -918,6 +920,15 @@ def _holds_settings(mode: Mode | str) -> bool:
     a replay of shadow.
     """
     return mode in (Mode.PAPER, Mode.LIVE)
+
+
+def _may_skip_whitelist(mode: Mode | str) -> bool:
+    """Whether the deployment's caps may leave the whitelist of withdrawal addresses unread.
+
+    Only paper's may, since its account holds no money to withdraw. Live reads
+    it whatever its caps say, so caps copied from paper's cannot switch it off.
+    """
+    return mode == Mode.PAPER
 
 
 def _account(

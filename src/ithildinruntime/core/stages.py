@@ -320,14 +320,8 @@ class StageDecision:
             )
         return snapshot
 
-    def blob(self, key: str) -> bytes:
-        """A blob with a reader of its own, such as the hard caps, named in every later header."""
-        ref, data = self.unnamed(key)
-        self._note(ref)
-        return data
-
     def unnamed(self, key: str) -> tuple[BlobRef, bytes]:
-        """A blob read before a capture whose header must not name it, with its ref.
+        """A blob with a reader of its own, and its ref, which no header names yet.
 
         The caller gives the ref to `names` once the capture is stored, so a
         resumed attempt that does not read the blob stores the same capture.

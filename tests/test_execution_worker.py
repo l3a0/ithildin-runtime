@@ -551,6 +551,15 @@ def test_659_only_paper_and_live_hold_a_configuration_the_account_check_reads(mo
     assert holds is (mode in (Mode.PAPER, Mode.LIVE))
 
 
+@pytest.mark.parametrize("mode", list(Mode))
+def test_786_only_papers_caps_may_leave_the_whitelist_unread(case: Case, mode: Mode) -> None:
+    assert execution_worker._may_skip_whitelist(mode) is (mode is Mode.PAPER)
+    if mode in (Mode.SHADOW, Mode.PAPER):
+        worker = case.worker(mode)
+        assert worker.recover._may_skip_whitelist is (mode is Mode.PAPER)
+        assert worker.close is None or worker.close._may_skip_whitelist is (mode is Mode.PAPER)
+
+
 @pytest.mark.parametrize("which", ["broker", "store"])
 def test_9_the_workers_account_refuses_a_decision_while_its_breaker_is_open(
     case: Case, which: str

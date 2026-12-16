@@ -758,15 +758,14 @@ A stolen broker key can move value out of the account by a withdrawal. So recove
    }
    ```
 
-   Paper's section may also hold `"whitelist_read": false`, as [Leave paper's whitelist unread](#leave-papers-whitelist-unread) says. Live's section never holds it, so live's whitelist is read at every decision.
 3. **Add `account_settings` to `holding_causes`** in the same write, where the caps write the set. Caps that need no release blob and leave it out hold nothing on a difference.
 4. **Check the copy read back**, with `uv run python -c 'import sys; from ithildinruntime.core.holding import ACCOUNT_SETTINGS, CAUSES; from ithildinruntime.core.limits import parse_account_pins, parse_holding_causes as causes; d = open(sys.argv[1], "rb").read(); print(parse_account_pins(d, sys.argv[2]) is not None, causes(d, sys.argv[2]) == frozenset(CAUSES) | {ACCOUNT_SETTINGS})' <copy> <account>`, expecting `True True`. A section of another shape prints why and names no value. `False` in place of the second word means the holding causes are not exactly the six and `account_settings`.
 
 The halt names each setting that differs by name, and the key of the stored `settings.json` that holds the broker's values. A setting the caps do not pin whose name is not one Alpaca documents, and a whitelist entry whose id is not a UUID, are named by their place instead, a setting among the answer's names in sorted order and an entry in the answer's order. A name the section pins is shown as written, so pin a name Alpaca does not document only after checking it holds no account number and no address. Only execution's and monitoring's roles may read that key, so read it with the owner's credential, in these steps, which print only what each bullet below needs.
 
-1. **Copy it to the laptop's private folder**, readable by its owner alone, with `(umask 077 && aws s3 cp s3://ithildin-runtime-<environment>/<key> ~/.config/ithildin-runtime/settings.json)`, whose parentheses keep the private mode to that one command, where `<key>` is the one the halt or the alarm's reason names. Its second `received` entry is the whitelist's page as the broker answered it, which holds each whitelisted address, so never print the whole file, and no part of it goes into an issue, a pull request or a chat. The one value a bullet writes goes into the caps section alone.
+1. **Copy it to the laptop's private folder**, readable by its owner alone, with `(umask 077 && aws s3 cp s3://ithildin-runtime-<environment>/<key> ~/.config/ithildin-runtime/settings.json)`, whose parentheses keep the private mode to that one command, where `<key>` is the one the halt or the alarm's reason names. Its second `received` entry, where the whitelist was read, is the whitelist's page as the broker answered it, which holds each whitelisted address, so never print the whole file, and no part of it goes into an issue, a pull request or a chat. The one value a bullet writes goes into the caps section alone.
 2. **List the setting names in sorted order**, which is the order a place counts in, with `jq -c '.body.entries[0].configuration | keys' ~/.config/ithildin-runtime/settings.json`.
-3. **List the whitelist's entry ids**, in the answer's order, with `jq -c '.body.entries[0].whitelist | if type == "array" then map(if test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$") then . else "not shown" end) else . end' ~/.config/ithildin-runtime/settings.json`. An id that is not a UUID may be an address, so it shows as `not shown`, as the halt hides it, and a whitelist that is not a list prints as it is stored, such as `null`, and any entry at all sends the reader to the bullet on a stolen key.
+3. **List the whitelist's entry ids**, in the answer's order, with `jq -c '.body.entries[0].whitelist | if type == "array" then map(if test("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$") then . else "not shown" end) else . end' ~/.config/ithildin-runtime/settings.json`. An id that is not a UUID may be an address, so it shows as `not shown`, as the halt hides it, and a whitelist that is not a list prints as it is stored, such as `null`. `null` beside one `received` entry, as `jq '.body.entries[0].received | length'` counts them, means the whitelist was not read. Any entry at all sends the reader to the bullet on a stolen key.
 4. **Print one setting's value** as the broker answers it, ready to write into the section, with `jq -c '.body.entries[0].received[0].body.data | fromjson | .["<setting>"]' ~/.config/ithildin-runtime/settings.json`. The `configuration` map holds the platform's text of a value, so a value copied from it fails its pin again.
 5. **Delete the copy** with `rm ~/.config/ithildin-runtime/settings.json` as soon as the step that needs it has printed, before the bullet's other steps, such as rotating a key.
 
@@ -775,37 +774,35 @@ The halt names each setting that differs by name, and the key of the stored `set
 - **The settings changed between two attempts at one decision.** The halt names the key of the first stored read, and the alarm's reason names the later read, stored beside it as `settings.attempt-<n>.json`. The halt names both where the later read adds a difference from the pins, or where the caps that judged the first read were already stored. Read both, each by the steps above. Where either holds a whitelist entry or a crypto status outside the pinned set, or a setting that moved without the owner changing it on purpose, follow the bullet above on a stolen key, whatever the console shows now, because a key that changed a setting and changed it back has still acted. Otherwise read the account's configuration and whitelist in the broker's console now, and check each against the section's pins. Where both match every pin, clear the hold with `ithildin halt clear`. Where either differs, follow the bullet above for the kind of difference it is. A setting the console does not show is judged again at the next recover.
 - **The broker answered no configuration, or a whitelist that is not a list.** Treat it as a difference. The decision halts and recover holds the account, so read the stored read by the steps above before clearing the hold.
 - **The settings or the whitelist read was refused, or its page was not JSON.** The read is what failed, so the decision halts and holds nothing. The halt ends with `ConfigurationRefused` or `WhitelistRefused`, which says which request Alpaca refused. On paper, a `WhitelistRefused` is answered by [Leave paper's whitelist unread](#leave-papers-whitelist-unread). On live it halts until Alpaca answers the request. A `ConfigurationRefused` has no setting that skips it, so it goes to the owner on an issue.
-- **The whitelist was not read.** The stored read has no whitelist, and the caps do not say it is skipped. The caps changed between two attempts at one decision, so read them back as step 4 above does, then clear the hold.
+- **The caps' `broker_account` section cannot be read.** The halt names the field at fault. The decision halts and holds nothing, so correct the section as steps 2 to 4 above write it, and the next decision reads it.
+- **The whitelist was not read.** The stored read has no whitelist, and the caps now say it is read. The caps changed between two attempts at one decision, so read them back with `aws s3 cp`, then clear the hold.
 
 ##### Leave paper's whitelist unread
 
-Alpaca refuses one of the check's two requests on paper, and every decision halts on it. Paper's account holds no money to withdraw, so paper's caps may say that its whitelist of withdrawal addresses is not read. Paper then proves nothing about the whitelist, as [The session account check](design.md#the-session-account-check) says. Caps that hold the field without `"release_needs_blob": false` halt every decision, so a live account, whose caps leave that out, cannot skip the read by mistake.
+Alpaca refuses one of the check's two requests on paper, and every decision halts on it. Paper's account holds no money to withdraw, so paper's caps may say that its whitelist of withdrawal addresses is not read. Paper then proves nothing about the whitelist, as [The session account check](design.md#the-session-account-check) says. Live ignores the field and always reads the whitelist.
 
-A release from before the field halts every decision on caps that hold it. So the write waits until paper's pin names a release that reads it and the last session on an older one has ended.
+Write the field at any time, a session included. A release from before the field ignores it and halts as it did, so the write takes effect at the first decision of a session whose release reads it, and a rollback needs no change to the caps. Paper rolled back to such a release halts at every decision while Alpaca refuses the request.
 
-1. **Wait for the release.** The promotion job moves paper's pin on a weekday night, from 23:00 UTC on, after the session's units stop at 17:30 New York time. Then, in a checkout of `main`, run the line below, which reads the commit of the release the next session takes. Go on only where it prints `reads it`.
-
-   ```bash
-   b=s3://ithildin-runtime-paper/release; d=$(aws s3 cp --profile ithildin-paper --region us-east-1 $b/pin.json - | jq -r .digest) && c=$(aws s3 cp --profile ithildin-paper --region us-east-1 "$b/promotions/$d.json" - | jq -r .commit) && git fetch -q origin && git grep -q whitelist_read "$c" -- src/ithildinruntime/core/limits.py && echo 'reads it' || echo 'not yet'
-   ```
-
-2. **Make the new caps**, after 17:30 New York time and before the next session's first decision at 10:00. The last command prints `False` where this checkout reads the new file as leaving the whitelist unread.
+1. **Make the new caps**, in a checkout of `main`. It prints `False` where the new file leaves the whitelist unread, and an error where a part of it failed.
 
    ```bash
-   (umask 077 && aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/accounts/paper1/caps.json ~/.config/ithildin-runtime/caps-paper1.json && jq '.broker_account.whitelist_read = false' ~/.config/ithildin-runtime/caps-paper1.json > ~/.config/ithildin-runtime/caps-paper1-new.json)
-   uv run python -c 'import sys; from pathlib import Path; from ithildinruntime.core.limits import parse_account_pins, parse_caps; d = Path(sys.argv[1]).expanduser().read_bytes(); parse_caps(d, "paper1"); print(parse_account_pins(d, "paper1").whitelist_read)' ~/.config/ithildin-runtime/caps-paper1-new.json
+   (umask 077 && aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/accounts/paper1/caps.json ~/.config/ithildin-runtime/caps-paper1.json && jq '.whitelist_read = false' ~/.config/ithildin-runtime/caps-paper1.json > ~/.config/ithildin-runtime/caps-paper1-new.json) && uv run python -c 'import sys; from pathlib import Path; from ithildinruntime.core.limits import parse_account_pins, parse_caps, parse_whitelist_read; d = Path(sys.argv[1]).expanduser().read_bytes(); parse_caps(d, "paper1"); parse_account_pins(d, "paper1"); print(parse_whitelist_read(d, "paper1"))' ~/.config/ithildin-runtime/caps-paper1-new.json
    ```
 
-3. **Write them**, only where step 2 printed `False`, and read them back. `cmp` prints nothing where the copy matches.
+2. **Write them**, only where step 1 printed `False`, and read them back. `cmp` prints nothing where the copy matches.
 
    ```bash
    aws s3api put-object --profile ithildin-paper --region us-east-1 --bucket ithildin-runtime-paper --key accounts/paper1/caps.json --body ~/.config/ithildin-runtime/caps-paper1-new.json
-   aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/accounts/paper1/caps.json - | cmp - ~/.config/ithildin-runtime/caps-paper1-new.json && rm ~/.config/ithildin-runtime/caps-paper1.json ~/.config/ithildin-runtime/caps-paper1-new.json
+   aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/accounts/paper1/caps.json - | cmp - ~/.config/ithildin-runtime/caps-paper1-new.json
    ```
 
-4. **Read the next session's first decision** with `uv run --locked --extra ithildin ithildin status --account paper1`. No halt at recover means the whitelist was the request Alpaca refused. A halt that ends with `ConfigurationRefused` means it refuses the other one, which no field skips, so that goes to the owner on an issue.
-
-Before rolling paper back past the release that first reads the field, take it out the same way, with `del(.broker_account.whitelist_read)` as the `jq` filter and `True` from step 2's check.
+3. **Delete both copies**, also where an earlier step stopped, with `rm -f ~/.config/ithildin-runtime/caps-paper1.json ~/.config/ithildin-runtime/caps-paper1-new.json`.
+4. **Read the first decision of the next session** with `uv run --locked --extra ithildin ithildin status --account paper1`, after 10:00 New York time, at the `execution/recover` line of that day's run. No such line proves nothing yet. What its halt says decides the next step.
+   - No halt means the whitelist was the request Alpaca refused.
+   - A halt that says `the broker's settings failed with Refused` comes from a release from before the field, so read the next session's.
+   - A halt that ends with `ConfigurationRefused` means Alpaca refuses the other request, which no field skips, so it goes to the owner on an issue.
+   - A halt that ends with `WhitelistRefused` means the field did not take effect, so read the caps back.
+   - Any other halt is another cause, which [Halts and drills](halts-and-drills.md) lists.
 
 #### When an order or fill the platform did not send pulls the switch
 
