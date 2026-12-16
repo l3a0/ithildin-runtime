@@ -1,17 +1,31 @@
-# Runs again, in the window between sessions, an apply job of infra.yml that waited for it.
+# Runs again, in the window between sessions, each apply job of infra.yml that waited for it.
 #
 # An apply that infra/ci/apply_window.py finds outside the window, because a session is open or
 # the next start is within its bound, changes nothing and passes at its `Wait for the next
-# window` step. This job runs infra/ci/apply_retry.py every hour, which re-runs that job, or
-# dispatches infra.yml from main, once the host's timers say the window is open and no run of
-# infra.yml on main is unfinished. Once a re-run of shadow's apply has passed, it also re-runs
-# the push's shadow deploy in publish.yml, which refused while the apply waited. The apply's
-# own checks still read the session records before it changes anything.
+# window` step. This job runs infra/ci/apply_retry.py, which waits in its own job until the
+# host's timers say the window is open and no run of infra.yml on main is unfinished, then
+# re-runs each waiting job one after another, or dispatches infra.yml from main, checking again
+# every ten minutes. Once a re-run of shadow's apply has passed, it also re-runs the push's
+# shadow deploy in publish.yml, which refused while the apply waited. The apply's own checks
+# still read the session records before it changes anything.
 # docs/architecture/07-deployment.md's "What a refused apply does" says why.
 #
-# The schedule only asks. The window comes from the host's timers, never from this line, so a
-# change of daylight saving time or a half day moves nothing here. GitHub delays or drops a
-# scheduled run under load, and the next hour's run catches what one missed.
+# Three things start it, and all three run the same loop.
+#
+# 1. An `Infra` run on main ending. A waiting run ends green, so its own end starts the retry.
+#    The job admits only a completed run of the `Infra` workflow in this repository, on main,
+#    started by a push or a dispatch, because infra.yml also runs on every pull request, which
+#    must start nothing that holds this token. The job's condition is the only place that
+#    reads the event, and no step reads it.
+# 2. The schedule. GitHub creates few of these runs here, so it is a fallback, never counted on.
+# 3. A dispatch, by a person or by the job itself. A hosted job runs at most six hours and a
+#    weekday's window can be shut for 13, so a run near its limit dispatches this workflow
+#    again and ends, and the new run waits in the concurrency group until it has.
+#
+# The concurrency group sits on the job, so a start the condition turns away never joins it or
+# cancels a run waiting in it. GitHub cancels a pending run that a newer one replaces, and
+# nothing pages on that. The window comes from the host's timers, never from a cron line, so a
+# change of daylight saving time or a half day moves nothing here.
 #
 # The job holds no AWS credential. Its token's `actions: write` is the narrowest scope that
 # re-runs a job or dispatches a workflow, and it reaches more than those two. The script
@@ -32,11 +46,16 @@
 # names main. So the price is what an attacker who took over this job could stop or hide, and
 # what it could start on main: a workflow it starts or re-runs there reaches AWS under that
 # workflow's own role, environment and checks, such as promote.yml writing paper's pin. The
-# job runs only code checked in on main, with no input.
+# job runs only code checked in on main, with no input. The token lasts until the job ends, so
+# it lives up to `timeout-minutes` below, about five and a half hours, across a shut window.
 
 name: Apply retry
 
 on:
+  workflow_run:
+    workflows: [Infra]
+    types: [completed]
+    branches: [main]
   schedule:
     - cron: "23 * * * *"
   workflow_dispatch:
@@ -51,9 +70,19 @@ defaults:
 jobs:
   retry:
     name: run again an apply that waited for the window
-    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (
+          github.event_name == 'workflow_run' &&
+          github.event.workflow_run.path == '.github/workflows/infra.yml' &&
+          github.event.workflow_run.head_branch == 'main' &&
+          github.event.workflow_run.head_repository.full_name == github.repository &&
+          (github.event.workflow_run.event == 'push' ||
+            github.event.workflow_run.event == 'workflow_dispatch')
+        )
+      )
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 330
     concurrency:
       group: apply-retry
       cancel-in-progress: false

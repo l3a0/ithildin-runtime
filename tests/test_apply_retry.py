@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
+import inspect
 import io
+import itertools
 import json
 import subprocess
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 
@@ -48,22 +51,44 @@ def _run(ran: int, commit: str = HEAD, status: str = "completed", event: str = "
     }  # fmt: skip
 
 
-def _job(name: str, ran: int, waited: bool = False, conclusion: str = "success") -> dict:
-    steps = [{"name": "Apply", "conclusion": "skipped" if waited else conclusion}]
-    steps.append(
-        {"name": "Wait for the next window", "conclusion": "success" if waited else "skipped"}
-    )
-    return {"id": ran * 10 + len(name), "name": name, "conclusion": conclusion, "steps": steps}
+def _stamp(when: datetime) -> str:
+    return when.isoformat().replace("+00:00", "Z")
+
+
+def _job(
+    name: str,
+    ran: int,
+    waited: bool = False,
+    conclusion: str = "success",
+    checked: datetime = IN_SESSION,
+    job_id: int | None = None,
+) -> dict:
+    """An apply job whose window check ran at `checked`, and that waited or applied."""
+    steps = [
+        {
+            "name": "Check the window between sessions", "conclusion": "success",
+            "started_at": _stamp(checked), "completed_at": _stamp(checked + timedelta(seconds=30)),
+        },
+        {"name": "Apply", "conclusion": "skipped" if waited else conclusion},
+        {"name": "Wait for the next window", "conclusion": "success" if waited else "skipped"},
+    ]  # fmt: skip
+    made = job_id if job_id is not None else ran * 10 + len(name)
+    return {
+        "id": made, "name": name, "conclusion": conclusion, "steps": steps,
+        "html_url": f"https://github.com/{REPO}/actions/runs/{ran}/job/{made}",
+    }  # fmt: skip
 
 
 SHADOW, PAPER, VM = "tofu apply (shadow)", "tofu apply (paper)", "tofu apply (paper VM)"
 
 
 class GitHub:
-    """gh api, answering from runs and their jobs, and recording each POST.
+    """gh api on a clock, answering from runs and their jobs, and recording each POST.
 
-    A re-run makes its run unfinished and a dispatch adds an unfinished dispatch run, as
-    GitHub shows them a few seconds later, unless `stuck` says GitHub shows nothing.
+    Both clocks move only at `sleep`, which applies each event due by then. A start makes its
+    run unfinished at once, as GitHub shows it a few seconds later, unless `stuck` says GitHub
+    shows nothing, and ends it `took` seconds later. A started apply job then applies, or waits
+    again where `outcome` names it "waits", with its window check run as it ends.
     """
 
     def __init__(
@@ -72,13 +97,43 @@ class GitHub:
         jobs: dict[int, list[dict]],
         head: str | None = HEAD,
         published: list[dict] | None = None,
+        now: datetime = OPEN,
     ):
         self.runs, self.jobs, self.head = runs, jobs, head
         self.published = published or []
         self.posts: list[list[str]] = []
+        # Each start of an apply, as the time and the job's name, or "dispatch" for infra.yml.
+        self.applied: list[tuple[datetime, str]] = []
         self.fail: str | None = None
         self.stuck = False
         self.answer: dict[str, object] = {}
+        self.now, self.mono = now, 0.0
+        self.state = "active"
+        self.outcome: dict[str, str] = {}
+        self.took = 1800
+        self.due: list[tuple[float, int, object]] = []
+        self.retries: list[dict] = []
+        self.made = itertools.count(1000)
+
+    def clock(self) -> datetime:
+        return self.now
+
+    def elapsed(self) -> float:
+        return self.mono
+
+    def at(self, when: datetime, event) -> None:
+        """Do `event` once the time of day reaches `when`."""
+        self.due.append((self.mono + (when - self.now).total_seconds(), next(self.made), event))
+
+    def sleep(self, seconds: float) -> None:
+        self.mono += seconds
+        self.now += timedelta(seconds=seconds)
+        while True:
+            ready = sorted(item for item in self.due if item[0] <= self.mono)
+            if not ready:
+                return
+            self.due.remove(ready[0])
+            ready[0][2]()
 
     def __call__(self, command: list[str]) -> subprocess.CompletedProcess:
         assert command[:2] == ["gh", "api"]
@@ -88,11 +143,15 @@ class GitHub:
         if "--method" in command:
             self.posts.append(command[2:])
             if not self.stuck:
-                self._start(path)
+                self._start(path, command)
             return subprocess.CompletedProcess(command, 0, "", "")
         key = next((k for k in self.answer if k in path), None)
         if key is not None:
             out = self.answer[key]
+        elif path.endswith("/actions/workflows/apply-retry.yml"):
+            out = {"state": self.state}
+        elif "/workflows/apply-retry.yml/runs?" in path:
+            out = {"workflow_runs": self.retries}
         elif path.endswith("/git/ref/heads/main"):
             out = {"object": {"sha": self.head}}
         elif "/jobs?" in path:
@@ -107,24 +166,72 @@ class GitHub:
             out = {"workflow_runs": self.runs}
         return subprocess.CompletedProcess(command, 0, json.dumps(out), "")
 
-    def _start(self, path: str) -> None:
+    def _ended(self, name: str, ran: int) -> dict:
+        waits = self.outcome.get(name) == "waits"
+        job = _job(name, ran, waited=waits, checked=self.now, job_id=next(self.made))
+        return {**job, "completed_at": _stamp(self.now)}
+
+    def _start(self, path: str, command: list[str]) -> None:
+        if path.endswith("/apply-retry.yml/dispatches"):
+            made = {"id": next(self.made), "event": "workflow_dispatch", "status": "pending"}
+            self.retries.insert(0, {**made, "created_at": _stamp(self.now)})
+            return
         if path.endswith("/dispatches"):
-            made = OPEN.isoformat().replace("+00:00", "Z")
-            self.runs.insert(
-                0, {**_run(99, event="workflow_dispatch", status="queued"), "created_at": made}
-            )
+            ran = next(self.made)
+            run = {**_run(ran, self.head or HEAD, "queued", "workflow_dispatch")}
+            run["created_at"] = _stamp(self.now)
+            self.runs.insert(0, run)
+            self.applied.append((self.now, "dispatch"))
+            vm = "inputs[paper_vm]=true" in command
+
+            def end() -> None:
+                self.jobs[ran] = [self._ended(SHADOW, ran), self._ended(PAPER, ran)]
+                skipped = {"id": next(self.made), "name": VM, "conclusion": "skipped", "steps": []}
+                self.jobs[ran].append(self._ended(VM, ran) if vm else skipped)
+                run["status"] = "completed"
+
+            self.at(self.now + timedelta(seconds=self.took), end)
             return
         job = int(path.split("/jobs/")[1].split("/")[0])
         ran = next(r for r, listed in self.jobs.items() if any(j.get("id") == job for j in listed))
-        for run in [*self.runs, *self.published]:
-            if run["id"] == ran:
-                run["status"] = "queued"
+        run = next(r for r in [*self.runs, *self.published] if r["id"] == ran)
+        run["status"] = "queued"
+        if run not in self.published:
+            name = next(j["name"] for j in self.jobs[ran] if j.get("id") == job)
+            self.applied.append((self.now, name))
+
+        def finish() -> None:
+            listed = self.jobs[ran]
+            index = next(i for i, j in enumerate(listed) if j.get("id") == job)
+            if run in self.published:
+                listed[index] = {**listed[index], "conclusion": "success"}
+            else:
+                listed[index] = self._ended(listed[index]["name"], ran)
+            run["status"] = "completed"
+
+        self.at(self.now + timedelta(seconds=self.took), finish)
 
 
-def _main(github: GitHub, now: datetime = OPEN) -> tuple[int, str]:
+def _main(github: GitHub, root: Path = ROOT) -> tuple[int, str]:
     out = io.StringIO()
-    code = retry.main([REPO], call=github, now=now, out=out, sleep=lambda seconds: None)
+    code = retry.main(
+        [REPO], call=github, clock=github.clock, elapsed=github.elapsed, sleep=github.sleep,
+        root=root, out=out,
+    )  # fmt: skip
     return code, out.getvalue()
+
+
+def _chain(github: GitHub, links: int = 6) -> tuple[list[int], str]:
+    """Run the retry, and again for each run it hands over to, as GitHub would."""
+    codes, said = [], ""
+    for _ in range(links):
+        handed = len(github.retries)
+        code, out = _main(github)
+        codes.append(code)
+        said += out
+        if len(github.retries) == handed:
+            return codes, said
+    raise AssertionError(f"the retry handed over {links} times\n{said}")
 
 
 def test_nothing_waits_and_nothing_runs() -> None:
@@ -141,11 +248,23 @@ def test_a_job_that_waited_in_main_s_head_is_re_run_alone_in_its_own_run() -> No
     assert github.posts == [["--method", "POST", f"repos/{REPO}/actions/jobs/{waited['id']}/rerun"]]
 
 
-def test_two_jobs_that_waited_in_one_run_are_re_run_one_an_hour() -> None:
-    first = _job(SHADOW, 1, waited=True)
-    github = GitHub([_run(1)], {1: [first, _job(PAPER, 1, waited=True), _job(VM, 1)]})
-    assert _main(github)[0] == 0
-    assert github.posts == [["--method", "POST", f"repos/{REPO}/actions/jobs/{first['id']}/rerun"]]
+def test_every_job_that_waited_runs_in_the_same_window_one_after_another_once_each() -> None:
+    # Rule 2. All three waited in main's head's run during Tuesday's session. Each runs for
+    # half an hour, and the next starts only once the one before has ended.
+    github = GitHub(
+        [_run(1)],
+        {1: [_job(SHADOW, 1, waited=True), _job(PAPER, 1, waited=True), _job(VM, 1, waited=True)]},
+        now=datetime(2026, 12, 8, 15, 40, tzinfo=UTC),
+    )
+    codes, said = _chain(github)
+    assert codes[-1] == 0 and said.endswith("no apply waits for the window between sessions\n")
+    assert [name for _, name in github.applied] == [SHADOW, PAPER, VM]
+    times = [when for when, _ in github.applied]
+    assert all(
+        later - earlier >= timedelta(seconds=github.took)
+        for earlier, later in zip(times, times[1:], strict=False)
+    )
+    assert times[-1] < datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
 
 
 def test_a_job_that_waited_in_an_older_commit_dispatches_main() -> None:
@@ -182,19 +301,55 @@ def test_a_newer_run_that_applied_settles_an_older_wait() -> None:
     assert _main(github)[0] == 0 and github.posts == []
 
 
-def test_an_unfinished_run_starts_nothing() -> None:
+def test_an_unfinished_run_starts_nothing_and_is_read_again_once_it_ends() -> None:
+    # Run 2 applies paper at 02:30, which settles run 1's wait, so nothing starts.
+    busy = _run(2, status="waiting")
+    github = GitHub([busy, _run(1)], {1: [_job(PAPER, 1, waited=True)]})
+
+    def end() -> None:
+        github.jobs[2] = [_job(PAPER, 2, checked=OPEN)]
+        busy["status"] = "completed"
+
+    github.at(OPEN + timedelta(minutes=30), end)
+    code, said = _main(github)
+    assert code == 0 and said.startswith("run 2 of infra.yml on main has not finished")
+    assert said.endswith("no apply waits for the window between sessions\n")
+    assert github.posts == []
+
+
+def test_a_run_that_never_ends_hands_over_and_starts_nothing() -> None:
     github = GitHub([_run(2, status="waiting"), _run(1)], {1: [_job(PAPER, 1, waited=True)]})
     code, said = _main(github)
-    assert code == 0 and "run 2 of infra.yml on main has not finished" in said
-    assert github.posts == []
+    assert code == 0 and github.applied == []
+    assert github.posts == [
+        ["--method", "POST", f"repos/{REPO}/actions/workflows/apply-retry.yml/dispatches",
+         "-f", "ref=main"]
+    ]  # fmt: skip
+    assert said.endswith(
+        "dispatched apply-retry.yml from main, which goes on once this run ends, since this run "
+        "nears GitHub's limit of six hours a job\n"
+    )
+    assert retry.HANDOVER <= github.mono <= retry.HANDOVER + retry.CHECK_EVERY + retry.SETTLE
 
 
-@pytest.mark.parametrize("now", [IN_SESSION, NEAR_START], ids=["in-session", "near-start"])
-def test_a_window_the_timers_shut_starts_nothing(now: datetime) -> None:
-    github = GitHub([_run(1)], {1: [_job(VM, 1, waited=True)]})
-    code, said = _main(github, now)
-    assert code == 0 and "is shut by the host's timers, so nothing runs again now" in said
-    assert github.posts == []
+@pytest.mark.parametrize(
+    ("now", "opens"),
+    [
+        (datetime(2026, 12, 8, 15, 40, tzinfo=UTC), datetime(2026, 12, 8, 23, 0, tzinfo=UTC)),
+        (IN_SESSION, datetime(2026, 12, 8, 23, 0, tzinfo=UTC)),
+        (NEAR_START, datetime(2026, 12, 9, 23, 0, tzinfo=UTC)),
+    ],
+    ids=["waited-at-15-40", "in-session", "near-start"],
+)
+def test_a_waiting_apply_starts_within_an_hour_of_the_window_opening(now, opens) -> None:
+    # Rule 1. The timers count Tuesday's and Wednesday's sessions open from 14:00 until 23:00
+    # UTC, and the window shut from 10:00, four hours before the next start. A check before
+    # the window opens starts nothing, and the first start comes within the hour after.
+    github = GitHub([_run(1)], {1: [_job(VM, 1, waited=True, checked=now)]}, now=now)
+    codes, said = _chain(github)
+    assert codes[-1] == 0 and "is shut by the host's timers, so nothing runs again now" in said
+    ((when, name),) = github.applied
+    assert name == VM and opens <= when <= opens + timedelta(hours=1)
 
 
 def test_a_job_that_waited_and_then_failed_on_its_re_run_waits_no_more() -> None:
@@ -223,9 +378,8 @@ def test_a_read_or_a_start_that_fails_fails_the_job_and_prints_nothing_gh_said(w
 
 def test_a_timer_it_cannot_read_fails_the_job(tmp_path: Path) -> None:
     github = GitHub([_run(1)], {1: [_job(VM, 1, waited=True)]})
-    out = io.StringIO()
-    assert retry.main([REPO], call=github, now=OPEN, root=tmp_path, out=out) == 1
-    assert "::error::the session's times cannot be worked out" in out.getvalue()
+    code, said = _main(github, tmp_path)
+    assert code == 1 and "::error::the session's times cannot be worked out" in said
     assert github.posts == []
 
 
@@ -243,22 +397,10 @@ def test_each_apply_job_that_checks_the_window_is_one_it_reads() -> None:
     assert checking == dict(retry.JOBS)
 
 
-def test_the_workflow_runs_it_every_hour_on_main_with_a_token_that_may_start_runs() -> None:
-    flow = yaml.safe_load(FLOW.read_text())
-    assert flow[True]["schedule"] == [{"cron": "23 * * * *"}]
-    (job,) = flow["jobs"].values()
-    assert job["permissions"] == {"contents": "read", "actions": "write"}
-    assert "environment" not in job and "id-token" not in job["permissions"]
-    assert job["concurrency"] == {"group": "apply-retry", "cancel-in-progress": False}
-    (step,) = [s for s in job["steps"] if "run" in s]
-    assert step["run"] == 'python3 infra/ci/apply_retry.py "$REPO"'
-    assert step["env"] == {"GH_TOKEN": "${{ github.token }}", "REPO": "${{ github.repository }}"}
-
-
 def test_a_wait_in_main_s_head_is_re_run_first_even_beside_an_older_wait() -> None:
     # Shadow's apply waited in main's head, and paper's VM job, which run 2 skipped, waited in
     # run 1. The head's own job runs again first, so the head's push run is the one that
-    # passes, which shadow's deploy reads. The next hour dispatches for run 1's wait.
+    # passes, which shadow's deploy reads. Once it has ended, a dispatch covers run 1's wait.
     skipped = {"name": VM, "conclusion": "skipped", "steps": []}
     shadow = _job(SHADOW, 2, waited=True)
     github = GitHub(
@@ -266,7 +408,13 @@ def test_a_wait_in_main_s_head_is_re_run_first_even_beside_an_older_wait() -> No
         {2: [shadow, _job(PAPER, 2), skipped], 1: [_job(VM, 1, waited=True)]},
     )
     assert _main(github)[0] == 0
-    assert github.posts == [["--method", "POST", f"repos/{REPO}/actions/jobs/{shadow['id']}/rerun"]]
+    assert github.posts[0] == [
+        "--method",
+        "POST",
+        f"repos/{REPO}/actions/jobs/{shadow['id']}/rerun",
+    ]
+    assert github.posts[1][-1] == "inputs[paper_vm]=true"
+    assert [name for _, name in github.applied] == [SHADOW, "dispatch"]
 
 
 def test_a_wait_in_main_s_head_is_picked_whatever_its_place_among_the_jobs() -> None:
@@ -345,10 +493,12 @@ def test_a_deploy_of_an_older_commit_or_behind_a_shadow_apply_that_waited_is_lef
     waited = _published()
     waited.jobs[1][0] = {**_job(SHADOW, 1, waited=True), "completed_at": "2026-12-09T01:30:00Z"}
     waited.runs[0]["status"] = "completed"
-    # The shadow apply that waited is itself re-run, and the deploy waits for it to pass.
+    # The shadow apply that waited is itself re-run, and the deploy runs again once it passed.
+    shadow = waited.jobs[1][0]["id"]
     assert _main(waited)[0] == 0
     assert waited.posts == [
-        ["--method", "POST", f"repos/{REPO}/actions/jobs/{waited.jobs[1][0]['id']}/rerun"]
+        ["--method", "POST", f"repos/{REPO}/actions/jobs/{shadow}/rerun"],
+        ["--method", "POST", f"repos/{REPO}/actions/jobs/77/rerun"],
     ]
 
 
@@ -377,3 +527,244 @@ def test_an_answer_it_cannot_read_fails_the_job_and_starts_nothing(where, answer
     code, out = _main(github)
     assert code == 1 and f"::error::{said}" in out
     assert github.posts == []
+
+
+WAITED_AT = datetime(2026, 12, 8, 15, 40, tzinfo=UTC)
+NEWER = "c" * 40
+
+
+def test_a_merge_during_the_wait_leads_it_to_the_newer_head_s_run() -> None:
+    # Rule 3. Paper's VM job waited in run 1, then a merge at 20:00 made run 2 main's head,
+    # where it waited again. The retry re-runs run 2's job, and never run 1's.
+    github = GitHub([_run(1)], {1: [_job(VM, 1, waited=True, checked=WAITED_AT)]}, now=WAITED_AT)
+    merge = datetime(2026, 12, 8, 20, 0, tzinfo=UTC)
+    newer = _job(VM, 2, waited=True, checked=merge)
+
+    def merged() -> None:
+        github.head = NEWER
+        github.runs.insert(0, _run(2, NEWER))
+        github.jobs[2] = [_job(SHADOW, 2, checked=merge), _job(PAPER, 2, checked=merge), newer]
+
+    github.at(merge, merged)
+    codes, _ = _chain(github)
+    assert codes[-1] == 0
+    assert [post[-1] for post in github.posts if "/jobs/" in post[-1]] == [
+        f"repos/{REPO}/actions/jobs/{newer['id']}/rerun"
+    ]
+
+
+def test_a_run_that_starts_during_the_wait_holds_the_start_until_it_has_ended() -> None:
+    # Rule 3. A run of a merge starts at 22:50 and applies paper's VM job at 23:40, which
+    # settles run 1's wait, so the window opening at 23:00 starts nothing.
+    github = GitHub([_run(1)], {1: [_job(VM, 1, waited=True, checked=WAITED_AT)]}, now=WAITED_AT)
+    busy = _run(2, NEWER, status="in_progress")
+
+    def merged() -> None:
+        github.head = NEWER
+        github.runs.insert(0, busy)
+        github.jobs[2] = []
+
+    def ended() -> None:
+        github.jobs[2] = [_job(VM, 2, checked=datetime(2026, 12, 8, 23, 40, tzinfo=UTC))]
+        busy["status"] = "completed"
+
+    github.at(datetime(2026, 12, 8, 22, 50, tzinfo=UTC), merged)
+    github.at(datetime(2026, 12, 8, 23, 40, tzinfo=UTC), ended)
+    codes, said = _chain(github)
+    assert codes[-1] == 0 and github.applied == []
+    assert "run 2 of infra.yml on main has not finished, so nothing runs again now" in said
+    assert said.endswith("no apply waits for the window between sessions\n")
+
+
+def test_a_job_that_waits_again_after_its_start_fails_the_run_and_starts_no_more() -> None:
+    # Rule 7. Paper's apply waited in Tuesday's session. Its re-run at 02:00 waits again at
+    # 02:30, while the timers count the window open, so the records and the timers disagree.
+    github = GitHub([_run(1)], {1: [_job(PAPER, 1, waited=True)]})
+    github.outcome[PAPER] = "waits"
+    code, said = _main(github)
+    assert code == 1 and [name for _, name in github.applied] == [PAPER]
+    again = next(j for j in github.jobs[1] if j["name"] == PAPER)
+    assert said.splitlines()[-1] == (
+        "::error::run 1's tofu apply (paper) job waited again at 2026-12-09T02:30:00+00:00, "
+        "when the host's timers count the window between sessions open, so the session records "
+        "and the timers disagree and it does not start again. Its own reasons are in its log: "
+        f"{again['html_url']}"
+    )
+    # The next start, from the event or the schedule, reads the same wait and starts nothing.
+    assert _main(github)[0] == 1 and len(github.applied) == 1
+
+
+def test_a_wait_whose_check_ran_across_the_window_s_edge_is_started() -> None:
+    # The check began at 22:59:45, before the timers open the window at 23:00, so it is a
+    # wait the timers called for, and the retry starts it.
+    edge = datetime(2026, 12, 8, 22, 59, 45, tzinfo=UTC)
+    github = GitHub([_run(1)], {1: [_job(PAPER, 1, waited=True, checked=edge)]})
+    assert _main(github)[0] == 0 and [name for _, name in github.applied] == [PAPER]
+
+
+def test_a_wait_that_names_no_time_its_check_ran_fails_the_run() -> None:
+    waited = _job(PAPER, 1, waited=True)
+    del waited["steps"][0]["completed_at"]
+    github = GitHub([_run(1)], {1: [waited]})
+    code, said = _main(github)
+    assert code == 1 and github.posts == []
+    assert said.splitlines()[-1] == (
+        "::error::run 1's tofu apply (paper) job names no time its window check ran"
+    )
+
+
+OFF = "apply-retry.yml is turned off, so nothing runs again"
+
+
+def test_turning_the_retry_off_stops_a_run_that_is_already_waiting() -> None:
+    # Rule 8. A run that began at 21:00 waits for 23:00, and the owner turns the retry off at
+    # 22:55. The window opens, and it starts nothing, says why and passes.
+    start = datetime(2026, 12, 8, 21, 0, tzinfo=UTC)
+    github = GitHub([_run(1)], {1: [_job(VM, 1, waited=True)]}, now=start)
+    github.at(
+        datetime(2026, 12, 8, 22, 55, tzinfo=UTC),
+        lambda: setattr(github, "state", "disabled_manually"),
+    )
+    code, said = _main(github)
+    assert code == 0 and github.posts == []
+    assert said.splitlines()[-1] == OFF
+
+
+def test_a_retry_turned_off_hands_over_to_nothing() -> None:
+    # Rule 8. Turned off at 20:00, the run that began at 15:40 reaches its hand-over at 20:25
+    # and dispatches no new run.
+    github = GitHub([_run(1)], {1: [_job(VM, 1, waited=True)]}, now=WAITED_AT)
+    github.at(
+        datetime(2026, 12, 8, 20, 0, tzinfo=UTC),
+        lambda: setattr(github, "state", "disabled_manually"),
+    )
+    code, said = _main(github)
+    assert code == 0 and github.posts == [] and github.retries == []
+    assert said.splitlines()[-1] == OFF
+
+
+def test_a_retry_turned_off_re_runs_no_deploy() -> None:
+    github = _published()
+    github.state = "disabled_inactivity"
+    assert _main(github) == (0, f"no apply waits for the window between sessions\n{OFF}\n")
+    assert github.posts == []
+
+
+@pytest.mark.parametrize("unreadable", ["answer", "fail"])
+def test_a_retry_whose_state_cannot_be_read_fails_and_starts_nothing(unreadable) -> None:
+    github = GitHub([_run(1)], {1: [_job(PAPER, 1, waited=True)]})
+    if unreadable == "answer":
+        github.answer["/actions/workflows/apply-retry.yml"] = {}
+        said_line = "::error::GitHub's answer does not say whether apply-retry.yml is turned on"
+    else:
+        github.fail = "/actions/workflows/apply-retry.yml"
+        said_line = f"::error::gh api repos/{REPO}/actions/workflows/apply-retry.yml failed"
+        said_line += " with exit code 1"
+    code, said = _main(github)
+    assert code == 1 and github.posts == []
+    assert said.splitlines()[-1] == said_line
+
+
+def _flow() -> dict:
+    return yaml.safe_load(FLOW.read_text())
+
+
+def test_the_hand_over_and_the_job_s_limit_fit_inside_github_s_six_hours() -> None:
+    # Rule 9. The worst run goes just short of the hand-over, waits one check, makes one time
+    # round's reads and a start that settles, then reads again and settles its hand-over.
+    (job,) = _flow()["jobs"].values()
+    worst = retry.HANDOVER + retry.CHECK_EVERY + 2 * retry.READS + 2 * retry.SETTLE
+    assert worst < job["timeout-minutes"] * 60 < 6 * 3600
+
+
+def test_the_loop_reads_no_clock_and_sleeps_only_through_what_it_is_given() -> None:
+    # Rule 9. Only the entry point, under `if __name__ == "__main__"`, names the system's clocks.
+    tree = ast.parse(SCRIPT.read_text())
+    entry = next(
+        node for node in tree.body
+        if isinstance(node, ast.If) and "__main__" in ast.unparse(node.test)
+    )  # fmt: skip
+    inside = {id(node) for node in ast.walk(entry)}
+    named = [
+        ast.unparse(node)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute)
+        and id(node) not in inside
+        and ast.unparse(node)
+        in {"datetime.now", "datetime.utcnow", "time.time", "time.monotonic", "time.sleep"}
+    ]
+    assert named == []
+    for name in ("clock", "elapsed", "sleep"):
+        assert inspect.signature(retry.main).parameters[name].default is inspect.Parameter.empty
+
+
+def test_the_window_is_judged_only_by_the_check_that_exists() -> None:
+    # Rule 4. The module asks apply_window's own rule whether the window is shut, and works out
+    # nothing of its own about when it opens.
+    tree = ast.parse(SCRIPT.read_text())
+    used = {
+        node.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "apply_window"
+    }
+    assert used == {
+        "ENVIRONMENTS",
+        "outside",
+        "Clock",
+        "timer",
+        "core_sessions",
+        "BOUND",
+        "Unreadable",
+    }
+
+
+IF = (
+    "github.ref == 'refs/heads/main' && (\n"
+    "  github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (\n"
+    "    github.event_name == 'workflow_run' &&\n"
+    "    github.event.workflow_run.path == '.github/workflows/infra.yml' &&\n"
+    "    github.event.workflow_run.head_branch == 'main' &&\n"
+    "    github.event.workflow_run.head_repository.full_name == github.repository &&\n"
+    "    (github.event.workflow_run.event == 'push' ||\n"
+    "      github.event.workflow_run.event == 'workflow_dispatch')\n"
+    "  )\n"
+    ")"
+)
+
+
+def test_only_main_s_own_infra_runs_start_it_and_no_step_reads_the_event() -> None:
+    # Rule 6. infra.yml also runs on every pull request, which must start nothing here.
+    flow = _flow()
+    assert flow[True]["workflow_run"] == {
+        "workflows": ["Infra"], "types": ["completed"], "branches": ["main"]
+    }  # fmt: skip
+    infra = yaml.safe_load((ROOT / ".github" / "workflows" / "infra.yml").read_text())
+    assert infra["name"] == "Infra"
+    assert flow[True]["schedule"] == [{"cron": "23 * * * *"}] and "workflow_dispatch" in flow[True]
+    (job,) = flow["jobs"].values()
+    assert job["if"] == IF
+    for step in job["steps"]:
+        read = json.dumps({key: step.get(key) for key in ("run", "env", "with")})
+        assert "github.event" not in read
+    (step,) = [s for s in job["steps"] if "run" in s]
+    assert step["run"] == 'python3 infra/ci/apply_retry.py "$REPO"'
+    assert step["env"] == {"GH_TOKEN": "${{ github.token }}", "REPO": "${{ github.repository }}"}
+
+
+def test_one_retry_acts_at_a_time_with_its_group_on_the_job() -> None:
+    # Rule 5. On the job, a start the condition turns away never joins the group.
+    flow = _flow()
+    (job,) = flow["jobs"].values()
+    assert "concurrency" not in flow
+    assert job["concurrency"] == {"group": "apply-retry", "cancel-in-progress": False}
+
+
+def test_the_retry_holds_no_credential_but_a_token_that_may_start_runs() -> None:
+    # Rule 10.
+    flow = _flow()
+    (job,) = flow["jobs"].values()
+    assert flow["permissions"] == {"contents": "read"}
+    assert job["permissions"] == {"contents": "read", "actions": "write"}
+    assert "environment" not in job and "secrets." not in FLOW.read_text()

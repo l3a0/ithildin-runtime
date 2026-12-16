@@ -209,10 +209,12 @@ UNFINISHED = ("in_progress", "queued", "waiting", "requested", "pending")
 # The step an apply job ends on when infra/ci/apply_window.py found the window shut, and how
 # long after such a job ended its root's difference still pages no one. The window between
 # sessions is shut at most 13 hours on a weekday, from 05:00 to 18:00 New York time.
-# infra/ci/apply_retry.py starts one job an hour once it opens, and none while a run of
-# infra.yml is unfinished, so paper's VM job can start last, after shadow's apply of up to
-# 155 minutes and paper's, near midnight. 24 hours covers the wait and all three jobs. Past
-# it the difference pages, as a change that did not roll out.
+# infra/ci/apply_retry.py finds it open within one check of ten minutes, then starts each
+# waiting job once the one before has ended, and none while a run of infra.yml is unfinished.
+# So paper's VM job can start last, after shadow's apply of up to 155 minutes and paper's of up
+# to 30, and itself take up to 155. 24 hours covers the wait, one check and all three jobs, and
+# tests/test_drift.py reads those limits to hold it. Past it the difference pages, as a change
+# that did not roll out.
 WAIT_STEP = "Wait for the next window"
 WAIT_HOLD = timedelta(hours=24)
 # How many of infra.yml's finished runs on main the check reads for a job that waited.

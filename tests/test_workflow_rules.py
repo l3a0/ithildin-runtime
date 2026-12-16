@@ -16,14 +16,17 @@ rule 6, "GitHub's tokens reach a role only from one workflow file on `main`", an
    push to `main` alone, or the job's `if` is one of `MAIN_CONDITIONS`, word for word. A
    workflow `SCHEDULED` names, the promotion job's, the drift check's and the apply retry's,
    runs on its schedule or a dispatch instead, and its job's `if` is `SCHEDULE_CONDITION`,
-   word for word.
+   word for word. The apply retry also runs when an `Infra` run on `main` ends, so its job's
+   `if` is `RETRY_CONDITION`, word for word, which admits that event only for a run of
+   infra.yml in this repository, on `main`, started by a push or a dispatch.
 4. A workflow with such a job runs on nothing but `WRITER_TRIGGERS`, and a push there is
    to `main` alone. A workflow `SCHEDULED` names runs on its schedule and a dispatch with no
    inputs, and nothing else, so a dispatch can name no digest. The promotion script, not
    the trigger, keeps a dispatch out of paper's session hours. Many events run
    `main`'s code on a stranger's act, `discussion`, `watch` and `fork` among them, so the
    lint lists what is allowed rather than what is not. No workflow at all runs on
-   `pull_request_target`, `workflow_run`, `issues` or `issue_comment`.
+   `pull_request_target`, `workflow_run`, `issues` or `issue_comment`, apart from the
+   apply retry's `workflow_run`, which must be exactly `RETRY_TRIGGER`.
 5. Every action is pinned to a full commit hash, and every job calls only a workflow in
    this repository.
 6. Every checkout sets `persist-credentials: false`, so no later step finds the token in
@@ -84,6 +87,25 @@ SCHEDULED = {"promote.yml", "drift.yml", "apply-retry.yml"}
 SCHEDULE_CONDITION = (
     "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
     " && github.ref == 'refs/heads/main'"
+)
+# The apply retry runs when an `Infra` run on main ends, and on its schedule and a dispatch.
+# infra.yml also runs on every pull request, and the trigger's `branches` matches a branch's
+# name, which a fork can also call main, so the condition admits only a run of infra.yml in this
+# repository, on main, started by a push or a dispatch. No step reads the event, which
+# tests/test_apply_retry.py holds.
+RETRY = "apply-retry.yml"
+RETRY_TRIGGER = {"workflows": ["Infra"], "types": ["completed"], "branches": ["main"]}
+RETRY_CONDITION = (
+    "github.ref == 'refs/heads/main' && (\n"
+    "  github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || (\n"
+    "    github.event_name == 'workflow_run' &&\n"
+    "    github.event.workflow_run.path == '.github/workflows/infra.yml' &&\n"
+    "    github.event.workflow_run.head_branch == 'main' &&\n"
+    "    github.event.workflow_run.head_repository.full_name == github.repository &&\n"
+    "    (github.event.workflow_run.event == 'push' ||\n"
+    "      github.event.workflow_run.event == 'workflow_dispatch')\n"
+    "  )\n"
+    ")"
 )
 
 # Each job that holds a write or a token, or runs in a GitHub environment: its scopes
@@ -183,6 +205,8 @@ def _held(job: dict) -> frozenset[str]:
 
 
 def _main_only(name: str, loaded: dict, job: dict) -> bool:
+    if name == RETRY:
+        return job.get("if") == RETRY_CONDITION
     if name in SCHEDULED:
         return job.get("if") == SCHEDULE_CONDITION
     if _triggers(loaded) == {"push": {"branches": ["main"]}}:
@@ -236,6 +260,8 @@ def problems(name: str, loaded: dict) -> list[str]:
     elif top == "write-all" or (isinstance(top, dict) and "write" in top.values()):
         found.append(f"{name} grants a write at its top")
     unsafe = UNSAFE_TRIGGERS & set(_triggers(loaded))
+    if name == RETRY and _triggers(loaded).get("workflow_run") == RETRY_TRIGGER:
+        unsafe -= {"workflow_run"}
     if unsafe and name != "board.yml":
         found.append(f"{name} runs on {', '.join(sorted(unsafe))}")
     writes = False
@@ -281,7 +307,8 @@ def problems(name: str, loaded: dict) -> list[str]:
                     found.append(f"{where} checks out without persist-credentials: false")
     if name in SCHEDULED:
         triggers = _triggers(loaded)
-        if set(triggers) - {"workflow_dispatch"} != {"schedule"}:
+        allowed = {"schedule", "workflow_run"} if name == RETRY else {"schedule"}
+        if set(triggers) - {"workflow_dispatch"} != allowed:
             found.append(f"{name} runs on more than its schedule and a dispatch")
         if (triggers.get("workflow_dispatch") or {}).get("inputs"):
             found.append(f"{name}'s dispatch takes an input")
@@ -665,3 +692,57 @@ def test_another_workflow_takes_no_schedule_with_a_token() -> None:
     found = problems("publish.yml", publish)
     assert "publish.yml holds a token and runs on schedule" in found
     assert "publish.yml:deploy holds a write or a token on more than a push to main" in found
+
+
+def _retry() -> dict:
+    return copy.deepcopy(_workflows()[RETRY])
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        {**RETRY_TRIGGER, "workflows": ["Infra", "CI"]},
+        {**RETRY_TRIGGER, "types": ["completed", "requested"]},
+        {"workflows": ["Infra"], "types": ["completed"]},
+        {**RETRY_TRIGGER, "branches": ["main", "claude/x"]},
+    ],
+    ids=["another-workflow", "requested", "any-branch", "another-branch"],
+)
+def test_the_apply_retry_runs_on_infra_s_end_on_main_alone(trigger) -> None:
+    retry = _retry()
+    assert retry[True]["workflow_run"] == RETRY_TRIGGER and problems(RETRY, retry) == []
+    retry[True]["workflow_run"] = trigger
+    assert problems(RETRY, retry) == [f"{RETRY} runs on workflow_run"]
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        SCHEDULE_CONDITION,
+        RETRY_CONDITION.replace("    github.event.workflow_run.head_branch == 'main' &&\n", ""),
+        RETRY_CONDITION.replace(
+            "    github.event.workflow_run.head_repository.full_name == github.repository &&\n", ""
+        ),
+        RETRY_CONDITION.replace(
+            "'push' ||", "'pull_request' || github.event.workflow_run.event == 'push' ||"
+        ),
+        RETRY_CONDITION.replace("github.ref == 'refs/heads/main' && ", ""),
+    ],
+    ids=["no-event", "any-branch", "a-fork", "a-pull-request", "any-ref"],
+)
+def test_the_apply_retry_s_condition_admits_only_main_s_own_runs(condition) -> None:
+    retry = _retry()
+    retry["jobs"]["retry"]["if"] = condition
+    assert problems(RETRY, retry) == [
+        f"{RETRY}:retry holds a write or a token on more than a push to main"
+    ]
+
+
+def test_no_other_workflow_takes_the_apply_retry_s_event() -> None:
+    promote = copy.deepcopy(_workflows()["promote.yml"])
+    promote[True]["workflow_run"] = RETRY_TRIGGER
+    promote["jobs"]["promote"]["if"] = RETRY_CONDITION
+    found = problems("promote.yml", promote)
+    assert "promote.yml runs on workflow_run" in found
+    assert "promote.yml runs on more than its schedule and a dispatch" in found
+    assert "promote.yml:promote holds a write or a token on more than a push to main" in found

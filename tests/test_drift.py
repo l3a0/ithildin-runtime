@@ -990,7 +990,24 @@ def test_a_root_whose_apply_waited_is_held_back_only_within_the_hold(ago, held) 
         {2: [_job("tofu apply (paper VM)", NOW - ago), _job("tofu apply (paper)", NOW, False)]},
     )
     assert drift.waited("paper", call, NOW) == held
-    assert drift.WAIT_HOLD == timedelta(hours=24)
+
+
+def test_the_hold_covers_the_shut_window_one_check_and_the_three_applies_back_to_back() -> None:
+    # A weekday's window is shut at most 13 hours, from 05:00 to 18:00 New York time. The
+    # retry finds it open within one check, then starts shadow's, paper's and paper's VM apply
+    # one after another, each up to its own `timeout-minutes` in infra.yml.
+    spec = importlib.util.spec_from_file_location(
+        "apply_retry_for_drift", ROOT / "infra" / "ci" / "apply_retry.py"
+    )
+    assert spec is not None and spec.loader is not None
+    retry = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(retry)
+    infra = yaml.safe_load((ROOT / ".github" / "workflows" / "infra.yml").read_text())
+    limits = {
+        job["name"]: job["timeout-minutes"] for job in infra["jobs"].values() if "name" in job
+    }
+    applies = sum((timedelta(minutes=limits[name]) for name in retry.JOBS), timedelta())
+    assert timedelta(hours=13) + timedelta(seconds=retry.CHECK_EVERY) + applies <= drift.WAIT_HOLD
 
 
 def test_a_newer_run_that_applied_settles_an_older_wait_and_a_skipped_job_is_passed_over() -> None:
