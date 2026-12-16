@@ -234,6 +234,8 @@ def test_an_import_that_plans_anything_but_no_op_is_refused(actions) -> None:
 def test_an_import_by_another_bucket_s_name_as_opentofu_plans_it_is_refused() -> None:
     # The import reads the other bucket into `before`, and the code still names this one, so
     # OpenTofu plans a replace beside the import.
+    # This pins the plan's measured shape, which three checks each refuse alone, so it guards
+    # none of them. The tests above guard each one.
     paper = "ithildin-runtime-paper"
     imported = _import("aws_s3_bucket", paper, ["delete", "create"], before={"bucket": paper})
     code, said = _run(imported)
