@@ -12,19 +12,26 @@ there without a sign-in to the VM.
    which allows `logs:FilterLogEvents` on the account's host group and denies
    every other action, that read on any other group included. No line names the
    account's id, because the policy writes `*` in its place.
-2. **One line a journal line.** Each line names the account, the line's UTC time
+2. **It reads from before the page.** A page carries no time, and the phone
+   shows when it arrived, which can be a second or a minute after the line.
+   So the read starts `MARGIN` before `--since`, and the first line names that
+   start in UTC, so a time given in the phone's own zone shows at once.
+3. **One line a journal line.** Each line names the account, the line's UTC time
    and the unit that wrote it. An `ALARM` line `core.Alarm.from_line` reads
    prints its component, its cause, its reason and its row. Any other line it
-   prints as the journal holds it, a line the shipper cut short included.
-3. **Each journal line once.** The shipper writes each line at least once, with
+   prints as the group holds it, a line the shipper cut short included.
+4. **Each journal line once.** The shipper writes each line at least once, with
    its journal cursor, so a cursor seen twice prints once.
-4. **A bound.** A cause that repeats every few seconds for hours would hold the
-   terminal, so it prints at most `LIMIT` events, the earliest, and then a line
-   naming the time of the last one printed, to give as the next `--since`.
-5. **What it cannot see.** A line reaches the group at the shipper's next pass,
+5. **A bound.** A cause that repeats every few seconds for hours would hold the
+   terminal, so it reads at most `LIMIT` events, the earliest, and then names a
+   `--since`, to the second, whose read starts at the last event read. Where
+   that is no later than this read's start, more than `LIMIT` events share one
+   second, and the line sends the person to the VM's journal.
+6. **What it cannot see.** A line reaches the group at the shipper's next pass,
    so a line a minute old may not be there yet, and the group keeps 30 days.
-   The VM's own journal, as docs/what-a-person-runs.md's
-   `#### Where an alarm's reason is read` says, is the fallback.
+   The shipper's own alarms are about the shipper, so they may never arrive.
+   An empty listing says so, and names the VM's own journal, as
+   docs/what-a-person-runs.md's `#### Where an alarm's reason is read` says.
 """
 
 from __future__ import annotations
@@ -39,27 +46,37 @@ from ithildinruntime.core import Account, Alarm, AlarmUnread
 
 __all__ = [
     "LIMIT",
+    "FALLBACK",
     "LOOKBACK",
+    "MARGIN",
     "PATTERN",
     "SINCE",
+    "SINCE_SECONDS",
     "Lines",
     "alarm_explain",
     "group",
     "policy",
     "since_of",
+    "unread",
 ]
 
-# The form of `--since`, in UTC, as a page's time reads to the minute.
+# The forms of `--since`, in UTC: to the minute, as a person types it, or to the second, as the
+# cut line names it.
 SINCE = "%Y-%m-%d %H:%M"
+SINCE_SECONDS = "%Y-%m-%d %H:%M:%S"
 # How far back the command reads when no `--since` is given.
 LOOKBACK = timedelta(hours=24)
-# The most events one account prints before it stops and names where to go on from.
+# How far before `--since` the read starts, so a line just before the phone's time still prints.
+MARGIN = timedelta(minutes=5)
+# The most events one account reads before it stops and names where to go on from.
 LIMIT = 500
 # The shipper's events are JSON objects, whose `message` is the journal line. CloudWatch matches
 # these two prefixes, and the command checks each line's prefix again with its space.
 PATTERN = '{ ($.message = "ALARM*") || ($.message = "MONITORING*") }'
 _PREFIXES = ("ALARM ", "MONITORING ")
 _ACTION = "logs:FilterLogEvents"
+# Where a person reads a line the group does not hold.
+FALLBACK = "docs/what-a-person-runs.md's `#### Where an alarm's reason is read`"
 
 
 class Lines(Protocol):
@@ -120,10 +137,16 @@ def _line(place: Account, event: LogEvent) -> tuple[str | None, str | None]:
 def alarm_explain(lines: Lines, place: Account, since: datetime, say: Callable[[str], None]) -> int:
     """Print each `ALARM` and `MONITORING` line of `place`'s host group from `since`. Returns 0.
 
-    `LogsUnread` from the reader passes to the caller, which says it in a line.
+    The read starts `MARGIN` before `since`. `LogsUnread` from the reader passes
+    to the caller, which says it in a line.
     """
-    start = int(since.timestamp() * 1000)
-    found, cut = lines.events(start, PATTERN, LIMIT)
+    start = since - MARGIN
+    start_ms = int(start.timestamp() * 1000)
+    say(
+        f"{place.name} reading {lines.group} from {_at(start_ms)}, "
+        f"{_minutes(MARGIN)} before --since {since.strftime(SINCE_SECONDS)} UTC"
+    )
+    found, cut = lines.events(start_ms, PATTERN, LIMIT)
     seen: set[str] = set()
     shown: list[tuple[int, str, str]] = []
     for event in found:
@@ -136,31 +159,73 @@ def alarm_explain(lines: Lines, place: Account, since: datetime, say: Callable[[
             seen.add(cursor)
         shown.append((event.timestamp, cursor or "", text))
     shown.sort(key=lambda each: (each[0], each[1]))
-    since_text = since.strftime(SINCE)
     if not shown and not cut:
-        say(f"{place.name} no alarm or monitoring line in {lines.group} since {since_text} UTC")
+        say(
+            f"{place.name} no alarm or monitoring line in {lines.group} from {_at(start_ms)}. A "
+            "line not shipped yet, and the shipper's own alarms, are read in the VM's journal, "
+            f"as {FALLBACK} says"
+        )
     for _, _, text in shown:
         say(text)
     if cut:
         last = max(event.timestamp for event in found)
-        go_on = datetime.fromtimestamp(last / 1000, UTC).strftime(SINCE)
-        say(
-            f"{place.name} stopped after {LIMIT} events of {lines.group}, the last at "
-            f'{_at(last)}. Run it again with --since "{go_on}" for the rest'
-        )
+        second = datetime.fromtimestamp(last // 1000, UTC)
+        if second <= start:
+            say(
+                f"{place.name} stopped after {LIMIT} events of {lines.group}, all in the second "
+                f"from {_at(start_ms)}. Read that second in the VM's journal, as {FALLBACK} says"
+            )
+        else:
+            go_on = (second + MARGIN).strftime(SINCE_SECONDS)
+            say(
+                f"{place.name} stopped after {LIMIT} events of {lines.group}, the last at "
+                f'{_at(last)}. Run it again with --since "{go_on}" for the rest'
+            )
     return 0
+
+
+# The codes of a login AWS no longer takes, which a sign-in cures.
+_SIGN_IN = frozenset({"ExpiredToken", "ExpiredTokenException", "UnrecognizedClientException"})
+
+
+def unread(name: str, code: str, refused: bool, signed: str) -> str:
+    """The line for a read of the group `name` that gave no lines, naming its cure.
+
+    `code` is the error's code or type, `refused` whether a rerun gets the same
+    answer, and `signed` the profile a person signs in to.
+    """
+    said = f"{name} gave no lines ({code})"
+    journal = f"read the VM's journal, as {FALLBACK} says"
+    if code in _SIGN_IN:
+        return f"{said}. Sign in again with aws login --profile {signed} and run it again"
+    if code == "ResourceNotFoundException":
+        return f"{said}. The account has no host log group yet, so {journal}, and tell the owner"
+    if refused:
+        return f"{said}. The role may not read the group, so {journal}, and tell the owner"
+    return f"{said}. Run it again, or {journal}"
+
+
+def _minutes(span: timedelta) -> str:
+    count = int(span.total_seconds() // 60)
+    return f"{count} minute" if count == 1 else f"{count} minutes"
 
 
 def since_of(text: str | None, now: datetime) -> datetime:
     """`--since` as a UTC time, or `LOOKBACK` before `now` with none. Raises `ValueError`."""
     if text is None:
         return now - LOOKBACK
-    try:
-        given = datetime.strptime(text.strip(), SINCE).replace(tzinfo=UTC)
-    except ValueError:
+    given = None
+    for form in (SINCE, SINCE_SECONDS):
+        try:
+            given = datetime.strptime(text.strip(), form).replace(tzinfo=UTC)
+            break
+        except ValueError:
+            continue
+    if given is None:
         raise ValueError(
-            f"--since {text!r} is not a UTC time as YYYY-MM-DD HH:MM, such as the page's"
-        ) from None
+            f"--since {text!r} is not a UTC time as YYYY-MM-DD HH:MM. A page holds no time, so "
+            "give the time the phone shows, in UTC"
+        )
     if given > now:
         raise ValueError(f"--since {text!r} is later than now, {now.strftime(SINCE)} UTC")
     return given

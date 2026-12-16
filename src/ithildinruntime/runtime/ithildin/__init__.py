@@ -106,7 +106,7 @@ from ithildinruntime.adapters import (
 from ithildinruntime.core import ACCOUNTS, Account, StoreError, account
 
 from .accounts import account_open
-from .alarms import Lines, alarm_explain, since_of
+from .alarms import Lines, alarm_explain, since_of, unread
 from .alarms import group as _alarm_group
 from .alarms import policy as _logs_policy
 from .clears import Tools, halt_clear, stop_clear
@@ -338,6 +338,15 @@ def _loggers(place: Account) -> Lines:
     return _session(place, _logs_policy(place)).logs(_alarm_group(place))
 
 
+def _signed(place: Account) -> str:
+    """The profile a person signs in to for the account: its profile's source, or the profile."""
+    profile = PROFILE.format(environment=place.environment)
+    try:
+        return profile_source(profile) or profile
+    except NoProfile:
+        return profile
+
+
 def _session(place: Account, policy: str) -> AwsClients:
     """The clients of the account's AWS profile, its role assumed under `policy`, once, here.
 
@@ -423,10 +432,8 @@ def main(
                 try:
                     return alarm_explain(reader, place, since, say)
                 except LogsUnread as error:
-                    said = f"{reader.group} gave no lines ({error.code})"
-                    if error.refused:
-                        raise Refused(f"{said}. A rerun gets the same answer") from None
-                    raise Unreachable(f"{said}. Run it again") from None
+                    said = unread(reader.group, error.code, error.refused, _signed(place))
+                    raise (Refused if error.refused else Unreachable)(said) from None
 
             return _each_place(places, lines, err)
         if given.group == "dashboard":
