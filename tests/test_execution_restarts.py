@@ -851,22 +851,22 @@ def test_a_start_past_the_bound_after_the_longest_delay_is_slow() -> None:
 def _store_of(tmp_path, monkeypatch, made: Runner, started: datetime | None = STARTED):
     """The function the start hands its recorder, called by the test rather than a thread."""
     worker, _seen = _wired(tmp_path, monkeypatch)
-    stores: list = []
+    handed: list = []
 
-    def recorder(started_, ending, store, now):
-        stores.append(store)
+    def recorder(started_, ending, store, now, waiting=None):
+        handed.append((store, waiting))
         return SimpleNamespace(start=lambda: None)
 
     monkeypatch.setattr(entry, "recorder", recorder)
     entry.run_execution(
         worker, clock=object(), measured=False, servers=None, runner=made, started=started
     )  # type: ignore[arg-type]
-    (store,) = stores
-    return worker, store
+    ((store, waiting),) = handed
+    return worker, store, waiting
 
 
 def test_a_slow_start_pages_naming_the_instance_and_the_seconds(tmp_path, monkeypatch) -> None:
-    worker, store = _store_of(tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST))
+    worker, store, _waiting = _store_of(tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST))
     store(STARTED + timedelta(seconds=64))
     (alarm,) = worker.alerts.alarms
     assert alarm.row == EXECUTION_SLOW_START.row and alarm.step == ""
@@ -884,14 +884,14 @@ def test_a_slow_start_pages_naming_the_instance_and_the_seconds(tmp_path, monkey
 
 
 def test_a_start_within_the_bound_pages_nothing(tmp_path, monkeypatch) -> None:
-    worker, store = _store_of(tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST))
+    worker, store, _waiting = _store_of(tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST))
     store(STARTED + timedelta(seconds=60))
     assert worker.alerts.alarms == []
     assert _start_record(worker).serving_at == STARTED + timedelta(seconds=60)
 
 
 def test_a_halted_start_that_is_slow_pages_both(tmp_path, monkeypatch) -> None:
-    worker, store = _store_of(tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST + 1))
+    worker, store, _waiting = _store_of(tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST + 1))
     store(STARTED + timedelta(seconds=61))
     assert [alarm.row for alarm in worker.alerts.alarms] == [
         EXECUTION_HALTED.row,
@@ -900,7 +900,7 @@ def test_a_halted_start_that_is_slow_pages_both(tmp_path, monkeypatch) -> None:
 
 
 def test_a_slow_start_whose_record_the_store_refuses_still_pages(tmp_path, monkeypatch) -> None:
-    worker, store = _store_of(tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST))
+    worker, store, _waiting = _store_of(tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST))
     monkeypatch.setattr(entry, "record_start", lambda *given, **named: None)
     store(STARTED + timedelta(seconds=61))
     (alarm,) = worker.alerts.alarms
@@ -914,3 +914,62 @@ def test_a_slow_start_timed_from_its_process_says_it_took_longer_still() -> None
     assert "an execution instance with no container's name took 61 seconds" in words
     assert "from its process's start, which leaves out the container's own start" in words
     assert "`journalctl -u 'ithildin-execution@*'`" in words
+
+
+def test_a_start_that_hangs_pages_once_while_it_waits(tmp_path, monkeypatch) -> None:
+    worker, store, waiting = _store_of(tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST))
+    waiting(STARTED + timedelta(seconds=60))
+    assert worker.alerts.alarms == []
+    waiting(STARTED + timedelta(seconds=61))
+    (alarm,) = worker.alerts.alarms
+    assert alarm.row == EXECUTION_SLOW_START.row
+    assert alarm.cause == f"{EXECUTION_SLOW_START.cause}:execution@ci/{FIRST}"
+    assert f"{FIRST} has not served the kill switch 61 seconds after its unit's start" in (
+        alarm.reason
+    )
+    # It pages once a start, while it waits on and once it serves.
+    waiting(STARTED + timedelta(seconds=75))
+    store(STARTED + timedelta(seconds=80))
+    assert len(worker.alerts.alarms) == 1
+    assert _start_record(worker).serving_at == STARTED + timedelta(seconds=80)
+
+
+def test_a_start_handed_no_unit_time_pages_from_its_process_start(tmp_path, monkeypatch) -> None:
+    worker, store, _waiting = _store_of(
+        tmp_path, monkeypatch, runner(EXECUTION_HALTED_PAST), started=None
+    )
+    store(datetime.now(UTC) + timedelta(seconds=61))
+    (alarm,) = worker.alerts.alarms
+    assert "from its process's start, which leaves out the container's own start" in (alarm.reason)
+    assert _start_record(worker).unit_time is False
+
+
+def test_the_recorder_hands_each_second_it_waits_to_waiting_then_stores_once() -> None:
+    asked = iter([False, False, True])
+    times = iter(STARTED + timedelta(seconds=second) for second in (30, 61, 62))
+    waited: list[datetime] = []
+    stored: list[datetime] = []
+    made = restarts.recorder(
+        lambda wait: next(asked), lambda: False, stored.append, lambda: next(times), waited.append
+    )
+    made.start()
+    made.join(5)
+    assert not made.is_alive()
+    assert waited == [STARTED + timedelta(seconds=30), STARTED + timedelta(seconds=61)]
+    assert stored == [STARTED + timedelta(seconds=62)]
+
+
+def test_a_recorder_whose_waiting_raises_still_stores_the_record(capsys) -> None:
+    asked = iter([False, True])
+    stored: list[datetime] = []
+
+    def waiting(at: datetime) -> None:
+        raise OSError("the channel is gone")
+
+    made = restarts.recorder(
+        lambda wait: next(asked), lambda: False, stored.append, lambda: STARTED, waiting
+    )
+    made.start()
+    made.join(5)
+    assert stored == [STARTED]
+    assert "the wait's alarm on this start failed: OSError" in capsys.readouterr().err

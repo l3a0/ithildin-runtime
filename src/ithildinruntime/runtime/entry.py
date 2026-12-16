@@ -586,6 +586,9 @@ def run_execution(
     stores its record once its loop serves the kill switch, timed from
     `started`, the unit's own start where the unit handed one in, or else from
     this call.
+    It raises `EXECUTION_SLOW_START` once, where `runtime.restarts.slow_start`
+    finds the start too slow, as soon as its wait to serve passes the bound or as
+    it stores its record, whether or not the store took the record.
     """
     made: list[ExecutionWorker] = []
     counts = runner is not None and checks_restarts(worker.mode, runner)
@@ -603,6 +606,18 @@ def run_execution(
             return
         reason = halted.get(run_id)
         timed_from = started_at
+        instance = instance_of(runner)
+        scope = f"execution@{worker.deployment}" + (f"/{instance}" if instance else "")
+        # Whether this start already raised its slow start's alarm, so it raises it once.
+        raised: list[bool] = []
+
+        def slow(at: datetime, served: bool) -> None:
+            took = slow_start(timed_from, at)
+            if took is None or raised:
+                return
+            raised.append(True)
+            words = slow_words(scope, runner, took, unit_time, served=served)
+            worker.alerts.alarm(EXECUTION_SLOW_START(words, scope=scope))
 
         def store(at: datetime) -> None:
             record_start(
@@ -615,15 +630,16 @@ def run_execution(
                 unit_time=unit_time,
                 serving_at=at,
             )
-            # The page goes whether or not the store took the record, which is only a measurement.
-            took = slow_start(timed_from, at)
-            if took is not None:
-                instance = instance_of(runner)
-                scope = f"execution@{worker.deployment}" + (f"/{instance}" if instance else "")
-                words = slow_words(scope, runner, took, unit_time)
-                worker.alerts.alarm(EXECUTION_SLOW_START(words, scope=scope))
+            # The alarm goes whether or not the store took the record, which is only a measurement.
+            slow(at, served=True)
 
-        recorder(loop.wait_started, worker.stop.is_set, store, worker.timer.now).start()
+        recorder(
+            loop.wait_started,
+            worker.stop.is_set,
+            store,
+            worker.timer.now,
+            lambda at: slow(at, served=False),
+        ).start()
 
     def wait() -> None:
         if measured and servers is not None:

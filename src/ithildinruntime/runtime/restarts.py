@@ -51,10 +51,12 @@ written limit asks that execution's maximum restart delay plus that time sit
 below `core.CANCEL_LIMIT`, the 2 minutes a pull of the kill switch has to get
 its cancels done. So `slow_start` finds a start whose time plus
 `EXECUTION_MAX_DELAY` passes `SLOW_BOUND`, 75% of that limit, and the start
-pages under `EXECUTION_SLOW_START`, naming the instance and the seconds, as it
-stores its record. A start that never serves the kill switch stores no record
-and so pages nothing here. Its unit's restart pages instead, and a pull it
-leaves unserved pages through monitoring's deadline.
+raises `EXECUTION_SLOW_START` once: as soon as its wait to serve passes the
+bound, while it still waits, or as it stores its record. The alarm's reason, in
+the host's journal, names the instance and the seconds. A start that hangs
+after building its loop and never serves the kill switch stores no record, and
+still raises the alarm once its wait passes the bound. One that hangs before
+its loop is built starts no recorder, so raises nothing here.
 """
 
 from __future__ import annotations
@@ -255,10 +257,12 @@ def slow_words(
     took: timedelta,
     unit_time: bool,
     *,
+    served: bool = True,
     max_delay: int = EXECUTION_MAX_DELAY,
 ) -> str:
     """The alarm that a start was so slow to serve the kill switch a pull's cancels may be late.
 
+    `served` says whether the start served it after `took`, or still waits.
     It names the instance and the seconds, and no order or position.
     """
     instance = instance_of(runner)
@@ -272,8 +276,13 @@ def slow_words(
         "longer still"
     )
     lines = f"`journalctl -u {unit}`" if unit else "`journalctl -u 'ithildin-execution@*'`"
+    did = (
+        f"took {seconds:.0f} seconds from {since} to serving the kill switch"
+        if served
+        else f"has not served the kill switch {seconds:.0f} seconds after {since}"
+    )
     return (
-        f"{scope}: {named} took {seconds:.0f} seconds from {since} to serving the kill switch. "
+        f"{scope}: {named} {did}. "
         f"With execution's longest restart delay of {max_delay} seconds that is "
         f"{seconds + max_delay:.0f} seconds, past {SLOW_BOUND.total_seconds():.0f}, 75% of the "
         f"{CANCEL_LIMIT.total_seconds():.0f} seconds a pull of the kill switch has to get its "
@@ -287,17 +296,29 @@ def recorder(
     ending: Callable[[], bool],
     store: Callable[[datetime], object],
     now: Callable[[], datetime],
+    waiting: Callable[[datetime], object] | None = None,
 ) -> threading.Thread:
     """A thread that stores the start's record once `started` says the loop serves the switch.
 
     `started` is the loop's `wait_started`, asked each second, and `ending` says
-    the process is ending, which stores nothing.
+    the process is ending, which stores nothing. `waiting`, where given, is
+    handed the time after each second the loop does not yet serve, so a start
+    that hangs can raise its alarm before it serves or without serving. An
+    error in it is written to standard error and stops neither the wait nor the
+    record.
     """
 
     def wait() -> None:
         while not started(1.0):
             if ending():
                 return
+            if waiting is not None:
+                try:
+                    waiting(now())
+                except Exception as error:  # noqa: BLE001 - an alarm's error loses no record
+                    sys.stderr.write(
+                        f"execution: the wait's alarm on this start failed: {error_name(error)}\n"
+                    )
         store(now())
 
     return threading.Thread(target=wait, name="execution-start-record", daemon=True)
