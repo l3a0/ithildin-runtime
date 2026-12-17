@@ -80,8 +80,7 @@ module "bucket" {
   name = "ithildin-runtime-shadow"
 
   # Environment rule 5: that environment's own runtime, deploy, promotion and apply roles,
-  # and the owner's. The apply role holds only the reads of the window between sessions: a
-  # list of its own runs' plan and stop keys, and a read of each run's plan.
+  # and the owner's. The apply role holds no grant on the bucket.
   allowed_principal_arns = concat(
     local.runtime_roles,
     [local.vm_role, local.deploy_role, local.apply_role, local.owner_role],

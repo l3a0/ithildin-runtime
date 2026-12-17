@@ -179,7 +179,7 @@ def test_a_dispatch_runs_the_job_unless_it_says_false(tmp_path: Path) -> None:
     # The owner's dispatch names nothing, or takes the default, and runs the job.
     assert run_step(tmp_path, "workflow_dispatch", "", only) == "true"
     assert run_step(tmp_path, "workflow_dispatch", "", only, paper_vm="true") == "true"
-    # infra/ci/apply_retry.py says false where paper's VM job does not wait for the window.
+    # A dispatch for another root says false, and leaves paper's VM alone.
     assert run_step(tmp_path, "workflow_dispatch", "", only, paper_vm="false") == "false"
     # A push reads the diff, whatever the input says.
     assert run_step(tmp_path, "push", only, only, paper_vm="true") == "false"

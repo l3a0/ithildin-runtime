@@ -39,29 +39,11 @@ on:
       - ".github/workflows/infra.yml"
   pull_request:
   # Re-applies main's configuration with no code change, after a lock is cleared or a
-  # bootstrap apply, or for infra/ci/apply_retry.py once an apply waited for the window. The
-  # apply job runs only on main, and the apply role trusts this file on main in the test
-  # environment, whatever the event.
+  # bootstrap apply. The apply job runs only on main, and the apply role trusts this file on
+  # main in the test environment, whatever the event.
   workflow_dispatch:
     inputs:
-      # The owner's override of the window between sessions, which only paper's VM job
-      # checks, given as its reason. infra/ci/apply_window.py refuses it from any actor but
-      # the repository's owner, and prints the reason in the run's log.
-      window_override:
-        description: "Override the window between sessions for paper's VM, for this reason: the owner's alone, never an agent's, one printable line with no :: or %, naming no account or figure, since the log is public"
-        required: false
-        type: string
-        default: ""
-      # With the bound written, an override alone lifts nothing. A next start within the bound,
-      # or a session that is open or whose state cannot be read, refuses unless the owner also
-      # ticks this, for an incident's apply that must run during a session.
-      window_during_session:
-        description: "With an override, also apply during a session, within the bound before the next start, or while either cannot be ruled out, for an incident. Only paper's VM job reads it"
-        required: false
-        type: boolean
-        default: false
-      # Whether a dispatched run runs paper's VM job. infra/ci/apply_retry.py passes false
-      # where paper's VM job does not wait, so its run leaves paper's VM alone.
+      # Whether a dispatched run runs paper's VM job. False leaves paper's VM alone.
       paper_vm:
         description: "Run paper's VM job"
         required: false
@@ -202,10 +184,9 @@ jobs:
       # re-run or a dispatch can also start after a later merge. Either would put back an
       # older test. So, before it assumes the apply role, every run reads main's head from
       # GitHub and applies only where its commit holds the same files as that head on the
-      # paths a push run watches and in the session table the window check of paper's VM
-      # reads. Those are the paths shadow's and paper's jobs compare, so one merge refuses or
-      # passes all three alike. A later merge that changed none of them starts no run, and this one
-      # applies what it would. A merge that lands after this read is applied by its own run,
+      # paths a push run watches. Those are the paths shadow's and paper's jobs compare, so one
+      # merge refuses or passes all three alike. A later merge that changed none of them starts
+      # no run, and this one applies what it would. A merge that lands after this read is applied by its own run,
       # which queues behind this one.
       - name: Refuse a re-run that is not main's head
         env:
@@ -226,13 +207,10 @@ jobs:
               echo "::error::main's head could not be fetched, so this run applies nothing to test. Re-run it once GitHub answers."
               exit 1
             }
-            # The paths of on.push.paths above, so a merge that starts no run passes here,
-            # and the session table the window checks read, which no push run watches.
-            # sessions.py takes only the Halt exception from halt.py, so halt.py is left out.
+            # The paths of on.push.paths above, so a merge that starts no run passes here.
             if ! git diff --quiet "$COMMIT" "$head" -- infra host .ubuntu-version \
-              .github/workflows/infra.yml src/ithildinruntime/core/sessions.py \
-              src/ithildinruntime/core/sessions-xnys.csv ':(exclude,glob)infra/**/*.md'; then
-              echo "::error::main's head changed infrastructure or the session table since this run's commit, so it applies nothing to test. A newer push's run, where one started, applies it. Where that job failed, re-run it in the newest push's run that started an Infra run, and where no such run is newer than this one, or that re-run refuses too, dispatch one with gh workflow run infra.yml --ref main -f paper_vm=false, leaving out -f paper_vm=false where paper's VM job failed in that run too."
+              .github/workflows/infra.yml ':(exclude,glob)infra/**/*.md'; then
+              echo "::error::main's head changed infrastructure since this run's commit, so it applies nothing to test. A newer push's run, where one started, applies it. Where that job failed, re-run it in the newest push's run that started an Infra run, and where no such run is newer than this one, or that re-run refuses too, dispatch one with gh workflow run infra.yml --ref main -f paper_vm=false, leaving out -f paper_vm=false where paper's VM job failed in that run too."
               exit 1
             fi
           fi
@@ -323,9 +301,9 @@ jobs:
       # re-run or a dispatch can also start after a later merge. Either would put back an
       # older shadow. So, before it assumes the apply role, every run reads main's head from GitHub
       # and applies only where its commit holds the same files as that head on the paths a
-      # push run watches and in the session table the window checks read. A later merge
-      # that changed none of them starts no run, and this one applies what it would. A merge that lands after this read is applied by its own
-      # run, which queues behind this one.
+      # push run watches. A later merge that changed none of them starts no run, and this one
+      # applies what it would. A merge that lands after this read is applied by its own run,
+      # which queues behind this one.
       - name: Refuse a re-run that is not main's head
         env:
           COMMIT: ${{ github.sha }}
@@ -346,13 +324,10 @@ jobs:
               echo "::error::main's head could not be fetched, so this run applies nothing to shadow. Re-run it once GitHub answers."
               exit 1
             }
-            # The paths of on.push.paths above, so a merge that starts no run passes here,
-            # and the session table the window checks read, which no push run watches.
-            # sessions.py takes only the Halt exception from halt.py, so halt.py is left out.
+            # The paths of on.push.paths above, so a merge that starts no run passes here.
             if ! git diff --quiet "$COMMIT" "$head" -- infra host .ubuntu-version \
-              .github/workflows/infra.yml src/ithildinruntime/core/sessions.py \
-              src/ithildinruntime/core/sessions-xnys.csv ':(exclude,glob)infra/**/*.md'; then
-              echo "::error::main's head changed infrastructure or the session table since this run's commit, so it applies nothing to shadow. A newer push's run, where one started, applies it. Where that job failed, re-run it in the newest push's run that started an Infra run, and where no such run is newer than this one, or that re-run refuses too, dispatch one with gh workflow run infra.yml --ref main -f paper_vm=false, leaving out -f paper_vm=false where paper's VM job failed in that run too."
+              .github/workflows/infra.yml ':(exclude,glob)infra/**/*.md'; then
+              echo "::error::main's head changed infrastructure since this run's commit, so it applies nothing to shadow. A newer push's run, where one started, applies it. Where that job failed, re-run it in the newest push's run that started an Infra run, and where no such run is newer than this one, or that re-run refuses too, dispatch one with gh workflow run infra.yml --ref main -f paper_vm=false, leaving out -f paper_vm=false where paper's VM job failed in that run too."
               exit 1
             fi
           fi
@@ -575,9 +550,9 @@ jobs:
       # re-run or a dispatch can also start after a later merge. Either would put back an
       # older paper. So, before it assumes the apply role, every run reads main's head from GitHub
       # and applies only where its commit holds the same files as that head on the paths a
-      # push run watches and in the session table the window checks read. A later merge
-      # that changed none of them starts no run, and this one applies what it would. A merge that lands after this read is applied by its own
-      # run, which queues behind this one.
+      # push run watches. A later merge that changed none of them starts no run, and this one
+      # applies what it would. A merge that lands after this read is applied by its own run,
+      # which queues behind this one.
       - name: Refuse a re-run that is not main's head
         env:
           COMMIT: ${{ github.sha }}
@@ -597,13 +572,10 @@ jobs:
               echo "::error::main's head could not be fetched, so this run applies nothing to paper. Re-run it once GitHub answers."
               exit 1
             }
-            # The paths of on.push.paths above, so a merge that starts no run passes here,
-            # and the session table the window checks read, which no push run watches.
-            # sessions.py takes only the Halt exception from halt.py, so halt.py is left out.
+            # The paths of on.push.paths above, so a merge that starts no run passes here.
             if ! git diff --quiet "$COMMIT" "$head" -- infra host .ubuntu-version \
-              .github/workflows/infra.yml src/ithildinruntime/core/sessions.py \
-              src/ithildinruntime/core/sessions-xnys.csv ':(exclude,glob)infra/**/*.md'; then
-              echo "::error::main's head changed infrastructure or the session table since this run's commit, so it applies nothing to paper. A newer push's run, where one started, applies it. Where that job failed, re-run it in the newest push's run that started an Infra run, and where no such run is newer than this one, or that re-run refuses too, dispatch one with gh workflow run infra.yml --ref main -f paper_vm=false, leaving out -f paper_vm=false where paper's VM job failed in that run too."
+              .github/workflows/infra.yml ':(exclude,glob)infra/**/*.md'; then
+              echo "::error::main's head changed infrastructure since this run's commit, so it applies nothing to paper. A newer push's run, where one started, applies it. Where that job failed, re-run it in the newest push's run that started an Infra run, and where no such run is newer than this one, or that re-run refuses too, dispatch one with gh workflow run infra.yml --ref main -f paper_vm=false, leaving out -f paper_vm=false where paper's VM job failed in that run too."
               exit 1
             fi
           fi
@@ -822,44 +794,10 @@ jobs:
           tofu -chdir=infra/paper/vm show -json "$RUNNER_TEMP/paper-vm.tfplan" \
             | python3 infra/ci/refuse_store_changes.py
 
-      # A plan that touches execution, its roles, its queue, the host or the stores waits
-      # for the window between sessions, checked here and again just before the apply.
-      - name: Check the window between sessions
-        id: window
-        env:
-          OVERRIDE: ${{ inputs.window_override }}
-          DURING: ${{ inputs.window_during_session }}
-          ACTOR: ${{ github.triggering_actor }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          set -- --environment paper
-          if [ -n "$OVERRIDE" ]; then
-            set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"
-            if [ "$DURING" = true ]; then
-              set -- "$@" --during-session
-            fi
-          fi
-          # Exit 75 is a wait only where the plan was shown in full. A failed show fails the
-          # step whatever the check said.
-          set +e
-          tofu -chdir=infra/paper/vm show -json "$RUNNER_TEMP/paper-vm.tfplan" \
-            | python3 infra/ci/apply_window.py "$@"
-          shown="${PIPESTATUS[0]}" code="${PIPESTATUS[1]}"
-          set -e
-          if [ "$shown" != 0 ] && { [ "$code" = 0 ] || [ "$code" = 75 ]; }; then
-            code=1
-          fi
-          if [ "$code" = 75 ]; then
-            echo "wait=true" >> "$GITHUB_OUTPUT"
-            code=0
-          fi
-          exit "$code"
-
       # Read from the saved plan before the apply, so a refresh starts only for the template
       # version this apply makes, never for the newest version a rolled-back refresh left.
       - name: Read what the plan does to the VM
         id: vm
-        if: steps.window.outputs.wait != 'true'
         run: |
           # A command substitution keeps pipefail, so a failed show or a refused plan fails
           # the step rather than reading as no change.
@@ -870,42 +808,7 @@ jobs:
           echo "before=$before" >> "$GITHUB_OUTPUT"
           echo "The VM's rollout: $rollout" >> "$GITHUB_STEP_SUMMARY"
 
-      # The last step before the apply, so a session that opened since the first check
-      # stops it.
-      - name: Check the window between sessions again
-        id: window_again
-        if: steps.window.outputs.wait != 'true'
-        env:
-          OVERRIDE: ${{ inputs.window_override }}
-          DURING: ${{ inputs.window_during_session }}
-          ACTOR: ${{ github.triggering_actor }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          set -- --environment paper
-          if [ -n "$OVERRIDE" ]; then
-            set -- "$@" --override "$OVERRIDE" --actor "$ACTOR" --owner "$OWNER"
-            if [ "$DURING" = true ]; then
-              set -- "$@" --during-session
-            fi
-          fi
-          # Exit 75 is a wait only where the plan was shown in full. A failed show fails the
-          # step whatever the check said.
-          set +e
-          tofu -chdir=infra/paper/vm show -json "$RUNNER_TEMP/paper-vm.tfplan" \
-            | python3 infra/ci/apply_window.py "$@"
-          shown="${PIPESTATUS[0]}" code="${PIPESTATUS[1]}"
-          set -e
-          if [ "$shown" != 0 ] && { [ "$code" = 0 ] || [ "$code" = 75 ]; }; then
-            code=1
-          fi
-          if [ "$code" = 75 ]; then
-            echo "wait=true" >> "$GITHUB_OUTPUT"
-            code=0
-          fi
-          exit "$code"
-
       - name: Apply
-        if: steps.window.outputs.wait != 'true' && steps.window_again.outputs.wait != 'true'
         run: |
           tofu -chdir=infra/paper/vm apply -input=false -lock-timeout=5m \
             "$RUNNER_TEMP/paper-vm.tfplan" > /dev/null
@@ -918,7 +821,6 @@ jobs:
       # credentials renewed just before it. The first leg stops after LEG seconds and hands
       # the rest of the wait to `Finish rolling the VM out`.
       - name: Renew the credentials for the rollout
-        if: steps.window.outputs.wait != 'true' && steps.window_again.outputs.wait != 'true'
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_PAPER_VM_CHANGE_ROLE_ARN }}
@@ -927,7 +829,6 @@ jobs:
 
       - name: Roll the VM out
         id: roll
-        if: steps.window.outputs.wait != 'true' && steps.window_again.outputs.wait != 'true'
         env:
           ROLLOUT: ${{ steps.vm.outputs.rollout }}
           BEFORE: ${{ steps.vm.outputs.before }}
@@ -1001,15 +902,3 @@ jobs:
             python3 infra/ci/vm_rollout.py wait-refresh --group "$GROUP" --refresh-id "$REFRESH" \
               --version "$VERSION" --limit "$LIMIT" --waited "$WAITED"
           fi
-
-      # A window check that found a session open or the next start within the bound, on what it
-      # read, left the job to change nothing. The job passes, and infra/ci/apply_retry.py runs
-      # it again in the next window, as docs/architecture/07-deployment.md's "What a refused
-      # apply does" says. scripts/wait_for_checks.py, scripts/promote_paper.py and
-      # infra/ci/apply_retry.py read a job that ran this step as one that applied nothing, so
-      # its name changes only with theirs.
-      - name: Wait for the next window
-        if: steps.window.outputs.wait == 'true' || steps.window_again.outputs.wait == 'true'
-        run: |
-          echo "::notice::this job applied nothing, and runs again in the next window between sessions"
-          echo "The apply waits for the next window between sessions, and changed nothing." >> "$GITHUB_STEP_SUMMARY"

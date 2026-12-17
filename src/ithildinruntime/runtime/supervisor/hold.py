@@ -165,9 +165,10 @@ _FIRINGS = 100
 # How many unplanned replacements of the VM one session takes before the supervisor holds every
 # strategy. The metric that sets it is how many replacements in one session that no deploy
 # explains are acceptable before a person must look. Shadow's group showed none mid-session at
-# 2026-12-15, and paper and live refresh only outside a session, so one is already rare and a
-# second is a fault that keeps recurring. The price is that two unrelated faults in one session
-# hold the strategies until a person clears them.
+# 2026-12-15, so one is already rare and a second is a fault that keeps recurring. A refresh
+# whose cause the provisioning step read never counts, and one whose cause it could not read
+# does. The price is that two unrelated faults in one session hold the strategies until a person
+# clears them.
 UNPLANNED_LIMIT = 1
 # An EC2 instance id, as the provisioning step writes it.
 _INSTANCE = re.compile(r"i-[0-9a-f]{8,17}")

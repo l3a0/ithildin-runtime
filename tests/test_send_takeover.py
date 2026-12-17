@@ -1406,21 +1406,29 @@ def test_the_line_that_shows_a_sends_end_is_the_one_status_prints_for_it() -> No
     made.send_stage()
     later = close_of(after(FULL))
     made.ready(later, PAIR)
-    said: list[str] = []
-    read = SimpleNamespace(
-        _results={}, say=said.append, get=lambda k, _: made.store.blobs[k], stored=lambda *_: None
-    )
     account = SimpleNamespace(deployment=DEPLOYMENT, name=ACCOUNT)
-    keys = [k for k in made.store.blobs if k.startswith("runs/")]
-    run = result_key(DEPLOYMENT, made.run, later, SEND_STAGE).split("/")[2]
-    for each in sorted({made.run, run, *(k.split("/")[2] for k in keys)}):
-        of_run = [k for k in keys if k.split("/")[2] == each]
-        _run(read, account, each, of_run, made.clock.at)  # type: ignore[arg-type]
+
+    def status() -> list[str]:
+        said: list[str] = []
+        blobs = made.store.blobs
+        read = SimpleNamespace(
+            _results={}, say=said.append, get=lambda k, _: blobs[k], stored=lambda *_: None
+        )
+        runs: dict[str, list[str]] = {}
+        for key in blobs:
+            if key.startswith("runs/"):
+                runs.setdefault(key.split("/")[2], []).append(key)
+        for run, keys in sorted(runs.items()):
+            _run(read, account, run, keys, made.clock.at)  # type: ignore[arg-type]
+        return said
+
     (named,) = re.findall("`(stage [^`]+)`", SEND_ENDS)
     newest = f"decision {later:%Y%m%dT%H%M%SZ}"
-    assert any(newest in line for line in said)
-    assert any(named in line for line in said)
+    said = status()
+    assert any(newest in line for line in said) and any(named in line for line in said)
     assert not any(named in line and newest in line for line in said)
+    made.send_stage()
+    assert any(named in line and newest in line for line in status())
 
 
 def test_a_switch_that_cannot_be_read_has_a_person_pull_it_before_any_cancel(

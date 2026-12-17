@@ -172,6 +172,7 @@ def every_key(environment: str) -> list[str]:
             f"leases/accounts/{account}.json",
             "release/pin.json",
             f"release/deploys/{SHA}.json",
+            f"release/blocked/sha256:{SHA}.json",
             "drills/d.json",
             f"heartbeats/{environment}/supervisor/h.json",
         )

@@ -376,31 +376,6 @@ def test_a_failed_apply_stops_the_deploy(capsys) -> None:
     assert not stand.written
 
 
-def test_an_apply_that_waits_for_the_window_stops_the_deploy(capsys) -> None:
-    # It passed at its `Wait for the next window` step and applied nothing, so shadow keeps
-    # its earlier pin.
-    stand = Stand()
-    stand.files = [{"filename": "infra/shadow/main.tf"}]
-    waited = _apply()
-    waited[0]["steps"] = [
-        {"name": "Apply", "conclusion": "skipped"},
-        {"name": "Wait for the next window", "conclusion": "success"},
-    ]
-    _refuse(
-        stand,
-        "infra.yml's tofu apply (shadow) job for this push did not pass",
-        capsys,
-        read_apply=lambda r, c: waited,
-    )
-    assert not stand.written
-    # The same step skipped, as every job that applied shows it, changes nothing.
-    waited[0]["steps"][1]["conclusion"] = "skipped"
-    applied = Stand()
-    applied.files = stand.files
-    assert _deploy(applied, read_apply=lambda r, c: waited) == 0
-    assert keys.release_pin_key() in applied.written
-
-
 def _wait_for_apply(monkeypatch, stand: Stand, read_apply) -> int:
     monkeypatch.setenv("RUN", "46728311370-1")
     return _script().main(

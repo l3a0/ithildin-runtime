@@ -26,9 +26,7 @@ makes, and step 7's reads of GitHub and `git`. It takes these in this order.
 5. **The attestation names `sign.yml` on `main`, built from that commit.**
 6. **The commit's apply to paper passed**, where the commit changes a file that starts
    infra.yml's push run, read once with scripts/deploy_shadow.py's `starts_the_apply` and
-   scripts/wait_for_checks.py's rules. An apply still running waits for a later slot, and
-   so does one that waits for the next window between sessions, which
-   infra/ci/apply_retry.py runs again in that window. Paper's
+   scripts/wait_for_checks.py's rules. An apply still running waits for a later slot. Paper's
    session-start check refuses a release whose routes need a rule paper lacks.
 7. **Paper's VM runs the host files the digest's commit holds**, on every digest, whether or
    not its commit started an infra.yml run. It finds the commit V of the newest
@@ -41,9 +39,9 @@ makes, and step 7's reads of GitHub and `git`. It takes these in this order.
    flight, and otherwise refuses and pages, naming V and the newest attempt that waits on a
    protection rule of the `paper-vm` environment or failed before its `Apply` step.
    `paper-vm` names no reviewer and no wait timer, so such a wait means someone added one.
-   An attempt that waits for the next window between sessions changed nothing, so it is
-   passed over, and the run waits for it as for an attempt in flight, since
-   infra/ci/apply_retry.py runs it again in that window.
+   A passed attempt whose `Apply` step was skipped changed nothing, so it is passed over and
+   never names V. A run from when this apply waited for a window between
+   sessions can hold such an attempt.
    An attempt newer than V that failed after its `Apply` step started refuses, since the
    host files are then unknown.
 8. **Neither shadow's bucket nor paper's blocks the digest, and no pause on promotion stands
@@ -272,6 +270,20 @@ def _apply_started(job: Mapping) -> bool:
     return not (step.get("status") == "completed" and step.get("conclusion") == "skipped")
 
 
+def _passed_apply(job: Mapping) -> str | None:
+    """What a passed attempt's one finished `Apply` step concluded, or `None` where none is listed.
+
+    `success` changed the VM, and `skipped` applied nothing. GitHub gives an unfinished step no
+    conclusion, so it reads as `None` too.
+    """
+    steps = job.get("steps")
+    listed = steps if isinstance(steps, list) else []
+    named = [s for s in listed if isinstance(s, Mapping) and s.get("name") == APPLY_STEP]
+    if len(named) != 1:
+        return None
+    return named[0].get("conclusion")
+
+
 def _jobs(read: Callable[[str], Mapping], repo: str, ran: object) -> list:
     """Every job of every attempt of one run, a page at a time until GitHub's count is reached.
 
@@ -381,13 +393,15 @@ def vm_build(read: Callable[[str], Mapping], repo: str) -> VmBuild:
                     met = met or waiting
                 elif status != "completed":
                     raise Refused(Reason.READ_FAILED, f"{where} has a status the step cannot read")
-                elif conclusion == "success" and wait_for_checks.deferred(job):
-                    # It changed nothing, and infra/ci/apply_retry.py runs it again in the next
-                    # window, so the step waits for it as for an attempt in flight.
-                    in_flight = in_flight or (
-                        f"{where}, which waits for the next window between sessions,"
-                    )
+                elif conclusion == "success" and _passed_apply(job) == "skipped":
+                    # It passed and applied nothing, so it never says what the VM runs.
+                    continue
                 elif conclusion == "success":
+                    if _passed_apply(job) != "success":
+                        raise Refused(
+                            Reason.READ_FAILED,
+                            f"{where} passed and does not say whether its {APPLY_STEP} step ran",
+                        )
                     commit = run.get("head_sha")
                     if not isinstance(commit, str) or not COMMIT_ID.fullmatch(commit):
                         raise Refused(Reason.READ_FAILED, f"GitHub gave run {ran} no commit")
@@ -519,13 +533,6 @@ class Promote:
                 Reason.CHECK_FAILED, f"GitHub named no single {APPLY_WORKFLOW} run for the push"
             ) from None
         named = " and ".join(APPLY_JOBS)
-        if jobs is not None and any(
-            job.get("name") in APPLY_JOBS and wait_for_checks.deferred(job) for job in jobs
-        ):
-            raise NotYet(
-                f"{APPLY_WORKFLOW}'s {named} job for the push waits for the next window "
-                "between sessions"
-            )
         state = "wait" if jobs is None else wait_for_checks.verdict(jobs, list(APPLY_JOBS))[0]
         if state == "wait":
             raise NotYet(f"{APPLY_WORKFLOW}'s {named} job for the push has not finished")

@@ -14,7 +14,7 @@ rule 6, "GitHub's tokens reach a role only from one workflow file on `main`", an
    to this file, which a review reads beside 07-deployment.md's table of who holds what.
 3. Such a job runs only on a push or a manual dispatch on `main`: its workflow runs on a
    push to `main` alone, or the job's `if` is one of `MAIN_CONDITIONS`, word for word. A
-   workflow `SCHEDULED` names, the promotion job's, the drift check's and the apply retry's,
+   workflow `SCHEDULED` names, the promotion job's and the drift check's,
    runs on its schedule or a dispatch instead, and its job's `if` is `SCHEDULE_CONDITION`,
    word for word.
 4. A workflow with such a job runs on nothing but `WRITER_TRIGGERS`, and a push there is
@@ -78,9 +78,9 @@ MAIN_CONDITIONS = {
 # and the condition says so for a reader. A branch's dispatch runs the branch's own copy of the
 # file, which can drop the condition, so what keeps it out is the environment's rule that
 # admits main alone and the role's trust, which names the file on main.
-# 07-deployment.md's environment rule 6 adds the promotion job, the drift check's three
-# jobs and the apply retry to these lists.
-SCHEDULED = {"promote.yml", "drift.yml", "apply-retry.yml"}
+# 07-deployment.md's environment rule 6 adds the promotion job and the drift check's three
+# jobs to these lists.
+SCHEDULED = {"promote.yml", "drift.yml"}
 SCHEDULE_CONDITION = (
     "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')"
     " && github.ref == 'refs/heads/main'"
@@ -100,8 +100,8 @@ WRITERS: dict[tuple[str, str], tuple[frozenset[str], str | None]] = {
     ("infra.yml", "apply"): (frozenset({"id-token"}), "test"),
     ("infra.yml", "apply-shadow"): (frozenset({"id-token"}), "shadow"),
     ("infra.yml", "apply-paper"): (frozenset({"id-token"}), "paper"),
-    # Paper's VM change role trusts infra.yml on main in the paper-vm environment, whose one
-    # required reviewer is the owner.
+    # Paper's VM change role trusts infra.yml on main in the paper-vm environment, which
+    # admits main alone and names no reviewer.
     ("infra.yml", "apply-paper-vm"): (frozenset({"id-token"}), "paper-vm"),
     # The promotion role trusts promote.yml on main in the paper-promotion environment.
     ("promote.yml", "promote"): (frozenset({"id-token"}), "paper-promotion"),
@@ -110,9 +110,6 @@ WRITERS: dict[tuple[str, str], tuple[frozenset[str], str | None]] = {
     ("drift.yml", "drift-test"): (frozenset({"id-token"}), "test-drift"),
     ("drift.yml", "drift-shadow"): (frozenset({"id-token"}), "shadow-drift"),
     ("drift.yml", "drift-paper"): (frozenset({"id-token"}), "paper-drift"),
-    # The apply retry re-runs an infra.yml apply job that waited for the window, or dispatches
-    # infra.yml from main, and holds no AWS credential.
-    ("apply-retry.yml", "retry"): (frozenset({"actions"}), None),
     # Pages trusts the token, through the github-pages environment, which admits main
     # alone. EXCEPTIONS says why the board's triggers are allowed.
     ("board.yml", "board"): (frozenset({"pages", "id-token"}), None),

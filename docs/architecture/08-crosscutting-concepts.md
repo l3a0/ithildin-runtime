@@ -278,7 +278,7 @@ Six writers can append.
 2. The supervisor, when it clears a lease or takes one over, when it journals as lost a capture whose worker's process died holding it, as [A write S3 refuses or does not answer](../design.md#rule-1-a-write-s3-refuses-or-does-not-answer) says, and when it journals a stop that left no clean-shutdown record as a `pause`.
 3. Monitoring.
 4. Execution.
-5. In a VM image rollback the owner overrides for an emergency, the rollback's credential, for the journal entry of the kill switch pull that rollback makes.
+5. On live, in a VM image rollback the owner overrides for an emergency, the rollback's credential, for the journal entry of the kill switch pull that rollback makes.
 6. In a live drill the owner approved, the approved drill role, for the journal entries of its own kill switch pull and its own clear.
 
 Only execution, monitoring, the supervisor and the `ithildin` tool may import the `journal` package, so the rollback's credential and the approved drill role may write their entries only by running one of them. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) settles which, and how the drill's pull carries its run id and its clear stays bound to the tag of its own pull, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) requires.

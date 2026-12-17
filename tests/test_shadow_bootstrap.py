@@ -245,13 +245,17 @@ ROWS = [
     ("monitoring", "s3:PutObject", obj(keys.page_claim_key(DEPLOYMENT, RUN, "late")), True),
     ("supervisor", "s3:GetObject", obj(keys.page_claim_key(DEPLOYMENT, RUN, "late")), False),
     ("monitoring", "s3:PutObject", obj(keys.load_claim_key("decisions", "near")), True),
-    # The apply role reads each run's plan for the window between sessions, and nothing
-    # else a run holds, its stop included, whose existence it learns by listing its name.
-    ("apply", "s3:GetObject", obj(keys.plan_key(DEPLOYMENT, RUN)), True),
+    # The apply role reads nothing a run holds.
+    ("apply", "s3:GetObject", obj(keys.plan_key(DEPLOYMENT, RUN)), False),
     ("apply", "s3:GetObject", obj(keys.run_stop_key(DEPLOYMENT, RUN)), False),
     ("apply", "s3:GetObject", stage("execution/recover", "account"), False),
     ("apply", "s3:GetObject", obj(keys.journal_entry_key(ACCOUNT, 1)), False),
     ("apply", "s3:PutObject", obj(keys.plan_key(DEPLOYMENT, RUN)), False),
+    # Only the owner lifts a block on a digest.
+    *[
+        (role, "s3:DeleteObject", obj(keys.blocked_record_key(f"sha256:{SHA}")), False)
+        for role in EVERY_ROLE
+    ],
     # A run's own blobs are the supervisor's.
     ("supervisor", "s3:PutObject", obj(keys.plan_key(DEPLOYMENT, RUN)), True),
     ("supervisor", "s3:PutObject", obj(keys.run_stop_key(DEPLOYMENT, RUN)), True),
@@ -1042,25 +1046,15 @@ def _vm_change_rows() -> list[tuple[str, str, str, bool]]:
     """Shadow's apply rows, asked of paper's VM change role under paper's names.
 
     The VM change role holds the VM grants shadow's apply role holds in its managed policy,
-    and of its inline ones only the reads of the window between sessions, so a call shadow's
-    apply role makes through the managed policy alone or through those reads is one the VM
-    change role makes, and every other call is refused.
+    and none of its inline ones, so a call shadow's apply role makes through the managed
+    policy alone is one the VM change role makes, and every other call is refused.
     """
-    window = [
-        s
-        for s in _policy("apply")
-        if s["Sid"] in ("ListTheRunsForTheWindow", "ReadEachRunsPlanForTheWindow")
-    ]
     return [
         (
             "vm-change",
             action,
             as_paper(resource),
-            expected
-            and (
-                _managed_alone("apply", action, resource)
-                or any(_covers(w, action, resource) for w in window)
-            ),
+            expected and _managed_alone("apply", action, resource),
         )
         for role, action, resource, expected in ROWS
         if role == "apply"
@@ -1628,12 +1622,9 @@ def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
         for s in expected["vm"]["Statement"]
         if s["Effect"] == "Deny" and s["Sid"] not in ("RefusePassingRoles", "RefuseChangingTheVM")
     ]
-    # It also reads what the window between sessions needs, as the apply role does.
-    window = _papers(shadow["apply"])["Statement"][3:5]
-    assert [s["Sid"] for s in window] == ["ListTheRunsForTheWindow", "ReadEachRunsPlanForTheWindow"]
     expected["vm-change"] = {
         "Version": "2012-10-17",
-        "Statement": [*state, *window, passing, *common],
+        "Statement": [*state, passing, *common],
     }
     # Paper's apply role passes neither the VM's role nor the image build's, and carries
     # the refusal of VM changes.
@@ -2142,39 +2133,16 @@ def test_shadows_bucket_lets_the_promotion_role_read_exactly_what_its_policy_rea
     assert sorted(_list(INFRA / "bucket" / "main.tf", "promotion_reads")) == role
 
 
-def test_the_apply_and_vm_change_roles_list_only_their_own_runs_for_the_window() -> None:
-    # The list carries its prefix as a condition, so a role reads the names under its own
-    # deployment's runs and no other key's.
+def test_the_apply_and_vm_change_roles_hold_no_grant_on_the_environments_bucket() -> None:
     for role, folder, name in (
         ("apply", POLICIES, SHADOW.name),
         ("apply", PAPER_POLICIES, PAPER.name),
         ("vm-change", PAPER_POLICIES, PAPER.name),
     ):
-        lists = [s for s in _policy(role, folder) if s["Sid"] == "ListTheRunsForTheWindow"]
-        assert lists == [
-            {
-                "Sid": "ListTheRunsForTheWindow",
-                "Effect": "Allow",
-                "Action": ["s3:ListBucket"],
-                "Resource": [f"arn:aws:s3:::ithildin-runtime-{name}"],
-                "Condition": {
-                    "StringLike": {
-                        "s3:prefix": [
-                            f"runs/{name}/????-??-??/plan.json",
-                            f"runs/{name}/????-??-??/stop.json",
-                        ]
-                    }
-                },
-            }
-        ]
-        read = [s for s in _policy(role, folder) if s["Sid"] == "ReadEachRunsPlanForTheWindow"]
-        assert [s["Resource"] for s in read] == [
-            [f"arn:aws:s3:::ithildin-runtime-{name}/runs/{name}/????-??-??/plan.json"]
-        ]
-        plan = f"arn:aws:s3:::ithildin-runtime-{name}/{keys.plan_key(name, RUN)}"
-        stop = f"arn:aws:s3:::ithildin-runtime-{name}/{keys.run_stop_key(name, RUN)}"
-        assert allowed(role, "s3:GetObject", plan, folder=folder)
-        assert not allowed(role, "s3:GetObject", stop, even_if_conditional=True, folder=folder)
+        bucket = f"arn:aws:s3:::ithildin-runtime-{name}"
+        plan = f"{bucket}/{keys.plan_key(name, RUN)}"
+        for action, resource in (("s3:ListBucket", bucket), ("s3:GetObject", plan)):
+            assert not allowed(role, action, resource, even_if_conditional=True, folder=folder)
 
 
 # -- The restart switch, #651
@@ -2223,12 +2191,24 @@ def test_no_role_the_bootstrap_makes_flips_a_switch_and_two_read_them(
 ) -> None:
     """Only the owner, and the operator outside live once #481 gives it a principal, flip one."""
     switch = _switch(environment, component)
-    for action in ("ssm:PutParameter", "ssm:DeleteParameter", "ssm:LabelParameterVersion"):
+    for action in (
+        "ssm:PutParameter",
+        "ssm:DeleteParameter",
+        "ssm:DeleteParameters",
+        "ssm:LabelParameterVersion",
+        "ssm:UnlabelParameterVersion",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource",
+        "ssm:GetParameterHistory",
+    ):
         assert not allowed(role, action, switch, even_if_conditional=True, folder=folder), action
     # The host reads a container's switch at each start under the VM's role, and the
     # supervisor reads every one for its heartbeat. No other role reads one.
     reads = allowed(role, "ssm:GetParameters", switch, folder=folder)
     assert reads is (role in ("vm", "supervisor"))
+    # The drift check compares each switch with the code that made it.
+    one = allowed(role, "ssm:GetParameter", switch, folder=folder)
+    assert one is (role == "drift")
     # Neither reads another environment's switch, nor any other parameter by this grant.
     other = PAPER.name if environment == SHADOW.name else SHADOW.name
     assert not allowed(role, "ssm:GetParameters", _switch(other, component), folder=folder)

@@ -2159,9 +2159,17 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         or "pulls paper's kill switch" in line
         or "paper's switch first" in line
     ]
-    assert len(pulling) == 5
+    # A line that sends the reader to the section on a policy put in place during a session
+    # leaves the rule to that section, whose own pull names it.
+    inside = "(#a-policy-put-in-place-during-one-of-papers-sessions)"
+    pulling = [line for line in pulling if rule in line or inside not in line]
+    assert len(pulling) == 5, [line[:80] for line in pulling]
     for line in pulling:
         assert rule in line, line[:80]
+    change = guard[guard.index("#### A policy put in place during one of paper's sessions") :]
+    change = change[: change.index("\n#### ", 1)]
+    assert f"`--name policy-change`, {rule}" in change
+    assert guard.count(inside) == 5
     # A CLI login as the management account's root user is open only while no agent runs.
     assert (
         "is opened only while no agent session runs, and closed by `aws logout --profile <that "
@@ -2212,12 +2220,9 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     ):
         assert said in page, said
     bound = (
-        "Where that pull's line names the broker's console instead, cancel there and "
-        "leave the entry. Then pull again in the next session before its cancel "
-        "cutoff, and clear on that pull's line, as [Roll back a bad apply on paper]"
-        "(#roll-back-a-bad-apply-on-paper) says. Where that pull's line "
-        "says neither, as past the cancel cutoff on shadow, leave the entry, and "
-        "tell the owner what it says."
+        "Where the pull's line did not say so, that rule says when to pull again. Where the "
+        "second pull's line says neither, as past the cancel cutoff on shadow, leave the entry, "
+        "and tell the owner what it says."
     )
     assert page.count(bound) == 2, page.count(bound)
     # Drill step 3 reads back the same key, by the same profile, region and bucket, that it wrote.
@@ -2357,16 +2362,27 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
         "the broker's own console or by writing the switch by hand.\n"
         "2. Clear that name once the step ends, with [`ithildin switch clear`]"
         "(#ithildin-switch-clear---account-a---name-n---reason-why), then read `ithildin status "
-        "--account <a>` for what else stands. Where the clear says the switch stays pulled, it "
-        "stays pulled for the entries the line names, and those are not this step's to clear. "
-        "A pull made for a leg that may rest unhedged, such as `claim-wait`, `left-order` or "
-        "`halted-start`, is cleared only once the send of each decision already due has ended, "
-        "because a send still running goes on once the switch is clear and can leave its own "
-        "leg alone. Each has ended once `ithildin status`'s `stage execution/send` line names "
-        "the newest decision due, because each send waits for the one before it. The other "
-        "stages' lines do not show it, since those stages finish first. Where no line will "
-        "come, each has ended once no running instance can still make a send, as where the old "
-        "VM has ended and every instance on the new one came up halted.\n"
+        "--account <a>` for what else stands. Clear it only where the pull's line says execution's "
+        "cancels are done, or the journal holds `switch_done` naming the pull. Where the line "
+        "names the broker's console instead, cancel there what still rests, leave the entry, and "
+        "pull again under the same name in a session that is open and not yet at its [cancel "
+        "cutoff](architecture/06-runtime.md#the-cancel-cutoff), this one where it still is. That "
+        "pull's pass looks up each order cancelled at the console and settles it. Where the "
+        "clear says the switch stays pulled, it stays pulled for the entries the line names, and "
+        "those are not this step's to clear. "
+        "Where the step put a `broker-key` file on paper's account, pull again under the name "
+        "that stands, in an open session, once the drill passes, and clear it only on that "
+        "pull's line. The drill reads the key as every role but execution's, and execution "
+        "reads its key afresh for each pull and can cancel nothing without it. A pull made "
+        "during a session, under whatever name, is cleared only once the send of each decision "
+        "already due has ended, because a send still running goes on once the switch is clear "
+        "and can leave its own leg alone. Each has ended once `ithildin status`'s `stage "
+        "execution/send` line names the newest decision due, because a send starts once the one "
+        "before it has a stored result, and a stored result stops any order its decision has "
+        "left to send. The lines of the stages before the send do not show it, since those "
+        "finish first. Where no line will come, each has ended once no running instance can "
+        "still make a send, as where the old VM has ended and every instance on the new one "
+        "came up halted.\n"
         "3. Where a session that made a pull has ended, the owner clears its entry, or on shadow "
         "and paper the operator does. Only the owner clears `unnamed`.\n"
     )
@@ -2467,7 +2483,13 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
         promotes
     )
     # Each guard step pulls under a name of its own.
-    for name in ("policy-wrong-account", "policy-hold", "policy-put-back", "policy-detach"):
+    for name in (
+        "policy-wrong-account",
+        "policy-hold",
+        "policy-put-back",
+        "policy-detach",
+        "policy-change",
+    ):
         assert page.count(f"`--name {name}`") == 1, name
     # Detach step 1 clears only once execution's cancels for the pull that stands are done, and
     # the drill's step 5 waits a minute after a pull again before its second clear.
