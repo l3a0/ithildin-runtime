@@ -1064,6 +1064,7 @@ def test_the_restart_cap_drill_runs_once_no_decision_is_left_to_send() -> None:
     assert "once that decision's send result is stored" in section
     assert "1. **No decision is left to send.**" in section
     assert "2. **The run holds no halt yet,**" in section
+    assert "Three conditions hold." in section
     # The list of drills says no other drill acts on that decision or after it.
     (order,) = (
         line
@@ -1082,6 +1083,36 @@ def test_the_restart_cap_drill_runs_once_no_decision_is_left_to_send() -> None:
     # tests/test_supervisor.py pins.
     words = "clear each whose reason reads `<YYYY-MM-DD> ended uncleanly`, with the drill session's"
     assert words in section
+
+
+def test_the_restart_cap_drill_waits_until_every_restart_switch_reads_on() -> None:
+    # The supervisor's start in step 5 pages each switch that is not on, so the drill reads them
+    # first, in the words `ithildin status` prints for a beat whose switches are all on.
+    from datetime import UTC, datetime
+
+    from ithildinruntime.core import HEARTBEAT_FORMAT, Heartbeat, SwitchPosition
+    from ithildinruntime.runtime.ithildin.reads import _switches
+    from ithildinruntime.runtime.restart_switches import COMPONENTS
+    from ithildinruntime.runtime.supervisor import EXIT_ASKED
+    from ithildinruntime.runtime.units import RESTART_REFUSED
+
+    beat = Heartbeat(
+        format=HEARTBEAT_FORMAT,
+        writer="supervisor@boot",
+        at=datetime(2026, 10, 1, 19, 45, tzinfo=UTC),
+        restarts=tuple(SwitchPosition(name, "on") for name in COMPONENTS),
+    )
+    section = _restart_cap_drill()
+    line = f"`supervisor's last heartbeat: restart switches {_switches(beat)}`"
+    assert (
+        f"3. **Every restart switch reads on,** which `ithildin status` shows as {line}" in section
+    )
+    assert "(#turn-a-containers-restarts-off) first" in section
+    assert section.index(line) < section.index("sudo systemctl stop ithildin-supervisor.service")
+    # A person's stop ends on its own code, never the one a switch refuses a restart with, so the
+    # record step 3 reads is the same whatever the switch reads.
+    assert EXIT_ASKED != RESTART_REFUSED
+    assert f"the record's last exit ends `status {EXIT_ASKED}`" in section
 
 
 def test_the_restart_cap_row_names_shadow_and_the_drill_starts_the_supervisor_again() -> None:

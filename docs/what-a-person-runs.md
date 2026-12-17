@@ -3427,10 +3427,11 @@ The drill stops the supervisor's unit. That unit restarts on the supervisor's ex
 
 ##### When to run the restart cap's drill
 
-Run it between the session's last decision, at close−20, and the close, once that decision's send result is stored, which `uv run --locked --extra ithildin ithildin status --account shadow1` shows. Two conditions hold.
+Run it between the session's last decision, at close−20, and the close, once that decision's send result is stored, which `uv run --locked --extra ithildin ithildin status --account shadow1` shows. Three conditions hold.
 
 1. **No decision is left to send.** A run's halt stored before a decision with an order to send stops that order, and the comparison with the replay then reads the decision as `differs`, since a run's halt explains no difference. That pages, and it holds the digest from paper for as long as shadow keeps it, as [When the promotion job refuses or waits](#when-the-promotion-job-refuses-or-waits) says.
 2. **The run holds no halt yet,** which `ithildin status` shows too. The handler keeps an earlier halt, so the drill would not show it creating one.
+3. **Every restart switch reads on,** which `ithildin status` shows as `supervisor's last heartbeat: restart switches all on (9)`. The stop of step 1 reaches the cap whatever the switch reads, and the start of step 5 runs whatever it reads. But that start pages each switch that is not on, and while the supervisor's own is not on, a crash of it after step 5 takes no restart, so nothing would watch the rest of the session. Where the line names a switch, or says none was read, take [Turn a container's restarts off](#turn-a-containers-restarts-off) first, and start the drill once the line reads all on.
 
 While a registered sample is open on paper, the promotion job counts only a session that stored its clean stop, and this one stores none. So a digest with no other finished session on shadow waits for the next one.
 
