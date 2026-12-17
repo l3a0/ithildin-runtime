@@ -89,6 +89,7 @@ from ithildinruntime.core import (
     StageKind,
     StageRun,
     Storage,
+    caps_key,
     load_sessions,
     stand_by,
 )
@@ -135,7 +136,9 @@ class CloseStage:
     more. Any other halt pages. `decisions` is every decision time of the plan,
     which tells a session's last decision from the others. An empty one makes
     every decision its session's last. `holds_settings` says whether the
-    deployment's broker can hold a configuration, which the account check reads.
+    deployment's broker can hold a configuration, and `may_skip_whitelist`
+    whether its caps may leave the whitelist unread, which the account check
+    reads.
     """
 
     def __init__(
@@ -153,6 +156,7 @@ class CloseStage:
         release: str,
         config_hashes: Mapping[str, str],
         holds_settings: bool,
+        may_skip_whitelist: bool,
         reported: Halt | None = None,
     ) -> None:
         if not release:
@@ -160,6 +164,7 @@ class CloseStage:
         self._account = account
         self._brokers = brokers
         self._holds_settings = holds_settings
+        self._may_skip_whitelist = may_skip_whitelist
         self._reported = reported
         self._clock = clock
         self._decisions = tuple(decisions)
@@ -275,7 +280,13 @@ class CloseStage:
                 account.pull_first(halt, report, pulled)
             raise
         if why := checked_settings(
-            path, decision, read.cash, account=account.alias, holds_settings=self._holds_settings
+            path,
+            decision,
+            read.cash,
+            decision.unnamed(caps_key(account.alias)),
+            account=account.alias,
+            holds_settings=self._holds_settings,
+            may_skip_whitelist=self._may_skip_whitelist,
         ):
             # Like a difference of step 7, it holds nothing, since the next recover checks again.
             raise Halt(f"after the close of {day.isoformat()}, {why}")
