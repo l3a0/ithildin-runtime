@@ -282,6 +282,14 @@ class Unauthorized(Refused):
     """Alpaca refused the key itself, with a 401, as a revoked or mistyped key meets."""
 
 
+class ConfigurationRefused(Refused):
+    """Alpaca refused the settings read's first request, for the account's configuration."""
+
+
+class WhitelistRefused(Refused):
+    """Alpaca refused the settings read's second request, for the withdrawal whitelist."""
+
+
 class Unreadable(Exception):
     """An answer the adapter cannot read into the platform's values."""
 
@@ -773,25 +781,35 @@ class AlpacaBroker:
             raise BrokerUnavailable("account", Unreadable) from None
         return CashRead(cash, (page,), True)
 
-    def settings(self, account: CashRead) -> AccountSettings:
+    def settings(self, account: CashRead, *, whitelist: bool = True) -> AccountSettings:
         """The configuration and the whitelist, two requests, and the crypto status of `account`.
 
         The crypto status is read from `account`'s own page, which `account()`
         kept whole, so it costs no request. A configuration that is not an
         object, and a whitelist that is not a list, are kept as none and left
         to the check to judge. A page that is not JSON, or an account page with
-        no object, fails the read.
+        no object, fails the read. A request Alpaca refuses fails it with an
+        error of its own, so the halt says which of the two it was.
+
+        Where `whitelist` is false it sends the first request alone, and the
+        whitelist is none, with no page of it.
         """
         self._start()
-        configured = self._page("settings", "/account/configurations", None)
-        listed = self._page("settings", "/wallets/whitelists", None)
+        configured = self._page(
+            "settings", "/account/configurations", None, refused=ConfigurationRefused
+        )
+        listed = (
+            self._page("settings", "/wallets/whitelists", None, refused=WhitelistRefused)
+            if whitelist
+            else None
+        )
         try:
             page = _object(_json(account.received[0].body)) if account.received else None
             if page is None:
                 raise Unreadable()
             crypto = page.get("crypto_status")
             answer = _json(configured.body)
-            rows = _json(listed.body)
+            rows = None if listed is None else _json(listed.body)
         except Unreadable:
             raise BrokerUnavailable("settings", Unreadable) from None
         configuration = (
@@ -799,9 +817,10 @@ class AlpacaBroker:
             if isinstance(answer, dict)
             else None
         )
-        whitelist = tuple(_entry_id(row) for row in rows) if isinstance(rows, list) else None
+        entries = tuple(_entry_id(row) for row in rows) if isinstance(rows, list) else None
         status = crypto if isinstance(crypto, str) or crypto is None else setting_text(crypto)
-        return AccountSettings(status, configuration, whitelist, (configured, listed), True)
+        received = (configured,) if listed is None else (configured, listed)
+        return AccountSettings(status, configuration, entries, received, True)
 
     def fills(self, since: datetime) -> FillsRead:
         self._start()
@@ -932,11 +951,23 @@ class AlpacaBroker:
             failed = error
         raise BrokerUnavailable(name, failed)
 
-    def _page(self, name: str, path: str, params: dict[str, str] | None) -> ReceivedPage:
-        """One page of a read, which raises unless Alpaca answered 200."""
+    def _page(
+        self,
+        name: str,
+        path: str,
+        params: dict[str, str] | None,
+        *,
+        refused: type[Refused] = Refused,
+    ) -> ReceivedPage:
+        """One page of a read, which raises unless Alpaca answered 200.
+
+        A plain refusal raises as `refused`, so a read of more than one path can
+        say which it was. Every other status keeps its own error.
+        """
         reply = self._read(name, lambda: self._client.get(path, params))
         if reply.status != 200:
-            raise BrokerUnavailable(name, _refusal(reply.status))
+            why = _refusal(reply.status)
+            raise BrokerUnavailable(name, refused if why is Refused else why)
         return ReceivedPage(reply.body, self._now())
 
     def _order_pages(

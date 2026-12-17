@@ -313,13 +313,13 @@ class SimulatedBroker:
         now, state, short = self._read("account", lambda log: log.account_now)
         return CashRead(state.cash, *_page(encode({"cash": f"{state.cash:f}"}), now, short))
 
-    def settings(self, account: CashRead) -> AccountSettings:
+    def settings(self, account: CashRead, *, whitelist: bool = True) -> AccountSettings:
         """No configuration, whitelist or crypto status, which no simulated account holds.
 
         It takes one token, as every call does. It reads nothing of the log, so it
         moves no simulated time, and no drill's fault reaches it.
         """
-        del account
+        del account, whitelist
         if not self._spent("settings"):
             raise BrokerUnavailable("settings", HeldBack)
         body = encode({"configuration": None, "crypto_status": None, "whitelist": []})
