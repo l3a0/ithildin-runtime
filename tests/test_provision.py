@@ -1860,8 +1860,10 @@ def test_a_failed_read_leaves_the_list_standing_and_a_long_one_ends_the_step(
     # The bound counts from the last read that came back, not from the step's start.
     good = 2 * int(provision.ENDED_LIMIT / provision.ENDED_EVERY)
     waits = Passes(1000, {good: refuse})
-    with pytest.raises(provision.Failed, match="were not read for 10 minutes"):
+    with pytest.raises(provision.Failed, match="were not read for 10 minutes") as ended:
         kept(tmp_path, fake, waits)
+    # The step's last line can reach the owner's phone.
+    assert ACCOUNT not in str(ended.value)
     assert ended_vms(path) == {OLD}
     failed = waits.at - (good - 1) * provision.ENDED_EVERY
     assert provision.ENDED_LIMIT < failed <= provision.ENDED_LIMIT + 2 * provision.ENDED_EVERY

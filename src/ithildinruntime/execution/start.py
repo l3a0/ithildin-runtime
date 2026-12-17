@@ -78,12 +78,13 @@ One start runs in seven steps.
    lookup did not settle, is made again at each look for `AGAIN_FOR` seconds
    after the first. Taking over again sends no order. It looks up a cancel with
    no answer rather than sending it again, and it sends again one the broker
-   refused. No look takes a stage over once a later decision's time has come,
-   because that decision's plan may count on an order the takeover would
-   cancel, and a cancel journaled between its recover and its send's read of
-   the account would halt it. Where an order of such a stage may still be at
-   the broker, the look says so once, so a person looks. A stage with no
-   stored result stays the send handler's.
+   refused, up to `KILL_SWITCH_CANCELS` cancels of one order. No look
+   takes a stage over once a later decision's time has come, because that
+   decision's plan may count on an order the takeover would cancel, and a cancel
+   journaled between its recover and its send's read of the account would halt it.
+   Where an order of such a stage may still be at the broker, the look says so
+   once, so a person looks. A stage with no stored result stays the send
+   handler's.
 
 Two instances that start together look the same order up twice, and the order
 path journals its end once, as it does for recover. Two that take one stage
@@ -423,7 +424,8 @@ class StartSettle:
                         "unsettled or with no partner, and is not taken over, because the "
                         f"decision at {later.isoformat()} has come due and its plan may count on "
                         "that order. Look each order of the earlier decision up in the broker's "
-                        "console, and cancel there one whose partner neither decision sent",
+                        "console, and cancel there one whose partner no decision of the session "
+                        "sent",
                     )
             elif elsewhere:
                 met: list[str] = []

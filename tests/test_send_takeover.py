@@ -17,6 +17,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -51,7 +52,7 @@ from ithildinruntime.execution.brokers.faults import CancelFault, Faults, OrderF
 from ithildinruntime.execution.lease import LeaseHeld
 from ithildinruntime.execution.order_path import LOOKUPS_FOR, OrderPath
 from ithildinruntime.execution.runner import claim_of
-from ithildinruntime.execution.send import POLL, REPEAT, WAITED_LONG
+from ithildinruntime.execution.send import POLL, REPEAT, WAITED_LONG, _counted_since
 from ithildinruntime.execution.start import AGAIN_FOR, StartSettle
 from ithildinruntime.execution.switch import KillSwitch
 from tests.support.recover_world import HASHES, Polls
@@ -721,8 +722,6 @@ def test_an_absent_lease_stops_no_takeover_as_it_stops_no_cancel() -> None:
 
 
 def test_a_partner_with_no_entry_leaves_its_accepted_leg_lone() -> None:
-    from types import SimpleNamespace
-
     from ithildinruntime.core import OrderIntent
     from ithildinruntime.execution.order_path import unhedged_legs
 
@@ -838,12 +837,16 @@ def test_a_store_that_stops_answering_after_a_cancel_pages_that_cancel_as_unansw
         assert "The account's kill switch is pulled" in paged
         assert f"cancel {first} to buy 3 GLD and {second} to sell 5 USO and every other" in paged
         assert "leave the rest to fill" not in paged
+        # The switch's step cancels every open order, so nothing beside it says to spare one.
+        assert "leave it where" not in paged
     else:
         assert f"sent or tried to send a cancel of {first}, and this page holds no answer" in paged
         assert second in paged
         # The journal's outage hides any cancel it held, so the page says so beside its own.
         assert "The journal could not be read, so a cancel" in paged
         assert "the pair is whole" not in paged
+        # No view shows whether a later decision counted a leg, so the page has a person look.
+        assert "whether any later decision of the session sent its partner" in paged
 
 
 @pytest.mark.parametrize("pulled", [False, True])
@@ -983,8 +986,6 @@ def test_the_wait_alarms_only_past_70_seconds_and_again_each_hour() -> None:
 
 
 def test_a_lone_leg_is_read_within_its_own_strategy_and_cites_its_newest_broken_partner() -> None:
-    from types import SimpleNamespace
-
     from ithildinruntime.execution.order_path import unhedged_legs
 
     def leg(name: str, strategy: str) -> object:
@@ -1338,6 +1339,7 @@ def test_no_look_takes_a_stage_over_once_a_later_decision_is_due_and_it_says_so_
     made.clock.at = later
     (said,) = looks(settle)
     assert f"the decision at {later.isoformat()} has come due" in said and "console" in said
+    assert "whose partner no decision of the session sent" in said
     assert looks(settle) == () and settle._looked == {made.at}
     assert made.states() == states and made.kinds() == kinds
 
@@ -1365,14 +1367,16 @@ def test_a_later_decisions_recover_alone_stops_no_takeover(tmp_path: Path) -> No
     assert halt is not None and "came after the book recover stored" in halt.reason
 
 
-@pytest.mark.parametrize("when", ["before the lease", "under the lease", "before its plan"])
+@pytest.mark.parametrize(
+    "when", ["before the lease", "under the lease", "at the cancel", "before its plan"]
+)
 @pytest.mark.parametrize("look", ["a later look", "a start"])
 def test_a_takeover_cancels_no_leg_once_a_later_decisions_send_has_read_the_account(
     tmp_path: Path, when: str, look: str
 ) -> None:
     """The later plan counts the resting leg and sends its partner, so a cancel would unhedge it."""
     made, settle, later = _a_later_decision(tmp_path)
-    first, _ = legs(made)
+    first, second = legs(made)
     made.clock.at = later - timedelta(seconds=1)
     main, ready, done = threading.current_thread(), threading.Event(), threading.Event()
     sending, results = threading.Event(), list[object]()
@@ -1399,15 +1403,26 @@ def test_a_takeover_cancels_no_leg_once_a_later_decisions_send_has_read_the_acco
                 assert done.wait(20)
             if sending.is_set() and op == "create" and key.startswith("journal/"):
                 entries.append(key)
-            if when == "before its plan" and len(entries) == 2 and not ready.is_set():
+            if (
+                when in ("before its plan", "at the cancel")
+                and len(entries) == 2
+                and not ready.is_set()
+            ):
                 # Its send's first entry is its read of the account, and its plan is the second.
                 ready.set()
                 assert done.wait(20)
             return
         if here is not main or began:
             return
-        if when != "under the lease":
+        if when in ("before the lease", "before its plan"):
             reached = key.startswith("leases/")
+        elif when == "at the cancel":
+            # The entry about to be created is the cancel's, numbered from a view read before it.
+            reached = (
+                op == "create"
+                and key.startswith("journal/")
+                and made.states() == {first: "Acknowledged", second: "Abandoned"}
+            )
         else:
             reached = (
                 op == "create" and key.startswith("journal/") and made.states()[first] != "Sending"
@@ -1431,6 +1446,23 @@ def test_a_takeover_cancels_no_leg_once_a_later_decisions_send_has_read_the_acco
     (page,) = (a.reason for a in made.alarms.alarms if a.cause.startswith("execution.taken-over"))
     # It says so before the step that cancels an open leg at the broker.
     assert page.index("has read the account since") < page.index("cancel each one still open")
+    # An earlier one than the newest may have sent the partner.
+    assert "whether any later decision of the session sent its partner" in page
+
+
+def test_the_newest_later_send_is_named_and_every_one_is_to_be_checked() -> None:
+    """A page that named one decision alone could have a person cancel a leg another paired."""
+    at = close_of(after(FULL)) - timedelta(minutes=60)
+    first, newest = at + timedelta(minutes=20), at + timedelta(minutes=40)
+    reads = {
+        number: SimpleNamespace(stage=stage, decision_at=when)
+        for number, (stage, when) in enumerate(
+            [(SEND_STAGE, at), (SEND_STAGE, newest), (SEND_STAGE, first)]
+        )
+    }
+    said = _counted_since(SimpleNamespace(reads=reads), at)  # type: ignore[arg-type]
+    assert said.startswith(f"The decision at {newest.isoformat()} has read the account since")
+    assert "any later decision of the session" in said
 
 
 def test_a_takeover_sends_a_refused_cancel_three_times_and_no_more(tmp_path: Path) -> None:

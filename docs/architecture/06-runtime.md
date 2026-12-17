@@ -1312,7 +1312,9 @@ The restart runs the same first phase as any trading day.
    hands out again. On a VM that replaced another, the old VM may not have ended
    yet, so execution looks again every 20 seconds until the process ends, and
    takes such a stage over once the Auto Scaling group has ended the old VM,
-   unless a later decision has come due by then.
+   unless a later decision has come due by then. No takeover cancels a leg once
+   a later decision's send has read the account, or sends one order more than 3
+   cancels.
 3. The supervisor gives that start 15 minutes, `START_SETTLE_LIMIT`, counted
    from the run's first start record, so a restart of the supervisor gives an
    order no second wait. Until then it leaves out an order planned before the

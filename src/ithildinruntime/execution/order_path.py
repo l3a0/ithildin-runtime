@@ -4053,8 +4053,8 @@ def _not_taken_over(view: View, order: OrderRecord, at: datetime) -> str | None:
     sent = sum(1 for entry in order.entries if entry.kind == "cancel")
     if sent >= KILL_SWITCH_CANCELS:
         return (
-            f"{sent} cancels of {name} have gone out, the most a takeover sends, and it still "
-            "works, so no more go out. Cancel it in the broker's console"
+            f"the journal holds {sent} cancels of {name}, which still works, and a takeover sends "
+            f"none past {KILL_SWITCH_CANCELS}. Cancel it in the broker's console"
         )
     return None
 

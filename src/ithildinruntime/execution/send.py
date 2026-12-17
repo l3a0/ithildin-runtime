@@ -1726,7 +1726,9 @@ def take_over[R](
     The send handler that finds the runner gone calls it, and so does each
     instance's start for a decision whose send result is already stored.
     `OrderPath.take_over` settles the plan under one hold of the account's
-    lease and sends no order. While the lease is still held, the halt is
+    lease and sends no order. It cancels no leg once a later decision's send
+    has read the account, and sends one order no more than
+    `KILL_SWITCH_CANCELS` cancels. While the lease is still held, the halt is
     built: where each planned order now stands, what each step said, an alarm
     for each order left in doubt and each pair left with a leg unhedged, and
     the day's loss, read as a claim's halt reads it. That halt goes to
@@ -1833,9 +1835,14 @@ def _took_over(
             # Under a pulled kill switch, or one that cannot be read, a leg whose cancel has no
             # answer gets the switch's own step, whoever sent the cancel, as the supervisor's page
             # for a late cancel gives it, since the switch cancels legs of a whole pair on purpose.
-            said = account.site(step) if state is None else _pulled(unanswered, state, at, account)
+            # That step cancels every order still open, so no later decision's leg is spared.
+            said = (
+                f"{_counted_since(view, at)}{account.site(step)}"
+                if state is None
+                else _pulled(unanswered, state, at, account)
+            )
             alarm = TAKEN_OVER(
-                f"{_counted_since(view, at)}{said}. After the takeover of {key}, whose runner is "
+                f"{said}. After the takeover of {key}, whose runner is "
                 f"gone, {strategy}'s legs stand so: {standing}",
                 scope=f"{key}#{strategy}",
             )
@@ -2335,13 +2342,18 @@ def _standing(view: View, at: datetime) -> tuple[str, list[str]]:
 
 def _counted_since(view: View | None, at: datetime) -> str:
     """What a page on the plan at `at` says first where a later decision's send began since."""
-    later = None if view is None else later_send(view, at)
-    if later is None:
+    if view is None:
+        since = (
+            "The journal could not be read after the takeover, so a later decision of the session "
+            "may have read the account since"
+        )
+    elif (later := later_send(view, at)) is not None:
+        since = f"The decision at {later.isoformat()} has read the account since"
+    else:
         return ""
     return (
-        f"The decision at {later.isoformat()} has read the account since, and its plan may "
-        "count on an order named here. So before cancelling one, look whether that decision sent "
-        "its partner, and leave it where it did. "
+        f"{since}, and its plan may count on an order named here. So before cancelling one, look "
+        "whether any later decision of the session sent its partner, and leave it where one did. "
     )
 
 
