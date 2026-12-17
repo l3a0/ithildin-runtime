@@ -1140,9 +1140,15 @@ def test_the_restart_cap_drill_says_what_a_replaced_vm_leaves_to_do() -> None:
     # `When a merge replaces the VM during a drill` gives no one row for this drill.
     section = _restart_cap_drill()
     assert "1. **It shows `halt.json`.** Go on with the next step. Step 5 needs no start" in section
-    assert (
-        "2. **It shows no `halt.json`.** Where a page says the halt could not be stored" in section
-    )
+    # With no halt listed the pull is the rule. Only an old VM that went before its handler could
+    # page or store starts again, since each page about the cap means the handler ran.
+    assert "2. **It shows no `halt.json`.** Pull the kill switch as [Where the restart" in section
+    assert "closed within 3 minutes of the stop and no page about the cap came" in section
+    assert "leave the drill unrecorded and start again from step 1 on the new VM" in section
+    assert "Where it is unclear when the old VM went, pull." in section
+    # The failing path and the record name the exception too, so neither contradicts it.
+    fails = section.split("##### Where the restart cap's drill fails\n", 1)[1]
+    assert fails.count("(#where-a-merge-replaces-the-vm-during-the-restart-caps-drill)") == 2
     common = RUNBOOK.read_text().split("#### When a merge replaces the VM during a drill\n", 1)[1]
     common = common.split("\n#### ", 1)[0]
     assert "(#where-a-merge-replaces-the-vm-during-the-restart-caps-drill)" in common

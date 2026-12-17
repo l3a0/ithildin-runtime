@@ -3471,8 +3471,8 @@ The order close−20 sent rests until the close as usual, because the run's halt
 
 A VM replaced after step 1 takes the stopped unit with it, and the new VM starts a supervisor of its own and pages that the machine changed. What to do then depends on step 3's listing, because the halt sits in the bucket and outlives the VM.
 
-1. **It shows `halt.json`.** Go on with the next step. Step 5 needs no start, and a second stop would show nothing, because the run already holds its halt. Where a page of step 2 or the cap's record never came, leave the drill unrecorded and run it again in a later session. Clear the holds at the next session either way.
-2. **It shows no `halt.json`.** Where a page says the halt could not be stored, follow [Where the restart cap's drill fails](#where-the-restart-caps-drill-fails). Otherwise the old VM went before its handler stored the halt, so start again from step 1 on the new VM before the close, or in a later session.
+1. **It shows `halt.json`.** Go on with the next step. Step 5 needs no start, and a second stop would show nothing, because the run already holds its halt. Where a page of step 2 never came, leave the drill unrecorded and run it again in a later session. Clear the holds at the next session either way.
+2. **It shows no `halt.json`.** Pull the kill switch as [Where the restart cap's drill fails](#where-the-restart-caps-drill-fails) says, with one exception. Where the session on the old VM closed within 3 minutes of the stop and no page about the cap came, the old VM went before its handler could finish. Then leave the drill unrecorded and start again from step 1 on the new VM, once `ithildin status` shows its supervisor's heartbeat less than a minute old and while the close is still ahead, or else in a later session. Where it is unclear when the old VM went, pull.
 
 [When a merge replaces the VM during a drill](#when-a-merge-replaces-the-vm-during-a-drill) says what every drill has in common.
 
@@ -3513,7 +3513,7 @@ A VM replaced after step 1 takes the stopped unit with it, and the new VM starts
 Pull `shadow1`'s kill switch at once, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says, in any of three cases, because nothing then shows the run halted.
 
 1. A page says the run's halt could not be stored, that no run is named to halt, or that the cap could not be checked.
-2. Step 3's listing reads the bucket and shows no `halt.json` 3 minutes after the stop, whatever pages came.
+2. Step 3's listing reads the bucket and shows no `halt.json` 3 minutes after the stop, whatever pages came. The one exception is a VM replaced within those 3 minutes, as [Where a merge replaces the VM during the restart cap's drill](#where-a-merge-replaces-the-vm-during-the-restart-caps-drill) says.
 3. Step 3's listing errors twice and the cap's page has not come.
 
 ```bash
@@ -3532,7 +3532,7 @@ A halt the handler could not create is the fault this drill exists to catch.
 
 ##### Record the restart cap's drill and clear its hold
 
-Record with `--drill restart-cap --session <YYYY-MM-DD> --outcome held --push arrived` where steps 2 to 4 held. `--push` speaks for the cap's page. Record with `--outcome failed` in every other case, with `--push arrived` where the cap's page came and `--push missing` where it did not. The note names each page that came and what step 3 listed, and names no boot id.
+Record with `--drill restart-cap --session <YYYY-MM-DD> --outcome held --push arrived` where steps 2 to 4 held. `--push` speaks for the cap's page. Record with `--outcome failed` in every other case, apart from the two that [Where a merge replaces the VM during the restart cap's drill](#where-a-merge-replaces-the-vm-during-the-restart-caps-drill) leaves unrecorded, with `--push arrived` where the cap's page came and `--push missing` where it did not. The note names each page that came and what step 3 listed, and names no boot id.
 
 Where the run's halt was stored, the next session's start holds every strategy, since the drill's run stored no clean stop. That start pages soon after 09:00 New York time, under the row `The hold after a stop with no clean-shutdown record` in [Alarms on the order path](halts-and-drills.md#alarms-on-the-order-path), and the page is this drill's.
 
