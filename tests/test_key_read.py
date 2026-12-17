@@ -2169,7 +2169,7 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     change = guard[guard.index("#### A policy put in place during one of paper's sessions") :]
     change = change[: change.index("\n#### ", 1)]
     assert f"`--name policy-change`, {rule}" in change
-    assert guard.count(inside) == 4
+    assert guard.count(inside) == 5
     # A CLI login as the management account's root user is open only while no agent runs.
     assert (
         "is opened only while no agent session runs, and closed by `aws logout --profile <that "
