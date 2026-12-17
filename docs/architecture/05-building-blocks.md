@@ -1661,7 +1661,7 @@ Slice 1's one VM runs two execution instances, and each instance divides the sha
 
 A fourth instance would bring the sum to 156, past the 150, so a layout past three changes these figures first. `tests/test_request_budget.py` holds each sum against `core.budget`'s figures.
 
-An instance refresh breaks these sums for its overlap. The new VM starts beside the old one, so both VMs run at once, and four execution processes each take the share sized for two. Their shares together are twice the two-instance row's, past the account's limit of 200 a minute, so a burst then can draw 429s. On paper and live a refresh runs only outside sessions, as [When a refresh may run](07-deployment.md#when-a-refresh-may-run) says. So the overlap meets a session only under the owner's override for an incident, or on shadow, whose broker is simulated.
+An instance refresh breaks these sums for its overlap. The new VM starts beside the old one, so both VMs run at once, and four execution processes each take the share sized for two. Their shares together are twice the two-instance row's, past the account's limit of 200 a minute, so a burst then can draw 429s. On live a refresh runs only outside sessions, as [When a refresh may run](07-deployment.md#when-a-refresh-may-run) says, so there the overlap meets a session only under the owner's override for an incident. On shadow it meets one at any time, and shadow's broker is simulated. On paper it meets one at any time too, so a 429 there is a price of refreshing during a session. A 429 on a submit leaves that order in doubt until a lookup settles it, a 429 on a cancel counts as no answer, and each one pages.
 
 The first sketch draws the split to scale, for three instances.
 

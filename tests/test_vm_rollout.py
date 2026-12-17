@@ -1469,18 +1469,7 @@ def test_papers_vm_job_runs_shadows_rollout_steps_with_papers_names() -> None:
     del plan_step["env"]["TF_VAR_push_destination_arn"]
     papers = [s.get("name") for s in PAPER_JOB["steps"]]
     held = PAPER_JOB["steps"][papers.index("Initialise") :]
-    windows = ("Check the window between sessions", "Check the window between sessions again")
-    windows += ("Wait for the next window",)
-    assert [s["name"] for s in held if s.get("name") in windows] == list(windows)
-    # tests/test_apply_window.py holds each condition the window puts on a step.
-    waits = "steps.window.outputs.wait != 'true'"
-    conditions = {waits, f"{waits} && steps.window_again.outputs.wait != 'true'"}
-    twins = [
-        {k: v for k, v in s.items() if k != "if" or v not in conditions}
-        for s in held
-        if s.get("name") not in windows
-    ]
-    assert twins == expected
+    assert held == expected
     assert not any("shadow" in json.dumps(s).lower() for s in PAPER_JOB["steps"])
 
 
@@ -1704,41 +1693,8 @@ def test_a_refresh_of_a_group_of_no_vm_passes_only_once_the_group_names_the_new_
 RERUN_STEP = "Refuse a re-run that is not main's head"
 
 
-# The session table infra/ci/apply_window.py reads through core/sessions.py, which no push
-# run watches, so a later change to it must stop an older run's apply too. halt.py is left
-# out: sessions.py takes only its Halt exception, and halt.py changes most days.
-WINDOW_INPUTS = (
-    "src/ithildinruntime/core/sessions.py",
-    "src/ithildinruntime/core/sessions-xnys.csv",
-)
-
-
-def test_the_head_check_reads_every_file_the_window_check_loads_from_core() -> None:
-    # Load core the way apply_window.py does, and list what it brought in.
-    script = (
-        "import sys; sys.path.insert(0, 'infra/ci'); import apply_window as w; "
-        "m = w.core_sessions(); "
-        "print(sorted(n for n in sys.modules if n.startswith('_ithildin_core.'))); "
-        "print(m.TABLE.name)"
-    )
-    done = subprocess.run(
-        [sys.executable, "-c", script], cwd=ROOT, capture_output=True, text=True, check=True
-    )
-    assert done.stdout.split("\n")[:2] == [
-        "['_ithildin_core.halt', '_ithildin_core.sessions']",
-        "sessions-xnys.csv",
-    ]
-    sessions = (ROOT / WINDOW_INPUTS[0]).read_text()
-    # One file read beside it, and only the Halt exception from halt.py.
-    assert sessions.count("Path(__file__)") == 1
-    assert re.findall(r"^from \.\w* import .*$", sessions, re.MULTILINE) == [
-        "from .halt import Halt"
-    ]
-
-
 def _watched_pathspec() -> str:
-    """on.push.paths as a git pathspec, `x/**` as `x` and `!x/**/*.md` as an exclude glob,
-    with the window check's inputs before the excludes."""
+    """on.push.paths as a git pathspec, `x/**` as `x` and `!x/**/*.md` as an exclude glob."""
     triggers = WORKFLOW.get("on", WORKFLOW.get(True))
     spec = []
     for path in triggers["push"]["paths"]:
@@ -1757,7 +1713,7 @@ def _watched_pathspec() -> str:
             ), path
             spec.append(path.removesuffix("/**"))
     plain = [p for p in spec if not p.startswith(":")]
-    return " ".join([*plain, *WINDOW_INPUTS, *(p for p in spec if p.startswith(":"))])
+    return " ".join([*plain, *(p for p in spec if p.startswith(":"))])
 
 
 @pytest.mark.parametrize("job", ["apply", "apply-shadow", "apply-paper"])

@@ -15,9 +15,7 @@ latest attempt's jobs, so a re-run of a failed job replaces it.
 
 1. With no ci.yml run for the push yet, or a named job not yet finished, it waits.
 2. Once every named job has concluded `success`, it exits 0.
-3. Once any named job has concluded anything else, it exits 1, naming it. So does a job that
-   concluded `success` at its `Wait for the next window` step, which an apply refused outside
-   the window between sessions runs in place of its apply, because it applied nothing.
+3. Once any named job has concluded anything else, it exits 1, naming it.
 4. With two ci.yml runs for one push, or a run GitHub returned for another commit, event
    or workflow file, it exits 1, since it cannot tell which counts. It checks the run
    itself rather than trusting the query's filters, because GitHub ignores a filter it
@@ -44,25 +42,10 @@ from collections.abc import Callable, Iterable, Mapping
 POLL_SECONDS = 30
 FAILED_READS = 5
 WORKFLOW = "ci.yml"
-# The step an infra.yml apply job runs in place of its apply when infra/ci/apply_window.py
-# finds it outside the window between sessions. The job concludes `success` and changes
-# nothing, and infra/ci/apply_retry.py runs it again in the next window.
-DEFERRED_STEP = "Wait for the next window"
 
 
 class Unreadable(Exception):
     """A read of GitHub that failed, with what gh printed."""
-
-
-def deferred(job: Mapping) -> bool:
-    """Whether a finished job ran its `Wait for the next window` step, and so applied nothing."""
-    steps = job.get("steps")
-    return isinstance(steps, list) and any(
-        isinstance(step, Mapping)
-        and step.get("name") == DEFERRED_STEP
-        and step.get("conclusion") == "success"
-        for step in steps
-    )
 
 
 def verdict(jobs: Iterable[Mapping], required: Iterable[str]) -> tuple[str, list[str]]:
@@ -80,11 +63,6 @@ def verdict(jobs: Iterable[Mapping], required: Iterable[str]) -> tuple[str, list
             waiting.append(name)
         elif job["conclusion"] != "success":
             failed.append(f"{name} concluded {job['conclusion']}: {job.get('html_url', '')}")
-        elif deferred(job):
-            failed.append(
-                f"{name} waits for the next window between sessions and applied nothing: "
-                f"{job.get('html_url', '')}"
-            )
     if failed:
         return "fail", failed
     if waiting:

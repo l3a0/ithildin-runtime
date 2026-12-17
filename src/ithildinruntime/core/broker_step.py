@@ -176,7 +176,8 @@ LEFT_ENTRY = "left-order"
 SENDS_ENDED = "the send of each decision already due has ended"
 # How a person tells that. Status prints a line for each stage, and the stages before the send
 # store a decision's results while its send still runs, so the words name the one line to read.
-# Each send waits for the one before it, so the newest decision's result covers the earlier ones.
+# A send starts once the one before it has a stored result, and a stored result stops any order its
+# decision has left to send, so the newest decision's result covers the earlier ones.
 SEND_ENDS = (
     "Each has ended once `ithildin status`'s `stage execution/send` line names the newest "
     "decision due, or once no running instance can still make a send"
