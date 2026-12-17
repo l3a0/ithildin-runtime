@@ -105,6 +105,16 @@
     },
     {
       "Action": [
+        "ssm:GetParameters"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/shadow/restart/*"
+      ],
+      "Sid": "ReadTheRestartSwitches"
+    },
+    {
+      "Action": [
         "iam:PassRole"
       ],
       "Effect": "Deny",

@@ -25,7 +25,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Annotated, NewType
 
-from .codec import Places, encode
+from .codec import CodecError, Places, decode, encode
 from .exact import rounded, worth
 from .halt import Halt
 from .names import is_name, is_sha256
@@ -65,7 +65,10 @@ __all__ = [
     "GateInputs",
     "HaltRecord",
     "HardCaps",
+    "HEARTBEAT_FORMAT",
     "Heartbeat",
+    "SwitchPosition",
+    "read_heartbeat",
     "Instrument",
     "InstrumentId",
     "JournalAck",
@@ -1805,10 +1808,53 @@ class DecisionResult(_Record):
 
 
 @dataclass(frozen=True)
+class SwitchPosition(_Record):
+    """One container's restart switch as the supervisor last read it.
+
+    `position` is `on`, `off`, `absent` where the store holds no switch, or
+    `unread` where its value is neither `on` nor `off`.
+    """
+
+    component: str
+    position: str
+
+
+# The heartbeat's format once it carries the restart switches' positions.
+HEARTBEAT_FORMAT = 2
+
+
+@dataclass(frozen=True)
 class Heartbeat(_Record):
+    """A supervisor's beat, which monitoring reads to tell that a supervisor runs.
+
+    From format 2 it carries each container's restart switch as the supervisor
+    last read it, or `None` where it has read none or its last read failed.
+    `read_heartbeat` reads a format 1 beat, which held no such field, with
+    `restarts` as `None`.
+    """
+
     format: int
     writer: str
     at: datetime
+    restarts: tuple[SwitchPosition, ...] | None
+
+
+@dataclass(frozen=True)
+class _HeartbeatOne(_Record):
+    """A format 1 beat, written before the beat carried the restart switches."""
+
+    format: int
+    writer: str
+    at: datetime
+
+
+def read_heartbeat(data: bytes) -> Heartbeat:
+    """A stored beat of either format, or the codec's error where it is neither."""
+    try:
+        return decode(data, Heartbeat)
+    except CodecError:
+        old = decode(data, _HeartbeatOne)
+        return Heartbeat(format=old.format, writer=old.writer, at=old.at, restarts=None)
 
 
 @dataclass(frozen=True)

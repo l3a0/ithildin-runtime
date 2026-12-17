@@ -1710,7 +1710,7 @@ def test_a_marker_that_cannot_be_read_withholds_the_ping(
 
 def test_a_record_that_names_a_time_to_come_hides_no_refusal(world: World) -> None:
     future = FIRST + timedelta(days=3)
-    data = encode(Heartbeat(format=1, writer="forged", at=future))
+    data = encode(Heartbeat(format=1, writer="forged", at=future, restarts=None))
     world.store.create(heartbeat_key(DEPLOYMENT, "monitoring", future), data, sha256_of(data))
     world.refused_at = FIRST - timedelta(days=2)
     world.decide(FIRST)
@@ -1832,7 +1832,7 @@ def watch(world: World, answers: tuple[TimeAnswer, ...] | None = ()) -> tuple[Wa
 
 
 def beat(world: World, at: datetime) -> None:
-    data = encode(Heartbeat(format=1, writer="supervisor@boot", at=at))
+    data = encode(Heartbeat(format=1, writer="supervisor@boot", at=at, restarts=None))
     world.store.create(heartbeat_key(DEPLOYMENT, "supervisor", at), data, sha256_of(data))
 
 

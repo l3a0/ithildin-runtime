@@ -71,6 +71,9 @@ Then it checks, in order, and stops at the first that fails.
    so its marker names the line's cause.
 9. systemd kills the host watchdog when it freezes, and its unit restarts it.
 10. Each timer starts its own service.
+10a. A restart switch off refuses the forwarder's restart, which pages that it stays
+    down, and brings execution@2's restart up halted. Each comes back once the switch
+    is on and the owner starts it by hand.
 11. A `docker stop` of the forwarder restarts it. Then the stop timer's service
     stops every unit, keeps the release file until each has stopped, leaves no
     container and no release file, and pages nothing but the supervisor stopped
@@ -408,6 +411,18 @@ def provision(release: str) -> None:
                 write(own / "push_topic", topic + "\n", uid)
                 write(own / "dead_man", f"https://{PUSH}/dead-man\n", uid)
         write(own / "settings.toml", toml(values), uid)
+    # Each container's restart switch, on, as the bootstrap writes AWS's. The host reads one at
+    # each start, and the supervisor reads them all for its heartbeat.
+    for component in USERS:
+        flip(component, "on")
+
+
+def flip(component: str, position: str) -> None:
+    """Write `component`'s restart switch, as `ithildin restart` writes AWS's parameter."""
+    folder = STORE / "restart"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / component).write_text(position + "\n")
+    (folder / component).chmod(0o644)
 
 
 # The checks
@@ -661,6 +676,59 @@ def cap_fails_the_unit(push: PushServer) -> None:
         if (got.st_uid, got.st_gid, got.st_mode & 0o777) != (0, USERS["alpha"], 0o640):
             raise CheckFailed(f"{path} is not root's, readable by alpha's group alone: {got}")
     say(f"5. restart {cap} of alpha@1 ran, crash {cap + 1} failed it, and its handler paged twice")
+
+
+def a_switch_off_takes_no_restart(push: PushServer) -> None:
+    """#651's rules 1 and 6 under real systemd: a switch off refuses a restart.
+
+    1. The forwarder, whose class is other, is killed with its switch off. Its
+       restart ends with 8, systemd restarts it no further, and the handler pages
+       that it stays down, saying that turning the switch on restarts nothing. The
+       owner's start by hand, with the switch back on, brings it back.
+    2. Execution@2 is killed with its switch off. It restarts, comes up halted with
+       its switch named, and still serves the kill switch, which its record says.
+       The owner's step on the VM, with the switch back on, brings it back trading.
+    """
+    unit, container = "ithildin-forwarder.service", "ithildin-forwarder"
+    flip("forwarder", "off")
+    crash(container)
+    wait(
+        "the forwarder to stay down with its switch off",
+        lambda: state(unit)["ActiveState"] == "failed" and state(unit)["ExecMainStatus"] == "8",
+        90,
+    )
+    wait(
+        "the page that the forwarder stays down because its switch refused a restart",
+        lambda: any(
+            unit in p["title"]
+            and "stays down" in p["title"]
+            and "Turning the switch on restarts nothing" in p["body"]
+            for p in push.pages
+        ),
+        60,
+    )
+    flip("forwarder", "on")
+    sh("systemctl", "reset-failed", unit)
+    sh("systemctl", "start", unit)
+    wait("the forwarder to run again", lambda: active(unit) and running(container), 90)
+    unit, container = "ithildin-execution@2.service", "ithildin-execution-2"
+    known = len(starts_of(container))
+    flip("execution", "off")
+    crash(container)
+    record = next_start(container, known)
+    halted = str(record.get("halted") or "")
+    if "restart switch is off" not in halted or record.get("count") != 1:
+        raise CheckFailed(f"execution@2 restarted with its switch off and recorded {record}")
+    flip("execution", "on")
+    sh("systemctl", "reset-failed", unit)
+    sh("systemctl", "restart", unit)
+    record = next_start(container, known + 1)
+    if record.get("halted") is not None or record.get("count") != 0:
+        raise CheckFailed(f"execution@2 after the owner's step recorded {record}")
+    say(
+        "10a. the forwarder killed with its switch off stayed down and paged, and execution@2 "
+        "killed with its switch off came up halted, each back once the switch was on again"
+    )
 
 
 def handler_said() -> str:
@@ -1172,6 +1240,7 @@ def main() -> int:
         lambda: a_setting_stops_a_worker_and_pages(push),
         systemd_restarts_a_frozen_watchdog,
         each_timer_starts_its_own_service,
+        lambda: a_switch_off_takes_no_restart(push),
         lambda: the_stop_leaves_nothing_and_the_next_morning_starts_again(push),
         lambda: a_component_past_its_cap_halts_the_run(push),
         the_supervisor_down_halts_the_run,

@@ -214,6 +214,27 @@
       "Sid": "ReadTheVMsImageRecords"
     },
     {
+      "Sid": "ReadTheRestartSwitches",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:ListTagsForResource"
+      ],
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/test/restart/*"
+      ]
+    },
+    {
+      "Sid": "ListTheParameters",
+      "Effect": "Allow",
+      "Action": [
+        "ssm:DescribeParameters"
+      ],
+      "Resource": [
+        "*"
+      ]
+    },
+    {
       "Action": [
         "logs:CreateLogStream",
         "logs:PutLogEvents"
@@ -283,10 +304,10 @@
         "ssm:Get*"
       ],
       "Effect": "Deny",
-      "Resource": [
-        "*"
-      ],
-      "Sid": "RefuseEveryParameterRead"
+      "Sid": "RefuseEveryParameterRead",
+      "NotResource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/test/restart/*"
+      ]
     },
     {
       "Action": [

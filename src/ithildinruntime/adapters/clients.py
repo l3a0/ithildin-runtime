@@ -71,6 +71,7 @@ __all__ = [
     "RoleNotOpened",
     "SecretParameter",
     "SsmAnswers",
+    "error_code",
     "of_profile",
     "profile_source",
 ]
@@ -237,6 +238,20 @@ class AwsClients:
         """What SSM answers each call of the drills on the broker key, which send each call once."""
         client = self._session.client("ssm", config=Config(retries={"total_max_attempts": 1}))
         return SsmAnswers(client)
+
+    def parameters(self) -> Any:
+        """A Parameter Store client of one try, which waits at most `SECRET_TIMEOUT` a part.
+
+        The supervisor reads every restart switch through it once a minute, and its
+        heartbeat waits on the read, so a store that sends nothing costs a beat a few
+        seconds rather than the full default timeouts.
+        """
+        config = Config(
+            retries={"total_max_attempts": 1},
+            connect_timeout=SECRET_TIMEOUT,
+            read_timeout=SECRET_TIMEOUT,
+        )
+        return self._session.client("ssm", config=config)
 
     def secret(self, name: str) -> SecretParameter:
         """One `SecureString` the process reads decrypted, such as paper's broker key.
@@ -688,4 +703,16 @@ def _code(error: Exception) -> str:
     """An AWS error's code, or another error's type, never a message, which can name an account."""
     if isinstance(error, ClientError):
         return str(error.response.get("Error", {}).get("Code", "")) or "an error with no code"
+    return type(error).__name__
+
+
+def error_code(error: BaseException) -> str:
+    """An AWS error's code, or its type's name for any other error.
+
+    Never its message, which for a refusal names the caller's ARN, and so the account.
+    """
+    if isinstance(error, ClientError):
+        code = error.response.get("Error", {}).get("Code")
+        if code:
+            return str(code)
     return type(error).__name__

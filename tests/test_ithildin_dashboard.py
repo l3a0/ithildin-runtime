@@ -270,7 +270,11 @@ def test_a_weekday_market_holiday_shows_its_own_run_with_no_decision() -> None:
     holiday = (date.fromisoformat(RUN) + timedelta(days=1)).isoformat()
     put(store, plan_key("shadow", holiday), b"{}")
     beat = NOW + timedelta(days=1, seconds=-30)
-    put(store, heartbeat_key("shadow", "supervisor", beat), encode(Heartbeat(1, "sup-1", beat)))
+    put(
+        store,
+        heartbeat_key("shadow", "supervisor", beat),
+        encode(Heartbeat(1, "sup-1", beat, None)),
+    )
     got = shown(store, NOW + timedelta(days=1))
     assert got["run"]["name"] == holiday
     assert got["run"]["decisions"] == []
@@ -395,7 +399,11 @@ def test_the_drill_figure_is_out_of_the_drills_with_a_record_of_this_deployment(
 def test_the_heartbeats_show_the_supervisors_and_the_newest_ping() -> None:
     store, _ = base()
     beat = NOW - timedelta(minutes=2)
-    put(store, heartbeat_key("shadow", "supervisor", beat), encode(Heartbeat(1, "sup-1", beat)))
+    put(
+        store,
+        heartbeat_key("shadow", "supervisor", beat),
+        encode(Heartbeat(1, "sup-1", beat, None)),
+    )
     ping = NOW - timedelta(minutes=1)
     put(store, heartbeat_key("shadow", "monitoring", ping), encode(PingRecord(1, "m", ping, True)))
     beats = shown(store)["beats"]
@@ -565,11 +573,19 @@ def test_an_open_run_with_no_live_supervisor_needs_a_look() -> None:
     words = "No supervisor heartbeat is stored in the last 24 hours, in an open run"
     assert got["verdict"] == {"state": "warn", "words": words}
     beat = NOW - timedelta(seconds=61)
-    put(store, heartbeat_key("shadow", "supervisor", beat), encode(Heartbeat(1, "sup-1", beat)))
+    put(
+        store,
+        heartbeat_key("shadow", "supervisor", beat),
+        encode(Heartbeat(1, "sup-1", beat, None)),
+    )
     words = "The supervisor's newest heartbeat is of 2026-12-01T19:58:59Z, in an open run"
     assert shown(store)["verdict"] == {"state": "warn", "words": words}
     beat = NOW - timedelta(seconds=30)
-    put(store, heartbeat_key("shadow", "supervisor", beat), encode(Heartbeat(1, "sup-1", beat)))
+    put(
+        store,
+        heartbeat_key("shadow", "supervisor", beat),
+        encode(Heartbeat(1, "sup-1", beat, None)),
+    )
     assert shown(store)["verdict"] == {"state": "ok", "words": "Trading"}
     ping = NOW - timedelta(seconds=10)
     put(store, heartbeat_key("shadow", "monitoring", ping), encode(PingRecord(1, "m", ping, True)))
@@ -581,14 +597,14 @@ def test_the_heartbeat_and_ping_lines_read_exactly_the_last_24_hours() -> None:
     store, _ = base()
     put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
     old = NOW - timedelta(days=1, seconds=1)
-    put(store, heartbeat_key("shadow", "supervisor", old), encode(Heartbeat(1, "sup-1", old)))
+    put(store, heartbeat_key("shadow", "supervisor", old), encode(Heartbeat(1, "sup-1", old, None)))
     put(store, heartbeat_key("shadow", "monitoring", old), encode(PingRecord(1, "m", old, False)))
     got = shown(store)
     assert got["beats"] == {"supervisor": None, "ping": None}
     words = "No supervisor heartbeat is stored in the last 24 hours, in an open run"
     assert got["verdict"] == {"state": "warn", "words": words}
     new = NOW - timedelta(days=1) + timedelta(seconds=1)
-    put(store, heartbeat_key("shadow", "supervisor", new), encode(Heartbeat(1, "sup-1", new)))
+    put(store, heartbeat_key("shadow", "supervisor", new), encode(Heartbeat(1, "sup-1", new, None)))
     put(store, heartbeat_key("shadow", "monitoring", new), encode(PingRecord(1, "m", new, False)))
     got = shown(store)
     assert got["beats"]["supervisor"]["at"] == iso(new)
@@ -599,7 +615,11 @@ def test_a_pin_that_names_no_digest_needs_a_look_since_every_clear_refuses() -> 
     store, _ = base()
     put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
     beat = NOW - timedelta(seconds=30)
-    put(store, heartbeat_key("shadow", "supervisor", beat), encode(Heartbeat(1, "sup-1", beat)))
+    put(
+        store,
+        heartbeat_key("shadow", "supervisor", beat),
+        encode(Heartbeat(1, "sup-1", beat, None)),
+    )
     assert shown(store)["verdict"] == {"state": "ok", "words": "Trading"}
     pinned = store.blobs[release_pin_key()]
     cases = (
@@ -827,7 +847,11 @@ def test_a_heartbeat_exactly_at_monitorings_bound_is_live() -> None:
     store, _ = base()
     put(store, result_key("shadow", RUN, DECISION, "data"), result("data", None))
     beat = NOW - health.SUPERVISOR_LIMIT
-    put(store, heartbeat_key("shadow", "supervisor", beat), encode(Heartbeat(1, "sup-1", beat)))
+    put(
+        store,
+        heartbeat_key("shadow", "supervisor", beat),
+        encode(Heartbeat(1, "sup-1", beat, None)),
+    )
     assert shown(store)["verdict"] == {"state": "ok", "words": "Trading"}
 
 

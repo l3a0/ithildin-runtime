@@ -24,6 +24,7 @@ from .clients import (
     RoleNotOpened,
     SecretParameter,
     SsmAnswers,
+    error_code,
     of_profile,
     profile_source,
 )
@@ -80,6 +81,7 @@ __all__ = [
     "TimeServer",
     "TimeServers",
     "WallClock",
+    "error_code",
     "exchange",
     "of_profile",
     "profile_source",
