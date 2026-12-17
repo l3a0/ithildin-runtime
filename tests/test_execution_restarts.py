@@ -153,14 +153,16 @@ def test_a_halted_page_with_no_count_says_its_takeover_reaches_nothing_and_names
         assert names == {restarts.HALTED_ENTRY}
         # The pull's reason, which `ithildin status` shows the next reader, names when to clear.
         (reason,) = re.findall(r"--reason '([^']+)'", page)
+        assert "the send of each decision already due has ended" in reason
         assert "no leg resting unhedged" in reason
         assert "no other VM still runs the session" in reason
         assert "terminated" not in page
         # The page's own clear sentence names the same condition, ahead of the command.
         assert (
-            "Once the broker shows no leg resting unhedged and no other VM still runs the "
-            "session, clear" in page
+            "Once the send of each decision already due has ended, the broker shows no leg "
+            "resting unhedged and no other VM still runs the session, clear" in page
         )
+        assert "drill. A send has ended once its result is stored, or once no running" in page
     assert "clear the entry, for each account pulled, with `" in unnamed
     assert "for each account pulled" not in words
 

@@ -474,13 +474,13 @@ class StartSettle:
         """Page an ended VM's stage with no result that no send handler has taken over.
 
         That stage is a send handler's, which the loop still hands out, and a
-        trading instance takes it over within a poll of the VM's end, under
-        alarms of its own where it waits. Where every instance came up halted
-        no handler runs, so nothing else names an order left there. So only a
-        process that does not trade pages, `WAITED_LONG` seconds after the
-        first look that finds the VM ended. It cannot tell whether another
-        instance trades, and a takeover changes no claim, so its words say
-        whose step it is.
+        trading instance takes it over within a poll of the VM's end while its
+        receive loop runs, under alarms of its own where it waits. Where every
+        instance came up halted no handler runs, so nothing else names an
+        order left there. So only a process that does not trade pages,
+        `WAITED_LONG` seconds after the first look that finds the VM ended. It
+        cannot tell whether another instance trades, and a takeover changes no
+        claim, so its words say whose step it is.
         """
         if self._trading or at in self._told:
             return

@@ -170,6 +170,18 @@ LATER_PARTNER = (
 LEFT_ENTRY = "left-order"
 
 
+# What each clear of a pull made for a lone leg waits on, beside no leg resting unhedged. A send
+# reads the switch before each order, so one still running goes on once the switch is clear, and
+# sends the next leg of a pair whose first leg the pull cancelled.
+SENDS_ENDED = "the send of each decision already due has ended"
+# How a person tells that, which `ithildin status` alone does not show.
+SEND_ENDS = (
+    "A send has ended once its result is stored, or once no running instance can still make it. "
+    "`ithildin status` names only the newest result stored, so compare its decision's time with "
+    "the newest decision due"
+)
+
+
 def left_clear(account: str) -> str:
     """When `LEFT_ENTRY` may be cleared, and the command.
 
@@ -178,8 +190,8 @@ def left_clear(account: str) -> str:
     for the send's end too.
     """
     return (
-        "Clear that entry only once the send of each decision already due has ended and no leg "
-        f"rests unhedged, with {clear_step(account, LEFT_ENTRY)}"
+        f"Clear that entry only once {SENDS_ENDED} and no leg "
+        f"rests unhedged, with {clear_step(account, LEFT_ENTRY)}. {SEND_ENDS}"
     )
 
 

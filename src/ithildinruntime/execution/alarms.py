@@ -176,8 +176,8 @@ TAKEN_OVER = Kind(
     "execution.taken-over",
     _ORDER,
     "A takeover of a dead runner's send stage leaves an order in doubt or a leg unhedged, or "
-    "the start's takeover cancels a leg, or no instance takes over an ended VM's stage that left "
-    "one",
+    "the start's takeover cancels a leg, or an ended VM's stage that left one is not yet taken "
+    "over",
     EXPLAIN,
     Clears.BY_MODE,
     step=CANCEL_NOW,

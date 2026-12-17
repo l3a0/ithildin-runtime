@@ -214,6 +214,8 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.core.broker_step import (
     LEFT_ENTRY,
+    SEND_ENDS,
+    SENDS_ENDED,
     later_partner,
     left_clear,
     leg_name,
@@ -1705,9 +1707,9 @@ def _waiting(
         "storing no result. If a planned leg may rest unhedged, pull the account's kill switch at "
         f"once, whatever the time, with {pull_step(account, CLAIM_ENTRY)}. It cancels every "
         "order resting in the account, other strategies' included, and stops the runner before "
-        "its next order. Look each planned order up in the broker's console. Once the "
-        "decision's send result is stored or its runner has stopped, and the console shows no "
-        f"leg resting unhedged, clear the entry with {clear_step(account, CLAIM_ENTRY)}"
+        "its next order. Look each planned order up in the broker's console. Once "
+        f"{SENDS_ENDED} and the console shows no leg resting unhedged, clear the entry with "
+        f"{clear_step(account, CLAIM_ENTRY)}. {SEND_ENDS}"
         f"{_cutoff(at)}, after which a closing-auction order may still fill"
     )
 

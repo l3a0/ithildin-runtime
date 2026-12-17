@@ -445,10 +445,13 @@ STEP = (
     f"once, whatever the time, with `ithildin switch pull --account {ACCOUNT} --name claim-wait`. "
     "It cancels every order resting in the account, other strategies' included, and stops the "
     "runner before its next order. Look each planned order up in the broker's console. Once the "
-    "decision's send result is stored or its runner has stopped, and the console shows no leg "
+    "send of each decision already due has ended and the console shows no leg "
     "resting unhedged, clear the entry with "
     f"`ithildin switch clear --account {ACCOUNT} --name claim-wait --reason <why>`, which on "
-    "paper waits until the owner has read a passing record of the `named-pulls` drill"
+    "paper waits until the owner has read a passing record of the `named-pulls` drill. "
+    "A send has ended once its result is stored, or once no "
+    "running instance can still make it. `ithildin status` names only the newest result stored, "
+    "so compare its decision's time with the newest decision due"
 )
 
 

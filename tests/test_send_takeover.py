@@ -1481,6 +1481,20 @@ def test_a_stage_with_no_result_pages_only_from_a_halted_instance_and_only_while
             made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "taken over")))
             return "a step"
 
+        # A store that fails the last read before the page leaves it to the next look.
+        def fails(*a: object) -> str:
+            patch.setattr(halted._storage, "read_result", refuses)
+            return "a step"
+
+        def refuses(*a: object) -> None:
+            raise Halt("the store refused the read")
+
+        read = halted._storage.read_result
+        patch.setattr("ithildinruntime.execution.start.passed_step", fails)
+        looks(halted)
+        assert not halted._told
+        patch.setattr(halted._storage, "read_result", read)
+
         # A takeover that stores its halt while the look reads has paged what it left.
         patch.setattr("ithildinruntime.execution.start.passed_step", finishes)
         assert looks(halted) == () and not halted._told

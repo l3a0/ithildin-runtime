@@ -296,6 +296,9 @@ LATER_FIRST = (
     "rests unhedged, with `ithildin switch clear --account "
     "sim-1 --name left-order --reason <why>`, which on paper waits until the owner has read a "
     "passing record of the `named-pulls` drill. "
+    "A send has ended once its result is stored, or once no "
+    "running instance can still make it. `ithildin status` names only the newest result stored, "
+    "so compare its decision's time with the newest decision due. "
 )
 
 
