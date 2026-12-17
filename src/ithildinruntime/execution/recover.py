@@ -40,17 +40,20 @@ step` says why each comes where it does.
 8. A second view, and `core.reconcile`. A difference holds the account.
 9. The account check of `execution/account_check.py`: the account's settings,
    read and stored as `settings.json` before they are judged against the caps'
-   pins. A difference holds the account under `ACCOUNT_SETTINGS`.
+   pins. The caps blob is read once, before the settings are asked for. A
+   difference holds the account under `ACCOUNT_SETTINGS`.
 10. The session's valuation, where an earlier decision of the session stored it,
    and whether each instrument it or the book holds or works is of one series in
    both decisions' snapshots, with the close it holds. The reads come before the
    first file is kept.
-11. The hard caps.
+11. The hard caps, parsed from the blob step 9 read.
 12. `caps.json`, `book.json`, `valuation.json` and the result.
 
 A second attempt at one decision reads the broker again, and goes on from the
 first attempt's capture and from each file it stored. So the owner can rewrite the
 caps and the journal can grow between two attempts, and both end in the same files.
+An attempt that finds caps another instance stored from a later blob, after it read
+its own, halts and holds the account.
 Where the account itself moved between the two reads, the attempt halts.
 
 What a person reads shows a broker's order or fill id where it is one the journal
@@ -146,8 +149,9 @@ class RecoverStage:
 
     `brokers` gives one decision's broker, or is the `Halt` that says why this
     run has none, which every decision then ends in. `holds_settings` says
-    whether the deployment's broker can hold a configuration, which the account
-    check reads.
+    whether the deployment's broker can hold a configuration, and
+    `may_skip_whitelist` whether its caps may leave the whitelist unread, which
+    the account check reads.
     """
 
     def __init__(
@@ -166,12 +170,14 @@ class RecoverStage:
         release: str,
         config_hashes: Mapping[str, str],
         holds_settings: bool,
+        may_skip_whitelist: bool,
     ) -> None:
         if not release:
             raise ValueError("recover names its release, which a second attempt checks")
         self._account = account
         self._brokers = brokers
         self._holds_settings = holds_settings
+        self._may_skip_whitelist = may_skip_whitelist
         # Each alarm this process has sent, so a cause that stands pages once and not at
         # every decision. Monitoring alarms on the halts themselves, by its own rule.
         self._said: set[str] = set()
@@ -272,13 +278,16 @@ class RecoverStage:
             raise
         # The caps file follows a pass, so where an earlier attempt stored it the check passed.
         stored = decision.own(CAPS_OUTPUT, HardCaps)
+        # Read once, so the caps file this attempt stores is the blob that judged the settings.
+        blob = decision.unnamed(caps_key(account.alias)) if stored is None else None
         why = checked_settings(
             path,
             decision,
             read.cash,
+            blob,
             account=account.alias,
             holds_settings=self._holds_settings,
-            judged=stored is not None,
+            may_skip_whitelist=self._may_skip_whitelist,
         )
         if why is not None:
             raise Halt(f"{why}{account.hold(ACCOUNT_SETTINGS, at, why, report)}")
@@ -287,7 +296,7 @@ class RecoverStage:
 
         # Read ahead of the first file kept, since a stage reads nothing after it writes.
         copied = self._session_value(decision, book, view, snapshot, at)
-        caps = self._caps(decision, stored)
+        caps = self._caps(decision, stored, blob, at, report)
         return (caps, *self._files(decision, book, view, snapshot, at, copied))
 
     def _data_held(self, at: datetime, report: Callable[[], None]) -> str:
@@ -486,18 +495,38 @@ class RecoverStage:
 
     # Steps 10 and 11
 
-    def _caps(self, decision: StageDecision, stored: Own[HardCaps] | None) -> BlobRef:
+    def _caps(
+        self,
+        decision: StageDecision,
+        stored: Own[HardCaps] | None,
+        blob: tuple[BlobRef, bytes] | None,
+        at: datetime,
+        report: Callable[[], None],
+    ) -> BlobRef:
         """The stored caps file, whose header names the owner's blob it was parsed from.
 
-        `stored` is the file an earlier attempt stored, read before the account check.
+        `stored` is the file an earlier attempt stored, and `blob` the owner's
+        blob this attempt read, each read before the account check. Caps that
+        did not judge this attempt's settings hold the account, since the other
+        instance's result may stand, and this attempt's halt with it lost.
         """
         key = caps_key(self._account.alias)
         if stored is None:
-            parsed = parse_caps(decision.blob(key), self._account.alias)
+            if blob is None:
+                raise RuntimeError("recover read no caps and found none stored")
+            parsed = parse_caps(blob[1], self._account.alias)
             stored = decision.keep(CAPS_OUTPUT, HardCaps, parsed)
         sha256 = stored.header.inputs.get(key)
         if sha256 is None:
             raise Halt(f"{stored.ref.key} does not name {key}, which its caps came from")
+        if blob is not None and sha256 != blob[0].sha256:
+            # Another instance stored the file while this one asked the broker, after a rewrite.
+            why = (
+                f"{stored.ref.key} came from another caps blob than the one this attempt judged "
+                "the account's settings by, so the caps were rewritten while two instances ran "
+                "this decision"
+            )
+            raise Halt(f"{why}{self._account.hold(ACCOUNT_SETTINGS, at, why, report)}")
         # The blob the stored file came from, whatever this attempt read.
         decision.names(BlobRef(key, sha256))
         return stored.ref

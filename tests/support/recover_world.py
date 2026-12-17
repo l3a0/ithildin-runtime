@@ -139,6 +139,7 @@ class RecoverWorld(SimWorld):
         account: Account | None = None,
         brokers: Callable[[datetime], Broker] | Halt | None = None,
         holds_settings: bool = False,
+        may_skip_whitelist: bool = False,
     ) -> RecoverStage:
         return RecoverStage(
             account or self.account,
@@ -154,6 +155,7 @@ class RecoverWorld(SimWorld):
             release=self.release,
             config_hashes=self.hashes,
             holds_settings=holds_settings,
+            may_skip_whitelist=may_skip_whitelist,
         )
 
     def attempt(self, stage: RecoverStage | None = None) -> DecisionResult:

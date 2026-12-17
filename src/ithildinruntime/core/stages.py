@@ -320,14 +320,17 @@ class StageDecision:
             )
         return snapshot
 
-    def blob(self, key: str) -> bytes:
-        """A blob with a reader of its own, such as the hard caps, named in every later header."""
+    def unnamed(self, key: str) -> tuple[BlobRef, bytes]:
+        """A blob with a reader of its own, and its ref, which no header names yet.
+
+        The caller gives the ref to `names` once the capture is stored, so a
+        resumed attempt that does not read the blob stores the same capture.
+        """
         data = self._run.storage.read_blob(key)
-        self._note(BlobRef(key, sha256_of(data)))
-        return data
+        return BlobRef(key, sha256_of(data)), data
 
     def names(self, ref: BlobRef) -> None:
-        """Name in every later header a blob the stage read in an earlier attempt."""
+        """Name in every later header a blob read in an earlier attempt, or through `unnamed`."""
         self._note(ref)
 
     def lists(self, refs: Sequence[BlobRef]) -> None:

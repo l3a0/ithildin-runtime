@@ -589,8 +589,10 @@ def test_2_a_caps_blob_missing_or_refused(blob: object, said: str, read: bool) -
         # A broker's account number in place of the alias is never shown.
         wrong = caps_blob(world.caps, SECRET) if blob == "other" else blob
         world.store.put(caps_key(ACCOUNT), wrong)  # type: ignore[arg-type]
-    inputs = CAPTURED | {SETTINGS} | ({caps_key(ACCOUNT)} if read else set())
-    halts(world, said, ["account.json", "settings.json"], ["read", "fill"], inputs)
+    # The caps say what the settings read asks for, so a missing blob halts before that read.
+    inputs = CAPTURED | ({SETTINGS, caps_key(ACCOUNT)} if read else set())
+    stored = ["account.json", "settings.json"] if read else ["account.json"]
+    halts(world, said, stored, ["read", "fill"], inputs)
 
 
 def test_2_a_held_instrument_with_no_bar_of_the_session_valued_halts() -> None:
@@ -2664,8 +2666,8 @@ def calls_of(world: RecoverWorld) -> int:
 
 
 # A process that has just started, which reads its journal and its simulator's log whole.
-CALLS = 49  # 42 with the list of the halts folder, then the lookup: its find and put, a view,
-# its `read` and a view, then the settings: their find and put
+CALLS = 48  # 42 with the list of the halts folder, then the lookup: its find and put, a view,
+# its `read` and a view, then the settings: their find and put, with the caps read once for both
 
 
 def test_7_the_calls_of_one_recover_are_counted() -> None:

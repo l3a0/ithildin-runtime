@@ -221,12 +221,13 @@ class Broker(Protocol):
         """The account's cash."""
         ...
 
-    def settings(self, account: CashRead) -> AccountSettings:
+    def settings(self, account: CashRead, *, whitelist: bool = True) -> AccountSettings:
         """What bears on moving value out of the account, beside `account`, a read of its cash.
 
         The crypto status comes from `account`'s own page, so the read asks
         the broker only for the configuration and the whitelisted withdrawal
-        addresses. A broker that holds neither answers none of either.
+        addresses. Where `whitelist` is false it asks for the configuration
+        alone. A broker that holds neither answers none of either.
         """
         ...
 
