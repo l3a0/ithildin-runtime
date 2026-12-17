@@ -124,7 +124,7 @@ Two credentials keep duties apart only if a different principal holds each. So a
 | Change the infrastructure | Follows the owner's merge at once, with one exception. The owner applies a bootstrap, which holds the roles, or a bucket by hand | The owner, behind live's reviewer |
 | Roll back by the release's pin | The owner or the operator | The owner |
 | Remove a block record with `ithildin pin unblock` | The owner | The owner |
-| Pull the kill switch | The owner or the operator | The owner or the operator |
+| Pull the kill switch | The owner or the operator | The owner or the operator. A rollback of a VM image on live also pulls it by itself |
 | Switch a strategy off | Any person's credential | Any person's credential |
 | Switch a strategy back on | The owner or the operator | The owner |
 | Clear a halt, a fired loss stop or the kill switch | The owner or the operator | The owner. A live drill the owner approved also clears the kill switch it pulled itself |
