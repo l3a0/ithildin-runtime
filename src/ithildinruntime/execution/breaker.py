@@ -131,9 +131,20 @@ _DEPENDENCY = {BROKER: "the broker", STORE: "the store that holds the lease and 
 # How many views one release is tried on, since another writer can take each number.
 _VIEWS = 4
 # The errors a `BrokerUnavailable` can name that are answers refusing the request, which count
-# nowhere: Alpaca's 401, 4xx and redirect, and the simulated broker's store answering.
+# nowhere: Alpaca's 401, 4xx and redirect, the two names a 4xx takes on the settings read, and
+# the simulated broker's store answering.
 _ANSWERS = frozenset(
-    {"Unauthorized", "Refused", "Redirected", "Conflict", "KeyExists", "StaleTag", "BlobMissing"}
+    {
+        "Unauthorized",
+        "Refused",
+        "ConfigurationRefused",
+        "WhitelistRefused",
+        "Redirected",
+        "Conflict",
+        "KeyExists",
+        "StaleTag",
+        "BlobMissing",
+    }
 )
 # The simulated broker's word for its log taken by other writers 100 times in a row.
 _CONTENDED = "contended_log"
@@ -837,8 +848,8 @@ class _CountedBroker:
     def account(self) -> CashRead:
         return self._call(self._inner.account)
 
-    def settings(self, account: CashRead) -> AccountSettings:
-        return self._call(lambda: self._inner.settings(account))
+    def settings(self, account: CashRead, *, whitelist: bool = True) -> AccountSettings:
+        return self._call(lambda: self._inner.settings(account, whitelist=whitelist))
 
     def activities(self, since: datetime) -> RecordsRead:
         return self._call(lambda: self._inner.activities(since))

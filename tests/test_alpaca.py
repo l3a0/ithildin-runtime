@@ -51,6 +51,7 @@ from ithildinruntime.core import (
     broker_clock_fault,
 )
 from ithildinruntime.execution import lease
+from ithildinruntime.execution.breaker import failed as counts_as_failed
 from ithildinruntime.execution.brokers import alpaca
 from ithildinruntime.execution.brokers.alpaca import (
     CALL_DEADLINE,
@@ -2212,17 +2213,48 @@ def test_a_settings_page_cut_short_chains_no_part_of_its_body(which: str) -> Non
     assert all("0x9f3a" not in repr(vars(e)) + str(e) for e in chained)
 
 
-@pytest.mark.parametrize("status", [403, 404])
-def test_a_whitelist_read_alpaca_refuses_fails_the_read(status) -> None:
-    made, _ = broker(
-        Reply(200, body(_made("account", SETTINGS_PAGE))),
+def test_a_settings_read_without_the_whitelist_sends_one_request_and_says_so() -> None:
+    made, script = broker(
+        Reply(200, body(SETTINGS_PAGE | {"crypto_status": "INACTIVE"})),
         Reply(200, body(CONFIGURATION)),
-        Reply(status, body(an_error(40410000, "not found"))),
     )
+    read = made.settings(made.account(), whitelist=False)
+    assert [a["url"] for a in script.asked] == [
+        f"{BASE}/v2/account",
+        f"{BASE}/v2/account/configurations",
+    ]
+    assert read.whitelist is None and read.whitelist_unread
+    assert [p.body for p in read.received] == [body(CONFIGURATION)]
+    assert read.crypto == "INACTIVE" and read.configuration is not None
+
+
+def test_a_whitelist_that_is_no_list_was_still_read() -> None:
+    read, _ = settings_of(SETTINGS_PAGE, Reply(200, body(CONFIGURATION)), Reply(200, body({})))
+    assert read.whitelist is None and not read.whitelist_unread
+
+
+@pytest.mark.parametrize(
+    ("status", "which", "named"),
+    [
+        (403, "configuration", "ConfigurationRefused"),
+        (404, "configuration", "ConfigurationRefused"),
+        (403, "whitelist", "WhitelistRefused"),
+        (404, "whitelist", "WhitelistRefused"),
+        (401, "whitelist", "Unauthorized"),
+        (429, "whitelist", "RateLimited"),
+        (500, "whitelist", "ServerFailed"),
+    ],
+)
+def test_a_settings_read_alpaca_refuses_names_the_request_it_refused(status, which, named) -> None:
+    refused = Reply(status, body(an_error(40410000, "not found")))
+    pages = [refused] if which == "configuration" else [Reply(200, body(CONFIGURATION)), refused]
+    made, _ = broker(Reply(200, body(_made("account", SETTINGS_PAGE))), *pages)
     cash = made.account()
     with pytest.raises(BrokerUnavailable) as raised:
         made.settings(cash)
-    assert raised.value.call == "settings"
+    assert (raised.value.call, raised.value.error) == ("settings", named)
+    # An answer refusing the request is no failed call, so it opens no breaker.
+    assert (counts_as_failed(raised.value) is not None) is (status in (429, 500))
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "alpaca" / "settings.json"

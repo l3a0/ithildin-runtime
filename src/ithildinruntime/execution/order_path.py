@@ -1724,9 +1724,11 @@ class OrderPath:
     def account(self) -> CashRead:
         return self._called("account", CashRead, lambda b: b.account())
 
-    def settings(self, account: CashRead) -> AccountSettings:
+    def settings(self, account: CashRead, *, whitelist: bool = True) -> AccountSettings:
         """The account's settings beside its cash read, which #659's account check judges."""
-        return self._called("settings", AccountSettings, lambda b: b.settings(account))
+        return self._called(
+            "settings", AccountSettings, lambda b: b.settings(account, whitelist=whitelist)
+        )
 
     def activities(self, since: datetime) -> RecordsRead:
         return self._called("activities", RecordsRead, lambda b: b.activities(since))
