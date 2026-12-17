@@ -1443,8 +1443,7 @@ def test_papers_vm_job_runs_shadows_rollout_steps_with_papers_names() -> None:
     secrets, so each test above that runs a shadow step under bash holds paper's too.
 
     Shadow's route guard has no twin, since infra/paper/vm holds no route, and shadow's plan
-    alone passes the push topic's destination. Paper's window steps have none either, since
-    only paper's VM still waits for the window, until #788 takes it off.
+    alone passes the push topic's destination.
     """
     names = [s.get("name") for s in JOB["steps"]]
     shadows = [
@@ -1727,8 +1726,6 @@ def test_every_run_of_an_apply_reads_main_s_head_before_its_role(tmp_path: Path,
         i for i, s in enumerate(steps) if "configure-aws-credentials" in s.get("uses", "")
     )
     assert names.index(RERUN_STEP) < first_role
-    if "Check the window between sessions" in names:
-        assert names.index(RERUN_STEP) < names.index("Check the window between sessions")
     assert "if" not in step
     environment = "test" if job == "apply" else job.removeprefix("apply-")
     same, other = "a" * 40, "b" * 40

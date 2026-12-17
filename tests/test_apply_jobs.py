@@ -45,6 +45,8 @@ def test_each_apply_job_checks_the_store_after_the_plan_and_before_the_apply(
     assert _flat(step["run"]) == f"{show} | python3 infra/ci/refuse_store_changes.py"
     assert "continue-on-error" not in step and "if" not in step
     assert "if" not in _one(steps, "Apply")
+    # Another run can hold the state's lock, and an apply waits for it rather than failing.
+    assert "-lock-timeout=5m" in _one(steps, "Apply")["run"].split()
 
 
 def test_no_apply_waits_for_the_time_of_day() -> None:

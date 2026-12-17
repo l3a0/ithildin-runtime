@@ -2820,6 +2820,19 @@ def test_a_passed_vm_attempt_that_applied_nothing_never_names_the_vms_commit(
     assert f"pass: paper's VM, built from {repo.first}," in out, out
 
 
+def test_a_passed_vm_attempt_with_no_step_listed_still_names_the_vms_commit(
+    world: World, repo: Repo, capsys
+) -> None:
+    # A passed job reached a runner, so an empty list says nothing about its `Apply`. Passing over
+    # it would judge the digest against host files an older run put on the VM.
+    d = repo.commit({"src/app.py": "app, changed\n"})
+    _digest_of(world, repo, d)
+    unlisted = {**_vm("completed", "success"), "steps": []}
+    _built(world, (_infra_run(2, d), [GATE_PASSED, unlisted]), (_infra_run(1, repo.first), PASSED))
+    assert world.promote() == 0
+    assert f"pass: paper's VM, built from {d}," in capsys.readouterr().out
+
+
 # -- with no registered sample open on paper, for #693 ------------------------------------
 
 

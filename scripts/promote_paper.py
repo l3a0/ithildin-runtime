@@ -270,6 +270,14 @@ def _apply_started(job: Mapping) -> bool:
     return not (step.get("status") == "completed" and step.get("conclusion") == "skipped")
 
 
+def _apply_skipped(job: Mapping) -> bool:
+    """Whether a passed attempt lists its one `Apply` step as skipped, and so applied nothing.
+
+    A passed job with no step listed is no such job, because it reached a runner.
+    """
+    return bool(job.get("steps")) and not _apply_started(job)
+
+
 def _jobs(read: Callable[[str], Mapping], repo: str, ran: object) -> list:
     """Every job of every attempt of one run, a page at a time until GitHub's count is reached.
 
@@ -379,7 +387,7 @@ def vm_build(read: Callable[[str], Mapping], repo: str) -> VmBuild:
                     met = met or waiting
                 elif status != "completed":
                     raise Refused(Reason.READ_FAILED, f"{where} has a status the step cannot read")
-                elif conclusion == "success" and not _apply_started(job):
+                elif conclusion == "success" and _apply_skipped(job):
                     # It passed and applied nothing, so it never says what the VM runs.
                     continue
                 elif conclusion == "success":
