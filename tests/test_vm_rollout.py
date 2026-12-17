@@ -424,11 +424,8 @@ def test_the_plan_is_read_before_the_apply_and_the_rollout_after() -> None:
     assert names.index("Plan") < read < names.index("Apply") < names.index("Roll the VM out")
     assert "vm_rollout.py classify" in step("Read what the plan does to the VM")["run"]
     roll = step("Roll the VM out")
-    # It runs after every apply that ran, so a version left unrolled fails the next job too.
-    # It skips only where a window check left the job to change nothing.
-    assert roll["if"] == (
-        "steps.window.outputs.wait != 'true' && steps.window_again.outputs.wait != 'true'"
-    )
+    # It runs after every apply, so a version left unrolled fails the next job too.
+    assert "if" not in roll
     for command in ("wait-create", "refresh", "check"):
         assert f"vm_rollout.py {command}" in roll["run"]
     assert '--before "$BEFORE"' in roll["run"]
@@ -1446,7 +1443,8 @@ def test_papers_vm_job_runs_shadows_rollout_steps_with_papers_names() -> None:
     secrets, so each test above that runs a shadow step under bash holds paper's too.
 
     Shadow's route guard has no twin, since infra/paper/vm holds no route, and shadow's plan
-    alone passes the push topic's destination.
+    alone passes the push topic's destination. Paper's window steps have none either, since
+    only paper's VM still waits for the window, until #788 takes it off.
     """
     names = [s.get("name") for s in JOB["steps"]]
     shadows = [
@@ -1470,7 +1468,19 @@ def test_papers_vm_job_runs_shadows_rollout_steps_with_papers_names() -> None:
     plan_step = next(s for s in expected if s.get("name") == "Plan")
     del plan_step["env"]["TF_VAR_push_destination_arn"]
     papers = [s.get("name") for s in PAPER_JOB["steps"]]
-    assert PAPER_JOB["steps"][papers.index("Initialise") :] == expected
+    held = PAPER_JOB["steps"][papers.index("Initialise") :]
+    windows = ("Check the window between sessions", "Check the window between sessions again")
+    windows += ("Wait for the next window",)
+    assert [s["name"] for s in held if s.get("name") in windows] == list(windows)
+    # tests/test_apply_window.py holds each condition the window puts on a step.
+    waits = "steps.window.outputs.wait != 'true'"
+    conditions = {waits, f"{waits} && steps.window_again.outputs.wait != 'true'"}
+    twins = [
+        {k: v for k, v in s.items() if k != "if" or v not in conditions}
+        for s in held
+        if s.get("name") not in windows
+    ]
+    assert twins == expected
     assert not any("shadow" in json.dumps(s).lower() for s in PAPER_JOB["steps"])
 
 

@@ -258,7 +258,7 @@ The hard caps blob can be written or deleted only by the owner's credential. An 
 | The runtime's credential | `runs/`, `journal/` and `sim/` | Create and read, apart from an account's journal entry 1, `journal/<account>/000000000001.json`, which is the account's first-start record and which no runtime role creates |
 | The runtime's credential | `leases/` | Read |
 | The runtime's credential | The switch and a fired loss stop, `accounts/<account>/switch.json` and `accounts/<account>/stop.json` | Create and read, never delete. Execution's role creates its own account's switch for the pull an order or fill the platform did not send makes, as [The session account check](../design.md#the-session-account-check) says, and the bucket refuses a runtime write without `If-None-Match`, so it never writes over a switch that stands |
-| The apply and VM change credentials | A run's plan and stop under `runs/` | List the plan's and the stop's keys, and read the plan, for the window's check |
+| The apply and VM change credentials | A run's plan and stop under `runs/` | List the plan's and the stop's keys, and read the plan, for the window's check, which only paper's VM job runs |
 | The approved drill role and live's drill job's role | A run's plan and stop under `runs/`, and `leases/accounts/` | Read, for the window's check |
 | The drift role | Every prefix | List the keys' names, sizes and times, and read the bucket's settings, never an object |
 | The VM change credential on paper and live, and the apply credential on shadow, in a rollback the owner overrides for an emergency | Each account's switch in its environment, `accounts/<account>/switch.json` | Write, which pulls it, as a new version each time, never delete |
@@ -545,7 +545,7 @@ The possible loss is `6059fc44`, merged in the evening, which costs 2026-12-04 o
 2. `8a7f3b70` merged at 10:08 New York time, which costs 2026-12-10.
 3. `81b24de5`'s publish run failed, which costs 2026-12-11, and 2026-12-10 as well, which `8a7f3b70` already costs. Shadow ran `7aa3482d`'s digest that day while paper's VM, with the bound written, would have held `81b24de5`'s files.
 
-The replay lets shadow's VM refresh mid-session, which the window's check still allows for shadow. Once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) closes that, a host file merged mid-session waits for shadow's VM apply, so its digest reaches shadow's pin later, and option 4 loses more nights, not fewer.
+The replay refreshes shadow's VM as soon as its change merges, during a session too, because no apply on shadow waits for the time of day.
 
 The same nights leave a second fault. After such a night paper's VM runs newer host files than paper's pin, and paper's next session runs the old release on them, a pair shadow never ran. Such a pair halts a session or words a page wrongly, as when the failure handler judges execution's restarts against a cap the older release does not enforce. Any order it sends still passes the risk gate, whatever the host's files say.
 
@@ -639,8 +639,8 @@ With each container's confinement kept on the VM, the release's layer could carr
 | Check | 1. Fetch at the commit | 2. Ship in the image | 3. Apply at the next digest | 4. Leave |
 | --- | --- | --- | --- | --- |
 | What proves the files root runs | A commit id in a record, which proves nothing about `main` | The attestation the pin step checks, over an image that holds each file | Each file's SHA-256 in the launch template, read from the digest's commit on `main` by a job that runs `main`'s head | Each file's SHA-256 in the launch template, from a checkout of `main`'s head |
-| A release changes only at a session's start | Holds | Holds for the files the image carries, and the files kept on the VM change at a refresh in the window | Holds for the release, and the files change at a refresh in the window | Holds for the release, and the files change at a refresh in the window |
-| A pin back to an earlier digest | Fetches the earlier commit's files | Installs the earlier digest's own files, unless the pin was written after the fifth rule's floor rose and names a digest older than it, or the install refuses its layer under the third rule of [What shipping the host's files in the image must hold](#what-shipping-the-hosts-files-in-the-image-must-hold), which pages | Applies the earlier digest's files on each VM in its next window, unless the digest is blocked, is older than the floor, has no deploy or promotion record in the environment, or its launch files differ from `main`'s head, which applies nothing and pages | Meets the newer files, unchecked |
+| A release changes only at a session's start | Holds | Holds for the files the image carries, and the files kept on the VM change at a refresh | Holds for the release, and the files change at a refresh | Holds for the release, and the files change at a refresh |
+| A pin back to an earlier digest | Fetches the earlier commit's files | Installs the earlier digest's own files, unless the pin was written after the fifth rule's floor rose and names a digest older than it, or the install refuses its layer under the third rule of [What shipping the host's files in the image must hold](#what-shipping-the-hosts-files-in-the-image-must-hold), which pages | Applies the earlier digest's files on shadow's VM at once and on paper's in its next window, unless the digest is blocked, is older than the floor, has no deploy or promotion record in the environment, or its launch files differ from `main`'s head, which applies nothing and pages | Meets the newer files, unchecked |
 | A replacement VM mid-session | Fetches again, so needs GitHub then | Installs the day's plan's release | Gets the template's files, which match the pin except on the sessions that page at their start | Gets the template's files, which match the session's start |
 | Routes to paper's broker key | A new one: whoever writes a record points root at any commit | A compromised image also gets root, the VM's role and every worker's credential, beyond execution's credential it reaches today. Whoever writes paper's pin (the owner, the promotion or an operator session) also chooses each container's confinement and the code that root runs for it, among attested digests the environment holds a record for, and no pin written after a confinement fix raises the floor names a digest older than it | Whoever writes paper's pin (the owner, the promotion or an operator session) or its handover (the promotion) now also chooses which host files root runs, among attested commits on `main` no older than the floor, beyond the image chosen today. The VM change role gains a read of shadow's blocks across accounts, and so does paper's drift check role | Unchanged |
 
@@ -1276,14 +1276,14 @@ Execution's check of the account's lease tag before every broker call stops a wo
 
 #### Item 6: how a new VM image rolls out
 
-**A new VM image rolls out by instance refresh, outside sessions on paper and live.** A change to the VM itself, such as an OS patch, a Docker upgrade or a new machine image in the launch template, rolls out through the group's instance refresh. The apply that makes the new launch template version starts it, and on live that apply waits for the owner, while on paper it follows the owner's merge in the next window between sessions. The rest of this item is this doc's proposal for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), apart from four rules that [design.md's decisions](../design.md#decisions) settle.
+**A new VM image rolls out by instance refresh, at any time on shadow and outside sessions on paper and live.** Paper's VM joins shadow's once its release takes over a send stage an ended VM left unfinished, as [#788](https://github.com/l3a0/ithildin-runtime/issues/788) says. A change to the VM itself, such as an OS patch, a Docker upgrade or a new machine image in the launch template, rolls out through the group's instance refresh. The apply that makes the new launch template version starts it, and on live that apply waits for the owner, while on paper it follows the owner's merge in the next window between sessions. The rest of this item is this doc's proposal for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), apart from four rules that [design.md's decisions](../design.md#decisions) settle.
 
-1. The apply starts a refresh only inside the window between sessions that [When a refresh may run](#when-a-refresh-may-run) defines, apart from an emergency rollback the owner overrides it for. On shadow, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window, it starts the refresh right after its apply, as [How many VMs a refresh replaces at a time](#how-many-vms-a-refresh-replaces-at-a-time) says. On paper, `tofu apply (paper VM)` checks the window, whose bound is four hours, when it starts, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says.
-2. A session refuses to start unless AWS reports no refresh on its group, or the latest one as succeeded or rolled back.
+1. On paper and live, the apply starts a refresh only inside the window between sessions that [When a refresh may run](#when-a-refresh-may-run) defines, apart from an emergency rollback the owner overrides it for. On shadow it starts the refresh right after its apply, whatever the time, as [How many VMs a refresh replaces at a time](#how-many-vms-a-refresh-replaces-at-a-time) says. On paper, `tofu apply (paper VM)` checks the window, whose bound is four hours, when it starts, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says.
+2. A session refuses to start where the latest refresh on its group was cancelled or its rollback failed, and on paper and live also while one still runs, as [What a session checks before it starts](#what-a-session-checks-before-it-starts) says. Nothing builds this check yet.
 3. The apply passes the new version to the refresh as its desired configuration, and never changes the group's launch template itself. The group names a specific numbered version, never `$Latest` or `$Default`, and no AMI alias from Parameter Store.
 4. An apply that finds itself outside the window changes nothing, and waits for the next window, as [What a refused apply does](#what-a-refused-apply-does) says.
 
-The figure below is a C4 dynamic diagram of one refresh that passes, from the apply's check of the window to the group naming the new version. It leaves out an apply refused outside the window, a session refused while a refresh runs, when slice 1's group of one terminates its old VM, and a VM whose checks fail, which the subsections below give.
+The figure below is a C4 dynamic diagram of one refresh on paper that passes, from the apply's check of the window to the group naming the new version. It leaves out an apply refused outside the window, a session refused while a refresh runs, when slice 1's group of one terminates its old VM, and a VM whose checks fail, which the subsections below give.
 
 ```mermaid
 sequenceDiagram
@@ -1303,14 +1303,16 @@ sequenceDiagram
 
 ##### When a refresh may run
 
-An apply whose plan rolls out a new launch template version starts the refresh only inside a window between sessions. That means two things hold when it checks, and again just before its first change. Where the same apply raises the capacity from 0, the refresh starts once the first VM is in service, at most one rollout leg after the apply, which the bound below counts.
+On shadow, a refresh may run at any time. On paper and live, an apply whose plan rolls out a new launch template version starts the refresh only inside a window between sessions. That means two things hold when it checks, and again just before its first change. Where the same apply raises the capacity from 0, the refresh starts once the first VM is in service, at most one rollout leg after the apply, which the bound below counts.
 
 1. No session is open.
 2. The next session's scheduled start is more than a written bound away.
 
 ###### Which other applies wait for the window
 
-The same window holds for a merge's apply that touches any of these, as [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault) says.
+On shadow and paper, none does. Each applies as soon as it is merged or the owner runs it, and [Infrastructure code: when a change that can stop a cancel applies](../design.md#infrastructure-code-when-a-change-that-can-stop-a-cancel-applies) names the checks that stand between a bad one and a cancel.
+
+On live, which has no VM yet, the same window holds for an apply that touches any of these. One refused there changes nothing, alarms and waits for the next window, and only the owner overrides it, for an incident.
 
 - Execution.
 - Its roles and grants.
@@ -1326,13 +1328,7 @@ Such an apply checks the window at its start and again just before its first cha
 
 No outside status plays the part AWS's refresh status plays for a refresh. So a runner that still acts after GitHub has marked its job ended is caught only by that page. The page is the drift check's. An apply holds its root's state lock while it changes anything, and the drift check pages the owner on a lock older than three hours, once GitHub has marked the job that took it ended, as [How the drift check runs](#how-the-drift-check-runs) says.
 
-`infra/ci/apply_window.py`, the window's check, guards more than this list. It refuses every change outside the window except three kinds, because a resource it does not know cannot be shown not to reach execution:
-
-- the session-ready check;
-- the queues and rules of every worker but execution;
-- shadow's VM, its network and its image build, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window for the refresh.
-
-The price is that every hand apply of a bootstrap, and every change to paper's VM network or a role no worker uses, waits for the window too. With the bound written, an override lifts nothing on its own. It applies only together with the owner's word that the apply runs during a session, for an incident, as [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) says.
+`infra/ci/apply_window.py`, the window's check, runs in `tofu apply (paper VM)` alone. With the bound written, an override lifts nothing on its own. It applies only together with the owner's word that the apply runs during a session, for an incident, as [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) says.
 
 ###### What a job reads to find the window
 
@@ -1342,7 +1338,7 @@ The next start is the host's timer's next firing. The job reads it from the time
 
 ###### Why the bound keeps a refresh from meeting a session
 
-The host's timer starts a session's supervisor at a time known in advance, as the scheduler in this page's deployment diagram shows, and nothing else starts a session. So the bound keeps a refresh from starting while a session is about to. A way to start a session added later still meets the check of AWS's refresh status below, which every session start makes. The bound covers the longest refresh, including the hour AWS's automatic rollback keeps trying replacements before it fails ([Undo changes with a manual or auto rollback](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-rollback.html)).
+The host's timer starts a session's supervisor at a time known in advance, as the scheduler in this page's deployment diagram shows, and nothing else starts a session. So the bound keeps a refresh from starting while a session is about to. A way to start a session added later will meet the check of AWS's refresh status below, which every session start makes once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it. The bound covers the longest refresh, including the hour AWS's automatic rollback keeps trying replacements before it fails ([Undo changes with a manual or auto rollback](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-rollback.html)).
 
 ###### How long the bound is
 
@@ -1374,7 +1370,7 @@ A session is open while its run's plan exists, its stop does not and the run's e
 
 ###### What a session checks before it starts
 
-A session refuses to start unless AWS reports no instance refresh on its group, or reports the latest one as `Successful` or `RollbackSuccessful`. The runtime's role holds a read of Auto Scaling's refresh status for this.
+A session refuses to start where the latest instance refresh on its group may have left two VM images on it. Nothing builds this check yet. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it, with the read of Auto Scaling's refresh status the runtime's role needs for it.
 
 **Table:** What a session does with each answer about its group's instance refresh
 
@@ -1382,17 +1378,18 @@ A session refuses to start unless AWS reports no instance refresh on its group, 
 | --- | --- |
 | No instance refresh on the group | Passes this check |
 | The latest refresh as `Successful` or `RollbackSuccessful` | Passes this check |
-| Any other status, an unknown one included | Refuses, because a refresh that was cancelled or whose rollback failed can leave the group on two images |
+| A refresh still running: `Pending`, `InProgress`, `Baking`, `Cancelling` or `RollbackInProgress` | On shadow, passes this check, because a VM there may be replaced at any time, during a session too. On paper until the window is off its VM, and on live, refuses |
+| Any other status, such as `Failed`, `Cancelled`, `RollbackFailed` or an unknown one | Refuses, because a refresh that was cancelled or whose rollback failed can leave the group on two images |
 | A status the session cannot read | Refuses |
 
 A refusal gives the reason "session refused: instance refresh open", and the refusal alarms.
 
-The check catches two kinds of refresh, because AWS's status shows every refresh that has started.
+Where a running refresh refuses a session, the check catches two kinds of refresh, because AWS's status shows every refresh that has started.
 
 1. A refresh that outruns the bound.
 2. One started by a job's runner that still acts after GitHub has marked the job ended.
 
-So a session never starts on a group with two VM images in it.
+So, where the window holds, a session never starts on a group with two VM images in it.
 
 ##### How two applies are kept from meeting
 
@@ -1419,18 +1416,18 @@ After a rollback, the template's newest version holds the new image while the gr
 
 ##### What a refused apply does
 
-An apply that finds itself outside the window changes nothing, in its whole plan. The apply then waits for the next window and runs again from its first step, as a merge's apply that touches execution does under [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault). So nobody has to start it again. This doc proposes the mechanism for [#687](https://github.com/l3a0/ithildin-runtime/issues/687), in six steps.
+On shadow and paper, `tofu apply (paper VM)` is the one apply job that checks the window. Where it finds itself outside, it changes nothing, in its whole plan. It then waits for the next window and runs again from its first step, so nobody has to start it again. This doc proposes the mechanism for [#687](https://github.com/l3a0/ithildin-runtime/issues/687), in six steps.
 
 1. **The check tells a shut window from a fault.** Where `infra/ci/apply_window.py` finds a session open, or the next start within the bound, on records it read, it exits 75 and prints each reason as a warning. Where it cannot read whether a session is open, cannot work out the next start or the timers, or finds no bound written, it exits 1, and the job fails as before, because a check that cannot read is a fault the owner hears of.
-2. **The job changes nothing and passes.** Each window check in `infra.yml` records exit 75 as a step output and passes. Every later step that reads the plan, assumes a role again or changes anything skips, and the job ends at its `Wait for the next window` step, which says in the run's summary that the apply changed nothing.
-3. **Every reader of the job counts it as not applied.** `scripts/wait_for_checks.py` reads a job that ran that step as one that did not pass, so shadow's deploy refuses and keeps its earlier pin. The promotion to paper waits on such a job, rather than refusing, both where the commit's apply to paper waited and where paper's VM job waited, since it runs again in the next window.
+2. **The job changes nothing and passes.** Each of the job's two window checks in `infra.yml` records exit 75 as a step output and passes. Every later step that reads the plan, assumes a role again or changes anything skips, and the job ends at its `Wait for the next window` step, which says in the run's summary that the apply changed nothing.
+3. **Every reader of the job counts it as not applied.** `scripts/wait_for_checks.py` reads a job that ran that step as one that did not pass. The promotion to paper waits on such a job, rather than refusing, since it runs again in the next window.
 4. **An hourly job runs it again.** `.github/workflows/apply-retry.yml` runs `infra/ci/apply_retry.py` every hour. It starts nothing while any `Infra` run on `main` is unfinished, nor while the host's timers say the window is shut on the waiting job's environment. Then, where a waiting job sits in the run whose commit is `main`'s head, it re-runs the first of them alone in that run, so the push's own run is the one that passes. Otherwise it dispatches `infra.yml` from `main`, which carries every earlier change, and runs paper's VM job only where that job waited. After each start it waits up to two minutes until GitHub shows the run, so the next hour's run finds it busy and starts no second one.
 5. **Shadow's deploy follows.** Once no job waits, the retry reads publish.yml's run for `main`'s head. Where its `deploy` job failed before the push's shadow apply last passed, the retry re-runs that job once, so shadow takes the commit's image and the promotion to paper can follow. A deploy that failed after the apply passed failed for another reason, and the retry leaves it.
 6. **The run again keeps every rule a first run keeps.** It runs in the same concurrency group, under `cancel-in-progress: false`. Every run of shadow's, paper's and paper's VM apply reads `main`'s head from GitHub first, since an older merge's run can reach the apply after a newer one. Paper's VM job applies nothing unless its commit is that head. Shadow's and paper's apply nothing unless their commit holds the same files as that head on the paths a push run watches and in the session table the window checks read, so a later merge that changed none of them does not stop this one. A merge that changed only the session table starts no run either, so the refusal's message says to dispatch one. Both window checks run again, against the session records.
 
 The cron line only asks. The window comes from the host's timers, so a change of daylight saving time or a half day moves nothing in the workflow. The retry holds no AWS credential, so it reads the timers and not the session records, and the apply's own checks read those.
 
-Until it runs, the scheduled drift check still reads what the apply would change, and reports it in the account. It pages no one for 24 hours after the job waited, because that difference is the apply's own work. That covers the 13 hours a weekday's window is shut, and then the retry starting shadow's, paper's and paper's VM job one after another, one an hour and none while another runs, with shadow's apply allowed 155 minutes. Past 24 hours the difference pages the owner, and the report says the apply waited and has not run since, and that page is the alarm that a change did not roll out, whether the retry failed, was turned off or never ran. A retry that fails also fails its own run, which GitHub emails the owner about.
+Until it runs, the scheduled drift check still reads what the apply would change, and reports it in the account. It pages no one for 24 hours after the job waited, because that difference is the apply's own work. That covers the 13 hours a weekday's window is shut, and then the retry, which starts one job an hour and none while another run is unfinished, with shadow's apply allowed 155 minutes. Past 24 hours the difference pages the owner, and the report says the apply waited and has not run since, and that page is the alarm that a change did not roll out, whether the retry failed, was turned off or never ran. A retry that fails also fails its own run, which GitHub emails the owner about.
 
 Three prices come with this.
 
@@ -1447,7 +1444,7 @@ Three prices come with this.
 | The cluster of three | Keeps at least 66 percent of the group healthy | The refresh replaces one of the three VMs at a time, so two stay up throughout |
 | Slice 1's group of one | Sets a maximum healthy percentage of 200 | The group starts the new VM beside the old one, and terminates the old one only once the new one completes its hook |
 
-Though its new VM starts beside the old one, slice 1's group of one still refreshes only outside sessions on paper and live. On shadow, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window for the refresh, the job that applies the VM starts the refresh right after its apply, whatever the time. On paper the job's window check lets a change to the VM apply only inside the window, after the owner's merge, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says. The price on paper is that an override for an incident during a session replaces paper's VM mid-session. The price on shadow is that a VM change merged during a session replaces shadow's VM mid-session, which costs no money, since shadow holds no broker key. Either way execution on the new VM trades and its supervisor pages that the machine changed, and a decision whose send stage the old VM claimed and had not finished waits on that claim and pages the long wait. No later decision sends before the 17:30 stop, as [Which items hold for slice 1's one VM](#which-items-hold-for-slice-1s-one-vm) says.
+Though its new VM starts beside the old one, slice 1's group of one still refreshes only outside sessions on paper and live. On shadow, the job that applies the VM starts the refresh right after its apply, whatever the time. On paper the job's window check lets a change to the VM apply only inside the window, after the owner's merge, as [Apply paper's VM from main's head](../what-a-person-runs.md#apply-papers-vm-from-mains-head) says. The price on paper is that an override for an incident during a session replaces paper's VM mid-session. The price on shadow is that a VM change merged during a session replaces shadow's VM mid-session, which costs no money, since shadow holds no broker key. Either way execution on the new VM trades and its supervisor pages that the machine changed, and a decision whose send stage the old VM claimed and had not finished waits on that claim and pages the long wait. No later decision sends before the 17:30 stop, as [Which items hold for slice 1's one VM](#which-items-hold-for-slice-1s-one-vm) says.
 
 ##### How a new VM proves itself before it serves
 
@@ -1473,9 +1470,9 @@ A VM whose checks fail sets off four steps, in order.
 
 ##### What rolls back a VM image that fails after its refresh
 
-A VM image that passes its refresh and fails later rolls back by a revert commit on `main`, merged by the owner like any VM change, with live's reviewer approving it on live. That commit's apply waits for the same window, as [When a refresh may run](#when-a-refresh-may-run) describes, and only then starts a refresh whose desired configuration is the previous launch template version.
+A VM image that passes its refresh and fails later rolls back by a revert commit on `main`, merged by the owner like any VM change, with live's reviewer approving it on live. That commit's apply starts a refresh whose desired configuration is the previous launch template version. On shadow it starts at once. On paper and live it waits for the window [When a refresh may run](#when-a-refresh-may-run) describes.
 
-In an emergency the owner may override the window for that rollback, so it runs while a session is open. The override is the owner's alone and is recorded with its reason. The owner gives it by dispatching a run of `infra.yml` with the reason and `window_during_session`, as for the incident override of an apply that touches execution, which [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) lays out. An overridden rollback runs in three steps.
+In an emergency the owner may override the window for that rollback, so it runs while a session is open. The override is the owner's alone and is recorded with its reason. The owner gives it by dispatching a run of `infra.yml` with the reason and `window_during_session`, as for the incident override of a change to paper's VM, which [Override the window between sessions](../what-a-person-runs.md#override-the-window-between-sessions) lays out. An overridden rollback runs in three steps.
 
 1. It pulls the kill switch of every account the release's environment table names for its environment, under the entry `image-rollback` beside any entry that stands, and journals each pull as a `switch_pull_named`. Each pull writes a new version of the switch blob even where the switch is already set, so it starts a fresh cancel pass.
 2. It waits until, for every one of those accounts, execution's entry saying the cancels are done names the switch version that pull wrote, or a version stored after it, since another cause's pull or clear writes a later version that the pass serves in its place, as `ithildin switch pull`'s own wait reads it. Where one is missing by the pull's deadline, the pull's alarm fires and the rollback starts no refresh.
@@ -1990,7 +1987,7 @@ With detail this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime
 
    On shadow, which holds no broker key, the apply credential does this.
 
-The shadow account departs from this list too. It holds a plan credential, an apply credential and a deploy credential, and no VM change credential. Its plan credential is the drift check's role, `ithildin-shadow-drift`. Its apply job, `.github/workflows/infra.yml`'s `tofu apply (shadow)`, plans and applies `infra/shadow` with the apply credential, which carries the plan credential's limits, as test's does. Shadow holds no broker key, so its apply credential is also the VM change credential item 3 describes. It passes the VM's role and the image build's role, and builds the VM's image. Every other shadow role lives in `infra/shadow/bootstrap`, which the owner applies, so no merge can widen one. Paper's roles live in `infra/paper/bootstrap`, which calls the same module, `infra/modules/bootstrap`, so a grant written there reaches shadow and paper at once, each at the owner's apply.
+The shadow account departs from this list too. It holds a plan credential, an apply credential and a deploy credential, and no VM change credential. Its plan credential is the drift check's role, `ithildin-shadow-drift`. Its apply job, `.github/workflows/infra.yml`'s `tofu apply (shadow)`, plans and applies `infra/shadow` with the apply credential, which carries the plan credential's limits, as test's does. Shadow holds no broker key, so its apply credential is also the VM change credential item 3 describes. It passes the VM's role and the image build's role, and builds the VM's image. A merge also applies the two roles of the check that pages when no session is ready on time, and a permissions boundary the owner applies limits what each may do, on shadow and on paper. Every other shadow role lives in `infra/shadow/bootstrap`, which the owner applies, so no merge can widen one. Paper's roles live in `infra/paper/bootstrap`, which calls the same module, `infra/modules/bootstrap`, so a grant written there reaches shadow and paper at once, each at the owner's apply.
 
 The paper account departs from this list too. Paper holds no deploy credential, since only the promotion job writes its pin, and its apply credential passes no VM role and carries the refusal of VM changes that every other paper role carries, apart from the VM change credential and the promotion check's route role, which may only send its page. Its VM change credential is item 3's, `ithildin-paper-vm-change`. It trusts only `infra.yml` on `main` in the `paper-vm` GitHub environment, which admits only `main` and names no required reviewer, so the owner's merge is the only step before a run of it. The credential holds the VM grants shadow's apply credential holds, under paper's names, less the launch of Canonical's images, since every launch template paper makes names a baked image, and so it builds paper's VM image. It reads and writes only `infra/paper/vm`'s state, under its own key. Paper's VM job, `.github/workflows/infra.yml`'s `tofu apply (paper VM)`, plans and applies `infra/paper/vm` with it. The job runs for a dispatch from `main`, and for a push only where the push changes a file paper's VM reads, which a job before it with no token works out from the push's changes, so a merge that changes none starts no paper VM job. It applies only while its commit is `main`'s head, because a re-run started after a later merge would otherwise roll the VM back to older host files. Like shadow's apply credential, it holds no grant yet to pull a switch in a rollback the owner overrides. Paper's apply job, `.github/workflows/infra.yml`'s `tofu apply (paper)`, plans and applies `infra/paper`'s queues and rules and paper's session-ready check with the apply credential, behind the same guard against a plan that removes a route as shadow's.
 

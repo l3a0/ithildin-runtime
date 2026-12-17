@@ -61,8 +61,9 @@ import wait_for_checks  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = "infra.yml"
-# The apply jobs that check the window, in the order a run re-runs them, each with the
-# environment whose window it checks.
+# The apply jobs that can have waited for the window, in the order a run re-runs them, each
+# with its environment. Only paper's VM job checks the window now. The other two stay so a
+# wait from before their check was removed still runs again.
 JOBS: Mapping[str, str] = {
     "tofu apply (shadow)": "shadow",
     "tofu apply (paper)": "paper",
