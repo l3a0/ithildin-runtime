@@ -59,8 +59,8 @@ updates:
           - "*"
 
   # The image's two bases in the Dockerfile, Ubuntu and uv, each pinned by digest.
-  # Dependabot proposes a new digest when the tag moves, which is how a patched base
-  # reaches the image. Each base gets its own pull request, since each moves the
+  # Dependabot proposes a new digest when the tag moves. A fix to one of Ubuntu's packages
+  # does not wait for it, because each build upgrades the base's packages. Each base gets its own pull request, since each moves the
   # image's digest and is read on its own. scripts/install_uv.sh copies every CI job's
   # uv out of the uv base, so its pull request moves CI's uv too.
   - package-ecosystem: docker

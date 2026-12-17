@@ -209,7 +209,7 @@ def test_a_dev_package_in_the_runtime_image_fails_it(image, monkeypatch, module)
     ]
 
 
-@pytest.mark.parametrize("tool", ["uv", "pip", "git"])
+@pytest.mark.parametrize("tool", ["uv", "pip", "git", "pebble"])
 def test_a_tool_on_path_fails_the_image(image, monkeypatch, tool) -> None:
     check, _, expected, _ = image
     which = check._which
