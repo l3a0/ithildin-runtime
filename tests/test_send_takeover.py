@@ -1420,10 +1420,10 @@ def test_a_takeover_cancels_no_leg_once_a_later_decisions_send_has_read_the_acco
                 entries.append(key)
             if (
                 when in ("before its plan", "at the cancel")
-                and len(entries) == 3
+                and len(entries) == 2
                 and not ready.is_set()
             ):
-                # Its send journals two reads of the account, and its plan is the third entry.
+                # Its send has journaled a first read of the account, and no plan yet.
                 ready.set()
                 assert done.wait(20)
             return
