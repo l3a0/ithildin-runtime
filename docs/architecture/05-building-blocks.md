@@ -1695,6 +1695,7 @@ A submit has no such rule on orders, because the reads it would push aside have 
 | The sync thread's pass | `execution.sync_thread:SyncPass.__call__` | Orders |
 | The kill switch's pass | `execution.switch:KillSwitch.__call__` | The reserve |
 | Execution's start | `execution.start:StartSettle.__call__` | The reserve |
+| Execution's repeated look, after its start, for a send stage a VM that has ended left unfinished | `execution.start:StartSettle.ended` | The reserve |
 | A cancel and its lookup | `execution.order_path:OrderPath.cancel`, `execution.order_path:OrderPath.cancel_lookup` | The reserve |
 | A cancel by the broker's id, and its lookup | `execution.order_path:OrderPath.cancel_row`, `execution.order_path:OrderPath.row_lookup` | The reserve |
 | A takeover | `execution.order_path:OrderPath.take_over`, `execution.order_path:OrderPath._takeover` | The reserve |

@@ -8,7 +8,7 @@ at its first tick. docs/architecture/06-runtime.md's `### A restart before the
 data is ready` gives the reasoning, and `runtime/supervisor/deadline.py` the
 bound the supervisor gives this start, `START_SETTLE_LIMIT`.
 
-One start runs in six steps.
+One start runs in seven steps.
 
 1. **It waits for the receive loop.** `ExecutionWorker.run`, or a halted
    start's `SwitchWorker.run`, starts it on a thread of its own once
@@ -66,6 +66,26 @@ One start runs in six steps.
    thread, which no handler's poll serves, until the lease is free or the
    process ends, and alarms past 70 seconds. A process handed no runner, and
    a run whose table has no send stage, takes nothing over.
+7. **It looks again for a stage another VM claimed, until that VM has ended.**
+   A refresh starts the new VM minutes before it ends the old one, so step 6
+   finds the old VM's claim alive. `StartSettle.ended` therefore runs every
+   `ENDED_EVERY` seconds until the process ends. It takes over only a decision
+   whose send result is stored and whose claim names another VM, waits until
+   the host's list of ended VMs names that VM, and then takes the stage over
+   as step 6 does. A look that meets a fault leaves the stage for the next
+   look, and returns that decision's fault once, so a fault that lasts pages
+   once. A takeover that ran and still left something, such as an order its
+   lookup did not settle, is made again at each look for `AGAIN_FOR` seconds
+   after the first. Taking over again sends no order. It looks up a cancel with
+   no answer rather than sending it again, and it sends again one the broker
+   refused, up to `KILL_SWITCH_CANCELS` cancels of one order. No look
+   takes a stage over once a later decision's time has come, because that
+   decision's plan may count on an order the takeover would cancel, and a cancel
+   journaled between its recover and its send's read of the account would halt it.
+   Where an order of such a stage may still be at the broker, the look says so
+   once, so a person looks. A stage with no stored result stays the send
+   handler's. Where every instance came up halted no handler runs, so a halted
+   one that still finds it `WAITED_LONG` seconds after its VM ended says so once.
 
 Two instances that start together look the same order up twice, and the order
 path journals its end once, as it does for recover. Two that take one stage
@@ -87,6 +107,7 @@ from ithildinruntime.core import (
     Broker,
     Clock,
     Halt,
+    OrderIntent,
     OrderState,
     Outage,
     StageKind,
@@ -101,24 +122,31 @@ from ithildinruntime.core import (
     start_lookup_key,
 )
 from ithildinruntime.core.budget import reserving
-from ithildinruntime.journal import NOT_SENT, RowCancel
+from ithildinruntime.journal import NOT_SENT, RowCancel, View
 
 from .account import Account, broker_at
 from .alarms import NOT_SETTLED
 from .order_path import unhedged_legs
-from .runner import Runner, gone, read_claim
-from .send import take_over
+from .runner import Runner, ended_vms, gone, read_claim
+from .send import WAITED_LONG, passed_step, take_over
 from .sync import keep_at
 
-__all__ = ["FORMAT", "StartSettle"]
+__all__ = ["ENDED_EVERY", "FORMAT", "StartSettle"]
 
 # The format of the lookups the start stores, which the order path writes.
 FORMAT = 1
+# The seconds between two looks for a stored stage an ended VM claimed. The host reads the group's
+# record every 20 seconds, so a takeover starts within about 40 seconds of the record, well
+# inside the 10 minutes from a decision at close-20 to its cancel cutoff.
+ENDED_EVERY = 20.0
+
+# How long a later look goes on taking over a stage that a takeover left something of, in seconds
+# after the first. Each takeover journals what it looks up and may send a refused cancel again, so
+# it has an end, and ten minutes outlast an outage of a few. A later decision's time ends it sooner.
+AGAIN_FOR = 600.0
 
 # An order an earlier session can leave unsettled, which the start looks up.
 _LOOKED_UP = frozenset({OrderState.SENDING, OrderState.IN_DOUBT, OrderState.CANCEL_SENT})
-# An order of a gone runner's plan that a takeover still has to end or settle.
-_LEFT = frozenset({*NOT_SENT, *_LOOKED_UP})
 
 
 class StartSettle:
@@ -129,7 +157,9 @@ class StartSettle:
     `day` is the run's day, or `None` where no earlier session's order is
     looked up, as in a backtest, whose run spans its days. `runner` is the
     process's runner, `stops` the folder of each execution instance's stop
-    records, and `strategies` the run's, where its table has a send stage.
+    records, `ended` the host's list of the VMs the group has ended, and
+    `strategies` the run's, where its table has a send stage. `trading` says this
+    process sends orders, which one that came up halted does not.
     Without a runner or strategies the start takes no send stage over.
     """
 
@@ -148,12 +178,28 @@ class StartSettle:
         config_hashes: dict[str, str],
         runner: Runner | None = None,
         stops: Path | None = None,
+        ended: Path | None = None,
         strategies: tuple[StrategyConfig, ...] | None = None,
+        trading: bool = True,
     ) -> None:
         self._account = account
         self._storage = storage
         self._runner = runner
         self._stops = stops
+        self._ended_file = ended
+        self._trading = trading
+        # The decisions whose claim another VM could hold that need no further look.
+        self._looked: set[datetime] = set()
+        # The decisions whose later look met a fault, each returned once.
+        self._faulted: set[datetime] = set()
+        # When a later look first took each decision over, on the clock's monotonic time.
+        self._first: dict[datetime, float] = {}
+        # The decisions taken over for `AGAIN_FOR` with something left, for `passed` to say.
+        self._spent: set[datetime] = set()
+        # When a look first found each ended VM's stage with no result, on the monotonic clock.
+        self._bare: dict[datetime, float] = {}
+        # Those whose page has gone, each paged once.
+        self._told: set[datetime] = set()
         self._strategies = strategies
         self._brokers = brokers
         self._clock = clock
@@ -279,41 +325,226 @@ class StartSettle:
         for at in self._decisions:
             if at > now or ending():
                 break
-            try:
-                if not self._left(at, runner):
-                    continue
-                said = self._take(at, brokers, strategies, pause)
-            except Stopped:
+            if self._take_left(at, runner, brokers, strategies, pause, faults) is None:
                 break
-            except Outage as outage:
-                faults.append(outage.reason)
-            except Halt as halt:
-                faults.append(f"the takeover of the send stage at {at.isoformat()}: {halt.reason}")
-            except Exception as error:
-                faults.append(
-                    f"the takeover of the send stage at {at.isoformat()} raised {error_name(error)}"
-                )
-            else:
-                print(f"ithildin-execution: {said}", file=sys.stderr)
         return tuple(faults)
+
+    def _take_left(
+        self,
+        at: datetime,
+        runner: Runner,
+        brokers: Callable[[datetime], Broker],
+        strategies: tuple[StrategyConfig, ...],
+        pause: Callable[[float], bool],
+        faults: list[str],
+        until: datetime | None = None,
+    ) -> bool | None:
+        """Take the send stage at `at` over where it left something, adding a fault it meets.
+
+        A wait on the account's lease ends as a fault once `until` has come. It
+        returns whether it met no fault, or `None` where the process is
+        ending, which looks at no further decision.
+        """
+        try:
+            if self._left(at, runner):
+                said = self._take(at, brokers, strategies, pause, until)
+                print(f"ithildin-execution: {said}", file=sys.stderr)
+        except Stopped:
+            return None
+        except Outage as outage:
+            faults.append(outage.reason)
+        except Halt as halt:
+            faults.append(f"the takeover of the send stage at {at.isoformat()}: {halt.reason}")
+        except Exception as error:
+            faults.append(
+                f"the takeover of the send stage at {at.isoformat()} raised {error_name(error)}"
+            )
+        else:
+            return True
+        return False
+
+    @property
+    def watches(self) -> bool:
+        """Whether `ended` can find anything, which needs a runner, a send stage and the list."""
+        return (
+            self._runner is not None
+            and self._strategies is not None
+            and self._ended_file is not None
+            and not isinstance(self._brokers, Halt)
+        )
+
+    @reserving
+    def ended(
+        self,
+        ending: Callable[[], bool],
+        pause: Callable[[float], bool],
+        passed: Callable[[datetime, str], None],
+    ) -> tuple[str, ...]:
+        """Step 7: take over each stored stage another VM claimed, once that VM has ended.
+
+        The caller asks again and again, so each decision is looked at until its
+        claim is known to be this VM's, to name no runner, or to be an ended
+        VM's whose stage holds nothing more to take over. A fault leaves the
+        decision for the next call, and is returned once for it. A takeover that
+        ran with no fault and left something is made again for `AGAIN_FOR`
+        seconds, and returns nothing, because it pages what it left. Past that
+        it is left until a later decision comes due, for `passed` below. A read
+        here that the store does not answer leaves the decision for the next
+        call and returns nothing, because the store pages its own outage. Once
+        a later decision's time has come no look starts a takeover, and where
+        an order of the stage may still be at the broker, `passed` is handed
+        the decision and what to say, once, so it pages apart from a fault. A
+        takeover that began before then cancels nothing once the later
+        decision's send has read the account, as `OrderPath.take_over` says. A
+        stage with no result is a send handler's, and one that none takes over
+        is handed to `passed` too, as `_untaken` says.
+        """
+        runner, strategies, brokers = self._runner, self._strategies, self._brokers
+        if runner is None or strategies is None or isinstance(brokers, Halt):
+            return ()
+        if not ended_vms(self._ended_file):
+            return ()
+        faults: list[str] = []
+        now = self._clock.now()
+        for at in self._decisions:
+            if at > now or ending():
+                break
+            if at in self._looked:
+                continue
+            try:
+                key = result_key(self._deployment, self._run_name, at, SEND_STAGE)
+                if self._storage.read_result(key, at) is None:
+                    self._untaken(at, key, runner, passed)
+                    continue
+                data = self._storage.find_blob(claim_key(self._deployment, self._run_name, at))
+            except Halt:
+                continue
+            if data is None:
+                continue
+            claim = read_claim(data)
+            elsewhere = claim is not None and claim.runner.whole and claim.vm != runner.vm
+            if elsewhere and not gone(claim, runner, self._stops, self._ended_file):
+                continue
+            later = self._later(at)
+            if elsewhere and later is not None and self._clock.now() >= later:
+                try:
+                    left = self._plan_left(at, runner)
+                    step = "" if left is None else passed_step(self._account, left[0], at, _quiet)
+                except Halt:
+                    continue
+                if step:
+                    passed(
+                        at,
+                        f"the send stage at {at.isoformat()}, whose VM has ended, left an order "
+                        "unsettled or with no partner, and no look takes it over now, because the "
+                        f"decision at {later.isoformat()} has come due and its plan may count on "
+                        f"that order. {step}",
+                    )
+            elif elsewhere:
+                if at in self._spent:
+                    continue
+                met: list[str] = []
+                done = self._take_left(at, runner, brokers, strategies, pause, met, later)
+                if done is None:
+                    break
+                if later is not None and self._clock.now() >= later:
+                    # The next look says what it left, and takes nothing over.
+                    continue
+                if not done:
+                    if at not in self._faulted:
+                        self._faulted.add(at)
+                        again = (
+                            f"Execution tries that takeover again every {ENDED_EVERY:.0f} seconds"
+                        )
+                        faults.extend(f"{fault.rstrip('.')}. {again}" for fault in met)
+                    continue
+                first = self._first.setdefault(at, self._clock.monotonic())
+                if self._still(at, runner):
+                    if self._clock.monotonic() - first < AGAIN_FOR:
+                        continue
+                    if later is not None:
+                        self._spent.add(at)
+                        continue
+            self._looked.add(at)
+        return tuple(faults)
+
+    def _untaken(
+        self, at: datetime, key: str, runner: Runner, passed: Callable[[datetime, str], None]
+    ) -> None:
+        """Page an ended VM's stage with no result that no send handler has taken over.
+
+        That stage is a send handler's, which the loop still hands out, and a
+        trading instance takes it over within a poll of the VM's end while its
+        receive loop runs, under alarms of its own where it waits. Where every
+        instance came up halted no handler runs, so nothing else names an
+        order left there. So only a process that does not trade pages,
+        `WAITED_LONG` seconds after the first look that finds the VM ended. It
+        cannot tell whether another instance trades, and a takeover changes no
+        claim, so its words say whose step it is.
+        """
+        if self._trading or at in self._told:
+            return
+        data = self._storage.find_blob(claim_key(self._deployment, self._run_name, at))
+        claim = None if data is None else read_claim(data)
+        if claim is None or not claim.runner.whole or claim.vm == runner.vm:
+            return
+        if not gone(claim, runner, self._stops, self._ended_file):
+            return
+        since = self._bare.setdefault(at, self._clock.monotonic())
+        if self._clock.monotonic() - since <= WAITED_LONG:
+            return
+        step = passed_step(self._account, self._account.view(_quiet), at, _quiet)
+        if not step or self._storage.read_result(key, at) is not None:
+            # A takeover that ended while this read left its own pages.
+            return
+        self._told.add(at)
+        passed(
+            at,
+            f"the send stage at {at.isoformat()}, whose VM has ended, left an order unsettled "
+            "or with no partner and has no stored result. This instance came up halted, so it "
+            "cannot take that stage over. An instance that trades does, and pages where its "
+            "takeover waits. So only where no instance trades, take this step in place of the one "
+            f"a halted start's page gives. {step}",
+        )
+
+    def _later(self, at: datetime) -> datetime | None:
+        """The decision after `at`, or `None` where `at` is the run's last."""
+        return next((other for other in self._decisions if other > at), None)
+
+    def _still(self, at: datetime, runner: Runner) -> bool:
+        """Whether a takeover left something, read as so where the store cannot say."""
+        try:
+            return self._left(at, runner)
+        except Halt:
+            return True
 
     def _left(self, at: datetime, runner: Runner) -> bool:
         """Whether the send stage at `at` holds a result and a gone runner's plan to settle."""
+        left = self._plan_left(at, runner)
+        if left is None:
+            return False
+        view, plan = left
+        for order in plan:
+            found = view.orders.get(order.client_order_id)
+            if found is None or found.state in (*NOT_SENT, *_LOOKED_UP):
+                return True
+        return bool(unhedged_legs(view, plan))
+
+    def _plan_left(
+        self, at: datetime, runner: Runner
+    ) -> tuple[View, tuple[OrderIntent, ...]] | None:
+        """The journal and the plan at `at`, where its send stage has a result and a gone runner."""
         storage, deployment, run = self._storage, self._deployment, self._run_name
         if storage.read_result(result_key(deployment, run, at, SEND_STAGE), at) is None:
             # The send handler's to take over, which the loop still hands out.
-            return False
+            return None
         data = storage.find_blob(claim_key(deployment, run, at))
-        if data is None or not gone(read_claim(data), runner, self._stops):
-            return False
+        if data is None or not gone(read_claim(data), runner, self._stops, self._ended_file):
+            return None
         view = self._account.view(_quiet)
         seq = view.decided.get(at)
         plan = () if seq is None else view.decisions[seq].orders
-        for order in plan:
-            found = view.orders.get(order.client_order_id)
-            if found is None or found.state in _LEFT:
-                return True
-        return bool(unhedged_legs(view, plan))
+        return view, plan
 
     def _take(
         self,
@@ -321,8 +552,14 @@ class StartSettle:
         brokers: Callable[[datetime], Broker],
         strategies: tuple[StrategyConfig, ...],
         pause: Callable[[float], bool],
+        until: datetime | None,
     ) -> str:
         """Take the send stage at `at` over, and return its halt's reason, storing no result."""
+
+        def waited() -> None:
+            if until is not None and self._clock.now() >= until:
+                raise Halt(f"the decision at {until.isoformat()} came due first")
+
         account = self._account
         decision = self._run.decision(at, _quiet)
         path = account.path(broker_at(brokers, at, decision.names), _quiet)
@@ -342,7 +579,7 @@ class StartSettle:
             where=(self._deployment, self._run_name, at),
             clock=self._clock,
             report=_Paused(pause),
-            waited=lambda: None,
+            waited=waited,
             store=lambda made: made,
         )
         return halt.reason

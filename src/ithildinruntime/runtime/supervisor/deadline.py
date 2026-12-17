@@ -203,15 +203,16 @@ def past_deadline(
                 start = order.cancel_at or order.sent_at or decision_at
                 cutoff = cancel_cutoff(decision_at, sessions)
                 # Dated, since a cancel left by an earlier session has a cutoff already past. The
-                # cutoff is the platform's own, set early, so the step reads true at any time.
-                # The step states the leg page's rule over this order and its partners, so the
-                # send stage's pages and this one never tell a person two things about one pair,
-                # with this order's cancel as one that has no answer. The rule leaves the rest to
-                # fill where any leg fully filled, and otherwise cancels each open leg. Under a
+                # cutoff is the platform's own, set early, so the step reads true at any time. The
+                # step states the leg page's rule over this order and its partners, so the send
+                # stage's pages and this one tell a person one rule about one pair, with this
+                # order's cancel as one that has no answer. A takeover's page also has a person look
+                # first for a later decision's order for a leg's partner. The rule leaves the rest
+                # to fill where any leg fully filled, and otherwise cancels each open leg. Under a
                 # pulled kill switch the cancel may be the switch's, of a leg of a whole pair, so
                 # the step is the switch's own: cancel every order still open, as a takeover of a
-                # dead send stage gives it too. The plan's own cancels of
-                # #272 cancel legs of a whole pair on purpose too, and change this step.
+                # dead send stage gives it too. The plan's own cancels of #272 cancel legs of a
+                # whole pair on purpose too, and change this step.
                 pair = name.rsplit("-", 1)[0] + "-"
                 shown = leg_name(order.intent, str(order.broker_order_id))
                 pair_rule = site(

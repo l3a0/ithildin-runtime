@@ -34,7 +34,7 @@ from ithildinruntime.execution.runner import Runner
 from ithildinruntime.runtime import entry
 from ithildinruntime.runtime.alarms import SETTING
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS
-from ithildinruntime.runtime.settings import STOPS, SettingError, read_settings
+from ithildinruntime.runtime.settings import ENDED, STOPS, SettingError, read_settings
 from ithildinruntime.runtime.units import MOST
 
 COMMANDS = {f"ithildin-{w}": f"{w}_main" for w in (*WORKERS, "supervisor", "forwarder")}
@@ -744,6 +744,8 @@ def test_each_command_wires_its_environments_adapters(
     worker.beat()
     assert (tmp_path / "beat").exists()
     assert parts.measured is True and parts.mirror == tmp_path / "mirror"
+    # Execution alone reads the host's list of ended VMs, which its own folder holds.
+    assert parts.ended == (ENDED if component == "execution" else None)
     if component in ("data", "execution", "monitoring"):
         assert isinstance(parts.clock, WallClock) and parts.clock._servers is parts.servers
         assert parts.servers is not None
@@ -1041,6 +1043,8 @@ def test_a_command_on_one_machine_builds_a_folder_pipes_and_its_rows_time_server
     if component == "execution":
         assert (parts.runner, parts.stops) == (settings.runner, STOPS)
         assert parts.runner is not None and parts.runner.boot == settings.boot
+        # CI's one machine has no Auto Scaling group, so no list of ended VMs is written.
+        assert parts.ended is None
     else:
         assert (parts.runner, parts.stops) == (None, None)
     if component in ("data", "execution", "monitoring"):
@@ -1482,7 +1486,7 @@ def test_serve_hands_execution_its_runner_and_the_stop_records(monkeypatch) -> N
     handed: dict[str, object] = {}
     runner = Runner(RUNNER_VM, "b" * 32, "ithildin-execution-1", "a" * 32, 0)
     parts = entry.Parts(types.SimpleNamespace(), object(), None, None, Path("m"), True)  # type: ignore[arg-type]
-    parts = dataclasses.replace(parts, runner=runner, stops=STOPS)
+    parts = dataclasses.replace(parts, runner=runner, stops=STOPS, ended=ENDED)
     monkeypatch.setattr(entry, "parts_for", lambda *a, **k: parts)
     monkeypatch.setattr(entry, "run_execution", lambda worker, **given: handed.update(given) or 0)
     from datetime import UTC, datetime
@@ -1490,7 +1494,7 @@ def test_serve_hands_execution_its_runner_and_the_stop_records(monkeypatch) -> N
     began = datetime(2026, 11, 30, 14, 31, tzinfo=UTC)
     settings = types.SimpleNamespace(unit_started=began)
     assert entry.serve(settings, "execution", threading.Event()) == 0  # type: ignore[arg-type]
-    assert (handed["runner"], handed["stops"]) == (runner, STOPS)
+    assert (handed["runner"], handed["stops"], handed["ended"]) == (runner, STOPS, ENDED)
     # The time the unit started this start, which the start's record is timed from.
     assert handed["started"] == began
 
@@ -1529,9 +1533,15 @@ def test_run_execution_hands_each_worker_its_runner_and_the_stop_records(monkeyp
     )
     runner = Runner(RUNNER_VM, "b" * 32, "ithildin-execution-1", "a" * 32, 0)
     entry.run_execution(  # type: ignore[arg-type]
-        worker, clock=object(), measured=False, servers=None, runner=runner, stops=STOPS
+        worker,
+        clock=object(),
+        measured=False,
+        servers=None,
+        runner=runner,
+        stops=STOPS,
+        ended=ENDED,
     )
-    assert (built["runner"], built["stops"]) == (runner, STOPS)
+    assert (built["runner"], built["stops"], built["ended"]) == (runner, STOPS, ENDED)
     # The VM's execution count, from the settings, reaches the broker's share (#726).
     assert built["executions"] == 3
 

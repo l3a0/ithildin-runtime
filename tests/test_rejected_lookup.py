@@ -284,6 +284,24 @@ def test_the_send_stages_page_names_the_partner_rejected_and_the_step_after_a_lo
     assert page.startswith(f"account sim-1: {UNANSWERED_STEP}. The plan's orders stand so")
 
 
+# What a takeover's page says first, since a later decision may pair a leg before it is read.
+LATER_FIRST = (
+    "A later decision, where the session has one, may count on a leg named here. So before "
+    "cancelling one, once the send of each decision already due has ended, look on the broker's "
+    "site for a later decision's order for its partner, and leave the leg where one is open or "
+    "fully filled with no cancel pending. Where the step below would cancel a leg and such a send "
+    "has not ended as the cancel cutoff nears, pull the account's kill switch with `ithildin "
+    "switch pull --account sim-1 --name left-order`, which stops that send and cancels every open "
+    "order. Clear that entry only once the send of each decision already due has ended and no leg "
+    "rests unhedged, with `ithildin switch clear --account "
+    "sim-1 --name left-order --reason <why>`, which on paper waits until the owner has read a "
+    "passing record of the `named-pulls` drill. "
+    "Each has ended once `ithildin status`'s `stage "
+    "execution/send` line names the newest decision due, or once no running instance can still "
+    "make a send. "
+)
+
+
 def test_the_takeovers_page_names_the_partner_rejected_and_the_step_after_a_lost_cancel() -> None:
     made = dead_runner()
     # The takeover finds and looks up the partner, then every lookup of the first leg fails.
@@ -297,7 +315,7 @@ def test_the_takeovers_page_names_the_partner_rejected_and_the_step_after_a_lost
     assert made.states() == {FIRST: "CancelSent", SECOND: "Rejected"}
     assert len(taken(made)) == 1
     page = made.alarms.alarms[-1].reason
-    assert page.startswith(f"account sim-1: {UNANSWERED_STEP}. After the takeover")
+    assert page.startswith(f"account sim-1: {LATER_FIRST}{UNANSWERED_STEP}. After the takeover")
     assert f"{SECOND} is Rejected" in page
 
 

@@ -1930,9 +1930,12 @@ def test_a_machine_changed_mid_session_pages_and_holds_nothing(world: World) -> 
     steps = [
         "Replacing or rebooting the VM emptied monitoring's withheld-ping state. So take the "
         "four reads in docs/halts-and-drills.md under `What each reason of a withheld ping asks`",
-        "On a replaced VM, a send stage the old VM claimed and never finished reads as alive. "
-        "So that decision stores no send result, and no later decision sends, before the 17:30 "
-        "stop. After a reboot of the same VM, this boot takes over a stage the old boot claimed",
+        "On a replaced VM, execution takes over a send stage the old VM claimed and never "
+        "finished, sending no new order, once the host's list of ended VMs names the old VM. "
+        "Until then each later decision waits behind that stage, and a strategy that is held "
+        "sends nothing until its hold is cleared. After a reboot of the same VM, this boot takes "
+        "over a stage the old boot claimed. Where every instance on a replaced VM came up "
+        "halted, a page gives the step for what the old VM's stage left",
         "The long-wait page, execution.claim-wait-long, gives the kill switch's pull for a leg "
         "that may rest unhedged",
         "Confirm each position and working order at the broker's site",

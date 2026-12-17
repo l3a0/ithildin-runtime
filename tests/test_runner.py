@@ -20,10 +20,12 @@ import pytest
 from ithildinruntime.core import encode
 from ithildinruntime.execution.runner import (
     CLAIM_FORMAT,
+    ENDED_CAP,
     RECORD_CAP,
     Claim,
     Runner,
     claim_of,
+    ended_vms,
     gone,
     read_claim,
 )
@@ -216,9 +218,76 @@ def test_a_folder_that_cannot_be_read_reads_as_alive(tmp_path: Path) -> None:
         folder.chmod(0o750)
 
 
-def test_a_claim_of_another_vm_reads_as_alive_until_11_rules(tmp_path: Path) -> None:
-    other = replace(TWO, vm="i-0fedcba9876543210", boot="0" * 8 + BOOT[8:])
-    assert not gone(claimed(other), ONE, stops_of(tmp_path))
+OLD_VM = "i-0fedcba9876543210"
+ELSEWHERE = replace(TWO, vm=OLD_VM, boot="0" * 8 + BOOT[8:])
+
+
+def listed(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "ended"
+    path.write_text(text)
+    return path
+
+
+def test_a_claim_of_another_vm_is_gone_only_once_the_list_of_ended_vms_names_it(
+    tmp_path: Path,
+) -> None:
+    stops = stops_of(tmp_path)
+    # A stop record under this host's folder says nothing of another VM's container.
+    stopped(stops, 2, ELSEWHERE.invocation)  # type: ignore[arg-type]
+    path = listed(tmp_path, "i-0aaaaaaaaaaaaaaaa\n")
+    assert not gone(claimed(ELSEWHERE), ONE, stops, path)
+    assert not gone(claimed(ELSEWHERE), ONE, stops)
+    path.write_text(f"i-0aaaaaaaaaaaaaaaa\n{OLD_VM}\n")
+    assert gone(claimed(ELSEWHERE), ONE, stops, path)
+
+
+def test_the_list_of_ended_vms_judges_no_claim_of_this_vm_and_none_that_is_not_whole(
+    tmp_path: Path,
+) -> None:
+    stops = stops_of(tmp_path)
+    path = listed(tmp_path, f"{VM}\n{OLD_VM}\n")
+    assert not gone(claimed(ONE), ONE, stops, path)
+    assert not gone(claimed(TWO), ONE, stops, path)
+    assert not gone(replace(claimed(ELSEWHERE), boot=""), ONE, stops, path)
+    assert not gone(claimed(ELSEWHERE), replace(ONE, vm=None), stops, path)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        OLD_VM,  # cut short before its line end
+        f"{OLD_VM}\ni-0aaaaaaaaaaaaaaaa",
+        f"{OLD_VM}\n\n",
+        f"{OLD_VM}\nnot an id\n",
+        f" {OLD_VM}\n",
+        f"{OLD_VM}\r\n",
+        f"{OLD_VM}\nÿ\n",
+        f"{OLD_VM}\n" * (ENDED_CAP // 20 + 1),
+    ],
+)
+def test_a_list_of_ended_vms_that_is_not_whole_names_none(tmp_path: Path, text: str) -> None:
+    path = listed(tmp_path, text)
+    assert ended_vms(path) is None
+    assert not gone(claimed(ELSEWHERE), ONE, stops_of(tmp_path), path)
+
+
+def test_an_empty_list_of_ended_vms_is_whole_and_names_none(tmp_path: Path) -> None:
+    path = listed(tmp_path, "")
+    assert ended_vms(path) == frozenset()
+    assert not gone(claimed(ELSEWHERE), ONE, stops_of(tmp_path), path)
+
+
+def test_a_list_of_ended_vms_that_is_missing_or_a_link_names_none(tmp_path: Path) -> None:
+    path = listed(tmp_path, f"{OLD_VM}\n")
+    assert ended_vms(path) == {OLD_VM}
+    (tmp_path / "link").symlink_to(path)
+    for unread in (tmp_path / "link", tmp_path / "none", None, tmp_path):
+        assert ended_vms(unread) is None
+
+
+def test_the_most_ids_the_host_writes_fit_the_lists_cap(tmp_path: Path) -> None:
+    ids = [f"i-{n:017x}" for n in range(100)]
+    assert ended_vms(listed(tmp_path, "".join(f"{vm}\n" for vm in ids))) == set(ids)
 
 
 def test_a_claim_with_no_runner_fields_reads_as_alive(tmp_path: Path) -> None:
@@ -350,7 +419,14 @@ def test_the_runbooks_planted_claim_reads_as_alive_until_its_runner_restarts(
     assert gone(claim, replace(TWO, invocation="c" * 32), stops)
     # The page names the container and the start, and says the runner reads as alive.
     said = _waiting(
-        "k", datetime(2026, 12, 14, 20, 40, tzinfo=UTC), "shadow1", True, claim, ONE, 71
+        "k",
+        datetime(2026, 12, 14, 20, 40, tzinfo=UTC),
+        "shadow1",
+        True,
+        claim,
+        ONE,
+        71,
+        listed=True,
     )
     assert (
         f"in ithildin-execution-2 on this VM, invocation {TWO.invocation}, "

@@ -1,0 +1,25 @@
+[Unit]
+Description=ithildin: keep execution's list of the VMs the group has ended
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+Wants=network-online.target
+After=network-online.target systemd-tmpfiles-setup.service
+OnFailure=ithildin-alarm@%n.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=180s
+TimeoutAbortSec=10s
+Restart=always
+RestartSec=30s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/run/ithildin/own/execution
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py ended
+
+[Install]
+WantedBy=multi-user.target

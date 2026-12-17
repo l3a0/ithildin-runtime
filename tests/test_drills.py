@@ -290,7 +290,8 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
     # it must be a drill already pinned for that row or one of the names below that is no drill,
     # so a drill named in other words, or misspelt, still fails. The map test pins which path
     # carries which drill, so a change to the table means reading this list again.
-    not_drills = {"outside-pull", "outside-unread"}  # a page's scope and a kill switch's name
+    # A page's scope and two names of a kill switch's entry.
+    not_drills = {"left-order", "outside-pull", "outside-unread"}
     lines = [
         line
         for line in DOC.read_text().splitlines()

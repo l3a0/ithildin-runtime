@@ -219,6 +219,7 @@ from .restarts import (
 )
 from .risk_worker import risk_handler
 from .settings import (
+    ENDED,
     LAUNCH,
     STOPS,
     ForwarderSettings,
@@ -570,6 +571,7 @@ def run_execution(
     key: Callable[[], str] | None = None,
     runner: Runner | None = None,
     stops: Path | None = None,
+    ended: Path | None = None,
     caller: Callable[[], str] | None = None,
     started: datetime | None = None,
 ) -> int:
@@ -577,8 +579,8 @@ def run_execution(
 
     `measured` says whether the clock is judged, and the send stage waits up to
     `SERVERS_WAIT` for `servers`' first answers before each decision where it
-    is. `servers` is started before the loop and stopped after it. `runner` and
-    `stops` are what the worker's claim and lease name and read, and `caller`
+    is. `servers` is started before the loop and stopped after it. `runner`,
+    `stops` and `ended` are what the worker's claim and lease name and read, and `caller`
     what its pull of the kill switch journals, as `ExecutionWorker` says.
 
     Where a host's unit runs it, the start asks `runtime.restarts.start_halt`
@@ -674,6 +676,7 @@ def run_execution(
                 key=key,
                 runner=runner,
                 stops=stops,
+                ended=ended,
                 caller=caller,
                 executions=worker.executions,
             )
@@ -716,6 +719,7 @@ def run_execution(
             closed=closed[plan.run],
             record=lambda loop: record(loop, plan.run),
             stops=stops,
+            ended=ended,
             caller=caller,
         )
 
@@ -750,6 +754,7 @@ def _run_halted(
     closed: bool,
     record: Callable[[ReceiveLoop], None],
     stops: Path | None = None,
+    ended: Path | None = None,
     caller: Callable[[], str] | None = None,
 ) -> int:
     """Execution's start that came up halted past its restarts: the kill switch's pass.
@@ -792,6 +797,7 @@ def _run_halted(
         runner=runner,
         settles=True,
         stops=stops,
+        ended=ended,
         strategies=worker.table.strategies if SEND_STAGE in stages else None,
         caller=caller,
         executions=worker.executions,
@@ -1163,6 +1169,8 @@ class Parts:
     # of each execution instance's stop records.
     runner: Runner | None = None
     stops: Path | None = None
+    # The host's list of the VMs the group has ended, for execution in AWS alone.
+    ended: Path | None = None
     # `core.load_strategies`' refusal of the deployment's strategy files, where no stage table
     # builds. `worker.table` is then `deployment.switch_table`, which holds no stage.
     unloaded: Halt | None = None
@@ -1249,6 +1257,7 @@ def parts_for(
         # Read at each build of the broker, so a rotated key needs no restart.
         key = clients.secret(key_name(place.name)).read
     runner, stops = (settings.runner, STOPS) if component == "execution" else (None, None)
+    ended = ENDED if component == "execution" and place.machine is None else None
     caller = clients.caller if component == "execution" and clients is not None else None
     return Parts(
         worker,
@@ -1261,6 +1270,7 @@ def parts_for(
         key,
         runner,
         stops,
+        ended,
         unloaded,
         caller,
     )
@@ -1411,6 +1421,7 @@ def serve(
             key=parts.key,
             runner=parts.runner,
             stops=parts.stops,
+            ended=parts.ended,
             caller=parts.caller,
             started=settings.unit_started,
         )

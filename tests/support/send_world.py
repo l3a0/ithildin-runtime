@@ -322,6 +322,7 @@ class SendWorld(RecoverWorld):
         writer: str = "e" * 32,
         runner: Runner | None = None,
         stops: Path | None = None,
+        ended: Path | None = None,
         storage: Storage | None = None,
     ) -> SendStage:
         inputs = {name: HASHES for name in (DATA_STAGE, RECOVER_STAGE, RISK_STAGE, PORTFOLIO_STAGE)}
@@ -342,6 +343,7 @@ class SendWorld(RecoverWorld):
             wait=self._waited,
             runner=runner,
             stops=stops,
+            ended=ended,
         )
 
     def _waited(self) -> None:

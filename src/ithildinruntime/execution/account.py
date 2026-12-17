@@ -260,6 +260,11 @@ class Account:
         """The clock this account stamps its entries by, `sending`'s `sent_at` included."""
         return self._clock
 
+    @property
+    def name(self) -> str:
+        """The account's name, as a command a page gives names it."""
+        return self._held().account
+
     def site(self, step: str) -> str:
         """`step`, a person's step at the broker's site, or on shadow, one saying it has none."""
         return site_step(self._mode, step) if self._mode is not None else step

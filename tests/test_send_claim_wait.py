@@ -445,10 +445,13 @@ STEP = (
     f"once, whatever the time, with `ithildin switch pull --account {ACCOUNT} --name claim-wait`. "
     "It cancels every order resting in the account, other strategies' included, and stops the "
     "runner before its next order. Look each planned order up in the broker's console. Once the "
-    "decision's send result is stored or its runner has stopped, and the console shows no leg "
+    "send of each decision already due has ended and the console shows no leg "
     "resting unhedged, clear the entry with "
     f"`ithildin switch clear --account {ACCOUNT} --name claim-wait --reason <why>`, which on "
-    "paper waits until the owner has read a passing record of the `named-pulls` drill"
+    "paper waits until the owner has read a passing record of the `named-pulls` drill. "
+    "Each has ended once `ithildin status`'s `stage "
+    "execution/send` line names the newest decision due, or once no running instance can still "
+    "make a send"
 )
 
 
@@ -470,9 +473,22 @@ def test_the_long_wait_on_another_vms_claim_names_both_vms(tmp_path: Path) -> No
     made = ready()
     other = replace(TWO, vm="i-0fedcba9876543210")
     made.claimed_by(other)
-    page = long_page(made, made.sender(runner=ONE, stops=stops_of(tmp_path)))
+    ended = tmp_path / "ended"
+    ended.write_text("i-0aaaaaaaaaaaaaaaa\n")
+    page = long_page(made, made.sender(runner=ONE, stops=stops_of(tmp_path), ended=ended))
     assert f"on another VM, {other.vm}, not this one, {VM}" in page
-    assert "no instance here can tell whether its runner is gone" in page and STEP in page
+    assert "the host's list of ended VMs does not name, so its runner reads as alive" in page
+    assert STEP in page
+
+
+def test_the_long_wait_says_so_where_the_list_of_ended_vms_cannot_be_read(tmp_path: Path) -> None:
+    made = ready()
+    made.claimed_by(replace(TWO, vm="i-0fedcba9876543210"))
+    stage = made.sender(runner=ONE, stops=stops_of(tmp_path), ended=tmp_path / "none")
+    page = long_page(made, stage)
+    assert "list of ended VMs is missing or cannot be read" in page
+    assert "no takeover comes until `ithildin-ended.service` writes that list" in page
+    assert "does not name" not in page and STEP in page
 
 
 def test_the_long_wait_on_a_claim_with_no_runner_says_none_can_judge_it(tmp_path: Path) -> None:

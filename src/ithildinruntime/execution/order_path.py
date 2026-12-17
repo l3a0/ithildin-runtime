@@ -120,6 +120,7 @@ from ithildinruntime.core import (
     KILL_SWITCH_CANCELS,
     QUOTE_AGED,
     QUOTE_FAULT,
+    SEND_STAGE,
     STORE_OUTAGE,
     SUITE,
     AccountSettings,
@@ -288,6 +289,7 @@ __all__ = [
     "copy_differs",
     "ended_entry",
     "judged",
+    "later_send",
     "unhedged_legs",
     "quietly",
     "read_loss",
@@ -2386,8 +2388,13 @@ class OrderPath:
         `Abandoned`, then settles each order in doubt by lookup with `settle`,
         then each order left `CancelSent` with `cancel_lookup`, and then cancels
         each accepted leg whose partner was not accepted, as `unhedged_legs` reads
-        them, whatever the kill switch reads. Abandons touch no broker, so they
-        come first. No lookup starts once the lease has been held for
+        them, whatever the kill switch reads. It cancels nothing once the send of a
+        decision later than `at` has journaled its read of the account, since that
+        plan may count on the leg, and it sends no cancel of an order that has had
+        `core.KILL_SWITCH_CANCELS` of them. Both are asked of the view that numbers
+        the cancel's entry, so a later read journaled first stops the cancel, and a
+        send whose read comes after the cancel halts on it. Abandons touch no
+        broker, so they come first. No lookup starts once the lease has been held for
         `LOOKUPS_FOR` seconds, and the one it skips is named. A step that fails
         joins what it says and stops no later step, but a store that stops
         answering stops every later one, since it paged and a cancel it cannot
@@ -2514,7 +2521,9 @@ class OrderPath:
         for name, cause in unhedged_legs(view, plan):
             chosen.append(name)
             try:
-                outcome = self._cancel(name, cause, keep, stage, at)
+                outcome = self._cancel(
+                    name, cause, keep, stage, at, ruled_out=lambda v, o: _not_taken_over(v, o, at)
+                )
             except Outage as outage:
                 return down(outage.reason, (*tried, *([name] if outage.after_call else [])))
             except Halt as halt:
@@ -4016,6 +4025,38 @@ def _working(ack: object) -> bool:
     if type(ack) is not Ack or ack.outcome is not Outcome.ACCEPTED or ack.order is None:
         return False
     return ack.order.state is BrokerState.WORKING
+
+
+def later_send(view: View, at: datetime) -> datetime | None:
+    """The newest decision after `at` whose send has read the account, or `None` where none has.
+
+    Its plan counts each order the journal holds from that read on. A cancel journaled
+    before the read halts that send, as `send._synced` says, and one after it does not.
+    """
+    read = (
+        one.decision_at
+        for one in view.reads.values()
+        if one.stage == SEND_STAGE and one.decision_at > at
+    )
+    return max(read, default=None)
+
+
+def _not_taken_over(view: View, order: OrderRecord, at: datetime) -> str | None:
+    """Why a takeover of the stage at `at` cancels this leg no more, or `None` where it does."""
+    name = order.intent.client_order_id
+    if (later := later_send(view, at)) is not None:
+        return (
+            f"the order {name} is of the decision at {at.isoformat()}, and the send of the later "
+            f"one at {later.isoformat()} has read the account, so its plan may count on that "
+            "order, which is not cancelled"
+        )
+    sent = sum(1 for entry in order.entries if entry.kind == "cancel")
+    if sent >= KILL_SWITCH_CANCELS:
+        return (
+            f"the journal holds {sent} cancels of {name}, which still works, and a takeover sends "
+            f"none past {KILL_SWITCH_CANCELS}, so a person settles it by the step for its pair"
+        )
+    return None
 
 
 def cancel_entry(
