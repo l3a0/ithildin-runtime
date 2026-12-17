@@ -14,7 +14,8 @@ prints every check that fails, and exits 1 when any does.
    byte for byte, so a wheel that dropped a data file, such as `data/splits.csv`, fails.
 5. Every command the project's wheel declares is on PATH from /opt/venv, and its entry
    point loads.
-6. Nothing from the dev group, and no installer or git, reached the runtime image.
+6. Nothing from the dev group, no installer or git, and no `pebble`, the service manager
+   the Ubuntu base carries and the Dockerfile removes, reached the runtime image.
 7. The image's /etc/os-release names the VM's release.
 8. `journalctl` runs and is the systemd major that release ships, the one that writes
    the VM's journal, which the forwarder reads from a read-only mount. A newer major
@@ -48,9 +49,10 @@ OS_RELEASE = Path("/etc/os-release")
 # 26.04's is the 259.9 that the image Dependabot built on it in PR #339 printed, and
 # 24.04's the 255.4 the image check printed on PR #349's first run, on 24.04.
 SYSTEMD = {"24.04": 255, "26.04": 259}
-# What only the dev group or the build brings, which the runtime image must not hold.
+# What only the dev group, the build or the Ubuntu base brings, which the runtime image
+# must not hold.
 DEV_MODULES = ("pytest", "moto", "ruff", "ithildincore")
-TOOLS = ("uv", "pip", "git")
+TOOLS = ("uv", "pip", "git", "pebble")
 # Where the image holds the release's layer, runtime/units.py's LAYER.
 LAYER = Path("/usr/lib/ithildin-release")
 # The user and group that must own every path in the layer: root's.
