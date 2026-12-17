@@ -270,12 +270,18 @@ def _apply_started(job: Mapping) -> bool:
     return not (step.get("status") == "completed" and step.get("conclusion") == "skipped")
 
 
-def _apply_skipped(job: Mapping) -> bool:
-    """Whether a passed attempt lists its one `Apply` step as skipped, and so applied nothing.
+def _passed_apply(job: Mapping) -> str | None:
+    """What a passed attempt's one finished `Apply` step concluded, or `None` where none is listed.
 
-    A passed job with no step listed is no such job, because it reached a runner.
+    `success` changed the VM, and `skipped` applied nothing. GitHub gives an unfinished step no
+    conclusion, so it reads as `None` too.
     """
-    return bool(job.get("steps")) and not _apply_started(job)
+    steps = job.get("steps")
+    listed = steps if isinstance(steps, list) else []
+    named = [s for s in listed if isinstance(s, Mapping) and s.get("name") == APPLY_STEP]
+    if len(named) != 1:
+        return None
+    return named[0].get("conclusion")
 
 
 def _jobs(read: Callable[[str], Mapping], repo: str, ran: object) -> list:
@@ -387,10 +393,15 @@ def vm_build(read: Callable[[str], Mapping], repo: str) -> VmBuild:
                     met = met or waiting
                 elif status != "completed":
                     raise Refused(Reason.READ_FAILED, f"{where} has a status the step cannot read")
-                elif conclusion == "success" and _apply_skipped(job):
+                elif conclusion == "success" and _passed_apply(job) == "skipped":
                     # It passed and applied nothing, so it never says what the VM runs.
                     continue
                 elif conclusion == "success":
+                    if _passed_apply(job) != "success":
+                        raise Refused(
+                            Reason.READ_FAILED,
+                            f"{where} passed and does not say whether its {APPLY_STEP} step ran",
+                        )
                     commit = run.get("head_sha")
                     if not isinstance(commit, str) or not COMMIT_ID.fullmatch(commit):
                         raise Refused(Reason.READ_FAILED, f"GitHub gave run {ran} no commit")
