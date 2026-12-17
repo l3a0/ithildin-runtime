@@ -41,6 +41,7 @@ __all__ = [
     "parse_holding_causes",
     "parse_loss_stop",
     "parse_release_needs_blob",
+    "parse_whitelist_read",
     "require_current",
     "require_valued",
     "setting_text",
@@ -140,7 +141,7 @@ def parse_loss_stop(data: bytes, account: str) -> Decimal:
 
 
 def parse_release_needs_blob(data: bytes, account: str) -> bool:
-    """The caps' top-level `release_needs_blob`, which only the release test reads.
+    """The caps' top-level `release_needs_blob`, which the release test and the holding causes read.
 
     It sits beside `limits` rather than in it, because `parse_caps` halts on a
     field of `limits` it does not know. It never halts: only a blob of format 1
@@ -176,6 +177,23 @@ def parse_holding_causes(data: bytes, account: str) -> frozenset[str] | None:
     if not all(isinstance(w, str) and _CAUSE.fullmatch(w) for w in written):
         return None
     return frozenset(written)
+
+
+def parse_whitelist_read(data: bytes, account: str) -> bool:
+    """The caps' top-level `whitelist_read`: whether #659's check reads the withdrawal whitelist.
+
+    It sits beside `limits` and `broker_account` rather than in either, whose
+    readers halt on a field they do not know, so a release from before it
+    ignores it. It never halts: only a blob of format 1 naming `account` whose
+    field is the JSON boolean `false` leaves the whitelist unread, and anything
+    else, an absent field or a blob that cannot be read included, has it read.
+    """
+    try:
+        _limits(data, account)
+        written = _json(data).get("whitelist_read")
+    except Halt:
+        return True
+    return written is not False
 
 
 @dataclass(frozen=True)

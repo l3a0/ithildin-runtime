@@ -75,6 +75,7 @@ def stage(
     decisions: tuple[datetime, ...] = (),
     reported: Halt | None = None,
     holds_settings: bool = False,
+    may_skip_whitelist: bool = False,
 ) -> CloseStage:
     return CloseStage(
         world.account,
@@ -89,6 +90,7 @@ def stage(
         release=world.release,
         config_hashes=HASHES,
         holds_settings=holds_settings,
+        may_skip_whitelist=may_skip_whitelist,
         reported=reported,
     )
 
