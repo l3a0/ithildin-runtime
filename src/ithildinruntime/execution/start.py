@@ -69,7 +69,7 @@ One start runs in seven steps.
 7. **It looks again for a stage another VM claimed, until that VM has ended.**
    A refresh starts the new VM minutes before it ends the old one, so step 6
    finds the old VM's claim alive. `StartSettle.ended` therefore runs every
-   `ENDED_EVERY` seconds until the process ends. It looks only at a decision
+   `ENDED_EVERY` seconds until the process ends. It takes over only a decision
    whose send result is stored and whose claim names another VM, waits until
    the host's list of ended VMs names that VM, and then takes the stage over
    as step 6 does. A look that meets a fault leaves the stage for the next
@@ -84,8 +84,8 @@ One start runs in seven steps.
    journaled between its recover and its send's read of the account would halt it.
    Where an order of such a stage may still be at the broker, the look says so
    once, so a person looks. A stage with no stored result stays the send
-   handler's. Where every instance came up halted no handler runs, so a look
-   that still finds one `WAITED_LONG` seconds after its VM ended says so once.
+   handler's. Where every instance came up halted no handler runs, so a halted
+   one that still finds it `WAITED_LONG` seconds after its VM ended says so once.
 
 Two instances that start together look the same order up twice, and the order
 path journals its end once, as it does for recover. Two that take one stage
@@ -158,7 +158,8 @@ class StartSettle:
     looked up, as in a backtest, whose run spans its days. `runner` is the
     process's runner, `stops` the folder of each execution instance's stop
     records, `ended` the host's list of the VMs the group has ended, and
-    `strategies` the run's, where its table has a send stage.
+    `strategies` the run's, where its table has a send stage. `trading` says this
+    process sends orders, which one that came up halted does not.
     Without a runner or strategies the start takes no send stage over.
     """
 
@@ -179,12 +180,14 @@ class StartSettle:
         stops: Path | None = None,
         ended: Path | None = None,
         strategies: tuple[StrategyConfig, ...] | None = None,
+        trading: bool = True,
     ) -> None:
         self._account = account
         self._storage = storage
         self._runner = runner
         self._stops = stops
         self._ended_file = ended
+        self._trading = trading
         # The decisions whose claim another VM could hold that need no further look.
         self._looked: set[datetime] = set()
         # The decisions whose later look met a fault, each returned once.
@@ -411,7 +414,7 @@ class StartSettle:
             try:
                 key = result_key(self._deployment, self._run_name, at, SEND_STAGE)
                 if self._storage.read_result(key, at) is None:
-                    self._untaken(at, runner, passed)
+                    self._untaken(at, key, runner, passed)
                     continue
                 data = self._storage.find_blob(claim_key(self._deployment, self._run_name, at))
             except Halt:
@@ -466,17 +469,20 @@ class StartSettle:
         return tuple(faults)
 
     def _untaken(
-        self, at: datetime, runner: Runner, passed: Callable[[datetime, str], None]
+        self, at: datetime, key: str, runner: Runner, passed: Callable[[datetime, str], None]
     ) -> None:
         """Page an ended VM's stage with no result that no send handler has taken over.
 
         That stage is a send handler's, which the loop still hands out, and a
-        trading instance takes it over within a poll of the VM's end. Where
-        every instance came up halted no handler runs, so nothing else names an
-        order left there. The page waits `WAITED_LONG` seconds from the first
-        look that finds the VM ended, which gives a handler its time first.
+        trading instance takes it over within a poll of the VM's end, under
+        alarms of its own where it waits. Where every instance came up halted
+        no handler runs, so nothing else names an order left there. So only a
+        process that does not trade pages, `WAITED_LONG` seconds after the
+        first look that finds the VM ended. It cannot tell whether another
+        instance trades, and a takeover changes no claim, so its words say
+        whose step it is.
         """
-        if at in self._told:
+        if self._trading or at in self._told:
             return
         data = self._storage.find_blob(claim_key(self._deployment, self._run_name, at))
         claim = None if data is None else read_claim(data)
@@ -488,15 +494,17 @@ class StartSettle:
         if self._clock.monotonic() - since <= WAITED_LONG:
             return
         step = passed_step(self._account, self._account.view(_quiet), at, _quiet)
-        if not step:
+        if not step or self._storage.read_result(key, at) is not None:
+            # A takeover that ended while this read left its own pages.
             return
         self._told.add(at)
         passed(
             at,
-            f"the send stage at {at.isoformat()}, whose VM has ended, stored no result and left "
-            "an order unsettled or with no partner, and no execution instance has taken it over, "
-            "as where each came up halted. This step replaces the one a halted start's page "
-            f"gives. {step}",
+            f"the send stage at {at.isoformat()}, whose VM has ended, left an order unsettled "
+            "or with no partner and has no stored result. This instance came up halted, so it "
+            "cannot take that stage over. An instance that trades does, and pages where its "
+            "takeover waits. So only where no instance trades, take this step in place of the one "
+            f"a halted start's page gives. {step}",
         )
 
     def _later(self, at: datetime) -> datetime | None:

@@ -906,6 +906,7 @@ class SwitchWorker:
                 stops=stops,
                 ended=ended,
                 strategies=strategies,
+                trading=False,
             )
             if settles
             else None

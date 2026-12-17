@@ -436,6 +436,8 @@ def test_a_halted_starts_switch_builds_the_starts_takeover(tmp_path, monkeypatch
         ended=tmp_path / "ended",
     )
     built = seen.switch_worker.start  # type: ignore[attr-defined]
+    # It sends nothing, so it pages a stage only an instance that trades takes over.
+    assert not built._trading
     assert isinstance(built, StartSettle)
     # Over the switch's own account, so the lease and the journal are the pass's.
     assert built._account is seen.loop["kept"].handler._account

@@ -292,7 +292,8 @@ LATER_FIRST = (
     "fully filled with no cancel pending. Where the step below would cancel a leg and such a send "
     "has not ended as the cancel cutoff nears, pull the account's kill switch with `ithildin "
     "switch pull --account sim-1 --name left-order`, which stops that send and cancels every open "
-    "order, and clear that entry once no leg rests unhedged, with `ithildin switch clear --account "
+    "order. Clear that entry only once the send of each decision already due has ended and no leg "
+    "rests unhedged, with `ithildin switch clear --account "
     "sim-1 --name left-order --reason <why>`, which on paper waits until the owner has read a "
     "passing record of the `named-pulls` drill. "
 )

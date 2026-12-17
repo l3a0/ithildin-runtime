@@ -1247,7 +1247,7 @@ The items below describe the cluster. These parts of them hold for the group of 
 
 **The group replaces a lost VM.** A VM that fails EC2's status checks or stops is terminated and replaced from the group's launch template. That template holds the VM image and the provisioning step that, at boot, writes each worker user a credential file only that user can read, as [The broker key lives in a secret store](#rule-3-the-broker-key-lives-in-a-secret-store) says. The replacement starts in the same zone while that zone is up and in another when it is not.
 
-So a replacement needs no person to start. Mid-session its execution trades, and its supervisor pages that the machine changed and holds no strategy. A replacement like this one, for a failed status check, is no deploy, so it counts toward a limit of 1 a session, and a second one holds every strategy so a person looks at a fault that keeps recurring. A launch by an instance refresh counts toward no limit. Both are as [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault) says.
+So a replacement needs no person to start. Mid-session its execution trades, unless its restart switch is absent or cannot be read, and its supervisor pages that the machine changed and holds no strategy. A replacement like this one, for a failed status check, is no deploy, so it counts toward a limit of 1 a session, and a second one holds every strategy so a person looks at a fault that keeps recurring. A launch by an instance refresh counts toward no limit. Both are as [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault) says.
 
 #### Item 2: which release a VM that starts mid-session runs
 
@@ -1508,7 +1508,7 @@ Monitoring judges CPU against one baseline in every environment, `CPU_BASELINE` 
 
 #### What one VM risks until the cluster
 
-Until load calls for the cluster, losing the VM or its zone stops the environment until the group starts a replacement. The replacement pages that the machine changed and trades on, and a second such replacement in the session holds every strategy. A send stage the old VM left unfinished is taken over once the group has ended that VM, and later decisions send, as [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says with its exception. A decision that falls due while no VM runs is missed.
+Until load calls for the cluster, losing the VM or its zone stops the environment until the group starts a replacement. The replacement pages that the machine changed and trades on, with the same exception as [Item 1](#item-1-how-a-lost-vm-is-replaced), and a second such replacement in the session holds every strategy. A send stage the old VM left unfinished is taken over once the group has ended that VM, and later decisions send, as [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says with its exception. A decision that falls due while no VM runs is missed.
 
 #### What scaling out costs, and what comes past it
 

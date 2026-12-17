@@ -170,6 +170,19 @@ LATER_PARTNER = (
 LEFT_ENTRY = "left-order"
 
 
+def left_clear(account: str) -> str:
+    """When `LEFT_ENTRY` may be cleared, and the command.
+
+    The pull's cancels land while the later send it stops may still run, and
+    that send goes on where it next finds the switch clear. So the clear waits
+    for the send's end too.
+    """
+    return (
+        "Clear that entry only once the send of each decision already due has ended and no leg "
+        f"rests unhedged, with {clear_step(account, LEFT_ENTRY)}"
+    )
+
+
 def later_partner(account: str) -> str:
     """`LATER_PARTNER`, then the step where a later send may still run as the cutoff nears.
 
@@ -180,8 +193,8 @@ def later_partner(account: str) -> str:
     return (
         f"{LATER_PARTNER}Where the step below would cancel a leg and such a send has not ended as "
         f"the cancel cutoff nears, pull the account's kill switch with "
-        f"{pull_step(account, LEFT_ENTRY)}, which stops that send and cancels every open order, "
-        f"and clear that entry once no leg rests unhedged, with {clear_step(account, LEFT_ENTRY)}. "
+        f"{pull_step(account, LEFT_ENTRY)}, which stops that send and cancels every open order. "
+        f"{left_clear(account)}. "
     )
 
 

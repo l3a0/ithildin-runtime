@@ -566,7 +566,7 @@ def _halted(made: SendWorld, reason: str) -> DecisionResult:
 
 
 def start(
-    made: SendWorld, runner=RESTARTED, ended: Path | None = None, decisions=()
+    made: SendWorld, runner=RESTARTED, ended: Path | None = None, decisions=(), trading=True
 ) -> StartSettle:
     return StartSettle(
         made.account,
@@ -582,6 +582,7 @@ def start(
         runner=runner,
         ended=ended,
         strategies=made.risked(),
+        trading=trading,
     )
 
 
@@ -1384,6 +1385,13 @@ def test_a_passed_stage_gives_the_step_the_takeovers_own_page_gave(
     assert f"{step} UTC" in said
 
 
+# A clear before the later send ends lets that send go on, and leaves its order alone.
+CLEARED = (
+    "Clear that entry only once the send of each decision already due has ended and no leg rests "
+    "unhedged, with "
+)
+
+
 def test_a_switch_that_cannot_be_read_has_a_person_pull_it_before_any_cancel(
     tmp_path: Path,
 ) -> None:
@@ -1404,7 +1412,10 @@ def test_a_switch_that_cannot_be_read_has_a_person_pull_it_before_any_cancel(
     pull = f"first pull it with `ithildin switch pull --account {ACCOUNT} --name {LEFT_ENTRY}`"
     assert "could not be read (kill switch unreadable: " in said
     assert said.index(pull) < said.index("on the broker's site cancel")
-    assert f"`ithildin switch clear --account {ACCOUNT} --name {LEFT_ENTRY} " in said
+    assert (
+        CLEARED in said
+        and f"`ithildin switch clear --account {ACCOUNT} --name {LEFT_ENTRY} " in said
+    )
 
 
 def test_a_pull_for_a_hung_later_send_is_only_for_a_leg_the_step_would_cancel() -> None:
@@ -1412,18 +1423,21 @@ def test_a_pull_for_a_hung_later_send_is_only_for_a_leg_the_step_would_cancel() 
     assert said.startswith(LATER_PARTNER) and "pull" not in LATER_PARTNER
     assert "Where the step below would cancel a leg and such a send has not ended" in said
     assert f"`ithildin switch pull --account {ACCOUNT} --name {LEFT_ENTRY}`" in said
-    assert f"`ithildin switch clear --account {ACCOUNT} --name {LEFT_ENTRY} " in said
+    assert (
+        CLEARED in said
+        and f"`ithildin switch clear --account {ACCOUNT} --name {LEFT_ENTRY} " in said
+    )
 
 
 @pytest.mark.parametrize("due", [False, True])
-def test_an_ended_vms_stage_no_handler_takes_over_pages_once_past_70_seconds(
+def test_a_halted_instance_pages_an_ended_vms_stage_once_past_70_seconds(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, due: bool
 ) -> None:
     """With every instance halted no send handler runs, so nothing else names the order left."""
     made, _, later = _a_later_decision(tmp_path)
     del made.store.blobs[made.result_key(SEND_STAGE)]
     ended = ended_list(tmp_path, "i-0bbbbbbbbbbbbbbbb")
-    settle = start(made, NEW_VM, ended, decisions=(made.at, later))
+    settle = start(made, NEW_VM, ended, decisions=(made.at, later), trading=False)
     at = [0.0]
     monkeypatch.setattr(made.clock, "monotonic", lambda: at[0])
     if due:
@@ -1438,36 +1452,48 @@ def test_an_ended_vms_stage_no_handler_takes_over_pages_once_past_70_seconds(
     assert looks(settle) == ()
     at[0] += 1.0
     (said,) = looks(settle)
-    assert "no execution instance has taken it over" in said
-    assert "replaces the one a halted start's page gives" in said
+    assert "only where no instance trades, take this step in place of the one a halted" in said
     assert said.index(LATER_PARTNER) < said.index("cancel each one still open")
     at[0] += 1000.0
     assert looks(settle) == ()
     assert made.states() == states and made.kinds() == kinds
 
 
-def test_a_stage_with_no_result_that_a_handler_takes_over_or_left_nothing_pages_nobody(
+def test_a_stage_with_no_result_pages_only_from_a_halted_instance_and_only_while_it_lasts(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    made, settle, later = _a_later_decision(tmp_path)
+    """A takeover changes no claim, so a trading instance's look cannot tell one is under way."""
+    made, trading, later = _a_later_decision(tmp_path)
     del made.store.blobs[made.result_key(SEND_STAGE)]
+    ended = ended_list(tmp_path, ONE.vm)
+    halted = start(made, NEW_VM, ended, decisions=(made.at, later), trading=False)
     at = [0.0]
     monkeypatch.setattr(made.clock, "monotonic", lambda: at[0])
-    assert looks(settle) == ()
-    # The handler's takeover puts its own VM in the claim, so the stage is an ended VM's no more.
-    old = made.store.blobs[claim_key(DEPLOYMENT, made.run, made.at)]
-    made.store.put(
-        claim_key(DEPLOYMENT, made.run, made.at), encode(claim_of("new", "9" * 32, NEW_VM))
-    )
+    assert looks(trading) == looks(halted) == ()
     at[0] = WAITED_LONG + 1.0
-    assert looks(settle) == ()
-    # Nor once that handler dies too: a claim of this VM is for the restart's own page.
+    assert looks(trading) == ()
     with monkeypatch.context() as patch:
+        # An order that needs no step, such as one never sent, pages nobody.
+        patch.setattr("ithildinruntime.execution.start.passed_step", lambda *a: "")
+        assert looks(halted) == () and not halted._told
+
+        def finishes(*a: object) -> str:
+            made.store.put(made.result_key(SEND_STAGE), encode(_halted(made, "taken over")))
+            return "a step"
+
+        # A takeover that stores its halt while the look reads has paged what it left.
+        patch.setattr("ithildinruntime.execution.start.passed_step", finishes)
+        assert looks(halted) == () and not halted._told
+    del made.store.blobs[made.result_key(SEND_STAGE)]
+    with monkeypatch.context() as patch:
+        # A claim of this VM is for the restart's own page, though its runner is gone too.
         patch.setattr("ithildinruntime.execution.start.gone", lambda *a: True)
-        assert looks(settle) == ()
-    made.store.blobs[claim_key(DEPLOYMENT, made.run, made.at)] = old
-    monkeypatch.setattr("ithildinruntime.execution.start.passed_step", lambda *a: "")
-    assert looks(settle) == () and not settle._told
+        key = claim_key(DEPLOYMENT, made.run, made.at)
+        old = made.store.blobs[key]
+        made.store.put(key, encode(claim_of("new", "9" * 32, NEW_VM)))
+        assert looks(halted) == ()
+        made.store.blobs[key] = old
+    assert len(looks(halted)) == 1
 
 
 def test_a_passed_stage_has_a_person_look_up_a_lone_order_in_doubt(tmp_path: Path) -> None:

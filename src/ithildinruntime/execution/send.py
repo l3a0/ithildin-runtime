@@ -215,6 +215,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import (
     LEFT_ENTRY,
     later_partner,
+    left_clear,
     leg_name,
     pair_step,
     pulled_step,
@@ -2295,8 +2296,7 @@ def _pulled(names: list[str], state: str, at: datetime, account: Account) -> str
         # not stand, and then a later decision's send could pair a leg the person cancels.
         first = (
             f"first pull it with {pull_step(account.name, LEFT_ENTRY)}, so no later send goes on, "
-            f"and then, even where that pull fails, {every}. Clear that entry once no order is "
-            f"left open, with {clear_step(account.name, LEFT_ENTRY)}"
+            f"and then, even where that pull fails, {every}. {left_clear(account.name)}"
         )
         said = (
             f"The account's kill switch could not be read ({state}), which reads as pulled, "
