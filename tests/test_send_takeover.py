@@ -1420,10 +1420,10 @@ def test_a_takeover_cancels_no_leg_once_a_later_decisions_send_has_read_the_acco
                 entries.append(key)
             if (
                 when in ("before its plan", "at the cancel")
-                and len(entries) == 2
+                and len(entries) == 3
                 and not ready.is_set()
             ):
-                # Its send's first entry is its read of the account, and its plan is the second.
+                # Its send journals two reads of the account, and its plan is the third entry.
                 ready.set()
                 assert done.wait(20)
             return
@@ -1660,13 +1660,16 @@ def test_the_page_of_a_passed_stage_has_a_cause_of_its_own(tmp_path: Path, monke
             time.sleep(0.01)
         return found
 
-    # The start's takeover and the first later look each page the fault, under one cause.
-    faults = causes(2)
-    assert len(faults) == 2 and len(set(faults)) == 1
-    made.clock.at = later
-    found = causes(3)
-    ending.set()
-    thread.join(10)
+    try:
+        # The start's takeover and the first later look each page the fault, under one cause.
+        faults = causes(2)
+        assert len(faults) == 2 and len(set(faults)) == 1
+        made.clock.at = later
+        found = causes(3)
+    finally:
+        # A failure above would leave the thread looking, and pytest would never exit.
+        ending.set()
+        thread.join(10)
     assert found[:2] == faults and len(found) == 3 and found[2] not in faults
     assert f"passed-{made.at:%Y%m%dT%H%M%SZ}" in found[2]
 
@@ -1701,15 +1704,17 @@ def test_execution_looks_again_for_an_ended_vms_stage_until_the_process_ends(
         args=(settle, made.account, "step", Loop(), ending),
     )
     thread.start()
-    time.sleep(0.1)
-    assert made.states() == {first: "Sending"} and thread.is_alive()
-    ended_list(tmp_path, ONE.vm)
-    for _ in range(500):
-        if settle._looked:
-            break
-        time.sleep(0.01)
-    ending.set()
-    thread.join(10)
+    try:
+        time.sleep(0.1)
+        assert made.states() == {first: "Sending"} and thread.is_alive()
+        ended_list(tmp_path, ONE.vm)
+        for _ in range(500):
+            if settle._looked:
+                break
+            time.sleep(0.01)
+    finally:
+        ending.set()
+        thread.join(10)
     assert not thread.is_alive()
     assert made.states() == {first: "Cancelled", second: "Abandoned"}
     assert made.submits() == [first]
