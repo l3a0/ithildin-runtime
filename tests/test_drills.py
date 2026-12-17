@@ -1093,8 +1093,6 @@ def test_the_restart_cap_drill_waits_until_every_restart_switch_reads_on() -> No
     from ithildinruntime.core import HEARTBEAT_FORMAT, Heartbeat, SwitchPosition
     from ithildinruntime.runtime.ithildin.reads import _switches
     from ithildinruntime.runtime.restart_switches import COMPONENTS
-    from ithildinruntime.runtime.supervisor import EXIT_ASKED
-    from ithildinruntime.runtime.units import RESTART_REFUSED
 
     beat = Heartbeat(
         format=HEARTBEAT_FORMAT,
@@ -1107,12 +1105,47 @@ def test_the_restart_cap_drill_waits_until_every_restart_switch_reads_on() -> No
     assert (
         f"3. **Every restart switch reads on,** which `ithildin status` shows as {line}" in section
     )
-    assert "(#turn-a-containers-restarts-off) first" in section
+    assert "Where the line names a switch, turn it back on." in section
     assert section.index(line) < section.index("sudo systemctl stop ithildin-supervisor.service")
-    # A person's stop ends on its own code, never the one a switch refuses a restart with, so the
-    # record step 3 reads is the same whatever the switch reads.
-    assert EXIT_ASKED != RESTART_REFUSED
+
+
+@pytest.mark.parametrize("position", ["on", "off", "absent", "unread"])
+def test_the_restart_cap_drills_stop_reaches_the_cap_whatever_the_switch_reads(
+    tmp_path: Path, position: str
+) -> None:
+    # The host's handler, run on the state a person's stop leaves, stores the run's halt and the
+    # record step 3 reads under each position of the supervisor's own switch.
+    from ithildinruntime.core.runs import CapReached
+    from ithildinruntime.runtime.supervisor import EXIT_ASKED
+    from tests.test_restart_cap import KEPT, Host, Systemd, host
+
+    unit = "ithildin-supervisor.service"
+    files = Host(tmp_path)
+    if position != "absent":
+        switch = files.store / "restart" / "supervisor"
+        switch.parent.mkdir(parents=True)
+        switch.write_text("neither\n" if position == "unread" else f"{position}\n")
+    assert host.restart_switch(unit, caps=files.caps) == position
+    assert files.check(unit, Systemd({unit: KEPT.format(n=EXIT_ASKED)})) == 0
+    assert files.halt().exists()
+    record = decode(files.record("supervisor").read_bytes(), CapReached)
+    assert record.last_exit.endswith(f"status {EXIT_ASKED}")
+    section = _restart_cap_drill()
     assert f"the record's last exit ends `status {EXIT_ASKED}`" in section
+    assert "The stop of step 1 reaches the cap whatever the switch reads" in section
+
+
+def test_the_restart_cap_drill_says_what_a_replaced_vm_leaves_to_do() -> None:
+    # The stopped unit goes with the old VM and the halt stays in the bucket, so the table of
+    # `When a merge replaces the VM during a drill` gives no one row for this drill.
+    section = _restart_cap_drill()
+    assert "1. **It shows `halt.json`.** Go on with the next step. Step 5 needs no start" in section
+    assert (
+        "2. **It shows no `halt.json`.** Where a page says the halt could not be stored" in section
+    )
+    common = RUNBOOK.read_text().split("#### When a merge replaces the VM during a drill\n", 1)[1]
+    common = common.split("\n#### ", 1)[0]
+    assert "(#where-a-merge-replaces-the-vm-during-the-restart-caps-drill)" in common
 
 
 def test_the_restart_cap_row_names_shadow_and_the_drill_starts_the_supervisor_again() -> None:

@@ -2551,6 +2551,8 @@ Two drills leave a mark in the bucket that names the old VM or is read against i
 1. **[The long wait on a claim](#drill-the-long-wait-on-a-claim-on-shadow)** plants a claim that names the old VM, and only a restart on that VM ends the wait the drill expects. The new VM waits on the claim until the 17:30 stop, so the run stalls and the next session's start holds every strategy until a person clears the hold, as that drill says. Restarting execution on the new VM ends nothing. Where the long wait's page has come, pull the switch as the page says, and clear it as the drill's last step says. Record the run as failed, tell the owner, and clear the hold before another session runs the drill.
 2. **[The sync thread's alarm](#drill-the-sync-threads-alarm-on-shadow)** asks that each execution unit's last start come before the write of its faults blob, which a new VM's units cannot show. The blob ends on its own at close−8, and it is written once a run, so run the drill in another session, with nothing recorded.
 
+The restart cap's drill stops a unit on the VM and leaves the run's halt in the bucket, so which row holds depends on whether the halt was stored, as [Where a merge replaces the VM during the restart cap's drill](#where-a-merge-replaces-the-vm-during-the-restart-caps-drill) says.
+
 Every case has three things in common.
 
 1. The new VM pages that the machine changed, and that page is no part of the drill.
@@ -3459,11 +3461,20 @@ Run it between the session's last decision, at close−20, and the close, once t
 
 1. **No decision is left to send.** A run's halt stored before a decision with an order to send stops that order, and the comparison with the replay then reads the decision as `differs`, since a run's halt explains no difference. That pages, and it holds the digest from paper for as long as shadow keeps it, as [When the promotion job refuses or waits](#when-the-promotion-job-refuses-or-waits) says.
 2. **The run holds no halt yet,** which `ithildin status` shows too. The handler keeps an earlier halt, so the drill would not show it creating one.
-3. **Every restart switch reads on,** which `ithildin status` shows as `supervisor's last heartbeat: restart switches all on (9)`. The stop of step 1 reaches the cap whatever the switch reads, and the start of step 5 runs whatever it reads. But that start pages each switch that is not on, and while the supervisor's own is not on, a crash of it after step 5 takes no restart, so nothing would watch the rest of the session. Where the line names a switch, or says none was read, take [Turn a container's restarts off](#turn-a-containers-restarts-off) first, and start the drill once the line reads all on.
+3. **Every restart switch reads on,** which `ithildin status` shows as `supervisor's last heartbeat: restart switches all on (9)`. The stop of step 1 reaches the cap whatever the switch reads, and the start of step 5 runs whatever it reads. But that start pages each switch that is not on, and while the supervisor's own is not on, a crash of it after step 5 takes no restart, so nothing would watch the rest of the session. Where the line names a switch, turn it back on. Where it says none was read, fix the read. [Turn a container's restarts off](#turn-a-containers-restarts-off) gives the steps for both. Start the drill once the line reads all on.
 
 While a registered sample is open on paper, the promotion job counts only a session that stored its clean stop, and this one stores none. So a digest with no other finished session on shadow waits for the next one.
 
 The order close−20 sent rests until the close as usual, because the run's halt stops new orders and cancels none.
+
+##### Where a merge replaces the VM during the restart cap's drill
+
+A VM replaced after step 1 takes the stopped unit with it, and the new VM starts a supervisor of its own and pages that the machine changed. What to do then depends on step 3's listing, because the halt sits in the bucket and outlives the VM.
+
+1. **It shows `halt.json`.** Go on with the next step. Step 5 needs no start, and a second stop would show nothing, because the run already holds its halt. Where a page of step 2 or the cap's record never came, leave the drill unrecorded and run it again in a later session. Clear the holds at the next session either way.
+2. **It shows no `halt.json`.** Where a page says the halt could not be stored, follow [Where the restart cap's drill fails](#where-the-restart-caps-drill-fails). Otherwise the old VM went before its handler stored the halt, so start again from step 1 on the new VM before the close, or in a later session.
+
+[When a merge replaces the VM during a drill](#when-a-merge-replaces-the-vm-during-a-drill) says what every drill has in common.
 
 ##### The steps of the restart cap's drill
 
