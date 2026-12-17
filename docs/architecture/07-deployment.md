@@ -1388,6 +1388,14 @@ This doc proposes that the rollback pulls no kill switch of its own, on live too
 
 The pull comes first because the refresh stops both of execution's instances on the old VM, and the new VM's may not have started yet, so a pull made then can wait for that start before it cancels anything. The new VM's execution comes up under the pulled switch and sends no new order until someone who may clear it does, the owner alone on live. On paper, [Roll back a bad apply on paper](../what-a-person-runs.md#roll-back-a-bad-apply-on-paper) gives each step in full, and the Live step writes live's. The price is that a rollback during a session stops no new order by itself, so a person has to remember the pull.
 
+##### Why an app release never rolls out this way
+
+An app release never rolls out this way, because two releases in one run write different bytes to one key, which the create-only rule turns into a halt. That rule lets each key be written only once, as [Processes and files](../design.md#processes-and-files) says. A release changes only at a session's start, through the pin and the promotion from shadow to paper to live.
+
+#### Item 7: how Auto Scaling's events reach the owner
+
+**Auto Scaling's own events reach the alert channel.** An EventBridge rule in each environment's account matches Auto Scaling's instance refresh failed, instance refresh cancelled, rollback started, rollback succeeded and rollback failed events, and its instance launch events, and sends each to the environment's push topic, as this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime/issues/11). These alarms start in AWS rather than on a VM, so they reach the owner while no VM is up.
+
 #### How big each VM is
 
 [#11](https://github.com/l3a0/ithildin-runtime/issues/11) measures slice 1's use and sizes the machine so measured use stays at or under half its memory, as [Design ahead](../design.md#design-ahead-and-write-down-where-the-build-stops) asks.
