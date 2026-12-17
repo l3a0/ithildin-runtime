@@ -1038,7 +1038,7 @@ Every send halt shadow stored before its send stage stored any answer from the b
 - A sync whose broker read failed, or that the request budget held back before it was sent.
 - A store fault before the sync, or a broker that could not be built.
 
-The replay still runs every stage, and each stage's halt other than the send stage's is compared as usual, so a halt on the replay alone in recover, risk or portfolio construction still reads as `differs`. The replay's own send halt, on the call it could not answer, is set aside. Shadow's send halt becomes a difference on shadow's side at the send stage, and its reason says shadow's send stage stored no answer from the broker at that decision. Only a record that stops shadow explains it: a hold, a standing pull, a loss stop fired, a strategy switched off from the decision on, or a takeover or a broker's own record journaled from the decision on. With none standing, the decision reads as `differs`, so a send stage that dies at its claim every session still fails shadow. The long wait's page tells a person to clear its pull once the decision's send result is stored. Paper and live need that quick clear, and on shadow a pull cleared before the earlier of the next decision and the close explains nothing, so a real takeover then reads as `differs` and holds the digest. At the session's last decision that limit is the close, and a clear after the comparison's one read of the journal goes unseen.
+The replay still runs every stage, and each stage's halt other than the send stage's is compared as usual, so a halt on the replay alone in recover, risk or portfolio construction still reads as `differs`. The replay's own send halt, on the call it could not answer, is set aside. Shadow's send halt becomes a difference on shadow's side at the send stage, and its reason says shadow's send stage stored no answer from the broker at that decision. Only a record that stops shadow explains it: a hold, a standing pull, a loss stop fired, a strategy switched off from the decision on, or a takeover or a broker's own record journaled from the decision on. With none standing, the decision reads as `differs`, so a send stage that dies at its claim every session still fails shadow. The long wait's page tells a person to clear its pull once the send of each decision already due has ended. Paper and live need that quick clear, and on shadow a pull cleared before the earlier of the next decision and the close explains nothing, so a real takeover then reads as `differs` and holds the digest. At the session's last decision that limit is the close, and a clear after the comparison's one read of the journal goes unseen.
 
 ### The outcome match and the retiring check
 
@@ -1309,7 +1309,12 @@ The restart runs the same first phase as any trading day.
    each such cancel, as
    [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage)
    says. That covers a halt the supervisor stored first, which the loop never
-   hands out again.
+   hands out again. On a VM that replaced another, the old VM may not have ended
+   yet, so execution looks again every 20 seconds until the process ends, and
+   takes such a stage over once the Auto Scaling group has ended the old VM,
+   unless a later decision has come due by then. No takeover cancels a leg once
+   a later decision's send has read the account, or sends one order more than 3
+   cancels.
 3. The supervisor gives that start 15 minutes, `START_SETTLE_LIMIT`, counted
    from the run's first start record, so a restart of the supervisor gives an
    order no second wait. Until then it leaves out an order planned before the

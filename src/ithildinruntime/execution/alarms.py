@@ -176,7 +176,8 @@ TAKEN_OVER = Kind(
     "execution.taken-over",
     _ORDER,
     "A takeover of a dead runner's send stage leaves an order in doubt or a leg unhedged, or "
-    "the start's takeover cancels a leg",
+    "the start's takeover cancels a leg, or an ended VM's stage that left one is not yet taken "
+    "over",
     EXPLAIN,
     Clears.BY_MODE,
     step=CANCEL_NOW,
@@ -262,7 +263,8 @@ START_FAULT = Kind(
     "execution.start-fault",
     _ORDER,
     "Execution's start met a fault looking up what an earlier session left unsettled, "
-    "or making a pull of the kill switch still owed",
+    "or making a pull of the kill switch still owed, or taking over a send stage whose "
+    "runner is gone",
     STATUS,
     Clears.BY_MODE,
     step=PULL_ASKED,

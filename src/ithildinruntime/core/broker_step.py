@@ -3,9 +3,10 @@
 A page carries none of it, since a page leaves the platform for a third-party
 channel. A kind whose reason may ask for a step that cannot wait carries a
 fixed step instead, built from the texts here, which names no order, quantity
-or price. Four alarms' reasons give the pair's step: the send stage's alarm
+or price. Five alarms' reasons give the pair's step: the send stage's alarm
 when a plan stops with a leg that may be alone at the broker, the same alarm
-after a takeover of a dead runner's stage, the send stage's alarm on a pair's
+after a takeover of a dead runner's stage, the alarm on an ended VM's stage
+that no instance takes over, the send stage's alarm on a pair's
 last leg left in doubt by its lookups, and the supervisor's alarm for a cancel
 left unsettled past its deadline.
 All state one rule from here, so a person who reads them about one pair is
@@ -14,7 +15,9 @@ finds a cancel with no answer and the account's kill switch pulled, or cannot
 read the switch, its reason says to cancel every order still open, since the
 switch cancels legs of a whole pair on purpose, and that step wins. The kill
 switch's own alarm on a cancel left pending past its deadline gives that same
-step, from `pulled_step`.
+step, from `pulled_step`. A takeover's page also has a person look for a later
+decision's order for a leg's partner first, as `later_partner` says, and the
+supervisor's does not.
 
 The rule states what to check on the broker's site rather than what the
 platform last read, since the site is what a person checks and the journal may
@@ -79,6 +82,7 @@ __all__ = [
     "PULL_ASKED",
     "PULL_OWED",
     "READ_REASON",
+    "later_partner",
     "leg_name",
     "pair_step",
     "pull_named",
@@ -149,6 +153,61 @@ def pull_named(entry: str) -> str:
     return (
         f"{READ_REASON}. Where it asks for a pull of the account's kill switch, pull at once "
         f"with {pull_step('<account>', entry)}"
+    )
+
+
+# What a page on a pair a takeover left says before the pair's own rule. A later decision may have
+# sent a partner for the leg since, or may before the page is read, and a later page is not certain.
+# It asks what stands at the broker, since a partner that was sent and then rejected hedges nothing.
+LATER_PARTNER = (
+    "A later decision, where the session has one, may count on a leg named here. So before "
+    "cancelling one, once the send of each decision already due has ended, look on the broker's "
+    "site for a later decision's order for its partner, and leave the leg where one is open or "
+    "fully filled with no cancel pending. "
+)
+
+# The kill switch's entry for an order a takeover left, or that no look takes over.
+LEFT_ENTRY = "left-order"
+
+
+# What each clear of a pull made for a lone leg waits on, beside no leg resting unhedged. A send
+# reads the switch before each order, so one still running goes on once the switch is clear, and
+# sends the next leg of a pair whose first leg the pull cancelled.
+SENDS_ENDED = "the send of each decision already due has ended"
+# How a person tells that. Status prints a line for each stage, and the stages before the send
+# store a decision's results while its send still runs, so the words name the one line to read.
+# Each send waits for the one before it, so the newest decision's result covers the earlier ones.
+SEND_ENDS = (
+    "Each has ended once `ithildin status`'s `stage execution/send` line names the newest "
+    "decision due, or once no running instance can still make a send"
+)
+
+
+def left_clear(account: str) -> str:
+    """When `LEFT_ENTRY` may be cleared, and the command.
+
+    The pull's cancels land while the later send it stops may still run, and
+    that send goes on where it next finds the switch clear. So the clear waits
+    for the send's end too.
+    """
+    return (
+        f"Clear that entry only once {SENDS_ENDED} and no leg "
+        f"rests unhedged, with {clear_step(account, LEFT_ENTRY)}. {SEND_ENDS}"
+    )
+
+
+def later_partner(account: str) -> str:
+    """`LATER_PARTNER`, then the step where a later send may still run as the cutoff nears.
+
+    The pull stops that send before its next order, so the leg is not cancelled
+    under it. It cancels every open order, so it is only for a leg the step that
+    follows would cancel: one it says to leave to fill is left.
+    """
+    return (
+        f"{LATER_PARTNER}Where the step below would cancel a leg and such a send has not ended as "
+        f"the cancel cutoff nears, pull the account's kill switch with "
+        f"{pull_step(account, LEFT_ENTRY)}, which stops that send and cancels every open order. "
+        f"{left_clear(account)}. "
     )
 
 

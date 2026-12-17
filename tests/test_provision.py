@@ -14,8 +14,10 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import threading
 import tomllib
 import urllib.parse
 import urllib.request
@@ -30,10 +32,11 @@ from botocore.credentials import Credentials
 from ithildinruntime.adapters import clients, time_servers
 from ithildinruntime.core import LAUNCH_REFRESH, Mode, Plan, PlanDecision, keys
 from ithildinruntime.core.codec import encode
-from ithildinruntime.execution.runner import Runner
+from ithildinruntime.execution import start
+from ithildinruntime.execution.runner import Runner, ended_vms
 from ithildinruntime.runtime import deployment, entry, settings, units
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
-from ithildinruntime.runtime.settings import LAUNCH
+from ithildinruntime.runtime.settings import ENDED, LAUNCH
 from ithildinruntime.runtime.supervisor.hold import Launch, read_launch
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -109,6 +112,8 @@ class Fake:
         # names this VM's launch by an instance refresh.
         self.activities: list[list[tuple[str, str]]] = [[(LAUNCHED, REFRESHED)]]
         self.activities_status = 200
+        # The status of an activity by its description, `Successful` where none is named.
+        self.status_of: dict[str, str] = {}
         self.pages: list[dict[str, str]] = []
         # Statuses a service answers first, before its usual answer, such as a 503.
         self.first: dict[str, list[int]] = {}
@@ -168,13 +173,16 @@ class Fake:
         """One page of the group's scaling activities, with a NextToken where more follow."""
         self.pages.append(form)
         if self.activities_status != 200:
-            return self.activities_status, b"<ErrorResponse><Error><Code>AccessDenied</Code>"
+            return self.activities_status, (
+                f"<ErrorResponse><Error><Code>AccessDenied</Code><Message>User: {ACCOUNT} is not "
+                "authorized</Message></Error></ErrorResponse>"
+            ).encode()
         page = int(form.get("NextToken", "0") or 0)
         members = "".join(
             f"<member><ActivityId>a-{page}-{n}</ActivityId>"
             f"<AutoScalingGroupName>{form['AutoScalingGroupName']}</AutoScalingGroupName>"
             f"<Description>{description}</Description><Cause>{cause}</Cause>"
-            "<StatusCode>Successful</StatusCode></member>"
+            f"<StatusCode>{self.status_of.get(description, 'Successful')}</StatusCode></member>"
             for n, (description, cause) in enumerate(self.activities[page])
         )
         more = page + 1 < len(self.activities)
@@ -298,6 +306,7 @@ def test_the_paths_it_writes_are_the_ones_each_container_sees() -> None:
         assert units.CONTAINER_PATHS[key] == inside, key
     assert provision.OWN == str(Path(units.CONTAINER_PATHS["settings"]).parent)
     assert provision.LAUNCH == str(LAUNCH)
+    assert provision.ENDED == str(ENDED)
 
 
 def test_each_role_it_assumes_is_one_the_bootstrap_creates() -> None:
@@ -1743,3 +1752,217 @@ def test_the_hook_requires_the_clock_and_the_clock_never_restarts_with_chrony() 
         "chrony.service",
         "ithildin-settings.service",
     }
+
+
+# -- 11. the VMs the group has ended -----------------------------------------------------
+
+OLD = "i-0aaaaaaaaaaaaaaaa"
+OLDER = "i-0bbbbbbbbbbbbbbbb"
+ENDS = "Terminating EC2 instance: "
+
+
+def test_only_a_termination_aws_calls_successful_names_an_ended_vm() -> None:
+    fake = Fake()
+    under_way = "i-0cccccccccccccccc"
+    fake.activities = [
+        [
+            (LAUNCHED, REFRESHED),
+            (ENDS + under_way, REFRESHED),
+            (ENDS + OLD, REFRESHED),
+            (ENDS + OLDER, HEALTH),
+            (ENDS + "i-0dddddddddddddddd and more", HEALTH),
+            (f"Launching a new EC2 instance: {OLD}", HEALTH),
+        ]
+    ]
+    fake.status_of = {ENDS + under_way: "InProgress"}
+    assert aws(fake).ended_vms("ithildin-shadow-vm") == [OLD, OLDER]  # type: ignore[attr-defined]
+    for status in ("WaitingForELBConnectionDraining", "MidLifecycleAction", "Failed", "Cancelled"):
+        fake.status_of[ENDS + OLD] = status
+        assert aws(fake).ended_vms("ithildin-shadow-vm") == [OLDER]  # type: ignore[attr-defined]
+    assert fake.pages[0]["AutoScalingGroupName"] == "ithildin-shadow-vm"
+    assert fake.pages[0]["MaxRecords"] == "100"
+
+
+class Passes:
+    """Runs `change` before each wait by its number, and ends the loop after `last` waits."""
+
+    def __init__(self, last: int, change: dict[int, object] | None = None) -> None:
+        self.last, self.change, self.waits = last, change or {}, []
+        self.at = 0.0
+
+    def __call__(self, seconds: float) -> bool:
+        self.waits.append(seconds)
+        self.at += seconds
+        made = self.change.get(len(self.waits))
+        if made is not None:
+            made()  # type: ignore[operator]
+        return len(self.waits) >= self.last
+
+
+def kept(tmp_path: Path, fake: Fake, wait: Passes) -> tuple[Path, list[bytes]]:
+    (tmp_path / "own" / "execution").mkdir(parents=True, exist_ok=True)
+    told: list[bytes] = []
+    provision.keep_ended(
+        MACHINE,
+        os.getuid(),
+        fake,
+        clock=lambda: NOW,
+        pause=lambda _: None,
+        root=tmp_path,
+        notify=told.append,
+        monotonic=lambda: wait.at,
+        wait=wait,
+    )
+    return tmp_path / "own" / "execution" / "ended", told
+
+
+def test_the_list_is_kept_current_and_execution_reads_what_the_host_writes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = Fake()
+    fake.activities = [[(ENDS + OLD, REFRESHED)]]
+    path = tmp_path / "own" / "execution" / "ended"
+    seen: list[object] = []
+
+    def second() -> None:
+        seen.append(ended_vms(path))
+        fake.activities = [[(ENDS + OLD, REFRESHED), (ENDS + OLDER, REFRESHED)]]
+
+    path, told = kept(tmp_path, fake, Passes(3, {1: second}))
+    assert seen == [{OLD}] and ended_vms(path) == {OLD, OLDER}
+    assert path.stat().st_mode & 0o777 == 0o400
+    assert told == [b"READY=1"] + [b"WATCHDOG=1"] * 3
+    # One line a change, so a quiet day writes nothing.
+    assert capsys.readouterr().out.splitlines() == [
+        "ithildin-provision: wrote the list of ended VMs, which names 1",
+        "ithildin-provision: wrote the list of ended VMs, which names 2",
+    ]
+
+
+def test_a_failed_read_leaves_the_list_standing_and_a_long_one_ends_the_step(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = Fake()
+    fake.activities = [[(ENDS + OLD, REFRESHED)]]
+
+    def refuse() -> None:
+        fake.activities_status = 403
+
+    def answer() -> None:
+        fake.activities_status = 200
+
+    path, _ = kept(tmp_path, fake, Passes(8, {1: refuse, 4: answer, 5: refuse}))
+    assert ended_vms(path) == {OLD}
+    said = capsys.readouterr().out
+    assert said.count("could not be read, so the list stands") == 2
+    assert ACCOUNT not in said
+    fake.activities_status = 200
+    # The bound counts from the last read that came back, not from the step's start.
+    good = 2 * int(provision.ENDED_LIMIT / provision.ENDED_EVERY)
+    waits = Passes(1000, {good: refuse})
+    with pytest.raises(provision.Failed, match="were not read for 10 minutes") as ended:
+        kept(tmp_path, fake, waits)
+    # The step's last line can reach the owner's phone.
+    assert ACCOUNT not in str(ended.value)
+    assert ended_vms(path) == {OLD}
+    failed = waits.at - (good - 1) * provision.ENDED_EVERY
+    assert provision.ENDED_LIMIT < failed <= provision.ENDED_LIMIT + 2 * provision.ENDED_EVERY
+
+
+def test_a_group_that_has_ended_no_vm_gets_an_empty_list(tmp_path: Path) -> None:
+    """A list that is missing reads as one nobody could write, and pages so."""
+    fake = Fake()
+    fake.activities = [[]]
+    path, _ = kept(tmp_path, fake, Passes(1, {}))
+    assert path.is_file() and ended_vms(path) == frozenset()
+
+
+def test_a_takeover_starts_within_about_a_minute_of_the_groups_record() -> None:
+    """The host's read and the start's look each wait their period, as the runbook's row says."""
+    assert provision.ENDED_EVERY + start.ENDED_EVERY < 60
+
+
+def test_the_list_is_owned_by_executions_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its mode is 0400, so a list root owned would name nobody to execution."""
+    owners: list[int] = []
+    fake = Fake()
+    fake.activities = [[(ENDS + OLD, REFRESHED)]]
+    monkeypatch.setattr(provision.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(provision.os, "fchown", lambda fd, uid, gid: owners.append(uid))
+    (tmp_path / "own" / "execution").mkdir(parents=True)
+    provision.keep_ended(
+        MACHINE,
+        64001,
+        fake,
+        clock=lambda: NOW,
+        pause=lambda _: None,
+        root=tmp_path,
+        notify=lambda _: None,
+        wait=lambda _: True,
+    )
+    assert owners == [64001]
+
+
+def test_each_read_of_the_ended_vms_takes_the_vms_credential_afresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It expires within hours, and the step runs from boot to shutdown."""
+    reads: list[object] = []
+    real = provision.metadata
+    monkeypatch.setattr(provision, "metadata", lambda *a: reads.append(a) or real(*a))
+    kept(tmp_path, Fake(), Passes(3))
+    assert len(reads) == 3
+
+
+def test_the_step_waits_its_period_between_reads_until_it_is_told_to_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "own" / "execution").mkdir(parents=True)
+    handlers: dict[int, object] = {}
+    waits: list[float] = []
+
+    class Stop(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            waits.append(timeout or 0.0)
+            if len(waits) == 2:
+                handlers[signal.SIGTERM](signal.SIGTERM, None)  # type: ignore[operator]
+            return self.is_set()
+
+    monkeypatch.setattr(provision.threading, "Event", Stop)
+    monkeypatch.setattr(provision.signal, "signal", lambda n, h: handlers.update({n: h}))
+    provision.keep_ended(
+        MACHINE, os.getuid(), Fake(), clock=lambda: NOW, root=tmp_path, notify=lambda _: None
+    )
+    assert waits == [provision.ENDED_EVERY] * 2
+
+
+def test_the_command_writes_the_list_for_executions_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    given: list[object] = []
+    monkeypatch.setattr(provision, "read_machine", lambda: MACHINE)
+    monkeypatch.setattr(provision, "components", lambda: USERS)
+    monkeypatch.setattr(provision, "keep_ended", lambda *a, **k: given.extend(a[:2]))
+    assert provision.main(["ended"], opener=Fake()) == 0
+    assert given == [MACHINE, USERS["execution"]]
+
+
+def test_the_unit_that_keeps_the_list_runs_from_boot_and_never_stays_down() -> None:
+    for place in ("shadow", "paper"):
+        unit = (ROOT / "host" / place / "systemd" / "ithildin-ended.service").read_text()
+        rows = unit.splitlines()
+        assert f"ExecStart=/usr/bin/python3 {units.PROVISION_SCRIPT} ended" in rows
+        assert "Restart=always" in rows and "StartLimitIntervalSec=0" in rows
+        assert "OnFailure=ithildin-alarm@%n.service" in rows
+        assert "WantedBy=multi-user.target" in rows and "PartOf=" not in unit
+        # It writes into execution's folder alone, and root alone reaches the metadata service.
+        assert "ReadWritePaths=/run/ithildin/own/execution" in rows and "User=" not in unit
+        # systemd's watchdog waits past one pass's longest.
+        call = provision.TRIES * provision.TIMEOUT + (provision.TRIES - 1) * provision.PAUSE
+        longest = provision.ENDED_EVERY + 4 * provision.TIMEOUT + call
+        assert f"WatchdogSec={units.ENDED_WATCHDOG}s" in rows and units.ENDED_WATCHDOG > longest
+    start = (ROOT / "infra" / "modules" / "vm" / "vm_start.sh.tftpl").read_text()
+    # Enabled for a reboot, and started at the first boot.
+    assert start.count("ithildin-ended.service") == 2

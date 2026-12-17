@@ -85,11 +85,12 @@ chmod 0644 /usr/lib/ithildin/trusted_root.jsonl
 # 5. The units a boot starts.
 systemctl enable ithildin-settings.service ithildin-firewall.service ithildin-hook.service \
   ithildin-boot.service ithildin-credentials.timer ithildin-start.timer ithildin-stop.timer \
-  ithildin-shipper.service
+  ithildin-shipper.service ithildin-ended.service
 systemctl restart docker.service
 systemctl start --no-block ithildin-settings.service ithildin-firewall.service \
   ithildin-hook.service ithildin-boot.service ithildin-credentials.timer \
-  ithildin-start.timer ithildin-stop.timer ithildin-shipper.service
+  ithildin-start.timer ithildin-stop.timer ithildin-shipper.service \
+  ithildin-ended.service
 # The units now hold the launch hook, so nothing after this abandons it.
 trap - ERR TERM
 say "started the units a boot starts"

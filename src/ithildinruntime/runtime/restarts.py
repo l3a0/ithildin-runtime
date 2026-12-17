@@ -47,7 +47,8 @@ partner was not accepted only where the stage's send result is already stored,
 the start's own runner is whole and the stage's runner reads as gone, such as
 an earlier invocation on this VM or the other instance's removed container. A
 stage with no stored result is left to the send handler of an instance still
-trading, and one another VM left reads as alive. So a lone leg no instance
+trading, and one another VM left reads as gone only once the Auto Scaling
+group has ended that VM. So a lone leg no instance
 reaches waits for the kill switch's pull, which the page names.
 It reads no queue, through `WatchQueue`, because the instances share
 execution's queue and a loop with no stage deletes every event it has no stage
@@ -92,6 +93,7 @@ from ithildinruntime.core import (
     error_name,
     execution_start_key,
 )
+from ithildinruntime.core.broker_step import SEND_ENDS, SENDS_ENDED
 from ithildinruntime.execution.runner import Runner
 
 from .units import EXECUTION_HALTED_PAST, EXECUTION_MAX_DELAY
@@ -180,8 +182,9 @@ def halted_words(scope: str, runner: Runner, reason: str, account: str | None = 
     counted = "no count of its restarts" if count is None else f"{count} restarts on this boot"
     unit = instance.replace("ithildin-execution-", "ithildin-execution@") if instance else None
     why = (
-        "--reason 'a leg may rest unhedged; clear once the broker shows no leg resting "
-        "unhedged and no other VM still runs the session'"
+        "--reason 'a leg may rest unhedged; clear once "
+        f"{SENDS_ENDED}, the broker shows no leg resting unhedged and no other VM still runs the "
+        "session'"
     )
     pull = (
         f"`ithildin switch pull --account {account} --name {HALTED_ENTRY} {why}`"
@@ -210,11 +213,13 @@ def halted_words(scope: str, runner: Runner, reason: str, account: str | None = 
         "partner was not accepted only where the stage's send result is already stored, its own "
         "runner's facts are whole and the stage's runner reads as gone. A stage with no stored "
         "result is left to the send handler of an instance still trading, and a stage another "
-        f"VM left reads as alive. {when}, first pull the kill switch with "
-        f"{pull}, then look each planned order up at the broker's site. Once the broker shows "
-        "no leg resting unhedged and no other VM still runs the session, clear the entry"
+        f"VM left reads as gone only once the Auto Scaling group has ended that VM. {when}, first "
+        "pull the kill switch with "
+        f"{pull}, then look each planned order up at the broker's site. Once "
+        f"{SENDS_ENDED}, the broker shows no leg resting unhedged and no other VM still runs the "
+        "session, clear the entry"
         f"{'' if account else ', for each account pulled,'} with "
-        f"{clear_step(account or '<account>', HALTED_ENTRY)}. {step}"
+        f"{clear_step(account or '<account>', HALTED_ENTRY)}. {SEND_ENDS}. {step}"
     )
 
 

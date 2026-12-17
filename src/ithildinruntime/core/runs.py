@@ -84,7 +84,9 @@ clears a hold.
 
 `KILL_SWITCH_CANCELS` is how many cancels the kill switch's pass sends one order
 in one pull, a cancel the broker refused counting as one, before it leaves the
-order to a person at the broker's own site. A change to it is a change to a
+order to a person at the broker's own site. A takeover of a dead runner's send
+stage sends one order no more than that, counting every cancel the journal
+holds. A change to it is a change to a
 limit.
 """
 

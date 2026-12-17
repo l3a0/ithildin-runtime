@@ -212,7 +212,16 @@ from ithildinruntime.core import (
     to_utc,
     wait_halt_key,
 )
-from ithildinruntime.core.broker_step import leg_name, pair_step, pulled_step
+from ithildinruntime.core.broker_step import (
+    LEFT_ENTRY,
+    SEND_ENDS,
+    SENDS_ENDED,
+    later_partner,
+    left_clear,
+    leg_name,
+    pair_step,
+    pulled_step,
+)
 from ithildinruntime.core.budget import reserving
 from ithildinruntime.journal import DOUBTFUL, NOT_SENT, DecisionEntry, View
 
@@ -246,7 +255,7 @@ from .orders import order_type, plan_orders
 from .recover import fills_since
 from .retrying import BOUND, INTERVAL, PAUSE, TRIES, window_end
 from .retrying import MARGIN as RETRY_MARGIN
-from .runner import Claim, Runner, claim_of, gone, read_claim
+from .runner import Claim, Runner, claim_of, ended_vms, gone, read_claim
 from .sync import Keep, clock_keeper, journal_read, keeper, read_broker, recorded
 
 __all__ = ["MARGIN", "OUTCOME_OUTPUT", "POLL", "WAITED_LONG", "SendStage", "take_over"]
@@ -307,7 +316,7 @@ class SendStage:
     a process built with no runner, such as a backtest, a replay or a test,
     which never waits on another call's claim and sends no alarm for a claim
     with no runner. `stops` is the folder of each execution instance's stop
-    records.
+    records, and `ended` the host's list of the VMs the group has ended.
     """
 
     def __init__(
@@ -329,10 +338,12 @@ class SendStage:
         wait: Callable[[], object],
         runner: Runner | None = None,
         stops: Path | None = None,
+        ended: Path | None = None,
     ) -> None:
         self._account = account
         self._runner = runner
         self._stops = stops
+        self._ended_file = ended
         self._brokers = brokers
         self._wait = wait
         self._storage = storage
@@ -592,7 +603,7 @@ class SendStage:
         """
         result = result_key(self._deployment, self._run.run, at, self._run.stage)
         read, claim = self._found(key)
-        if gone(claim, self._runner, self._stops):
+        if gone(claim, self._runner, self._stops, self._ended_file):
             # A runner that stored its result and then ended left the decision finished.
             self._if_stored(result, at)
             return
@@ -617,7 +628,7 @@ class SendStage:
             self._if_stored(result, at)
             if not read:
                 read, claim = self._found(key)
-            if gone(claim, self._runner, self._stops):
+            if gone(claim, self._runner, self._stops, self._ended_file):
                 # The runner may have stored its result between the read above and this one.
                 self._if_stored(result, at)
                 return
@@ -632,7 +643,16 @@ class SendStage:
                         raise Stopped(f"asked to stop while waiting on the claim at {key}")
                     continue
                 alarmed = waited
-                said = _waiting(key, at, self._account.alias, read, claim, self._runner, waited)
+                said = _waiting(
+                    key,
+                    at,
+                    self._account.alias,
+                    read,
+                    claim,
+                    self._runner,
+                    waited,
+                    listed=ended_vms(self._ended_file) is not None,
+                )
                 self._account.alarm(CLAIM_WAIT_LONG(said, scope=key), report)
             report()
             if report.wait_for_stop(POLL):
@@ -1643,12 +1663,15 @@ def _waiting(
     claim: Claim | None,
     here: Runner | None,
     waited: float,
+    *,
+    listed: bool,
 ) -> str:
     """What the alarm on a long wait says: whose claim, whether it can be judged, and the step.
 
     A claim is read from the store, so it names the claim's container, VM and
     invocation only where every runner field is well formed, and the handler
-    only where it is a writer's 32 hex digits.
+    only where it is a writer's 32 hex digits. `listed` says whether the host's
+    list of ended VMs could be read whole.
     """
     if not read:
         whose = "a claim this call could not read, so it cannot tell whether its runner is gone"
@@ -1663,10 +1686,16 @@ def _waiting(
                 "whether that runner is gone"
             )
         elif claim.vm != here.vm:
+            why = (
+                "which the host's list of ended VMs does not name, so its runner reads as alive"
+                if listed
+                else "and the host's list of ended VMs is missing or cannot be read, so its "
+                "runner reads as alive and no takeover comes until `ithildin-ended.service` "
+                "writes that list"
+            )
             whose = (
                 f"the claim{by} in {claim.container} on another VM, "
-                f"{claim.vm}, not this one, {here.vm}, so no instance here can tell whether its "
-                "runner is gone"
+                f"{claim.vm}, not this one, {here.vm}, {why}"
             )
         else:
             whose = (
@@ -1678,9 +1707,9 @@ def _waiting(
         "storing no result. If a planned leg may rest unhedged, pull the account's kill switch at "
         f"once, whatever the time, with {pull_step(account, CLAIM_ENTRY)}. It cancels every "
         "order resting in the account, other strategies' included, and stops the runner before "
-        "its next order. Look each planned order up in the broker's console. Once the "
-        "decision's send result is stored or its runner has stopped, and the console shows no "
-        f"leg resting unhedged, clear the entry with {clear_step(account, CLAIM_ENTRY)}"
+        "its next order. Look each planned order up in the broker's console. Once "
+        f"{SENDS_ENDED} and the console shows no leg resting unhedged, clear the entry with "
+        f"{clear_step(account, CLAIM_ENTRY)}. {SEND_ENDS}"
         f"{_cutoff(at)}, after which a closing-auction order may still fill"
     )
 
@@ -1705,7 +1734,9 @@ def take_over[R](
     The send handler that finds the runner gone calls it, and so does each
     instance's start for a decision whose send result is already stored.
     `OrderPath.take_over` settles the plan under one hold of the account's
-    lease and sends no order. While the lease is still held, the halt is
+    lease and sends no order. It cancels no leg once a later decision's send
+    has read the account, and sends one order no more than
+    `KILL_SWITCH_CANCELS` cancels. While the lease is still held, the halt is
     built: where each planned order now stands, what each step said, an alarm
     for each order left in doubt and each pair left with a leg unhedged, and
     the day's loss, read as a claim's halt reads it. That halt goes to
@@ -1744,6 +1775,78 @@ def take_over[R](
             if report.wait_for_stop(POLL):
                 stop = f"asked to stop while the takeover of {key} waits on the lease"
                 raise Stopped(stop) from None
+
+
+def _left_step(
+    account: Account,
+    plan: tuple[OrderIntent, ...],
+    view: View | None,
+    at: datetime,
+    strategy: str,
+    tried: tuple[str, ...],
+    switch: Callable[[], str | None],
+) -> str:
+    """A person's step for what a takeover left of `strategy`'s orders, or nothing.
+
+    Under a pulled kill switch, or one that cannot be read, a leg whose cancel
+    has no answer gets the switch's own step, whoever sent the cancel, as the
+    supervisor's page for a late cancel gives it, since the switch cancels legs
+    of a whole pair on purpose. That step cancels every order still open, and
+    it needs no look for a later decision's order, because the pulled switch
+    stops a later send before its next order. A switch that could not be read
+    may not stand, so there the step has a person pull it first. The unread
+    journal's page on a lone order asks for a lookup alone, and it has no
+    partner.
+    """
+    if view is None:
+        step = _unread_step(plan, at, strategy, tried)
+    else:
+        step = _step(plan, view, at, strategy, tried)
+    if not step:
+        return ""
+    unanswered = _unanswered(plan, view, strategy, tried)
+    state = switch() if unanswered else None
+    if state is not None:
+        return _pulled(unanswered, state, at, account)
+    pair = sum(order.strategy == strategy for order in plan) > 1
+    return account.site(f"{later_partner(account.name)}{step}" if pair else step)
+
+
+def passed_step(account: Account, view: View, at: datetime, report: Callable[[], None]) -> str:
+    """A person's step for each strategy a gone VM's stage at `at` left, once no look takes it over.
+
+    It is the step the takeover's own page gives, from the journal as it now
+    stands, so the two never tell a person two things about one pair. An order
+    of a strategy with no partner gets a lookup where it is in doubt or its
+    cancel has no answer, since the plan meant it to rest alone.
+    """
+    seq = view.decided.get(at)
+    plan = () if seq is None else view.decisions[seq].orders
+    read: list[str | None] = []
+
+    def switch() -> str | None:
+        if not read:
+            read.append(account.switched(report))
+        return read[0]
+
+    steps = []
+    for strategy in sorted({order.strategy for order in plan}):
+        legs = [order for order in plan if order.strategy == strategy]
+        if len(legs) > 1:
+            steps.append(_left_step(account, plan, view, at, strategy, (), switch))
+            continue
+        (one,) = legs
+        found = view.orders.get(one.client_order_id)
+        if found is None or found.state not in (OrderState.CANCEL_SENT, *DOUBTFUL):
+            continue
+        unanswered = _unanswered(plan, view, strategy, ())
+        state = switch() if unanswered else None
+        if state is not None:
+            steps.append(_pulled(unanswered, state, at, account))
+        else:
+            look = f"On the broker's site, look up {_what(one, _shown(view, one))}"
+            steps.append(account.site(f"{look}, since where it stands is not known"))
+    return ". ".join(dict.fromkeys(step for step in steps if step))
 
 
 def _took_over(
@@ -1799,23 +1902,13 @@ def _took_over(
         )
         added = account.alarm(alarm, report) or added
     for strategy in sorted({order.strategy for order in plan}):
-        if view is None:
-            step = _unread_step(plan, at, strategy, took.tried)
-        else:
-            step = _step(plan, view, at, strategy, took.tried)
         cancelled = [
             o for o in plan if o.strategy == strategy and o.client_order_id in took.cancelled
         ]
-        unanswered = _unanswered(plan, view, strategy, took.tried) if step else []
-        state = switch() if unanswered else None
-        if step:
-            # Under a pulled kill switch, or one that cannot be read, a leg whose cancel has no
-            # answer gets the switch's own step, whoever sent the cancel, as the supervisor's page
-            # for a late cancel gives it, since the switch cancels legs of a whole pair on purpose.
-            said = account.site(step) if state is None else _pulled(unanswered, state, at, account)
+        if said := _left_step(account, plan, view, at, strategy, took.tried, switch):
             alarm = TAKEN_OVER(
-                f"{said}. After the takeover of {key}, whose runner is gone, "
-                f"{strategy}'s legs stand so: {standing}",
+                f"{said}. After the takeover of {key}, whose runner is "
+                f"gone, {strategy}'s legs stand so: {standing}",
                 scope=f"{key}#{strategy}",
             )
             added = account.alarm(alarm, report) or added
@@ -2197,14 +2290,19 @@ def _pulled(names: list[str], state: str, at: datetime, account: Account) -> str
     Only the step goes through `account.site`, as the supervisor's page has it,
     so a page on shadow still says what the switch reads.
     """
-    every = account.site(pulled_step(" and ".join(names)))
+    every = pulled_step(" and ".join(names))
     if state == "pulled":
-        said = f"The account's kill switch is pulled, so {every}"
+        said = f"The account's kill switch is pulled, so {account.site(every)}"
     else:
-        # Any answer but no such blob reads as pulled, as `core.read_kill_switch` says.
+        # Any answer but no such blob reads as pulled, as `core.read_kill_switch` says. It may
+        # not stand, and then a later decision's send could pair a leg the person cancels.
+        first = (
+            f"first pull it with {pull_step(account.name, LEFT_ENTRY)}, so no later send goes on, "
+            f"and then, even where that pull fails, {every}. {left_clear(account.name)}"
+        )
         said = (
             f"The account's kill switch could not be read ({state}), which reads as pulled, "
-            f"so {every}"
+            f"so {account.site(first)}"
         )
     return f"{said}{_cutoff(at)}"
 
