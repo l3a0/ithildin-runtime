@@ -152,6 +152,17 @@ def pull_named(entry: str) -> str:
     )
 
 
+# What a page on a pair a takeover left says before the pair's own rule. A later decision may have
+# sent a partner for the leg since, or may before the page is read, and no later page replaces it.
+# It asks what stands at the broker, since a partner that was sent and then rejected hedges nothing.
+LATER_PARTNER = (
+    "A later decision's plan may count on a leg named here. So before cancelling one, once the "
+    "send of each decision already due has ended, look on the broker's site for a later decision's "
+    "order for its partner, and leave the leg where one is open or fully filled with no cancel "
+    "pending. "
+)
+
+
 def site_step(mode: Mode | str | None, step: str) -> str:
     """`step`, a person's step at the broker's site, or `NO_SITE` on shadow, in `step`'s case."""
     if mode != Mode.SHADOW:

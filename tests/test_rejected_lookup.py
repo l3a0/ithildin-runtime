@@ -284,6 +284,15 @@ def test_the_send_stages_page_names_the_partner_rejected_and_the_step_after_a_lo
     assert page.startswith(f"account sim-1: {UNANSWERED_STEP}. The plan's orders stand so")
 
 
+# What a takeover's page says first, since a later decision may pair a leg before it is read.
+LATER_FIRST = (
+    "A later decision's plan may count on a leg named here. So before cancelling one, once the "
+    "send of each decision already due has ended, look on the broker's site for a later decision's "
+    "order for its partner, and leave the leg where one is open or fully filled with no cancel "
+    "pending. "
+)
+
+
 def test_the_takeovers_page_names_the_partner_rejected_and_the_step_after_a_lost_cancel() -> None:
     made = dead_runner()
     # The takeover finds and looks up the partner, then every lookup of the first leg fails.
@@ -297,7 +306,7 @@ def test_the_takeovers_page_names_the_partner_rejected_and_the_step_after_a_lost
     assert made.states() == {FIRST: "CancelSent", SECOND: "Rejected"}
     assert len(taken(made)) == 1
     page = made.alarms.alarms[-1].reason
-    assert page.startswith(f"account sim-1: {UNANSWERED_STEP}. After the takeover")
+    assert page.startswith(f"account sim-1: {LATER_FIRST}{UNANSWERED_STEP}. After the takeover")
     assert f"{SECOND} is Rejected" in page
 
 

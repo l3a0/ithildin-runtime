@@ -46,13 +46,13 @@ from ithildinruntime.core import (
     order_id,
     result_key,
 )
-from ithildinruntime.core.broker_step import NO_SITE
+from ithildinruntime.core.broker_step import LATER_PARTNER, NO_SITE
 from ithildinruntime.execution.alarms import TAKEN_OVER, TAKEOVER_WAIT_LONG
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults, OrderFault, ReadFault
 from ithildinruntime.execution.lease import LeaseHeld
 from ithildinruntime.execution.order_path import LOOKUPS_FOR, OrderPath
 from ithildinruntime.execution.runner import claim_of
-from ithildinruntime.execution.send import POLL, REPEAT, WAITED_LONG, _counted_since
+from ithildinruntime.execution.send import POLL, REPEAT, WAITED_LONG
 from ithildinruntime.execution.start import AGAIN_FOR, StartSettle
 from ithildinruntime.execution.switch import KillSwitch
 from tests.support.recover_world import HASHES, Polls
@@ -295,6 +295,7 @@ def test_a_pair_the_kill_switch_left_unanswered_pages_the_switchs_own_step(switc
     if switch == "cleared, on shadow":
         # Shadow has no site to act at, so the pair's rule gives way to saying so.
         assert NO_SITE[0].upper() + NO_SITE[1:] in page and "kill switch" not in page
+        assert LATER_PARTNER not in page
     elif switch.startswith("cleared"):
         assert every not in page and "leave the rest to fill" in page
         # A journal that could not be read hides the switch's cancels, so the page never reads
@@ -838,7 +839,7 @@ def test_a_store_that_stops_answering_after_a_cancel_pages_that_cancel_as_unansw
         assert f"cancel {first} to buy 3 GLD and {second} to sell 5 USO and every other" in paged
         assert "leave the rest to fill" not in paged
         # The switch's step cancels every open order, so nothing beside it says to spare one.
-        assert "leave it where" not in paged
+        assert LATER_PARTNER not in paged
     else:
         assert f"sent or tried to send a cancel of {first}, and this page holds no answer" in paged
         assert second in paged
@@ -846,7 +847,7 @@ def test_a_store_that_stops_answering_after_a_cancel_pages_that_cancel_as_unansw
         assert "The journal could not be read, so a cancel" in paged
         assert "the pair is whole" not in paged
         # No view shows whether a later decision counted a leg, so the page has a person look.
-        assert "whether any later decision of the session sent its partner" in paged
+        assert LATER_PARTNER in paged
 
 
 @pytest.mark.parametrize("pulled", [False, True])
@@ -878,6 +879,7 @@ def test_a_store_that_stops_answering_pages_a_lone_order_for_a_lookup(pulled: bo
         assert said in paged
         assert "look up" not in paged
     else:
+        assert LATER_PARTNER not in paged
         assert f"look up {only} to buy 3 GLD, since the journal could not be read" in paged
 
 
@@ -1339,9 +1341,22 @@ def test_no_look_takes_a_stage_over_once_a_later_decision_is_due_and_it_says_so_
     made.clock.at = later
     (said,) = looks(settle)
     assert f"the decision at {later.isoformat()} has come due" in said and "console" in said
-    assert "whose partner no decision of the session sent" in said
+    assert (
+        "unless an order of that or a later decision for its partner is open or fully filled"
+        in said
+    )
     assert looks(settle) == () and settle._looked == {made.at}
     assert made.states() == states and made.kinds() == kinds
+
+
+def test_a_passed_stage_on_shadow_names_no_step_at_a_site(tmp_path: Path) -> None:
+    made, _, later = _a_later_decision(tmp_path)
+    made.mode = Mode.SHADOW
+    made.restart()
+    settle = start(made, NEW_VM, ended_list(tmp_path, ONE.vm), decisions=(made.at, later))
+    made.clock.at = later
+    (said,) = looks(settle)
+    assert "has come due" in said and said.endswith(NO_SITE[0].upper() + NO_SITE[1:])
 
 
 def test_a_look_takes_a_stage_over_until_the_next_decision_is_due(tmp_path: Path) -> None:
@@ -1445,24 +1460,36 @@ def test_a_takeover_cancels_no_leg_once_a_later_decisions_send_has_read_the_acco
     assert "cancel" not in made.kinds() and made.states()[first] == "Acknowledged"
     (page,) = (a.reason for a in made.alarms.alarms if a.cause.startswith("execution.taken-over"))
     # It says so before the step that cancels an open leg at the broker.
-    assert page.index("has read the account since") < page.index("cancel each one still open")
-    # An earlier one than the newest may have sent the partner.
-    assert "whether any later decision of the session sent its partner" in page
+    assert page.index(LATER_PARTNER) < page.index("cancel each one still open")
 
 
-def test_the_newest_later_send_is_named_and_every_one_is_to_be_checked() -> None:
-    """A page that named one decision alone could have a person cancel a leg another paired."""
-    at = close_of(after(FULL)) - timedelta(minutes=60)
-    first, newest = at + timedelta(minutes=20), at + timedelta(minutes=40)
-    reads = {
-        number: SimpleNamespace(stage=stage, decision_at=when)
-        for number, (stage, when) in enumerate(
-            [(SEND_STAGE, at), (SEND_STAGE, newest), (SEND_STAGE, first)]
-        )
-    }
-    said = _counted_since(SimpleNamespace(reads=reads), at)  # type: ignore[arg-type]
-    assert said.startswith(f"The decision at {newest.isoformat()} has read the account since")
-    assert "any later decision of the session" in said
+def test_a_page_sent_before_the_later_decision_still_has_a_person_look_for_its_partner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The later send pairs the leg after the page went out, and a takeover spent says so then."""
+    made, settle, later = _a_later_decision(tmp_path)
+    first, second = legs(made)
+    made.faults = Faults(cancels={first: CancelFault.REFUSE})
+    passed = [0.0]
+    monkeypatch.setattr(made.clock, "monotonic", lambda: passed[0])
+    while passed[0] <= AGAIN_FOR:
+        assert looks(settle) == ()
+        made.clock.at += timedelta(seconds=20)
+        passed[0] += 20.0
+    pages = [a.reason for a in made.alarms.alarms if a.cause.startswith("execution.taken-over")]
+    stepped = [page for page in pages if "cancel each one still open" in page]
+    assert stepped and all(LATER_PARTNER in page for page in stepped)
+    # The page that stops at 3 cancels gives no step of its own, which would lack that check.
+    said = capsys.readouterr().err
+    assert "a takeover sends none past 3, so a person settles it by the step for its pair" in said
+    assert "Cancel it in the broker's console" not in said
+    assert settle._spent == {made.at} and not settle._looked
+    cancels = made.kinds().count("cancel")
+    assert looks(settle) == () and len(made.alarms.alarms) == len(pages)
+    made.clock.at = later
+    (said,) = looks(settle)
+    assert "has come due" in said and settle._looked == {made.at}
+    assert made.kinds().count("cancel") == cancels and looks(settle) == ()
 
 
 def test_a_takeover_sends_a_refused_cancel_three_times_and_no_more(tmp_path: Path) -> None:
@@ -1633,13 +1660,15 @@ def test_the_page_of_a_passed_stage_has_a_cause_of_its_own(tmp_path: Path, monke
             time.sleep(0.01)
         return found
 
-    assert len(causes(1)) == 1
+    # The start's takeover and the first later look each page the fault, under one cause.
+    faults = causes(2)
+    assert len(faults) == 2 and len(set(faults)) == 1
     made.clock.at = later
-    found = causes(2)
+    found = causes(3)
     ending.set()
     thread.join(10)
-    assert len(found) == len(set(found)) == 2
-    assert f"passed-{made.at:%Y%m%dT%H%M%SZ}" in found[1]
+    assert found[:2] == faults and len(found) == 3 and found[2] not in faults
+    assert f"passed-{made.at:%Y%m%dT%H%M%SZ}" in found[2]
 
 
 def test_a_start_with_no_list_of_ended_vms_makes_no_later_look() -> None:

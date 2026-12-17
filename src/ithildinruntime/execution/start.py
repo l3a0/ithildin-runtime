@@ -189,6 +189,8 @@ class StartSettle:
         self._faulted: set[datetime] = set()
         # When a later look first took each decision over, on the clock's monotonic time.
         self._first: dict[datetime, float] = {}
+        # The decisions taken over for `AGAIN_FOR` with something left, for `passed` to say.
+        self._spent: set[datetime] = set()
         self._strategies = strategies
         self._brokers = brokers
         self._clock = clock
@@ -376,7 +378,8 @@ class StartSettle:
         VM's whose stage holds nothing more to take over. A fault leaves the
         decision for the next call, and is returned once for it. A takeover that
         ran with no fault and left something is made again for `AGAIN_FOR`
-        seconds, and returns nothing, because it pages what it left. A read
+        seconds, and returns nothing, because it pages what it left. Past that
+        it is left until a later decision comes due, for `passed` below. A read
         here that the store does not answer leaves the decision for the next
         call and returns nothing, because the store pages its own outage. Once
         a later decision's time has come no look starts a takeover, and where
@@ -418,16 +421,22 @@ class StartSettle:
                 except Halt:
                     continue
                 if left:
+                    step = self._account.site(
+                        "Once the send of each decision already due has ended, look each order "
+                        "of the earlier decision up in the broker's console, and cancel there "
+                        "one still open, unless an order of that or a later decision for its "
+                        "partner is open or fully filled with no cancel pending"
+                    )
                     passed(
                         at,
                         f"the send stage at {at.isoformat()}, whose VM has ended, left an order "
-                        "unsettled or with no partner, and is not taken over, because the "
+                        "unsettled or with no partner, and no look takes it over now, because the "
                         f"decision at {later.isoformat()} has come due and its plan may count on "
-                        "that order. Look each order of the earlier decision up in the broker's "
-                        "console, and cancel there one whose partner no decision of the session "
-                        "sent",
+                        f"that order. {step}",
                     )
             elif elsewhere:
+                if at in self._spent:
+                    continue
                 met: list[str] = []
                 done = self._take_left(at, runner, brokers, strategies, pause, met, later)
                 if done is None:
@@ -444,8 +453,12 @@ class StartSettle:
                         faults.extend(f"{fault.rstrip('.')}. {again}" for fault in met)
                     continue
                 first = self._first.setdefault(at, self._clock.monotonic())
-                if self._clock.monotonic() - first < AGAIN_FOR and self._still(at, runner):
-                    continue
+                if self._still(at, runner):
+                    if self._clock.monotonic() - first < AGAIN_FOR:
+                        continue
+                    if later is not None:
+                        self._spent.add(at)
+                        continue
             self._looked.add(at)
         return tuple(faults)
 

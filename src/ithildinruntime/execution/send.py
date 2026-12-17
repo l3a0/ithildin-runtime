@@ -212,7 +212,7 @@ from ithildinruntime.core import (
     to_utc,
     wait_halt_key,
 )
-from ithildinruntime.core.broker_step import leg_name, pair_step, pulled_step
+from ithildinruntime.core.broker_step import LATER_PARTNER, leg_name, pair_step, pulled_step
 from ithildinruntime.core.budget import reserving
 from ithildinruntime.journal import DOUBTFUL, NOT_SENT, DecisionEntry, View
 
@@ -240,7 +240,6 @@ from .order_path import (
     TakenOver,
     Unread,
     UnreadFired,
-    later_send,
     unhedged_legs,
 )
 from .orders import order_type, plan_orders
@@ -1835,9 +1834,11 @@ def _took_over(
             # Under a pulled kill switch, or one that cannot be read, a leg whose cancel has no
             # answer gets the switch's own step, whoever sent the cancel, as the supervisor's page
             # for a late cancel gives it, since the switch cancels legs of a whole pair on purpose.
-            # That step cancels every order still open, so no later decision's leg is spared.
+            # That step cancels every order still open, so no later decision's leg is spared. The
+            # unread journal's page on a lone order asks for a lookup alone, and it has no partner.
+            pair = sum(order.strategy == strategy for order in plan) > 1
             said = (
-                f"{_counted_since(view, at)}{account.site(step)}"
+                account.site(f"{LATER_PARTNER}{step}" if pair else step)
                 if state is None
                 else _pulled(unanswered, state, at, account)
             )
@@ -2338,23 +2339,6 @@ def _standing(view: View, at: datetime) -> tuple[str, list[str]]:
                 f"{', '.join(sent)} of {strategy} went and its partner {', '.join(unsent)} did not"
             )
     return "; ".join(said) or "the plan holds no order", doubts
-
-
-def _counted_since(view: View | None, at: datetime) -> str:
-    """What a page on the plan at `at` says first where a later decision's send began since."""
-    if view is None:
-        since = (
-            "The journal could not be read after the takeover, so a later decision of the session "
-            "may have read the account since"
-        )
-    elif (later := later_send(view, at)) is not None:
-        since = f"The decision at {later.isoformat()} has read the account since"
-    else:
-        return ""
-    return (
-        f"{since}, and its plan may count on an order named here. So before cancelling one, look "
-        "whether any later decision of the session sent its partner, and leave it where one did. "
-    )
 
 
 def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRead) -> None:
