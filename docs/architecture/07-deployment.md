@@ -259,8 +259,9 @@ The hard caps blob can be written or deleted only by the owner's credential. An 
 | The runtime's credential | `leases/` | Read |
 | The runtime's credential | The switch and a fired loss stop, `accounts/<account>/switch.json` and `accounts/<account>/stop.json` | Create and read, never delete. Execution's role creates its own account's switch for the pull an order or fill the platform did not send makes, as [The session account check](../design.md#the-session-account-check) says, and the bucket refuses a runtime write without `If-None-Match`, so it never writes over a switch that stands |
 | The approved drill role and live's drill job's role | A run's plan and stop under `runs/`, and `leases/accounts/` | Read, for the window's check |
+| The VM change credential on live | A run's plan and stop under `runs/` | Read, to tell whether a session is open before it rolls a VM image back |
 | The drift role | Every prefix | List the keys' names, sizes and times, and read the bucket's settings, never an object |
-| The VM change credential on live, before it rolls a VM image back | Each account's switch in its environment, `accounts/<account>/switch.json` | Write, which pulls it, as a new version each time, never delete |
+| The VM change credential on live, before it rolls a VM image back | Each account's switch in its environment, `accounts/<account>/switch.json` | Read, and write, which pulls it, as a new version that keeps every entry that stands, never delete |
 | The same credential, then | `journal/` | Read, and create the journal entry of its own kill switch pull, only with `If-None-Match` at the next number |
 | The approved drill role, on live, in a drill that pulls the switch | The live account's switch, `accounts/<account>/switch.json` | Create, only with `If-None-Match` and a body that carries its run's id and its UTC time. Read, because a drill refuses to start while the switch is already set, and because S3 needs it for a [conditional delete](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html). Delete, only with `If-Match` on the tag its own create returned, and never a version. The role holds nothing else in the bucket beyond the window's reads and the journal grant below |
 | The same role, in that drill | `journal/` | Read, and create the journal entries of its own pull and its own clear, only with `If-None-Match` at the next number. The drill job's log names journal numbers and hashes only, never an entry's body, because the repository's job logs are public |
@@ -1383,34 +1384,25 @@ A VM whose checks fail sets off four steps, in order.
 
 A VM image that passes its refresh and fails later rolls back by a revert commit on `main`, merged by the owner like any VM change, with live's reviewer approving it on live. That commit's apply starts a refresh whose desired configuration is the previous launch template version, at once on shadow and paper, and on live as soon as that approval is given, during a session too.
 
-On live that apply pulls the kill switch by itself before it replaces any VM, because an image known to be bad should place no new order. The apply job takes three steps, which [#810](https://github.com/l3a0/ithildin-runtime/issues/810) builds.
+###### What a rollback on live must do
 
-1. **It pulls the switch of every account** the release's environment table names for live, under the entry `image-rollback` beside any entry that stands, and journals each pull as a `switch_pull_named`. Each pull writes a new version of the switch blob even where the switch is already set, so it starts a fresh pass of cancels.
-2. **It waits for the cancels while a session is open.** For every one of those accounts, execution's entry saying the cancels are done must name the switch version that pull wrote, or a version stored after it, since another pull or clear writes a later version that the pass then serves. With no session open nothing runs to cancel, so the job goes on, and the next start's pass serves the pull. A job that cannot read whether a session is open waits as if one were.
-3. **It starts the refresh**, whose start alarms.
+On live the apply job pulls the kill switch by itself before it replaces any VM, because an image known to be bad should place no new order. [#810](https://github.com/l3a0/ithildin-runtime/issues/810) builds it and holds each step. Five things must hold, and they hold too for a rollback applied any other way, such as from a laptop while GitHub is down.
 
-The bad image may be what keeps execution from cancelling. Where an entry is missing by the pull's deadline, the pull's alarm fires and the job starts no refresh. The owner then takes two steps.
+1. **The pull comes first and rests on nobody's memory.** The job pulls the switch of every live account, keeps every entry that already stands in it, and journals each pull. It tells a rollback from any other VM change itself, and treats one it cannot tell as a rollback.
+2. **The refresh waits for the cancels.** While a session is open, or the job cannot read whether one is, no refresh starts until execution's entry saying the cancels are done answers that pull or a later one. An entry an earlier pull left never counts. With no session open nothing runs to cancel, so the job does not wait, and the next start's pass serves the pull. A session is open while its run's plan exists, its stop does not and the run's end has not passed by the margin [When a session counts as open](#when-a-session-counts-as-open) gives.
+3. **No refresh starts beside a switch that does not stand.** A read just before the refresh shows every account's switch pulled, on every run, whether or not a session is open.
+4. **A rollback that starts no refresh pages the owner from outside the VM**, because the bad image may have stopped monitoring too. The page names the account, the cause and the next step. Causes include a pull that was not stored or not journaled, cancels not done in time, a session that could not be read, and a switch that does not stand.
+5. **Only the owner skips the wait.** The bad image may be what keeps execution from cancelling. So the owner may cancel each open order at the broker's own console, and then approve a second run with the word that the console shows none. That run need not wait for the cancels, keeps every other rule here, and records the word and who gave it.
 
-1. **Cancel each open order at the broker's own console**, until it shows none in any of those accounts. Where a pull's own write failed, write that switch by hand first, because cancelling at the console stops no new order.
-2. **Approve a second run of the apply, saying the console shows no open order.** That run skips the wait, and starts the refresh only where every account's switch stands pulled.
-
-That second way on is the one every other pull before a VM goes away already has: either execution's entry says the cancels are done, or the console shows no open order.
-
-The job tells a rollback from any other VM change itself, so the pull rests on nobody's memory, and it treats a change it cannot tell as a rollback.
-
-The new VM's execution comes up under the pulled switch and sends no new order until the owner clears it. The price has three parts.
+The refresh's start alarms. The new VM's execution comes up under the pulled switch and sends no new order until the owner clears it. The price has three parts.
 
 - The credential that replaces VMs can stop trading on every live account, and can write to the journal.
 - A bad image that never finishes its cancels keeps running until the owner has cancelled at the console and approved again.
 - The owner has to clear the switch after every rollback, one made between sessions included.
 
-On paper the apply follows the merge and pulls no switch. Where the bad image puts orders at paper's broker at risk, a person takes three steps before merging the revert, and [Roll back a bad apply on paper](../what-a-person-runs.md#roll-back-a-bad-apply-on-paper) gives each in full.
+###### What a person does before a rollback on paper
 
-1. **Pull the account's switch** with [`ithildin switch pull`](../what-a-person-runs.md#ithildin-switch-pull---account-a---name-n). Where the pull's write fails, write the switch by hand first, as the command's output says.
-2. **Cancel each open order at the broker's own console** where execution may be cut off, or where the pull's line names the console.
-3. **Merge the revert** once the switch stands pulled and either the pull's line says execution's cancels are done or the console shows no open order.
-
-In both environments the pull comes before the refresh, because the refresh stops both of execution's instances on the old VM and the new VM's may not have started yet. A pull made then can wait for that start before it cancels anything.
+On paper the apply follows the merge and pulls no switch. Where the bad image puts orders at paper's broker at risk, a person pulls the account's switch and sees that no order is open before merging the revert, as [Roll back a bad apply on paper](../what-a-person-runs.md#roll-back-a-bad-apply-on-paper) says. The pull comes first because the refresh stops both of execution's instances on the old VM, and the new VM's may not have started yet, so a pull made then can wait for that start before it cancels anything.
 
 ##### Why an app release never rolls out this way
 
@@ -1886,7 +1878,7 @@ After the owner switches live on, a live drill, whether a job the owner approved
 
 Before the switch, live's drills run in a live session started with the kill switch already set, as the table of when each environment's drills run says. A drill checks the window again before each step that changes live's state. The window's bound covers the longest drill, each drill job's `timeout-minutes` is below the bound, and a drill that runs past the bound pages the owner. A session's supervisor halts the run until whatever the last drill left behind checks clean.
 
-So a drill never starts while a session is open or about to start, and what a drill left behind stops the next session until it checks clean. Live has no VM yet and no code checks the window yet, so the Live step builds the check from the rules below. The window holds back live's drills and its scheduled read-only checks, the [drift check](#how-the-drift-check-runs) among them. No apply or refresh waits for it, and neither do the checks a new VM runs before it serves.
+So a drill never starts while a session is open or about to start, and what a drill left behind stops the next session until it checks clean. Live has no VM yet and no code checks the window yet, so the Live step builds the check from the rules below. The window holds back live's drills and its scheduled read-only checks, the [drift check](#how-the-drift-check-runs) among them. No apply or refresh waits for it, and neither do the checks a new VM runs before it serves. A scheduled read-only check that finds the window shut skips its turn and pages nothing, and its alarm on a missing result covers one that never runs. That alarm waits 24 hours for the drift check, and the window is shut for 13 on a weekday. A scheduled check that cannot read the window alarms, and so does every refusal of a drill the owner approved.
 
 ###### What a drill reads to find the window
 
@@ -1936,7 +1928,7 @@ With detail this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime
 2. **The apply credential** is assumed only by the apply job on `main`, in that environment's GitHub environment, once the owner's merge reaches `main`, and on live once the owner approves.
 
    On paper and live it holds no write on the launch template or the VM's role.
-3. **The VM change credential**, on paper and live, is assumed only by a job in the `paper-vm` or `live-vm` GitHub environment, which admits only `main`. On paper that job follows the owner's merge with no second approval, and on live it waits for live's reviewer. It can change the launch template and pass the VM's role. On live, before it rolls a VM image back, it can also pull each account's switch, never clear it, and journal that pull, as [Rule 5](#rule-5-the-runtimes-credential-does-only-what-the-rules-need) grants. On paper it holds no such grant.
+3. **The VM change credential**, on paper and live, is assumed only by a job in the `paper-vm` or `live-vm` GitHub environment, which admits only `main`. On paper that job follows the owner's merge with no second approval, and on live it waits for live's reviewer. It can change the launch template and pass the VM's role. On live, before it rolls a VM image back, it can also read whether a session is open, pull each account's switch, never clear it, and journal that pull, as [Rule 5](#rule-5-the-runtimes-credential-does-only-what-the-rules-need) grants. On paper it holds no such grant.
 
    Reach to the VM counts as reach to that environment's broker key. That is why it stays behind the owner's merge, and on live behind live's reviewer too, and why it is the one exception to the refusals that bind every principal ([A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault)). Among those refusals, no role that applies the code may change who can act as the principal that may read a broker credential.
 
