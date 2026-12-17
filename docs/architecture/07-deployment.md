@@ -1240,7 +1240,7 @@ Slice 1 runs each environment's one VM in an Auto Scaling group of one, which re
 The items below describe the cluster. These parts of them hold for the group of one as well:
 
 - The first, second, fourth, sixth and seventh items.
-- The third's test that a VM has gone once the group's record says it ended the VM. In a group of one, a claim from another VM is a claim of a VM the group replaced. Execution on the replacement trades mid-session, as `runtime/restarts.py` says. It waits on the old VM's claim until the group has ended that VM, then takes the stage over, and later decisions send. A stage whose result is stored is looked at again only until the session's next decision comes due, though a restart of execution still takes it over.
+- The third's test that a VM has gone once the group's record says it ended the VM. In a group of one, a claim from another VM is a claim of a VM the group replaced. Execution on the replacement trades mid-session, unless its restart switch is absent or cannot be read, as `runtime/restarts.py` says. It waits on the old VM's claim until the group has ended that VM, then takes the stage over, and later decisions send. Where every instance there came up halted, none takes over a stage with no stored result, and a page gives a person its step. A stage whose result is stored is looked at again only until the session's next decision comes due, though a restart of execution still takes it over.
 - The third's self-fence, a VM stopping its own units when its supervisor instances find their own last heartbeat past the limit.
 
 #### Item 1: how a lost VM is replaced

@@ -46,7 +46,7 @@ from ithildinruntime.core import (
     order_id,
     result_key,
 )
-from ithildinruntime.core.broker_step import LATER_PARTNER, NO_SITE
+from ithildinruntime.core.broker_step import LATER_PARTNER, LEFT_ENTRY, NO_SITE, later_partner
 from ithildinruntime.execution.alarms import TAKEN_OVER, TAKEOVER_WAIT_LONG
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults, OrderFault, ReadFault
 from ithildinruntime.execution.lease import LeaseHeld
@@ -1384,6 +1384,92 @@ def test_a_passed_stage_gives_the_step_the_takeovers_own_page_gave(
     assert f"{step} UTC" in said
 
 
+def test_a_switch_that_cannot_be_read_has_a_person_pull_it_before_any_cancel(
+    tmp_path: Path,
+) -> None:
+    """Where the switch does not stand, a later send could pair a leg the person cancels."""
+    made, settle, later = _a_later_decision(
+        tmp_path, lambda w: w.send_attempt(w.sender(runner=ONE))
+    )
+    first, second = legs(made)
+    made.restart()
+    made.faults = Faults(
+        cancels=dict.fromkeys((first, second), CancelFault.LOSE_CONFIRMATION),
+    )
+    _kill(made, "cancels are not done")
+    del made.store.blobs[kill_switch_key(ACCOUNT)]
+    made.store.refuse(("head", kill_switch_key(ACCOUNT)))
+    made.clock.at = later
+    (said,) = looks(settle)
+    pull = f"first pull it with `ithildin switch pull --account {ACCOUNT} --name {LEFT_ENTRY}`"
+    assert "could not be read (kill switch unreadable: " in said
+    assert said.index(pull) < said.index("on the broker's site cancel")
+    assert f"`ithildin switch clear --account {ACCOUNT} --name {LEFT_ENTRY} " in said
+
+
+def test_a_pull_for_a_hung_later_send_is_only_for_a_leg_the_step_would_cancel() -> None:
+    said = later_partner(ACCOUNT)
+    assert said.startswith(LATER_PARTNER) and "pull" not in LATER_PARTNER
+    assert "Where the step below would cancel a leg and such a send has not ended" in said
+    assert f"`ithildin switch pull --account {ACCOUNT} --name {LEFT_ENTRY}`" in said
+    assert f"`ithildin switch clear --account {ACCOUNT} --name {LEFT_ENTRY} " in said
+
+
+@pytest.mark.parametrize("due", [False, True])
+def test_an_ended_vms_stage_no_handler_takes_over_pages_once_past_70_seconds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, due: bool
+) -> None:
+    """With every instance halted no send handler runs, so nothing else names the order left."""
+    made, _, later = _a_later_decision(tmp_path)
+    del made.store.blobs[made.result_key(SEND_STAGE)]
+    ended = ended_list(tmp_path, "i-0bbbbbbbbbbbbbbbb")
+    settle = start(made, NEW_VM, ended, decisions=(made.at, later))
+    at = [0.0]
+    monkeypatch.setattr(made.clock, "monotonic", lambda: at[0])
+    if due:
+        made.clock.at = later
+    # The wait starts at the VM's end, however long it lived past the stage.
+    assert looks(settle) == ()
+    at[0] = 500.0
+    ended_list(tmp_path, ONE.vm)
+    states, kinds = made.states(), made.kinds()
+    assert looks(settle) == ()
+    at[0] += WAITED_LONG
+    assert looks(settle) == ()
+    at[0] += 1.0
+    (said,) = looks(settle)
+    assert "no execution instance has taken it over" in said
+    assert "replaces the one a halted start's page gives" in said
+    assert said.index(LATER_PARTNER) < said.index("cancel each one still open")
+    at[0] += 1000.0
+    assert looks(settle) == ()
+    assert made.states() == states and made.kinds() == kinds
+
+
+def test_a_stage_with_no_result_that_a_handler_takes_over_or_left_nothing_pages_nobody(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made, settle, later = _a_later_decision(tmp_path)
+    del made.store.blobs[made.result_key(SEND_STAGE)]
+    at = [0.0]
+    monkeypatch.setattr(made.clock, "monotonic", lambda: at[0])
+    assert looks(settle) == ()
+    # The handler's takeover puts its own VM in the claim, so the stage is an ended VM's no more.
+    old = made.store.blobs[claim_key(DEPLOYMENT, made.run, made.at)]
+    made.store.put(
+        claim_key(DEPLOYMENT, made.run, made.at), encode(claim_of("new", "9" * 32, NEW_VM))
+    )
+    at[0] = WAITED_LONG + 1.0
+    assert looks(settle) == ()
+    # Nor once that handler dies too: a claim of this VM is for the restart's own page.
+    with monkeypatch.context() as patch:
+        patch.setattr("ithildinruntime.execution.start.gone", lambda *a: True)
+        assert looks(settle) == ()
+    made.store.blobs[claim_key(DEPLOYMENT, made.run, made.at)] = old
+    monkeypatch.setattr("ithildinruntime.execution.start.passed_step", lambda *a: "")
+    assert looks(settle) == () and not settle._told
+
+
 def test_a_passed_stage_has_a_person_look_up_a_lone_order_in_doubt(tmp_path: Path) -> None:
     """The plan meant it to rest alone, so the step cancels nothing."""
     made, _, later = _a_later_decision(tmp_path)
@@ -1718,6 +1804,7 @@ def test_the_page_of_a_passed_stage_has_a_cause_of_its_own(tmp_path: Path, monke
     def causes(count: int) -> list[str]:
         for _ in range(500):
             found = [a.cause for a in made.alarms.alarms if "start-fault" in a.cause]
+            found += [a.cause for a in made.alarms.alarms if "passed-" in a.cause]
             if len(found) >= count:
                 break
             time.sleep(0.01)
@@ -1735,6 +1822,8 @@ def test_the_page_of_a_passed_stage_has_a_cause_of_its_own(tmp_path: Path, monke
         thread.join(10)
     assert found[:2] == faults and len(found) == 3 and found[2] not in faults
     assert f"passed-{made.at:%Y%m%dT%H%M%SZ}" in found[2]
+    # Its fixed step says to read which order to cancel, where the fault's says to pull at once.
+    assert found[2].startswith("execution.taken-over")
 
 
 def test_a_start_with_no_list_of_ended_vms_makes_no_later_look() -> None:

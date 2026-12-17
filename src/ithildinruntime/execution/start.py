@@ -84,7 +84,8 @@ One start runs in seven steps.
    journaled between its recover and its send's read of the account would halt it.
    Where an order of such a stage may still be at the broker, the look says so
    once, so a person looks. A stage with no stored result stays the send
-   handler's.
+   handler's. Where every instance came up halted no handler runs, so a look
+   that still finds one `WAITED_LONG` seconds after its VM ended says so once.
 
 Two instances that start together look the same order up twice, and the order
 path journals its end once, as it does for recover. Two that take one stage
@@ -127,7 +128,7 @@ from .account import Account, broker_at
 from .alarms import NOT_SETTLED
 from .order_path import unhedged_legs
 from .runner import Runner, ended_vms, gone, read_claim
-from .send import passed_step, take_over
+from .send import WAITED_LONG, passed_step, take_over
 from .sync import keep_at
 
 __all__ = ["ENDED_EVERY", "FORMAT", "StartSettle"]
@@ -192,6 +193,10 @@ class StartSettle:
         self._first: dict[datetime, float] = {}
         # The decisions taken over for `AGAIN_FOR` with something left, for `passed` to say.
         self._spent: set[datetime] = set()
+        # When a look first found each ended VM's stage with no result, on the monotonic clock.
+        self._bare: dict[datetime, float] = {}
+        # Those whose page has gone, each paged once.
+        self._told: set[datetime] = set()
         self._strategies = strategies
         self._brokers = brokers
         self._clock = clock
@@ -387,7 +392,9 @@ class StartSettle:
         an order of the stage may still be at the broker, `passed` is handed
         the decision and what to say, once, so it pages apart from a fault. A
         takeover that began before then cancels nothing once the later
-        decision's send has read the account, as `OrderPath.take_over` says.
+        decision's send has read the account, as `OrderPath.take_over` says. A
+        stage with no result is a send handler's, and one that none takes over
+        is handed to `passed` too, as `_untaken` says.
         """
         runner, strategies, brokers = self._runner, self._strategies, self._brokers
         if runner is None or strategies is None or isinstance(brokers, Halt):
@@ -404,7 +411,7 @@ class StartSettle:
             try:
                 key = result_key(self._deployment, self._run_name, at, SEND_STAGE)
                 if self._storage.read_result(key, at) is None:
-                    # The send handler's to take over, which the loop still hands out.
+                    self._untaken(at, runner, passed)
                     continue
                 data = self._storage.find_blob(claim_key(self._deployment, self._run_name, at))
             except Halt:
@@ -457,6 +464,40 @@ class StartSettle:
                         continue
             self._looked.add(at)
         return tuple(faults)
+
+    def _untaken(
+        self, at: datetime, runner: Runner, passed: Callable[[datetime, str], None]
+    ) -> None:
+        """Page an ended VM's stage with no result that no send handler has taken over.
+
+        That stage is a send handler's, which the loop still hands out, and a
+        trading instance takes it over within a poll of the VM's end. Where
+        every instance came up halted no handler runs, so nothing else names an
+        order left there. The page waits `WAITED_LONG` seconds from the first
+        look that finds the VM ended, which gives a handler its time first.
+        """
+        if at in self._told:
+            return
+        data = self._storage.find_blob(claim_key(self._deployment, self._run_name, at))
+        claim = None if data is None else read_claim(data)
+        if claim is None or not claim.runner.whole or claim.vm == runner.vm:
+            return
+        if not gone(claim, runner, self._stops, self._ended_file):
+            return
+        since = self._bare.setdefault(at, self._clock.monotonic())
+        if self._clock.monotonic() - since <= WAITED_LONG:
+            return
+        step = passed_step(self._account, self._account.view(_quiet), at, _quiet)
+        if not step:
+            return
+        self._told.add(at)
+        passed(
+            at,
+            f"the send stage at {at.isoformat()}, whose VM has ended, stored no result and left "
+            "an order unsettled or with no partner, and no execution instance has taken it over, "
+            "as where each came up halted. This step replaces the one a halted start's page "
+            f"gives. {step}",
+        )
 
     def _later(self, at: datetime) -> datetime | None:
         """The decision after `at`, or `None` where `at` is the run's last."""

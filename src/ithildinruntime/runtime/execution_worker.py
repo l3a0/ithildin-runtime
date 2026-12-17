@@ -128,6 +128,7 @@ from ithildinruntime.execution.alarms import (
     START_FAULT,
     SWITCH_CANCEL_LATE,
     SWITCH_NOT_DONE,
+    TAKEN_OVER,
 )
 from ithildinruntime.execution.breaker import CANCEL_STEP, Breakers, KeyFailed
 from ithildinruntime.execution.brokers.alpaca import AlpacaBroker
@@ -722,7 +723,7 @@ def _start_then_watch(
         # Its own cause, so a page of a takeover's fault just before does not hold it back.
         scope = f"passed-{at:%Y%m%dT%H%M%SZ}"
         account.alarm(
-            START_FAULT(f"{said}. The owner's step: {owner_step}", scope=scope), lambda: None
+            TAKEN_OVER(f"{said}. The owner's step: {owner_step}", scope=scope), lambda: None
         )
 
     _run_start(start, account, owner_step, loop, ending, pulls_first)

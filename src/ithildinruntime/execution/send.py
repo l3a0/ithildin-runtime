@@ -212,7 +212,13 @@ from ithildinruntime.core import (
     to_utc,
     wait_halt_key,
 )
-from ithildinruntime.core.broker_step import LATER_PARTNER, leg_name, pair_step, pulled_step
+from ithildinruntime.core.broker_step import (
+    LEFT_ENTRY,
+    later_partner,
+    leg_name,
+    pair_step,
+    pulled_step,
+)
 from ithildinruntime.core.budget import reserving
 from ithildinruntime.journal import DOUBTFUL, NOT_SENT, DecisionEntry, View
 
@@ -1782,9 +1788,12 @@ def _left_step(
     Under a pulled kill switch, or one that cannot be read, a leg whose cancel
     has no answer gets the switch's own step, whoever sent the cancel, as the
     supervisor's page for a late cancel gives it, since the switch cancels legs
-    of a whole pair on purpose. That step cancels every order still open, so no
-    later decision's leg is spared. The unread journal's page on a lone order
-    asks for a lookup alone, and it has no partner.
+    of a whole pair on purpose. That step cancels every order still open, and
+    it needs no look for a later decision's order, because the pulled switch
+    stops a later send before its next order. A switch that could not be read
+    may not stand, so there the step has a person pull it first. The unread
+    journal's page on a lone order asks for a lookup alone, and it has no
+    partner.
     """
     if view is None:
         step = _unread_step(plan, at, strategy, tried)
@@ -1797,7 +1806,7 @@ def _left_step(
     if state is not None:
         return _pulled(unanswered, state, at, account)
     pair = sum(order.strategy == strategy for order in plan) > 1
-    return account.site(f"{LATER_PARTNER}{step}" if pair else step)
+    return account.site(f"{later_partner(account.name)}{step}" if pair else step)
 
 
 def passed_step(account: Account, view: View, at: datetime, report: Callable[[], None]) -> str:
@@ -2278,14 +2287,20 @@ def _pulled(names: list[str], state: str, at: datetime, account: Account) -> str
     Only the step goes through `account.site`, as the supervisor's page has it,
     so a page on shadow still says what the switch reads.
     """
-    every = account.site(pulled_step(" and ".join(names)))
+    every = pulled_step(" and ".join(names))
     if state == "pulled":
-        said = f"The account's kill switch is pulled, so {every}"
+        said = f"The account's kill switch is pulled, so {account.site(every)}"
     else:
-        # Any answer but no such blob reads as pulled, as `core.read_kill_switch` says.
+        # Any answer but no such blob reads as pulled, as `core.read_kill_switch` says. It may
+        # not stand, and then a later decision's send could pair a leg the person cancels.
+        first = (
+            f"first pull it with {pull_step(account.name, LEFT_ENTRY)}, so no later send goes on, "
+            f"and then, even where that pull fails, {every}. Clear that entry once no order is "
+            f"left open, with {clear_step(account.name, LEFT_ENTRY)}"
+        )
         said = (
             f"The account's kill switch could not be read ({state}), which reads as pulled, "
-            f"so {every}"
+            f"so {account.site(first)}"
         )
     return f"{said}{_cutoff(at)}"
 

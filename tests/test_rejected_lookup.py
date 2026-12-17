@@ -289,8 +289,12 @@ LATER_FIRST = (
     "A later decision, where the session has one, may count on a leg named here. So before "
     "cancelling one, once the send of each decision already due has ended, look on the broker's "
     "site for a later decision's order for its partner, and leave the leg where one is open or "
-    "fully filled with no cancel pending. Where such a send has not ended as the cancel cutoff "
-    "nears, pull the account's kill switch, which cancels every open order. "
+    "fully filled with no cancel pending. Where the step below would cancel a leg and such a send "
+    "has not ended as the cancel cutoff nears, pull the account's kill switch with `ithildin "
+    "switch pull --account sim-1 --name left-order`, which stops that send and cancels every open "
+    "order, and clear that entry once no leg rests unhedged, with `ithildin switch clear --account "
+    "sim-1 --name left-order --reason <why>`, which on paper waits until the owner has read a "
+    "passing record of the `named-pulls` drill. "
 )
 
 
