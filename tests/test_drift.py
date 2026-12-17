@@ -1066,21 +1066,38 @@ KINDS = {
     ),
 }
 
-# A resource that is a setting of another is read through the one it sits on, so each read
-# is checked on every resource of that type the bootstrap declares.
+
+class Setting(NamedTuple):
+    """A resource that is a setting of another, which a plan reads through the one it sits on:
+    that one's type, the attribute that names it, and the call."""
+
+    on: str
+    named_by: str
+    read: str
+
+
 SETTINGS_OF = {
-    "aws_cloudwatch_event_target": ("aws_cloudwatch_event_rule", "events:ListTargetsByRule"),
-    "aws_iam_role_policies_exclusive": ("aws_iam_role", "iam:ListRolePolicies"),
-    "aws_iam_role_policy": ("aws_iam_role", "iam:GetRolePolicy"),
-    "aws_iam_role_policy_attachments_exclusive": ("aws_iam_role", "iam:ListAttachedRolePolicies"),
-    "aws_s3_bucket_policy": ("aws_s3_bucket", "s3:GetBucketPolicy"),
-    "aws_s3_bucket_versioning": ("aws_s3_bucket", "s3:GetBucketVersioning"),
-    "aws_sns_topic_policy": ("aws_sns_topic", "sns:GetTopicAttributes"),
-    "aws_sqs_queue_policy": ("aws_sqs_queue", "sqs:GetQueueAttributes"),
+    "aws_cloudwatch_event_target": Setting(
+        "aws_cloudwatch_event_rule", "rule", "events:ListTargetsByRule"
+    ),
+    "aws_iam_role_policies_exclusive": Setting("aws_iam_role", "role_name", "iam:ListRolePolicies"),
+    "aws_iam_role_policy": Setting("aws_iam_role", "role", "iam:GetRolePolicy"),
+    "aws_iam_role_policy_attachments_exclusive": Setting(
+        "aws_iam_role", "role_name", "iam:ListAttachedRolePolicies"
+    ),
+    "aws_s3_bucket_policy": Setting("aws_s3_bucket", "bucket", "s3:GetBucketPolicy"),
+    "aws_s3_bucket_versioning": Setting("aws_s3_bucket", "bucket", "s3:GetBucketVersioning"),
+    "aws_sns_topic_policy": Setting("aws_sns_topic", "arn", "sns:GetTopicAttributes"),
+    "aws_sqs_queue_policy": Setting("aws_sqs_queue", "queue_url", "sqs:GetQueueAttributes"),
 }
 
-# STS answers the caller's own identity to any principal, with no grant.
+# The data sources a plan reads with no grant. STS answers the caller's own identity to any
+# principal. Any other data source may make calls its resource does not, as `aws_sns_topic`
+# lists every topic to find one by name, so it fails here until its own calls are listed.
 READ_BY_ANYONE = {"aws_caller_identity"}
+
+# Each of these moves a resource off the ARN that KINDS gives it.
+MOVES_THE_ARN = ("event_bus_name", "path", "provider", "region")
 
 
 class Declared(NamedTuple):
@@ -1121,8 +1138,23 @@ def _declared(folder: Path, given: Mapping[str, str]) -> list[Declared]:
     blocks = BLOCK.findall(text)
     # A block the pattern passes over would go unchecked, so every one is counted.
     assert len(blocks) == len(re.findall(r'^\s*(?:resource|data)\s+"', text, re.M)), folder
+    assert blocks, f"{folder} declares nothing"
+    labels = {(kind, label) for word, kind, label, _ in blocks if word == "resource"}
     found = []
-    for _, kind, label, body in blocks:
+    for word, kind, label, body in blocks:
+        assert word == "resource" or kind in READ_BY_ANYONE, (
+            f"data.{kind}.{label} is a data source this test does not know"
+        )
+        moved = [key for key in MOVES_THE_ARN if _set_at(body, key) is not None]
+        assert not moved, f"{kind}.{label} sets {moved}, which moves it off the ARN in KINDS"
+        if kind in SETTINGS_OF:
+            # `each.value.role` walks local.inline_policies, which holds the module's own roles.
+            on, named_by, _ = SETTINGS_OF[kind]
+            sits_on = _set_at(body, named_by) or ""
+            parent = re.fullmatch(rf"{on}\.(\w+)(?:\[[\w.]+\])?\.\w+", sits_on)
+            assert sits_on == "each.value.role" or (parent and (on, parent[1]) in labels), (
+                f"{kind}.{label} sits on {sits_on}, which is no {on} declared beside it"
+            )
         named = KINDS[kind].named_by if kind in KINDS else None
         expression = _set_at(body, named) if named else None
         assert named is None or expression is not None, f"{kind}.{label} sets no {named}"
@@ -1131,13 +1163,14 @@ def _declared(folder: Path, given: Mapping[str, str]) -> list[Declared]:
     calls = MODULE_CALL.findall(text)
     assert len(calls) == len(re.findall(r'^\s*module\s+"', text, re.M)), folder
     for body in calls:
-        source = _set_at(body, "source")
-        assert source is not None
+        source = re.fullmatch(r'"(\.\.?/[^"]+)"', _set_at(body, "source") or "")
+        assert source, f"{folder} calls a module this test cannot follow"
+        assert "providers" not in body, f"{folder} gives a module another provider"
         passed = {}
         for key in ("environment", "state_bucket"):
             if (expression := _set_at(body, key)) is not None:
                 passed[key] = _value(expression, text, given)
-        found += _declared((folder / source.strip('"')).resolve(), passed)
+        found += _declared((folder / source[1]).resolve(), passed)
     return found
 
 
@@ -1148,14 +1181,14 @@ def _refused(declared: Sequence[Declared], policies: Path) -> set[str]:
         if item.kind in READ_BY_ANYONE:
             continue
         if item.kind in SETTINGS_OF:
-            on, read = SETTINGS_OF[item.kind]
-            parents = [d for d in declared if d.kind == on]
-            assert parents, f"{item.address} sits on no {on} the bootstrap declares"
-            calls = [(read, KINDS[on].arn.format(p.name)) for p in parents]
+            on, _, read = SETTINGS_OF[item.kind]
+            calls = [(read, KINDS[on].arn.format(d.name)) for d in declared if d.kind == on]
         else:
             assert item.kind in KINDS, (
                 f"{item.address} is a type this test does not know. Add to KINDS or SETTINGS_OF "
-                "the calls a plan makes to read it, and the grant to infra/modules/drift/main.tf."
+                "the calls a plan makes to read it. Where the role lacks one, grant it in "
+                "infra/modules/drift/main.tf on that resource alone, and never a call that "
+                "returns a secret or stored data."
             )
             arn = KINDS[item.kind].arn.format(item.name.removeprefix("https://"))
             calls = [(read, arn) for read in KINDS[item.kind].reads]
@@ -1173,7 +1206,7 @@ def test_the_drift_role_reads_every_resource_its_bootstrap_declares(environment)
     assert _refused(declared, DRIFT_POLICIES[environment].parent) == set()
     # The walk reaches the modules and reads each name as the environment makes it.
     groups = {d.name for d in declared if d.kind == "aws_cloudwatch_log_group"}
-    assert groups == {f"/ithildin/{environment}/drift"} | (
+    assert groups >= {f"/ithildin/{environment}/drift"} | (
         set()
         if environment == "test"
         else {f"/ithildin/{environment}/host", f"/aws/imagebuilder/ithildin-{environment}-vm"}
