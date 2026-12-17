@@ -26,6 +26,7 @@ from ithildinruntime.core import (
     BrokerUnavailable,
     FillsRead,
     Halt,
+    HardCaps,
     Outage,
     StoreError,
     StoreUnavailable,
@@ -33,11 +34,15 @@ from ithildinruntime.core import (
     SwitchPull,
     body_bytes,
     caps_key,
+    decode_output,
     kill_switch_key,
     parse_account_pins,
+    parse_caps,
+    parse_whitelist_read,
     read_body,
     result_key,
     setting_text,
+    sha256_of,
 )
 from ithildinruntime.core.holding import ACCOUNT_SETTINGS
 from ithildinruntime.execution.account import Account
@@ -55,6 +60,7 @@ from tests.test_close import MOC, closed, traded
 from tests.test_close import stage as close_stage
 from tests.test_recover import (
     DAYS,
+    Other,
     _other_row,
     broker_fill,
     doctored,
@@ -67,6 +73,8 @@ from tests.test_recover import (
 ARN = "arn:aws:iam::000000000000:role/ithildin-paper-execution"
 PINNED = {"no_shorting": True, "max_margin_multiplier": "1", "trade_confirm_email": "all"}
 PINS = {"crypto_status": ["INACTIVE"], "configuration": PINNED}
+# The field that leaves the whitelist unread, where the deployment is paper.
+SKIPS = {"whitelist_read": False}
 ENTRY = "00000000-0000-4000-8000-000000000041"
 # A value no person may read, which a test plants where a setting's value goes.
 VALUE = "PA3VALUE0000"
@@ -79,7 +87,13 @@ def read(
 ) -> AccountSettings:
     pairs = PINNED if configuration is None else configuration
     texts = {name: setting_text(value) for name, value in pairs.items()}
-    return AccountSettings(crypto, texts, whitelist, page(), True)
+    # The configuration's page and then the whitelist's, as the adapter keeps them.
+    return AccountSettings(crypto, texts, whitelist, page() * 2, True)
+
+
+def unread() -> AccountSettings:
+    """A read whose caps say the whitelist is not read, so the configuration's page is alone."""
+    return replace(read(whitelist=None), received=page())
 
 
 def pins(section: object = PINS):
@@ -104,6 +118,36 @@ def test_the_section_reads_each_setting_as_its_text() -> None:
         "max_margin_multiplier": '"1"',
         "trade_confirm_email": '"all"',
     }
+
+
+def written(**top: object) -> bytes:
+    return json.dumps({"format": 1, "account": ACCOUNT, "limits": {}} | top).encode()
+
+
+@pytest.mark.parametrize(
+    ("blob", "reads"),
+    [
+        (written(whitelist_read=False), False),
+        (written(whitelist_read=True), True),
+        (written(), True),
+        (written(whitelist_read="false"), True),
+        (written(whitelist_read=0), True),
+        (written(whitelist_read=None), True),
+        (written(whitelist_read=False, format=2), True),
+        (written(whitelist_read=False, account="another"), True),
+        (b"not json", True),
+    ],
+)
+def test_only_caps_that_say_false_leave_the_whitelist_unread(blob: bytes, reads: bool) -> None:
+    assert parse_whitelist_read(blob, ACCOUNT) is reads
+
+
+def test_the_limits_and_the_pins_ignore_the_field_so_an_older_release_reads_the_same_caps() -> None:
+    caps = ready().caps
+    top = {ACCOUNT_SECTION: PINS}
+    without, with_it = (caps_blob(caps, ACCOUNT, one) for one in (top, top | SKIPS))
+    assert parse_caps(with_it, ACCOUNT) == parse_caps(without, ACCOUNT) == caps
+    assert parse_account_pins(with_it, ACCOUNT) == parse_account_pins(without, ACCOUNT)
 
 
 @pytest.mark.parametrize(
@@ -171,6 +215,7 @@ DIFFERENCES = {
         read(whitelist=None),
         "the whitelist of withdrawal addresses is not a list",
     ),
+    "5. a whitelist nobody read": (unread(), "the whitelist of withdrawal addresses was not read"),
     "6. no configuration": (
         replace(read(), configuration=None),
         "the broker answered no configuration, where its kind holds one",
@@ -194,6 +239,28 @@ def test_a_read_that_matches_every_pin_passes() -> None:
 def test_6_caps_that_pin_nothing_where_the_broker_reports_a_configuration_differ() -> None:
     found = settings_differences(None, read(), holds_settings=True)
     assert found == ["the caps pin no configuration, where the account's broker reports one"]
+
+
+def test_an_unread_whitelist_passes_only_where_the_caps_say_it_is_not_read() -> None:
+    def skipping(given, answer: AccountSettings) -> list[str]:
+        return settings_differences(given, answer, holds_settings=True, whitelist_read=False)
+
+    assert skipping(pins(), unread()) == []
+    assert settings_differences(None, unread(), holds_settings=True) == [
+        "the caps pin no configuration, where the account's broker reports one",
+        "the whitelist of withdrawal addresses was not read",
+    ]
+    # Skipping the read excuses nothing else, an entry that was read included.
+    assert skipping(pins(), replace(unread(), crypto="ACTIVE")) == [
+        "the crypto status is outside the set the caps pin"
+    ]
+    for pages in (page(), page() * 2):
+        held = replace(read(whitelist=(ENTRY,)), received=pages)
+        assert skipping(pins(), held) == [f"the whitelist holds the entry {ENTRY}"]
+    # Two pages came, so the whitelist was asked for and its page held no list.
+    assert skipping(pins(), read(whitelist=None)) == [
+        "the whitelist of withdrawal addresses is not a list"
+    ]
 
 
 NONE = AccountSettings(None, None, (), page(), True)
@@ -222,9 +289,9 @@ def test_6_the_kind_decides_what_may_be_held_never_the_answer(given, answer, sai
 # Recover and the read after the close
 
 
-def pinned(made: RecoverWorld) -> RecoverWorld:
-    """`made` with the caps blob pinning `PINS`, written after the days before it."""
-    made.caps_top = {ACCOUNT_SECTION: PINS}
+def pinned(made: RecoverWorld, section: dict[str, object] = PINS, **top: object) -> RecoverWorld:
+    """`made` with the caps blob pinning `section`, written after the days before it."""
+    made.caps_top = {ACCOUNT_SECTION: section} | top
     made.store.put(caps_key(ACCOUNT), caps_blob(made.caps, ACCOUNT, made.caps_top))
     return made
 
@@ -232,7 +299,7 @@ def pinned(made: RecoverWorld) -> RecoverWorld:
 def paper_world(answer: AccountSettings) -> tuple[RecoverWorld, object]:
     """Decision 3 ready, on a broker that holds a configuration and answers `answer`."""
     made = pinned(ready())
-    brokers = doctored(made, settings=lambda cash: answer)
+    brokers = doctored(made, settings=lambda cash, whitelist=True: answer)
     return made, made.stage(brokers=brokers, holds_settings=True)
 
 
@@ -258,6 +325,178 @@ def test_recover_halts_on_each_difference_and_holds_the_account(case: str) -> No
     assert "settings.json" in made.stored()
     assert "hold" in made.kinds(made.before)
     assert ACCOUNT_SETTINGS in json.dumps([r["body"] for r in made.rows()])
+    # The halt names the caps that judged it. The stored read does not, so a resumed attempt that
+    # never reads them stores the same file.
+    assert caps_key(ACCOUNT) in result.header.inputs
+    assert (
+        caps_key(ACCOUNT) not in decode_output(made.store.blobs[key], AccountSettings).header.inputs
+    )
+
+
+def asked_by(made: RecoverWorld, paper: bool = True) -> tuple[list[bool], object]:
+    """A stage on a broker that answers as it is asked, and whether each ask had the whitelist."""
+    asks, brokers = asking(made)
+    return asks, made.stage(brokers=brokers, holds_settings=True, may_skip_whitelist=paper)
+
+
+def asking(made: RecoverWorld) -> tuple[list[bool], object]:
+    asks: list[bool] = []
+
+    def answers(cash: object, whitelist: bool = True) -> AccountSettings:
+        asks.append(whitelist)
+        return read() if whitelist else unread()
+
+    return asks, doctored(made, settings=answers)
+
+
+@pytest.mark.parametrize(
+    ("top", "paper", "asked"),
+    [
+        ({}, True, True),
+        (SKIPS, True, False),
+        # Live's caps written as a copy of paper's, field and all, still have the whitelist read.
+        (SKIPS | {"release_needs_blob": False}, False, True),
+    ],
+    ids=["paper's say nothing", "paper's skip it", "live's copied from paper's"],
+)
+def test_recover_asks_for_the_whitelist_unless_papers_caps_say_not(top, paper, asked) -> None:
+    made = pinned(ready(), **top)
+    asks, stage = asked_by(made, paper)
+    result = made.attempt(stage)
+    assert result.halt is None, result.halt
+    assert asks == [asked]
+    (stored,) = decode_output(made.store.blobs[made.key(SETTINGS_OUTPUT)], AccountSettings).entries
+    assert stored.whitelist_unread is not asked
+
+
+def test_caps_whose_section_is_refused_halt_once_the_settings_are_stored_and_are_named() -> None:
+    made = pinned(ready(), PINS | {"another": 1})
+    asks, stage = asked_by(made)
+    result = made.attempt(stage)
+    assert result.halt is not None and "holds 'another'" in result.halt.reason
+    assert asks == [True] and "settings.json" in made.stored()
+    assert caps_key(ACCOUNT) in result.header.inputs
+
+
+def killed(made: RecoverWorld, stage: object, at: str) -> None:
+    """One attempt whose process dies once the file `at` landed, and the next one's start."""
+
+    def kill(number: int, op: str, key: str) -> None:
+        if op == "create" and key.endswith(at):
+            raise Kill
+
+    made.store.after = kill
+    with pytest.raises(Kill):
+        made.attempt(stage)
+    made.store.after = lambda number, op, key: None
+    made.restart()
+
+
+@pytest.mark.parametrize("skipped", [True, False])
+def test_a_resumed_recover_asks_as_the_read_it_resumes_whatever_the_caps_say_now(skipped) -> None:
+    """The stored capture decides, so caps written between two attempts change no judgement."""
+    made = pinned(ready(), whitelist_read=not skipped)
+    asks, stage = asked_by(made)
+    killed(made, stage, "/caps.json")
+    pinned(made, whitelist_read=skipped)
+    again, stage = asked_by(made)
+    result = made.attempt(stage)
+    assert result.halt is None, result.halt
+    assert asks == again == [not skipped]
+
+
+@pytest.mark.parametrize("skipped", [True, False])
+def test_caps_rewritten_before_the_caps_file_judge_the_first_read(skipped) -> None:
+    """Before the caps file lands nothing has judged the settings, so the caps as they stand do."""
+    made = pinned(ready(), whitelist_read=not skipped)
+    _, stage = asked_by(made)
+    killed(made, stage, "/settings.json")
+    pinned(made, whitelist_read=skipped)
+    again, stage = asked_by(made)
+    result = made.attempt(stage)
+    assert again == [skipped]
+    if not skipped:
+        assert result.halt is None, result.halt
+        return
+    assert result.halt is not None
+    assert "the whitelist of withdrawal addresses was not read" in result.halt.reason
+    assert "hold" in made.kinds(made.before)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "halts"),
+    [
+        (PINS | {"crypto_status": ["ACTIVE"]}, PINS, True),
+        (PINS, PINS | {"crypto_status": ["ACTIVE"]}, False),
+    ],
+    ids=["the first read's fail", "the first read's pass"],
+)
+def test_caps_rewritten_while_the_broker_answers_judge_nothing_and_are_not_named(
+    before, after, halts
+) -> None:
+    """One read of the caps judges the settings and is what the stage's caps file came from."""
+    made = pinned(ready(), before)
+    caps = made.caps
+    first = sha256_of(made.store.blobs[caps_key(ACCOUNT)])
+
+    def answers(cash: object, whitelist: bool = True) -> AccountSettings:
+        made.caps_top = {ACCOUNT_SECTION: after}
+        made.rewrite_caps(max_open_orders=caps.max_open_orders + 1)
+        return read()
+
+    result = made.attempt(made.stage(brokers=doctored(made, settings=answers), holds_settings=True))
+    assert (result.halt is not None) is halts, result.halt
+    assert result.header.inputs[caps_key(ACCOUNT)] == first
+    assert first != sha256_of(made.store.blobs[caps_key(ACCOUNT)])
+    if not halts:
+        stored = decode_output(made.store.blobs[made.key("caps")], HardCaps)
+        assert stored.header.inputs[caps_key(ACCOUNT)] == first
+        assert stored.entries == (caps,)
+
+
+def test_caps_another_instance_stored_from_a_rewritten_blob_halt_this_attempt() -> None:
+    """Two instances overlap while the owner narrows the pins. The other's result may stand, so
+    this attempt holds the account, and no order goes out on settings the stored caps refuse."""
+    made = pinned(ready(), PINS | {"crypto_status": ["ACTIVE", "INACTIVE"]})
+    other = Other(made)
+    seen: list[object] = []
+
+    def answers(cash: object, whitelist: bool = True) -> AccountSettings:
+        if not seen:
+            seen.append(None)
+            pinned(made)
+            seen[0] = other.attempt(
+                lambda world: world.stage(
+                    brokers=doctored(world, settings=lambda cash, whitelist=True: read()),
+                    holds_settings=True,
+                )
+            )
+        return read(crypto="ACTIVE")
+
+    result = made.attempt(made.stage(brokers=doctored(made, settings=answers), holds_settings=True))
+    assert seen[0] is not None and seen[0].halt is None, seen[0]
+    assert result.halt is not None
+    assert "came from another caps blob than the one this attempt judged" in result.halt.reason
+    assert "ACTIVE" not in result.halt.reason
+    assert ACCOUNT_SETTINGS in json.dumps([r["body"] for r in made.rows()])
+
+
+@pytest.mark.parametrize(
+    ("now", "later", "said"),
+    [
+        (False, replace(unread(), crypto="ACTIVE"), "the crypto status is outside the set"),
+        (True, read(whitelist=(ENTRY,)), f"the whitelist holds the entry {ENTRY}"),
+    ],
+    ids=["still skipped", "now read"],
+)
+def test_a_later_read_after_an_unread_first_is_judged_too(now, later, said) -> None:
+    made = pinned(ready(), **SKIPS)
+    _, stage = asked_by(made)
+    killed(made, stage, "/settings.json")
+    pinned(made, whitelist_read=now)
+    brokers = doctored(made, settings=lambda cash, whitelist=True: later)
+    result = made.attempt(made.stage(brokers=brokers, holds_settings=True, may_skip_whitelist=True))
+    assert result.halt is not None and f"in a later read, {said}" in result.halt.reason
 
 
 ADDRESS = "0x9f3a00000000000000000000000000000000f0a"
@@ -319,21 +558,14 @@ def resumed(
     """
     answers = [read() if first is None else first]
     made = pinned(ready())
-    brokers = doctored(made, settings=lambda cash: answers[0])
+    brokers = doctored(made, settings=lambda cash, whitelist=True: answers[0])
     stage = made.stage(brokers=brokers, holds_settings=True)
 
-    def kill(number: int, op: str, key: str) -> None:
-        if op == "create" and key.endswith(at):
-            raise Kill
-
-    made.store.after = kill
-    with pytest.raises(Kill):
-        made.attempt(stage)
-    made.store.after = lambda number, op, key: None
-    made.restart()
+    killed(made, stage, at)
     answers[0] = later
     return made, made.stage(
-        brokers=doctored(made, settings=lambda cash: answers[0]), holds_settings=True
+        brokers=doctored(made, settings=lambda cash, whitelist=True: answers[0]),
+        holds_settings=True,
     )
 
 
@@ -383,13 +615,15 @@ def test_a_later_read_that_adds_no_difference_names_only_the_first() -> None:
 
 
 def test_a_settings_read_that_fails_halts_the_decision() -> None:
-    def fails(cash):
+    def fails(cash, whitelist=True):
         raise BrokerUnavailable("settings", TimeoutError())
 
     made = pinned(ready())
     result = made.attempt(made.stage(brokers=doctored(made, settings=fails), holds_settings=True))
     assert result.halt is not None
     assert "the broker's settings failed with TimeoutError" in result.halt.reason
+    # The halt names the caps, which say what the read asked for.
+    assert caps_key(ACCOUNT) in result.header.inputs
 
 
 def test_shadow_reads_the_simulated_none_and_passes_with_no_pins() -> None:
@@ -1013,13 +1247,28 @@ def test_the_close_runs_the_check_and_holds_nothing() -> None:
     rows = len(made.rows())
     answer = read(whitelist=(ENTRY,))
     made_stage = close_stage(
-        made, brokers=doctored(made, settings=lambda cash: answer), holds_settings=True
+        made,
+        brokers=doctored(made, settings=lambda cash, whitelist=True: answer),
+        holds_settings=True,
     )
     result = made_stage(Item(made.at, CLOSE_STAGE), Waits())
     assert result.halt is not None and f"holds the entry {ENTRY}" in result.halt.reason
     assert result.halt.reason.startswith("after the close of ")
     assert result.header.format == 2
     assert "hold" not in [r["body"]["kind"] for r in made.rows()[rows:]]
+    assert caps_key(ACCOUNT) in result.header.inputs
+
+
+@pytest.mark.parametrize("paper", [True, False])
+def test_the_close_skips_the_whitelist_only_where_papers_caps_say_so(paper: bool) -> None:
+    made, _ = traded((5, GLD, MOC))
+    pinned(made, **SKIPS)
+    asks, brokers = asking(made)
+    stage = close_stage(made, brokers=brokers, holds_settings=True, may_skip_whitelist=paper)
+    result = stage(Item(made.at, CLOSE_STAGE), Waits())
+    assert result.halt is None, result.halt
+    assert asks == [not paper]
+    assert caps_key(ACCOUNT) in result.header.inputs
 
 
 def test_an_order_the_sync_thread_finds_the_platform_did_not_send_pulls_the_switch() -> None:
