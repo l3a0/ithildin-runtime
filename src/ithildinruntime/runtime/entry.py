@@ -85,8 +85,9 @@ otherwise only with an error, when the journal ends or gives an entry it cannot
 read. Its unit restarts it from its saved cursor, as `runtime/forwarder.py` says.
 
 #202's units restart a process that ends with 1 or 7 or by a signal. The
-supervisor's unit carries `RestartPreventExitStatus=2 3 4 5 6` and each worker's
-but execution's `RestartPreventExitStatus=2 6`, because a restart into the same
+supervisor's unit carries `RestartPreventExitStatus=2 3 4 5 6 8` and each worker's
+but execution's `RestartPreventExitStatus=2 6 8`, where 8 is a restart its switch
+refused, because a restart into the same
 setting, halt, stall, failed hold, plan or strategy file that does not load
 raises the same alarm again and spends
 the day's restarts. Execution's units have no start limit and restart on any
@@ -204,6 +205,7 @@ from .forwarder import FileDayCount, Forwarder, ForwarderState, Journalctl
 from .loop import Beside, Handler, Kept, ReceiveLoop, Table, routes
 from .monitoring_worker import MonitoringWorker
 from .portfolio_worker import portfolio_handler
+from .restart_switches import folder_switches, parameter_switches
 from .restarts import (
     WatchQueue,
     checks_restarts,
@@ -1285,10 +1287,13 @@ def supervisor_for(
         # The session-ready check is a CloudWatch alarm, which one machine with no AWS has none of.
         store: BlobStore = _folder(settings, table)
         ready = _no_ready
+        # The restart switches are files under the store's folder, which the host reads too.
+        switches = folder_switches(_path(settings.store, "store"))
     else:
         clients = clients or _clients(settings, "supervisor")
         store = S3Store(clients.s3(), place.bucket)
         ready = CloudWatchReady(clients.cloudwatch(), place.deployment.name)
+        switches = parameter_switches(clients.parameters(), place.name)
     storage = Storage(
         store,
         timer=timer,
@@ -1315,6 +1320,7 @@ def supervisor_for(
         # Only a VM's provisioning step writes the launch file, so a machine with no AWS hands
         # in none, and a change of machine there counts as unplanned.
         launch=read_launch(LAUNCH) if place.machine is None else None,
+        switches=switches,
     )
 
 

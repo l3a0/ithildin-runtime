@@ -8,8 +8,8 @@
 # 1. The role, ithildin-<environment>-drift, trusts drift.yml on main in the GitHub
 #    environment <environment>-drift alone. It is the account's plan credential: it reads
 #    what a plan of each of the environment's roots compares, listed one by one, and holds
-#    neither ReadOnlyAccess nor any ssm:Get*, because either would let it read the
-#    environment's secrets. It reads every state key the environment's state bucket holds,
+#    neither ReadOnlyAccess nor any ssm:Get* but the restart switches', because either would
+#    let it read the environment's secrets. A restart switch is a String of on or off. It reads every state key the environment's state bucket holds,
 #    and whether a lock file sits beside one, and writes neither. It reads the data bucket's
 #    settings and no object in it. Its two writes are its own report and the metrics its
 #    alarms read.
@@ -65,6 +65,9 @@ locals {
   # routes and the session-ready check name them.
   prefix = "ithildin-${local.environment}"
   region = "arn:aws:%s:us-east-1:${local.account_id}"
+
+  # The one parameter path whose values the check reads: each container's restart switch.
+  restart_switches = "${format(local.region, "ssm")}:parameter/ithildin/${local.environment}/restart/*"
 
   first   = "Read first: the CloudWatch log group ${local.log_group}, in this account, which holds a stream for each run naming each root the run read, each changed resource's address and the names of its changed attributes, any VM group or VM off the launch template version the code makes, any lock older than three hours, and any No result line with any lines under it"
   runbook = "Runbook: docs/halts-and-drills.md, A drift check found a difference"
@@ -267,6 +270,21 @@ locals {
         ]
       },
       {
+        # The restart switches infra/modules/bootstrap/restart.tf declares. DescribeParameters
+        # takes no resource, so it names every parameter's name and description in the
+        # account, and never a value.
+        Sid      = "ReadTheRestartSwitches"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter", "ssm:ListTagsForResource"]
+        Resource = [local.restart_switches]
+      },
+      {
+        Sid      = "ListTheParameters"
+        Effect   = "Allow"
+        Action   = ["ssm:DescribeParameters"]
+        Resource = ["*"]
+      },
+      {
         # Its report: one new stream a run, appended to and never read back.
         Sid      = "WriteItsOwnReport"
         Effect   = "Allow"
@@ -299,11 +317,13 @@ locals {
         Resource = ["${local.data_bucket}/*"]
       },
       {
-        # No parameter value, the broker key's or a ping address's, reaches the check.
-        Sid      = "RefuseEveryParameterRead"
-        Effect   = "Deny"
-        Action   = ["ssm:Get*"]
-        Resource = ["*"]
+        # No parameter value, the broker key's or a ping address's, reaches the check. The one
+        # exception is each container's restart switch, a String of on or off that the
+        # bootstrap declares, so a plan of the bootstrap can read what it compares.
+        Sid         = "RefuseEveryParameterRead"
+        Effect      = "Deny"
+        Action      = ["ssm:Get*"]
+        NotResource = [local.restart_switches]
       },
     ], var.refusals)
   }

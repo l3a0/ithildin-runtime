@@ -228,10 +228,15 @@ SECRET_TYPES = {
 }
 
 
-def _declared_types() -> set[str]:
+# The one parameter the code declares: each container's restart switch, a String of on or off,
+# which the drift role may read and no secret.
+RESTART_SWITCHES = ROOT / "infra" / "modules" / "bootstrap" / "restart.tf"
+
+
+def _declared_types(skip: Path | None = RESTART_SWITCHES) -> set[str]:
     found = set()
     for path in (ROOT / "infra").rglob("*.tf"):
-        if ".terraform" in path.parts:
+        if ".terraform" in path.parts or path == skip:
             continue
         text = re.sub(r"^\s*#.*$", "", path.read_text(), flags=re.M)
         found |= set(re.findall(r'^\s*(?:resource|data|ephemeral)\s+"([a-z0-9_]+)"', text, re.M))
@@ -240,6 +245,13 @@ def _declared_types() -> set[str]:
 
 def test_no_resource_or_data_source_here_keeps_a_secret_in_state() -> None:
     assert _declared_types() & SECRET_TYPES == set()
+    # The restart switches' file declares one parameter, a plain String under restart/.
+    switches = re.sub(r"^\s*#.*$", "", RESTART_SWITCHES.read_text(), flags=re.M)
+    declared = re.findall(r'^\s*(?:resource|data|ephemeral)\s+"([a-z0-9_]+)"', switches, re.M)
+    assert declared == ["aws_ssm_parameter"]
+    assert re.findall(r'^\s*type\s*=\s*"(\w+)"', switches, re.M) == ["String"]
+    assert '/restart/${each.key}"' in switches
+    assert _declared_types(skip=None) & SECRET_TYPES == {"aws_ssm_parameter"}
     # The scan reads what it should: a type every VM root declares is found.
     assert {"aws_launch_template", "aws_caller_identity"} <= _declared_types()
 

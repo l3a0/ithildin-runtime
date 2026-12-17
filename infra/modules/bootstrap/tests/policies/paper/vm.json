@@ -48,6 +48,16 @@
     },
     {
       "Action": [
+        "ssm:GetParameters"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/paper/restart/*"
+      ],
+      "Sid": "ReadTheRestartSwitches"
+    },
+    {
+      "Action": [
         "sts:AssumeRole"
       ],
       "Effect": "Allow",
