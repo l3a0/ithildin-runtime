@@ -1599,6 +1599,8 @@ def test_a_previous_run_with_no_stop_holds_every_strategy_and_journals_one_pause
     assert outcome.code == EXIT_STOPPED, outcome.line
     halt = decode(world.blob(_hold_key()), StrategyHalt)
     assert (halt.strategy, halt.cause, halt.run) == (CHAN, CAUSE, YESTERDAY.isoformat())
+    # The restart cap's drill picks the holds to clear by these words of the stored reason.
+    assert halt.reason.startswith("2026-10-01 ended uncleanly")
     stops = Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call(), dict)
     assert stops is not None and "strategy off: strategy halt stands" in stops.reason
     (pause,) = world.pauses()
