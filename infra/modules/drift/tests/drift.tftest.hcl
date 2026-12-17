@@ -257,6 +257,36 @@ run "a_state_key_outside_a_roots_folder_is_refused" {
   expect_failures = [var.state_keys]
 }
 
+run "a_log_group_named_by_a_wildcard_is_refused" {
+  command = plan
+
+  variables {
+    log_groups = ["/ithildin/shadow/*"]
+  }
+
+  expect_failures = [var.log_groups]
+}
+
+run "a_log_group_named_by_a_single_character_wildcard_is_refused" {
+  command = plan
+
+  variables {
+    log_groups = ["/ithildin/shadow/hos?"]
+  }
+
+  expect_failures = [var.log_groups]
+}
+
+run "a_log_group_with_no_leading_slash_is_refused" {
+  command = plan
+
+  variables {
+    log_groups = ["ithildin/shadow/host"]
+  }
+
+  expect_failures = [var.log_groups]
+}
+
 run "no_state_key_is_refused" {
   command = plan
 

@@ -869,7 +869,7 @@ run "every_policy_fits_iams_size_limits_with_the_longest_bucket_names" {
 
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy, aws_iam_role_policy.vm_change[0].policy, aws_iam_role_policy.promotion[0].policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy, aws_iam_role_policy.vm_change[0].policy, aws_iam_role_policy.promotion[0].policy, module.drift.policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
     ) : length(replace(p, "/\\s/", "")) <= 10240])
     error_message = "A paper role's inline policy passes IAM's 10,240 characters."

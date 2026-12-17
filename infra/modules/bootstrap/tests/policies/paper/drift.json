@@ -161,7 +161,11 @@
       "Effect": "Allow",
       "Resource": [
         "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/paper/drift",
-        "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/paper/drift:*"
+        "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/paper/drift:*",
+        "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/paper/host",
+        "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/paper/host:*",
+        "arn:aws:logs:us-east-1:000000000000:log-group:/aws/imagebuilder/ithildin-paper-vm",
+        "arn:aws:logs:us-east-1:000000000000:log-group:/aws/imagebuilder/ithildin-paper-vm:*"
       ],
       "Sid": "ReadItsLogGroup"
     },
