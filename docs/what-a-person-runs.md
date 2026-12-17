@@ -104,7 +104,7 @@ Neither holds a long-lived secret in a file. Each environment's bucket policy na
 - The live bucket's policy enforces the owner's split.
 - Inside every bucket, overrides sit under a prefix of their own per account, apart from the journal.
 - Only the owner's role may write a live account's overrides, and no runtime role may write any override.
-- Journal entries are created, never replaced, by execution, monitoring and the supervisor, by the `ithildin` tool for the person running it, and on live by the approved drill role for its own drill's pull and clear.
+- Journal entries are created, never replaced, by execution, monitoring and the supervisor, by the `ithildin` tool for the person running it, and on live by the VM change credential for the kill switch pull it makes before rolling a VM image back, and by the approved drill role for its own drill's pull and clear.
 - On the live bucket, the switch, lease, override and release keys refuse every person's principal but the owner's, the operator's pull and strategy off switch aside.
 - The runtime's own roles keep the grants [The runtime's credential does only what the rules need](architecture/07-deployment.md#rule-5-the-runtimes-credential-does-only-what-the-rules-need) gives them there.
 
