@@ -1976,7 +1976,7 @@ Nothing deploys yet. When it does, the host's Unix users, unit files, firewall r
 
 With detail this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), each runtime account holds three credentials.
 
-1. **The plan credential**, `ithildin-<environment>-drift`, is assumed only by the drift check's job in `.github/workflows/drift.yml` on `main`, in the environment's `<environment>-drift` GitHub environment, through the OIDC trust of [Four environments](#four-environments), which lets GitHub's tokens reach a role only from one workflow file on `main`. It reads what a plan compares.
+1. **The plan credential**, `ithildin-<environment>-drift`, is assumed only by the drift check's job in `.github/workflows/drift.yml` on `main`, in the environment's `<environment>-drift` GitHub environment, through the OIDC trust of [Four environments](#four-environments), which lets GitHub's tokens reach a role only from one workflow file on `main`. It reads what a plan compares. One refused read leaves the drift check with no result, so `tests/test_drift.py` checks the calls a plan is known to make for each resource a bootstrap declares, and fails on one this credential is refused.
 
    It holds neither `ReadOnlyAccess` nor any `ssm:Get*`, because merged code runs in that job, and either grant would let it read the environment's secrets. The one exception is each container's restart switch under `/ithildin/<environment>/restart/`, a String of `on` or `off` that the bootstrap declares, which it reads so a plan of the bootstrap can compare it. Reading them takes `ssm:DescribeParameters`, which AWS grants on no narrower resource than the account, so the role can list every parameter's name and description, and still no value but a switch's.
 

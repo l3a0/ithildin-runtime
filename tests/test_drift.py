@@ -1,7 +1,7 @@
 """The drift check reads every root, pages what it should, and keeps every value in the account.
 
 `infra/ci/drift.py` plans each root of an environment without a lock, as that environment's
-drift role, and reports in the account. These cases hold four things.
+drift role, and reports in the account. These cases hold five things.
 
 1. Its list of roots agrees with the roots on disk, their backends, their inputs, the drift
    role's grants and infra.yml's apply jobs, so a root added later is checked or fails here.
@@ -9,6 +9,8 @@ drift role, and reports in the account. These cases hold four things.
    an apply, so a partial run pages through the silent alarm and an apply pages no one.
 3. Nothing it prints names an address or a value, which the public log would carry.
 4. No resource OpenTofu manages here keeps a secret in its state, which the drift role reads.
+5. The drift role can read every resource a bootstrap declares, so a resource added without
+   its grant fails here rather than leaving the check with no result.
 
 The calls to OpenTofu, the AWS CLI, git and GitHub go through a fake that answers each by
 its arguments, so no case reaches a network.
@@ -23,9 +25,12 @@ import sys
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
 import yaml
+
+from tests.test_shadow_bootstrap import allowed
 
 ROOT = Path(__file__).resolve().parents[1]
 _SPEC = importlib.util.spec_from_file_location("drift", ROOT / "infra" / "ci" / "drift.py")
@@ -963,6 +968,254 @@ def test_the_drift_role_reads_the_data_buckets_settings_and_refuses_its_objects(
         r for s in statements.values() if s["Effect"] == "Allow" for r in s.get("Resource", [])
     ]
     assert not [r for r in allowed if r.startswith(f"{bucket}/")]
+
+
+# The drift role can read every resource a bootstrap declares. A plan refreshes each resource
+# in the state, so one refused read leaves the whole run with no result, as two log groups
+# added without their grant did on #801. Each pinned policy is the one tofu test holds the
+# module to, and tests/test_shadow_bootstrap.py's evaluator says what it allows.
+BOOTSTRAPS = {e: ROOT / "infra" / e / "bootstrap" for e in ("test", "shadow", "paper")}
+BLOCK = re.compile(r'^(resource|data) "(\w+)" "(\w+)" \{(?:\}|\n(.*?)^\})', re.M | re.S)
+MODULE_CALL = re.compile(r'^module "\w+" \{\n(.*?)^\}', re.M | re.S)
+IAM = "arn:aws:iam::000000000000"
+HERE = "us-east-1:000000000000"
+
+
+class Kind(NamedTuple):
+    """How a plan reads one type of resource: the attribute that names it, the ARN its reads
+    name, and the calls the AWS provider makes to refresh it."""
+
+    named_by: str
+    arn: str
+    reads: tuple[str, ...]
+
+
+KINDS = {
+    "aws_budgets_budget": Kind(
+        "name",
+        "arn:aws:budgets::000000000000:budget/{}",
+        ("budgets:ViewBudget", "budgets:ListTagsForResource"),
+    ),
+    "aws_cloudwatch_event_rule": Kind(
+        "name",
+        f"arn:aws:events:{HERE}:rule/{{}}",
+        ("events:DescribeRule", "events:ListTagsForResource"),
+    ),
+    "aws_cloudwatch_log_group": Kind(
+        "name",
+        f"arn:aws:logs:{HERE}:log-group:{{}}",
+        ("logs:DescribeLogGroups", "logs:ListTagsForResource"),
+    ),
+    "aws_cloudwatch_metric_alarm": Kind(
+        "alarm_name",
+        f"arn:aws:cloudwatch:{HERE}:alarm:{{}}",
+        ("cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"),
+    ),
+    "aws_iam_instance_profile": Kind(
+        "name", f"{IAM}:instance-profile/{{}}", ("iam:GetInstanceProfile",)
+    ),
+    "aws_iam_openid_connect_provider": Kind(
+        "url", f"{IAM}:oidc-provider/{{}}", ("iam:GetOpenIDConnectProvider",)
+    ),
+    "aws_iam_policy": Kind("name", f"{IAM}:policy/{{}}", ("iam:GetPolicy", "iam:GetPolicyVersion")),
+    "aws_iam_role": Kind(
+        "name",
+        f"{IAM}:role/{{}}",
+        (
+            "iam:GetRole",
+            "iam:ListRolePolicies",
+            "iam:GetRolePolicy",
+            "iam:ListAttachedRolePolicies",
+        ),
+    ),
+    "aws_iam_service_linked_role": Kind(
+        "aws_service_name", f"{IAM}:role/aws-service-role/{{}}/AWSServiceRole", ("iam:GetRole",)
+    ),
+    "aws_s3_bucket": Kind(
+        "bucket",
+        "arn:aws:s3:::{}",
+        (
+            "s3:ListBucket",
+            "s3:GetBucketAcl",
+            "s3:GetBucketCORS",
+            "s3:GetBucketWebsite",
+            "s3:GetBucketVersioning",
+            "s3:GetAccelerateConfiguration",
+            "s3:GetBucketRequestPayment",
+            "s3:GetBucketLogging",
+            "s3:GetLifecycleConfiguration",
+            "s3:GetReplicationConfiguration",
+            "s3:GetEncryptionConfiguration",
+            "s3:GetBucketObjectLockConfiguration",
+            "s3:GetBucketTagging",
+            "s3:GetBucketPolicy",
+        ),
+    ),
+    "aws_sns_topic": Kind(
+        "name",
+        f"arn:aws:sns:{HERE}:{{}}",
+        ("sns:GetTopicAttributes", "sns:ListTagsForResource"),
+    ),
+    "aws_sqs_queue": Kind(
+        "name", f"arn:aws:sqs:{HERE}:{{}}", ("sqs:GetQueueAttributes", "sqs:ListQueueTags")
+    ),
+    "aws_ssm_parameter": Kind(
+        "name",
+        f"arn:aws:ssm:{HERE}:parameter{{}}",
+        ("ssm:GetParameter", "ssm:DescribeParameters", "ssm:ListTagsForResource"),
+    ),
+}
+
+
+class Setting(NamedTuple):
+    """A resource that is a setting of another, which a plan reads through the one it sits on:
+    that one's type, the attribute that names it, and the call."""
+
+    on: str
+    named_by: str
+    read: str
+
+
+SETTINGS_OF = {
+    "aws_cloudwatch_event_target": Setting(
+        "aws_cloudwatch_event_rule", "rule", "events:ListTargetsByRule"
+    ),
+    "aws_iam_role_policies_exclusive": Setting("aws_iam_role", "role_name", "iam:ListRolePolicies"),
+    "aws_iam_role_policy": Setting("aws_iam_role", "role", "iam:GetRolePolicy"),
+    "aws_iam_role_policy_attachments_exclusive": Setting(
+        "aws_iam_role", "role_name", "iam:ListAttachedRolePolicies"
+    ),
+    "aws_s3_bucket_policy": Setting("aws_s3_bucket", "bucket", "s3:GetBucketPolicy"),
+    "aws_s3_bucket_versioning": Setting("aws_s3_bucket", "bucket", "s3:GetBucketVersioning"),
+    "aws_sns_topic_policy": Setting("aws_sns_topic", "arn", "sns:GetTopicAttributes"),
+    "aws_sqs_queue_policy": Setting("aws_sqs_queue", "queue_url", "sqs:GetQueueAttributes"),
+}
+
+# The data sources a plan reads with no grant. STS answers the caller's own identity to any
+# principal. Any other data source may make calls its resource does not, as `aws_sns_topic`
+# lists every topic to find one by name, so it fails here until this test reads its calls.
+READ_BY_ANYONE = {"aws_caller_identity"}
+
+# Each of these can move a resource off the ARN that KINDS gives it.
+MOVES_THE_ARN = ("event_bus_name", "path", "provider", "region")
+
+
+class Declared(NamedTuple):
+    kind: str
+    address: str
+    name: str
+
+
+def _set_at(body: str, key: str) -> str | None:
+    """The one-line value a block sets `key` to at its own level, as `tofu fmt` lays it out."""
+    found = re.search(rf"^  {key}\s*=\s*(.+)$", body, re.M)
+    return found.group(1) if found else None
+
+
+def _value(expression: str, text: str, given: Mapping[str, str]) -> str:
+    """A name's literal, through the module's locals and its caller's values. Each key of a
+    `for_each` reads as `each`. Anything else fails, so no name is skipped."""
+    expression = expression.strip()
+    if re.fullmatch(r'"[^"]*"', expression):
+        return re.sub(
+            r"\$\{([^{}]+)\}", lambda m: _value(m.group(1), text, given), expression[1:-1]
+        )
+    if expression == "each.key":
+        return "each"
+    scope, _, key = expression.partition(".")
+    if scope == "var" and key in given:
+        return given[key]
+    if scope == "local":
+        for block in re.findall(r"^locals \{\n(.*?)^\}", text, re.M | re.S):
+            if (found := _set_at(block, key)) is not None:
+                return _value(found, text, given)
+    raise AssertionError(f"tests/test_drift.py cannot read the name {expression}")
+
+
+def _declared(folder: Path, given: Mapping[str, str]) -> list[Declared]:
+    """Every resource and data source a root declares, its modules' included."""
+    text = _text(folder)
+    blocks = BLOCK.findall(text)
+    # A block the pattern passes over would go unchecked, so every one is counted.
+    assert len(blocks) == len(re.findall(r'^\s*(?:resource|data)\s+"', text, re.M)), folder
+    assert blocks, f"{folder} declares nothing"
+    labels = {(kind, label) for word, kind, label, _ in blocks if word == "resource"}
+    found = []
+    for word, kind, label, body in blocks:
+        assert word == "resource" or kind in READ_BY_ANYONE, (
+            f"data.{kind}.{label} is a data source this test does not know. Add its type to "
+            "READ_BY_ANYONE only where it needs no grant, or teach _refused its calls and "
+            "admit it here."
+        )
+        moved = [key for key in MOVES_THE_ARN if _set_at(body, key) is not None]
+        assert not moved, f"{kind}.{label} sets {moved}, which may move it off the ARN in KINDS"
+        if kind in SETTINGS_OF:
+            # local.inline_policies holds the module's own roles, as its tofu tests pin.
+            on, named_by, _ = SETTINGS_OF[kind]
+            sits_on = _set_at(body, named_by) or ""
+            parent = re.fullmatch(rf"{on}\.(\w+)(?:\[[\w.\"-]+\])?\.\w+", sits_on)
+            each = (sits_on, _set_at(body, "for_each"))
+            own = each == ("each.value.role", "local.inline_policies")
+            assert own or (parent and (on, parent[1]) in labels), (
+                f"{kind}.{label} sits on {sits_on}, which this test cannot read as an {on} "
+                "declared beside it"
+            )
+        named = KINDS[kind].named_by if kind in KINDS else None
+        expression = _set_at(body, named) if named else None
+        assert named is None or expression is not None, f"{kind}.{label} sets no {named}"
+        name = _value(expression, text, given) if expression else ""
+        found.append(Declared(kind, f"{folder.name}: {kind}.{label}", name))
+    calls = MODULE_CALL.findall(text)
+    assert len(calls) == len(re.findall(r'^\s*module\s+"', text, re.M)), folder
+    for body in calls:
+        source = re.fullmatch(r'"(\.\.?/[^"]+)"', _set_at(body, "source") or "")
+        assert source, f"{folder} calls a module this test cannot follow"
+        assert _set_at(body, "providers") is None, f"{folder} gives a module another provider"
+        passed = {}
+        for key in ("environment", "state_bucket"):
+            if (expression := _set_at(body, key)) is not None:
+                passed[key] = _value(expression, text, given)
+        found += _declared((folder / source[1]).resolve(), passed)
+    return found
+
+
+def _refused(declared: Sequence[Declared], policies: Path) -> set[str]:
+    """Each read a plan makes that the drift role's policy in `policies` does not allow."""
+    refused = set()
+    for item in declared:
+        if item.kind in READ_BY_ANYONE:
+            continue
+        if item.kind in SETTINGS_OF:
+            on, _, read = SETTINGS_OF[item.kind]
+            calls = [(read, KINDS[on].arn.format(d.name)) for d in declared if d.kind == on]
+        else:
+            assert item.kind in KINDS, (
+                f"{item.address} is a type this test does not know. Add to KINDS or SETTINGS_OF "
+                "the calls a plan makes to read it. Where the role lacks one, grant it in "
+                "infra/modules/drift/main.tf on that resource alone, and never a call that "
+                "returns a secret or stored data."
+            )
+            arn = KINDS[item.kind].arn.format(item.name.removeprefix("https://"))
+            calls = [(read, arn) for read in KINDS[item.kind].reads]
+        refused |= {
+            f"{item.address}: {action} on {arn}"
+            for action, arn in calls
+            if not allowed("drift", action, arn, folder=policies)
+        }
+    return refused
+
+
+@pytest.mark.parametrize("environment", sorted(BOOTSTRAPS))
+def test_the_drift_role_reads_every_resource_its_bootstrap_declares(environment) -> None:
+    declared = _declared(BOOTSTRAPS[environment], {"state_bucket": "example-state"})
+    assert _refused(declared, DRIFT_POLICIES[environment].parent) == set()
+    # The walk reaches the modules and reads each name as the environment makes it.
+    groups = {d.name for d in declared if d.kind == "aws_cloudwatch_log_group"}
+    assert groups >= {f"/ithildin/{environment}/drift"} | (
+        set()
+        if environment == "test"
+        else {f"/ithildin/{environment}/host", f"/aws/imagebuilder/ithildin-{environment}-vm"}
+    )
 
 
 NOW = datetime(2026, 12, 14, 20, tzinfo=UTC)

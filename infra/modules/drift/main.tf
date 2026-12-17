@@ -66,6 +66,9 @@ locals {
   prefix = "ithildin-${local.environment}"
   region = "arn:aws:%s:us-east-1:${local.account_id}"
 
+  # Each log group the bootstrap holds: the report's own, and those its caller makes.
+  log_groups = concat([local.log_group], var.log_groups)
+
   # The one parameter path whose values the check reads: each container's restart switch.
   restart_switches = "${format(local.region, "ssm")}:parameter/ithildin/${local.environment}/restart/*"
 
@@ -202,17 +205,19 @@ locals {
         ]
       },
       {
-        # Listing log groups takes every group, and reading tags takes its own alone.
+        # Listing log groups takes every group, and reading tags takes the bootstrap's alone.
         Sid      = "ListTheLogGroups"
         Effect   = "Allow"
         Action   = ["logs:DescribeLogGroups"]
         Resource = ["${format(local.region, "logs")}:log-group:*"]
       },
       {
+        # The Sid predates the caller's groups. Renaming it would change test's policy too,
+        # which holds the report's group alone, and leave test to apply for no new grant.
         Sid      = "ReadItsLogGroup"
         Effect   = "Allow"
         Action   = ["logs:ListTagsForResource"]
-        Resource = ["${format(local.region, "logs")}:log-group:${local.log_group}", "${format(local.region, "logs")}:log-group:${local.log_group}:*"]
+        Resource = flatten([for g in local.log_groups : ["${format(local.region, "logs")}:log-group:${g}", "${format(local.region, "logs")}:log-group:${g}:*"]])
       },
       {
         # Reads EC2 and Auto Scaling give no narrower resource for: the VM's network, its
