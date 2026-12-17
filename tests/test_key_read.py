@@ -2212,8 +2212,10 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     ):
         assert said in page, said
     bound = (
-        "Where that pull's line names the broker's console instead, cancel there, "
-        "and clear once the console lists no open order. Where that pull's line "
+        "Where that pull's line names the broker's console instead, cancel there and "
+        "leave the entry. Then pull again in the next session before its cancel "
+        "cutoff, and clear on that pull's line, as [Roll back a bad apply on paper]"
+        "(#roll-back-a-bad-apply-on-paper) says. Where that pull's line "
         "says neither, as past the cancel cutoff on shadow, leave the entry, and "
         "tell the owner what it says."
     )
