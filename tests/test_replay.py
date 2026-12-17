@@ -410,6 +410,23 @@ def test_3_a_standing_pull_explains_nothing_where_the_replay_stopped(made: Repla
     assert one.why.startswith("shadow planned 2 orders and the replay 0")
 
 
+def test_3_a_run_halt_stored_before_the_decision_explains_nothing(
+    made: Replaying,
+) -> None:
+    # The restart cap's drill on shadow stops the supervisor only once the session's last
+    # decision has stored its send result, because a run's halt stored sooner makes each later
+    # decision with an order to send read as `differs`, which holds the digest from paper.
+    from ithildinruntime.core import run_halt_key
+    from tests.support.trading import DEPLOYMENT, RUN
+
+    halt = encode({"reason": "a drill"})
+    made.made.store.create(run_halt_key(DEPLOYMENT, RUN), halt, sha256_of(halt))
+    one = only(made.compare(made.decide(0)))
+    assert one.end is Compared.DIFFERS, one.why
+    assert one.why.startswith(f"{SEND_STAGE} stored a halt on shadow alone: ")
+    assert one.why.endswith("run halt stands")
+
+
 def test_3_a_hold_cleared_before_the_decision_explains_nothing_and_pages_once(
     made: Replaying,
 ) -> None:
