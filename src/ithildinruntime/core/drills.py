@@ -143,6 +143,12 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
         ),
         "kill-switch": Drill("Kill switch pulled", "paper", push=True),
         "dead-man": Drill("Dead-man", "paper", push=True),
+        "restart-cap": Drill(
+            "A component the order path depends on reaches its restart cap across its "
+            "instances in a session, which halts the run",
+            "paper",
+            push=True,
+        ),
         "startup-check": Drill("A release fails a Startup check", "paper", push=False),
     }
 )
