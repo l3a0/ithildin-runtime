@@ -27,6 +27,7 @@ import pytest
 
 from ithildinruntime.adapters import FolderStore, LogAlerts, SystemTimer
 from ithildinruntime.core import (
+    HEARTBEAT_FORMAT,
     LAUNCH_REFRESH,
     LAUNCH_UNPLANNED,
     PLAN_FORMAT,
@@ -56,6 +57,7 @@ from ithildinruntime.core import (
     StoreUnavailable,
     StrategyHalt,
     SupervisorStart,
+    SwitchPosition,
     TargetPortfolio,
     TimeInForce,
     caps_key,
@@ -72,6 +74,7 @@ from ithildinruntime.core import (
     order_id,
     ping_entry_key,
     plan_key,
+    read_heartbeat,
     read_start,
     result_key,
     run_halt_key,
@@ -106,8 +109,10 @@ from ithildinruntime.runtime.supervisor import (
     EXIT_PLAN,
     EXIT_STALLED,
     EXIT_STOPPED,
+    SWITCHES_EVERY,
     Supervisor,
 )
+from ithildinruntime.runtime.supervisor.alarms import RESTART_SWITCH
 from ithildinruntime.runtime.supervisor.deadline import (
     CANCEL_LIMIT,
     DAY_ORDER_WINDOW,
@@ -4648,3 +4653,193 @@ def test_an_early_closes_waiting_halts_are_read_only_on_the_tick_that_stores_the
         del DECIDED[HALF]
     assert outcome.code == 0, outcome.line
     assert len(reads) == 1, reads
+
+
+# The restart switches, #651
+
+
+class Switches:
+    """Every restart switch's position, which a test flips, or an error each read raises."""
+
+    def __init__(self, **positions: str) -> None:
+        self.positions = {"supervisor": "on", "execution": "on", **positions}
+        self.fails: Exception | None = None
+        self.reads = 0
+
+    def __call__(self) -> dict[str, str]:
+        self.reads += 1
+        if self.fails is not None:
+            raise self.fails
+        return dict(self.positions)
+
+
+def _beats(world: World) -> list[Heartbeat]:
+    keys = world.store.list(heartbeats_prefix(DEPLOYMENT, "supervisor"), None)
+    return [read_heartbeat(world.store.get(key)) for key in keys]
+
+
+def _switch_alarms(world: World) -> list[Alarm]:
+    return [a for a in world.raised() if a.cause.startswith("supervisor.restart-switch")]
+
+
+def _run_beats(world: World, switches: Switches, on_tick=None, ticks: int = 30) -> None:
+    world.opened()
+    world.ran()
+    world.most_ticks = ticks
+    world.on_tick = on_tick or (lambda w: None)
+    world.supervisor(switches=switches).run(TODAY)
+
+
+def test_each_beat_carries_every_switchs_position_read_at_most_each_minute(world: World) -> None:
+    switches = Switches()
+    _run_beats(world, switches)
+    beats = _beats(world)
+    assert len(beats) >= 2
+    assert all(beat.format == HEARTBEAT_FORMAT == 2 for beat in beats)
+    assert all(
+        beat.restarts == (SwitchPosition("supervisor", "on"), SwitchPosition("execution", "on"))
+        for beat in beats
+    )
+    # Thirty ticks of TICK seconds span this many minutes, and each read waits out a minute.
+    assert switches.reads == 1 + int((world.ticks - 1) * TICK // SWITCHES_EVERY)
+    assert _switch_alarms(world) == []
+
+
+def test_a_switch_found_off_at_the_supervisors_start_alarms_naming_its_component(
+    world: World,
+) -> None:
+    _run_beats(world, Switches(execution="off", data="absent", risk="unread"))
+    alarms = _switch_alarms(world)
+    # Each component's alarm is its own, so a pager holds none as another's repeat.
+    assert {a.cause for a in alarms} == {
+        f"supervisor.restart-switch:{DEPLOYMENT}:{c}" for c in ("execution", "data", "risk")
+    }
+    said = " ".join(a.reason for a in alarms)
+    assert "the restart switch of execution is off at this supervisor's start" in said
+    assert "the restart switch of data is absent from the store at this supervisor's start" in said
+    assert "the restart switch of risk is neither on nor off at this supervisor's start" in said
+    # A crash takes no restart, apart from execution's, and an absent switch needs the owner.
+    by = {a.cause.rsplit(":", 1)[1]: a.reason for a in alarms}
+    for component in ("data", "risk"):
+        assert "takes no restart, apart from execution's, which comes up halted" in by[component]
+    assert "`ithildin restart on` refuses a switch that is absent, so ask the owner" in by["data"]
+    assert "apply the environment's bootstrap, which writes it on" in by["data"]
+    assert "The next session's start still starts it" in by["execution"]
+    assert "Write the switch back on or off" in by["risk"]
+    assert all(a.row == RESTART_SWITCH.row for a in alarms)
+    # The beat carries each as read.
+    assert SwitchPosition("execution", "off") in (_beats(world)[-1].restarts or ())
+
+
+def test_a_flip_between_reads_alarms_once_and_turning_one_on_says_it_restarts_nothing(
+    world: World,
+) -> None:
+    switches = Switches()
+
+    def flip(w: World) -> None:
+        if w.ticks == 10:
+            switches.positions["execution"] = "off"
+        if w.ticks == 20:
+            switches.positions["execution"] = "on"
+        if w.ticks == 30:
+            switches.positions["execution"] = "off"
+
+    _run_beats(world, switches, flip, ticks=40)
+    alarms = _switch_alarms(world)
+    reasons = [a.reason for a in alarms]
+    assert len(reasons) == 3
+    # Each flip has a cause of its own, so a pager that holds a repeat of one cause for
+    # fifteen minutes still pages a flip back and a flip off again within them.
+    assert len({a.cause for a in alarms}) == 3
+    assert all(
+        a.cause.startswith(f"supervisor.restart-switch:{DEPLOYMENT}:execution:") for a in alarms
+    )
+    assert "the restart switch of execution was turned from on to off" in reasons[0]
+    assert "apart from execution's, which restarts halted" in reasons[0]
+    assert "the restart switch of execution was turned from off to on" in reasons[1]
+    assert "Turning it on restarts nothing" in reasons[1]
+    assert "the restart switch of execution was turned from on to off" in reasons[2]
+
+
+def test_a_read_that_fails_again_after_one_succeeds_alarms_again_and_carries_no_positions(
+    world: World,
+) -> None:
+    switches = Switches()
+
+    def weather(w: World) -> None:
+        if w.ticks == 10:
+            switches.fails = RuntimeError("no answer")
+        if w.ticks == 20:
+            switches.fails = None
+        if w.ticks == 30:
+            switches.fails = RuntimeError("no answer")
+
+    _run_beats(world, switches, weather, ticks=40)
+    assert len(_switch_alarms(world)) == 2
+    beats = _beats(world)
+    # The beats after a read that failed carry no positions, never the last ones read.
+    assert beats[0].restarts is not None and beats[-1].restarts is None
+
+
+def test_a_read_that_fails_alarms_once_and_its_beats_carry_no_positions(world: World) -> None:
+    switches = Switches()
+    switches.fails = RuntimeError("no answer")
+
+    def heal(w: World) -> None:
+        if w.ticks == 20:
+            switches.fails = None
+
+    _run_beats(world, switches, heal, ticks=40)
+    alarms = _switch_alarms(world)
+    assert len(alarms) == 1
+    assert "the restart switches could not be read: RuntimeError: no answer" in alarms[0].reason
+    beats = _beats(world)
+    assert beats[0].restarts is None
+    # Once a read succeeds, every switch on, nothing more alarms: the first read that
+    # succeeded found every switch on, which is no flip.
+    assert beats[-1].restarts is not None
+
+
+def test_a_read_fault_of_another_kind_alarms_again(world: World) -> None:
+    """A refusal after a lost connection is a new fault, so it alarms though no read succeeded."""
+    from ithildinruntime.runtime.restart_switches import SwitchReadError
+
+    switches = Switches()
+    switches.fails = SwitchReadError("EndpointConnectionError")
+
+    def turn(w: World) -> None:
+        if w.ticks == 15:
+            switches.fails = SwitchReadError("AccessDeniedException")
+
+    _run_beats(world, switches, turn, ticks=30)
+    reasons = [a.reason for a in _switch_alarms(world)]
+    assert len(reasons) == 2
+    assert "EndpointConnectionError" in reasons[0] and "AccessDeniedException" in reasons[1]
+
+
+def test_the_same_read_fault_after_a_good_read_alarms_again(world: World) -> None:
+    switches = Switches()
+    switches.fails = RuntimeError("no answer")
+
+    def weather(w: World) -> None:
+        if w.ticks == 10:
+            switches.fails = None
+        if w.ticks == 20:
+            switches.fails = RuntimeError("no answer")
+
+    _run_beats(world, switches, weather, ticks=30)
+    assert len(_switch_alarms(world)) == 2
+
+
+def test_a_supervisor_handed_no_read_carries_no_positions(world: World) -> None:
+    world.opened()
+    world.ran()
+    world.most_ticks = 5
+    world.supervisor().run(TODAY)
+    assert {beat.restarts for beat in _beats(world)} == {None}
+
+
+def test_a_format_one_beat_still_reads_with_no_positions() -> None:
+    old = b'{"at":"2026-12-16T15:00:00.000000Z","format":1,"writer":"supervisor@boot-a"}'
+    beat = read_heartbeat(old)
+    assert (beat.format, beat.writer, beat.restarts) == (1, "supervisor@boot-a", None)

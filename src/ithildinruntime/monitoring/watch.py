@@ -96,7 +96,6 @@ from ithildinruntime.core import (
     StoreError,
     Timer,
     answer_fault,
-    decode,
     flags_prefix,
     heartbeat_key,
     heartbeats_prefix,
@@ -105,6 +104,7 @@ from ithildinruntime.core import (
     page_claim_key,
     pages_prefix,
     plan_key,
+    read_heartbeat,
     run_halt_key,
     run_stop_key,
     switch_deadline,
@@ -403,7 +403,7 @@ class Watch:
         newest: Heartbeat | None = None
         for key in reversed(sorted(self._store.list(prefix, after))):
             try:
-                beat = decode(self._store.get(key), Heartbeat)
+                beat = read_heartbeat(self._store.get(key))
             except (StoreError, CodecError):
                 continue
             if beat.at - now > FUTURE_ALLOWANCE:

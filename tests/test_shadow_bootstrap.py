@@ -1176,6 +1176,7 @@ def test_each_role_holds_one_inline_policy_and_only_the_vm_change_credential_a_m
         "main.tf",
         "outputs.tf",
         "promotion.tf",
+        "restart.tf",
         "roles.tf",
         "variables.tf",
     ]
@@ -1424,6 +1425,8 @@ def test_shadows_moved_blocks_carry_every_resource_it_held_into_the_module() -> 
         *(f"{kind}.{name}" for kind, name in _resources((MODULE / "drift.tf").read_text())),
         # The host's log group and the image build's, which came with the log store.
         *(f"{kind}.{name}" for kind, name in _resources((MODULE / "logs.tf").read_text())),
+        # Each container's restart switch, which came with #651.
+        *(f"{kind}.{name}" for kind, name in _resources((MODULE / "restart.tf").read_text())),
     }
     counted = {"aws_iam_policy.apply_vm", "aws_iam_role.deploy", "aws_iam_role_policy.deploy"}
     _, module = _configuration(MODULE)
@@ -2070,3 +2073,60 @@ def test_the_apply_and_vm_change_roles_list_only_their_own_runs_for_the_window()
         stop = f"arn:aws:s3:::ithildin-runtime-{name}/{keys.run_stop_key(name, RUN)}"
         assert allowed(role, "s3:GetObject", plan, folder=folder)
         assert not allowed(role, "s3:GetObject", stop, even_if_conditional=True, folder=folder)
+
+
+# -- The restart switch, #651
+
+
+def _switch(environment: str, component: str) -> str:
+    return f"arn:aws:ssm:{REGION_ACCOUNT}:parameter/ithildin/{environment}/restart/{component}"
+
+
+def test_the_bootstrap_declares_a_restart_switch_for_each_container_the_release_runs() -> None:
+    from ithildinruntime.runtime.units import MOST
+
+    text = (MODULE / "restart.tf").read_text()
+    found = re.search(r"restart_switches = \[([^\]]*)\]", text)
+    assert found is not None
+    assert re.findall(r'"([a-z]+)"', found[1]) == list(MOST)
+
+
+def test_a_flip_changes_nothing_a_plan_reads() -> None:
+    """The code declares each switch and never its position, so a flip is no drift.
+
+    The parameter ignores its value and description, and nothing under infra/ reads
+    either, through the resource or a data source, so no plan's result follows a flip.
+    """
+    text = (MODULE / "restart.tf").read_text()
+    assert "ignore_changes = [value, insecure_value, description]" in text
+    for path in (ROOT / "infra").rglob("*.tf"):
+        if ".terraform" in path.parts or path == MODULE / "restart.tf":
+            continue
+        other = path.read_text()
+        assert "aws_ssm_parameter.restart" not in other, path
+        assert not re.search(r'data\s+"aws_ssm_parameter', other), path
+        assert "/restart/" not in other or "read_restart_switches" not in other, path
+
+
+@pytest.mark.parametrize(
+    ("role", "folder", "environment"),
+    [
+        *((r, POLICIES, SHADOW.name) for r in EVERY_ROLE),
+        *((r, PAPER_POLICIES, PAPER.name) for r in PAPER_REFUSING_ROLES),
+    ],
+)
+@pytest.mark.parametrize("component", ["supervisor", "execution", "forwarder"])
+def test_no_role_the_bootstrap_makes_flips_a_switch_and_two_read_them(
+    role, folder, environment, component
+) -> None:
+    """Only the owner, and the operator outside live once #481 gives it a principal, flip one."""
+    switch = _switch(environment, component)
+    for action in ("ssm:PutParameter", "ssm:DeleteParameter", "ssm:LabelParameterVersion"):
+        assert not allowed(role, action, switch, even_if_conditional=True, folder=folder), action
+    # The host reads a container's switch at each start under the VM's role, and the
+    # supervisor reads every one for its heartbeat. No other role reads one.
+    reads = allowed(role, "ssm:GetParameters", switch, folder=folder)
+    assert reads is (role in ("vm", "supervisor"))
+    # Neither reads another environment's switch, nor any other parameter by this grant.
+    other = PAPER.name if environment == SHADOW.name else SHADOW.name
+    assert not allowed(role, "ssm:GetParameters", _switch(other, component), folder=folder)

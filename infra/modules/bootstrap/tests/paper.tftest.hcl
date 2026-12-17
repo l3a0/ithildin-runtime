@@ -880,3 +880,15 @@ run "every_policy_fits_iams_size_limits_with_the_longest_bucket_names" {
     error_message = "Paper's VM change role's managed policy passes IAM's 6,144 characters."
   }
 }
+
+run "each_container_has_a_restart_switch_written_on" {
+  command = plan
+
+  assert {
+    condition = { for k, p in aws_ssm_parameter.restart : k => [p.name, p.type, p.value] } == {
+      for c in ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring", "forwarder"] :
+      c => ["/ithildin/paper/restart/${c}", "String", "on"]
+    }
+    error_message = "A container's restart switch is missing, named elsewhere, or not written on."
+  }
+}
