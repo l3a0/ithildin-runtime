@@ -571,7 +571,7 @@ def test_a_trading_and_a_halted_start_both_look_again_for_an_ended_vms_stage(
             looked.append("start")
             return ()
 
-        def ended(self, ended, pause) -> tuple[str, ...]:
+        def ended(self, ended, pause, passed) -> tuple[str, ...]:
             looked.append("ended")
             if looked.count("ended") == 2:
                 twice.set()
