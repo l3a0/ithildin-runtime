@@ -53,6 +53,18 @@ variable "data_bucket" {
   }
 }
 
+variable "log_groups" {
+  description = "The name of each log group the calling bootstrap makes, whose tags a plan of it reads. The module adds its own report's group. Empty on test, whose bootstrap makes no other."
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for g in var.log_groups : can(regex("^/[A-Za-z0-9/_-]+$", g))])
+    error_message = "Each log group is one whole name that starts with a slash, with no wildcard."
+  }
+}
+
 variable "alarm_topic_arn" {
   description = "The account's alarm topic, which both alarms email through. The caller's topic policy admits them with this module's topic_statement."
   type        = string

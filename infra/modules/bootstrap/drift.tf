@@ -34,6 +34,7 @@ module "drift" {
   state_bucket         = var.state_bucket
   state_keys           = local.state_keys
   data_bucket          = local.bucket_name
+  log_groups           = [local.host_log_group, local.image_log_group]
   alarm_topic_arn      = aws_sns_topic.alarms.arn
   push_destination_arn = var.push_destination_arn
   route_boundary_arn   = aws_iam_policy.route_boundary.arn

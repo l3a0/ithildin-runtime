@@ -159,7 +159,11 @@
       "Effect": "Allow",
       "Resource": [
         "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/shadow/drift",
-        "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/shadow/drift:*"
+        "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/shadow/drift:*",
+        "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/shadow/host",
+        "arn:aws:logs:us-east-1:000000000000:log-group:/ithildin/shadow/host:*",
+        "arn:aws:logs:us-east-1:000000000000:log-group:/aws/imagebuilder/ithildin-shadow-vm",
+        "arn:aws:logs:us-east-1:000000000000:log-group:/aws/imagebuilder/ithildin-shadow-vm:*"
       ],
       "Sid": "ReadItsLogGroup"
     },
