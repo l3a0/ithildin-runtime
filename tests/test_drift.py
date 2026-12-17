@@ -1093,7 +1093,7 @@ SETTINGS_OF = {
 
 # The data sources a plan reads with no grant. STS answers the caller's own identity to any
 # principal. Any other data source may make calls its resource does not, as `aws_sns_topic`
-# lists every topic to find one by name, so it fails here until its own calls are listed.
+# lists every topic to find one by name, so it fails here until this test reads its calls.
 READ_BY_ANYONE = {"aws_caller_identity"}
 
 # Each of these moves a resource off the ARN that KINDS gives it.
@@ -1143,17 +1143,21 @@ def _declared(folder: Path, given: Mapping[str, str]) -> list[Declared]:
     found = []
     for word, kind, label, body in blocks:
         assert word == "resource" or kind in READ_BY_ANYONE, (
-            f"data.{kind}.{label} is a data source this test does not know"
+            f"data.{kind}.{label} is a data source this test does not know. Add its type to "
+            "READ_BY_ANYONE only where it needs no grant, or teach _refused the calls it makes."
         )
         moved = [key for key in MOVES_THE_ARN if _set_at(body, key) is not None]
-        assert not moved, f"{kind}.{label} sets {moved}, which moves it off the ARN in KINDS"
+        assert not moved, f"{kind}.{label} sets {moved}, which may move it off the ARN in KINDS"
         if kind in SETTINGS_OF:
-            # `each.value.role` walks local.inline_policies, which holds the module's own roles.
+            # local.inline_policies holds the module's own roles, as its tofu tests pin.
             on, named_by, _ = SETTINGS_OF[kind]
             sits_on = _set_at(body, named_by) or ""
-            parent = re.fullmatch(rf"{on}\.(\w+)(?:\[[\w.]+\])?\.\w+", sits_on)
-            assert sits_on == "each.value.role" or (parent and (on, parent[1]) in labels), (
-                f"{kind}.{label} sits on {sits_on}, which is no {on} declared beside it"
+            parent = re.fullmatch(rf"{on}\.(\w+)(?:\[[\w.\"-]+\])?\.\w+", sits_on)
+            each = (sits_on, _set_at(body, "for_each"))
+            own = each == ("each.value.role", "local.inline_policies")
+            assert own or (parent and (on, parent[1]) in labels), (
+                f"{kind}.{label} sits on {sits_on}, which this test cannot read as an {on} "
+                "declared beside it"
             )
         named = KINDS[kind].named_by if kind in KINDS else None
         expression = _set_at(body, named) if named else None
@@ -1165,7 +1169,7 @@ def _declared(folder: Path, given: Mapping[str, str]) -> list[Declared]:
     for body in calls:
         source = re.fullmatch(r'"(\.\.?/[^"]+)"', _set_at(body, "source") or "")
         assert source, f"{folder} calls a module this test cannot follow"
-        assert "providers" not in body, f"{folder} gives a module another provider"
+        assert _set_at(body, "providers") is None, f"{folder} gives a module another provider"
         passed = {}
         for key in ("environment", "state_bucket"):
             if (expression := _set_at(body, key)) is not None:
