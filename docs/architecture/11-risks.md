@@ -57,6 +57,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [Where the host's files come from](07-deployment.md#where-the-hosts-files-come-from)
 - [What each option costs](07-deployment.md#what-each-option-costs), for why the host's files ship in the release's image
 - [When a session counts as open](07-deployment.md#when-a-session-counts-as-open)
+- [How often each kind of drill runs](07-deployment.md#how-often-each-kind-of-drill-runs)
 - [How long the bound is](07-deployment.md#how-long-the-bound-is)
 - [Which job holds which permission](07-deployment.md#which-job-holds-which-permission)
 - [How many VMs a refresh replaces at a time](07-deployment.md#how-many-vms-a-refresh-replaces-at-a-time)
