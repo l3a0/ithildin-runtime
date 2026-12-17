@@ -49,7 +49,13 @@ writes, so the timers, the restart caps and the mounts have one source.
    the handler pages once an hour while each read of its state gets the same
    answer. Each instance counts its own restarts, and a start whose count
    passes `EXECUTION_HALTED_PAST` comes up halted, as `runtime/restarts.py`
-   says, and still restarts.
+   says, and still restarts. Each container's start also reads its restart
+   switch through the host script's `restart-switch`. A capped container's
+   restart whose switch does not read `on` ends with `RESTART_REFUSED`, which its
+   unit does not restart, and execution's start hands the position in as
+   `ITHILDIN_RESTART_SWITCH`, so it comes up halted instead, as
+   docs/architecture/07-deployment.md's `#### What a container's restart switch
+   refuses` says.
 7. **The handlers.** Every unit and `docker.service` start
    `ithildin-alarm@<unit>.service` on each failure, a restarted one included,
    and each container's unit records why it stopped through its
@@ -57,7 +63,8 @@ writes, so the timers, the restart caps and the mounts have one source.
    The failure handler also counts a capped component's restarts across its
    instances, from `caps.toml`, which this module writes beside the units:
    each capped component's N, its class in `CLASSES`, its units, the exit
-   codes its unit does not restart, the environment's accounts, which a page
+   codes its unit does not restart other than 8, a restart its switch refused,
+   which reads as down, the environment's accounts, which a page
    names to pull, and where the run's halt is stored. It also holds execution's
    `EXECUTION_HALTED_PAST`, past which an execution instance's next start comes
    up halted, each instance counting its own, and the step at the broker's interface that an
@@ -145,9 +152,11 @@ __all__ = [
     "PROVISION_SCRIPT",
     "PROVISION_TIMEOUTS",
     "RESTARTS",
+    "RESTART_REFUSED",
     "STALE_AFTER",
     "STOP_TIMEOUTS",
     "STOP_WAITS",
+    "SWITCH_POSITIONS",
     "USERS",
     "container_mounts",
     "container_names",
@@ -292,8 +301,22 @@ def order_path(component: str) -> bool:
     return CLASSES.get(component) != "other"
 
 
-# The exit codes `runtime/entry.py`'s docstring says a restart would only repeat.
-_PREVENT = {"supervisor": "2 3 4 5 6", "worker": "2 6", "execution": "2 6", "forwarder": "2"}
+# The exit with which a capped container's restart ends where its restart switch does not read
+# on, so systemd restarts it no further and the failure handler reads the unit as down.
+RESTART_REFUSED = 8
+
+# The exit codes `runtime/entry.py`'s docstring says a restart would only repeat, and the
+# restart switch's refusal for every capped container. Execution's unit restarts on any exit.
+_PREVENT = {
+    "supervisor": f"2 3 4 5 6 {RESTART_REFUSED}",
+    "worker": f"2 6 {RESTART_REFUSED}",
+    "execution": "2 6",
+    "forwarder": f"2 {RESTART_REFUSED}",
+}
+
+# The positions the host script's `restart-switch` prints. Any other output, or none in time,
+# reads as `unread`.
+SWITCH_POSITIONS = ("on", "off", "absent", "unread")
 
 # How long systemd waits for a unit to stop. The supervisor's halts at its stop can each take
 # about 24 seconds with the store down, one per strategy and one for the run, so 10 minutes
@@ -675,6 +698,43 @@ def _start_time() -> list[str]:
     ]
 
 
+def _switch_read(command: str = "", bound: str = "/usr/bin/timeout 10") -> list[str]:
+    """Shell that reads `s`, the position of this container's restart switch.
+
+    `command` is the host script, the installed one by default, whichever layer the
+    unit is. The host script's `restart-switch` prints `on`, `off`, `absent` or `unread`, and
+    anything else, or nothing within `bound`, reads as `unread`. docs/design.md's
+    `#### Automatic restarts: the switch that turns healing off` says where the
+    switch lives and what each position does. Ten seconds keeps execution's read
+    inside its 90-second bound to serve the kill switch, with its 30-second delay.
+    """
+    limit = f"{bound} " if bound else ""
+    return [
+        f"s=$({limit}{command or _COMMAND} restart-switch %n 2>/dev/null);",
+        f'case "$s" in {"|".join(SWITCH_POSITIONS)}) ;; *) s=unread;; esac;',
+    ]
+
+
+def _restart_check() -> list[str]:
+    """Shell that ends a capped container's restart with 8 unless its restart switch reads on.
+
+    A start whose unit counts no restart is the morning's start or the owner's by
+    hand, and runs whatever the switch reads. Any other start, a count systemd
+    does not give included, runs only where the switch reads `on`. The line it
+    writes names the unit and the position, and the failure handler pages it. The
+    line holds no apostrophe, since the whole command sits inside single quotes.
+    """
+    said = (
+        "ithildin: the restart switch of %n reads $s, so it takes no restart. Turning the "
+        "switch on restarts nothing: the unit waits for the start of the next session, or for "
+        "the owner to restart it by hand on the VM"
+    )
+    return [
+        "c=$(/usr/bin/systemctl show -P NRestarts %n 2>/dev/null);",
+        f'case "$s:$c" in on:*|*:0) ;; *) echo "{said}" >&2; exit {RESTART_REFUSED};; esac;',
+    ]
+
+
 def _runner_facts() -> list[str]:
     """Shell that reads execution's runner facts, each emptied where it fails its pattern.
 
@@ -725,14 +785,20 @@ def _docker_run(place: Environment | None, box: _Container) -> str:
             "--env INVOCATION_ID",
             '--env "ITHILDIN_RESTARTS=$n"',
             '--env "ITHILDIN_STARTED=$t"',
+            '--env "ITHILDIN_RESTART_SWITCH=$s"',
         ]
         if box.runner
         else []
     )
+    command = _RELEASE_COMMAND if release else ""
+    # The VM layer's host script reads the switch in either layer, because it holds the signer
+    # the read needs on AWS, which the release's script, inside the package, may not load.
+    switch = _switch_read() + ([] if box.runner else _restart_check())
     words = [
         *(_start_time() if box.runner else []),
         *named,
-        *_digest_check(box.image_file, _RELEASE_COMMAND if release else ""),
+        *_digest_check(box.image_file, command),
+        *switch,
         *(_runner_facts() if box.runner else []),
         "exec",
         _DOCKER,
@@ -1359,7 +1425,7 @@ def _caps(place: Environment) -> str:
     switch on, and where the run's halt is stored: the bucket on AWS, or the
     folder an environment on one machine keeps in place of S3. Then, for each
     component with a cap, its N, its class, its units and the exit codes its unit
-    does not restart, which keep the outcome docs/what-a-person-runs.md's table
+    does not restart, other than 8, which keep the outcome docs/what-a-person-runs.md's table
     gives them and never count toward the cap. The cap and those codes are also
     in each unit, as its start limit and the codes it does not restart, from the
     same tables here, and the file states them again so the handler reads the
@@ -1394,7 +1460,7 @@ def _caps(place: Environment) -> str:
             units = [f"ithildin-{component}@{n}.service" for n in INSTANCES]
         else:
             units = [f"ithildin-{component}.service"]
-        keeps = _PREVENT.get(_kind(component), "") if component != "watchdog" else ""
+        keeps = _keeps(component) if component != "watchdog" else ""
         lines += [
             "",
             f"[{component}]",
@@ -1420,9 +1486,20 @@ def _release_tables(templated: set[str]) -> list[str]:
             f"cap = {cap}",
             f"order_path = {'true' if order_path(component) else 'false'}",
             f'unit = "{unit}"',
-            f"keeps = [{', '.join(_PREVENT[_kind(component)].split())}]",
+            f"keeps = [{', '.join(_keeps(component).split())}]",
         ]
     return lines
+
+
+def _keeps(component: str) -> str:
+    """The exits after which the failure handler reads `component`'s unit as neither down nor up.
+
+    These are the exits its unit does not restart, apart from the restart switch's
+    refusal: a refused unit is down, so a component the order path depends on that
+    no instance runs reaches its cap and halts the run.
+    """
+    codes = _PREVENT.get(_kind(component), "").split()
+    return " ".join(code for code in codes if code != str(RESTART_REFUSED))
 
 
 def _place_lines(place: Environment) -> list[str]:

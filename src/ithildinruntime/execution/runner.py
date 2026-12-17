@@ -95,7 +95,9 @@ class Runner:
     """The process that runs a send stage, as the host hands its container the facts.
 
     A fact the host did not hand in, or handed in malformed, is `None` or fails
-    its pattern, and `whole` is then false.
+    its pattern, and `whole` is then false. `restart_switch` is the position of
+    execution's restart switch the unit read at this start, which no claim
+    carries and `whole` does not judge: `runtime.restarts` reads it.
     """
 
     vm: str | None
@@ -103,6 +105,7 @@ class Runner:
     container: str | None
     invocation: str | None
     restart_count: int | None
+    restart_switch: str | None = None
 
     @property
     def missing(self) -> tuple[str, ...]:

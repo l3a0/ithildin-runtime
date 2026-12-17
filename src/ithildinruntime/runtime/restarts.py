@@ -27,6 +27,15 @@ before it builds anything that sends.
    restart on one boot in a session comes up halted. A start handed no
    container's name comes up halted too, since its count cannot be told from
    another instance's, and so does one handed no boot id.
+5. **It halts on its restart switch.** The unit reads execution's restart
+   switch at every start and hands its position in. A switch absent or
+   unread brings any start up halted, the morning's included, and a switch
+   off brings a restart up halted, a start counting at least one restart on
+   its boot. A start with no restart counted, the morning's or the owner's by
+   hand, trades with the switch off. A unit that hands no position in at all
+   was written before the switch, as on a VM whose units the owner has not yet
+   applied, so its start reads no switch. docs/design.md's `#### Automatic
+   restarts: the switch that turns healing off` gives the reasoning.
 
 Each instance's count and halt are its own. One halted instance leaves the other
 trading, so the run goes on, and the halt is never the run's.
@@ -139,6 +148,18 @@ def start_halt(runner: Runner, *, limit: int = EXECUTION_HALTED_PAST) -> str | N
     count = runner.restart_count
     if count is None:
         return "systemd handed it no count of its restarts"
+    switch = runner.restart_switch
+    if switch is not None and switch not in ("on", "off"):
+        if switch == "absent":
+            return "its restart switch is absent from the store"
+        return "its restart switch could not be read"
+    if switch == "off" and count > 0:
+        return (
+            f"its restart switch is off and it restarted {count} times on this boot in this "
+            "session. Turning the switch on restarts nothing, so it stays halted until the owner "
+            "restarts it by hand, until the next session's start, or until, with the switch on, "
+            "it crashes and restarts within its limit"
+        )
     if count > limit:
         return f"it restarted {count} times on this boot in this session, past its limit of {limit}"
     return None

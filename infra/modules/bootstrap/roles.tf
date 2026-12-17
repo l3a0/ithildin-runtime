@@ -437,6 +437,8 @@ locals {
         Resource  = ["*"]
         Condition = { StringEquals = { "cloudwatch:namespace" = "Ithildin/SessionReady" } }
       },
+      # Every container's restart switch, whose positions each heartbeat carries.
+      local.read_restart_switches,
     ]
     data = [
       local.list_the_bucket,
@@ -1288,6 +1290,8 @@ resource "aws_iam_role_policy" "vm" {
         Action   = ["ssm:GetParameter", "ssm:GetParameters"]
         Resource = ["arn:aws:ssm:us-east-1:${local.account_id}:parameter/ithildin/${local.environment}/heartbeat/*"]
       },
+      # The host reads a container's restart switch at each of its starts, restart.tf's.
+      local.read_restart_switches,
       {
         Sid      = "AssumeEachProcesssRole"
         Effect   = "Allow"

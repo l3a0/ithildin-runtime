@@ -1047,3 +1047,67 @@ def test_a_slow_start_stores_its_record_before_its_alarm(tmp_path, monkeypatch) 
         store(STARTED + timedelta(seconds=61))
     # The alarm failed after the record was stored, so the measurement is kept.
     assert _start_record(worker).serving_at == STARTED + timedelta(seconds=61)
+
+
+# The restart switch, #651
+
+
+def switched(count: int | None, switch: str | None) -> Runner:
+    return Runner(RUNNER_VM, BOOT, FIRST, "a" * 32, count, switch)
+
+
+@pytest.mark.parametrize("count", [0, 1, EXECUTION_HALTED_PAST])
+def test_a_start_with_its_switch_on_trades_up_to_its_limit(count: int) -> None:
+    assert halt(switched(count, "on")) is None
+
+
+def test_a_switch_on_still_halts_past_the_limit() -> None:
+    reason = halt(switched(EXECUTION_HALTED_PAST + 1, "on"))
+    assert reason == "it restarted 4 times on this boot in this session, past its limit of 3"
+
+
+def test_a_restart_with_its_switch_off_comes_up_halted() -> None:
+    """A restart is any start counting one restart or more on its boot."""
+    for count in (1, 2, EXECUTION_HALTED_PAST + 1):
+        reason = halt(switched(count, "off"))
+        assert reason is not None and reason.startswith(
+            f"its restart switch is off and it restarted {count} times on this boot"
+        ), count
+        assert "Turning the switch on restarts nothing" in reason
+        assert "until the next session's start" in reason
+
+
+def test_the_mornings_start_and_the_owners_by_hand_trade_with_the_switch_off() -> None:
+    """A start counting no restart is a start, not a restart, whatever the switch."""
+    assert halt(switched(0, "off")) is None
+
+
+@pytest.mark.parametrize(
+    ("switch", "said"),
+    [
+        ("absent", "its restart switch is absent from the store"),
+        ("unread", "its restart switch could not be read"),
+        ("", "its restart switch could not be read"),
+        ("ON", "its restart switch could not be read"),
+    ],
+)
+@pytest.mark.parametrize("count", [0, 1])
+def test_a_switch_absent_or_unread_halts_any_start(switch: str, said: str, count: int) -> None:
+    assert halt(switched(count, switch)) == said
+
+
+def test_a_unit_that_hands_no_switch_in_reads_none() -> None:
+    """A unit written before the switch, on a VM the owner has not applied, hands none in."""
+    for count in range(EXECUTION_HALTED_PAST + 1):
+        assert halt(switched(count, None)) is None
+
+
+def test_the_settings_hand_the_units_position_to_the_runner() -> None:
+    from ithildinruntime.runtime import settings
+
+    assert settings.SWITCH_VARIABLE == "ITHILDIN_RESTART_SWITCH"
+    facts = settings._runner_facts({"ITHILDIN_RESTART_SWITCH": "off", "ITHILDIN_RESTARTS": "2"})
+    assert facts["switch"] == "off"
+    # An empty position is one the unit handed in, so it reads as unread, never as none.
+    assert settings._runner_facts({"ITHILDIN_RESTART_SWITCH": ""})["switch"] == ""
+    assert settings._runner_facts({})["switch"] is None

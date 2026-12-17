@@ -89,6 +89,7 @@ from ithildinruntime.core import (
     off_switch_key,
     open_firings,
     read_body,
+    read_heartbeat,
     read_kill_switch,
     read_result_key,
     read_start,
@@ -1095,6 +1096,7 @@ def _beats(read: _Reader, account: Account, now: datetime) -> None:
             beat = _supervisor_beat(read, key, what)
             if beat is not None:
                 read.say(f"{what}: {_when(beat.at, now)}, from {beat.writer}")
+                read.say(f"{what}: restart switches {_switches(beat)}")
             continue
         body = _ping(read, key, what)
         if body is not None:
@@ -1104,13 +1106,21 @@ def _beats(read: _Reader, account: Account, now: datetime) -> None:
             read.say(f"{what}: {when}, from {body.get('writer')}, {withheld}")
 
 
+def _switches(beat: Heartbeat) -> str:
+    """The restart switches' positions a beat carries, or why it carries none."""
+    if beat.restarts is None:
+        return "not read in this beat"
+    off = [f"{p.component} {p.position}" for p in beat.restarts if p.position != "on"]
+    return f"all on ({len(beat.restarts)})" if not off else "on but for " + ", ".join(off)
+
+
 def _supervisor_beat(read: _Reader, key: str, what: str) -> Heartbeat | None:
     """The supervisor's heartbeat at `key`, or `None` where it could not be read."""
     data = read.get(key, what)
     if not isinstance(data, bytes):
         return None
     try:
-        return decode(data, Heartbeat)
+        return read_heartbeat(data)
     except CodecError as error:
         read.failed(what, error)
         return None
