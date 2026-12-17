@@ -162,7 +162,7 @@ def test_a_halted_page_with_no_count_says_its_takeover_reaches_nothing_and_names
             "Once the send of each decision already due has ended, the broker shows no leg "
             "resting unhedged and no other VM still runs the session, clear" in page
         )
-        assert "drill. A send has ended once its result is stored, or once no running" in page
+        assert "drill. Each has ended once `ithildin status`'s `stage execution/send` line" in page
     assert "clear the entry, for each account pulled, with `" in unnamed
     assert "for each account pulled" not in words
 

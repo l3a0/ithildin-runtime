@@ -449,9 +449,9 @@ STEP = (
     "resting unhedged, clear the entry with "
     f"`ithildin switch clear --account {ACCOUNT} --name claim-wait --reason <why>`, which on "
     "paper waits until the owner has read a passing record of the `named-pulls` drill. "
-    "A send has ended once its result is stored, or once no "
-    "running instance can still make it. `ithildin status` names only the newest result stored, "
-    "so compare its decision's time with the newest decision due"
+    "Each has ended once `ithildin status`'s `stage "
+    "execution/send` line names the newest decision due, or once no running instance can still "
+    "make a send"
 )
 
 

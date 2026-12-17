@@ -11,6 +11,7 @@ made up, on one VM and one boot, and every figure is made up too.
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from collections.abc import Callable
@@ -46,7 +47,13 @@ from ithildinruntime.core import (
     order_id,
     result_key,
 )
-from ithildinruntime.core.broker_step import LATER_PARTNER, LEFT_ENTRY, NO_SITE, later_partner
+from ithildinruntime.core.broker_step import (
+    LATER_PARTNER,
+    LEFT_ENTRY,
+    NO_SITE,
+    SEND_ENDS,
+    later_partner,
+)
 from ithildinruntime.execution.alarms import TAKEN_OVER, TAKEOVER_WAIT_LONG
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults, OrderFault, ReadFault
 from ithildinruntime.execution.lease import LeaseHeld
@@ -55,6 +62,7 @@ from ithildinruntime.execution.runner import claim_of
 from ithildinruntime.execution.send import POLL, REPEAT, WAITED_LONG, passed_step
 from ithildinruntime.execution.start import AGAIN_FOR, StartSettle
 from ithildinruntime.execution.switch import KillSwitch
+from ithildinruntime.runtime.ithildin.reads import _run
 from tests.support.recover_world import HASHES, Polls
 from tests.support.send_world import CHAN, ONE, RESTARTED, TWO, SendWorld, lapsing
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
@@ -1390,6 +1398,29 @@ CLEARED = (
     "Clear that entry only once the send of each decision already due has ended and no leg rests "
     "unhedged, with "
 )
+
+
+def test_the_line_that_shows_a_sends_end_is_the_one_status_prints_for_it() -> None:
+    """The stages before a send store that decision's results while its send still runs."""
+    made = world()
+    made.send_stage()
+    later = close_of(after(FULL))
+    made.ready(later, PAIR)
+    said: list[str] = []
+    read = SimpleNamespace(
+        _results={}, say=said.append, get=lambda k, _: made.store.blobs[k], stored=lambda *_: None
+    )
+    account = SimpleNamespace(deployment=DEPLOYMENT, name=ACCOUNT)
+    keys = [k for k in made.store.blobs if k.startswith("runs/")]
+    run = result_key(DEPLOYMENT, made.run, later, SEND_STAGE).split("/")[2]
+    for each in sorted({made.run, run, *(k.split("/")[2] for k in keys)}):
+        of_run = [k for k in keys if k.split("/")[2] == each]
+        _run(read, account, each, of_run, made.clock.at)  # type: ignore[arg-type]
+    (named,) = re.findall("`(stage [^`]+)`", SEND_ENDS)
+    newest = f"decision {later:%Y%m%dT%H%M%SZ}"
+    assert any(newest in line for line in said)
+    assert any(named in line for line in said)
+    assert not any(named in line and newest in line for line in said)
 
 
 def test_a_switch_that_cannot_be_read_has_a_person_pull_it_before_any_cancel(

@@ -1934,8 +1934,8 @@ def test_a_machine_changed_mid_session_pages_and_holds_nothing(world: World) -> 
         "finished, sending no new order, once the host's list of ended VMs names the old VM. "
         "Until then each later decision waits behind that stage, and a strategy that is held "
         "sends nothing until its hold is cleared. After a reboot of the same VM, this boot takes "
-        "over a stage the old boot claimed. Where every instance of execution came up halted, a "
-        "page gives the step for what that stage left",
+        "over a stage the old boot claimed. Where every instance on a replaced VM came up "
+        "halted, a page gives the step for what the old VM's stage left",
         "The long-wait page, execution.claim-wait-long, gives the kill switch's pull for a leg "
         "that may rest unhedged",
         "Confirm each position and working order at the broker's site",

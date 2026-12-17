@@ -174,11 +174,12 @@ LEFT_ENTRY = "left-order"
 # reads the switch before each order, so one still running goes on once the switch is clear, and
 # sends the next leg of a pair whose first leg the pull cancelled.
 SENDS_ENDED = "the send of each decision already due has ended"
-# How a person tells that, which `ithildin status` alone does not show.
+# How a person tells that. Status prints a line for each stage, and the stages before the send
+# store a decision's results while its send still runs, so the words name the one line to read.
+# Each send waits for the one before it, so the newest decision's result covers the earlier ones.
 SEND_ENDS = (
-    "A send has ended once its result is stored, or once no running instance can still make it. "
-    "`ithildin status` names only the newest result stored, so compare its decision's time with "
-    "the newest decision due"
+    "Each has ended once `ithildin status`'s `stage execution/send` line names the newest "
+    "decision due, or once no running instance can still make a send"
 )
 
 
