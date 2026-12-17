@@ -1,7 +1,8 @@
 # What the module builds from a queues list and a rules list, and what it refuses: a
 # rule whose reader has no queue, a queue no rule feeds, a rule name EventBridge would
 # refuse, a pattern for a kind no route hears, another source or another bucket, and
-# two entries that would make one resource. Each run
+# two entries that would make one resource. Its first reader is execution, whose queue carries
+# a kill switch's event. Each run
 # that expects a refusal passes inputs that break that one check alone.
 
 mock_provider "aws" {
@@ -20,24 +21,24 @@ mock_provider "aws" {
 }
 
 override_resource {
-  target = aws_sqs_queue.this["book"]
+  target = aws_sqs_queue.this["execution"]
   values = {
-    arn = "arn:aws:sqs:us-east-1:000000000000:example-book"
-    id  = "https://sqs.us-east-1.amazonaws.com/000000000000/example-book"
+    arn = "arn:aws:sqs:us-east-1:000000000000:example-execution"
+    id  = "https://sqs.us-east-1.amazonaws.com/000000000000/example-execution"
   }
 }
 
 override_resource {
-  target = aws_cloudwatch_event_rule.this["book-000000000001"]
+  target = aws_cloudwatch_event_rule.this["execution-000000000001"]
   values = {
-    arn = "arn:aws:events:us-east-1:000000000000:rule/example-book-000000000001"
+    arn = "arn:aws:events:us-east-1:000000000000:rule/example-execution-000000000001"
   }
 }
 
 override_resource {
-  target = aws_cloudwatch_event_rule.this["book-000000000002"]
+  target = aws_cloudwatch_event_rule.this["execution-000000000002"]
   values = {
-    arn = "arn:aws:events:us-east-1:000000000000:rule/example-book-000000000002"
+    arn = "arn:aws:events:us-east-1:000000000000:rule/example-execution-000000000002"
   }
 }
 
@@ -47,12 +48,12 @@ variables {
   message_retention_seconds     = 3600
   dead_letter_retention_seconds = 3600
   queues = [
-    { reader = "book", visibility_timeout_seconds = 30, max_receive_count = 3 },
+    { reader = "execution", visibility_timeout_seconds = 30, max_receive_count = 3 },
     { reader = "smoke", visibility_timeout_seconds = 30, max_receive_count = 3 },
   ]
   rules = [
-    { name = "book-000000000002", reader = "book", pattern = { source = ["aws.s3"], "detail-type" = ["Object Deleted"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/b.json" }] } } } },
-    { name = "book-000000000001", reader = "book", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/a.json" }] } } } },
+    { name = "execution-000000000002", reader = "execution", pattern = { source = ["aws.s3"], "detail-type" = ["Object Deleted"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/b.json" }] } } } },
+    { name = "execution-000000000001", reader = "execution", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/a.json" }] } } } },
     { name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/s.json" }] } } } },
   ]
 }
@@ -61,21 +62,26 @@ run "a_reader_with_several_rules_gets_one_queue_that_admits_each_of_them" {
   command = plan
 
   assert {
-    condition     = keys(output.queues) == ["book", "smoke"]
+    condition     = keys(output.queues) == ["execution", "smoke"]
     error_message = "The module did not make one queue per entry of queues."
   }
 
   assert {
-    condition     = keys(output.rules) == ["book-000000000001", "book-000000000002", "smoke-000000000000"]
+    condition     = keys(output.rules) == ["execution-000000000001", "execution-000000000002", "smoke-000000000000"]
     error_message = "The module did not make one rule per entry of rules."
   }
 
   assert {
-    condition = output.queue_settings["book"].queue_policy.Statement[0].Condition.ArnEquals["aws:SourceArn"] == [
-      "arn:aws:events:us-east-1:000000000000:rule/example-book-000000000001",
-      "arn:aws:events:us-east-1:000000000000:rule/example-book-000000000002",
+    condition = output.queue_settings["execution"].queue_policy.Statement[0].Condition.ArnEquals["aws:SourceArn"] == [
+      "arn:aws:events:us-east-1:000000000000:rule/example-execution-000000000001",
+      "arn:aws:events:us-east-1:000000000000:rule/example-execution-000000000002",
     ]
-    error_message = "The book queue's policy does not admit exactly book's two rules."
+    error_message = "The execution queue's policy does not admit exactly execution's two rules."
+  }
+
+  assert {
+    condition     = output.queue_settings["execution"].queue_policy.Statement[0].Resource == "arn:aws:sqs:us-east-1:000000000000:example-execution"
+    error_message = "The execution queue's policy names another queue."
   }
 
   # A policy that denied would keep every event out of the queue, and one that let in another
@@ -92,15 +98,15 @@ run "a_reader_with_several_rules_gets_one_queue_that_admits_each_of_them" {
 
   assert {
     condition = (
-      output.rules["book-000000000001"].target == "arn:aws:sqs:us-east-1:000000000000:example-book"
-      && output.rules["book-000000000002"].target == "arn:aws:sqs:us-east-1:000000000000:example-book"
+      output.rules["execution-000000000001"].target == "arn:aws:sqs:us-east-1:000000000000:example-execution"
+      && output.rules["execution-000000000002"].target == "arn:aws:sqs:us-east-1:000000000000:example-execution"
       && output.rules["smoke-000000000000"].target == "arn:aws:sqs:us-east-1:000000000000:mock"
     )
     error_message = "A rule is not aimed at its own reader's queue."
   }
 
   assert {
-    condition = jsonencode(output.rules["book-000000000002"].event_pattern) == jsonencode({
+    condition = jsonencode(output.rules["execution-000000000002"].event_pattern) == jsonencode({
       source        = ["aws.s3"]
       "detail-type" = ["Object Deleted"]
       detail        = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/b.json" }] } }
@@ -109,7 +115,7 @@ run "a_reader_with_several_rules_gets_one_queue_that_admits_each_of_them" {
   }
 
   assert {
-    condition     = output.rules["book-000000000001"].name == "example-book-000000000001"
+    condition     = output.rules["execution-000000000001"].name == "example-execution-000000000001"
     error_message = "A rule is not named the prefix, a hyphen and its entry's name."
   }
 }

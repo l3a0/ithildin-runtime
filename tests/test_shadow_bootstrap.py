@@ -312,16 +312,6 @@ ROWS = [
             keys.account_halt_key(OTHER_ACCOUNT, "execution", "loss", AT, 1),
         )
     ],
-    # No apply after a merge changes what a role a worker, the VM or the apply runs as may do,
-    # or who may act as it, so no merge drops a grant or hands one out.
-    *[
-        ("apply", action, f"arn:aws:iam::000000000000:role/ithildin-shadow-{name}", False)
-        for action in ("iam:PutRolePolicy", "iam:UpdateAssumeRolePolicy")
-        for name in (
-            *("data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring"),
-            *("supervisor", "vm", "apply", "deploy", "drift"),
-        )
-    ],
     # The account's lease is execution's, and the plans' leases nobody's here.
     ("execution", "s3:PutObject", obj(keys.account_lease_key(ACCOUNT)), True),
     ("execution", "s3:PutObject", obj(keys.plan_lease_key(DEPLOYMENT, RUN)), False),
@@ -433,12 +423,13 @@ ROWS = [
     ],
     # Each worker receives from its own queue alone.
     *[(w, "sqs:ReceiveMessage", queue(w), True) for w in WORKERS],
-    (
-        "alpha",
-        "sqs:ReceiveMessage",
-        queue("risk"),
-        False,
-    ),
+    *[
+        (w, action, queue(other), False)
+        for w in WORKERS
+        for other in WORKERS
+        if other != w
+        for action in ("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility")
+    ],
     *[
         (
             role,
@@ -1120,6 +1111,59 @@ def test_every_role_refuses_every_way_into_the_vm(role, folder, action):
         if _refuses(s, action, f"arn:aws:ec2:{REGION_ACCOUNT}:instance/i-1")
     ]
     assert refused, f"{role} carries no refusal of {action}"
+
+
+def _changes_iam(action: str) -> bool:
+    """Whether an Allow's action can reach an IAM call that is no read, a wildcard's included."""
+    service, _, verb = action.lower().partition(":")
+    if not _matches([service], "iam"):
+        return False
+    return not re.match(r"(get|list)", verb)
+
+
+@pytest.mark.parametrize(
+    ("environment", "role", "folder"),
+    [("shadow", "apply", POLICIES), ("paper", "apply", PAPER_POLICIES)]
+    + [("paper", "vm-change", PAPER_POLICIES)],
+)
+def test_an_apply_jobs_role_changes_no_role_but_the_session_ready_checks_two(
+    environment, role, folder
+) -> None:
+    """No merge drops a grant a cancel needs, or hands one out: every IAM write is listed here."""
+    iam = "arn:aws:iam::000000000000"
+    name = f"{iam}:role/ithildin-{environment}"
+    due, route = (f"{name}-session-ready-{environment}-{part}" for part in ("due", "route"))
+
+    def bound(part: str) -> dict:
+        policy = f"{iam}:policy/ithildin-{environment}-session-ready-{part}-boundary"
+        return {"StringEquals": {"iam:PermissionsBoundary": policy}}
+
+    def passed(service: str) -> dict:
+        return {"StringEquals": {"iam:PassedToService": f"{service}.amazonaws.com"}}
+
+    session_ready = [
+        (["iam:CreateRole", "iam:PutRolePolicy"], [due], bound("schedule")),
+        (["iam:CreateRole", "iam:PutRolePolicy"], [route], bound("route")),
+        (["iam:UpdateAssumeRolePolicy"], [due, route], None),
+        (["iam:PassRole"], [due], passed("scheduler")),
+        (["iam:PassRole"], [route], passed("events")),
+    ]
+    vm = [(["iam:PassRole"], [f"{name}-image", f"{name}-vm"], passed("ec2"))]
+    expected = {
+        ("shadow", "apply"): [*session_ready, *vm],
+        ("paper", "apply"): session_ready,
+        ("paper", "vm-change"): vm,
+    }[environment, role]
+
+    allows = [s for s in _policy(role, folder) if s["Effect"] == "Allow"]
+    # An Allow of every action or resource but some would grant what no list here shows.
+    assert not [s for s in allows if "NotAction" in s or "NotResource" in s]
+    found = [
+        (writes, sorted(_listed(s["Resource"])), s.get("Condition"))
+        for s in allows
+        if (writes := sorted(a for a in _listed(s["Action"]) if _changes_iam(a)))
+    ]
+    assert sorted(found, key=repr) == sorted(expected, key=repr)
 
 
 def test_the_policy_files_are_every_role_the_bootstrap_makes() -> None:

@@ -154,7 +154,7 @@ run "each_rule_carries_its_entry_s_pattern_on_shadow_s_bucket" {
 
   # Each queue admits each of its own reader's rules and says nothing more, whichever the
   # reader. Every rule's ARN here is the mock's, so the list's length says how many it admits.
-  # infra/test's own test holds the resource and the ARNs themselves.
+  # infra/modules/routes/tests/routes.tftest.hcl holds the resource and the ARNs themselves.
   assert {
     condition = alltrue([for reader, q in module.routes.queue_settings :
       jsonencode(q.queue_policy.Statement) == jsonencode([{
