@@ -106,6 +106,7 @@ from ithildinruntime.core import (
     Broker,
     Clock,
     Halt,
+    OrderIntent,
     OrderState,
     Outage,
     StageKind,
@@ -120,13 +121,13 @@ from ithildinruntime.core import (
     start_lookup_key,
 )
 from ithildinruntime.core.budget import reserving
-from ithildinruntime.journal import NOT_SENT, RowCancel
+from ithildinruntime.journal import NOT_SENT, RowCancel, View
 
 from .account import Account, broker_at
 from .alarms import NOT_SETTLED
 from .order_path import unhedged_legs
 from .runner import Runner, ended_vms, gone, read_claim
-from .send import take_over
+from .send import passed_step, take_over
 from .sync import keep_at
 
 __all__ = ["ENDED_EVERY", "FORMAT", "StartSettle"]
@@ -417,16 +418,11 @@ class StartSettle:
             later = self._later(at)
             if elsewhere and later is not None and self._clock.now() >= later:
                 try:
-                    left = self._left(at, runner, sent=True)
+                    left = self._plan_left(at, runner)
+                    step = "" if left is None else passed_step(self._account, left[0], at, _quiet)
                 except Halt:
                     continue
-                if left:
-                    step = self._account.site(
-                        "Once the send of each decision already due has ended, look each order "
-                        "of the earlier decision up in the broker's console, and cancel there "
-                        "one still open, unless an order of that or a later decision for its "
-                        "partner is open or fully filled with no cancel pending"
-                    )
+                if step:
                     passed(
                         at,
                         f"the send stage at {at.isoformat()}, whose VM has ended, left an order "
@@ -473,29 +469,33 @@ class StartSettle:
         except Halt:
             return True
 
-    def _left(self, at: datetime, runner: Runner, sent: bool = False) -> bool:
-        """Whether the send stage at `at` holds a result and a gone runner's plan to settle.
+    def _left(self, at: datetime, runner: Runner) -> bool:
+        """Whether the send stage at `at` holds a result and a gone runner's plan to settle."""
+        left = self._plan_left(at, runner)
+        if left is None:
+            return False
+        view, plan = left
+        for order in plan:
+            found = view.orders.get(order.client_order_id)
+            if found is None or found.state in (*NOT_SENT, *_LOOKED_UP):
+                return True
+        return bool(unhedged_legs(view, plan))
 
-        `sent` counts only what may be at the broker, so an order never sent leaves nothing.
-        """
+    def _plan_left(
+        self, at: datetime, runner: Runner
+    ) -> tuple[View, tuple[OrderIntent, ...]] | None:
+        """The journal and the plan at `at`, where its send stage has a result and a gone runner."""
         storage, deployment, run = self._storage, self._deployment, self._run_name
         if storage.read_result(result_key(deployment, run, at, SEND_STAGE), at) is None:
             # The send handler's to take over, which the loop still hands out.
-            return False
+            return None
         data = storage.find_blob(claim_key(deployment, run, at))
         if data is None or not gone(read_claim(data), runner, self._stops, self._ended_file):
-            return False
+            return None
         view = self._account.view(_quiet)
         seq = view.decided.get(at)
         plan = () if seq is None else view.decisions[seq].orders
-        for order in plan:
-            found = view.orders.get(order.client_order_id)
-            if found is None or found.state in NOT_SENT:
-                if not sent:
-                    return True
-            elif found.state in _LOOKED_UP:
-                return True
-        return bool(unhedged_legs(view, plan))
+        return view, plan
 
     def _take(
         self,

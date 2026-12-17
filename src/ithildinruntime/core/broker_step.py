@@ -14,7 +14,9 @@ finds a cancel with no answer and the account's kill switch pulled, or cannot
 read the switch, its reason says to cancel every order still open, since the
 switch cancels legs of a whole pair on purpose, and that step wins. The kill
 switch's own alarm on a cancel left pending past its deadline gives that same
-step, from `pulled_step`.
+step, from `pulled_step`. A takeover's page also has a person look for a later
+decision's order for a leg's partner first, as `LATER_PARTNER` says, and the
+supervisor's does not.
 
 The rule states what to check on the broker's site rather than what the
 platform last read, since the site is what a person checks and the journal may
@@ -153,13 +155,14 @@ def pull_named(entry: str) -> str:
 
 
 # What a page on a pair a takeover left says before the pair's own rule. A later decision may have
-# sent a partner for the leg since, or may before the page is read, and no later page replaces it.
+# sent a partner for the leg since, or may before the page is read, and a later page is not certain.
 # It asks what stands at the broker, since a partner that was sent and then rejected hedges nothing.
 LATER_PARTNER = (
-    "A later decision's plan may count on a leg named here. So before cancelling one, once the "
-    "send of each decision already due has ended, look on the broker's site for a later decision's "
-    "order for its partner, and leave the leg where one is open or fully filled with no cancel "
-    "pending. "
+    "A later decision, where the session has one, may count on a leg named here. So before "
+    "cancelling one, once the send of each decision already due has ended, look on the broker's "
+    "site for a later decision's order for its partner, and leave the leg where one is open or "
+    "fully filled with no cancel pending. Where such a send has not ended as the cancel cutoff "
+    "nears, pull the account's kill switch, which cancels every open order. "
 )
 
 

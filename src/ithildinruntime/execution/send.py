@@ -1768,6 +1768,75 @@ def take_over[R](
                 raise Stopped(stop) from None
 
 
+def _left_step(
+    account: Account,
+    plan: tuple[OrderIntent, ...],
+    view: View | None,
+    at: datetime,
+    strategy: str,
+    tried: tuple[str, ...],
+    switch: Callable[[], str | None],
+) -> str:
+    """A person's step for what a takeover left of `strategy`'s orders, or nothing.
+
+    Under a pulled kill switch, or one that cannot be read, a leg whose cancel
+    has no answer gets the switch's own step, whoever sent the cancel, as the
+    supervisor's page for a late cancel gives it, since the switch cancels legs
+    of a whole pair on purpose. That step cancels every order still open, so no
+    later decision's leg is spared. The unread journal's page on a lone order
+    asks for a lookup alone, and it has no partner.
+    """
+    if view is None:
+        step = _unread_step(plan, at, strategy, tried)
+    else:
+        step = _step(plan, view, at, strategy, tried)
+    if not step:
+        return ""
+    unanswered = _unanswered(plan, view, strategy, tried)
+    state = switch() if unanswered else None
+    if state is not None:
+        return _pulled(unanswered, state, at, account)
+    pair = sum(order.strategy == strategy for order in plan) > 1
+    return account.site(f"{LATER_PARTNER}{step}" if pair else step)
+
+
+def passed_step(account: Account, view: View, at: datetime, report: Callable[[], None]) -> str:
+    """A person's step for each strategy a gone VM's stage at `at` left, once no look takes it over.
+
+    It is the step the takeover's own page gives, from the journal as it now
+    stands, so the two never tell a person two things about one pair. An order
+    of a strategy with no partner gets a lookup where it is in doubt or its
+    cancel has no answer, since the plan meant it to rest alone.
+    """
+    seq = view.decided.get(at)
+    plan = () if seq is None else view.decisions[seq].orders
+    read: list[str | None] = []
+
+    def switch() -> str | None:
+        if not read:
+            read.append(account.switched(report))
+        return read[0]
+
+    steps = []
+    for strategy in sorted({order.strategy for order in plan}):
+        legs = [order for order in plan if order.strategy == strategy]
+        if len(legs) > 1:
+            steps.append(_left_step(account, plan, view, at, strategy, (), switch))
+            continue
+        (one,) = legs
+        found = view.orders.get(one.client_order_id)
+        if found is None or found.state not in (OrderState.CANCEL_SENT, *DOUBTFUL):
+            continue
+        unanswered = _unanswered(plan, view, strategy, ())
+        state = switch() if unanswered else None
+        if state is not None:
+            steps.append(_pulled(unanswered, state, at, account))
+        else:
+            look = f"On the broker's site, look up {_what(one, _shown(view, one))}"
+            steps.append(account.site(f"{look}, since where it stands is not known"))
+    return ". ".join(dict.fromkeys(step for step in steps if step))
+
+
 def _took_over(
     account: Account,
     took: TakenOver,
@@ -1821,27 +1890,10 @@ def _took_over(
         )
         added = account.alarm(alarm, report) or added
     for strategy in sorted({order.strategy for order in plan}):
-        if view is None:
-            step = _unread_step(plan, at, strategy, took.tried)
-        else:
-            step = _step(plan, view, at, strategy, took.tried)
         cancelled = [
             o for o in plan if o.strategy == strategy and o.client_order_id in took.cancelled
         ]
-        unanswered = _unanswered(plan, view, strategy, took.tried) if step else []
-        state = switch() if unanswered else None
-        if step:
-            # Under a pulled kill switch, or one that cannot be read, a leg whose cancel has no
-            # answer gets the switch's own step, whoever sent the cancel, as the supervisor's page
-            # for a late cancel gives it, since the switch cancels legs of a whole pair on purpose.
-            # That step cancels every order still open, so no later decision's leg is spared. The
-            # unread journal's page on a lone order asks for a lookup alone, and it has no partner.
-            pair = sum(order.strategy == strategy for order in plan) > 1
-            said = (
-                account.site(f"{LATER_PARTNER}{step}" if pair else step)
-                if state is None
-                else _pulled(unanswered, state, at, account)
-            )
+        if said := _left_step(account, plan, view, at, strategy, took.tried, switch):
             alarm = TAKEN_OVER(
                 f"{said}. After the takeover of {key}, whose runner is "
                 f"gone, {strategy}'s legs stand so: {standing}",

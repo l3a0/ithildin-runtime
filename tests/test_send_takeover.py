@@ -52,7 +52,7 @@ from ithildinruntime.execution.brokers.faults import CancelFault, Faults, OrderF
 from ithildinruntime.execution.lease import LeaseHeld
 from ithildinruntime.execution.order_path import LOOKUPS_FOR, OrderPath
 from ithildinruntime.execution.runner import claim_of
-from ithildinruntime.execution.send import POLL, REPEAT, WAITED_LONG
+from ithildinruntime.execution.send import POLL, REPEAT, WAITED_LONG, passed_step
 from ithildinruntime.execution.start import AGAIN_FOR, StartSettle
 from ithildinruntime.execution.switch import KillSwitch
 from tests.support.recover_world import HASHES, Polls
@@ -221,6 +221,27 @@ def test_a_leg_whose_cancel_is_unanswered_leaves_its_accepted_partner_lone(
     assert f"{TAKEN_OVER.cause}:{key}#{CHAN}:{ACCOUNT}" in taken(made)
 
 
+def _kill(made: SendWorld, says: str) -> None:
+    """Pull the kill switch, with each cancel its pass sends left unanswered."""
+    made.store.put(kill_switch_key(ACCOUNT), b'{"pulled": "drill"}')
+    pulled = KillSwitch(
+        made.account,
+        lambda at: made.broker(),
+        made.store,  # type: ignore[arg-type]
+        made.storage(),
+        made.clock,  # type: ignore[arg-type]
+        decisions=(made.at,),
+        deployment=DEPLOYMENT,
+        run=made.run,
+        release=made.release,
+        config_hashes=dict(made.hashes),
+        closed=False,
+    )
+    # The pass pages its own late cancels with the switch's step, and ends its run unfinished.
+    with pytest.raises((Halt, Overdue), match=says):
+        pulled(lambda: None)
+
+
 @pytest.mark.parametrize(
     "switch",
     [
@@ -243,23 +264,7 @@ def test_a_pair_the_kill_switch_left_unanswered_pages_the_switchs_own_step(switc
     # The kill switch is pulled, and its cancels land with every answer and lookup lost.
     lost = dict.fromkeys((first, second), CancelFault.LOSE_CONFIRMATION)
     made.faults = replace(made.faults, cancels=lost)
-    made.store.put(kill_switch_key(ACCOUNT), b'{"pulled": "drill"}')
-    pulled = KillSwitch(
-        made.account,
-        lambda at: made.broker(),
-        made.store,  # type: ignore[arg-type]
-        made.storage(),
-        made.clock,  # type: ignore[arg-type]
-        decisions=(made.at,),
-        deployment=DEPLOYMENT,
-        run=made.run,
-        release=made.release,
-        config_hashes=dict(made.hashes),
-        closed=False,
-    )
-    # The pass pages its own late cancels with the switch's step, and ends its run unfinished.
-    with pytest.raises(Overdue, match="The account's kill switch is pulled"):
-        pulled(lambda: None)
+    _kill(made, "The account's kill switch is pulled")
     assert made.states() == {first: "CancelSent", second: "CancelSent"}
     if switch == "unreadable":
         made.store.refuse(("head", kill_switch_key(ACCOUNT)))
@@ -294,7 +299,7 @@ def test_a_pair_the_kill_switch_left_unanswered_pages_the_switchs_own_step(switc
     assert bool(down) == switch.endswith("journal down")
     if switch == "cleared, on shadow":
         # Shadow has no site to act at, so the pair's rule gives way to saying so.
-        assert NO_SITE[0].upper() + NO_SITE[1:] in page and "kill switch" not in page
+        assert NO_SITE[0].upper() + NO_SITE[1:] in page and "kill switch is pulled" not in page
         assert LATER_PARTNER not in page
     elif switch.startswith("cleared"):
         assert every not in page and "leave the rest to fill" in page
@@ -344,7 +349,7 @@ def test_a_failed_lookup_still_cancels_the_lone_leg_and_pages_the_order_in_doubt
     ]
     # Every cancel was answered, so even under a pulled kill switch the pair gets the pair's rule.
     page = made.alarms.alarms[-1].reason
-    assert "every other order still open" not in page and "kill switch" not in page
+    assert "every other order still open" not in page and "kill switch is pulled" not in page
 
 
 def test_a_cancel_the_takeover_tried_with_no_answer_gets_the_switchs_step(monkeypatch) -> None:
@@ -1340,13 +1345,71 @@ def test_no_look_takes_a_stage_over_once_a_later_decision_is_due_and_it_says_so_
     states, kinds = made.states(), made.kinds()
     made.clock.at = later
     (said,) = looks(settle)
-    assert f"the decision at {later.isoformat()} has come due" in said and "console" in said
-    assert (
-        "unless an order of that or a later decision for its partner is open or fully filled"
-        in said
-    )
+    assert f"the decision at {later.isoformat()} has come due" in said
+    assert said.index(LATER_PARTNER) < said.index("cancel each one still open")
+    assert "cancel cutoff is 2026-" in said
     assert looks(settle) == () and settle._looked == {made.at}
     assert made.states() == states and made.kinds() == kinds
+
+
+@pytest.mark.parametrize("pulled", [True, False])
+def test_a_passed_stage_gives_the_step_the_takeovers_own_page_gave(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pulled: bool
+) -> None:
+    """Two steps for one pair could leave both legs resting under a pulled switch."""
+    made, settle, later = _a_later_decision(
+        tmp_path, lambda w: w.send_attempt(w.sender(runner=ONE))
+    )
+    first, second = legs(made)
+    made.restart()
+    made.faults = Faults(
+        cancels=dict.fromkeys((first, second), CancelFault.LOSE_CONFIRMATION),
+    )
+    _kill(made, "cancels are not done")
+    assert made.states() == {first: "CancelSent", second: "CancelSent"}
+    if not pulled:
+        del made.store.blobs[kill_switch_key(ACCOUNT)]
+    passed = [0.0]
+    monkeypatch.setattr(made.clock, "monotonic", lambda: passed[0])
+    assert looks(settle) == ()
+    (page,) = (
+        a.reason
+        for a in made.alarms.alarms
+        if a.cause.startswith("execution.taken-over") and "cancel cutoff is" in a.reason
+    )
+    step = page[page.index("account sim-1: ") + 15 : page.index(" UTC. After the takeover")]
+    assert ("kill switch is pulled, so" in step) is pulled
+    made.clock.at = later
+    (said,) = looks(settle)
+    assert f"{step} UTC" in said
+
+
+def test_a_passed_stage_has_a_person_look_up_a_lone_order_in_doubt(tmp_path: Path) -> None:
+    """The plan meant it to rest alone, so the step cancels nothing."""
+    made, _, later = _a_later_decision(tmp_path)
+    first, _ = legs(made)
+    view = made.account.view(lambda: None)
+    seq = view.decided[made.at]
+    entry = view.decisions[seq]
+    alone = SimpleNamespace(
+        decided=view.decided,
+        decisions={seq: SimpleNamespace(orders=entry.orders[:1])},
+        orders=view.orders,
+    )
+    said = passed_step(made.account, alone, made.at, lambda: None)
+    assert said == (
+        f"On the broker's site, look up {first} to buy 3 GLD, since where it stands is not known"
+    )
+    # A cancel of it with no answer, under a pulled kill switch, gets the switch's step.
+    alone.orders = {first: replace(view.orders[first], state=OrderState.CANCEL_SENT)}
+    made.store.put(kill_switch_key(ACCOUNT), b'{"pulled": "drill"}')
+    said = passed_step(made.account, alone, made.at, lambda: None)
+    assert said.startswith("The account's kill switch is pulled, so on the broker's site cancel")
+    del made.store.blobs[kill_switch_key(ACCOUNT)]
+    made.mode = Mode.SHADOW
+    made.restart()
+    said = passed_step(made.account, alone, made.at, lambda: None)
+    assert said == NO_SITE[0].upper() + NO_SITE[1:]
 
 
 def test_a_passed_stage_on_shadow_names_no_step_at_a_site(tmp_path: Path) -> None:
