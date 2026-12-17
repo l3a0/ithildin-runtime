@@ -4,9 +4,10 @@ design.md's "Infrastructure code: when a change that can stop a cancel applies" 
 apply that touches execution, its roles and grants, its queue, the host's restart settings
 and switch, or the stores of the journal, the halt state or the lease starts only inside the
 window between sessions that 07-deployment.md's "When a refresh may run" defines. This is
-that window's one check, which a refresh's check calls too once #11 builds it. Each apply
-job pipes ``tofu show -json <plan>`` into it twice, after the plan and again just before
-the apply, and the owner's hand apply runs it the same way.
+that window's one check. On shadow and paper only `tofu apply (paper VM)` calls it, and it
+goes once paper's release takes over a send stage an ended VM left unfinished, as #788
+says. The job pipes ``tofu show -json <plan>`` into it twice, after the plan and again just
+before the apply.
 
 1. **What the plan touches.** Every change counts, apart from two kinds that reach none of
    those: the session-ready check's module, `module.session_ready`, and a queue, rule,
@@ -15,10 +16,7 @@ the apply, and the owner's hand apply runs it the same way.
    runtime bucket and its settings, and execution's queue and the rules that wake it all
    count, and so does any resource this list does not know. A plan that touches none of
    them passes without reading anything else. Shadow's VM module, `module.vm`, is the one
-   exception, because design.md's Decisions let shadow's VM refresh right after a merge's
-   apply, even mid-session, until #11 builds the window for the refresh, while paper's VM
-   keeps the window. #11 takes the exception out. The module also holds shadow's network
-   and image build, which the exception covers too, since shadow holds no broker key.
+   exception, because shadow's VM may refresh at any time. No job on shadow calls this check.
 2. **Whether a session is open.** It reads, for each of the environment's deployments and
    each of the last three days, the run named by that day. A run counts as open when its
    plan exists, or the host's start timer has fired that day, and its stop does not exist,

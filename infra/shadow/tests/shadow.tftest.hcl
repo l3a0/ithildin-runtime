@@ -152,6 +152,25 @@ run "each_rule_carries_its_entry_s_pattern_on_shadow_s_bucket" {
     error_message = "No shadow rule carries the kill switch's event to execution."
   }
 
+  # Each queue admits each of its own reader's rules and says nothing more, whichever the
+  # reader. Every rule's ARN here is the mock's, so the list's length says how many it admits.
+  # infra/modules/routes/tests/routes.tftest.hcl holds the resource and the ARNs themselves.
+  assert {
+    condition = alltrue([for reader, q in module.routes.queue_settings :
+      jsonencode(q.queue_policy.Statement) == jsonencode([{
+        Sid       = "AdmitOnlyThisReadersRules"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = "sqs:SendMessage"
+        Resource  = "arn:aws:sqs:us-east-1:000000000000:mock"
+        Condition = { ArnEquals = { "aws:SourceArn" = [
+          for r in local.routes_file.rules : "arn:aws:events:us-east-1:000000000000:rule/mock" if r.reader == reader
+        ] } }
+      }])
+    ])
+    error_message = "A shadow queue's policy does not admit each of its reader's rules, or says anything more."
+  }
+
   # EventBridge refuses a bus a 31st rule that matches by wildcard, and the 30 shadow's
   # bus held were deleted by hand under #362, so every rule matches by suffix.
   assert {

@@ -286,6 +286,32 @@ ROWS = [
         for role in ("data", "alpha", "cost", "risk", "portfolio", "monitoring", "supervisor")
         for action in ("s3:PutObject", "s3:GetObject")
     ],
+    # The reads, the list and the queue's calls a cancel needs: the pass reads the journal, the
+    # run's plan, the lease, the loss stop and the halts, and hands its event back or ends it.
+    ("execution", "s3:ListBucket", BUCKET, True),
+    ("execution", "s3:GetObject", obj(keys.plan_key(DEPLOYMENT, RUN)), True),
+    ("execution", "s3:GetObject", obj(keys.journal_entry_key(ACCOUNT, 7)), True),
+    ("execution", "s3:GetObject", obj(keys.account_lease_key(ACCOUNT)), True),
+    ("execution", "s3:GetObject", obj(keys.loss_stop_key(ACCOUNT)), True),
+    *[
+        ("execution", action, obj(keys.account_halt_key(ACCOUNT, "execution", "loss", AT, 1)), True)
+        for action in ("s3:PutObject", "s3:GetObject")
+    ],
+    *[
+        ("execution", action, queue("execution"), True)
+        for action in ("sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueUrl")
+    ],
+    # Another account's records are not its own, so a grant widened past its account fails here.
+    *[
+        ("execution", action, obj(key), False)
+        for action in ("s3:PutObject", "s3:GetObject")
+        for key in (
+            keys.journal_entry_key(OTHER_ACCOUNT, 7),
+            keys.account_lease_key(OTHER_ACCOUNT),
+            keys.loss_stop_key(OTHER_ACCOUNT),
+            keys.account_halt_key(OTHER_ACCOUNT, "execution", "loss", AT, 1),
+        )
+    ],
     # The account's lease is execution's, and the plans' leases nobody's here.
     ("execution", "s3:PutObject", obj(keys.account_lease_key(ACCOUNT)), True),
     ("execution", "s3:PutObject", obj(keys.plan_lease_key(DEPLOYMENT, RUN)), False),
@@ -397,12 +423,15 @@ ROWS = [
     ],
     # Each worker receives from its own queue alone.
     *[(w, "sqs:ReceiveMessage", queue(w), True) for w in WORKERS],
-    (
-        "alpha",
-        "sqs:ReceiveMessage",
-        queue("risk"),
-        False,
-    ),
+    *[
+        (role, action, queue(other), False)
+        for role in EVERY_ROLE
+        for other in WORKERS
+        if other != role
+        for action in ("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility")
+    ],
+    # One purge would drop a kill switch's event before execution reads it, so no role may purge.
+    *[(role, "sqs:PurgeQueue", queue(w), False) for role in EVERY_ROLE for w in WORKERS],
     *[
         (
             role,
@@ -850,6 +879,26 @@ def _paper_rows() -> list[tuple[str, str, str, bool]]:
     ]
 
 
+@pytest.mark.parametrize("environment", ["shadow", "paper"])
+def test_a_row_holds_each_call_executions_role_is_granted(environment: str) -> None:
+    """So no grant a cancel needs can go with every test green, whatever the pinned files say."""
+    folder = POLICIES if environment == "shadow" else PAPER_POLICIES
+    rows = ROWS if environment == "shadow" else _paper_rows()
+    held = [(action, resource) for role, action, resource, ok in rows if role == "execution" and ok]
+    if environment == "paper":
+        # `test_papers_execution_reads_its_broker_key_and_nothing_else` holds this one.
+        held.append(("ssm:GetParameter", parameter("/ithildin/paper/broker/key")))
+    unheld = [
+        (statement["Sid"], action, pattern)
+        for statement in _policy("execution", folder)
+        if statement["Effect"] == "Allow"
+        for action in _listed(statement["Action"])
+        for pattern in _listed(statement["Resource"])
+        if not any(a == action and _matches([pattern], resource) for a, resource in held)
+    ]
+    assert unheld == []
+
+
 def test_paper_grants_one_call_shadow_refuses_and_a_row_names_it() -> None:
     granted = [r for r in ROWS if _paper_grants(*r[:3])]
     assert [expected for *_, expected in granted] == [False]
@@ -1064,6 +1113,59 @@ def test_every_role_refuses_every_way_into_the_vm(role, folder, action):
         if _refuses(s, action, f"arn:aws:ec2:{REGION_ACCOUNT}:instance/i-1")
     ]
     assert refused, f"{role} carries no refusal of {action}"
+
+
+def _changes_iam(action: str) -> bool:
+    """Whether an Allow's action can reach an IAM call that is no read, a wildcard's included."""
+    service, _, verb = action.lower().partition(":")
+    if not _matches([service], "iam"):
+        return False
+    return not re.match(r"(get|list)", verb)
+
+
+@pytest.mark.parametrize(
+    ("environment", "role", "folder"),
+    [("shadow", "apply", POLICIES), ("paper", "apply", PAPER_POLICIES)]
+    + [("paper", "vm-change", PAPER_POLICIES)],
+)
+def test_an_apply_jobs_role_changes_no_role_but_the_session_ready_checks_two(
+    environment, role, folder
+) -> None:
+    """No merge drops a grant a cancel needs, or hands one out: every IAM write is listed here."""
+    iam = "arn:aws:iam::000000000000"
+    name = f"{iam}:role/ithildin-{environment}"
+    due, route = (f"{name}-session-ready-{environment}-{part}" for part in ("due", "route"))
+
+    def bound(part: str) -> dict:
+        policy = f"{iam}:policy/ithildin-{environment}-session-ready-{part}-boundary"
+        return {"StringEquals": {"iam:PermissionsBoundary": policy}}
+
+    def passed(service: str) -> dict:
+        return {"StringEquals": {"iam:PassedToService": f"{service}.amazonaws.com"}}
+
+    session_ready = [
+        (["iam:CreateRole", "iam:PutRolePolicy"], [due], bound("schedule")),
+        (["iam:CreateRole", "iam:PutRolePolicy"], [route], bound("route")),
+        (["iam:UpdateAssumeRolePolicy"], [due, route], None),
+        (["iam:PassRole"], [due], passed("scheduler")),
+        (["iam:PassRole"], [route], passed("events")),
+    ]
+    vm = [(["iam:PassRole"], [f"{name}-image", f"{name}-vm"], passed("ec2"))]
+    expected = {
+        ("shadow", "apply"): [*session_ready, *vm],
+        ("paper", "apply"): session_ready,
+        ("paper", "vm-change"): vm,
+    }[environment, role]
+
+    allows = [s for s in _policy(role, folder) if s["Effect"] == "Allow"]
+    # An Allow of every action or resource but some would grant what no list here shows.
+    assert not [s for s in allows if "NotAction" in s or "NotResource" in s]
+    found = [
+        (writes, sorted(_listed(s["Resource"])), s.get("Condition"))
+        for s in allows
+        if (writes := sorted(a for a in _listed(s["Action"]) if _changes_iam(a)))
+    ]
+    assert sorted(found, key=repr) == sorted(expected, key=repr)
 
 
 def test_the_policy_files_are_every_role_the_bootstrap_makes() -> None:

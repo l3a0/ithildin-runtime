@@ -167,11 +167,7 @@ def test_each_apply_job_runs_the_guard_on_the_plan_it_then_applies(environment: 
     assert "auto-approve" not in apply["run"]
     for step in (plan, guard_step, apply):
         assert "continue-on-error" not in step
-    assert "if" not in plan and "if" not in guard_step
-    # The apply skips only where a window check left the job to change nothing.
-    assert apply["if"] == (
-        "steps.window.outputs.wait != 'true' && steps.window_again.outputs.wait != 'true'"
-    )
+    assert "if" not in plan and "if" not in guard_step and "if" not in apply
     # bash adds pipefail, so a failed `tofu show` fails the guard too.
     assert yaml.safe_load(WORKFLOW.read_text())["defaults"]["run"]["shell"] == "bash"
 
