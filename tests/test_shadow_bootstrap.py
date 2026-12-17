@@ -424,12 +424,14 @@ ROWS = [
     # Each worker receives from its own queue alone.
     *[(w, "sqs:ReceiveMessage", queue(w), True) for w in WORKERS],
     *[
-        (w, action, queue(other), False)
-        for w in WORKERS
+        (role, action, queue(other), False)
+        for role in EVERY_ROLE
         for other in WORKERS
-        if other != w
+        if other != role
         for action in ("sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility")
     ],
+    # One purge would drop a kill switch's event before execution reads it, so no role may purge.
+    *[(role, "sqs:PurgeQueue", queue(w), False) for role in EVERY_ROLE for w in WORKERS],
     *[
         (
             role,
