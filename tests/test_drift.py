@@ -1096,7 +1096,7 @@ SETTINGS_OF = {
 # lists every topic to find one by name, so it fails here until this test reads its calls.
 READ_BY_ANYONE = {"aws_caller_identity"}
 
-# Each of these moves a resource off the ARN that KINDS gives it.
+# Each of these can move a resource off the ARN that KINDS gives it.
 MOVES_THE_ARN = ("event_bus_name", "path", "provider", "region")
 
 
@@ -1144,7 +1144,8 @@ def _declared(folder: Path, given: Mapping[str, str]) -> list[Declared]:
     for word, kind, label, body in blocks:
         assert word == "resource" or kind in READ_BY_ANYONE, (
             f"data.{kind}.{label} is a data source this test does not know. Add its type to "
-            "READ_BY_ANYONE only where it needs no grant, or teach _refused the calls it makes."
+            "READ_BY_ANYONE only where it needs no grant, or teach _refused its calls and "
+            "admit it here."
         )
         moved = [key for key in MOVES_THE_ARN if _set_at(body, key) is not None]
         assert not moved, f"{kind}.{label} sets {moved}, which may move it off the ARN in KINDS"
