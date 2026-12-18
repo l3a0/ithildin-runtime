@@ -345,8 +345,22 @@ def test_no_supervisor_alarm_says_who_clears_on_its_own() -> None:
     for path in (root / "supervisor" / "__init__.py", root / "after_sweep.py"):
         named = [ast.unparse(c.func) for c in calls_in(ast.parse(path.read_text()))]
         assert named.count("raiser") == 1 and named.count("raised") == 0, path.name
-    for name in ("__init__.py", "hold.py"):
-        tree = ast.parse((root / "supervisor" / name).read_text())
+    for path in (
+        root / "supervisor" / "__init__.py",
+        root / "supervisor" / "hold.py",
+        root / "after_sweep.py",
+    ):
+        name = path.name
+        tree = ast.parse(path.read_text())
+        # A rename on import would hide a call from the counts below.
+        renamed = [
+            a.asname
+            for n in ast.walk(tree)
+            if isinstance(n, ast.ImportFrom)
+            for a in n.names
+            if a.name in ("raised", "raiser") and a.asname
+        ]
+        assert not renamed, (name, renamed)
         calls = calls_in(tree)
         named = [ast.unparse(c.func) for c in calls]
         assert not any(k.arg == "clears" for c in calls for k in c.keywords), name
