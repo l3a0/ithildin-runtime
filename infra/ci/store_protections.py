@@ -217,9 +217,11 @@ def _policy(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
     Allow turned into a Deny under one Sid, a policy variable in a resource, or a `Version` that
     makes AWS read such a variable as plain text. The words list every statement that changed,
     so a reader judges the whole change rather than its first part."""
-    if _rest_differs(before, after, {"policy"}):
-        return OTHER
-    return _policy_document(before.get("policy"), after.get("policy"))
+    found = [OTHER] if _rest_differs(before, after, {"policy"}) else []
+    policy = _policy_document(before.get("policy"), after.get("policy"))
+    if policy:
+        found.append(policy)
+    return "; ".join(found) or None
 
 
 def _policy_document(before: Any, after: Any, empty: Any = None) -> str | None:
@@ -229,7 +231,8 @@ def _policy_document(before: Any, after: Any, empty: Any = None) -> str | None:
     the owner. The parsed document only says what changed, never whether it did."""
     if empty is not None:
         # On the bucket's own attribute an absent or empty value holds no policy.
-        before, after = before or empty, after or empty
+        before = empty if before in (None, "") else before
+        after = empty if after in (None, "") else after
     # Only text, or no policy on either side, is compared, since Python counts `false` the same
     # as `0` inside any other value.
     if (

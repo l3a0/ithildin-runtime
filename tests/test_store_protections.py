@@ -774,3 +774,21 @@ def test_a_bucket_change_names_its_policy_beside_its_other_findings() -> None:
     assert check.narrowing(change) == (
         f"lets a destroy delete every object; {check.OTHER}; {_words('ReadAll')}"
     )
+
+
+def test_a_policy_change_beside_an_attribute_the_check_does_not_read_lists_both() -> None:
+    before = _policy(_statements())
+    after = {
+        **_policy([{**_statements()[2], "Effect": "Allow"}, *_statements()[:2]]),
+        "region": "x",
+    }
+    found = check.narrowing(_change("aws_s3_bucket_policy", before, after))
+    assert found == f"{check.OTHER}; {_words('RefuseSwitchDeletes')}"
+
+
+@pytest.mark.parametrize(("old", "new"), [(False, None), (0, ""), ([], "{}")])
+def test_a_bucket_policy_that_is_neither_text_nor_absent_is_named(old, new) -> None:
+    change = _change(
+        "aws_s3_bucket", {"bucket": "b", "policy": old}, {"bucket": "b", "policy": new}
+    )
+    assert check.narrowing(change) == "holds a policy the check cannot read"
