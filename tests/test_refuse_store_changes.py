@@ -648,6 +648,42 @@ def test_a_flag_without_a_named_bucket_of_its_own_adds_no_name(flagged) -> None:
     assert _run(flagged, policy)[0] == 0
 
 
+def test_a_forgotten_locked_bucket_still_protects_a_setting_the_plan_deletes() -> None:
+    # A revert that keeps the bucket's `removed` block but misses the policy's.
+    bucket = _later("aws_s3_bucket", ["forget"], after=None)
+    policy = _later("aws_s3_bucket_policy", ["delete"], after=None)
+    code, said = _run(bucket, policy)
+    assert code == 1 and "module.bucket.aws_s3_bucket_policy.this: delete" in said
+
+
+def test_a_longer_name_read_from_the_plan_does_not_hide_a_protected_one() -> None:
+    # A name that holds shadow's would hide it from a single pattern of every name, and a lone
+    # forget of shadow's policy would pass.
+    crafted = {"bucket": f"aws:s3:::{SHADOW}", "object_lock_enabled": True}
+    forgotten = _change("aws_s3_bucket.x", "aws_s3_bucket", ["forget"], before=crafted)
+    kept = _change("aws_s3_bucket.s", "aws_s3_bucket", ["no-op"], before={"bucket": SHADOW})
+    policy = _forget("aws_s3_bucket_policy", "other", before={"policy": f"arn:aws:s3:::{SHADOW}/*"})
+    code, said = _run(forgotten, kept, policy)
+    assert code == 1 and f"aws_s3_bucket_policy.this: {check.LONE_FORGET}" in said
+
+
+def test_a_dot_in_a_name_read_from_the_plan_matches_only_a_dot() -> None:
+    dotted = _change(
+        "aws_s3_bucket.x",
+        "aws_s3_bucket",
+        ["no-op"],
+        before={"bucket": "a.b", "object_lock_enabled": True},
+    )
+    near = _change(
+        "aws_s3_bucket_policy.p", "aws_s3_bucket_policy", ["delete"], before={"bucket": "axb"}
+    )
+    assert _run(dotted, near)[0] == 0
+    exact = _change(
+        "aws_s3_bucket_policy.p", "aws_s3_bucket_policy", ["delete"], before={"bucket": "a.b"}
+    )
+    assert _run(dotted, exact)[0] == 1
+
+
 def test_the_bucket_module_turns_object_lock_on() -> None:
     # A store found by its flag is found only while the module sets it.
     assert re.search(r"^\s*object_lock_enabled\s*=\s*true\s*$", BUCKET_MODULE.read_text(), re.M)

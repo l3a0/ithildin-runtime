@@ -22,8 +22,9 @@ A bucket is protected where its name is in `PROTECTED`, or where the plan holds 
 `aws_s3_bucket` with `object_lock_enabled` true, before or after. Every protected store has
 Object Lock, and AWS never lets it be turned off, so a plan for a store's own configuration
 finds the store by its Object Lock even where a revert has dropped its name from `PROTECTED`.
-Only a known true counts, so a create that leaves the flag unknown adds no name. A
-configuration that does not hold the bucket has no flag to read, and there `PROTECTED` alone
+Only a known true counts, so a create that leaves the flag unknown adds no name. A plan that
+holds no entry for the bucket has no flag to read, such as one for a configuration that does
+not hold the bucket or a plan made with `-target` on one setting, and there `PROTECTED` alone
 finds it.
 
 It finds a protected bucket by its name, its ARN or its domain name anywhere in what the change
@@ -76,9 +77,10 @@ is what a person reads. A named line passes only on the owner's yes in chat, whe
 or narrows no protection or is a read grant to one of the platform's own roles, and any other
 is fixed in a pull request, as docs/what-a-person-runs.md's "Check a plan before an apply" says.
 A retired store's bucket keeps its Object Lock, so leaving `PROTECTED` does not free it from
-this check. It leaves OpenTofu's state whole instead, the bucket and every setting together,
-which this check passes as a forget, and the empty bucket is deleted by hand, as
-docs/what-a-person-runs.md's "Retire the test environment" says. The reason is one
+this check. Its bucket and every setting leave OpenTofu's state together instead, either by
+`removed` blocks, which this check passes as a forget, or by `tofu state rm`, which makes no
+plan, as docs/what-a-person-runs.md's "Retire the test environment" does for test. The empty
+bucket is then deleted by hand. The reason is one
 printable line with no ``::`` or ``%``, so it can carry no workflow command of its own. No
 workflow passes it, because no apply job's configuration holds a protected bucket and the apply
 roles cannot change one. A plan it cannot read refuses.
@@ -193,16 +195,19 @@ def protected_names(plan: Mapping[str, Any]) -> frozenset[str]:
     return frozenset(names)
 
 
-def _token(names: frozenset[str]) -> re.Pattern[str]:
-    """A protected name as a whole token, so `arn:aws:s3:::ithildin-runtime-shadow/journal/x`,
-    a JSON document's `"ithildin-runtime-shadow"` and the bucket's domain name
+def _tokens(names: frozenset[str]) -> dict[str, re.Pattern[str]]:
+    """Each protected name as a whole token of its own, so
+    `arn:aws:s3:::ithildin-runtime-shadow/journal/x`, a JSON document's
+    `"ithildin-runtime-shadow"` and the bucket's domain name
     `ithildin-runtime-shadow.s3.amazonaws.com` match, and `ithildin-runtime-shadow-logs` and
-    `old-ithildin-runtime-shadow` do not."""
-    return re.compile(
-        r"(?<![A-Za-z0-9.-])("
-        + "|".join(re.escape(n) for n in sorted(names))
-        + r")(?![A-Za-z0-9-])(?!\.(?!s3[.-]))"
-    )
+    `old-ithildin-runtime-shadow` do not. One pattern per name, so a longer name read from the
+    plan that holds a protected one cannot hide it from the forget rule."""
+    return {
+        name: re.compile(
+            r"(?<![A-Za-z0-9.-])" + re.escape(name) + r"(?![A-Za-z0-9-])(?!\.(?!s3[.-]))"
+        )
+        for name in names
+    }
 
 
 def _strings(value: Any) -> Iterator[str]:
@@ -217,15 +222,13 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(item)
 
 
-def _names(change: Mapping[str, Any], token: re.Pattern[str]) -> set[str]:
+def _names(change: Mapping[str, Any], tokens: Mapping[str, re.Pattern[str]]) -> set[str]:
     """Every protected bucket a change names, before, after or in an import's id."""
     detail = change.get("change") or {}
-    return {
-        match
-        for side in ("before", "after", "importing")
-        for text in _strings(detail.get(side))
-        for match in token.findall(text)
-    }
+    texts = [
+        text for side in ("before", "after", "importing") for text in _strings(detail.get(side))
+    ]
+    return {name for name, token in tokens.items() if any(token.search(text) for text in texts)}
 
 
 def _forgotten_buckets(changes: Sequence[Mapping[str, Any]]) -> set[Any]:
@@ -254,12 +257,13 @@ def _forgotten_buckets(changes: Sequence[Mapping[str, Any]]) -> set[Any]:
     return found - kept
 
 
-def _protected(change: Mapping[str, Any], token: re.Pattern[str]) -> bool:
+def _protected(change: Mapping[str, Any], tokens: Mapping[str, re.Pattern[str]]) -> bool:
     """Whether a change names a protected bucket anywhere, before, after or in an import's id,
     or has a bucket the plan does not know yet."""
     detail = change.get("change") or {}
     for side in ("before", "after", "importing"):
-        if any(token.search(text) for text in _strings(detail.get(side))):
+        texts = list(_strings(detail.get(side)))
+        if any(token.search(text) for token in tokens.values() for text in texts):
             return True
     unknown = detail.get("after_unknown")
     return unknown is True or _unknown_bucket(unknown)
@@ -327,7 +331,7 @@ def _refusals(plan: Mapping[str, Any]) -> list[tuple[str, bool, str | None]]:
     changes = plan.get("resource_changes") or []
     forgotten = _forgotten_buckets(changes)
     names = protected_names(plan)
-    token = _token(names)
+    tokens = _tokens(names)
     for change in changes:
         if not (change.get("type") or "").startswith(KINDS):
             continue
@@ -338,14 +342,14 @@ def _refusals(plan: Mapping[str, Any]) -> list[tuple[str, bool, str | None]]:
             # A setting forgotten without its bucket goes on acting with nothing reading it.
             # A forget that names no protected bucket, yet counts as one because the plan does
             # not know its bucket, has no bucket to be forgotten beside, so it is refused too.
-            if _protected(change, token) and not (_names(change, token) or {""}) <= forgotten:
+            if _protected(change, tokens) and not (_names(change, tokens) or {""}) <= forgotten:
                 address = address_without_keys(change.get("address", ""))
                 found.append((f"{address}: {LONE_FORGET}", True, None))
                 continue
         # A change with no actions is a plan that cannot be read, so it passes nothing.
         if actions and not importing and set(actions) <= PASSES:
             continue
-        if not _protected(change, token) or (importing and _imports_its_own_bucket(detail, names)):
+        if not _protected(change, tokens) or (importing and _imports_its_own_bucket(detail, names)):
             continue
         done = ["import", *actions] if importing else actions or ["no actions"]
         # A replace deletes the setting too, for a moment or, where the create names another
