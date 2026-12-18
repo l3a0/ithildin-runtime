@@ -1,11 +1,11 @@
 """Refuse a plan that changes a protected store or anything attached to one.
 
-The journal, the halt state, the lease and the owner's records all live in an environment's
-one runtime bucket, and design.md's "Infrastructure code: what no apply can change" says
-no apply deletes, overwrites, expires or recreates them. A bucket's lifecycle rule, policy,
-versioning or Object Lock setting is a resource of its own, and a lifecycle rule can expire
-the journal whatever the bucket policy says. So this check refuses a plan that does any of
-these to a protected bucket:
+The journal, the halt state, the lease and the owner's records all live in an environment's one
+runtime bucket, and design.md's "Infrastructure code: what no apply can change" says no apply
+deletes, overwrites, expires or recreates them. Each setting `infra/modules/bucket` attaches to
+a bucket, such as its lifecycle rules, its policy or its versioning, is a resource of its own,
+and a lifecycle rule can expire the journal whatever the bucket policy says. So this check
+refuses a plan that does any of these to a protected bucket:
 
 1. Deletes, replaces or creates the bucket itself. A create is the second create of a bucket
    whose block a change took out and put back, or the first of a new environment's, which
@@ -16,6 +16,7 @@ these to a protected bucket:
    writes into it. Those are the types `KINDS` lists: the AWS provider's `aws_s3_*` and
    `aws_s3control_*`, the Cloud Control provider's `awscc_s3*`, and the generic
    `aws_cloudcontrolapi_resource`.
+4. Forgets a resource attached to it, unless the same plan forgets the bucket too.
 
 It finds a protected bucket by its name, its ARN or its domain name anywhere in what the change
 holds, before, after or in an import's id, never by its address, so it refuses the change
@@ -29,32 +30,44 @@ point's own resource, which names the bucket. A plan cannot show two other write
 bucket's policy and the organization's policy hold them: a schedule whose target calls S3's
 API, and a provisioner's command.
 
-Three kinds of change that import nothing pass. A `no-op` and a `read` change nothing. A
-`forget`, which a `removed` block with `destroy = false` plans, leaves the bucket and its data
-where they are and takes it out of the state, which is how a rollback detaches a store. A
-change that names a protected bucket and lists no actions is a plan the check cannot read, so
-it is refused.
+Two kinds of change that import nothing pass. A `no-op` and a `read` change nothing. A
+`forget`, which a `removed` block with `destroy = false` plans, takes a resource out of the
+state and leaves it acting in AWS. A forget of a protected bucket leaves the bucket and its
+data where they are, which is how a rollback detaches a whole store, so it passes. A forget of
+a resource attached to a protected bucket, such as its lifecycle rules or its policy, passes
+only where the same plan forgets that bucket too: for every protected name it names, an
+`aws_s3_bucket` whose `before.bucket` is that name, and no other managed `aws_s3_bucket` named
+for it. A forget of one setting on its own would leave it acting on a bucket that stays under
+the code, with nothing in the state to change it and the drift check reading `pass:`. So it is
+refused, and its line says `forget without its bucket`. A change that names a protected bucket
+and lists no actions is a plan the check cannot read, so it is refused.
 
 A roll forward brings a detached store back with an `import` block, which the plan shows as
-`importing` beside the change's actions. The bucket, its policy, its lifecycle rules, its
-versioning and its Object Lock setting each import by the bucket's name. So an import that
-names a protected bucket passes only where it changes nothing, its id is a protected bucket's
-name, and that is the bucket the resource names, before and after. Any other import of one is
-refused, such as an import by another id or one that also changes a lifecycle rule, which
-could expire the journal. A resource that names its bucket under another key than `bucket`,
-such as a Cloud Control resource, or that imports by more than the name, such as an object,
-is refused too, and the owner overrides it.
+`importing` beside the change's actions. The bucket and each other setting
+`infra/modules/bucket` attaches import by the bucket's name. So an import that names a
+protected bucket passes only where it changes nothing, its id is a protected bucket's name, and
+that is the bucket the resource names, before and after. Any other import of one is refused,
+such as an import by another id or one that also changes a lifecycle rule, which could expire
+the journal. A resource that names its bucket under another key than `bucket`, such as a Cloud
+Control resource, or that imports by more than the name, such as an object, is refused too, and
+the owner overrides it.
 
 The owner may override a refusal, on the laptop only, with ``--override "<reason>"``, which
-prints the refused changes and the reason and exits 0. The reason is one printable line
-with no ``::`` or ``%``, so it can carry no workflow command of its own. No workflow passes
-it, because no apply job's configuration holds a protected bucket and the apply roles cannot
-change one. A plan it cannot read refuses.
+prints the refused changes and the reason and exits 0. Two kinds of refused change are never
+overridden, and the check still refuses them under ``--override``: a `delete` or a replace
+of a setting whose loss weakens what keeps the data from being deleted or read by others, or
+stops S3's events reaching EventBridge, the types `NEVER_DELETED` lists, and a forget without
+its bucket.
+A store that is retired leaves `PROTECTED` first, so none of this binds it. The reason is one
+printable line with no ``::`` or ``%``, so it can carry no workflow command of its own. No
+workflow passes it, because no apply job's configuration holds a protected bucket and the apply
+roles cannot change one. A plan it cannot read refuses.
 
 It prints each refused change's address, with any ``count`` or ``for_each`` key replaced by
 ``[…]``, and its actions, never a value, because a public repository's logs are readable by
-anyone. Standard library only, so the workflow runs it with the runner's own ``python3``, and
-the laptop runs it with ``uv run --frozen python``.
+anyone. Lines no override passes print first, under their own error, and the rest after them.
+Standard library only, so the workflow runs it with the runner's own ``python3``, and the
+laptop runs it with ``uv run --frozen python``.
 
 Usage: ``tofu show -json plan.tfplan | uv run --frozen python infra/ci/refuse_store_changes.py
 [--override <reason>]``
@@ -96,8 +109,27 @@ COMPUTED = frozenset(
     }
 )
 
-# What a plan may do to a protected store or a resource attached to one.
+# What a plan may do to a protected store or a resource attached to one. A forget passes for a
+# protected bucket, and for a resource attached to one only beside a forget of that bucket in the
+# same plan, as `_forgotten_buckets` and `refused` say.
 PASSES = frozenset({"no-op", "read", "forget"})
+
+# The settings whose `delete` or replace no override passes: versioning, Object Lock, the
+# public access block, ownership controls, the EventBridge notification, which carries S3's
+# own events to every route, and the policy.
+NEVER_DELETED = frozenset(
+    {
+        "aws_s3_bucket_versioning",
+        "aws_s3_bucket_object_lock_configuration",
+        "aws_s3_bucket_public_access_block",
+        "aws_s3_bucket_ownership_controls",
+        "aws_s3_bucket_notification",
+        "aws_s3_bucket_policy",
+    }
+)
+
+# What a refused forget of a setting reads in place of its actions.
+LONE_FORGET = "forget without its bucket"
 
 # The resource types that can change a bucket or what it holds: the AWS provider's S3 and S3
 # Control resources, the Cloud Control provider's S3 resources, and the AWS provider's
@@ -125,6 +157,43 @@ def _strings(value: Any) -> Iterator[str]:
     elif isinstance(value, list):
         for item in value:
             yield from _strings(item)
+
+
+def _names(change: Mapping[str, Any]) -> set[str]:
+    """Every protected bucket a change names, before, after or in an import's id."""
+    detail = change.get("change") or {}
+    return {
+        match
+        for side in ("before", "after", "importing")
+        for text in _strings(detail.get(side))
+        for match in _TOKEN.findall(text)
+    }
+
+
+def _forgotten_buckets(changes: Sequence[Mapping[str, Any]]) -> set[Any]:
+    """The buckets the plan forgets, each read from its `aws_s3_bucket`'s `before.bucket`, less
+    any bucket another managed `aws_s3_bucket` entry is named for. An import that plans a
+    forget is refused on its own line, so it counts for nothing here."""
+    found, kept = set(), set()
+    for change in changes:
+        if change.get("type") != "aws_s3_bucket" or change.get("mode", "managed") != "managed":
+            continue
+        detail = change.get("change") or {}
+        before = detail.get("before")
+        if (
+            detail.get("actions") == ["forget"]
+            and detail.get("importing") is None
+            and isinstance(before, Mapping)
+        ):
+            found.add(before.get("bucket"))
+        else:
+            # A bucket another entry keeps under the code is not detached, whatever a second
+            # entry of the same name plans. Only the entry's own name counts, so another
+            # bucket whose policy names this one keeps nothing.
+            for side in (before, detail.get("after")):
+                if isinstance(side, Mapping):
+                    kept.add(side.get("bucket"))
+    return found - kept
 
 
 def _protected(change: Mapping[str, Any]) -> bool:
@@ -173,21 +242,47 @@ def _imports_its_own_bucket(detail: Mapping[str, Any]) -> bool:
 def refused(plan: Mapping[str, Any]) -> list[str]:
     """One line per change to a protected bucket or a resource attached to one, sorted. An
     import's line starts its actions with `import`."""
-    found = []
-    for change in plan.get("resource_changes") or []:
+    return sorted(line for line, _ in _refusals(plan))
+
+
+def never_overridden(plan: Mapping[str, Any]) -> list[str]:
+    """The refused lines no `--override` passes, sorted: a `delete` or a replace of a type
+    `NEVER_DELETED` lists, and a forget of a setting without its bucket."""
+    return sorted(line for line, final in _refusals(plan) if final)
+
+
+def _refusals(plan: Mapping[str, Any]) -> list[tuple[str, bool]]:
+    """Each refused change's line, and whether an override may pass it."""
+    found: list[tuple[str, bool]] = []
+    changes = plan.get("resource_changes") or []
+    forgotten = _forgotten_buckets(changes)
+    for change in changes:
         if not (change.get("type") or "").startswith(KINDS):
             continue
         detail = change.get("change") or {}
         actions = detail.get("actions") or []
         importing = detail.get("importing") is not None
+        if not importing and actions == ["forget"] and change.get("type") != "aws_s3_bucket":
+            # A setting forgotten without its bucket goes on acting with nothing reading it.
+            # A forget that names no protected bucket, yet counts as one because the plan does
+            # not know its bucket, has no bucket to be forgotten beside, so it is refused too.
+            if _protected(change) and not (_names(change) or {""}) <= forgotten:
+                address = address_without_keys(change.get("address", ""))
+                found.append((f"{address}: {LONE_FORGET}", True))
+                continue
         # A change with no actions is a plan that cannot be read, so it passes nothing.
         if actions and not importing and set(actions) <= PASSES:
             continue
         if not _protected(change) or (importing and _imports_its_own_bucket(detail)):
             continue
         done = ["import", *actions] if importing else actions or ["no actions"]
-        found.append(f"{address_without_keys(change.get('address', ''))}: {'/'.join(done)}")
-    return sorted(found)
+        # A replace deletes the setting too, for a moment or, where the create names another
+        # bucket, for good.
+        final = "delete" in actions and change.get("type") in NEVER_DELETED
+        found.append(
+            (f"{address_without_keys(change.get('address', ''))}: {'/'.join(done)}", final)
+        )
+    return found
 
 
 def plain(reason: str) -> str | None:
@@ -213,13 +308,32 @@ def main(
         )
         return 1
     try:
-        lines = refused(json.load(stdin))
+        plan = json.load(stdin)
+        lines = refused(plan)
+        final = never_overridden(plan)
     except Exception as error:  # noqa: BLE001 - any failure refuses, in words of its own
         print(f"::error::the plan could not be read: {type(error).__name__}", file=stdout)
         return 1
     if not lines:
         print("the plan changes no protected store and nothing attached to one", file=stdout)
         return 0
+    if final:
+        print(
+            "::error::the plan deletes or replaces a setting that keeps a protected store's data "
+            "from being deleted or read by others, or that carries its events, or forgets a "
+            "setting without "
+            "its bucket, which no override passes, as docs/what-a-person-runs.md's \"Check a "
+            'plan before an apply" says.',
+            file=stdout,
+        )
+        for line in final:
+            print(line, file=stdout)
+        rest = [line for line in lines if line not in final]
+        if rest:
+            print("Also refused, which an override may pass once those are fixed:", file=stdout)
+            for line in rest:
+                print(line, file=stdout)
+        return 1
     if reason is not None:
         print(
             "::warning::the owner overrode the refusal of these changes to a protected store, "
