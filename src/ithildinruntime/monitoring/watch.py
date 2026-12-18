@@ -428,9 +428,10 @@ class Watch:
             "--signal KILL ithildin-supervisor`, which its unit restarts, pulling the kill "
             "switch first where the journal says a heartbeat was not written. Pull it where "
             "`ithildin status` shows no heartbeat newer than the kill within 2 minutes, since "
-            "this page may not come again. Where the unit shows failed or inactive, its exit's "
-            "row in `What each exit code means` says whether to start it again. `Bring back a "
-            "supervisor whose heartbeat stopped` in docs/what-a-person-runs.md gives the steps",
+            "this page may not come again. Where the unit shows failed or inactive, start it "
+            "again only where the last step of `Bring back a supervisor whose heartbeat "
+            "stopped` in docs/what-a-person-runs.md allows, which reads the unit's start limit "
+            "and its exit's row. That section gives the steps",
             scope=self._deployment,
         )
         part = utc_time_part(newest.at) if newest is not None else "none"

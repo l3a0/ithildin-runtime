@@ -2440,7 +2440,7 @@ The steps on the VM are the owner's, because shadow and paper refuse a session t
 1. **Read its unit and this run of its journal,** on the VM. The second command reads only the unit's current run, so a fault an earlier run met does not show. Run `ithildin status --account <account>` again too. Where its `supervisor's last heartbeat` is now under a minute old, the supervisor is back, so kill nothing. Where the first command prints `ActiveState=activating`, the unit is restarting the supervisor, so read it again after 15 seconds. Where it prints `ActiveState=deactivating`, a stop is storing its halts, which can take up to 10 minutes, so kill nothing and read it again.
 
    ```bash
-   sudo systemctl show ithildin-supervisor.service -p ActiveState -p NRestarts -p Result -p ExecMainStatus
+   sudo systemctl show ithildin-supervisor.service -p ActiveState -p NRestarts -p Result -p ExecMainCode -p ExecMainStatus
    sudo journalctl _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value ithildin-supervisor.service) --output short-iso
    ```
 
@@ -2456,11 +2456,11 @@ The steps on the VM are the owner's, because shadow and paper refuse a session t
 
    Expect `ActiveState=active` with `NRestarts` one higher within a minute, and, within 2 minutes of the kill, `ithildin status --account <account>` to show a `supervisor's last heartbeat` newer than the kill. Where it does not, pull the kill switch under `supervisor-stale`, then read the unit again from step 1.
 
-4. **Where it prints `ActiveState=failed` or `ActiveState=inactive`, the supervisor stopped.** Read the row of its exit, the `ExecMainStatus` step 1 printed, in [What each exit code means](#what-each-exit-code-means) before starting it, because some exits ask otherwise.
+4. **Where it prints `ActiveState=failed` or `ActiveState=inactive`, the supervisor stopped.** Where `NRestarts` printed 4, the unit reached its start limit, whatever its exit, as the paragraph after this list says. Otherwise read the row of its exit, the `ExecMainStatus` step 1 printed, in [What each exit code means](#what-each-exit-code-means) before starting it, because some exits ask otherwise. Where `ExecMainCode` printed 2 or 3, a signal ended the process and `ExecMainStatus` names the signal, so its row is the one for any other exit.
     - A supervisor that ended with 3, whose alarm says nothing records the halt, stays stopped for the rest of the session, because a start in this session judges the run afresh and stores the run's stop.
     - One that ended with 2, 4, 5 or 6 stores no halt through its cap, and after 2, 5 or 6 the workers may trade on with nothing watching them. Pull the kill switch under `supervisor-stale`, then fix what its row names.
 
-   A unit that ended with 7 or 8, or reached its start limit, which step 1 prints as `Result=start-limit-hit`, during a session reached its restart cap, so the host's handler stored the run's halt, or paged to pull the kill switch where it could not, and its own page says which. Once the row allows it, clear the unit and start it. The start brings the watch back and clears no halt.
+   A unit that ended with 7 or 8, or reached its start limit, which step 1 prints as `NRestarts=4` with the last exit's `Result`, during a session reached its restart cap, so the host's handler stored the run's halt, or paged to pull the kill switch where it could not, and its own page says which. Once the row allows it, clear the unit and start it. The start brings the watch back and clears no halt.
 
    ```bash
    sudo systemctl reset-failed ithildin-supervisor.service
