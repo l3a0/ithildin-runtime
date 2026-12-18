@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -93,6 +94,7 @@ from ithildinruntime.monitoring import (
     uncut,
 )
 from ithildinruntime.runtime.deployment import stage_table
+from ithildinruntime.runtime.units import RESTARTS
 from tests.core_samples import sample
 from tests.support.gates import CHAN, GLD, USO, book, caps, valuation
 from tests.test_portfolio import CAPS as PORTFOLIO_CAPS
@@ -1852,40 +1854,78 @@ def test_a_stale_supervisor_heartbeat_pages_once_for_its_newest_beat(world: Worl
     assert alarm.row == SUPERVISOR_STALE.row and "supervisor@boot" in alarm.reason
 
 
-def test_a_stale_supervisor_page_says_what_to_run_for_a_hung_unit_and_a_stopped_one(
+def test_a_stale_supervisor_reason_says_what_to_run_for_a_hung_unit_and_a_stopped_one(
     world: World,
 ) -> None:
-    """#825: a start of an active unit does nothing, so the page names the kill for a hung one."""
+    """#825: a start of an active unit does nothing, so the reason names the kill for a hung one.
+
+    The reason reaches the journal and `ithildin alarm explain`, not the phone."""
     made, _ = watch(world)
     made.tick()
     world.timer.move(61)
     assert made.tick() == [Paged.SENT]
     (alarm,) = world.channel.alarms
     reason = " ".join(alarm.reason.split())
-    hung = (
-        "Where the unit shows active, the supervisor hangs and a start of it does nothing, so "
-        "kill its container with `sudo docker kill --signal KILL ithildin-supervisor`, which its "
-        "unit restarts. That halts nothing while its restart switch reads on and its unit has "
-        "restarted 2 times or fewer in the session, and otherwise the run halts."
+    # The highest count a kill halts nothing at: the unit's limit allows its first start and
+    # RESTARTS["supervisor"] restarts, and the cap halts past RESTARTS["supervisor"].
+    most = RESTARTS["supervisor"] - 1
+    said = (
+        "Read the supervisor's journal and its unit first. Where the journal says the run's halt "
+        "could not be stored, or that a heartbeat was not written, the supervisor still runs, so "
+        "kill nothing: pull the kill switch the halt's own alarm names, or fix the store or the "
+        "supervisor's credential. Where the unit shows active and the journal says neither, the "
+        "supervisor hangs and a start of it does nothing, so kill its container with `sudo docker "
+        "kill --signal KILL ithildin-supervisor`, which its unit restarts. The restart cap stores "
+        "no halt for that restart while its restart switch reads on and its unit has restarted "
+        f"{most} times or fewer since the session's start, with no start by hand since, and "
+        "otherwise the run halts. Where the unit shows failed or inactive, its exit's row in "
+        "`What each exit code means` says whether to start it again. `Bring back a supervisor "
+        "whose heartbeat stopped` in docs/what-a-person-runs.md gives the steps"
     )
-    stopped = (
-        "Where the unit shows failed or inactive, start it again with `sudo systemctl "
-        "reset-failed ithildin-supervisor.service` then `sudo systemctl start "
-        "ithildin-supervisor.service`."
-    )
-    assert hung in reason and stopped in reason
-    # The section the page names exists and gives the same commands.
+    assert said in reason
+
+
+def _hung_section() -> list[str]:
+    """The numbered steps of the runbook section the stale supervisor's reason names."""
     doc = (Path(__file__).resolve().parent.parent / "docs" / "what-a-person-runs.md").read_text()
-    heading = "#### Bring back a supervisor whose heartbeat stopped\n"
-    named = "`Bring back a supervisor whose heartbeat stopped` in docs/what-a-person-runs.md"
-    assert named in reason
-    section = doc.split(heading, 1)[1].split("\n#### ", 1)[0]
-    for command in (
-        "sudo docker kill --signal KILL ithildin-supervisor",
-        "sudo systemctl reset-failed ithildin-supervisor.service",
-        "sudo systemctl start ithildin-supervisor.service",
-    ):
-        assert command in reason and command in section
+    section = doc.split("#### Bring back a supervisor whose heartbeat stopped\n", 1)[1]
+    section = section.split("\n#### ", 1)[0]
+    return re.split(r"\n(?=\d\. \*\*)", section)[1:]
+
+
+def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> None:
+    read, wait, hung, stopped = _hung_section()
+    kill = "sudo docker kill --signal KILL ithildin-supervisor"
+    start = ("sudo systemctl reset-failed ithildin-supervisor.service", "sudo systemctl start")
+    assert "sudo systemctl show ithildin-supervisor.service -p ActiveState -p NRestarts" in read
+    assert "sudo journalctl -u ithildin-supervisor.service" in read
+    assert wait.startswith("2. **Where the journal names a fault the supervisor waits out, leave")
+    assert "The run's halt could not be stored." in wait and "A heartbeat was not written." in wait
+    assert kill not in wait and not any(c in wait for c in start)
+    assert hung.startswith(
+        "3. **Where it prints `ActiveState=active` and the journal names neither"
+    )
+    assert kill in hung and not any(c in hung for c in start)
+    cap = RESTARTS["supervisor"]
+    assert f"one of the supervisor's {cap} restarts" in hung
+    assert f"`NRestarts` printed {cap - 1} or less" in hung
+    assert f"The unit's limit allows {cap + 1} starts, its first included" in hung
+    assert "A switch that is off, absent or unread refuses the restart" in hung
+    assert stopped.startswith(
+        "4. **Where it prints `ActiveState=failed` or `ActiveState=inactive`, the supervisor"
+    )
+    assert all(c in stopped for c in start) and kill not in stopped
+    assert "ended with 3, whose alarm says nothing records the halt, stays stopped" in stopped
+    assert "ended with 2, 4, 5 or 6 stores no halt through its cap" in stopped
+
+
+def test_the_hung_supervisor_sections_restart_delay_is_the_units() -> None:
+    unit = Path(__file__).resolve().parent.parent / "host" / "paper" / "systemd"
+    text = (unit / "ithildin-supervisor.service").read_text()
+    (delay,) = re.findall(r"^RestartSec=(\d+)s$", text, re.MULTILINE)
+    _, _, hung, stopped = _hung_section()
+    assert f"the unit restarts the supervisor {delay} seconds later" in hung
+    assert f"read it again after {delay} seconds" in stopped
 
 
 def test_no_supervisor_heartbeat_pages_once_and_none_after_the_runs_stop(world: World) -> None:

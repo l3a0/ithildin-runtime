@@ -2433,31 +2433,45 @@ A page that says the halt could not be stored, that no run is named to halt, or 
 
 #### Bring back a supervisor whose heartbeat stopped
 
-A page titled `No supervisor instance's heartbeat is fresh` says no supervisor has stored a heartbeat for over a minute of the run. Slice 1 runs one supervisor, so until it is back nothing watches orders in doubt or writes the run's stop. The host's watchdog does not watch the supervisor, because the supervisor writes no heartbeat file under `/run/ithildin/beat/`. So a supervisor that hangs, or cannot write its beats, while its unit stays active is caught only by this page, and a start of an active unit does nothing. Which step brings it back depends on what its unit shows. On paper the steps on the VM are the owner's, because paper refuses a session to every other role.
+A page titled `No supervisor instance's heartbeat is fresh` says no supervisor has stored a heartbeat for over a minute of the run. Slice 1 runs one supervisor, so until it is back nothing watches orders in doubt or writes the run's stop. The host's watchdog does not watch the supervisor, because the supervisor writes no heartbeat file under `/run/ithildin/beat/`. So a supervisor that hangs while its unit stays active is caught only by this page, and a start of an active unit does nothing. Which step brings it back depends on what its journal and its unit show.
 
-1. **Read its unit and its journal,** on the VM. The journal names its exit, or any heartbeat it could not write.
+The steps on the VM are the owner's, because shadow and paper refuse a session to every other role. Where the owner cannot reach the VM, the operator pulls the account's kill switch, as [Stop trading](#stop-trading) says, so no new order goes out while nothing watches the run.
+
+1. **Read its unit and its journal,** on the VM.
 
    ```bash
    sudo systemctl show ithildin-supervisor.service -p ActiveState -p NRestarts
    sudo journalctl -u ithildin-supervisor.service --since yesterday --output short-iso
    ```
 
-2. **Where it prints `ActiveState=active`, the supervisor hangs.** Kill its container. The unit's process ends on the kill, and the unit restarts the supervisor 15 seconds later.
+2. **Where the journal names a fault the supervisor waits out, leave it running.** Two such faults stop its heartbeats while it still runs, and a kill would lose what it is doing.
+    - **The run's halt could not be stored.** The supervisor tries the halt again on each tick and writes no heartbeat meanwhile. A kill ends those tries, and its restart judges the run afresh, so the halt is lost while the workers trade on. Pull the kill switch the halt's own alarm names, and leave the supervisor to store the halt once the store answers.
+    - **A heartbeat was not written.** The supervisor still watches orders in doubt, and only its beats fail. A kill gains nothing, and where the same fault stops its restart from recording its start, the restart ends with 5, which no cap counts, and nothing watches the run. Fix the store or the supervisor's credential, and its next tick writes a beat.
+
+3. **Where it prints `ActiveState=active` and the journal names neither fault, the supervisor hangs.** Kill its container. The unit's process ends on the kill, and the unit restarts the supervisor 15 seconds later.
 
    ```bash
    sudo docker kill --signal KILL ithildin-supervisor
    ```
 
-   The restart spends one of the supervisor's 3 restarts in the session, and halts nothing while two things hold: its restart switch reads `on`, and `NRestarts` printed 2 or less. Step 7a of `scripts/units_check.py` shows this under real systemd in CI, freezing the supervisor with `docker pause`, starting its unit to no effect, and killing it. Where the switch is off, the restart is refused and the unit ends with 8. Where `NRestarts` printed 3, the restart reaches the unit's limit. Either way no supervisor runs, so the host's handler stores the run's halt, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says. The kill is still the step, because a halt stops trading safely, while a hung supervisor leaves the run with nothing watching it. Expect `ActiveState=active` and `NRestarts` one higher within a minute, and the page to stop. A supervisor that hangs again after its restart is no hang a kill fixes, so read its journal for the fault it meets.
+   The restart spends one of the supervisor's 3 restarts, and the restart cap stores no halt for it while two things hold.
+    - Its restart switch reads `on`. A switch that is off, absent or unread refuses the restart, and the unit ends with 8.
+    - `NRestarts` printed 2 or less, and nobody has started the unit by hand since the session's start. The unit's limit allows 4 starts, its first included, and a start by hand counts toward it without adding to `NRestarts`. Past the limit the restart is refused.
 
-3. **Where it prints `ActiveState=failed` or `ActiveState=inactive`, the supervisor stopped.** Fix what the journal names, then clear the unit and start it.
+   Where either fails, no supervisor runs, so the host's handler stores the run's halt, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says. The kill is still the step, because a halt stops trading safely, while a hung supervisor leaves the run with nothing watching it. Step 7a of `scripts/units_check.py` shows the case with no halt under real systemd in CI. It freezes the supervisor with `docker pause`, starts its unit to no effect, and kills it at 1 and at 2 restarts, expecting a restart, a new start record and no halt each time. Expect the page `ithildin-supervisor.service failed and restarts`, then `ActiveState=active` and `NRestarts` one higher within a minute, and the stale heartbeat's page to stop. A supervisor that hangs again after its restart meets a fault a kill does not fix, so read its journal for it.
+
+4. **Where it prints `ActiveState=failed` or `ActiveState=inactive`, the supervisor stopped.** Read its exit's row in [What each exit code means](#what-each-exit-code-means) before starting it, because some exits ask otherwise.
+    - A supervisor that ended with 3, whose alarm says nothing records the halt, stays stopped for the rest of the session, because a start in this session judges the run afresh and stores the run's stop.
+    - One that ended with 2, 4, 5 or 6 stores no halt through its cap, so the workers may trade on with nothing watching them. Its row says what to fix, and for 5 and 6 when to pull the kill switch first.
+
+   A unit that ended with 7 or 8, or reached its start limit, during a session reached its restart cap, so the run's halt is stored and its own page says so. Once the row allows it, clear the unit and start it. The start brings the watch back and clears no halt.
 
    ```bash
    sudo systemctl reset-failed ithildin-supervisor.service
    sudo systemctl start ithildin-supervisor.service
    ```
 
-   A failed unit during a session reached its restart cap, so the run's halt is stored and its own page says so, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says. The start brings the watch back and clears no halt. [What each exit code means](#what-each-exit-code-means) says what each exit asks first. Where it prints `ActiveState=activating`, the unit is already restarting the supervisor, so read it again after 15 seconds.
+   Where it prints `ActiveState=activating`, the unit is already restarting the supervisor, so read it again after 15 seconds.
 
 #### Turn a container's restarts off
 
