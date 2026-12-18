@@ -33,6 +33,9 @@ locals {
   # 12:45 UTC, so two nights that each report can sit apart from the first slot of one, 23:00,
   # to the last slot of the next, 12:45 two days later, 37 hours 45 minutes. The bound is the
   # first whole hour past that gap, and tests/test_promote_paper.py derives it from the crons.
+  # It assumes runs start at their slot times. A last slot GitHub starts late outside paper's
+  # session hours still reports, so a night reporting only that late beside one reporting only
+  # at 23:00 can page.
   promotion_bound_hours = 38
   # No angle brackets, which the route's template would read as placeholders.
   promotion_first = "Run first: gh run list --workflow ${coalesce(var.promotion_workflow, "none")} --limit 5, then read the newest failed run's log, whose error line names the step that refused and why"
@@ -223,10 +226,12 @@ resource "aws_iam_role_policy" "promotion" {
 
 # -- the promotion check ------------------------------------------------------------
 
-# It fires when every slot of a night was dropped. The job has slots every night from 23:00 to
-# 12:45 UTC, and each run that fires outside paper's session hours reports, so the bound, the
-# longest gap two reporting nights allow, ends on a report unless a whole night sent none. The
-# alarm reads Ran in hourly periods, fills an hour with no reading with 0, and fires once every
+# It fires once no report lands for the bound, the longest gap two reporting nights allow
+# between slot times, so no night that reported pages. The job has slots every night from 23:00
+# to 12:45 UTC, and each run that fires outside paper's session hours reports. So only a night
+# whose every slot sent none can leave the gap, and one does only where its neighbours' reports
+# sit far enough from it: a dropped night between a last slot at 12:45 and a first at 23:00 the
+# next day leaves 34 hours 15 minutes, and pages nothing. The alarm reads Ran in hourly periods, fills an hour with no reading with 0, and fires once every
 # hour of the bound reads 0. Without the fill, CloudWatch judges by the newest real readings it
 # fetches beyond the bound and ignores the missing-data setting, which held a single 24-hour
 # period OK through two days with no report (#807).

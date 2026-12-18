@@ -22,8 +22,8 @@
 # taken a digest, every later run writes nothing. The promotion check pages after 38 hours
 # with no report, the first whole hour past the longest gap two reporting nights allow, from
 # 23:00 to 12:45 two days later. A night whose every slot GitHub dropped, or started inside
-# paper's session hours, can leave that. GitHub also turns a public repository's schedules off after 60 days with no
-# activity, which the same check pages.
+# paper's session hours, can leave that. GitHub also turns a public repository's schedules
+# off after 60 days with no activity, which the same check pages.
 
 name: Promote
 

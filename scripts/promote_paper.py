@@ -713,7 +713,8 @@ class Promote:
             self.report(reason)
         except Exception:
             print(
-                "::error::the run could not report to the promotion check, which pages a silent day"
+                "::error::the run could not report to the promotion check, "
+                "which pages a night with no report"
             )
             return 1
         return code

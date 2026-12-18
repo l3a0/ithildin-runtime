@@ -25,6 +25,13 @@ BOUNDS = {
     "infra/modules/session_ready/main.tf:pulse": "96",
 }
 
+# The metric each reads, as its block names it.
+METRICS = {
+    "infra/modules/drift/main.tf:silent": '"Ran"',
+    "infra/modules/bootstrap/promotion.tf:promotion_silent": '"Ran"',
+    "infra/modules/session_ready/main.tf:pulse": "local.pulse",
+}
+
 
 def _alarms() -> dict[str, str]:
     """Each `aws_cloudwatch_metric_alarm` under infra/, by file and name, as its block's text."""
@@ -76,3 +83,4 @@ def test_each_alarm_that_pages_on_a_missing_report_fills_hourly_periods_over_its
         (metric,) = [q for q in queries if q is not returned]
         assert re.search(r'^    id\s*=\s*"m1"$', metric, re.M), key
         assert re.search(r"^      period\s*=\s*3600$", metric, re.M), key
+        assert re.search(rf"^      metric_name\s*=\s*{re.escape(METRICS[key])}$", metric, re.M), key
