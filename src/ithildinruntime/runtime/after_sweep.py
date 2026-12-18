@@ -58,7 +58,6 @@ from ithildinruntime.core import (
     DecisionResult,
     Halt,
     Mode,
-    OrderType,
     Plan,
     SessionTable,
     Storage,
@@ -73,7 +72,7 @@ from ithildinruntime.core import (
     to_utc,
     utc_time_part,
 )
-from ithildinruntime.journal import ENDED, View
+from ithildinruntime.execution.close import on_the_close_working
 
 from . import entry, loop
 from .deployment import AFTER_SWEEP_EVERY, AFTER_SWEEP_FIRST, AFTER_SWEEP_LAST
@@ -93,7 +92,6 @@ __all__ = [
     "halted_by",
     "filled_at",
     "main",
-    "on_the_close_working",
     "read_close",
     "run",
     "try_at",
@@ -301,14 +299,6 @@ class _Report:
 
     def wait_for_stop(self, timeout: float) -> bool:
         return self._stop.wait(timeout)
-
-
-def on_the_close_working(view: View) -> bool:
-    """Whether a journal view holds an order on the close that has not ended."""
-    return any(
-        o.intent.type is OrderType.MARKET_ON_CLOSE and o.state not in ENDED
-        for o in view.live.values()
-    )
 
 
 def _plan(storage: Storage, deployment: str, run: str) -> Plan | None:

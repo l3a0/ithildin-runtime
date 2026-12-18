@@ -35,13 +35,13 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.execution.brokers.prices import StoredPrices
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
+from ithildinruntime.execution.close import on_the_close_working
 from ithildinruntime.runtime.after_sweep import (
     EVERY,
     Skipped,
     Try,
     fill_close,
     halted_by,
-    on_the_close_working,
     read_close,
     try_at,
     wants_match,
