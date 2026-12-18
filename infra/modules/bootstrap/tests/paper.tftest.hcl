@@ -320,8 +320,9 @@ run "the_promotion_check_pages_a_silent_night_and_each_reason_by_email_and_push"
       && aws_cloudwatch_metric_alarm.promotion_silent[0].alarm_actions == toset(["arn:aws:sns:us-east-1:000000000000:ithildin-paper-alarms"])
       && aws_cloudwatch_metric_alarm.promotion_silent[0].actions_enabled != false
       && aws_cloudwatch_metric_alarm.promotion_silent[0].ok_actions == null
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].insufficient_data_actions == null
     )
-    error_message = "The promotion check's silence alarm does not fire once 38 hourly periods, each with an empty hour filled with 0, hold no report, or does not email."
+    error_message = "The promotion check's silence alarm does not fire once 38 hourly periods, each with an empty hour filled with 0, hold no report, or does not email, or emails on recovery or on missing data."
   }
 
   assert {

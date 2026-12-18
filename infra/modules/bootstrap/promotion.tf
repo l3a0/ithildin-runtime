@@ -9,7 +9,7 @@
 #    records and its own environment's, and writes only this environment's pin and promotion
 #    records.
 # 2. The check is six CloudWatch alarms on the namespace the job reports to: one that fires
-#    on a night with no report, and one for each reason a refusal names. Each emails through
+#    once no report lands for 38 hours, and one for each reason a refusal names. Each emails through
 #    the account's alarm topic and pushes through the API destination the owner creates, by
 #    one EventBridge rule each, as infra/modules/session_ready does.
 
@@ -226,15 +226,16 @@ resource "aws_iam_role_policy" "promotion" {
 
 # -- the promotion check ------------------------------------------------------------
 
-# It fires once no report lands for the bound, the longest gap two reporting nights allow
-# between slot times, so no night that reported pages. The job has slots every night from 23:00
-# to 12:45 UTC, and each run that fires outside paper's session hours reports. So only a night
-# whose every slot sent none can leave the gap, and one does only where its neighbours' reports
-# sit far enough from it: a dropped night between a last slot at 12:45 and a first at 23:00 the
-# next day leaves 34 hours 15 minutes, and pages nothing. The alarm reads Ran in hourly periods, fills an hour with no reading with 0, and fires once every
-# hour of the bound reads 0. Without the fill, CloudWatch judges by the newest real readings it
-# fetches beyond the bound and ignores the missing-data setting, which held a single 24-hour
-# period OK through two days with no report (#807).
+# It fires once no report lands for the bound, the longest gap two reporting nights allow between
+# slot times, so no night that reported pages. The job has slots every night from 23:00 to 12:45
+# UTC, and each run that fires outside paper's session hours reports. So only a night whose every
+# slot sent none can leave the gap, and one does only where its neighbours' reports sit far enough
+# from it: a dropped night between a last slot at 12:45 and a first at 23:00 the next day leaves
+# 34 hours 15 minutes, and pages nothing. The alarm reads Ran in hourly periods, fills an hour
+# with no reading with 0, and fires once every hour of the bound reads 0. Without the fill,
+# CloudWatch judges by the newest real readings it fetches beyond the bound and ignores the
+# missing-data setting, which held a single 24-hour period OK through two days with no report
+# (#807).
 resource "aws_cloudwatch_metric_alarm" "promotion_silent" {
   count = local.promotes
 

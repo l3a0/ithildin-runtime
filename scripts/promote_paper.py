@@ -714,7 +714,7 @@ class Promote:
         except Exception:
             print(
                 "::error::the run could not report to the promotion check, "
-                "which pages a night with no report"
+                "which pages once no run reports for 38 hours"
             )
             return 1
         return code

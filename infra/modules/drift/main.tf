@@ -37,13 +37,13 @@ locals {
   environment = var.environment
   account_id  = var.account_id
 
-  # The schedule and the bound are written once, in infra/drift.json. The drift workflow's
-  # cron and tests/test_drift.py read the same file, so the alarm and the schedule cannot
-  # disagree. tests/drift.tftest.hcl holds the silent alarm's count of hourly periods to the
-  # bound and pins the settings it names, and tests/test_drift.py pins the bound itself. Only the drill for a missing
-  # result shows when CloudWatch really pages, so after a change to the bound or to the silent
-  # alarm is applied to each account, run its drift part again and post the times on #643, as
-  # docs/halts-and-drills.md's row "A scheduled check's result is missing past its bound" says.
+  # The schedule and the bound are written once, in infra/drift.json. The drift workflow's cron
+  # and tests/test_drift.py read the same file, so the alarm and the schedule cannot disagree.
+  # tests/drift.tftest.hcl holds the silent alarm's count of hourly periods to the bound and pins
+  # the settings it names, and tests/test_drift.py pins the bound itself. Only the drill for a
+  # missing result shows when CloudWatch really pages, so after a change to the bound or to the
+  # silent alarm is applied to each account, run its drift part again and post the times on #643,
+  # as docs/halts-and-drills.md's row "A scheduled check's result is missing past its bound" says.
   timing       = jsondecode(file("${path.module}/../../drift.json"))
   bound_second = local.timing.bound_hours * 3600
 
