@@ -385,18 +385,13 @@ def _runbook_section(heading: str) -> str:
     return text[start : text.index("\n#### ", start + 1)]
 
 
-def test_the_runbook_names_each_line_never_overridden_under_its_rule_and_the_stop_rule() -> None:
+def test_the_runbook_names_each_line_never_overridden_and_sends_an_override_to_the_owner() -> None:
     section = _runbook_section("Check a plan before an apply")
     rule = section.index("Two kinds of refused change are never overridden.")
     assert section.index("1. **A `delete` or a replace of one of six settings.**") > rule
     assert "Whether or not an override is given, it says that no override passes them" in section
     assert "It then prints the rest under a line of their own." in section
-    stop = (
-        "3. Where any refused change, against what AWS holds now, removes or narrows a"
-        " protection of the store's data or its events, stop with nothing applied"
-    )
-    assert stop in section
-    assert "This holds whatever the code, the pull request or another step" in section
+    assert "Before any override on a protected store, ask the owner in chat." in section
     assert f"`{check.LONE_FORGET}`" in section
     for kind in check.NEVER_DELETED:
         assert f"`{kind}`" in section

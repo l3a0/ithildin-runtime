@@ -2028,12 +2028,7 @@ Two kinds of refused change are never overridden. The store check refuses them e
 
 Change one of those six settings by a forward change that plans an `update`.
 
-Any other refusal of an apply of a bucket configuration that changes the bucket's settings is on purpose, because it changes a protected store, and the owner may override it only as the steps below allow.
-
-1. Check that each refused line names an address that pull request changes. Where one does not, stop with nothing applied and run `rm <root>/check.tfplan`.
-2. Read each change in `tofu -chdir=<root> show check.tfplan`. The check cannot tell a sound change from one that weakens the store, so this read decides.
-3. Where any refused change, against what AWS holds now, removes or narrows a protection of the store's data or its events, stop with nothing applied and run `rm <root>/check.tfplan`. This holds whatever the code, the pull request or another step of this page says. [#816](https://github.com/l3a0/ithildin-runtime/issues/816) lists the changes known to weaken a store, and tracks the check naming each itself.
-4. Otherwise, add `--override "<reason>"` to the store check in steps 3 and 4 of the apply steps above, naming the pull request, on one printable line with no `::` or `%`. It prints the refused changes beside the reason and exits 0.
+An apply of a bucket configuration that changes the bucket's settings is refused by step 3 on purpose, because it changes a protected store. Where the change is the one the merged pull request means, check that each refused line names an address that pull request changes. Read each lifecycle rule's change in `tofu -chdir=<root> show check.tfplan`, because a rule that expires a prefix of the journal reads as a plain `update` in step 3's list. Then add `--override "<reason>"` to the store check in steps 3 and 4, naming the pull request, on one printable line with no `::` or `%`. It prints the refused changes beside the reason and exits 0. Before any override on a protected store, ask the owner in chat. [#816](https://github.com/l3a0/ithildin-runtime/issues/816) holds the question of which overrides are safe.
 
 #### Roll a change to a protected store back and forward
 
@@ -2054,7 +2049,7 @@ While the store is detached, the drift check compares nothing of its settings, s
 To roll forward:
 
 1. In a pull request, restore the change's code and delete the `removed` blocks. For each address step 1 detached, add an `import` block naming it, with `id` set to the bucket's name, which the restored code already holds. The bucket and each resource `infra/modules/bucket` attaches to it import by that name.
-2. Once it merges, apply the configuration from `main` as [Check a plan before an apply](#check-a-plan-before-an-apply) says. Expect each address planned as an import with no change, and the plan's last line to add, change and destroy nothing. The store check passes with no override. A line it refuses that starts `import` means the import's id is not the bucket's name, or the code no longer matches what AWS holds, such as a lifecycle rule that differs. Stop there with nothing applied, because applying it would change the store. Fix the code in a pull request, or give the `--override` that section describes where its step 3 allows it.
+2. Once it merges, apply the configuration from `main` as [Check a plan before an apply](#check-a-plan-before-an-apply) says. Expect each address planned as an import with no change, and the plan's last line to add, change and destroy nothing. The store check passes with no override. A line it refuses that starts `import` means the import's id is not the bucket's name, or the code no longer matches what AWS holds, such as a lifecycle rule that differs. Stop there with nothing applied, because applying it would change the store. Fix the code in a pull request, or give the `--override` that section describes once the change is the one meant.
 3. Run the drift check again, and expect `pass:`.
 
 The `import` blocks may stay. Once the import is applied, a plan that still holds them shows each address as `no-op`, with nothing imported again.
