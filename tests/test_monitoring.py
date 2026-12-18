@@ -2000,6 +2000,9 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
         "start ithildin-supervisor.service ```"
     )
     assert " ".join(section.split()) == said
+    # The joined text drops indentation, so pin the exit notes inside the list's third item.
+    assert "\n      - A supervisor that ended with 3," in section
+    assert "\n      - One that ended with 2, 4, 5 or 6" in section
 
 
 def test_no_supervisor_heartbeat_pages_once_and_none_after_the_runs_stop(world: World) -> None:
