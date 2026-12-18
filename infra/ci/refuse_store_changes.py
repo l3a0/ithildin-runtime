@@ -58,6 +58,13 @@ overridden, and the check still refuses them under ``--override``: a `delete` or
 of a setting whose loss weakens what keeps the data from being deleted or read by others, or
 stops S3's events reaching EventBridge, the types `NEVER_DELETED` lists, and a forget without
 its bucket.
+
+An override passes any other refused change only where, compared with what AWS holds now, it
+removes or narrows no protection of the store's data or its events. `store_protections` makes
+that comparison, and the check prints each change that fails it under `NAMED`, with what it
+removes or narrows, and the rest under `UNNAMED`. A named line does not change the exit code,
+since a flag recording the owner's yes would add nothing a person could not type. The heading
+is what a person reads, and a named line waits for the owner's yes in chat.
 A store that is retired leaves `PROTECTED` first, so none of this binds it. The reason is one
 printable line with no ``::`` or ``%``, so it can carry no workflow command of its own. No
 workflow passes it, because no apply job's configuration holds a protected bucket and the apply
@@ -86,6 +93,7 @@ from typing import Any, TextIO
 sys.path.insert(0, str(Path(__file__).parent))
 
 from plan_summary import address_without_keys  # noqa: E402
+from store_protections import narrowing  # noqa: E402
 
 # Every environment's runtime bucket whose data cannot be recaptured. A test checks that every
 # bucket `core.ACCOUNTS` names is here. A name stays here while a rollback holds its store
@@ -130,6 +138,12 @@ NEVER_DELETED = frozenset(
 
 # What a refused forget of a setting reads in place of its actions.
 LONE_FORGET = "forget without its bucket"
+
+# The heading over each refused change that removes or narrows a protection, compared with what
+# AWS holds now, and the heading over the rest. An override passes the first only on the
+# owner's yes in chat, as docs/what-a-person-runs.md's "Check a plan before an apply" says.
+NAMED = "Removes or narrows a protection, which an override passes only on the owner's yes in chat:"
+UNNAMED = "Removes or narrows no protection:"
 
 # The resource types that can change a bucket or what it holds: the AWS provider's S3 and S3
 # Control resources, the Cloud Control provider's S3 resources, and the AWS provider's
@@ -242,18 +256,26 @@ def _imports_its_own_bucket(detail: Mapping[str, Any]) -> bool:
 def refused(plan: Mapping[str, Any]) -> list[str]:
     """One line per change to a protected bucket or a resource attached to one, sorted. An
     import's line starts its actions with `import`."""
-    return sorted(line for line, _ in _refusals(plan))
+    return sorted(line for line, _, _ in _refusals(plan))
 
 
 def never_overridden(plan: Mapping[str, Any]) -> list[str]:
     """The refused lines no `--override` passes, sorted: a `delete` or a replace of a type
     `NEVER_DELETED` lists, and a forget of a setting without its bucket."""
-    return sorted(line for line, final in _refusals(plan) if final)
+    return sorted(line for line, final, _ in _refusals(plan) if final)
 
 
-def _refusals(plan: Mapping[str, Any]) -> list[tuple[str, bool]]:
-    """Each refused change's line, and whether an override may pass it."""
-    found: list[tuple[str, bool]] = []
+def named(plan: Mapping[str, Any]) -> dict[str, str]:
+    """Each refused line an override may pass that removes or narrows a protection, compared
+    with what AWS holds now, with what it removes or narrows in words, as `store_protections`
+    says."""
+    return {line: words for line, final, words in _refusals(plan) if not final and words}
+
+
+def _refusals(plan: Mapping[str, Any]) -> list[tuple[str, bool, str | None]]:
+    """Each refused change's line, whether no override may pass it, and what protection it
+    removes or narrows, if any."""
+    found: list[tuple[str, bool, str | None]] = []
     changes = plan.get("resource_changes") or []
     forgotten = _forgotten_buckets(changes)
     for change in changes:
@@ -268,7 +290,7 @@ def _refusals(plan: Mapping[str, Any]) -> list[tuple[str, bool]]:
             # not know its bucket, has no bucket to be forgotten beside, so it is refused too.
             if _protected(change) and not (_names(change) or {""}) <= forgotten:
                 address = address_without_keys(change.get("address", ""))
-                found.append((f"{address}: {LONE_FORGET}", True))
+                found.append((f"{address}: {LONE_FORGET}", True, None))
                 continue
         # A change with no actions is a plan that cannot be read, so it passes nothing.
         if actions and not importing and set(actions) <= PASSES:
@@ -279,9 +301,9 @@ def _refusals(plan: Mapping[str, Any]) -> list[tuple[str, bool]]:
         # A replace deletes the setting too, for a moment or, where the create names another
         # bucket, for good.
         final = "delete" in actions and change.get("type") in NEVER_DELETED
-        found.append(
-            (f"{address_without_keys(change.get('address', ''))}: {'/'.join(done)}", final)
-        )
+        words = narrowing(change) if actions else "lists no actions the check can read"
+        address = address_without_keys(change.get("address", ""))
+        found.append((f"{address}: {'/'.join(done)}", final, words))
     return found
 
 
@@ -311,6 +333,7 @@ def main(
         plan = json.load(stdin)
         lines = refused(plan)
         final = never_overridden(plan)
+        weakening = named(plan)
     except Exception as error:  # noqa: BLE001 - any failure refuses, in words of its own
         print(f"::error::the plan could not be read: {type(error).__name__}", file=stdout)
         return 1
@@ -340,8 +363,7 @@ def main(
             f"for this reason: {reason}",
             file=stdout,
         )
-        for line in lines:
-            print(line, file=stdout)
+        _print_named(lines, weakening, stdout)
         return 0
     print(
         "::error::the plan changes a protected store or a resource attached to one, which no "
@@ -350,9 +372,26 @@ def main(
         'before an apply" says.',
         file=stdout,
     )
-    for line in lines:
-        print(line, file=stdout)
+    _print_named(lines, weakening, stdout)
     return 1
+
+
+def _print_named(lines: Sequence[str], weakening: Mapping[str, str], stdout: TextIO) -> None:
+    """Print each line that removes or narrows a protection under its own heading, with what
+    it removes or narrows, and the rest under theirs."""
+    if not weakening:
+        for line in lines:
+            print(line, file=stdout)
+        return
+    print(NAMED, file=stdout)
+    for line in lines:
+        if line in weakening:
+            print(f"{line}: {weakening[line]}", file=stdout)
+    rest = [line for line in lines if line not in weakening]
+    if rest:
+        print(UNNAMED, file=stdout)
+        for line in rest:
+            print(line, file=stdout)
 
 
 if __name__ == "__main__":

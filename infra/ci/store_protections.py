@@ -76,6 +76,8 @@ def narrowing(change: Mapping[str, Any]) -> str | None:
     compare = _COMPARISONS.get(kind)
     if compare is None:
         return "is a kind of change the check cannot compare"
+    if not set(actions) <= {"create", "update", "delete", "no-op"}:
+        return "plans an action the check cannot compare"
     if "create" in actions and "delete" in actions:
         return "replaces it"
     if "create" in actions or not isinstance(before, Mapping):
