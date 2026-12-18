@@ -276,18 +276,41 @@ def test_an_override_does_not_pass_a_delete_or_a_replace_of_a_setting_never_dele
     assert said.splitlines()[1:] == [f"module.bucket.{kind}.this: {'/'.join(actions)}"]
 
 
-def test_a_refusal_with_no_override_names_only_the_lines_no_override_passes() -> None:
-    # The owner fixes those in a pull request first, so the run does not invite an override.
+@pytest.mark.parametrize("argv", [[], ["--override", "pr 1"]])
+def test_a_refusal_names_the_lines_no_override_passes_first_and_the_rest_after(argv) -> None:
+    # The rest can be the cause, such as the bucket's own delete where a rollback's `removed`
+    # block misses it, so it still prints, under its own line.
     kind = "aws_s3_bucket_notification"
     deleted = _change(f"module.bucket.{kind}.this", kind, ["delete"], before={"bucket": SHADOW})
     lifecycle = "aws_s3_bucket_lifecycle_configuration"
     expiring = _change(
         f"module.bucket.{lifecycle}.this", lifecycle, ["update"], before={"bucket": SHADOW}
     )
-    code, said = _run(deleted, expiring)
+    code, said = _run(deleted, expiring, argv=argv)
     assert code == 1
     assert said.startswith("::error::") and "no override passes" in said
-    assert said.splitlines()[1:] == [f"module.bucket.{kind}.this: delete"]
+    assert said.splitlines()[1:] == [
+        f"module.bucket.{kind}.this: delete",
+        "Also refused, which an override may pass once those are fixed:",
+        f"module.bucket.{lifecycle}.this: update",
+    ]
+
+
+def test_a_refusal_of_only_lines_no_override_passes_prints_no_rest() -> None:
+    code, said = _run(_forget("aws_s3_bucket_policy"))
+    assert code == 1 and "Also refused" not in said
+
+
+def test_a_forget_of_a_setting_beside_a_second_entry_of_its_bucket_kept_is_refused() -> None:
+    # A state holding two entries for one bucket: forgetting one leaves the other under the
+    # code, so the setting's forget is still a lone one.
+    decoy = _change("aws_s3_bucket.decoy", "aws_s3_bucket", ["forget"], before={"bucket": SHADOW})
+    sides = {"before": {"bucket": SHADOW}, "after": {"bucket": SHADOW}}
+    kept = _change("module.bucket.aws_s3_bucket.this", "aws_s3_bucket", ["no-op"], **sides)
+    kind = "aws_s3_bucket_notification"
+    code, said = _run(decoy, kept, _forget(kind))
+    assert code == 1
+    assert said.splitlines()[1:] == [f"module.bucket.{kind}.this: forget without its bucket"]
 
 
 def test_a_refusal_with_nothing_final_says_the_owner_may_override_it() -> None:
@@ -328,10 +351,13 @@ def _runbook_section(heading: str) -> str:
     return text[start : text.index("\n#### ", start + 1)]
 
 
-def test_the_runbook_names_the_line_a_lone_forget_prints_and_each_setting_never_deleted() -> None:
+def test_the_runbook_names_each_line_never_overridden_under_its_rule_and_the_stop_rule() -> None:
     section = _runbook_section("Check a plan before an apply")
     rule = section.index("Two kinds of refused change are never overridden.")
     assert section.index("1. **A `delete` or a replace of one of six settings.**") > rule
+    assert "prints those lines first, and then the rest under a line of their own" in section
+    stop = "would delete, expire, overwrite or expose recorded data, weaken what keeps it from"
+    assert stop in section
     assert f"`{check.LONE_FORGET}`" in section
     for kind in check.NEVER_DELETED:
         assert f"`{kind}`" in section

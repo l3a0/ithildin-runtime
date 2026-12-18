@@ -65,8 +65,9 @@ roles cannot change one. A plan it cannot read refuses.
 
 It prints each refused change's address, with any ``count`` or ``for_each`` key replaced by
 ``[…]``, and its actions, never a value, because a public repository's logs are readable by
-anyone. Standard library only, so the workflow runs it with the runner's own ``python3``, and
-the laptop runs it with ``uv run --frozen python``.
+anyone. Lines no override passes print first, under their own error, and the rest after them.
+Standard library only, so the workflow runs it with the runner's own ``python3``, and the
+laptop runs it with ``uv run --frozen python``.
 
 Usage: ``tofu show -json plan.tfplan | uv run --frozen python infra/ci/refuse_store_changes.py
 [--override <reason>]``
@@ -170,20 +171,26 @@ def _names(change: Mapping[str, Any]) -> set[str]:
 
 
 def _forgotten_buckets(changes: Sequence[Mapping[str, Any]]) -> set[Any]:
-    """The buckets the plan forgets, each read from its `aws_s3_bucket`'s `before.bucket`. An
-    import that plans a forget is refused on its own line, so it counts for nothing here."""
-    found = set()
+    """The buckets the plan forgets, each read from its `aws_s3_bucket`'s `before.bucket`, less
+    any bucket another `aws_s3_bucket` change names. An import that plans a forget is refused
+    on its own line, so it counts for nothing here."""
+    found, kept = set(), set()
     for change in changes:
+        if change.get("type") != "aws_s3_bucket":
+            continue
         detail = change.get("change") or {}
         before = detail.get("before")
         if (
-            change.get("type") == "aws_s3_bucket"
-            and detail.get("actions") == ["forget"]
+            detail.get("actions") == ["forget"]
             and detail.get("importing") is None
             and isinstance(before, Mapping)
         ):
             found.add(before.get("bucket"))
-    return found
+        else:
+            # A bucket another entry keeps under the code is not detached, whatever a second
+            # entry of the same name plans.
+            kept |= _names(change)
+    return found - kept
 
 
 def _protected(change: Mapping[str, Any]) -> bool:
@@ -318,6 +325,11 @@ def main(
         )
         for line in final:
             print(line, file=stdout)
+        rest = [line for line in lines if line not in final]
+        if rest:
+            print("Also refused, which an override may pass once those are fixed:", file=stdout)
+            for line in rest:
+                print(line, file=stdout)
         return 1
     if reason is not None:
         print(
