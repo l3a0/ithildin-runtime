@@ -875,6 +875,7 @@ def test_the_hung_supervisor_runbook_names_the_cap_line_halt_explain_prints() ->
     """#825: step 4 of the runbook's hung supervisor section reads the cap from this line."""
     doc = (Path(__file__).resolve().parent.parent / "docs" / "what-a-person-runs.md").read_text()
     section = doc.split("#### Bring back a supervisor whose heartbeat stopped\n", 1)[1]
+    section = section.split("\n#### ", 1)[0]
     (quoted,) = re.findall(r"prints a `(restart cap: supervisor)` line", section)
     (unread,) = re.findall(r"says its `(restart cap record supervisor\.json [^`]+)`", section)
     store, _ = base()
