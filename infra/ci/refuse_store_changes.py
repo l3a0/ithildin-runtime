@@ -23,9 +23,8 @@ A bucket is protected where its name is in `PROTECTED`, or where the plan holds 
 Object Lock, and AWS never lets it be turned off, so a plan for a store's own configuration
 finds the store by its Object Lock even where a revert has dropped its name from `PROTECTED`.
 Only a known true counts, so a create that leaves the flag unknown adds no name. A plan that
-holds no entry for the bucket has no flag to read, such as one for a configuration that does
-not hold the bucket or a plan made with `-target` on one setting, and there `PROTECTED` alone
-finds it.
+holds no entry for the bucket, such as one for a configuration that does not hold it, has no
+flag to read, and there `PROTECTED` alone finds it.
 
 It finds a protected bucket by its name, its ARN or its domain name anywhere in what the change
 holds, before, after or in an import's id, never by its address, so it refuses the change
