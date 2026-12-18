@@ -154,43 +154,6 @@ def test_a_disabled_expiring_rule_is_not_named() -> None:
     assert check.narrowing(change) is None
 
 
-# Row 2: a policy that drops or narrows a Deny.
-
-
-def test_a_policy_that_drops_a_deny_is_named() -> None:
-    after = [s for s in _statements() if s["Sid"] != "RefuseRuntimeDeletes"]
-    assert check.narrowing(_policy_change(after)) == (
-        "removes or narrows a Deny (RefuseRuntimeDeletes)"
-    )
-
-
-@pytest.mark.parametrize(
-    "field, value",
-    [
-        ("Action", ["s3:DeleteObject"]),
-        ("Resource", [f"{BUCKET}/journal/*"]),
-        ("Condition", {"ArnLike": {"aws:PrincipalArn": [RUNTIME]}, "Bool": {"aws:x": "true"}}),
-        ("Effect", "Allow"),
-    ],
-)
-def test_a_policy_that_narrows_a_deny_is_named(field, value) -> None:
-    after = copy.deepcopy(_statements())
-    after[1][field] = value
-    found = check.narrowing(_policy_change(after))
-    assert found == ("removes or narrows a Deny (RefuseRuntimeDeletes)")
-
-
-def test_a_deny_that_selects_fewer_principals_is_named() -> None:
-    # ArnLike selects whom the Deny refuses, so a shorter list refuses fewer.
-    before = copy.deepcopy(_statements())
-    before[1]["Condition"] = {"ArnLike": {"aws:PrincipalArn": [RUNTIME, DRIFT]}}
-    after = copy.deepcopy(before)
-    after[1]["Condition"] = {"ArnLike": {"aws:PrincipalArn": [RUNTIME]}}
-    assert check.narrowing(_policy_change(after, before)) == (
-        "removes or narrows a Deny (RefuseRuntimeDeletes)"
-    )
-
-
 # Row 3: the notification's EventBridge turned off.
 
 
@@ -257,68 +220,6 @@ def test_a_change_of_the_bucket_s_tags_alone_is_not_named() -> None:
         {"bucket": "b", "force_destroy": False, "tags": {"a": "1"}, "tags_all": {"a": "1"}},
     )
     assert check.narrowing(change) is None
-
-
-# Row 6: a new Deny on the kill switch.
-
-
-@pytest.mark.parametrize(
-    "action, resource",
-    [
-        ("s3:PutObject", f"{BUCKET}/accounts/*/switch.json"),
-        ("s3:*", f"{BUCKET}/accounts/*"),
-        ("s3:Put*", f"{BUCKET}/*"),
-        ("s3:DeleteObject", "*"),
-    ],
-)
-def test_a_new_deny_that_can_refuse_the_kill_switch_is_named(action, resource) -> None:
-    deny = {
-        "Sid": "RefuseSwitchWrites",
-        "Effect": "Deny",
-        "Principal": "*",
-        "Action": action,
-        "Resource": resource,
-        "Condition": {"StringNotLike": {"aws:PrincipalArn": [OWNER]}},
-    }
-    found = check.narrowing(_policy_change([*_statements(), deny]))
-    assert found == (
-        "adds or widens a Deny that can refuse a kill switch's pull or clear (RefuseSwitchWrites)"
-    )
-
-
-def test_a_new_deny_elsewhere_than_accounts_is_not_named() -> None:
-    deny = {
-        "Sid": "RefuseRunsWrites",
-        "Effect": "Deny",
-        "Principal": "*",
-        "Action": "s3:PutObject",
-        "Resource": f"{BUCKET}/runs/*",
-    }
-    assert check.narrowing(_policy_change([*_statements(), deny])) is None
-
-
-def test_a_new_deny_of_reads_under_accounts_is_not_named() -> None:
-    deny = {
-        "Sid": "RefuseSwitchReads",
-        "Effect": "Deny",
-        "Principal": "*",
-        "Action": "s3:GetObject",
-        "Resource": f"{BUCKET}/accounts/*",
-    }
-    assert check.narrowing(_policy_change([*_statements(), deny])) is None
-
-
-def test_a_new_deny_by_not_action_that_leaves_writes_in_is_named() -> None:
-    deny = {
-        "Sid": "RefuseAllButReads",
-        "Effect": "Deny",
-        "Principal": "*",
-        "NotAction": "s3:GetObject",
-        "Resource": f"{BUCKET}/*",
-    }
-    assert check.narrowing(_policy_change([*_statements(), deny])) == (
-        "adds or widens a Deny that can refuse a kill switch's pull or clear (RefuseAllButReads)"
-    )
 
 
 # Row 7: an overwrite of a recorded object, or a replace of the bucket.
@@ -407,39 +308,6 @@ def test_a_hand_change_put_back_is_not_named(kind, weak, strong) -> None:
     assert check.narrowing(_change(kind, weak, strong)) is None
 
 
-def test_a_deny_put_back_away_from_accounts_is_not_named() -> None:
-    before = [s for s in _statements() if s["Sid"] != "RefuseRuntimeDeletes"]
-    assert check.narrowing(_policy_change(_statements(), before)) is None
-
-
-def test_a_reader_taken_back_out_of_a_deny_that_reaches_accounts_is_named() -> None:
-    # The Deny refuses every call under accounts/ to whoever it does not exempt, and the plan
-    # does not say whether the reader taken out pulls a kill switch, so the owner reads it.
-    before = copy.deepcopy(_statements())
-    before[0]["Condition"]["StringNotLike"]["aws:PrincipalArn"].append(DRIFT)
-    found = check.narrowing(_policy_change(_statements(), before))
-    assert found == (
-        "adds or widens a Deny that can refuse a kill switch's pull or clear"
-        " (RefuseUnlistedPrincipals)"
-    )
-
-
-def test_a_deny_widened_away_from_accounts_is_not_named() -> None:
-    # ArnLike selects whom the Deny refuses, so a longer list refuses more, and only on
-    # the journal and runs.
-    after = copy.deepcopy(_statements())
-    after[1]["Condition"]["ArnLike"]["aws:PrincipalArn"].append(DRIFT)
-    assert check.narrowing(_policy_change(after)) is None
-
-
-def test_a_switch_deny_put_back_is_named() -> None:
-    # The plan does not say who pulls or clears a kill switch, so the owner reads it.
-    before = [s for s in _statements() if s["Sid"] != "RefuseSwitchDeletes"]
-    assert check.narrowing(_policy_change(_statements(), before)) == (
-        "adds or widens a Deny that can refuse a kill switch's pull or clear (RefuseSwitchDeletes)"
-    )
-
-
 # Row 11: a faulty lifecycle rule removed.
 
 
@@ -460,65 +328,7 @@ def test_a_faulty_lifecycle_configuration_deleted_is_not_named() -> None:
     assert check.narrowing(change) is None
 
 
-# Row 12: a read grant.
-
-
-def test_a_read_grant_is_named() -> None:
-    # As `cross_account_reads` writes one: the reader leaves the Deny and gains an Allow.
-    after = copy.deepcopy(_statements())
-    after[0]["Condition"]["StringNotLike"]["aws:PrincipalArn"].append(PAPER)
-    after.append(
-        {
-            "Sid": "PaperRead",
-            "Effect": "Allow",
-            "Principal": {"AWS": [PAPER]},
-            "Action": "s3:GetObject",
-            "Resource": [f"{BUCKET}/release/pin.json"],
-        }
-    )
-    assert check.narrowing(_policy_change(after)) == (
-        "removes or narrows a Deny (RefuseUnlistedPrincipals)"
-    )
-
-
-def test_a_reader_let_out_of_a_deny_alone_is_named() -> None:
-    after = copy.deepcopy(_statements())
-    after[0]["Condition"]["StringNotLike"]["aws:PrincipalArn"].append(DRIFT)
-    assert check.narrowing(_policy_change(after)) == (
-        "removes or narrows a Deny (RefuseUnlistedPrincipals)"
-    )
-
-
-def test_an_added_allow_alone_is_named() -> None:
-    allow = {
-        "Sid": "PaperRead",
-        "Effect": "Allow",
-        "Principal": {"AWS": [PAPER]},
-        "Action": "s3:GetObject",
-        "Resource": [f"{BUCKET}/release/pin.json"],
-    }
-    assert check.narrowing(_policy_change([*_statements(), allow])) == (
-        "adds or widens an Allow (PaperRead)"
-    )
-
-
 # What the check cannot read.
-
-
-@pytest.mark.parametrize("policy", [None, "not json", json.dumps({"Statement": "x"})])
-def test_a_policy_the_check_cannot_read_is_named(policy) -> None:
-    change = _change(
-        "aws_s3_bucket_policy",
-        _policy(_statements()),
-        {"bucket": "ithildin-runtime-shadow", "policy": policy},
-    )
-    assert check.narrowing(change) == "holds a policy the check cannot read"
-
-
-def test_a_statement_with_no_sid_is_named() -> None:
-    after = copy.deepcopy(_statements())
-    del after[2]["Sid"]
-    assert check.narrowing(_policy_change(after)) == "holds a policy statement with no Sid"
 
 
 def test_a_value_the_plan_does_not_know_yet_is_named() -> None:
@@ -529,10 +339,6 @@ def test_a_value_the_plan_does_not_know_yet_is_named() -> None:
         after_unknown={"policy": True},
     )
     assert check.narrowing(change) == check.UNKNOWN
-
-
-def test_an_unchanged_policy_is_not_named() -> None:
-    assert check.narrowing(_policy_change(_statements())) is None
 
 
 @pytest.mark.parametrize(
@@ -546,203 +352,7 @@ def test_any_change_of_encryption_or_object_lock_is_named(kind, words) -> None:
     assert check.narrowing(_change(kind, {"rule": [1]}, {"rule": [2]})) == words
 
 
-# Round 1 of PR #818's review: what each comparison reads, one test for each way it can fail.
-
-SWITCH_WORDS = "adds or widens a Deny that can refuse a kill switch's pull or clear"
-
-
-@pytest.mark.parametrize(
-    "action, resource",
-    [
-        ("s3:DeleteObject", f"{BUCKET}/accounts/schwab/switch.json"),
-        ("s3:PutObject", f"{BUCKET}/accounts/schwab/*"),
-        ("s3:PutObject", f"{BUCKET}/accounts"),
-        ("s3:PutObject", f"{BUCKET}/acc*"),
-        ("S3:PUTOBJECT", f"{BUCKET}/accounts/*"),
-        ("s3:?utObject", f"{BUCKET}/accounts/*"),
-    ],
-)
-def test_a_new_deny_on_one_account_s_switch_is_named(action, resource) -> None:
-    deny = {"Sid": "RefuseOne", "Effect": "Deny", "Principal": "*"}
-    deny |= {"Action": action, "Resource": resource}
-    found = check.narrowing(_policy_change([*_statements(), deny]))
-    assert found == f"{SWITCH_WORDS} (RefuseOne)"
-
-
-def test_a_new_deny_on_a_key_that_only_looks_like_accounts_is_not_named() -> None:
-    # S3 matches a key case by case, so `Accounts/` is not where a kill switch lives.
-    deny = {"Sid": "RefuseOther", "Effect": "Deny", "Principal": "*"}
-    deny |= {"Action": "s3:PutObject", "Resource": f"{BUCKET}/Accounts/*"}
-    assert check.narrowing(_policy_change([*_statements(), deny])) is None
-
-
-@pytest.mark.parametrize(
-    "resource",
-    [f"{BUCKET}/Journal/*", f"{BUCKET}/journa?/*", f"{BUCKET}/[j]ournal/*", f"{BUCKET}/jour*"],
-)
-def test_a_deny_whose_resource_the_check_cannot_show_covers_the_old_one_is_named(
-    resource,
-) -> None:
-    # A pattern is never matched against a pattern, and an S3 key keeps its case.
-    after = copy.deepcopy(_statements())
-    after[1]["Resource"] = [resource, f"{BUCKET}/runs/*"]
-    # `jour*` covers the old resource, and the check cannot show it misses `accounts/`.
-    words = SWITCH_WORDS if resource.endswith("jour*") else "removes or narrows a Deny"
-    assert check.narrowing(_policy_change(after)) == f"{words} (RefuseRuntimeDeletes)"
-
-
-def test_a_deny_widened_to_the_whole_bucket_is_named_for_the_kill_switch() -> None:
-    after = copy.deepcopy(_statements())
-    after[1]["Resource"] = f"{BUCKET}/*"
-    found = check.narrowing(_policy_change(after))
-    assert found == f"{SWITCH_WORDS} (RefuseRuntimeDeletes)"
-
-
-def test_a_deny_widened_to_more_calls_away_from_accounts_is_not_named() -> None:
-    after = copy.deepcopy(_statements())
-    after[1]["Action"] = "s3:Delete*"
-    assert check.narrowing(_policy_change(after)) is None
-
-
-def test_a_deny_s_call_names_in_another_case_are_not_named() -> None:
-    # IAM matches a call name without regard to case.
-    after = copy.deepcopy(_statements())
-    after[1]["Action"] = ["S3:DELETEOBJECT", "s3:deleteobjectversion"]
-    assert check.narrowing(_policy_change(after)) is None
-
-
-def test_a_deny_reformatted_with_the_same_reach_is_not_named() -> None:
-    after = copy.deepcopy(_statements())
-    after[1]["Resource"] = list(reversed(after[1]["Resource"]))
-    after[0]["Action"] = ["s3:*"]
-    assert check.narrowing(_policy_change(after)) is None
-
-
-@pytest.mark.parametrize(
-    "principal", [{"AWS": [RUNTIME]}, {"AWS": "*"}, "arn:aws:iam::111111111111:root"]
-)
-def test_a_deny_whose_principal_changes_is_named(principal) -> None:
-    after = copy.deepcopy(_statements())
-    after[1]["Principal"] = principal
-    found = check.narrowing(_policy_change(after))
-    assert found == ("removes or narrows a Deny (RefuseRuntimeDeletes)")
-
-
-def _not_action_deny(excluded: list[str]) -> dict:
-    return {
-        "Sid": "RefuseAllButReads",
-        "Effect": "Deny",
-        "Principal": "*",
-        "NotAction": excluded,
-        "Resource": f"{BUCKET}/journal/*",
-    }
-
-
-def test_a_not_action_deny_that_leaves_out_more_calls_is_named() -> None:
-    before = [*_statements(), _not_action_deny(["s3:GetObject"])]
-    after = [*_statements(), _not_action_deny(["s3:GetObject", "s3:DeleteObject"])]
-    found = check.narrowing(_policy_change(after, before))
-    assert found == "removes or narrows a Deny (RefuseAllButReads)"
-
-
-def test_a_not_action_deny_that_leaves_out_fewer_calls_is_not_named() -> None:
-    before = [*_statements(), _not_action_deny(["s3:GetObject", "s3:ListBucket"])]
-    after = [*_statements(), _not_action_deny(["s3:GetObject"])]
-    assert check.narrowing(_policy_change(after, before)) is None
-
-
-def test_a_deny_moved_from_action_to_not_action_is_named() -> None:
-    after = copy.deepcopy(_statements())
-    del after[1]["Action"]
-    after[1]["NotAction"] = "s3:GetObject"
-    found = check.narrowing(_policy_change(after))
-    assert found == ("removes or narrows a Deny (RefuseRuntimeDeletes)")
-
-
-@pytest.mark.parametrize(
-    "condition",
-    [
-        {"ArnLikeIfExists": {"aws:PrincipalArn": [RUNTIME]}},
-        {"ArnLike": {"aws:SourceArn": [RUNTIME]}},
-        {"ArnLike": {"aws:PrincipalArn": [RUNTIME], "aws:SourceArn": [RUNTIME]}},
-        {"ArnLike": "x"},
-    ],
-)
-def test_a_deny_whose_condition_the_check_cannot_compare_is_named(condition) -> None:
-    after = copy.deepcopy(_statements())
-    after[1]["Condition"] = condition
-    found = check.narrowing(_policy_change(after))
-    assert found == ("removes or narrows a Deny (RefuseRuntimeDeletes)")
-
-
-@pytest.mark.parametrize("operator", ["ArnLikeIfExists", "ForAnyValue:ArnLike"])
-def test_a_longer_list_under_an_operator_the_check_does_not_know_is_named(operator) -> None:
-    before = copy.deepcopy(_statements())
-    before[1]["Condition"] = {operator: {"aws:PrincipalArn": [RUNTIME]}}
-    after = copy.deepcopy(before)
-    after[1]["Condition"] = {operator: {"aws:PrincipalArn": [RUNTIME, DRIFT]}}
-    found = check.narrowing(_policy_change(after, before))
-    assert found == ("removes or narrows a Deny (RefuseRuntimeDeletes)")
-
-
-def test_a_longer_list_under_another_condition_key_is_named() -> None:
-    before = copy.deepcopy(_statements())
-    before[1]["Condition"] = {"ArnLike": {"aws:SourceArn": [RUNTIME]}}
-    after = copy.deepcopy(before)
-    after[1]["Condition"] = {"ArnLike": {"aws:SourceArn": [RUNTIME, DRIFT]}}
-    found = check.narrowing(_policy_change(after, before))
-    assert found == ("removes or narrows a Deny (RefuseRuntimeDeletes)")
-
-
-def test_a_deny_given_a_not_principal_is_named() -> None:
-    after = copy.deepcopy(_statements())
-    del after[1]["Principal"]
-    after[1]["NotPrincipal"] = {"AWS": [OWNER]}
-    found = check.narrowing(_policy_change(after))
-    assert found == ("removes or narrows a Deny (RefuseRuntimeDeletes)")
-
-
-@pytest.mark.parametrize(
-    "field, value",
-    [("Action", ["s3:GetObject", "s3:PutObject"]), ("Resource", f"{BUCKET}/*")],
-)
-def test_an_allow_widened_in_place_is_named(field, value) -> None:
-    allow = {
-        "Sid": "PaperRead",
-        "Effect": "Allow",
-        "Principal": {"AWS": [PAPER]},
-        "Action": "s3:GetObject",
-        "Resource": [f"{BUCKET}/release/pin.json"],
-    }
-    before = [*_statements(), allow]
-    after = [*_statements(), {**allow, field: value}]
-    found = check.narrowing(_policy_change(after, before))
-    assert found == "adds or widens an Allow (PaperRead)"
-
-
-def test_an_allow_narrowed_in_place_is_not_named() -> None:
-    allow = {
-        "Sid": "PaperRead",
-        "Effect": "Allow",
-        "Principal": {"AWS": [PAPER]},
-        "Action": ["s3:GetObject", "s3:GetObjectVersion"],
-        "Resource": [f"{BUCKET}/release/pin.json"],
-    }
-    before = [*_statements(), allow]
-    after = [*_statements(), {**allow, "Action": "s3:GetObject"}]
-    assert check.narrowing(_policy_change(after, before)) is None
-
-
-def test_two_statements_with_one_sid_are_named() -> None:
-    after = [*_statements(), {**_statements()[2], "Action": "s3:PutObject"}]
-    found = check.narrowing(_policy_change(after))
-    assert found == "holds two policy statements with one Sid"
-
-
-def test_a_statement_with_an_effect_the_check_does_not_know_is_named() -> None:
-    after = [*_statements(), {**_statements()[2], "Sid": "Odd", "Effect": "Audit"}]
-    found = check.narrowing(_policy_change(after))
-    assert found == "holds a policy statement the check cannot read"
+# What each comparison reads, one test for each way it can fail.
 
 
 @pytest.mark.parametrize("after", [False, None, "missing"])
@@ -857,12 +467,108 @@ def test_a_lifecycle_rule_that_expires_sooner_is_named() -> None:
     assert check.narrowing(change) == "adds or changes a lifecycle rule that expires or moves data"
 
 
-def test_a_deny_whose_new_resource_holds_a_wildcard_before_its_star_is_named() -> None:
-    # `jo?*` may well cover `jo?rnal/*`, but the check compares a prefix only where it holds
-    # no wildcard, so it cannot show it.
-    before = copy.deepcopy(_statements())
-    before[1]["Resource"] = f"{BUCKET}/jo?rnal/*"
-    after = copy.deepcopy(before)
-    after[1]["Resource"] = f"{BUCKET}/jo?*"
-    found = check.narrowing(_policy_change(after, before))
-    assert found == "removes or narrows a Deny (RefuseRuntimeDeletes)"
+# Rows 2, 6, 10 and 12: every change to the policy is named, with every statement that changed,
+# because a policy's reach cannot be compared statement by statement without missing a way it
+# narrows a protection.
+
+
+def _words(*sids: str) -> str:
+    return f"changes the policy's statements {', '.join(sids)}"
+
+
+def test_a_policy_that_drops_a_deny_is_named() -> None:
+    after = [s for s in _statements() if s["Sid"] != "RefuseRuntimeDeletes"]
+    assert check.narrowing(_policy_change(after)) == _words("RefuseRuntimeDeletes")
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("Action", ["s3:DeleteObject"]),
+        ("Resource", [f"{BUCKET}/Journal/*"]),
+        ("Condition", {"ArnLike": {"aws:PrincipalArn": [RUNTIME]}, "Bool": {"aws:x": "true"}}),
+        ("Effect", "Allow"),
+        ("Principal", {"AWS": [RUNTIME]}),
+    ],
+)
+def test_a_policy_that_narrows_a_deny_is_named(field, value) -> None:
+    after = copy.deepcopy(_statements())
+    after[1][field] = value
+    assert check.narrowing(_policy_change(after)) == _words("RefuseRuntimeDeletes")
+
+
+@pytest.mark.parametrize(
+    "resource",
+    [f"{BUCKET}/accounts/*/switch.json", f"{BUCKET}/accounts/schwab/switch.json", "*"],
+)
+def test_a_new_deny_that_can_refuse_the_kill_switch_is_named(resource) -> None:
+    deny = {"Sid": "RefuseSwitchWrites", "Effect": "Deny", "Principal": "*"}
+    deny |= {"Action": "s3:PutObject", "Resource": resource}
+    found = check.narrowing(_policy_change([*_statements(), deny]))
+    assert found == _words("RefuseSwitchWrites")
+
+
+def test_an_allow_turned_into_a_deny_under_one_sid_is_named() -> None:
+    allow = {"Sid": "X", "Effect": "Allow", "Principal": "*", "Action": "s3:PutObject"}
+    allow |= {"Resource": f"{BUCKET}/accounts/*"}
+    found = check.narrowing(
+        _policy_change([*_statements(), {**allow, "Effect": "Deny"}], [*_statements(), allow])
+    )
+    assert found == _words("X")
+
+
+def test_a_deny_whose_resource_holds_a_policy_variable_is_named() -> None:
+    deny = {"Sid": "V", "Effect": "Deny", "Principal": "*", "Action": "s3:PutObject"}
+    deny |= {"Resource": BUCKET + "/${aws:PrincipalTag/k}"}
+    assert check.narrowing(_policy_change([*_statements(), deny])) == _words("V")
+
+
+def test_a_deny_put_back_is_named() -> None:
+    # A repair too, because the plan does not say whom the Deny now refuses.
+    before = [s for s in _statements() if s["Sid"] != "RefuseSwitchDeletes"]
+    assert check.narrowing(_policy_change(_statements(), before)) == _words("RefuseSwitchDeletes")
+
+
+def test_a_read_grant_names_every_statement_it_changes() -> None:
+    # As `cross_account_reads` writes one: the reader leaves the Deny and gains an Allow, and an
+    # Allow to another account rides along. Each is named, so none passes unseen.
+    after = copy.deepcopy(_statements())
+    after[0]["Condition"]["StringNotLike"]["aws:PrincipalArn"].append(PAPER)
+    read = {"Effect": "Allow", "Action": "s3:GetObject", "Resource": [f"{BUCKET}/release/*"]}
+    after.append({"Sid": "PaperRead", "Principal": {"AWS": [PAPER]}, **read})
+    after.append({"Sid": "Other", "Principal": {"AWS": "999999999999"}, **read})
+    found = check.narrowing(_policy_change(after))
+    assert found == _words("Other", "PaperRead", "RefuseUnlistedPrincipals")
+
+
+def test_a_policy_whose_statements_only_moved_is_named() -> None:
+    after = list(reversed(_statements()))
+    found = check.narrowing(_policy_change(after))
+    assert found == "changes the order of the policy's statements"
+
+
+def test_an_unchanged_policy_is_not_named() -> None:
+    assert check.narrowing(_policy_change(_statements())) is None
+
+
+@pytest.mark.parametrize("policy", [None, "not json", json.dumps({"Statement": "x"})])
+def test_a_policy_the_check_cannot_read_is_named(policy) -> None:
+    change = _change(
+        "aws_s3_bucket_policy",
+        _policy(_statements()),
+        {"bucket": "ithildin-runtime-shadow", "policy": policy},
+    )
+    assert check.narrowing(change) == "holds a policy the check cannot read"
+
+
+def test_a_statement_with_no_sid_is_named() -> None:
+    after = copy.deepcopy(_statements())
+    del after[2]["Sid"]
+    found = check.narrowing(_policy_change(after))
+    assert found == "changes the policy, which holds a statement with no Sid"
+
+
+def test_two_statements_with_one_sid_are_named() -> None:
+    after = [*_statements(), {**_statements()[2], "Action": "s3:PutObject"}]
+    found = check.narrowing(_policy_change(after))
+    assert found == "changes the policy, which holds two statements with one Sid"

@@ -21,8 +21,9 @@ A change the comparison cannot show harmless is named. That covers:
 4. Within a type it compares, a change to any attribute it does not read, because the AWS
    provider's `aws_s3_bucket` still carries settings such as `policy`, `versioning` and
    `lifecycle_rule` beside the resources that manage them. Tags are the one exception.
-5. A policy it cannot read, a statement with no `Sid`, and a statement whose reach it cannot
-   compare, such as a condition it does not read.
+5. Any change to the bucket's policy, listing every statement that changed, because a
+   policy's reach cannot be compared statement by statement without missing a way it narrows
+   a protection.
 
 Naming a safe change costs a question to the owner, while passing a harmful one can lose data
 that cannot be recaptured, so it names whenever it is unsure.
@@ -33,7 +34,6 @@ never a value, because a public repository's logs are readable by anyone. Standa
 
 from __future__ import annotations
 
-import fnmatch
 import json
 from collections.abc import Mapping
 from typing import Any
@@ -54,12 +54,6 @@ BUCKET_OUTPUTS = frozenset(
         "website_endpoint",
     }
 )
-
-# A key under `accounts/`, which is where a kill switch is pulled and cleared.
-SWITCH_KEY = "accounts/x/switch.json"
-
-# The calls that pull and clear a kill switch.
-SWITCH_CALLS = ("s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion")
 
 CREATED = "creates it where the plan cannot show what AWS already holds"
 UNKNOWN = "holds a value the plan does not know yet"
@@ -208,6 +202,10 @@ def _lifecycle(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | Non
 
 
 def _policy(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
+    """Every change to the policy is named, because a policy's reach cannot be compared
+    statement by statement without missing a way it narrows a protection, such as an Allow
+    turned into a Deny under one Sid or a policy variable in a resource. The words list every
+    statement that changed, so a reader judges the whole change rather than its first part."""
     if _rest_differs(before, after, {"policy"}):
         return OTHER
     old, new = _statements(before.get("policy")), _statements(after.get("policy"))
@@ -215,30 +213,16 @@ def _policy(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
         return "holds a policy the check cannot read"
     if old == new:
         return None
-    if any(not isinstance(s.get("Sid"), str) for s in [*old, *new]):
-        return "holds a policy statement with no Sid"
-    by_sid = {s["Sid"]: s for s in old}
-    if len(by_sid) != len(old) or len({s["Sid"] for s in new}) != len(new):
-        return "holds two policy statements with one Sid"
-    now = {s["Sid"]: s for s in new}
-    for sid, statement in by_sid.items():
-        if statement.get("Effect") == "Deny":
-            kept = now.get(sid)
-            if kept is None or kept.get("Effect") != "Deny" or not _covers(kept, statement):
-                return f"removes or narrows a Deny ({sid})"
-    for sid, statement in now.items():
-        was = by_sid.get(sid)
-        if statement.get("Effect") == "Allow":
-            if was is None or was.get("Effect") != "Allow" or not _covers(was, statement):
-                return f"adds or widens an Allow ({sid})"
-        elif statement.get("Effect") == "Deny":
-            if (was is None or not _covers(was, statement)) and _refuses_a_switch_call(statement):
-                return (
-                    f"adds or widens a Deny that can refuse a kill switch's pull or clear ({sid})"
-                )
-        else:
-            return "holds a policy statement the check cannot read"
-    return None
+    sids = [s.get("Sid") for s in [*old, *new]]
+    if not all(isinstance(sid, str) for sid in sids):
+        return "changes the policy, which holds a statement with no Sid"
+    by_sid, now = {s["Sid"]: s for s in old}, {s["Sid"]: s for s in new}
+    if len(by_sid) != len(old) or len(now) != len(new):
+        return "changes the policy, which holds two statements with one Sid"
+    changed = sorted(sid for sid in by_sid.keys() | now.keys() if by_sid.get(sid) != now.get(sid))
+    if not changed:
+        return "changes the order of the policy's statements"
+    return f"changes the policy's statements {', '.join(changed)}"
 
 
 def _statements(policy: Any) -> list[Mapping[str, Any]] | None:
@@ -255,133 +239,6 @@ def _statements(policy: Any) -> list[Mapping[str, Any]] | None:
     if not isinstance(statements, list) or not all(isinstance(s, Mapping) for s in statements):
         return None
     return statements
-
-
-def _set(value: Any) -> set[str] | None:
-    """A string or a list of strings as a set, or None where it is neither."""
-    if isinstance(value, str):
-        return {value}
-    if isinstance(value, list) and all(isinstance(v, str) for v in value):
-        return set(value)
-    return None
-
-
-def _matches(patterns: set[str], value: str) -> bool:
-    """Whether a literal call name matches one of the patterns. Call names are matched without
-    regard to case, as IAM matches them."""
-    return any(fnmatch.fnmatchcase(value.lower(), p.lower()) for p in patterns)
-
-
-_WILDCARDS = frozenset("*?[")
-
-
-def _covered(wides: set[str], value: str, fold: bool) -> bool:
-    """Whether one of `wides` reaches at least what `value` reaches, as far as the check can
-    show. Both may be patterns, so it never matches one pattern against another. A value is
-    covered by an equal one, or by one that is a prefix with no wildcard followed by a single
-    `*`, such as `<bucket>/*` or `s3:*`, where the value starts with that prefix. A resource
-    keeps its case, because IAM matches an S3 key case by case, and a call name does not."""
-    if fold:
-        wides, value = {w.lower() for w in wides}, value.lower()
-    for wide in wides:
-        if wide == value:
-            return True
-        prefix = wide[:-1]
-        if wide.endswith("*") and not _WILDCARDS & set(prefix) and value.startswith(prefix):
-            return True
-    return False
-
-
-# The conditions on the principal's ARN that the module writes, by whether a longer list widens
-# the statement it sits in or narrows it.
-_EXEMPTING = frozenset({"StringNotLike", "StringNotEquals", "ArnNotLike", "ArnNotEquals"})
-_SELECTING = frozenset({"StringLike", "StringEquals", "ArnLike", "ArnEquals"})
-
-
-def _covers(wide: Mapping[str, Any], narrow: Mapping[str, Any]) -> bool:
-    """Whether statement `wide` reaches at least every call statement `narrow` reaches, as far
-    as the check can show. Where it cannot show it, the answer is no."""
-    if set(wide) - {"Sid", "Effect", "Principal", "Action", "NotAction", "Resource", "Condition"}:
-        return False
-    if set(narrow) - {"Sid", "Effect", "Principal", "Action", "NotAction", "Resource", "Condition"}:
-        return False
-    if wide.get("Principal") != narrow.get("Principal"):
-        return False
-    if not _covers_list(wide, narrow, "Action", "NotAction"):
-        return False
-    wide_resources, narrow_resources = _set(wide.get("Resource")), _set(narrow.get("Resource"))
-    if wide_resources is None or narrow_resources is None:
-        return False
-    if not all(_covered(wide_resources, r, fold=False) for r in narrow_resources):
-        return False
-    return _covers_condition(wide.get("Condition"), narrow.get("Condition"))
-
-
-def _covers_list(
-    wide: Mapping[str, Any], narrow: Mapping[str, Any], key: str, negated: str
-) -> bool:
-    if key in wide and key in narrow:
-        w, n = _set(wide[key]), _set(narrow[key])
-        return w is not None and n is not None and all(_covered(w, v, fold=True) for v in n)
-    if negated in wide and negated in narrow:
-        w, n = _set(wide[negated]), _set(narrow[negated])
-        return w is not None and n is not None and w <= n
-    return False
-
-
-def _covers_condition(wide: Any, narrow: Any) -> bool:
-    """Whether condition `wide` admits at least every request condition `narrow` admits. Only
-    the principal-ARN lists the module writes are compared. Any other difference is a no."""
-    wide, narrow = wide or {}, narrow or {}
-    if not isinstance(wide, Mapping) or not isinstance(narrow, Mapping):
-        return False
-    if set(wide) != set(narrow):
-        return False
-    for operator, w_keys in wide.items():
-        n_keys = narrow[operator]
-        if w_keys == n_keys:
-            continue
-        if not isinstance(w_keys, Mapping) or not isinstance(n_keys, Mapping):
-            return False
-        if set(w_keys) != set(n_keys):
-            return False
-        for name, w_value in w_keys.items():
-            n_value = n_keys[name]
-            if w_value == n_value:
-                continue
-            w, n = _set(w_value), _set(n_value)
-            if w is None or n is None or name != "aws:PrincipalArn":
-                return False
-            if operator in _EXEMPTING and not w <= n:
-                return False
-            if operator in _SELECTING and not n <= w:
-                return False
-            if operator not in _EXEMPTING | _SELECTING:
-                return False
-    return True
-
-
-def _refuses_a_switch_call(statement: Mapping[str, Any]) -> bool:
-    """Whether a Deny can refuse a write or a delete under `accounts/`. Where the check cannot
-    tell, the answer is yes."""
-    resources = _set(statement.get("Resource"))
-    if resources is not None and not any(_reaches_accounts(r) for r in resources):
-        return False
-    if "NotAction" in statement:
-        excluded = _set(statement["NotAction"])
-        return excluded is None or not all(_matches(excluded, call) for call in SWITCH_CALLS)
-    actions = _set(statement.get("Action"))
-    return actions is None or any(_matches(actions, call) for call in SWITCH_CALLS)
-
-
-def _reaches_accounts(resource: str) -> bool:
-    """Whether a resource can name a key under `accounts/`: one that starts there, one whose
-    first part of the key holds a wildcard, or one that matches every key, such as `*`."""
-    head, _, key = resource.partition("/")
-    if not key:
-        return bool(_WILDCARDS & set(head))
-    first = key.split("/", 1)[0]
-    return first == "accounts" or bool(_WILDCARDS & set(first))
 
 
 _COMPARISONS = {

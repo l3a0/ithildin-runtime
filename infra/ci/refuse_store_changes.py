@@ -64,7 +64,9 @@ removes or narrows no protection of the store's data or its events. `store_prote
 that comparison, and the check prints each change that fails it under `NAMED`, with what it
 removes or narrows, and the rest under `UNNAMED`. A named line does not change the exit code,
 since a flag recording the owner's yes would add nothing a person could not type. The heading
-is what a person reads, and a named line waits for the owner's yes in chat.
+is what a person reads. A named line passes only on the owner's yes in chat, where it removes
+or narrows no protection or is a read grant to one of the platform's own roles, and any other
+is fixed in a pull request, as docs/what-a-person-runs.md's "Check a plan before an apply" says.
 A store that is retired leaves `PROTECTED` first, so none of this binds it. The reason is one
 printable line with no ``::`` or ``%``, so it can carry no workflow command of its own. No
 workflow passes it, because no apply job's configuration holds a protected bucket and the apply
@@ -140,10 +142,14 @@ NEVER_DELETED = frozenset(
 LONE_FORGET = "forget without its bucket"
 
 # The heading over each refused change that removes or narrows a protection, compared with what
-# AWS holds now, and the heading over the rest. An override passes the first only on the
-# owner's yes in chat, as docs/what-a-person-runs.md's "Check a plan before an apply" says.
+# AWS holds now, and the heading over the rest, with the line printed under the first that
+# says when it passes, as docs/what-a-person-runs.md's "Check a plan before an apply" says.
 NAMED = "Removes or narrows a protection, or the check cannot show it does not:"
 UNNAMED = "Removes or narrows no protection:"
+ASK = (
+    "Each line above passes only on the owner's yes in chat, as docs/what-a-person-runs.md's "
+    '"Check a plan before an apply" says.'
+)
 
 # The line over what else a plan holds beside a line no override passes. Those lines are read
 # again once the others are fixed, under the two headings above.
@@ -393,6 +399,7 @@ def _print_named(entries: Sequence[tuple[str, str | None]], stdout: TextIO) -> N
     print(NAMED, file=stdout)
     for line, words in named:
         print(f"{line}: {words}", file=stdout)
+    print(ASK, file=stdout)
     rest = [line for line, words in entries if not words]
     if rest:
         print(UNNAMED, file=stdout)

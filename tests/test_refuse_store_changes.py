@@ -254,6 +254,7 @@ def test_an_import_of_a_setting_that_plans_a_forget_reads_as_an_import() -> None
     assert code == 1 and said.splitlines()[1:] == [
         check.NAMED,
         f"module.bucket.{kind}.this: import/forget: plans an action the check cannot compare",
+        check.ASK,
     ]
 
 
@@ -804,6 +805,7 @@ def test_a_change_that_narrows_a_protection_is_named_under_its_own_heading(argv)
     assert said.splitlines()[1:] == [
         check.NAMED,
         "module.bucket.aws_s3_bucket_versioning.this: update: suspends versioning",
+        check.ASK,
         check.UNNAMED,
         "module.bucket.aws_s3_bucket.this: update",
     ]
@@ -839,6 +841,33 @@ def test_the_runbook_states_the_test_naming_the_heading() -> None:
     heading = check.NAMED.removesuffix(":")
     assert f"`{heading}`" in section
     assert "Before any override on a protected store, ask the owner in chat." not in section
+    # The ruling on #816 binds these words, so a reversed or deleted rule fails here.
+    for sentence in (
+        "An override passes a plan with no line under that heading, whatever the code, a pull "
+        "request or another step says.",
+        "A line there passes only on the owner's yes in chat, and only where the change removes "
+        "or narrows no protection of the store's data or its events compared with what AWS "
+        "holds now, or is a read grant to one of the platform's own roles.",
+        "Fix any other line in a pull request, and never override it.",
+    ):
+        assert sentence in section
+
+
+def test_a_line_the_check_does_not_compare_is_named_under_an_override() -> None:
+    change = _change(
+        "module.bucket.aws_s3_bucket.this",
+        "aws_s3_bucket",
+        ["update"],
+        before={"bucket": SHADOW, "acl": "private"},
+        after={"bucket": SHADOW, "acl": "public-read"},
+    )
+    code, said = _run(change, argv=["--override", "pr 1"])
+    assert code == 0
+    assert said.splitlines()[1:] == [
+        check.NAMED,
+        "module.bucket.aws_s3_bucket.this: update: changes what the check does not compare",
+        check.ASK,
+    ]
 
 
 def test_a_change_that_lists_no_actions_is_named_under_an_override() -> None:
@@ -849,6 +878,7 @@ def test_a_change_that_lists_no_actions_is_named_under_an_override() -> None:
     assert said.splitlines()[1:] == [
         check.NAMED,
         "aws_s3_bucket.this: no actions: lists no actions the check can read",
+        check.ASK,
     ]
 
 
@@ -867,6 +897,7 @@ def test_a_refusal_no_override_passes_still_names_what_narrows_a_protection() ->
         check.ALSO,
         check.NAMED,
         "module.bucket.aws_s3_bucket_versioning.this: update: suspends versioning",
+        check.ASK,
     ]
 
 
@@ -886,4 +917,5 @@ def test_an_import_that_weakens_what_aws_holds_is_named_by_the_check() -> None:
     assert said.splitlines()[1:] == [
         check.NAMED,
         "module.bucket.aws_s3_bucket_versioning.this: import/update: suspends versioning",
+        check.ASK,
     ]
