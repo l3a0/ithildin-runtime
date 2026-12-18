@@ -15,9 +15,8 @@ module builds it in six parts.
    instances, and so is `ORDERS`. The contract-suite run takes `SUITE` in one
    bucket. During an instance refresh both VMs run, so four execution
    processes each take the share sized for two, and the sum passes the
-   limit. On shadow, whose broker is simulated, and on paper this overlap can
-   meet a session at any time, so a 429 on paper is a price of that. On live
-   a refresh runs only outside sessions, or under the owner's override.
+   limit. This overlap can meet a session at any time in every environment.
+   Shadow's broker is simulated, so on paper and live a 429 is a price of that.
 2. **Two buckets a process, empty at its first request.** `Budget` holds one bucket for
    orders and other lookups and one for the reserve, each refilling all the
    time and holding at most `TOKENS`. A process with no reserve, the
