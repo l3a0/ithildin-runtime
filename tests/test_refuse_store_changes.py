@@ -48,7 +48,8 @@ def test_the_protected_buckets_hold_each_bucket_the_account_table_names() -> Non
 
 def test_shadow_and_paper_stay_protected() -> None:
     # Pins today's two names, so a change that drops either from PROTECTED edits this line
-    # too. A store added later is not held here, as #771 says.
+    # too. A store added later is found by its Object Lock in its own configuration's plan,
+    # as the tests of a store missing from PROTECTED below show.
     assert check.PROTECTED >= {"ithildin-runtime-shadow", "ithildin-runtime-paper"}
 
 
@@ -495,6 +496,197 @@ def test_an_import_by_another_bucket_s_name_as_opentofu_plans_it_is_refused() ->
     imported = _import("aws_s3_bucket", paper, ["delete", "create"], before={"bucket": paper})
     code, said = _run(imported)
     assert code == 1 and "module.bucket.aws_s3_bucket.this: import/delete/create" in said
+
+
+# A store added later, whose name a revert of the change that created it took out of PROTECTED.
+# Its bucket has Object Lock, as every protected store's does, and a plan made with refresh
+# holds AWS's flag in `before`.
+LATER = "ithildin-runtime-later"
+LOCKED = {"bucket": LATER, "object_lock_enabled": True}
+
+
+def _later(kind: str, actions: list[str], **sides) -> dict:
+    sides = {"before": LOCKED if kind == "aws_s3_bucket" else {"bucket": LATER}, **sides}
+    return _change(f"module.bucket.{kind}.this", kind, actions, **sides)
+
+
+# What a revert deletes where its `removed` block is missing: the bucket and three settings.
+REVERTED = (
+    "aws_s3_bucket",
+    "aws_s3_bucket_lifecycle_configuration",
+    "aws_s3_bucket_policy",
+    "aws_s3_bucket_versioning",
+)
+
+
+def test_a_store_missing_from_protected_is_not_in_the_list() -> None:
+    # The tests below mean something only while the list does not hold the name.
+    assert LATER not in check.PROTECTED
+
+
+@pytest.mark.parametrize("argv", [[], ["--override", "pr 1"]])
+def test_a_revert_that_deletes_a_locked_store_missing_from_protected_is_refused(argv) -> None:
+    code, said = _run(*(_later(kind, ["delete"], after=None) for kind in REVERTED), argv=argv)
+    assert code == 1
+    assert said.startswith("::error::") and "no override passes" in said
+    lines = said.splitlines()
+    assert lines[1:4] == [
+        "module.bucket.aws_s3_bucket_policy.this: delete",
+        "module.bucket.aws_s3_bucket_versioning.this: delete",
+        check.ALSO,
+    ]
+    assert any(line.startswith("module.bucket.aws_s3_bucket.this: delete") for line in lines)
+    lifecycle = "module.bucket.aws_s3_bucket_lifecycle_configuration.this: delete"
+    assert any(line.startswith(lifecycle) for line in lines)
+    assert LATER not in said
+
+
+def test_a_revert_that_forgets_a_locked_store_missing_from_protected_passes() -> None:
+    forgets = (_later(kind, ["forget"], after=None) for kind in ATTACHED)
+    code, said = _run(*forgets)
+    assert (code, said) == (0, "the plan changes no protected store and nothing attached to one\n")
+
+
+def test_a_lone_forget_of_a_locked_store_s_setting_is_refused() -> None:
+    # The bucket stays under the code, so the plan holds it as a `no-op` with its flag.
+    kept = _later("aws_s3_bucket", ["no-op"], after=LOCKED)
+    kind = "aws_s3_bucket_lifecycle_configuration"
+    code, said = _run(kept, _later(kind, ["forget"], after=None))
+    assert code == 1
+    assert said.splitlines()[1:] == [f"module.bucket.{kind}.this: {check.LONE_FORGET}"]
+
+
+def test_a_roll_forward_of_a_locked_store_missing_from_protected_passes() -> None:
+    imports = (
+        _later(
+            kind,
+            ["no-op"],
+            after=LOCKED if kind == "aws_s3_bucket" else {"bucket": LATER},
+            importing={"id": LATER},
+        )
+        for kind in ATTACHED
+    )
+    code, said = _run(*imports)
+    assert (code, said) == (0, "the plan changes no protected store and nothing attached to one\n")
+
+
+def test_a_roll_forward_of_a_locked_store_that_changes_a_lifecycle_rule_is_refused() -> None:
+    kind = "aws_s3_bucket_lifecycle_configuration"
+    bucket = _later("aws_s3_bucket", ["no-op"], after=LOCKED, importing={"id": LATER})
+    expire = {"bucket": LATER, "rule": [{"expiration": [{"days": 1}], "filter": [{}]}]}
+    rule = _later(kind, ["update"], after=expire, importing={"id": LATER})
+    code, said = _run(bucket, rule)
+    assert code == 1
+    assert f"module.bucket.{kind}.this: import/update" in said
+    assert "module.bucket.aws_s3_bucket.this" not in said
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        {"bucket": LATER, "object_lock_enabled": False},
+        {"bucket": LATER},
+        {"bucket": LATER, "object_lock_enabled": "true"},
+    ],
+)
+def test_a_delete_of_a_bucket_without_object_lock_missing_from_protected_passes(before) -> None:
+    deletes = [_later(kind, ["delete"], after=None) for kind in REVERTED]
+    deletes[0] = _later("aws_s3_bucket", ["delete"], before=before, after=None)
+    assert _run(*deletes)[0] == 0
+
+
+def test_a_create_that_leaves_object_lock_unknown_adds_no_name() -> None:
+    after = {"bucket": LATER}
+    unknown = check.protected_names(
+        {
+            "resource_changes": [
+                _change(
+                    "x",
+                    "aws_s3_bucket",
+                    ["create"],
+                    after=after,
+                    after_unknown={"object_lock_enabled": True},
+                )
+            ]
+        }
+    )
+    assert unknown == check.PROTECTED
+
+
+def test_a_create_of_a_locked_bucket_is_refused_until_the_owner_overrides_it() -> None:
+    # What `infra/modules/bucket` plans for a new store, whose flag the code sets to true.
+    created = _later("aws_s3_bucket", ["create"], before=None, after=LOCKED)
+    assert _run(created)[0] == 1
+    assert _run(created, argv=["--override", "pr 1"])[0] == 0
+
+
+def test_a_setting_of_a_locked_store_is_found_only_beside_its_bucket() -> None:
+    # A configuration that does not hold the bucket has no flag to read, so there PROTECTED
+    # alone finds a store, and its test above keeps every account's bucket in it.
+    policy = _later("aws_s3_bucket_policy", ["delete"], after=None)
+    assert _run(policy)[0] == 0
+    assert _run(_later("aws_s3_bucket", ["no-op"], after=LOCKED), policy)[0] == 1
+
+
+@pytest.mark.parametrize(
+    "flagged",
+    [
+        # An empty name would match everywhere, so every change would read as protected.
+        _change(
+            "aws_s3_bucket.x",
+            "aws_s3_bucket",
+            ["no-op"],
+            before={"bucket": "", "object_lock_enabled": True},
+        ),
+        # Only a bucket's own resource carries the flag that makes it a store.
+        _change("null_resource.x", "null_resource", ["no-op"], before=LOCKED),
+    ],
+)
+def test_a_flag_without_a_named_bucket_of_its_own_adds_no_name(flagged) -> None:
+    policy = _later("aws_s3_bucket_policy", ["delete"], after=None)
+    assert check.protected_names({"resource_changes": [flagged]}) == check.PROTECTED
+    assert _run(flagged, policy)[0] == 0
+
+
+def test_a_forgotten_locked_bucket_still_protects_a_setting_the_plan_deletes() -> None:
+    # A revert that keeps the bucket's `removed` block but misses the policy's.
+    bucket = _later("aws_s3_bucket", ["forget"], after=None)
+    policy = _later("aws_s3_bucket_policy", ["delete"], after=None)
+    code, said = _run(bucket, policy)
+    assert code == 1 and "module.bucket.aws_s3_bucket_policy.this: delete" in said
+
+
+def test_a_longer_name_read_from_the_plan_does_not_hide_a_protected_one() -> None:
+    # A name that holds shadow's would hide it from a single pattern of every name, and a lone
+    # forget of shadow's policy would pass.
+    crafted = {"bucket": f"aws:s3:::{SHADOW}", "object_lock_enabled": True}
+    forgotten = _change("aws_s3_bucket.x", "aws_s3_bucket", ["forget"], before=crafted)
+    kept = _change("aws_s3_bucket.s", "aws_s3_bucket", ["no-op"], before={"bucket": SHADOW})
+    policy = _forget("aws_s3_bucket_policy", "other", before={"policy": f"arn:aws:s3:::{SHADOW}/*"})
+    code, said = _run(forgotten, kept, policy)
+    assert code == 1 and f"aws_s3_bucket_policy.this: {check.LONE_FORGET}" in said
+
+
+def test_a_dot_in_a_name_read_from_the_plan_matches_only_a_dot() -> None:
+    dotted = _change(
+        "aws_s3_bucket.x",
+        "aws_s3_bucket",
+        ["no-op"],
+        before={"bucket": "a.b", "object_lock_enabled": True},
+    )
+    near = _change(
+        "aws_s3_bucket_policy.p", "aws_s3_bucket_policy", ["delete"], before={"bucket": "axb"}
+    )
+    assert _run(dotted, near)[0] == 0
+    exact = _change(
+        "aws_s3_bucket_policy.p", "aws_s3_bucket_policy", ["delete"], before={"bucket": "a.b"}
+    )
+    assert _run(dotted, exact)[0] == 1
+
+
+def test_the_bucket_module_turns_object_lock_on() -> None:
+    # A store found by its flag is found only while the module sets it.
+    assert re.search(r"^\s*object_lock_enabled\s*=\s*true\s*$", BUCKET_MODULE.read_text(), re.M)
 
 
 @pytest.mark.parametrize("detail", [{}, {"actions": []}, {"actions": None}])
