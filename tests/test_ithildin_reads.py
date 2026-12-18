@@ -891,7 +891,11 @@ def test_the_hung_supervisor_runbook_names_the_cap_line_halt_explain_prints() ->
     # The cap's own section names the same line for any component, as the reader meets it there.
     capped = doc.split("#### Read a component that reached its restart cap\n", 1)[1]
     capped = capped.split("\n#### ", 1)[0]
-    (named,) = re.findall(r"prints that a `(restart cap record <component>\.json [^`]+)`", capped)
+    (named,) = re.findall(
+        r"prints that a `(restart cap record <component>\.json [^`]+)`, "
+        r"update the checkout and run it again\.",
+        capped,
+    )
     assert named.replace("<component>", "supervisor") == unread
 
 
