@@ -1360,7 +1360,7 @@ class ReceiveLoop:
             result = returned
         except Halt as halt:
             running.ended = _said(halt)
-            result = self._halt_result(stage, item, halt)
+            result = self._halt_result(item, halt)
         except Stopped as stopped:
             if self._stop_asked.is_set():
                 running.unfinished = True
@@ -1395,7 +1395,7 @@ class ReceiveLoop:
             # Monitoring alarms on every halt it reads, so nothing the channel
             # raises may keep the halt from being stored.
             pass
-        result = self._halt_result(stage, item, Halt(reason), self._own_outputs(item, returned))
+        result = self._halt_result(item, Halt(reason), self._own_outputs(item, returned))
         self._store(running, result)
 
     def _own_outputs(self, item: Item, returned: object) -> tuple:
@@ -1439,7 +1439,6 @@ class ReceiveLoop:
 
     def _store(self, running: _Running, result: DecisionResult) -> None:
         item = running.item
-        stage = self._table.stage(item.stage)
         try:
             # A key that already holds another result keeps it, such as the
             # supervisor's halt, which is final for the decision, as
@@ -1457,7 +1456,7 @@ class ReceiveLoop:
                 f"{self._worker} could not store the result of stage {item.stage} at decision "
                 f"{decision_part(item.decision_at)}: {_said(error)}"
             )
-            fallback = self._halt_result(stage, item, halt, self._own_outputs(item, result))
+            fallback = self._halt_result(item, halt, self._own_outputs(item, result))
             try:
                 stored_fallback = self._storage.put_result(self._key(item), fallback)
             except BaseException as second:
@@ -1475,9 +1474,7 @@ class ReceiveLoop:
         with self._stored_lock:
             self._unstored_halts[self._key(item)] = halt
 
-    def _halt_result(
-        self, stage: Stage, item: Item, halt: Halt, found: Sequence = ()
-    ) -> DecisionResult:
+    def _halt_result(self, item: Item, halt: Halt, found: Sequence = ()) -> DecisionResult:
         return halt_result(
             self._storage,
             self._table,
@@ -1747,8 +1744,8 @@ def _hashes(hashes: Mapping[str, str]) -> str:
 def check_result(table: Table, item: Item, result: object) -> None:
     """Raise where a handler's result is not `item`'s, under the configuration `table` records.
 
-    Every path that stores a stage's result runs this first: the receive loop, and shadow's
-    evening step in `runtime/after_sweep.py`.
+    The receive loop and shadow's evening step in `runtime/after_sweep.py` run this before
+    they store a result. A replay stores its results without it.
     """
     if not isinstance(result, DecisionResult):
         raise TypeError(f"the handler returned {type(result).__name__}, not a DecisionResult")

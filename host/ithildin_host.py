@@ -29,10 +29,11 @@ pages none of it.
    each `REPEAT` while it goes on, and any change of outcome pages at once. A
    provisioning step's page carries the last line host/ithildin_provision.py
    wrote after its prefix, which says why and is never an alarm line, and the
-   credential writer, whose timer runs it again, is held as a restart is. So a
+   credential writer and shadow's evening step, whose timers run them again,
+   are held as a restart is. So a
    crash loop cannot spend the push server's daily limit while each read of its
    state gets the same answer, and pages on each switch where systemd answers only
-   some reads. A unit that stays down or reached its limit pages each time. It
+   some reads. Any other unit that stays down or reached its limit pages each time. It
    reads the topic's address from the file the host's settings name.
    Before its page and whatever the page does, it checks the unit's component
    against its restart cap, from `CAPS`, which runtime/units.py writes, as `restart_cap` says.
@@ -381,7 +382,11 @@ def outcome_of(unit: str, state: Mapping[str, str], blocked: Sequence[str] = ())
 _OUTCOMES = {
     "limit": ("reached its start limit", "so systemd restarts it no more today"),
     "timer": ("failed", "and its timer runs it again within 15 minutes"),
-    "evening": ("failed", "and its timer tries again within 10 minutes, until 21:40 New York"),
+    "evening": (
+        "failed",
+        "and its timer tries again every 10 minutes from 18:40"
+        " until its last try at 21:40 New York",
+    ),
     "down": ("failed and stays down", "and systemd does not restart it"),
     "restarts": ("failed and restarts", "and systemd restarts it"),
     "unstarted": ("did not start and stays down", "and systemd does not restart it"),

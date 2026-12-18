@@ -1288,6 +1288,21 @@ def supervisor_storage(store: BlobStore, timer: Timer, alerts: Alerts, mode: Mod
     )
 
 
+def supervisor_store(
+    settings: Settings, table: Table, clients: AwsClients | None = None
+) -> tuple[BlobStore, AwsClients | None]:
+    """The store the supervisor reads and writes, and the AWS clients it was built from.
+
+    One machine's folder takes no clients, so the second value is None there. Shadow's
+    evening match reads the same store through this, so the two cannot pick apart.
+    """
+    place = settings.environment
+    if place.machine is not None:
+        return _folder(settings, table), None
+    clients = clients or _clients(settings, "supervisor")
+    return S3Store(clients.s3(), place.bucket), clients
+
+
 def supervisor_for(
     settings: Settings,
     stop: threading.Event,
@@ -1305,15 +1320,13 @@ def supervisor_for(
     alerts = LogAlerts("supervisor")
     table = table if table is not None else deployment_table(place.deployment)
     ready: Callable[[], None]
-    if place.machine is not None:
+    store, clients = supervisor_store(settings, table, clients)
+    if clients is None:
         # The session-ready check is a CloudWatch alarm, which one machine with no AWS has none of.
-        store: BlobStore = _folder(settings, table)
         ready = _no_ready
         # The restart switches are files under the store's folder, which the host reads too.
         switches = folder_switches(_path(settings.store, "store"))
     else:
-        clients = clients or _clients(settings, "supervisor")
-        store = S3Store(clients.s3(), place.bucket)
         ready = CloudWatchReady(clients.cloudwatch(), place.deployment.name)
         switches = parameter_switches(clients.parameters(), place.name)
     storage = supervisor_storage(store, timer, alerts, place.mode)

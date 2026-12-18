@@ -920,7 +920,7 @@ So a timer on shadow's VM, `ithildin-after-sweep.timer`, starts `ithildin-after-
 2. **Execution fills the order.** It runs the read after the close at the try's time, with the simulator reading the try's snapshot. The simulator fills each order on the close at the official close, stamped at the close, and the read journals the fill and reconciles as at the close. It runs only where the run's own read after the close has a result, an order on the close is still working, and the try's data result holds no halt. A data halt before the last try reads nothing and journals nothing, so the next try reads again. At the last try it reads all the same, so the missing price halts the read and pages once, and nothing is filled. The order stays working, and the next session's first recover fills it or halts on it, as before.
 3. **The supervisor runs the match**, once an evening read has stored its result and no match record is newer than it. The match judges the decision the fill ended, so a hold stored after the close can be cleared that evening.
 
-Seven cases end a try having read nothing, and each says why on standard error. None of them pages, the last try's included.
+Besides the reasons the steps above give, these seven cases end a try having read nothing. Each says why on standard error, and none of them pages, the last try's included.
 
 1. A day with no session, such as a holiday.
 2. A run that stored no plan.

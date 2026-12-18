@@ -40,6 +40,7 @@ from ithildinruntime.runtime.after_sweep import (
     Skipped,
     Try,
     fill_close,
+    halted_by,
     on_the_close_working,
     read_close,
     try_at,
@@ -50,6 +51,35 @@ from tests.support.recover_world import HASHES, RecoverWorld, Waits
 from tests.support.sim_world import DEPLOYMENT, GLD, close_of
 from tests.test_close import MARKET, MOC, closed, stage, traded
 from tests.test_recover import DAYS
+
+
+class _Table:
+    """The run's stage table as the step reads it: each stage's hashes, and its kind."""
+
+    def __init__(self, hashes: dict | None = None) -> None:
+        self.hashes = HASHES if hashes is None else hashes
+
+    def hashes_for(self, stage_name: str) -> dict:
+        return self.hashes
+
+    def stage(self, stage_name: str):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(kind=StageKind.CAPTURING)
+
+
+def checked(world: RecoverWorld, table: _Table | None = None) -> dict:
+    """The `halted` and `table` the unit's step passes, built over `world`'s run."""
+    table = table or _Table()
+    halted = halted_by(
+        world.storage(),
+        table,
+        deployment=DEPLOYMENT,
+        run=world.run,
+        release=world.release,  # type: ignore[arg-type]
+    )
+    return {"halted": halted, "table": table}
+
 
 # 18:40 New York on DAYS[1], a Tuesday in November, is 23:40 UTC.
 FIRST = datetime(2026, 11, 3, 23, 40, tzinfo=UTC)
@@ -130,8 +160,12 @@ def test_data_stores_its_read_once_and_a_repeat_reads_the_stored_one() -> None:
     world, _ = traded((5, GLD, MOC))
     made = DecisionResult(_header(world, FIRST, DATA_STAGE), (), None)
     handler = _Handler(made)
-    first = read_close(handler, world.storage(), deployment=DEPLOYMENT, run=world.run, at=FIRST)
-    again = read_close(handler, world.storage(), deployment=DEPLOYMENT, run=world.run, at=FIRST)
+    first = read_close(
+        handler, world.storage(), deployment=DEPLOYMENT, run=world.run, at=FIRST, **checked(world)
+    )
+    again = read_close(
+        handler, world.storage(), deployment=DEPLOYMENT, run=world.run, at=FIRST, **checked(world)
+    )
     assert first == again == made and handler.calls == 1
     assert result_key(DEPLOYMENT, world.run, FIRST, DATA_STAGE) in world.store.blobs
 
@@ -173,6 +207,7 @@ def fill(world: RecoverWorld, decided: datetime, at: datetime = FIRST, last: boo
         decisions=(decided,),
         at=at,
         last=last,
+        **checked(world),
     )
 
 
@@ -556,6 +591,7 @@ def test_a_plan_with_no_decision_reads_nothing() -> None:
         decisions=(),
         at=FIRST,
         last=True,
+        **checked(world),
     )
     assert isinstance(done, Skipped) and "holds no decision" in done.why
 
@@ -570,23 +606,30 @@ def test_a_match_record_at_the_evening_reads_own_time_counts_as_judged() -> None
     assert wanted(world, FIRST + EVERY) is None
 
 
-def test_a_result_that_is_not_the_tries_own_is_refused_and_nothing_is_stored() -> None:
+@pytest.mark.parametrize("fault", ["another-time", "other-hashes", "not-a-result"])
+def test_a_result_that_is_not_the_tries_own_is_refused_and_nothing_is_stored(fault) -> None:
     world, _ = traded((5, GLD, MOC))
     decided = world.at
     closed(world)
     evening(world)
     made = stage(world, brokers=brokers(world), decisions=(decided,))
+    table = _Table({"other": "d" * 64} if fault == "other-hashes" else None)
 
-    class _Hashes:
-        def hashes_for(self, stage_name: str) -> dict:
-            return HASHES
+    def handed(item, report):
+        if fault == "another-time":
+            return made(Item(decided, item.stage), Waits())
+        if fault == "not-a-result":
+            return "a fill"
+        return made(item, Waits())
 
-    def wrong(item, report):
-        return made(Item(decided, item.stage), Waits())
-
-    with pytest.raises((ValueError, TypeError)):
+    words = {
+        "another-time": "the handler returned the result of stage",
+        "other-hashes": "naming the configuration hashes",
+        "not-a-result": "not a DecisionResult",
+    }[fault]
+    with pytest.raises((ValueError, TypeError), match=words):
         fill_close(
-            wrong,
+            handed,
             lambda: True,
             world.storage(),
             deployment=DEPLOYMENT,
@@ -594,9 +637,22 @@ def test_a_result_that_is_not_the_tries_own_is_refused_and_nothing_is_stored() -
             decisions=(decided,),
             at=FIRST,
             last=False,
-            table=_Hashes(),  # type: ignore[arg-type]
+            **checked(world, table),
         )
-    assert (
-        world.storage().read_result(result_key(DEPLOYMENT, world.run, FIRST, CLOSE_STAGE), FIRST)
-        is None
-    )
+    key = result_key(DEPLOYMENT, world.run, FIRST, CLOSE_STAGE)
+    assert world.storage().read_result(key, FIRST) is None
+
+
+def test_the_match_judges_a_fill_made_after_an_earlier_try_halted() -> None:
+    world, _ = traded((5, GLD, MOC))
+    decided = world.at
+    closed(world)
+    # The first try's read halts on its missing close, and a match runs after it.
+    halted_data(world, FIRST)
+    assert fill(world, decided, FIRST, last=True).halt is not None
+    world.store.put(match_key(DEPLOYMENT, world.run, FIRST + timedelta(seconds=40)), b"{}")
+    # The next try fills, and the match judges that fill, since the halted read filled nothing.
+    evening(world, FIRST + EVERY)
+    done = fill(world, decided, FIRST + EVERY)
+    assert isinstance(done, DecisionResult) and done.halt is None and world.view().fills
+    assert wanted(world, FIRST + 2 * EVERY) == FIRST + EVERY

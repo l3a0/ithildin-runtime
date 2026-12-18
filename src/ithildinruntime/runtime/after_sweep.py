@@ -50,7 +50,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 
-from ithildinruntime.adapters import AwsClients, LogAlerts, S3Store
+from ithildinruntime.adapters import AwsClients, LogAlerts
 from ithildinruntime.core import (
     CLOSE_STAGE,
     DATA_STAGE,
@@ -89,7 +89,7 @@ __all__ = [
     "Skipped",
     "Try",
     "fill_close",
-    "halt_result",
+    "halted_by",
     "filled_at",
     "main",
     "on_the_close_working",
@@ -144,9 +144,7 @@ class Skipped:
 Halted = Callable[[Item, Halt], DecisionResult]
 
 
-def halt_result(
-    storage: Storage, table: Table, *, deployment: str, run: str, release: str
-) -> Halted:
+def halted_by(storage: Storage, table: Table, *, deployment: str, run: str, release: str) -> Halted:
     """The halted result a raised `Halt` stores, built by the receive loop's own `halt_result`."""
 
     def made(item: Item, halt: Halt) -> DecisionResult:
@@ -160,8 +158,8 @@ def halt_result(
 def _handled(
     handler: Callable[[Item, _Report], DecisionResult],
     item: Item,
-    halted: Halted | None,
-    table: Table | None = None,
+    halted: Halted,
+    table: Table,
 ) -> DecisionResult:
     """`handler`'s result for `item`, checked as the receive loop checks one before storing it,
     or the halted one where it raised a `Halt`.
@@ -173,11 +171,8 @@ def _handled(
     try:
         result = handler(item, _Report())
     except Halt as halt:
-        if halted is None:
-            raise
         return halted(item, halt)
-    if table is not None:
-        loop.check_result(table, item, result)
+    loop.check_result(table, item, result)
     return result
 
 
@@ -188,8 +183,8 @@ def read_close(
     deployment: str,
     run: str,
     at: datetime,
-    halted: Halted | None = None,
-    table: Table | None = None,
+    halted: Halted,
+    table: Table,
 ) -> DecisionResult:
     """Data's read at the try's time, stored as the loop stores a decision's, or the one stored.
 
@@ -212,8 +207,8 @@ def fill_close(
     decisions: Sequence[datetime],
     at: datetime,
     last: bool,
-    halted: Halted | None = None,
-    table: Table | None = None,
+    halted: Halted,
+    table: Table,
 ) -> DecisionResult | Skipped:
     """The read after the close at the try's time, stored, or why it read nothing.
 
@@ -278,10 +273,13 @@ def wants_match(
 ) -> datetime | None:
     """The evening read the match has yet to judge, or `None` where there is none.
 
-    The match runs once an evening read has stored its result, and again on a later try only
-    where no match record of the run is newer than that read, as when the first match failed.
+    The match runs once an evening read has stored a result with no halt, and again on a later
+    try only where no match record of the run is newer than that read, as when the first match
+    failed. A read that halted fills nothing, so the match waits for the read that fills.
     """
-    filled = filled_at(storage, deployment=deployment, run=run, day=day, at=at, sessions=sessions)
+    filled = filled_at(
+        storage, deployment=deployment, run=run, day=day, at=at, sessions=sessions, unhalted=True
+    )
     if filled is None:
         return None
     prefix = match_prefix(deployment, run)
@@ -433,7 +431,7 @@ def run(
             table=worker.table,
         )
 
-        halted = halt_result(
+        halted = halted_by(
             storage, worker.table, deployment=deployment, run=found.run, release=plan.release
         )
 
@@ -487,7 +485,7 @@ def run(
             decisions=decisions,
             at=found.at,
             last=found.last,
-            halted=halt_result(
+            halted=halted_by(
                 storage, worker.table, deployment=deployment, run=found.run, release=plan.release
             ),
             table=worker.table,
@@ -509,11 +507,6 @@ def _supervisor_parts(
     place = settings.environment
     timer = timer or entry.SystemTimer()
     alerts = LogAlerts("supervisor")
-    store: BlobStore
-    if place.machine is not None:
-        store = entry._folder(settings, entry.deployment_table(place.deployment))
-    else:
-        made = clients or entry._clients(settings, "supervisor")
-        store = S3Store(made.s3(), place.bucket)
+    store, _ = entry.supervisor_store(settings, entry.deployment_table(place.deployment), clients)
     storage = entry.supervisor_storage(store, timer, alerts, place.mode)
     return store, storage, alerts, timer.now
