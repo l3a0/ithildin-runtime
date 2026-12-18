@@ -152,12 +152,13 @@ def test_the_host_files_are_the_ones_infra_yml_finds_the_commit_by() -> None:
 
 def test_the_schedule_and_the_bound_are_infra_drift_jsons() -> None:
     assert WORKFLOW[True]["schedule"] == [{"cron": TIMING["schedule"]}]
-    # The silent alarm's period is the bound, and CloudWatch takes at most a day for one
-    # period of one evaluation. GitHub drops scheduled runs under load, so the bound spans
-    # many slots of the schedule, which runs every 15 minutes.
+    # The silent alarm reads one hourly period for each hour of the bound, and CloudWatch
+    # evaluates at most seven days of periods an hour or longer, per its PutMetricAlarm
+    # reference. GitHub drops scheduled runs under load, so the bound spans many slots of the
+    # schedule, which runs every 15 minutes.
     assert TIMING["schedule"] == "*/15 * * * *"
     assert isinstance(TIMING["bound_hours"], int)
-    assert 1 <= TIMING["bound_hours"] <= 24
+    assert 1 <= TIMING["bound_hours"] <= 7 * 24
     # A bound of at least four hours spans 16 slots, so GitHub would have to drop 16 runs in
     # a row before the silent alarm paged a healthy check.
     assert TIMING["bound_hours"] * 4 >= 16

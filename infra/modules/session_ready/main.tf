@@ -20,12 +20,13 @@
 # changes its state again and pages again, with no second route.
 #
 # A schedule that stops writing would leave every period empty, so the first alarm would
-# never fire. A second alarm watches the schedule: it counts the `Pulse` values in each of
-# the four latest 24-hour spans, which CloudWatch slides to end on the hour, and treats a
-# span with none as a failure, firing once all four hold none. Friday's pulse to Monday's
-# is 72 hours, and 73 across November's clock change, which three spans would not cover,
-# so four do. A schedule that stops pages four days or more after its last pulse, while the
-# dead-man check still pages a dead VM at its own time.
+# never fire. A second alarm watches the schedule: it counts the `Pulse` values in each hour
+# of the latest four days, fills an hour with none with 0, and fires once all 96 hours read 0.
+# Friday's pulse to Monday's is 72 hours, and 73 across November's clock change, which three
+# days would not cover, so four do. A schedule that stops pages four days after its last
+# pulse, while the dead-man check still pages a dead VM at its own time. Without the fill,
+# CloudWatch judges by the newest real readings it fetches beyond the four days and ignores
+# the missing-data setting, so four daily spans could hold the alarm OK past its bound (#807).
 #
 # The route carries either alarm's change to ALARM to the push topic, through an API
 # destination the owner creates by hand in each environment and the module names by its
@@ -277,22 +278,35 @@ resource "aws_cloudwatch_metric_alarm" "ready" {
   actions_enabled = false
 }
 
-# The schedule's own alarm: four 24-hour spans in a row with no pulse fire it, and a span
-# with no data counts as one with none.
+# The schedule's own alarm: four days of hours in a row with no pulse fire it, and an hour
+# with no data reads 0 through the fill.
 resource "aws_cloudwatch_metric_alarm" "pulse" {
   alarm_name          = "${local.name}-schedule"
   alarm_description   = join("\n", local.pulse_lines)
-  namespace           = local.namespace
-  metric_name         = local.pulse
-  dimensions          = { (local.dimension) = var.deployment }
-  statistic           = "SampleCount"
-  period              = 86400
-  evaluation_periods  = 4
-  datapoints_to_alarm = 4
+  evaluation_periods  = 96
+  datapoints_to_alarm = 96
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
   actions_enabled     = false
+
+  metric_query {
+    id          = "pulses"
+    expression  = "FILL(m1, 0)"
+    label       = "Pulses in the hour, 0 where none was written"
+    return_data = true
+  }
+
+  metric_query {
+    id = "m1"
+    metric {
+      namespace   = local.namespace
+      metric_name = local.pulse
+      dimensions  = { (local.dimension) = var.deployment }
+      stat        = "SampleCount"
+      period      = 3600
+    }
+  }
 }
 
 # One rule and one target for each alarm, so each page's three lines are fixed text in its
@@ -449,9 +463,11 @@ output "check" {
     schedule_alarm = {
       threshold  = aws_cloudwatch_metric_alarm.pulse.threshold
       comparison = aws_cloudwatch_metric_alarm.pulse.comparison_operator
-      metric     = aws_cloudwatch_metric_alarm.pulse.metric_name
-      statistic  = aws_cloudwatch_metric_alarm.pulse.statistic
-      period     = aws_cloudwatch_metric_alarm.pulse.period
+      expression = one([for q in aws_cloudwatch_metric_alarm.pulse.metric_query : q.expression if q.return_data == true])
+      metric     = one([for q in aws_cloudwatch_metric_alarm.pulse.metric_query : q.metric[0].metric_name if length(q.metric) > 0])
+      statistic  = one([for q in aws_cloudwatch_metric_alarm.pulse.metric_query : q.metric[0].stat if length(q.metric) > 0])
+      period     = one([for q in aws_cloudwatch_metric_alarm.pulse.metric_query : q.metric[0].period if length(q.metric) > 0])
+      dimensions = one([for q in aws_cloudwatch_metric_alarm.pulse.metric_query : q.metric[0].dimensions if length(q.metric) > 0])
       evaluation = aws_cloudwatch_metric_alarm.pulse.evaluation_periods
       datapoints = aws_cloudwatch_metric_alarm.pulse.datapoints_to_alarm
       missing    = aws_cloudwatch_metric_alarm.pulse.treat_missing_data

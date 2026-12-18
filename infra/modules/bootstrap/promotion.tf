@@ -9,7 +9,7 @@
 #    records and its own environment's, and writes only this environment's pin and promotion
 #    records.
 # 2. The check is six CloudWatch alarms on the namespace the job reports to: one that fires
-#    on a day with no report, and one for each reason a refusal names. Each emails through
+#    on a night with no report, and one for each reason a refusal names. Each emails through
 #    the account's alarm topic and pushes through the API destination the owner creates, by
 #    one EventBridge rule each, as infra/modules/session_ready does.
 
@@ -29,6 +29,11 @@ locals {
   promotion_namespace = "Ithildin/Promotion"
   promotion_name      = "ithildin-${local.environment}-promotion"
   promotion_runbook   = "Runbook: docs/halts-and-drills.md, Alarms on deployment and release"
+  # The silence alarm's bound, in hours. promote.yml's slots run every 15 minutes from 23:00 to
+  # 12:45 UTC, so two nights that each report can sit apart from the first slot of one, 23:00,
+  # to the last slot of the next, 12:45 two days later, 37 hours 45 minutes. The bound is the
+  # first whole hour past that gap, and tests/test_promote_paper.py derives it from the crons.
+  promotion_bound_hours = 38
   # No angle brackets, which the route's template would read as placeholders.
   promotion_first = "Run first: gh run list --workflow ${coalesce(var.promotion_workflow, "none")} --limit 5, then read the newest failed run's log, whose error line names the step that refused and why"
   promotion_reasons = {
@@ -42,7 +47,7 @@ locals {
     {
       silent = {
         lines = [
-          "${local.environment}: the promotion job sent no report for a day. GitHub may have dropped every scheduled run, turned the repository's schedules off after 60 days with no activity, or the job failed before it reported.",
+          "${local.environment}: the promotion job sent no report for ${local.promotion_bound_hours} hours, so a whole night of slots reported nothing. GitHub may have dropped every scheduled run, turned the repository's schedules off after 60 days with no activity, or the job failed before it reported.",
           local.promotion_first,
           local.promotion_runbook,
         ]
@@ -218,24 +223,41 @@ resource "aws_iam_role_policy" "promotion" {
 
 # -- the promotion check ------------------------------------------------------------
 
-# No report in a day fires it, and a day with no data counts as one with none. The job has
-# slots every night from 23:00 to 12:45 UTC, and each run that fires reports, so a day's
-# window ends on a report unless every slot of a night was dropped.
+# It fires when every slot of a night was dropped. The job has slots every night from 23:00 to
+# 12:45 UTC, and each run that fires outside paper's session hours reports, so the bound, the
+# longest gap two reporting nights allow, ends on a report unless a whole night sent none. The
+# alarm reads Ran in hourly periods, fills an hour with no reading with 0, and fires once every
+# hour of the bound reads 0. Without the fill, CloudWatch judges by the newest real readings it
+# fetches beyond the bound and ignores the missing-data setting, which held a single 24-hour
+# period OK through two days with no report (#807).
 resource "aws_cloudwatch_metric_alarm" "promotion_silent" {
   count = local.promotes
 
   alarm_name          = "${local.promotion_name}-silent"
   alarm_description   = join("\n", local.promotion_pages.silent.lines)
-  namespace           = local.promotion_namespace
-  metric_name         = "Ran"
-  statistic           = "Sum"
-  period              = 86400
-  evaluation_periods  = 1
-  datapoints_to_alarm = 1
+  evaluation_periods  = local.promotion_bound_hours
+  datapoints_to_alarm = local.promotion_bound_hours
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
   alarm_actions       = [aws_sns_topic.alarms.arn]
+
+  metric_query {
+    id          = "ran"
+    expression  = "FILL(m1, 0)"
+    label       = "Runs that reported in the hour, 0 where none did"
+    return_data = true
+  }
+
+  metric_query {
+    id = "m1"
+    metric {
+      namespace   = local.promotion_namespace
+      metric_name = "Ran"
+      stat        = "Sum"
+      period      = 3600
+    }
+  }
 }
 
 # A refusal in any of the latest ten hours fires its reason's alarm, and ten quiet hours

@@ -62,12 +62,12 @@ run "a_missing_result_pages_once_the_bound_infra_drift_json_sets_passes" {
   assert {
     condition = (
       aws_cloudwatch_metric_alarm.silent.alarm_name == "ithildin-shadow-drift-silent"
-      && aws_cloudwatch_metric_alarm.silent.namespace == "Ithildin/Drift"
-      && aws_cloudwatch_metric_alarm.silent.metric_name == "Ran"
-      && aws_cloudwatch_metric_alarm.silent.statistic == "Sum"
-      && aws_cloudwatch_metric_alarm.silent.period == jsondecode(file("${path.module}/../../drift.json")).bound_hours * 3600
-      && aws_cloudwatch_metric_alarm.silent.evaluation_periods == 1
-      && aws_cloudwatch_metric_alarm.silent.datapoints_to_alarm == 1
+      && aws_cloudwatch_metric_alarm.silent.namespace == null
+      && aws_cloudwatch_metric_alarm.silent.metric_name == null
+      && aws_cloudwatch_metric_alarm.silent.statistic == null
+      && aws_cloudwatch_metric_alarm.silent.period == null
+      && aws_cloudwatch_metric_alarm.silent.evaluation_periods == jsondecode(file("${path.module}/../../drift.json")).bound_hours
+      && aws_cloudwatch_metric_alarm.silent.datapoints_to_alarm == jsondecode(file("${path.module}/../../drift.json")).bound_hours
       && aws_cloudwatch_metric_alarm.silent.threshold == 1
       && aws_cloudwatch_metric_alarm.silent.comparison_operator == "LessThanThreshold"
       && aws_cloudwatch_metric_alarm.silent.treat_missing_data == "breaching"
@@ -79,6 +79,23 @@ run "a_missing_result_pages_once_the_bound_infra_drift_json_sets_passes" {
       && aws_cloudwatch_metric_alarm.silent.alarm_actions == toset(["arn:aws:sns:us-east-1:000000000000:ithildin-shadow-alarms"])
     )
     error_message = "The silence alarm does not page once no complete run has reported within the bound infra/drift.json sets. Once a change to it is applied, rerun the drift part of the missing-result drill in docs/halts-and-drills.md and post its times on #643."
+  }
+
+  # An hour with no Ran reads 0 through the fill, so CloudWatch judges the bound's own hours
+  # and never older readings it fetches beyond them, as it did for 48 hours under one 24-hour
+  # period (#807).
+  assert {
+    condition = (
+      length(aws_cloudwatch_metric_alarm.silent.metric_query) == 2
+      && one([for q in aws_cloudwatch_metric_alarm.silent.metric_query : q.expression if q.return_data == true]) == "FILL(m1, 0)"
+      && one([for q in aws_cloudwatch_metric_alarm.silent.metric_query : q.id if length(q.metric) > 0]) == "m1"
+      && one([for q in aws_cloudwatch_metric_alarm.silent.metric_query : q.metric[0] if length(q.metric) > 0]).namespace == "Ithildin/Drift"
+      && one([for q in aws_cloudwatch_metric_alarm.silent.metric_query : q.metric[0] if length(q.metric) > 0]).metric_name == "Ran"
+      && one([for q in aws_cloudwatch_metric_alarm.silent.metric_query : q.metric[0] if length(q.metric) > 0]).stat == "Sum"
+      && one([for q in aws_cloudwatch_metric_alarm.silent.metric_query : q.metric[0] if length(q.metric) > 0]).period == 3600
+      && one([for q in aws_cloudwatch_metric_alarm.silent.metric_query : q.metric[0] if length(q.metric) > 0]).dimensions == null
+    )
+    error_message = "The silence alarm does not read Ran in hourly periods with an empty hour filled with 0, so readings older than the bound can hold it OK."
   }
 
   assert {

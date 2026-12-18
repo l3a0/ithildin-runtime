@@ -39,8 +39,8 @@ locals {
 
   # The schedule and the bound are written once, in infra/drift.json. The drift workflow's
   # cron and tests/test_drift.py read the same file, so the alarm and the schedule cannot
-  # disagree. tests/drift.tftest.hcl holds the silent alarm's period to the bound and pins the
-  # settings it names, and tests/test_drift.py pins the bound itself. Only the drill for a missing
+  # disagree. tests/drift.tftest.hcl holds the silent alarm's count of hourly periods to the
+  # bound and pins the settings it names, and tests/test_drift.py pins the bound itself. Only the drill for a missing
   # result shows when CloudWatch really pages, so after a change to the bound or to the silent
   # alarm is applied to each account, run its drift part again and post the times on #643, as
   # docs/halts-and-drills.md's row "A scheduled check's result is missing past its bound" says.
@@ -380,24 +380,42 @@ resource "aws_cloudwatch_log_group" "report" {
 
 # -- the alarms -----------------------------------------------------------------------
 
-# No complete run within the bound fires it, and a window with no report counts as one with
-# none, so a run that stops before it compared every root pages here. Once a change to this
-# alarm or the bound is applied to each account, run the drift part of docs/halts-and-drills.md's
-# row "A scheduled check's result is missing past its bound" again and post its times on #643.
+# No complete run within the bound fires it, so a run that stops before it compared every root
+# pages here. The alarm reads Ran in hourly periods, fills an hour with no reading with 0, and
+# fires once every hour of the bound reads 0. CloudWatch fetches more periods than an alarm
+# asks for and, where enough of them hold real readings, judges by those and ignores the
+# missing-data setting, which held a single 24-hour period OK through 48 hours with no run
+# (#807). With the fill no hour is missing, so it judges exactly the bound ending now, and the
+# last Ran leaves that window one bound after it lands. Once a change to this alarm or the
+# bound is applied to each account, run the drift part of docs/halts-and-drills.md's row "A
+# scheduled check's result is missing past its bound" again and post its times on #643.
 resource "aws_cloudwatch_metric_alarm" "silent" {
   alarm_name          = "${local.name}-silent"
   alarm_description   = join("\n", local.pages.silent.lines)
-  namespace           = local.namespace
-  metric_name         = "Ran"
-  statistic           = "Sum"
-  period              = local.bound_second
-  evaluation_periods  = 1
-  datapoints_to_alarm = 1
+  evaluation_periods  = local.timing.bound_hours
+  datapoints_to_alarm = local.timing.bound_hours
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
   actions_enabled     = true
   alarm_actions       = [var.alarm_topic_arn]
+
+  metric_query {
+    id          = "ran"
+    expression  = "FILL(m1, 0)"
+    label       = "Complete runs in the hour, 0 where none reported"
+    return_data = true
+  }
+
+  metric_query {
+    id = "m1"
+    metric {
+      namespace   = local.namespace
+      metric_name = "Ran"
+      stat        = "Sum"
+      period      = 3600
+    }
+  }
 }
 
 # A difference in any of the latest six hours fires it, and it returns to OK up to seven hours
