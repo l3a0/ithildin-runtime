@@ -21,9 +21,9 @@ A change the comparison cannot show harmless is named. That covers:
 4. Within a type it compares, a change to any attribute it does not read, because the AWS
    provider's `aws_s3_bucket` still carries settings such as `policy`, `versioning` and
    `lifecycle_rule` beside the resources that manage them. Tags are the one exception.
-5. Any change to the bucket's policy, listing every statement that changed, because a
-   policy's reach cannot be compared statement by statement without missing a way it narrows
-   a protection.
+5. Any change to the bucket's policy document, through `aws_s3_bucket_policy` or the bucket's
+   own `policy` attribute, listing every statement that changed, because a policy's reach
+   cannot be compared statement by statement without missing a way it narrows a protection.
 
 Naming a safe change costs a question to the owner, while passing a harmful one can lose data
 that cannot be recaptured, so it names whenever it is unsure.
@@ -35,6 +35,7 @@ never a value, because a public repository's logs are readable by anyone. Standa
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -115,8 +116,11 @@ def _first(value: Any) -> Mapping[str, Any]:
 def _bucket(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
     if after.get("force_destroy") is True and before.get("force_destroy") is not True:
         return "lets a destroy delete every object"
-    if _rest_differs(before, after, {"force_destroy"} | BUCKET_OUTPUTS):
+    if _rest_differs(before, after, {"force_destroy", "policy"} | BUCKET_OUTPUTS):
         return OTHER
+    if before.get("policy") != after.get("policy"):
+        # The bucket's own policy attribute, which holds no policy as an empty value.
+        return _policy_document(before.get("policy") or "{}", after.get("policy") or "{}")
     return None
 
 
@@ -202,38 +206,73 @@ def _lifecycle(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | Non
 
 
 def _policy(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
-    """Every change to the policy is named, because a policy's reach cannot be compared
-    statement by statement without missing a way it narrows a protection, such as an Allow
-    turned into a Deny under one Sid or a policy variable in a resource. The words list every
-    statement that changed, so a reader judges the whole change rather than its first part."""
+    """Every change to the policy document is named, because a policy's reach cannot be
+    compared statement by statement without missing a way it narrows a protection, such as an
+    Allow turned into a Deny under one Sid, a policy variable in a resource, or a `Version` that
+    makes AWS read such a variable as plain text. The words list every statement that changed,
+    so a reader judges the whole change rather than its first part."""
     if _rest_differs(before, after, {"policy"}):
         return OTHER
-    old, new = _statements(before.get("policy")), _statements(after.get("policy"))
+    return _policy_document(before.get("policy"), after.get("policy"))
+
+
+def _policy_document(before: Any, after: Any) -> str | None:
+    old, new = _document(before), _document(after)
     if old is None or new is None:
         return "holds a policy the check cannot read"
     if old == new:
         return None
-    sids = [s.get("Sid") for s in [*old, *new]]
+    old_statements, new_statements = _statements(old), _statements(new)
+    if old_statements is None or new_statements is None:
+        return "holds a policy the check cannot read"
+    sids = [s.get("Sid") for s in [*old_statements, *new_statements]]
     if not all(isinstance(sid, str) for sid in sids):
         return "changes the policy, which holds a statement with no Sid"
-    by_sid, now = {s["Sid"]: s for s in old}, {s["Sid"]: s for s in new}
-    if len(by_sid) != len(old) or len(now) != len(new):
+    if not all(_PRINTABLE_SID.fullmatch(sid) for sid in sids):
+        return "changes the policy, which holds a Sid the check cannot print"
+    by_sid = {s["Sid"]: s for s in old_statements}
+    now = {s["Sid"]: s for s in new_statements}
+    if len(by_sid) != len(old_statements) or len(now) != len(new_statements):
         return "changes the policy, which holds two statements with one Sid"
     changed = sorted(sid for sid in by_sid.keys() | now.keys() if by_sid.get(sid) != now.get(sid))
-    if not changed:
-        return "changes the order of the policy's statements"
-    return f"changes the policy's statements {', '.join(changed)}"
+    words = []
+    if changed:
+        words.append(f"changes the policy's statements {', '.join(changed)}")
+    if {k: v for k, v in old.items() if k != "Statement"} != {
+        k: v for k, v in new.items() if k != "Statement"
+    }:
+        words.append("changes the policy outside its statements, such as its Version")
+    return "; ".join(words) or "changes the order of the policy's statements"
 
 
-def _statements(policy: Any) -> list[Mapping[str, Any]] | None:
-    """A policy document's statements, or None where it cannot be read."""
+# AWS allows only letters and digits in a Sid, so anything else is printed by no line, since a
+# line can carry a newline or a workflow command into a log.
+_PRINTABLE_SID = re.compile(r"[A-Za-z0-9]+")
+
+
+def _document(policy: Any) -> Mapping[str, Any] | None:
+    """A policy document, or None where it cannot be read, including one that repeats a key,
+    since which of the two AWS reads is not something the check can show."""
     if not isinstance(policy, str):
         return None
     try:
-        document = json.loads(policy)
+        document = json.loads(policy, object_pairs_hook=_no_repeated_keys)
     except ValueError:
         return None
-    statements = document.get("Statement") if isinstance(document, Mapping) else None
+    return document if isinstance(document, Mapping) else None
+
+
+def _no_repeated_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError("a key repeats")
+    return dict(pairs)
+
+
+def _statements(document: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
+    """A policy document's statements, or None where they cannot be read. A document with no
+    statements, such as the bucket's own empty `policy` attribute, holds none."""
+    statements = document.get("Statement", [])
     if isinstance(statements, Mapping):
         statements = [statements]
     if not isinstance(statements, list) or not all(isinstance(s, Mapping) for s in statements):

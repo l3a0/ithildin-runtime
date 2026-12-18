@@ -206,7 +206,7 @@ def test_force_destroy_set_is_named() -> None:
     assert check.narrowing(change) == "lets a destroy delete every object"
 
 
-@pytest.mark.parametrize("field", ["policy", "versioning", "lifecycle_rule", "acl"])
+@pytest.mark.parametrize("field", ["versioning", "lifecycle_rule", "acl"])
 def test_a_bucket_attribute_the_check_does_not_compare_is_named(field) -> None:
     # The provider's bucket still carries these beside the resources that manage them.
     change = _change("aws_s3_bucket", {"bucket": "b", field: "x"}, {"bucket": "b", field: "y"})
@@ -572,3 +572,73 @@ def test_two_statements_with_one_sid_are_named() -> None:
     after = [*_statements(), {**_statements()[2], "Action": "s3:PutObject"}]
     found = check.narrowing(_policy_change(after))
     assert found == "changes the policy, which holds two statements with one Sid"
+
+
+def _document_change(before: dict, after: dict) -> dict:
+    return _change(
+        "aws_s3_bucket_policy",
+        {"bucket": "b", "policy": json.dumps(before)},
+        {"bucket": "b", "policy": json.dumps(after)},
+    )
+
+
+OUTSIDE = "changes the policy outside its statements, such as its Version"
+DOCUMENT = {"Version": "2012-10-17", "Statement": _statements()}
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        # AWS reads a policy variable as plain text under the older Version, or none.
+        {**DOCUMENT, "Version": "2008-10-17"},
+        {"Statement": _statements()},
+        {**DOCUMENT, "Id": "x"},
+    ],
+)
+def test_a_change_outside_the_policy_s_statements_is_named(after) -> None:
+    assert check.narrowing(_document_change(DOCUMENT, after)) == OUTSIDE
+
+
+def test_a_change_inside_and_outside_the_statements_names_both() -> None:
+    after = {"Version": "2008-10-17", "Statement": _statements()[:2]}
+    found = check.narrowing(_document_change(DOCUMENT, after))
+    assert found == f"{_words('RefuseSwitchDeletes')}; {OUTSIDE}"
+
+
+def test_a_policy_with_a_repeated_key_is_named_as_unreadable() -> None:
+    change = _change(
+        "aws_s3_bucket_policy",
+        _policy(_statements()),
+        {"bucket": "ithildin-runtime-shadow", "policy": '{"Statement": [], "Statement": []}'},
+    )
+    assert check.narrowing(change) == "holds a policy the check cannot read"
+
+
+@pytest.mark.parametrize("sid", ["X\nRemoves or narrows no protection:", "::notice::x", "a b"])
+def test_a_sid_the_check_cannot_print_is_not_printed(sid) -> None:
+    after = [*_statements(), {**_statements()[2], "Sid": sid}]
+    found = check.narrowing(_policy_change(after))
+    assert found == "changes the policy, which holds a Sid the check cannot print"
+
+
+def test_a_policy_whose_statement_is_one_block_names_its_sid() -> None:
+    before = {"Statement": _statements()[2]}
+    after = {"Statement": {**_statements()[2], "Action": "s3:*"}}
+    assert check.narrowing(_document_change(before, after)) == _words("RefuseSwitchDeletes")
+
+
+def test_two_statements_with_one_sid_before_are_named() -> None:
+    before = [*_statements(), {**_statements()[2], "Action": "s3:PutObject"}]
+    found = check.narrowing(_policy_change(_statements(), before))
+    assert found == "changes the policy, which holds two statements with one Sid"
+
+
+@pytest.mark.parametrize("before", [None, "", json.dumps({"Statement": _statements()})])
+def test_a_change_to_the_bucket_s_own_policy_names_its_statements(before) -> None:
+    allow = {"Sid": "Other", "Effect": "Allow", "Principal": "*", "Action": "s3:GetObject"}
+    after = json.dumps({"Statement": [*_statements(), allow]})
+    change = _change(
+        "aws_s3_bucket", {"bucket": "b", "policy": before}, {"bucket": "b", "policy": after}
+    )
+    expected = ["Other"] if before else ["Other", *sorted(s["Sid"] for s in _statements())]
+    assert check.narrowing(change) == _words(*expected)

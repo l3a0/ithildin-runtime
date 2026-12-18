@@ -147,8 +147,9 @@ LONE_FORGET = "forget without its bucket"
 NAMED = "Removes or narrows a protection, or the check cannot show it does not:"
 UNNAMED = "Removes or narrows no protection:"
 ASK = (
-    "Each line above passes only on the owner's yes in chat, as docs/what-a-person-runs.md's "
-    '"Check a plan before an apply" says.'
+    "Each line above passes only on the owner's yes in chat, and only where it removes or "
+    "narrows no protection or is a read grant to one of the platform's own roles, as "
+    'docs/what-a-person-runs.md\'s "Check a plan before an apply" says.'
 )
 
 # The line over what else a plan holds beside a line no override passes. Those lines are read
