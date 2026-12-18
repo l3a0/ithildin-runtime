@@ -888,6 +888,11 @@ def test_the_hung_supervisor_runbook_names_the_cap_line_halt_explain_prints() ->
     put(store, run_cap_key("shadow", RUN, "supervisor"), b"not a record")
     _, out, _ = run(store, "halt", "explain")
     assert any(f"{NAME} run {RUN}'s {unread}: " in line for line in out), out
+    # The cap's own section names the same line for any component, as the reader meets it there.
+    capped = doc.split("#### Read a component that reached its restart cap\n", 1)[1]
+    capped = capped.split("\n#### ", 1)[0]
+    (named,) = re.findall(r"prints that a `(restart cap record <component>\.json [^`]+)`", capped)
+    assert named.replace("<component>", "supervisor") == unread
 
 
 @pytest.mark.parametrize("key", [release_key, caps_key])
