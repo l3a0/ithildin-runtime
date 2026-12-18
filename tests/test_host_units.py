@@ -87,6 +87,8 @@ def test_every_container_unit_is_one_the_forwarder_reads_and_no_host_unit_is() -
         assert bool(RUNTIME_UNIT.fullmatch(name)) is (component != "forwarder"), name
     for name in ("ithildin-watchdog.service", "ithildin-alarm@x.service", "ithildin-start.service"):
         assert not RUNTIME_UNIT.fullmatch(name)
+    # Shadow's evening step pages through the forwarder too, once the next run starts it.
+    assert RUNTIME_UNIT.fullmatch("ithildin-after-sweep.service")
 
 
 def test_the_target_holds_every_unit_and_the_workers_start_on_the_release_file() -> None:
@@ -108,9 +110,11 @@ def test_the_target_holds_every_unit_and_the_workers_start_on_the_release_file()
         ):
             # The provisioning step runs once a boot, or on its own timer, outside the run, and
             # the log shipper and the reader of ended VMs from boot to shutdown.
+            # Shadow's evening step runs after the run has stopped, so it is outside too.
             outside = (name.removeprefix("systemd/") in PROVISIONING and name != PIN) or name in (
                 "systemd/ithildin-shipper.service",
                 "systemd/ithildin-ended.service",
+                "systemd/ithildin-after-sweep.service",
             )
             assert setting(text, "PartOf") == ([] if outside else ["ithildin.target"]), name
 
@@ -616,7 +620,12 @@ def test_cis_vm_layer_differs_from_shadow_only_in_its_folders_registry_and_provi
         "systemd/ithildin-shipper.service",
         "journald.conf.d/ithildin.conf",
     }
-    assert set(SHADOW) - set(CI) == released | (provisioning - {PIN}) | {"machine.toml"} | shipping
+    # Shadow's alone: the evening step after marketlake's sweep, which CI's one machine has no
+    # lake or session to run.
+    evening = {"systemd/ithildin-after-sweep.timer", "systemd/ithildin-after-sweep.service"}
+    assert set(SHADOW) - set(CI) == (
+        released | (provisioning - {PIN}) | {"machine.toml"} | shipping | evening
+    )
     # CI's stand-in for the pin step, and the file each release unit reads its values from.
     assert set(CI) - set(SHADOW) == {"units.env"}
     assert "layer --image localhost:5000/ithildin-runtime" in CI[PIN]
@@ -866,3 +875,62 @@ def test_a_capped_containers_start_runs_or_refuses_by_its_switch_and_its_count(
 
 def test_executions_unit_restarts_on_the_refusal_code_since_it_never_ends_with_it() -> None:
     assert str(units.RESTART_REFUSED) not in units._PREVENT["execution"].split()
+
+
+# Shadow's evening step after marketlake's sweep, for #811
+
+
+def test_only_shadow_on_aws_holds_the_evening_step() -> None:
+    for name, place in ENVIRONMENTS.items():
+        held = "systemd/ithildin-after-sweep.timer" in host_files(place)
+        assert held is (name == "shadow"), name
+        assert ("systemd/ithildin-after-sweep.service" in host_files(place)) is held
+
+
+def test_the_evening_timer_tries_every_ten_minutes_from_1840_to_2140_new_york() -> None:
+    calendars = setting(SHADOW["systemd/ithildin-after-sweep.timer"], "OnCalendar")
+    times = []
+    for line in calendars:
+        days, _, clock, zone = line.split(" ")
+        assert (days, zone) == ("Mon..Fri", "America/New_York")
+        hour, minutes, seconds = clock.split(":")
+        assert seconds == "00"
+        times += [f"{hour}:{m}" for m in minutes.split(",")]
+    wanted = [
+        f"{h}:{m}" for h in ("18", "19", "20", "21") for m in ("00", "10", "20", "30", "40", "50")
+    ]
+    assert times == wanted[4:-1]
+
+
+def test_the_evening_step_runs_each_component_as_its_own_user_on_the_pin() -> None:
+    text = SHADOW["systemd/ithildin-after-sweep.service"]
+    assert setting(text, "Type") == ["oneshot"]
+    assert setting(text, "OnFailure") == ["ithildin-alarm@%n.service"]
+    starts = setting(text, "ExecStart")
+    assert len(starts) == 3
+    for step, line in zip(("data", "execution", "supervisor"), starts, strict=True):
+        assert f"--user {USERS[step]}:{USERS[step]}" in line
+        assert f"source=/run/ithildin/own/{step}," in line
+        assert "/run/ithildin/pin/pin" in line and "/run/ithildin/release/release" not in line
+        assert line.endswith(f"ithildin-after-sweep {step}'")
+        # No beat, no release file and no restart switch: the step never restarts.
+        assert BEATS not in line and "restart-switch" not in line
+        assert "--read-only" in line and "--cap-drop ALL" in line
+
+
+def test_the_evening_step_ends_inside_its_slot_and_leaves_no_container_behind() -> None:
+    text = SHADOW["systemd/ithildin-after-sweep.service"]
+    # A try ends before the next slot starts, so two never run at once.
+    assert units.AFTER_SWEEP_TIMEOUT < units.AFTER_SWEEP_EVERY.total_seconds()
+    assert setting(text, "TimeoutStartSec") == [f"{units.AFTER_SWEEP_TIMEOUT}s"]
+    names = [f"ithildin-after-sweep-{step}" for step in ("data", "execution", "supervisor")]
+    assert setting(text, "ExecStartPre") == [f"-/usr/bin/docker rm --force {n}" for n in names]
+    # A container a timeout left running is removed, so it cannot write beside the next try.
+    assert setting(text, "ExecStopPost") == [f"-/usr/bin/docker rm --force {n}" for n in names]
+
+
+def test_a_vm_with_no_pin_skips_the_evening_try_without_failing_it() -> None:
+    text = SHADOW["systemd/ithildin-after-sweep.service"]
+    # A VM booted after the morning's pin step holds no pin, and an `ExecCondition` that
+    # fails skips the unit rather than failing it, so it pages nothing.
+    assert setting(text, "ExecCondition") == ["/usr/bin/test -s /run/ithildin/pin/pin"]

@@ -684,8 +684,7 @@ def test_a_held_halt_whose_key_comes_to_hold_another_result_alarms_with_its_reas
     thread, failures = _run_in_thread(made)
     assert _wait(lambda: any("S3 has not stored" in r for r in alarms.reasons), 10)
     # Another writer, such as the supervisor, stores its own halt at the key.
-    stage = made._table.stage("alpha")
-    theirs = made._halt_result(stage, Item(FIRST, "alpha"), Halt("the supervisor halted it"))
+    theirs = made._halt_result(Item(FIRST, "alpha"), Halt("the supervisor halted it"))
     store.put_result(_key("alpha"), theirs)
     refusing[0].down = False
     thread.join(10)
@@ -3031,7 +3030,9 @@ def test_a_result_whose_refusal_cannot_be_read_still_stores_a_halt(
 def test_a_held_halt_whose_refusal_cannot_be_read_is_dropped_with_its_alarm(tmp_path) -> None:
     _, _, _, made, _, alarms = _stub_loop(tmp_path, decisions=1)
     item = Item(FIRST, "alpha")
-    held = made._halt_result(TABLE.stage("alpha"), item, Halt("the handler's own halt"))
+    held = made._halt_result(item, Halt("the handler's own halt"))
+    # A halted result names its stage's kind, as the evening step's share of the code does too.
+    assert held.header.kind == str(made._table.stage("alpha").kind)
     made._unstored_halts[_key("alpha")] = held
 
     def refuses(*args, **kwargs):
@@ -3315,14 +3316,12 @@ _MARK = BlobRef("accounts/paper-1/stop.json", "c" * 64)
 
 def _marked_halt(made, reason: str) -> DecisionResult:
     """A halt of alpha's first decision that names a blob S3 has not stored."""
-    stage = made._table.stage("alpha")
-    result = made._halt_result(stage, Item(FIRST, "alpha"), Halt(reason))
+    result = made._halt_result(Item(FIRST, "alpha"), Halt(reason))
     return dataclasses.replace(result, halt=dataclasses.replace(result.halt, unstored=(_MARK,)))
 
 
 def _theirs(made) -> DecisionResult:
-    stage = made._table.stage("alpha")
-    return made._halt_result(stage, Item(FIRST, "alpha"), Halt("the supervisor halted it"))
+    return made._halt_result(Item(FIRST, "alpha"), Halt("the supervisor halted it"))
 
 
 def test_a_dropped_halt_names_each_blob_it_names(tmp_path) -> None:

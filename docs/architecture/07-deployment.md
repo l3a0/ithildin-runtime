@@ -367,7 +367,7 @@ The local release file the supervisor writes holds three lines: the release, the
 
 | Unit | What it runs |
 | --- | --- |
-| `ithildin.target` | Wants the supervisor, the forwarder, the watchdog and the release file's path unit. Every unit but the handler, the boot service, the two timers and their services is part of it, so stopping it stops them all |
+| `ithildin.target` | Wants the supervisor, the forwarder, the watchdog and the release file's path unit. Every unit but the handler, the boot service, the start and stop timers and their services, and shadow's evening timer and its service is part of it, so stopping it stops them all |
 | `ithildin-supervisor.service` | The supervisor's container, on the digest in the pin file |
 | `ithildin-<component>@1.service` and `@2` | Each worker's two containers, on the digest the local release file's first line names |
 | `ithildin-forwarder.service` | The forwarder's container, on the digest in the pin file |
@@ -377,6 +377,7 @@ The local release file the supervisor writes holds three lines: the release, the
 | `ithildin-start.timer` | Each weekday at 09:00 New York time, `timer_calendar()`'s line, clears every unit's failures, starts `ithildin-shipper.service` where the VM has it, without waiting on it, removes the last run's release file, runs `ithildin-pin.service` to its end, and then starts `ithildin.target`. A pin step that fails pages through its own handler, and the start then starts nothing more. A pin step held back by a unit it requires that is not running pages through the pin step's handler, which names that unit, and a pin job the 17:30 stop cancelled is the stop's doing, so neither pages again. A pin step that did not pass in any other way, such as a bus `systemctl` cannot reach, fails the start, which pages. The start's limit is the sum of the limits of the settings, the firewall, a credentials run and the pin step, which it can wait on one after another, plus 120 seconds for its own calls, because Docker, which the pin step requires, carries none. It writes what the pin step waits on before it waits, so a start that runs out its limit leaves that in its journal. A target or any unit of the run already running, such as one started by hand after the last stop, fails the start, which pages, because it may run on the last run's release, and so does a list of the run's units systemd cannot give |
 | `ithildin-stop.timer` | Each weekday at 17:30 New York time, `stop_calendar()`'s line, stops `ithildin.target`, waits until each of its units has stopped, for a bound past the longest unit's own stop, then removes the run's release file, and fails and pages where a unit is still running, or keeps that file and fails where systemd cannot say which units run, so no worker started by hand before the next run starts on the last run's release |
 | `ithildin-boot.service` | At a boot on a weekday between those two times, starts the run as the start timer does, and at any other boot starts nothing |
+| `ithildin-after-sweep.timer` and its service, on shadow alone | Every ten minutes of a weekday evening, from 18:40 to 21:40 New York time, `after_sweep_calendar()`'s lines, runs data's, execution's and the supervisor's step of the evening read in one container each, in order, as each component's own user on the digest in the pin file, which the stop leaves in place. Each try fills shadow's orders on the close once marketlake's sweep has stored the close, as [After the sweep, on shadow](06-runtime.md#after-the-sweep-on-shadow) says. Its service is not part of `ithildin.target`, takes no restart switch and no heartbeat, and pages at once through the handler above where it fails or runs past 540 seconds, once an hour while that repeats. A VM that holds no pin, as one booted after the morning's pin step, skips the try without a page |
 
 #### What a container's restart switch refuses
 
@@ -488,11 +489,12 @@ The pin step installs the units in `/usr/local/lib/systemd/system` and the rest 
 
 Each container reads the execution count from its own settings file, which the VM's settings step writes from the VM's counts beside `layer = "release"`, so execution divides the broker's rate limit by the deployment's count rather than its release's. A file that names one of the two keys without the other is refused, so a missing count never reads as one. A deployment runs on one VM in slice 1, so `vms = 1` in the VM's counts, and the VM's count is the deployment's. No read across a deployment's VMs is built, so a VM layer naming more than one VM refuses every release's layer, and growing an environment to a cluster under [Rule 11](#rule-11-an-environment-scales-out-to-a-cluster-of-three-vms) builds that read first.
 
-CI's `ci` row names a folder, named pipes and a lake folder in place of AWS. So `host/ci/` differs from shadow's VM layer in three things alone, and `tests/test_host_units.py` fails when it differs in anything else.
+CI's `ci` row names a folder, named pipes and a lake folder in place of AWS. So `host/ci/` differs from shadow's VM layer in four things alone, and `tests/test_host_units.py` fails when it differs in anything else.
 
 1. Its `units.env` names those folders and the check's own registry.
 2. Its caps file names a folder where shadow's names a bucket, and holds no account.
 3. It has none of the provisioning step's units or its `machine.toml`. In their place, its `ithildin-pin.service` stands in for the pin step, and installs the release's layer from the pin `scripts/units_check.py` wrote, through the pin step's own reader and install.
+4. It has no evening step after marketlake's sweep, because CI's one machine has no lake or session to run it on.
 
 So CI's units check runs the same container units shadow and paper will run, and `tests/test_host_units.py` holds each of them equal to shadow's own unit once the VM layer's values are read in.
 
@@ -794,13 +796,14 @@ An `OnFailure` handler on the host sends its alarm, with the reason, to the envi
 4. It reached its start limit.
 5. It failed and its state could not be read.
 6. For the credential writer, it failed, or did not start, and its timer runs it again.
+7. For shadow's evening step, it failed, and its timer tries again every 10 minutes from 18:40 until its last try at 21:40 New York.
 
 A unit did not start where a unit it requires failed, is restarting after a failure, or did not start itself, so systemd ran nothing of it and left it inactive rather than failed. The handler calls a unit that reads inactive one that did not start only where it finds such a unit it requires. Its page names that unit and quotes no line or result of the earlier run. The pin check, and the supervisor and forwarder that require it, give the run's stop and start as the remedy, since starting one alone starts no run.
 
 A crash loop pages once an hour while each read of its state gets the same answer, by the host's own rule, so it cannot spend the push server's daily limit. The rule is the host's own, beside the forwarder's pager, because the handler must page when the image or the forwarder is what failed, and it times on the monotonic clock.
 
 1. The first failure of a unit in a run pages.
-2. A unit that fails and restarts again pages again only an hour after its last page, so execution's crash loop pages once an hour for each instance rather than once a restart. A unit whose state could not be read is held the same way, since it may be restarting. Only an exact repeat of the last page is held, so a unit whose reads switch between answered and unread pages on each switch. A unit that stays down, did not start or reached its limit is never held, because it fails again only after a person or a timer starts it, and each such failure is news. The credential writer is the exception: its timer runs it again every 15 minutes, so its repeats are held as a restart's are.
+2. A unit that fails and restarts again pages again only an hour after its last page, so execution's crash loop pages once an hour for each instance rather than once a restart. A unit whose state could not be read is held the same way, since it may be restarting. Only an exact repeat of the last page is held, so a unit whose reads switch between answered and unread pages on each switch. A unit that stays down, did not start or reached its limit is never held, because it fails again only after a person or a timer starts it, and each such failure is news. The credential writer and shadow's evening step are the exceptions. The writer's timer runs it again every 15 minutes, and the evening step's every 10 minutes, so their repeats are held as a restart's are.
 3. A new outcome pages at once, such as a unit that restarted and then reached its start limit. The handler reads the unit's state again after each page and pages once more where it changed meanwhile, because systemd merges a failure that comes while the handler still runs into the run already going.
 4. The morning start clears what was paged, so the next run's first failure of each unit pages again.
 

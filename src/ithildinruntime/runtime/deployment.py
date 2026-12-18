@@ -100,6 +100,9 @@ from .portfolio_worker import portfolio_row
 from .risk_worker import RISK_ROW
 
 __all__ = [
+    "AFTER_SWEEP_EVERY",
+    "AFTER_SWEEP_FIRST",
+    "AFTER_SWEEP_LAST",
     "DECISIONS_A_MINUTE",
     "ENVIRONMENTS",
     "GROUP_LIMIT",
@@ -147,6 +150,16 @@ SESSION_READY_MARGIN = timedelta(minutes=30)
 # the supervisor store its stop, or its stall, first. `tests/test_host_units.py` holds it past
 # that bound on every day the session table holds.
 SESSION_STOP = ExchangeTime(time(17, 30))
+# On shadow, the first try of the evening step that fills an order on the close once marketlake's
+# 18:30 sweep has stored the session's official close, on the exchange's clock. marketlake's
+# sweep starts at 18:30 whatever the close, as l3a0/marketlake#962 publishes, and its upload of
+# the bars follows from about 18:32, so ten minutes gives it room on a usual night.
+AFTER_SWEEP_FIRST = ExchangeTime(time(18, 40))
+# The last try. marketlake's evening upload can run past 20:00 on a night it retries a failed
+# seal or upload, as its README's deploy window says, so the tries run well past that.
+AFTER_SWEEP_LAST = ExchangeTime(time(21, 40))
+# How often the timer tries, which is also how long one try may take before the next.
+AFTER_SWEEP_EVERY = timedelta(minutes=10)
 # The repository every environment on AWS pulls the release's image from, by digest.
 IMAGE = "ghcr.io/l3a0/ithildin-runtime"
 # The exchange's zone, which both schedules below name, as healthchecks.io's check does.

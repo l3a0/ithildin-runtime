@@ -1,11 +1,12 @@
 """The outcome match over a market-on-close order shadow's simulated broker holds working.
 
 #207's test 1.6. The simulated broker fills a market-on-close order only at the
-first call after the close that reads a price, which on shadow is the next
-decision's recover, since marketlake stores the close in its evening sweep. So
-30 minutes past the close the order is still working. The match keeps it in
-flight until 30 minutes past the next session's close, by the owner's ruling of
-2026-12-03, and judges it once the next recover has filled it. An order the
+first call after the close that reads a price. On shadow that is the evening
+step after marketlake's sweep, which `tests/test_after_sweep.py` covers, or the
+next decision's recover where that step's last try found no close, which this
+file covers. So 30 minutes past the close the order is still working. The match
+keeps it in flight until 30 minutes past the next session's close, by the
+owner's ruling of 2026-12-03, and judges it once the next recover has filled it. An order the
 broker still holds then is unmatched, as in every mode.
 
 Each test runs the match through its own start: a record of the run before

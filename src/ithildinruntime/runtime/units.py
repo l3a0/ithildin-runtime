@@ -107,13 +107,16 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from ithildinruntime.core import ACCOUNTS
+from ithildinruntime.core import ACCOUNTS, Mode
 from ithildinruntime.core.broker_step import CONSOLE_STEP, site_step
 
 from .deployment import (
+    AFTER_SWEEP_EVERY,
+    AFTER_SWEEP_FIRST,
+    AFTER_SWEEP_LAST,
     ENVIRONMENTS,
     SESSION_STOP,
     SESSION_TIMER,
@@ -486,6 +489,13 @@ class _Container:
     beats: bool = True
     # Whether the start command hands the container its runner's facts, execution's alone.
     runner: bool = False
+    # The program the container runs, `ithildin-<component>` where empty, and its name, the
+    # unit's own where empty. The evening step after marketlake's sweep sets both.
+    program: str = ""
+    name: str = ""
+    # Whether the start reads the component's restart switch, which a step that never
+    # restarts has no use for.
+    switch: bool = True
 
     @property
     def unit(self) -> str:
@@ -498,7 +508,7 @@ class _Container:
 
     @property
     def container(self) -> str:
-        return f"ithildin-{self.component}{'-%i' if self.templated else ''}"
+        return self.name or f"ithildin-{self.component}{'-%i' if self.templated else ''}"
 
 
 def _containers(place: Environment | None) -> tuple[_Container, ...]:
@@ -793,7 +803,7 @@ def _docker_run(place: Environment | None, box: _Container) -> str:
     command = _RELEASE_COMMAND if release else ""
     # The VM layer's host script reads the switch in either layer, because it holds the signer
     # the read needs on AWS, which the release's script, inside the package, may not load.
-    switch = _switch_read() + ([] if box.runner else _restart_check())
+    switch = (_switch_read() + ([] if box.runner else _restart_check())) if box.switch else []
     words = [
         *(_start_time() if box.runner else []),
         *named,
@@ -822,7 +832,7 @@ def _docker_run(place: Environment | None, box: _Container) -> str:
         *(mount.flag() for mount in box.mounts),
         *local,
         image,
-        f"ithildin-{box.component}",
+        box.program or f"ithildin-{box.component}",
     ]
     # systemd reads `$$` as one `$`, so the shell sees its own substitutions.
     return " ".join(words).replace("$", "$$")
@@ -1123,14 +1133,15 @@ def _oneshot(
     return "\n".join(lines) + "\n"
 
 
-def _timer(description: str, calendar: str, unit: str) -> str:
+def _timer(description: str, calendar: str | tuple[str, ...], unit: str) -> str:
+    calendars = (calendar,) if isinstance(calendar, str) else calendar
     lines = [
         "[Unit]",
         f"Description=ithildin: {description}",
         f"Documentation={_DOCS}",
         "",
         "[Timer]",
-        f"OnCalendar={calendar}",
+        *(f"OnCalendar={each}" for each in calendars),
         "AccuracySec=1s",
         f"Unit={unit}",
         "",
@@ -1173,6 +1184,92 @@ def _schedule() -> dict[str, str]:
             service=(f"TimeoutStartSec={STOP_WAITS + _STOP_ALLOWANCE}s",),
         ),
         "ithildin-boot.service": boot,
+    }
+
+
+# The evening step's units, on shadow alone. runtime/after_sweep.py says what each step does.
+AFTER_SWEEP_STEPS = ("data", "execution", "supervisor")
+# How long systemd lets one evening try run, inside its 10-minute slot, so a try that hangs
+# fails and pages before the next one starts.
+AFTER_SWEEP_TIMEOUT = 540
+
+
+def after_sweep_calendar() -> tuple[str, ...]:
+    """The timer's calendar: every 10 minutes of a weekday evening, 18:40 to 21:40 New York.
+
+    The step reads the session table itself, so a holiday's try ends having read nothing.
+    """
+    first, last, every = AFTER_SWEEP_FIRST.local, AFTER_SWEEP_LAST.local, AFTER_SWEEP_EVERY
+    minutes = range(
+        first.hour * 60 + first.minute, last.hour * 60 + last.minute + 1, every.seconds // 60
+    )
+    hours: dict[int, list[int]] = {}
+    for minute in minutes:
+        hours.setdefault(minute // 60, []).append(minute % 60)
+    return tuple(
+        f"Mon..Fri *-*-* {hour:02d}:{','.join(f'{m:02d}' for m in held)}:00 America/New_York"
+        for hour, held in sorted(hours.items())
+    )
+
+
+def _after_sweep(place: Environment) -> dict[str, str]:
+    """The evening step's timer and service: one container per step, in order, as a oneshot.
+
+    Each container runs as its component's own user, with its own credential folder, and reads
+    the run's pin, which the 17:30 stop leaves in place. A VM that booted after the morning's
+    pin step holds no pin, so `ExecCondition` skips the try without failing it, since no
+    run of that VM has a plan to fill. A step that fails stops the rest and pages through the
+    unit's `OnFailure` handler, and `ExecStopPost` removes every step's container, so one a
+    timeout left running cannot write the journal beside the next try.
+    """
+    boxes = {box.component: box for box in _containers(place)}
+    lines: list[str] = []
+    pre: list[str] = []
+    post: list[str] = []
+    for step in AFTER_SWEEP_STEPS:
+        own = boxes[step]
+        mounts = tuple(
+            mount for mount in own.mounts if not mount.target.startswith((BEATS, _RELEASE, _STOPS))
+        )
+        box = replace(
+            own,
+            templated=False,
+            image_file=f"{_PIN}/pin",
+            mounts=mounts,
+            beats=False,
+            runner=False,
+            program=f"ithildin-after-sweep {step}",
+            name=f"ithildin-after-sweep-{step}",
+            switch=False,
+        )
+        pre.append(f"ExecStartPre=-{_DOCKER} rm --force {box.container}")
+        post.append(f"ExecStopPost=-{_DOCKER} rm --force {box.container}")
+        lines.append(f"ExecStart=/bin/sh -c '{_docker_run(place, box)}'")
+    service = "\n".join(
+        [
+            "[Unit]",
+            "Description=ithildin: fill shadow's orders on the close after marketlake's sweep",
+            f"Documentation={_DOCS}",
+            "Wants=docker.service",
+            "After=docker.service",
+            _ALARM,
+            "",
+            "[Service]",
+            "Type=oneshot",
+            f"TimeoutStartSec={AFTER_SWEEP_TIMEOUT}s",
+            f"ExecCondition=/usr/bin/test -s {_PIN}/pin",
+            *pre,
+            *lines,
+            *post,
+        ]
+    )
+    return {
+        "ithildin-after-sweep.timer": _timer(
+            "try shadow's evening read after marketlake's sweep",
+            after_sweep_calendar(),
+            "ithildin-after-sweep.service",
+        ),
+        "ithildin-after-sweep.service": service + "\n",
     }
 
 
@@ -1622,6 +1719,8 @@ def host_files(place: Environment) -> dict[str, str]:
         files["systemd/ithildin-ended.service"] = _ended_unit()
         files["journald.conf.d/ithildin.conf"] = _journald()
         files["machine.toml"] = _machine(place)
+        if place.mode is Mode.SHADOW:
+            files.update({f"systemd/{name}": text for name, text in _after_sweep(place).items()})
     elif place.layered:
         files["systemd/ithildin-pin.service"] = _pin_stand_in(place)
     if place.layered:
