@@ -316,9 +316,17 @@ run "the_promotion_check_pages_a_silent_night_and_each_reason_by_email_and_push"
       && aws_cloudwatch_metric_alarm.promotion_silent[0].threshold == 1
       && aws_cloudwatch_metric_alarm.promotion_silent[0].comparison_operator == "LessThanThreshold"
       && aws_cloudwatch_metric_alarm.promotion_silent[0].treat_missing_data == "breaching"
+      && one([for q in aws_cloudwatch_metric_alarm.promotion_silent[0].metric_query : q.metric[0] if length(q.metric) > 0]).dimensions == null
       && aws_cloudwatch_metric_alarm.promotion_silent[0].alarm_actions == toset(["arn:aws:sns:us-east-1:000000000000:ithildin-paper-alarms"])
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].actions_enabled != false
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].ok_actions == null
     )
     error_message = "The promotion check's silence alarm does not fire once 38 hourly periods, each with an empty hour filled with 0, hold no report, or does not email."
+  }
+
+  assert {
+    condition     = startswith(aws_cloudwatch_metric_alarm.promotion_silent[0].alarm_description, "paper: the promotion job sent no report for 38 hours, ")
+    error_message = "The promotion check's silence page does not say it waited 38 hours."
   }
 
   assert {

@@ -173,6 +173,11 @@ run "a_schedule_that_stops_writing_pages_after_about_four_days" {
   }
 
   assert {
+    condition     = aws_cloudwatch_metric_alarm.pulse.actions_enabled == false && length(coalesce(aws_cloudwatch_metric_alarm.pulse.alarm_actions, toset([]))) == 0
+    error_message = "The schedule's alarm pages only through its route, with no action of its own."
+  }
+
+  assert {
     condition     = output.check.schedule_alarm.missing == "breaching"
     error_message = "An hour with no pulse counts as a failure."
   }
@@ -379,5 +384,9 @@ run "a_prefix_and_a_deployment_of_20_characters_each_are_accepted" {
   assert {
     condition     = length(aws_sqs_queue.dead_letter.name) <= 80 && alltrue([for n in [aws_cloudwatch_metric_alarm.ready.alarm_name, aws_cloudwatch_metric_alarm.pulse.alarm_name] : length(n) <= 255])
     error_message = "The queue's name fits SQS's 80 characters and each alarm's fits CloudWatch's 255."
+  }
+  assert {
+    condition     = output.check.schedule_alarm.dimensions["Deployment"] == "a-deployment-20-char"
+    error_message = "The schedule's alarm reads the pulses of the deployment it was given, not a fixed one."
   }
 }
