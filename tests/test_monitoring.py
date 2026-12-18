@@ -1874,7 +1874,8 @@ def test_a_stale_supervisor_reason_says_what_to_run_for_a_hung_unit_and_a_stoppe
         "docker kill --signal KILL ithildin-supervisor`, which its unit restarts, pulling the "
         "kill switch first where the journal says a heartbeat was not written. Pull it where "
         "`ithildin status` shows no heartbeat newer than the kill within 2 minutes, since this "
-        "page may not come again. Where the unit shows failed or inactive, start it again only "
+        "page may not come again. Where the unit shows failed or inactive, pull the kill "
+        "switch, and start it again only "
         "where the last step of `Bring back a supervisor whose heartbeat stopped` in "
         "docs/what-a-person-runs.md allows, which reads its restart cap and its exit's "
         "row. That section gives the steps"
@@ -1905,10 +1906,9 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
     # A kill halts nothing while NRestarts is below the cap, and the limit counts the first
     # start.
     below, starts = cap - 1, cap + 1
-    # A stop that stores its halts may take the supervisor's stop timeout twice: once for its
-    # stop command, and once more for systemd's own stop before it kills.
+    # A stop that stores its halts may outlast the supervisor's stop timeout.
     assert STOP_TIMEOUTS["supervisor"] % 60 == 0, "the section states the stop in minutes"
-    stopping = 2 * STOP_TIMEOUTS["supervisor"] // 60
+    stopping = STOP_TIMEOUTS["supervisor"] // 60
     # Step 7a kills at each count from the one restart step 7 leaves up to one below the cap.
     kills = " and at ".join(str(n) for n in range(1, cap))
     said = (
@@ -1935,11 +1935,11 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
         "last heartbeat` is now under a minute old, the supervisor is back, so kill "
         "nothing. Where the first command prints `ActiveState=activating`, the unit is "
         f"restarting the supervisor, so read it again after {delay} seconds. Where it "
-        "prints `ActiveState=deactivating`, a stop is storing its halts, which can take "
-        f"up to {stopping} minutes, the unit's stop timeout once for its stop command and "
-        "once more before systemd kills it, so kill nothing and read it again. ```bash "
-        "sudo systemctl show ithildin-supervisor.service -p ActiveState -p NRestarts -p "
-        "Result -p ExecMainCode -p ExecMainStatus sudo journalctl "
+        "prints `ActiveState=deactivating`, a stop is storing its halts, which can "
+        f"outlast the unit's {stopping}-minute stop timeout, so pull the kill switch under"
+        " `supervisor-stale`, kill nothing and read it again. ```bash sudo systemctl show"
+        " ithildin-supervisor.service -p ActiveState -p NRestarts -p Result -p "
+        "ExecMainCode -p ExecMainStatus sudo journalctl "
         "_SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "
         "ithildin-supervisor.service) --output short-iso ``` 2. **Where this run's "
         "journal says the run's halt could not be stored, kill nothing.** The supervisor "
@@ -1970,25 +1970,26 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
         "<account>` to show a `supervisor's last heartbeat` newer than the kill. Where it"
         " does not, pull the kill switch under `supervisor-stale`, then read the unit "
         "again from step 1. 4. **Where it prints `ActiveState=failed` or "
-        "`ActiveState=inactive`, the supervisor stopped.** First run `ithildin halt "
-        "explain --account <account>` from the laptop. Where it prints a `restart cap: "
-        "supervisor` line, the supervisor reached its restart cap, whatever its exit, so "
-        "follow [Read a component that reached its restart "
-        "cap](#read-a-component-that-reached-its-restart-cap) before any start. Its page "
-        "says the same, or asks for the kill switch where the handler could not store the"
-        " halt. Otherwise read the row of its exit, the `ExecMainStatus` step 1 printed, "
-        "in [What each exit code means](#what-each-exit-code-means) before starting it, "
-        "because some exits ask otherwise. Where `ExecMainCode` printed 2 or 3, a signal "
-        "ended the process and `ExecMainStatus` names the signal, so its row is the one "
-        "for any other exit. - A supervisor that ended with 3, whose alarm says nothing "
-        "records the halt, stays stopped for the rest of the session, because a start in "
-        "this session judges the run afresh and stores the run's stop. - One that ended "
-        "with 2, 4, 5 or 6 stores no halt through its cap, and after 2, 5 or 6 the "
-        "workers may trade on with nothing watching them. Pull the kill switch under "
-        "`supervisor-stale`, then fix what its row names. Once that section or the row "
-        "allows it, clear the unit and start it. The start brings the watch back and "
-        "clears no halt. ```bash sudo systemctl reset-failed ithildin-supervisor.service "
-        "sudo systemctl start ithildin-supervisor.service ```"
+        "`ActiveState=inactive`, the supervisor stopped, so pull the kill switch under "
+        "`supervisor-stale` first,** because nothing watches the run while it is down, "
+        "whatever stopped it. Then run `ithildin halt explain --account <account>` from "
+        "the laptop. Where it prints a `restart cap: supervisor` line for today's run, or"
+        " a page said the supervisor reached its restart cap, follow [Read a component "
+        "that reached its restart cap](#read-a-component-that-reached-its-restart-cap) "
+        "before any start. Where it cannot read the store, start nothing until a run of "
+        "it reads. Otherwise read the row of its exit, the `ExecMainStatus` step 1 "
+        "printed, in [What each exit code means](#what-each-exit-code-means) before "
+        "starting it, because some exits ask otherwise. Where `ExecMainCode` printed 2 or"
+        " 3, a signal ended the process and `ExecMainStatus` names the signal, so its row"
+        " is the one for any other exit. - A supervisor that ended with 3, whose alarm "
+        "says nothing records the halt, stays stopped for the rest of the session, "
+        "because a start in this session judges the run afresh and stores the run's stop."
+        " - One that ended with 2, 4, 5 or 6 stores no halt through its cap, and after 2,"
+        " 5 or 6 the workers may trade on with nothing watching them, so fix what its row"
+        " names. Once that section or the row allows it, clear the unit and start it. The"
+        " start brings the watch back and clears no halt. ```bash sudo systemctl "
+        "reset-failed ithildin-supervisor.service sudo systemctl start "
+        "ithildin-supervisor.service ```"
     )
     assert " ".join(section.split()) == said
 
