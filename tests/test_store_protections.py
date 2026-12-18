@@ -786,9 +786,40 @@ def test_a_policy_change_beside_an_attribute_the_check_does_not_read_lists_both(
     assert found == f"{check.OTHER}; {_words('RefuseSwitchDeletes')}"
 
 
-@pytest.mark.parametrize(("old", "new"), [(False, None), (0, ""), ([], "{}")])
+@pytest.mark.parametrize(
+    ("old", "new"), [(False, None), (0, ""), ([], "{}"), (None, False), ("", 0), ("{}", [])]
+)
 def test_a_bucket_policy_that_is_neither_text_nor_absent_is_named(old, new) -> None:
     change = _change(
         "aws_s3_bucket", {"bucket": "b", "policy": old}, {"bucket": "b", "policy": new}
     )
     assert check.narrowing(change) == "holds a policy the check cannot read"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "sids"),
+    [
+        ("1.5", '{"number as written": "1.5"}', ("A", "Z")),
+        ("1.5", '"1.5"', ("A", "Z")),
+        ("1.5", "1.5", ("A",)),
+        ("{}", "[]", ("A", "Z")),
+        ("[true]", "[1]", ("A", "Z")),
+        ("[1.5]", "[1.5]", ("A",)),
+    ],
+)
+def test_a_number_kept_as_written_matches_nothing_the_policy_holds(old, new, sids) -> None:
+    def text(effect, value):
+        return (
+            '{"Statement": [{"Sid": "A", "Effect": "'
+            + effect
+            + '"}, {"Sid": "Z", "C": '
+            + value
+            + "}]}"
+        )
+
+    change = _change(
+        "aws_s3_bucket_policy",
+        {"bucket": "b", "policy": text("Deny", old)},
+        {"bucket": "b", "policy": text("Allow", new)},
+    )
+    assert check.narrowing(change) == _words(*sids)

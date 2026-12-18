@@ -276,9 +276,19 @@ def _policy_document(before: Any, after: Any, empty: Any = None) -> str | None:
 
 def _same(old: Any, new: Any) -> bool:
     """Whether two parts of a policy hold the same JSON, used only to say which parts changed.
-    Python's equality counts `true` the same as `1`, so the parts are compared as JSON text with
-    keys sorted."""
-    return json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True)
+    Python's equality counts `true` the same as `1`, so each value is compared with its JSON
+    kind beside it, and a number kept as written can match nothing the policy itself holds."""
+    return _kinded(old) == _kinded(new)
+
+
+def _kinded(value: Any) -> Any:
+    if isinstance(value, _Number):
+        return ("number as written", value.text)
+    if isinstance(value, Mapping):
+        return ("object", tuple(sorted((key, _kinded(item)) for key, item in value.items())))
+    if isinstance(value, list):
+        return ("array", tuple(_kinded(item) for item in value))
+    return (type(value).__name__, value)
 
 
 # The bucket module writes only letters and digits in a Sid, so anything else is printed by no
@@ -303,10 +313,16 @@ def _document(policy: Any) -> Mapping[str, Any] | None:
     return document if isinstance(document, Mapping) else None
 
 
-def _number_as_written(text: str) -> dict[str, str]:
+class _Number:
     """A number with a fraction or an exponent, kept as written, so that the listing of what
     changed does not read two different numbers as one float."""
-    return {"number as written": text}
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+def _number_as_written(text: str) -> _Number:
+    return _Number(text)
 
 
 def _no_constant(text: str) -> Any:
