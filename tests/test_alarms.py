@@ -319,23 +319,53 @@ def test_the_supervisors_alarms_say_who_clears_by_its_mode(live: bool) -> None:
 
 
 def test_no_supervisor_alarm_says_who_clears_on_its_own() -> None:
-    """The supervisor and its hold check each read the mode once, in one place that raises.
+    """The supervisor, its hold check and shadow's evening match each read the mode once.
 
-    Each module calls `raised` once and the channel's `alarm` once, both inside that one
-    place, and passes who clears nowhere, so no call site can say it for itself.
+    `raiser` in alarms.py calls `raised` once and the channel's `alarm` once, and the
+    supervisor builds its one alarm call from it, as shadow's evening match does. The hold
+    check calls `raised` and the channel's `alarm` once each for itself. None of them passes
+    who clears, so no call site can say it for itself.
     """
     import ast
 
-    root = Path(ithildinruntime.__file__).parent / "runtime" / "supervisor"
-    for name in ("__init__.py", "hold.py"):
-        tree = ast.parse((root / name).read_text())
-        calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    root = Path(ithildinruntime.__file__).parent / "runtime"
+
+    def calls_in(tree: ast.AST) -> list[ast.Call]:
+        return [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+
+    def alarm_calls(named: list[str]) -> int:
+        return sum(f.endswith("alarm") and not f.endswith("_alarm") for f in named)
+
+    # The one place that raises: alarms.py's `raiser`.
+    alarms = ast.parse((root / "supervisor" / "alarms.py").read_text())
+    (raiser,) = [n for n in alarms.body if isinstance(n, ast.FunctionDef) and n.name == "raiser"]
+    named = [ast.unparse(c.func) for c in calls_in(raiser)]
+    assert named.count("raised") == 1 and alarm_calls(named) == 1, named
+    # Each caller builds its call from it once, and raises nothing for itself.
+    for path in (root / "supervisor" / "__init__.py", root / "after_sweep.py"):
+        named = [ast.unparse(c.func) for c in calls_in(ast.parse(path.read_text()))]
+        assert named.count("raiser") == 1 and named.count("raised") == 0, path.name
+    for path in (
+        root / "supervisor" / "__init__.py",
+        root / "supervisor" / "hold.py",
+        root / "after_sweep.py",
+    ):
+        name = path.name
+        tree = ast.parse(path.read_text())
+        # A rename on import would hide a call from the counts below.
+        renamed = [
+            a.asname
+            for n in ast.walk(tree)
+            if isinstance(n, ast.ImportFrom)
+            for a in n.names
+            if a.name in ("raised", "raiser") and a.asname
+        ]
+        assert not renamed, (name, renamed)
+        calls = calls_in(tree)
         named = [ast.unparse(c.func) for c in calls]
-        assert named.count("raised") == 1, name
-        assert sum(f.endswith("alarm") and not f.endswith("_alarm") for f in named) == 1, name
         assert not any(k.arg == "clears" for c in calls for k in c.keywords), name
-        # No alias of the channel's alarm: every mention of it is the one call above, or the
-        # supervisor handing it to the hold check, which reads the mode for itself.
+        # No alias of the channel's alarm: every mention of it is the hold check's one call,
+        # or the supervisor handing it to the hold check, which reads the mode for itself.
         handed = {
             id(k.value)
             for c in calls
@@ -352,7 +382,9 @@ def test_no_supervisor_alarm_says_who_clears_on_its_own() -> None:
                 or (isinstance(n, ast.Name) and n.id == "alarm" and isinstance(n.ctx, ast.Load))
             )
         ]
-        assert len(mentions) == 1, (name, [ast.unparse(m) for m in mentions])
+        own = 1 if name == "hold.py" else 0
+        assert named.count("raised") == own and alarm_calls(named) == own, name
+        assert len(mentions) == own, (name, [ast.unparse(m) for m in mentions])
 
 
 def test_a_cancel_left_unsettled_clears_by_mode() -> None:

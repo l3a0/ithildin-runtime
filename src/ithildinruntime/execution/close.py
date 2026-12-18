@@ -84,6 +84,7 @@ from ithildinruntime.core import (
     Halt,
     Kind,
     OrderRecord,
+    OrderType,
     Progress,
     StageDecision,
     StageKind,
@@ -93,7 +94,7 @@ from ithildinruntime.core import (
     load_sessions,
     stand_by,
 )
-from ithildinruntime.journal import ENDED, lone_legs, planned_orders
+from ithildinruntime.journal import ENDED, View, lone_legs, planned_orders
 
 from .account import Account, broker_at
 from .account_check import checked_settings
@@ -101,7 +102,7 @@ from .alarms import CLOSE_READ, LONE_LEG
 from .recover import fills_since
 from .sync import UNSETTLED, checked_read, same_cause
 
-__all__ = ["HANDOFF", "READ_AFTER", "CloseStage", "lone_legs"]
+__all__ = ["HANDOFF", "READ_AFTER", "CloseStage", "lone_legs", "on_the_close_working"]
 
 # The format of the stage's files and of its result header. Format 2's read stores and judges
 # the account's settings, which format 1's does not. #658 raises the send stage's number, never
@@ -119,6 +120,18 @@ READ_AFTER = timedelta(minutes=5)
 # after the close, and a test holds `READ_AFTER`, this and five reads at `CALL_DEADLINE` inside
 # those 30 minutes.
 HANDOFF = timedelta(minutes=5)
+
+
+def on_the_close_working(view: View) -> bool:
+    """Whether a journal view holds an order on the close that has not ended.
+
+    Shadow's evening step reads this before its execution try, so a try with no
+    such order reads nothing from the broker.
+    """
+    return any(
+        o.intent.type is OrderType.MARKET_ON_CLOSE and o.state not in ENDED
+        for o in view.live.values()
+    )
 
 
 class _Item(Protocol):

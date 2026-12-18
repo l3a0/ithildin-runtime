@@ -602,7 +602,7 @@ run "the_subnet_and_the_s3_endpoint_use_the_vms_route_table" {
 
 # The start-up data and the image's scripts are what a launch template version and an image
 # key are made from, so a byte of either that moves rolls shadow's VM. These hold the start-up
-# data to the text the module rendered at #788, which starts the reader of ended VMs, and the image's
+# data to the text the module rendered at #811, which starts shadow's evening step, and the image's
 # document to the text it rendered at #486, the last change meant to bake an image, from the
 # same stand-in host files, commit and lake. A change meant to roll the VM writes the new text
 # here, in the change that names the roll.
@@ -615,7 +615,7 @@ run "the_start_up_data_and_the_images_document_are_the_text_last_rendered_to_rol
 
   assert {
     condition     = local.start_up == file("${path.module}/tests/rendered/start_up.txt")
-    error_message = "The start-up data differs from the text rendered for #788, so shadow's VM would roll."
+    error_message = "The start-up data differs from the text rendered for #811, so shadow's VM would roll."
   }
 
   assert {

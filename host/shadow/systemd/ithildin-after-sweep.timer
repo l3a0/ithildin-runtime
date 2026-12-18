@@ -1,0 +1,14 @@
+[Unit]
+Description=ithildin: try shadow's evening read after marketlake's sweep
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 18:40,50:00 America/New_York
+OnCalendar=Mon..Fri *-*-* 19:00,10,20,30,40,50:00 America/New_York
+OnCalendar=Mon..Fri *-*-* 20:00,10,20,30,40,50:00 America/New_York
+OnCalendar=Mon..Fri *-*-* 21:00,10,20,30,40:00 America/New_York
+AccuracySec=1s
+Unit=ithildin-after-sweep.service
+
+[Install]
+WantedBy=timers.target
