@@ -16,6 +16,7 @@ these to a protected bucket:
    writes into it. Those are the types `KINDS` lists: the AWS provider's `aws_s3_*` and
    `aws_s3control_*`, the Cloud Control provider's `awscc_s3*`, and the generic
    `aws_cloudcontrolapi_resource`.
+4. Forgets a resource attached to it, unless the same plan forgets the bucket too.
 
 It finds a protected bucket by its name, its ARN or its domain name anywhere in what the change
 holds, before, after or in an import's id, never by its address, so it refuses the change
@@ -29,11 +30,17 @@ point's own resource, which names the bucket. A plan cannot show two other write
 bucket's policy and the organization's policy hold them: a schedule whose target calls S3's
 API, and a provisioner's command.
 
-Three kinds of change that import nothing pass. A `no-op` and a `read` change nothing. A
-`forget`, which a `removed` block with `destroy = false` plans, leaves the bucket and its data
-where they are and takes it out of the state, which is how a rollback detaches a store. A
-change that names a protected bucket and lists no actions is a plan the check cannot read, so
-it is refused.
+Two kinds of change that import nothing pass. A `no-op` and a `read` change nothing. A
+`forget`, which a `removed` block with `destroy = false` plans, takes a resource out of the
+state and leaves it acting in AWS. A forget of a protected bucket leaves the bucket and its
+data where they are, which is how a rollback detaches a whole store, so it passes. A forget of
+a resource attached to a protected bucket, such as its lifecycle rules or its policy, passes
+only where the same plan forgets that bucket too: for every protected name it names, an
+`aws_s3_bucket` whose `before.bucket` is that name. A forget of one setting on its own would
+leave it acting on a bucket that stays under the code, with nothing in the state to change it
+and the drift check reading `pass:`. So it is refused, and its line says `forget without its
+bucket`. A change that names a protected bucket and lists no actions is a plan the check cannot
+read, so it is refused.
 
 A roll forward brings a detached store back with an `import` block, which the plan shows as
 `importing` beside the change's actions. The bucket, its policy, its lifecycle rules, its
@@ -96,7 +103,9 @@ COMPUTED = frozenset(
     }
 )
 
-# What a plan may do to a protected store or a resource attached to one.
+# What a plan may do to a protected store or a resource attached to one. A forget passes for a
+# protected bucket, and for a resource attached to one only beside a forget of that bucket in the
+# same plan, as `_forgotten_buckets` and `refused` say.
 PASSES = frozenset({"no-op", "read", "forget"})
 
 # The resource types that can change a bucket or what it holds: the AWS provider's S3 and S3
@@ -125,6 +134,34 @@ def _strings(value: Any) -> Iterator[str]:
     elif isinstance(value, list):
         for item in value:
             yield from _strings(item)
+
+
+def _names(change: Mapping[str, Any]) -> set[str]:
+    """Every protected bucket a change names, before, after or in an import's id."""
+    detail = change.get("change") or {}
+    return {
+        match
+        for side in ("before", "after", "importing")
+        for text in _strings(detail.get(side))
+        for match in _TOKEN.findall(text)
+    }
+
+
+def _forgotten_buckets(changes: Sequence[Mapping[str, Any]]) -> set[Any]:
+    """The buckets the plan forgets, each read from its `aws_s3_bucket`'s `before.bucket`. An
+    import that plans a forget is refused on its own line, so it counts for nothing here."""
+    found = set()
+    for change in changes:
+        detail = change.get("change") or {}
+        before = detail.get("before")
+        if (
+            change.get("type") == "aws_s3_bucket"
+            and detail.get("actions") == ["forget"]
+            and detail.get("importing") is None
+            and isinstance(before, Mapping)
+        ):
+            found.add(before.get("bucket"))
+    return found
 
 
 def _protected(change: Mapping[str, Any]) -> bool:
@@ -174,12 +211,22 @@ def refused(plan: Mapping[str, Any]) -> list[str]:
     """One line per change to a protected bucket or a resource attached to one, sorted. An
     import's line starts its actions with `import`."""
     found = []
-    for change in plan.get("resource_changes") or []:
+    changes = plan.get("resource_changes") or []
+    forgotten = _forgotten_buckets(changes)
+    for change in changes:
         if not (change.get("type") or "").startswith(KINDS):
             continue
         detail = change.get("change") or {}
         actions = detail.get("actions") or []
         importing = detail.get("importing") is not None
+        if not importing and actions == ["forget"] and change.get("type") != "aws_s3_bucket":
+            # A setting forgotten without its bucket goes on acting with nothing reading it.
+            # A forget that names no protected bucket, yet counts as one because the plan does
+            # not know its bucket, has no bucket to be forgotten beside, so it is refused too.
+            if _protected(change) and not (_names(change) or {""}) <= forgotten:
+                address = address_without_keys(change.get("address", ""))
+                found.append(f"{address}: forget without its bucket")
+                continue
         # A change with no actions is a plan that cannot be read, so it passes nothing.
         if actions and not importing and set(actions) <= PASSES:
             continue

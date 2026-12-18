@@ -163,6 +163,95 @@ ATTACHED = tuple(
 )
 
 
+# Each setting infra/modules/bucket attaches to a store, which a forget leaves acting on it.
+SETTINGS = tuple(kind for kind in ATTACHED if kind != "aws_s3_bucket")
+PAPER = "ithildin-runtime-paper"
+
+
+def _forget(kind: str, name: str = SHADOW, **sides) -> dict:
+    sides = {"before": {"bucket": name}, "after": None, **sides}
+    return _change(f"module.bucket.{kind}.this", kind, ["forget"], **sides)
+
+
+def test_the_module_attaches_the_eight_settings_a_forget_is_checked_for() -> None:
+    # The tests below forget each setting the module attaches, so a list read from the module
+    # that lost one would leave its lone forget untested.
+    assert set(SETTINGS) == {
+        "aws_s3_bucket_versioning",
+        "aws_s3_bucket_object_lock_configuration",
+        "aws_s3_bucket_server_side_encryption_configuration",
+        "aws_s3_bucket_public_access_block",
+        "aws_s3_bucket_ownership_controls",
+        "aws_s3_bucket_notification",
+        "aws_s3_bucket_lifecycle_configuration",
+        "aws_s3_bucket_policy",
+    }
+
+
+@pytest.mark.parametrize("kind", SETTINGS)
+def test_a_lone_forget_of_a_setting_is_refused_and_named(kind) -> None:
+    # A forget leaves the setting acting on a bucket that stays under the code, with nothing in
+    # the state to change it and the drift check reading `pass:`.
+    code, said = _run(_forget(kind))
+    assert code == 1
+    assert f"module.bucket.{kind}.this: forget without its bucket" in said
+    assert SHADOW not in said
+
+
+@pytest.mark.parametrize("kind", SETTINGS)
+def test_a_forget_of_a_setting_beside_the_other_store_s_bucket_is_refused(kind) -> None:
+    other = _forget("aws_s3_bucket", PAPER)
+    code, said = _run(other, _forget(kind))
+    assert code == 1
+    assert said.splitlines()[1:] == [f"module.bucket.{kind}.this: forget without its bucket"]
+
+
+def test_a_whole_store_detach_passes() -> None:
+    # What a rollback's `removed { from = module.bucket }` plans: the bucket and every setting.
+    code, said = _run(*(_forget(kind) for kind in ATTACHED))
+    assert (code, said) == (0, "the plan changes no protected store and nothing attached to one\n")
+
+
+def test_a_forget_of_a_setting_naming_both_stores_needs_both_buckets_forgotten() -> None:
+    policy = {"bucket": SHADOW, "policy": f"arn:aws:s3:::{PAPER}/*"}
+    kind = "aws_s3_bucket_policy"
+    shadow = _forget("aws_s3_bucket")
+    assert _run(shadow, _forget(kind, before=policy))[0] == 1
+    assert _run(shadow, _forget("aws_s3_bucket", PAPER), _forget(kind, before=policy))[0] == 0
+
+
+def test_a_forget_of_a_setting_whose_bucket_the_plan_does_not_know_is_refused() -> None:
+    kind = "aws_s3_bucket_lifecycle_configuration"
+    unknown = _forget(kind, before=None, after_unknown=True)
+    code, said = _run(_forget("aws_s3_bucket"), unknown)
+    assert code == 1 and f"module.bucket.{kind}.this: forget without its bucket" in said
+
+
+def test_a_forget_of_the_bucket_whose_name_the_plan_does_not_know_passes() -> None:
+    # A forget of the bucket itself leaves its data where it is, whatever the plan knows.
+    assert _run(_forget("aws_s3_bucket", before=None, after_unknown=True))[0] == 0
+
+
+def test_a_forget_of_a_setting_naming_the_other_store_after_is_refused() -> None:
+    kind = "aws_s3_bucket_policy"
+    code, said = _run(_forget("aws_s3_bucket"), _forget(kind, after={"bucket": PAPER}))
+    assert code == 1 and f"module.bucket.{kind}.this: forget without its bucket" in said
+
+
+def test_an_import_of_the_bucket_that_plans_a_forget_does_not_carry_a_setting() -> None:
+    # The import is refused on its own line, and the setting's lone forget on another.
+    imported = _import("aws_s3_bucket", SHADOW, ["forget"], after=None)
+    kind = "aws_s3_bucket_versioning"
+    code, said = _run(imported, _forget(kind))
+    assert code == 1
+    assert f"module.bucket.{kind}.this: forget without its bucket" in said
+    assert "module.bucket.aws_s3_bucket.this: import/forget" in said
+
+
+def test_a_forget_of_a_setting_on_another_bucket_passes() -> None:
+    assert _run(_forget("aws_s3_bucket_policy", "some-other-bucket"))[0] == 0
+
+
 def test_the_roll_forward_covers_the_store_and_what_it_attaches() -> None:
     # The lifecycle rules can expire the journal and the policy can expose it, so a list read
     # from the module that missed them would test the wrong imports.

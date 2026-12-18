@@ -3478,7 +3478,7 @@ An infrastructure change rolls back by a new commit on `main`, applied like any 
 1. It restores the code before the change.
 2. It detaches, never destroys, any protected store the change created.
 
-A forget changes nothing in AWS, so a setting that is itself the fault, such as a lifecycle rule that could expire objects, is undone before the store is detached, never after, as [#764](https://github.com/l3a0/ithildin-runtime/issues/764) says.
+A forget changes nothing in AWS, so a setting that is itself the fault, such as a lifecycle rule that could expire objects, is undone before the store is detached, never after, as [Undo a faulty setting before a rollback detaches its store](what-a-person-runs.md#undo-a-faulty-setting-before-a-rollback-detaches-its-store) says. `infra/ci/refuse_store_changes.py` also refuses a forget of one setting unless the same plan forgets its bucket, because the setting would go on acting with nothing in the state to change it.
 
 The change rolls forward by bringing that store back under the code with an `import` block. A bucket's id is its name, which the code already holds, so no separate record of ids is kept. The bucket's policy, lifecycle rules, versioning and Object Lock setting are resources of their own, and each imports by the bucket's name too. So `infra/ci/refuse_store_changes.py` accepts an import of a protected bucket, or of a resource attached to one, only where the import changes nothing, its id is a protected bucket's name, and the resource names that bucket. An import that also changes a lifecycle rule is refused, because it could expire the journal. A store whose id AWS assigns would need a record of the id the rollback detached, and no protected store has one.
 
