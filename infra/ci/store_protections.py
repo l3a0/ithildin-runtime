@@ -116,13 +116,18 @@ def _first(value: Any) -> Mapping[str, Any]:
 
 
 def _bucket(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
+    # Every finding is named, so a change to the policy never sits behind another line.
+    found = []
     if after.get("force_destroy") is True and before.get("force_destroy") is not True:
-        return "lets a destroy delete every object"
+        found.append("lets a destroy delete every object")
     if _rest_differs(before, after, {"force_destroy", "policy"} | BUCKET_OUTPUTS):
-        return OTHER
+        found.append(OTHER)
     # The bucket's own policy attribute, compared as the policy is, where an empty value holds
     # no policy.
-    return _policy_document(before.get("policy"), after.get("policy"), empty="{}")
+    policy = _policy_document(before.get("policy"), after.get("policy"), empty="{}")
+    if policy:
+        found.append(policy)
+    return "; ".join(found) or None
 
 
 def _versioning(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
@@ -222,9 +227,18 @@ def _policy_document(before: Any, after: Any, empty: Any = None) -> str | None:
     reading the JSON into Python values counted `true` the same as `1` and two long numbers as
     one. A change of spacing or key order alone is named too, at the price of one question to
     the owner. The parsed document only says what changed, never whether it did."""
-    if type(before) is type(after) and before == after:
+    if empty is not None:
+        # On the bucket's own attribute an absent or empty value holds no policy.
+        before, after = before or empty, after or empty
+    # Only text, or no policy on either side, is compared, since Python counts `false` the same
+    # as `0` inside any other value.
+    if (
+        before == after
+        and (before is None or isinstance(before, str))
+        and type(before) is type(after)
+    ):
         return None
-    old, new = _document(before or empty), _document(after or empty)
+    old, new = _document(before), _document(after)
     if old is None or new is None:
         return "holds a policy the check cannot read"
     old_statements, new_statements = _statements(old), _statements(new)
@@ -254,7 +268,7 @@ def _policy_document(before: Any, after: Any, empty: Any = None) -> str | None:
         return "; ".join(words)
     if [s["Sid"] for s in old_statements] != [s["Sid"] for s in new_statements]:
         return "changes the order of the policy's statements"
-    return "changes the policy's text, though the check reads the same statements"
+    return "changes the policy's text where the check cannot say which part"
 
 
 def _same(old: Any, new: Any) -> bool:
@@ -275,10 +289,25 @@ def _document(policy: Any) -> Mapping[str, Any] | None:
     if not isinstance(policy, str):
         return None
     try:
-        document = json.loads(policy, object_pairs_hook=_no_repeated_keys)
+        document = json.loads(
+            policy,
+            object_pairs_hook=_no_repeated_keys,
+            parse_float=_number_as_written,
+            parse_constant=_no_constant,
+        )
     except ValueError:
         return None
     return document if isinstance(document, Mapping) else None
+
+
+def _number_as_written(text: str) -> dict[str, str]:
+    """A number with a fraction or an exponent, kept as written, so that the listing of what
+    changed does not read two different numbers as one float."""
+    return {"number as written": text}
+
+
+def _no_constant(text: str) -> Any:
+    raise ValueError(f"{text} is not a JSON number")
 
 
 def _no_repeated_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

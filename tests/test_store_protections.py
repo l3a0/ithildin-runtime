@@ -670,7 +670,7 @@ def test_a_policy_that_is_not_a_json_object_is_named_as_unreadable(after) -> Non
 @pytest.mark.parametrize(
     ("old", "new"), [("1e400", "1e999"), ("0.30000000000000001", "0.3"), ("100.0", "1E2")]
 )
-def test_numbers_python_reads_as_one_are_named(old, new) -> None:
+def test_numbers_python_reads_as_one_are_listed(old, new) -> None:
     def text(number):
         return '{"Statement": [{"Sid": "A", "Condition": {"N": {"k": ' + number + "}}}]}"
 
@@ -679,8 +679,51 @@ def test_numbers_python_reads_as_one_are_named(old, new) -> None:
         {"bucket": "b", "policy": text(old)},
         {"bucket": "b", "policy": text(new)},
     )
-    found = check.narrowing(change)
-    assert found == "changes the policy's text, though the check reads the same statements"
+    assert check.narrowing(change) == _words("A")
+
+
+def test_a_number_beside_another_change_is_listed() -> None:
+    def text(number, value):
+        return json.dumps(
+            {
+                "Statement": [
+                    {"Sid": "A", "Condition": {"N": {"k": "NUMBER"}}},
+                    {"Sid": "B", "Condition": {"Bool": {"k": value}}},
+                ]
+            }
+        ).replace('"NUMBER"', number)
+
+    change = _change(
+        "aws_s3_bucket_policy",
+        {"bucket": "b", "policy": text("100.0", True)},
+        {"bucket": "b", "policy": text("1E2", 1)},
+    )
+    assert check.narrowing(change) == _words("A", "B")
+
+
+@pytest.mark.parametrize(("old", "new"), [(True, 1), (False, 0), ("1", 1)])
+def test_a_raw_policy_python_counts_as_equal_is_named(old, new) -> None:
+    change = _change(
+        "aws_s3_bucket_policy", {"bucket": "b", "policy": old}, {"bucket": "b", "policy": new}
+    )
+    assert check.narrowing(change) == "holds a policy the check cannot read"
+
+
+@pytest.mark.parametrize(("old", "new"), [(None, ""), ("", None), ("", "{}"), (None, "{}")])
+def test_the_bucket_s_own_policy_moving_between_empty_values_is_not_named(old, new) -> None:
+    change = _change(
+        "aws_s3_bucket", {"bucket": "b", "policy": old}, {"bucket": "b", "policy": new}
+    )
+    assert check.narrowing(change) is None
+
+
+def test_a_policy_holding_nan_is_named_as_unreadable() -> None:
+    change = _change(
+        "aws_s3_bucket_policy",
+        {"bucket": "b", "policy": '{"Statement": [{"Sid": "A", "C": NaN}]}'},
+        {"bucket": "b", "policy": '{"Statement": [{"Sid": "A", "C": Infinity}]}'},
+    )
+    assert check.narrowing(change) == "holds a policy the check cannot read"
 
 
 def test_a_change_of_key_order_alone_is_named_without_listing_a_statement() -> None:
@@ -688,7 +731,7 @@ def test_a_change_of_key_order_alone_is_named_without_listing_a_statement() -> N
     reordered = dict(reversed(list(statement.items())))
     change = _document_change({"Statement": [statement]}, {"Statement": [reordered]})
     found = check.narrowing(change)
-    assert found == "changes the policy's text, though the check reads the same statements"
+    assert found == "changes the policy's text where the check cannot say which part"
 
 
 def test_a_change_of_spacing_alone_is_named() -> None:
@@ -698,9 +741,36 @@ def test_a_change_of_spacing_alone_is_named() -> None:
         {"bucket": "b", "policy": json.dumps(DOCUMENT, indent=2)},
     )
     found = check.narrowing(change)
-    assert found == "changes the policy's text, though the check reads the same statements"
+    assert found == "changes the policy's text where the check cannot say which part"
 
 
 def test_the_same_policy_text_is_not_named() -> None:
     change = _document_change(DOCUMENT, DOCUMENT)
     assert check.narrowing(change) is None
+
+
+@pytest.mark.parametrize(
+    ("old", "new"), [({"k": False}, {"k": 0}), ({"k": 1.0}, {"k": 1}), ([True], [1])]
+)
+def test_a_policy_given_as_json_values_is_named(old, new) -> None:
+    change = _change(
+        "aws_s3_bucket_policy", {"bucket": "b", "policy": old}, {"bucket": "b", "policy": new}
+    )
+    assert check.narrowing(change) == "holds a policy the check cannot read"
+
+
+def test_a_bucket_change_names_its_policy_beside_its_other_findings() -> None:
+    allow = {"Sid": "ReadAll", "Effect": "Allow", "Principal": "*", "Action": "s3:GetObject"}
+    change = _change(
+        "aws_s3_bucket",
+        {"bucket": "b", "force_destroy": False, "acl": "x", "policy": None},
+        {
+            "bucket": "b",
+            "force_destroy": True,
+            "acl": "y",
+            "policy": json.dumps({"Statement": [allow]}),
+        },
+    )
+    assert check.narrowing(change) == (
+        f"lets a destroy delete every object; {check.OTHER}; {_words('ReadAll')}"
+    )
