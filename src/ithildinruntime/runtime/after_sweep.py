@@ -80,6 +80,7 @@ from .deployment import AFTER_SWEEP_EVERY, AFTER_SWEEP_FIRST, AFTER_SWEEP_LAST
 from .execution_worker import ExecutionWorker
 from .loop import Item, Table
 from .settings import Settings
+from .supervisor.alarms import raiser
 from .supervisor.match import Match
 
 __all__ = [
@@ -397,7 +398,7 @@ def run(
             today=found.day,
             sessions=load_sessions(),
             now=now,
-            alarm=lambda kind, reason, scope: alerts.alarm(kind(reason, scope=scope)),
+            alarm=raiser(alerts, deployment=deployment, live=place.mode is Mode.LIVE),
             strategies=[s.name for s in entry.deployment_table(place.deployment).strategies],
         )
         ran = match.run(record=True)

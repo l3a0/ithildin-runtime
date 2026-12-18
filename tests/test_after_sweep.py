@@ -656,3 +656,39 @@ def test_the_match_judges_a_fill_made_after_an_earlier_try_halted() -> None:
     done = fill(world, decided, FIRST + EVERY)
     assert isinstance(done, DecisionResult) and done.halt is None and world.view().fills
     assert wanted(world, FIRST + 2 * EVERY) == FIRST + EVERY
+
+
+def test_the_evening_match_raises_its_alarms_as_the_supervisor_does(tmp_path, monkeypatch) -> None:
+    from ithildinruntime.core import Clears
+    from ithildinruntime.runtime import after_sweep
+    from ithildinruntime.runtime.supervisor.alarms import OUTCOME_MISMATCH, raised
+
+    settings, store = _machine(tmp_path)
+    _stored_close(store, FIRST, halted=False)
+    sent: list = []
+
+    class _Match:
+        through = 0
+
+        def __init__(self, **parts) -> None:
+            self.alarm = parts["alarm"]
+
+        def run(self, record: bool) -> datetime:
+            self.alarm(OUTCOME_MISMATCH, "an order filled at another price", "s1")
+            return FIRST + EVERY
+
+    monkeypatch.setattr(after_sweep, "Match", _Match)
+    monkeypatch.setattr(after_sweep.LogAlerts, "alarm", lambda self, alarm: sent.append(alarm))
+    assert _run(settings, "supervisor", FIRST + EVERY) == 0
+    # The same alarm the supervisor raises for the same mismatch: its deployment in the cause,
+    # and on shadow the operator as its clearer.
+    (alarm,) = sent
+    expected = raised(
+        OUTCOME_MISMATCH,
+        "an order filled at another price",
+        deployment="ci",
+        live=False,
+        within="s1",
+    )
+    assert (alarm.cause, alarm.clears) == (expected.cause, expected.clears)
+    assert alarm.cause.endswith(":ci:s1") and alarm.clears is Clears.OPERATOR

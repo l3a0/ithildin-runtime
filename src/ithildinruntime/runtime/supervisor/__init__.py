@@ -169,7 +169,7 @@ from .alarms import (
     STARTS_UNREAD,
     STOP_ASKED,
     STOP_ASKED_BEFORE_HALT,
-    raised,
+    raiser,
 )
 from .deadline import (
     IN_FLIGHT_AFTER_CLOSE,
@@ -306,9 +306,7 @@ class Supervisor:
         self._alerts = alerts
         # Who clears each alarm is read from the mode here, once, and no call site passes it.
         live = self._mode is Mode.LIVE
-        self._raise: Callable[..., None] = lambda kind, reason, scope="": alerts.alarm(
-            raised(kind, reason, deployment=deployment, live=live, within=scope)
-        )
+        self._raise: Callable[..., None] = raiser(alerts, deployment=deployment, live=live)
         self._release_file = release_file
         self._wait = wait
         self._tick = tick

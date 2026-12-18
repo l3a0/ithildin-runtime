@@ -43,6 +43,7 @@ __all__ = [
     "STOP_ASKED_BEFORE_HALT",
     "UNCLEAN_HOLD",
     "raised",
+    "raiser",
 ]
 
 _SUPERVISOR = "Alarms of the supervisor and the commands"
@@ -210,3 +211,16 @@ def raised(kind: Kind, reason: str, *, deployment: str, live: bool, within: str 
     clears = Clears.on(live) if kind.clears is Clears.BY_MODE else None
     scope = f"{deployment}:{within}" if within else deployment
     return kind(reason, scope=scope, clears=clears)
+
+
+def raiser(alerts, *, deployment: str, live: bool):
+    """The supervisor's alarm call: `(kind, reason, scope="")` sends `raised`'s alarm to `alerts`.
+
+    The supervisor and shadow's evening match both raise through this, so an alarm of one
+    mismatch carries the same cause and the same clearer from either.
+    """
+
+    def raise_(kind: Kind, reason: str, scope: str = "") -> None:
+        alerts.alarm(raised(kind, reason, deployment=deployment, live=live, within=scope))
+
+    return raise_
