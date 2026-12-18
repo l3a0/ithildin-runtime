@@ -796,7 +796,18 @@ def test_a_bucket_policy_that_is_neither_text_nor_absent_is_named(old, new) -> N
     assert check.narrowing(change) == "holds a policy the check cannot read"
 
 
-def test_a_number_kept_as_written_matches_nothing_the_policy_holds() -> None:
+@pytest.mark.parametrize(
+    ("old", "new", "sids"),
+    [
+        ("1.5", '{"number as written": "1.5"}', ("A", "Z")),
+        ("1.5", '"1.5"', ("A", "Z")),
+        ("1.5", "1.5", ("A",)),
+        ("{}", "[]", ("A", "Z")),
+        ("[true]", "[1]", ("A", "Z")),
+        ("[1.5]", "[1.5]", ("A",)),
+    ],
+)
+def test_a_number_kept_as_written_matches_nothing_the_policy_holds(old, new, sids) -> None:
     def text(effect, value):
         return (
             '{"Statement": [{"Sid": "A", "Effect": "'
@@ -808,7 +819,7 @@ def test_a_number_kept_as_written_matches_nothing_the_policy_holds() -> None:
 
     change = _change(
         "aws_s3_bucket_policy",
-        {"bucket": "b", "policy": text("Deny", "1.5")},
-        {"bucket": "b", "policy": text("Allow", '{"number as written": "1.5"}')},
+        {"bucket": "b", "policy": text("Deny", old)},
+        {"bucket": "b", "policy": text("Allow", new)},
     )
-    assert check.narrowing(change) == _words("A", "Z")
+    assert check.narrowing(change) == _words(*sids)
