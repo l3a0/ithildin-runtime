@@ -1943,3 +1943,15 @@ def test_a_refused_restart_pages_that_turning_the_switch_on_restarts_nothing() -
         "ithildin-risk@1.service", "paper", {**state, "ExecMainStatus": "6"}
     )
     assert "restart switch" not in body
+
+
+def test_the_evening_step_pages_as_a_timer_run_unit_and_holds_its_repeats() -> None:
+    unit = "ithildin-after-sweep.service"
+    down = {"ActiveState": "failed", "Result": "exit-code", "NRestarts": "0"}
+    happened = host.outcome_of(unit, down)
+    assert happened == "evening"
+    assert "tries again within 10 minutes, until 21:40 New York" in host._OUTCOMES[happened][1]
+    assert host.due(None, happened, 100.0)
+    # The next try's failure, ten minutes on, is held, so a failing evening pages once an hour.
+    assert not host.due({"outcome": happened, "at": 100.0}, happened, 700.0)
+    assert host.due({"outcome": happened, "at": 100.0}, happened, 100.0 + host.REPEAT)

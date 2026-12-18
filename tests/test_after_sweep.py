@@ -451,3 +451,152 @@ def test_the_command_takes_one_step_by_name() -> None:
         with pytest.raises(SystemExit) as ended:
             main(argv)
         assert ended.value.code == 2
+
+
+def _files(tmp_path) -> list:
+    return sorted(p for p in (tmp_path / "store").rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.LIVE])
+@pytest.mark.parametrize("component", ["data", "execution", "supervisor"])
+def test_paper_and_live_run_none_of_the_step(tmp_path, capsys, component, mode) -> None:
+    from dataclasses import replace
+
+    settings, _ = _machine(tmp_path)
+    settings = replace(settings, environment=replace(settings.environment, mode=mode))
+    before = _files(tmp_path)
+    assert _run(settings, component, FIRST) == 0
+    assert "fills at the close itself, so nothing runs" in capsys.readouterr().err
+    assert _files(tmp_path) == before
+
+
+@pytest.mark.parametrize("component", ["data", "execution", "supervisor"])
+def test_a_run_that_stored_no_plan_reads_nothing(tmp_path, capsys, component) -> None:
+    from ithildinruntime.core import plan_key
+
+    settings, _ = _machine(tmp_path)
+    (tmp_path / "store" / plan_key("ci", DAYS[1].isoformat())).unlink()
+    before = _files(tmp_path)
+    assert _run(settings, component, FIRST) == 0
+    assert "stored no plan" in capsys.readouterr().err
+    assert _files(tmp_path) == before
+
+
+@pytest.mark.parametrize("component", ["data", "execution", "supervisor"])
+def test_a_try_not_after_the_runs_last_decision_reads_nothing(tmp_path, capsys, component) -> None:
+    from ithildinruntime.core import PlanDecision, plan_key, sha256_of
+
+    settings, store = _machine(tmp_path)
+    key = plan_key("ci", DAYS[1].isoformat())
+    plan = decode(store.get(key), Plan)
+    later = Plan(
+        format=plan.format,
+        deployment=plan.deployment,
+        run=plan.run,
+        mode=plan.mode,
+        release=plan.release,
+        decisions=(*plan.decisions, PlanDecision(FIRST, ("chan_bollinger",))),
+        pings=plan.pings,
+    )
+    (tmp_path / "store" / key).unlink()
+    blob = encode(later)
+    store.create(key, blob, sha256_of(blob))
+    before = _files(tmp_path)
+    assert _run(settings, component, FIRST) == 0
+    assert "is not after the run's last decision" in capsys.readouterr().err
+    assert _files(tmp_path) == before
+
+
+def _stored_close(store, at: datetime, halted: bool) -> None:
+    from ithildinruntime.core import sha256_of
+
+    header = BlobHeader(
+        format=1,
+        deployment="ci",
+        run=DAYS[1].isoformat(),
+        stage=CLOSE_STAGE,
+        kind="execution",
+        decision_at=at,
+        inputs={},
+        release="sha256:pinned",
+        config_hashes=HASHES,
+    )
+    halt = None
+    if halted:
+        halt = traded((5, GLD, MOC))[0].storage().halt_record(Halt("the store did not answer"))
+    blob = encode(DecisionResult(header, (), halt))
+    store.create(result_key("ci", DAYS[1].isoformat(), at, CLOSE_STAGE), blob, sha256_of(blob))
+
+
+def test_data_reads_no_more_once_an_earlier_try_filled(tmp_path, capsys) -> None:
+    settings, store = _machine(tmp_path)
+    _stored_close(store, FIRST, halted=False)
+    before = _files(tmp_path)
+    assert _run(settings, "data", FIRST + EVERY) == 0
+    assert "already filled, so nothing runs" in capsys.readouterr().err
+    assert _files(tmp_path) == before
+
+
+def test_data_reads_again_after_an_earlier_try_halted(tmp_path, capsys) -> None:
+    settings, store = _machine(tmp_path)
+    _stored_close(store, FIRST, halted=True)
+    assert _run(settings, "data", FIRST + EVERY) == 0
+    assert "already filled" not in capsys.readouterr().err
+    assert (tmp_path / "store" / result_key("ci", "2026-11-03", FIRST + EVERY, DATA_STAGE)).exists()
+
+
+def test_a_plan_with_no_decision_reads_nothing() -> None:
+    world, _ = traded((5, GLD, MOC))
+    done = fill_close(
+        lambda item, report: pytest.fail("the read ran"),
+        lambda: True,
+        world.storage(),
+        deployment=DEPLOYMENT,
+        run=world.run,
+        decisions=(),
+        at=FIRST,
+        last=True,
+    )
+    assert isinstance(done, Skipped) and "holds no decision" in done.why
+
+
+def test_a_match_record_at_the_evening_reads_own_time_counts_as_judged() -> None:
+    world, _ = traded((5, GLD, MOC))
+    decided = world.at
+    closed(world)
+    evening(world)
+    assert isinstance(fill(world, decided), DecisionResult)
+    world.store.put(match_key(DEPLOYMENT, world.run, FIRST), b"{}")
+    assert wanted(world, FIRST + EVERY) is None
+
+
+def test_a_result_that_is_not_the_tries_own_is_refused_and_nothing_is_stored() -> None:
+    world, _ = traded((5, GLD, MOC))
+    decided = world.at
+    closed(world)
+    evening(world)
+    made = stage(world, brokers=brokers(world), decisions=(decided,))
+
+    class _Hashes:
+        def hashes_for(self, stage_name: str) -> dict:
+            return HASHES
+
+    def wrong(item, report):
+        return made(Item(decided, item.stage), Waits())
+
+    with pytest.raises((ValueError, TypeError)):
+        fill_close(
+            wrong,
+            lambda: True,
+            world.storage(),
+            deployment=DEPLOYMENT,
+            run=world.run,
+            decisions=(decided,),
+            at=FIRST,
+            last=False,
+            table=_Hashes(),  # type: ignore[arg-type]
+        )
+    assert (
+        world.storage().read_result(result_key(DEPLOYMENT, world.run, FIRST, CLOSE_STAGE), FIRST)
+        is None
+    )

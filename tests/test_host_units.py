@@ -916,3 +916,21 @@ def test_the_evening_step_runs_each_component_as_its_own_user_on_the_pin() -> No
         # No beat, no release file and no restart switch: the step never restarts.
         assert BEATS not in line and "restart-switch" not in line
         assert "--read-only" in line and "--cap-drop ALL" in line
+
+
+def test_the_evening_step_ends_inside_its_slot_and_leaves_no_container_behind() -> None:
+    text = SHADOW["systemd/ithildin-after-sweep.service"]
+    # A try ends before the next slot starts, so two never run at once.
+    assert units.AFTER_SWEEP_TIMEOUT < units.AFTER_SWEEP_EVERY.total_seconds()
+    assert setting(text, "TimeoutStartSec") == [f"{units.AFTER_SWEEP_TIMEOUT}s"]
+    names = [f"ithildin-after-sweep-{step}" for step in ("data", "execution", "supervisor")]
+    assert setting(text, "ExecStartPre") == [f"-/usr/bin/docker rm --force {n}" for n in names]
+    # A container a timeout left running is removed, so it cannot write beside the next try.
+    assert setting(text, "ExecStopPost") == [f"-/usr/bin/docker rm --force {n}" for n in names]
+
+
+def test_a_vm_with_no_pin_skips_the_evening_try_without_failing_it() -> None:
+    text = SHADOW["systemd/ithildin-after-sweep.service"]
+    # A VM booted after the morning's pin step holds no pin, and an `ExecCondition` that
+    # fails skips the unit rather than failing it, so it pages nothing.
+    assert setting(text, "ExecCondition") == ["/usr/bin/test -s /run/ithildin/pin/pin"]

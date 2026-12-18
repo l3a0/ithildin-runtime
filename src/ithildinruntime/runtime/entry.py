@@ -1276,6 +1276,18 @@ def parts_for(
     )
 
 
+def supervisor_storage(store: BlobStore, timer: Timer, alerts: Alerts, mode: Mode) -> Storage:
+    """The `Storage` the supervisor writes through, which shadow's evening match shares."""
+    return Storage(
+        store,
+        timer=timer,
+        pause=time.sleep,
+        retry=RETRY,
+        alerts=alerts,
+        owner_step=owner_step(mode),
+    )
+
+
 def supervisor_for(
     settings: Settings,
     stop: threading.Event,
@@ -1304,14 +1316,7 @@ def supervisor_for(
         store = S3Store(clients.s3(), place.bucket)
         ready = CloudWatchReady(clients.cloudwatch(), place.deployment.name)
         switches = parameter_switches(clients.parameters(), place.name)
-    storage = Storage(
-        store,
-        timer=timer,
-        pause=time.sleep,
-        retry=RETRY,
-        alerts=alerts,
-        owner_step=owner_step(place.mode),
-    )
+    storage = supervisor_storage(store, timer, alerts, place.mode)
     return Supervisor(
         mode=place.mode,
         deployment=place.deployment.name,

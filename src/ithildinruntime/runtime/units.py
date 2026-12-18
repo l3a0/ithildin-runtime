@@ -1216,12 +1216,16 @@ def _after_sweep(place: Environment) -> dict[str, str]:
     """The evening step's timer and service: one container per step, in order, as a oneshot.
 
     Each container runs as its component's own user, with its own credential folder, and reads
-    the run's pin, which the 17:30 stop leaves in place. A step that fails stops the rest and
-    pages through the unit's `OnFailure` handler.
+    the run's pin, which the 17:30 stop leaves in place. A VM that booted after the morning's
+    pin step holds no pin, so `ExecCondition` skips the try without failing it, since no
+    run of that VM has a plan to fill. A step that fails stops the rest and pages through the
+    unit's `OnFailure` handler, and `ExecStopPost` removes every step's container, so one a
+    timeout left running cannot write the journal beside the next try.
     """
     boxes = {box.component: box for box in _containers(place)}
     lines: list[str] = []
     pre: list[str] = []
+    post: list[str] = []
     for step in AFTER_SWEEP_STEPS:
         own = boxes[step]
         mounts = tuple(
@@ -1239,6 +1243,7 @@ def _after_sweep(place: Environment) -> dict[str, str]:
             switch=False,
         )
         pre.append(f"ExecStartPre=-{_DOCKER} rm --force {box.container}")
+        post.append(f"ExecStopPost=-{_DOCKER} rm --force {box.container}")
         lines.append(f"ExecStart=/bin/sh -c '{_docker_run(place, box)}'")
     service = "\n".join(
         [
@@ -1252,8 +1257,10 @@ def _after_sweep(place: Environment) -> dict[str, str]:
             "[Service]",
             "Type=oneshot",
             f"TimeoutStartSec={AFTER_SWEEP_TIMEOUT}s",
+            f"ExecCondition=/usr/bin/test -s {_PIN}/pin",
             *pre,
             *lines,
+            *post,
         ]
     )
     return {

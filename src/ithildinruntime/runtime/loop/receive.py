@@ -253,6 +253,8 @@ __all__ = [
     "KeptHandler",
     "LoopFailed",
     "ReceiveLoop",
+    "check_result",
+    "halt_result",
 ]
 
 # SQS hands at most ten messages to one receive.
@@ -1433,21 +1435,7 @@ class ReceiveLoop:
         )
 
     def _check_result(self, item: Item, result: object) -> None:
-        if not isinstance(result, DecisionResult):
-            raise TypeError(f"the handler returned {type(result).__name__}, not a DecisionResult")
-        header = result.header
-        if header.stage != item.stage or header.decision_at != item.decision_at:
-            raise ValueError(
-                f"the handler returned the result of stage {header.stage} at "
-                f"{decision_part(header.decision_at)}"
-            )
-        expected = dict(self._table.hashes_for(item.stage))
-        if dict(header.config_hashes) != expected:
-            raise ValueError(
-                f"the handler returned a result naming the configuration hashes "
-                f"{_hashes(header.config_hashes)}, and stage {item.stage} records "
-                f"{_hashes(expected)}"
-            )
+        check_result(self._table, item, result)
 
     def _store(self, running: _Running, result: DecisionResult) -> None:
         item = running.item
@@ -1490,19 +1478,16 @@ class ReceiveLoop:
     def _halt_result(
         self, stage: Stage, item: Item, halt: Halt, found: Sequence = ()
     ) -> DecisionResult:
-        header = BlobHeader(
-            format=_RESULT_FORMAT,
+        return halt_result(
+            self._storage,
+            self._table,
+            item,
+            halt,
             deployment=self._plan.deployment,
             run=self._plan.run,
-            stage=item.stage,
-            kind=str(stage.kind),
-            decision_at=item.decision_at,
-            inputs={},
             release=self._plan.release,
-            config_hashes=self._table.hashes_for(item.stage),
+            found=found,
         )
-        record = self._storage.halt_record(halt, found_outputs=found)
-        return DecisionResult(header=header, outputs=(), halt=record)
 
     # The kept handler
 
@@ -1757,3 +1742,53 @@ def _is_ref(ref: object) -> bool:
 
 def _hashes(hashes: Mapping[str, str]) -> str:
     return "{" + ", ".join(f"{k}: {v}" for k, v in sorted(hashes.items())) + "}"
+
+
+def check_result(table: Table, item: Item, result: object) -> None:
+    """Raise where a handler's result is not `item`'s, under the configuration `table` records.
+
+    Every path that stores a stage's result runs this first: the receive loop, and shadow's
+    evening step in `runtime/after_sweep.py`.
+    """
+    if not isinstance(result, DecisionResult):
+        raise TypeError(f"the handler returned {type(result).__name__}, not a DecisionResult")
+    header = result.header
+    if header.stage != item.stage or header.decision_at != item.decision_at:
+        raise ValueError(
+            f"the handler returned the result of stage {header.stage} at "
+            f"{decision_part(header.decision_at)}"
+        )
+    expected = dict(table.hashes_for(item.stage))
+    if dict(header.config_hashes) != expected:
+        raise ValueError(
+            f"the handler returned a result naming the configuration hashes "
+            f"{_hashes(header.config_hashes)}, and stage {item.stage} records "
+            f"{_hashes(expected)}"
+        )
+
+
+def halt_result(
+    storage: Storage,
+    table: Table,
+    item: Item,
+    halt: Halt,
+    *,
+    deployment: str,
+    run: str,
+    release: str,
+    found: Sequence = (),
+) -> DecisionResult:
+    """The halted result stored for `item` where its handler raised `halt`."""
+    header = BlobHeader(
+        format=_RESULT_FORMAT,
+        deployment=deployment,
+        run=run,
+        stage=item.stage,
+        kind=str(table.stage(item.stage).kind),
+        decision_at=item.decision_at,
+        inputs={},
+        release=release,
+        config_hashes=table.hashes_for(item.stage),
+    )
+    record = storage.halt_record(halt, found_outputs=found)
+    return DecisionResult(header=header, outputs=(), halt=record)

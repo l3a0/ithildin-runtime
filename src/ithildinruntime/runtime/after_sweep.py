@@ -46,7 +46,6 @@ from __future__ import annotations
 
 import sys
 import threading
-import time as clock_time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -55,7 +54,6 @@ from ithildinruntime.adapters import AwsClients, LogAlerts, S3Store
 from ithildinruntime.core import (
     CLOSE_STAGE,
     DATA_STAGE,
-    BlobHeader,
     BlobStore,
     DecisionResult,
     Halt,
@@ -77,7 +75,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import ENDED, View
 
-from . import entry
+from . import entry, loop
 from .deployment import AFTER_SWEEP_EVERY, AFTER_SWEEP_FIRST, AFTER_SWEEP_LAST
 from .execution_worker import ExecutionWorker
 from .loop import Item, Table
@@ -149,35 +147,38 @@ Halted = Callable[[Item, Halt], DecisionResult]
 def halt_result(
     storage: Storage, table: Table, *, deployment: str, run: str, release: str
 ) -> Halted:
-    """The halted result a raised `Halt` stores, as the receive loop builds one."""
+    """The halted result a raised `Halt` stores, built by the receive loop's own `halt_result`."""
 
     def made(item: Item, halt: Halt) -> DecisionResult:
-        header = BlobHeader(
-            format=1,
-            deployment=deployment,
-            run=run,
-            stage=item.stage,
-            kind=str(table.stage(item.stage).kind),
-            decision_at=item.decision_at,
-            inputs={},
-            release=release,
-            config_hashes=table.hashes_for(item.stage),
+        return loop.halt_result(
+            storage, table, item, halt, deployment=deployment, run=run, release=release
         )
-        return DecisionResult(header=header, outputs=(), halt=storage.halt_record(halt))
 
     return made
 
 
 def _handled(
-    handler: Callable[[Item, _Report], DecisionResult], item: Item, halted: Halted | None
+    handler: Callable[[Item, _Report], DecisionResult],
+    item: Item,
+    halted: Halted | None,
+    table: Table | None = None,
 ) -> DecisionResult:
-    """`handler`'s result for `item`, or the halted one where it raised a `Halt`."""
+    """`handler`'s result for `item`, checked as the receive loop checks one before storing it,
+    or the halted one where it raised a `Halt`.
+
+    Any other error, a result the check refuses included, propagates: the step ends as a
+    traceback, which fails the unit and pages at once through its `OnFailure` handler, and
+    nothing is stored at the try's time, so the next try runs the step again.
+    """
     try:
-        return handler(item, _Report())
+        result = handler(item, _Report())
     except Halt as halt:
         if halted is None:
             raise
         return halted(item, halt)
+    if table is not None:
+        loop.check_result(table, item, result)
+    return result
 
 
 def read_close(
@@ -188,6 +189,7 @@ def read_close(
     run: str,
     at: datetime,
     halted: Halted | None = None,
+    table: Table | None = None,
 ) -> DecisionResult:
     """Data's read at the try's time, stored as the loop stores a decision's, or the one stored.
 
@@ -197,7 +199,7 @@ def read_close(
     stored = storage.read_result(key, at)
     if stored is not None:
         return stored
-    return storage.put_result(key, _handled(handler, Item(at, DATA_STAGE), halted))
+    return storage.put_result(key, _handled(handler, Item(at, DATA_STAGE), halted, table))
 
 
 def fill_close(
@@ -211,6 +213,7 @@ def fill_close(
     at: datetime,
     last: bool,
     halted: Halted | None = None,
+    table: Table | None = None,
 ) -> DecisionResult | Skipped:
     """The read after the close at the try's time, stored, or why it read nothing.
 
@@ -235,7 +238,7 @@ def fill_close(
     if not last and (data is None or data.halt is not None):
         said = "stored no snapshot" if data is None else f"halted: {data.halt.reason}"
         return Skipped(f"data's read at {at.isoformat()} {said}, so the next try reads again")
-    return storage.put_result(key, _handled(close, Item(at, CLOSE_STAGE), halted))
+    return storage.put_result(key, _handled(close, Item(at, CLOSE_STAGE), halted, table))
 
 
 def filled_at(
@@ -246,12 +249,18 @@ def filled_at(
     day: date,
     at: datetime,
     sessions: SessionTable | None = None,
+    unhalted: bool = False,
 ) -> datetime | None:
-    """The earliest try of `day`'s evening up to `at` whose read after the close is stored."""
+    """The earliest try of `day`'s evening up to `at` whose read after the close is stored.
+
+    With `unhalted`, only a read that holds no halt counts, so a read that halted for a
+    passing cause, such as a store that did not answer, leaves later tries to read again.
+    """
     table = sessions or load_sessions()
     slot = to_utc(day, FIRST_TRY, table)
     while slot <= at:
-        if storage.read_result(result_key(deployment, run, slot, CLOSE_STAGE), slot) is not None:
+        stored = storage.read_result(result_key(deployment, run, slot, CLOSE_STAGE), slot)
+        if stored is not None and not (unhalted and stored.halt is not None):
             return slot
         slot += EVERY
     return None
@@ -399,7 +408,12 @@ def run(
     worker = parts.worker
     if component == "data":
         earlier = filled_at(
-            storage, deployment=deployment, run=found.run, day=found.day, at=found.at - EVERY
+            storage,
+            deployment=deployment,
+            run=found.run,
+            day=found.day,
+            at=found.at - EVERY,
+            unhalted=True,
         )
         if earlier is not None:
             _say(component, f"the try at {earlier.isoformat()} already filled, so nothing runs")
@@ -425,7 +439,13 @@ def run(
 
         def read() -> int:
             result = read_close(
-                handler, storage, deployment=deployment, run=found.run, at=found.at, halted=halted
+                handler,
+                storage,
+                deployment=deployment,
+                run=found.run,
+                at=found.at,
+                halted=halted,
+                table=worker.table,
             )
             said = "holds no halt" if result.halt is None else f"halted: {result.halt.reason}"
             _say(component, f"the read at {found.at.isoformat()} {said}")
@@ -470,6 +490,7 @@ def run(
             halted=halt_result(
                 storage, worker.table, deployment=deployment, run=found.run, release=plan.release
             ),
+            table=worker.table,
         )
         if isinstance(done, Skipped):
             _say(component, done.why)
@@ -494,12 +515,5 @@ def _supervisor_parts(
     else:
         made = clients or entry._clients(settings, "supervisor")
         store = S3Store(made.s3(), place.bucket)
-    storage = Storage(
-        store,
-        timer=timer,
-        pause=clock_time.sleep,
-        retry=entry.RETRY,
-        alerts=alerts,
-        owner_step=entry.owner_step(place.mode),
-    )
+    storage = entry.supervisor_storage(store, timer, alerts, place.mode)
     return store, storage, alerts, timer.now

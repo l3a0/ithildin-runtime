@@ -1073,10 +1073,12 @@ def test_the_restart_cap_drill_runs_once_no_decision_is_left_to_send() -> None:
         if "[Drill a restart cap on shadow](#drill-a-restart-cap-on-shadow)," in line
     )
     assert "no other drill acts on that decision or after it" in order
-    # On shadow an order on the close is in flight until the next session's first decision
-    # runs its recover, and `ithildin halt clear` refuses a hold the match has not judged past.
-    words = "Clear the holds after that session's first decision, at 10:00 New York time"
+    # On shadow an order on the close is in flight until the evening step after marketlake's
+    # sweep fills it, or the next session's first recover where that step's last try found no
+    # close, and `ithildin halt clear` refuses a hold the match has not judged past.
+    words = "The order close−20 sent fills on shadow that evening"
     assert words in section and "A clear tried sooner is refused and changes nothing" in section
+    assert "clear after that session's first decision, at 10:00 New York time" in section
     # The hold the next start stores is released by its own id, and the run's halt has none.
     assert "a run's halt has no id for `ithildin halt clear` to take" in section
     # The listing names every open halt, and a hold of another session, or of a check that could

@@ -298,7 +298,7 @@ The diagram shows one write reaching one reader, so look for the event carrying 
 
 ### The day at a glance
 
-Every decision runs the same three phases, and one stage after the close ends the day. On shadow an evening step after marketlake's sweep then fills each order on the close. Phase 1 learns what is true at the broker, phase 2 decides what should be true, and phase 3 closes the gap.
+Every decision runs the same three phases, and one stage after the close ends the run. On shadow an evening step after marketlake's sweep then fills each order on the close. Phase 1 learns what is true at the broker, phase 2 decides what should be true, and phase 3 closes the gap.
 
 The figure below is a C4 dynamic diagram.
 
@@ -914,27 +914,30 @@ At a session's other decisions the stage reads nothing and stores its result at 
 
 Shadow's broker is the simulator a backtest runs, so its fills must equal the backtest's. The simulator fills an order on the close at the session's official close, which it reads from a stored snapshot. The run's last snapshot is taken before the close, and marketlake stores the session's daily bar only at its 18:30 New York sweep, so at the read after the close every order on the close is still working on shadow. Without a step of its own, the fill would wait for the next session's first decision, and a hold stored after the close could not be cleared until then.
 
-So a timer on shadow's VM, `ithildin-after-sweep.timer`, starts `ithildin-after-sweep.service` every ten minutes of a weekday evening, from 18:40 to 21:40 New York time. The run has stopped by then, so the step reads only what storage holds and is safe to repeat. Each try is a decision time of the run of its own, the try's time, and its files sit under that time's folder, as every decision's do. One try runs three containers in order, each as its component's own user with its own credentials, on the image the run's pin names. `runtime/after_sweep.py` holds the step.
+So a timer on shadow's VM, `ithildin-after-sweep.timer`, starts `ithildin-after-sweep.service` every ten minutes of a weekday evening, from 18:40 to 21:40 New York time. The run has stopped by then, so the step reads only what storage holds and is safe to repeat. Each try counts as one more decision time of the run, at the try's own time. Its files sit under that time's folder, as every decision's do. One try runs three containers in order, each as its component's own user with its own credentials, on the image the run's pin names. `runtime/after_sweep.py` holds the step.
 
-1. **Data reads at the try's time.** It reads marketlake's point-in-time view at that time, as every decision's data stage does, and stores the result and the snapshot under the try's folder. A halt its handler raises is stored as the decision's halted result, as the receive loop stores one. Once an earlier try's read after the close is stored, data reads nothing more that evening. marketlake publishes that a session's daily bar is fetched at its 18:30 sweep, and the snapshot holds the bar once it is readable. A bar not yet stored reads as stale, so the result is a halt, as at any decision. A repeat of the try reads the stored result and reads nothing again.
+1. **Data reads at the try's time.** It reads marketlake's point-in-time view at that time, as every decision's data stage does, and stores the result and the snapshot under the try's folder. A halt its handler raises is stored as the decision's halted result, built and checked by the same code the receive loop uses. Once an earlier try's read after the close is stored without a halt, data reads nothing more that evening. A read that halted, such as on a store that did not answer, leaves the next try to read again. marketlake publishes that a session's daily bar is fetched at its 18:30 sweep ([l3a0/marketlake#962](https://github.com/l3a0/marketlake/issues/962)), and the snapshot holds the bar once it is readable. The last try is 21:40 because marketlake's evening upload can run past 20:00 on a night it retries, as its [README](https://github.com/l3a0/marketlake#readme) says. A bar not yet stored reads as stale, so the result is a halt, as at any decision. A repeat of the try reads the stored result and reads nothing again.
 2. **Execution fills the order.** It runs the read after the close at the try's time, with the simulator reading the try's snapshot. The simulator fills each order on the close at the official close, stamped at the close, and the read journals the fill and reconciles as at the close. It runs only where the run's own read after the close has a result, an order on the close is still working, and the try's data result holds no halt. A data halt before the last try reads nothing and journals nothing, so the next try reads again. At the last try it reads all the same, so the missing price halts the read and pages once, and nothing is filled. The order stays working, and the next session's first recover fills it or halts on it, as before.
 3. **The supervisor runs the match**, once an evening read has stored its result and no match record is newer than it. The match judges the decision the fill ended, so a hold stored after the close can be cleared that evening.
 
-Five cases end a try having read nothing, and each says why on standard error.
+Seven cases end a try having read nothing, and each says why on standard error. None of them pages, the last try's included.
 
 1. A day with no session, such as a holiday.
 2. A run that stored no plan.
-3. A pin that names another release than the run's plan, as after a merge that evening, so the next session's first recover reads the fills on the release that made them.
-4. An order on the close that is no longer working, as at every try after the one that filled it.
-5. A deployment that is not shadow. Paper's and live's brokers fill at the close themselves, so their VMs install no timer.
+3. A VM that booted after the morning's pin step, as after a refresh that evening, which holds no pin. The unit's condition skips the try before any container starts, and the next session's first recover reads the fills.
+4. A try that is not after the run's last decision.
+5. A pin that names another release than the run's plan, as after a merge that evening, so the next session's first recover reads the fills on the release that made them.
+6. An order on the close that is no longer working, as at every try after the one that filled it.
+7. A deployment that is not shadow. Paper's and live's brokers fill at the close themselves, so their VMs install no timer, and the step refuses to run where it is started by hand. A shadow on one machine, as in CI, installs no timer either, so there the next session's first recover fills the order.
 
 The step leaves the rule on [When a request leaves flight](#when-a-request-leaves-flight) as it is, in every mode: an order on the close the broker still holds working stays in flight to thirty minutes after the next session's close. On shadow the evening fill ends it the same evening.
 
-The step has three prices.
+The step has four prices.
 
 1. Up to nineteen tries a weekday evening, each starting three containers. Data reads marketlake at each try until one fills, and each later try ends having read nothing. Nobody has measured what that costs the VM.
-2. A page from the evening, such as the last try's halt, waits in the host's journal until the next morning's forwarder sends it, because the forwarder runs only during the run. A step that fails outright pages through the unit's own failure handler, and that page waits the same way.
-3. Nothing in CI runs the timer, because CI's one machine has no lake or session to run it on. The tests run each step's code on CI's folders, and the first evening on shadow is the timer's first run.
+2. An alarm the step writes, such as the last try's halt, waits in the host's journal until the next morning's forwarder sends it, because the forwarder runs only during the run. A VM refreshed overnight starts a new journal, so that alarm is lost, and the next session's first recover halts on the missing close and pages again. A step that fails outright, a try past its 540-second limit included, pages at once through the unit's own failure handler, which needs no forwarder. A failure that repeats each try is paged once an hour.
+3. Nothing in CI runs the timer, because CI's one machine has no lake or session to run it on. The tests run each step's code on CI's folders, and the first evening on shadow is the timer's first run. [Drill shadow's evening step](../what-a-person-runs.md#drill-shadows-evening-step) is the drill of both pages.
+4. The fill reads the close as stored at the try. Where marketlake restates the bar later, the fill keeps the price it read, and the replay of the run shows the difference.
 
 ### What a missing daily report pages
 
