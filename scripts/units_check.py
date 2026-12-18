@@ -1104,7 +1104,8 @@ def a_hung_supervisor_comes_back_with_no_halt() -> None:
             lambda n=after: (
                 state(unit)["NRestarts"] == str(n) and active(unit) and running(container)
             ),
-            90,
+            # The runbook expects the restart within a minute.
+            60,
         )
         wait("its new start record", lambda n=known: len(list(starts.glob("*.json"))) > n, 90)
         counted(
@@ -1113,9 +1114,10 @@ def a_hung_supervisor_comes_back_with_no_halt() -> None:
         )
         if halt_of().exists() or cap_record("supervisor").exists():
             raise CheckFailed(f"the kill of a hung supervisor at {after - 1} halted the run")
+    killed = ", ".join(str(n) for n in range(int(before), SUPERVISOR_CAP))
     say(
         "7a. a start left the hung supervisor hung, and a kill restarted it with no halt at "
-        f"each count up to {SUPERVISOR_CAP - 1}"
+        f"each of {killed} restarts"
     )
 
 
