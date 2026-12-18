@@ -244,7 +244,8 @@ def test_an_import_of_the_bucket_that_plans_a_forget_does_not_carry_a_setting() 
     code, said = _run(imported, _forget(kind))
     assert code == 1
     assert f"module.bucket.{kind}.this: forget without its bucket" in said
-    assert "module.bucket.aws_s3_bucket.this: import/forget" in said
+    plan = {"resource_changes": [imported, _forget(kind)]}
+    assert "module.bucket.aws_s3_bucket.this: import/forget" in check.refused(plan)
 
 
 def test_an_import_of_a_setting_that_plans_a_forget_reads_as_an_import() -> None:
@@ -262,13 +263,38 @@ def test_the_settings_never_deleted_are_six_of_the_eight() -> None:
     assert check.NEVER_DELETED <= set(SETTINGS)
 
 
+@pytest.mark.parametrize("actions", [["delete"], ["delete", "create"], ["create", "delete"]])
 @pytest.mark.parametrize("kind", sorted(check.NEVER_DELETED))
-def test_an_override_does_not_pass_a_delete_of_a_setting_never_deleted(kind) -> None:
-    deleted = _change(f"module.bucket.{kind}.this", kind, ["delete"], before={"bucket": SHADOW})
+def test_an_override_does_not_pass_a_delete_or_a_replace_of_a_setting_never_deleted(
+    kind, actions
+) -> None:
+    sides = {"before": {"bucket": SHADOW}, "after": {"bucket": SHADOW}}
+    deleted = _change(f"module.bucket.{kind}.this", kind, actions, **sides)
     code, said = _run(deleted, argv=["--override", "pr 1"])
     assert code == 1
     assert said.startswith("::error::") and "no override passes" in said
+    assert said.splitlines()[1:] == [f"module.bucket.{kind}.this: {'/'.join(actions)}"]
+
+
+def test_a_refusal_with_no_override_names_only_the_lines_no_override_passes() -> None:
+    # The owner fixes those in a pull request first, so the run does not invite an override.
+    kind = "aws_s3_bucket_notification"
+    deleted = _change(f"module.bucket.{kind}.this", kind, ["delete"], before={"bucket": SHADOW})
+    lifecycle = "aws_s3_bucket_lifecycle_configuration"
+    expiring = _change(
+        f"module.bucket.{lifecycle}.this", lifecycle, ["update"], before={"bucket": SHADOW}
+    )
+    code, said = _run(deleted, expiring)
+    assert code == 1
+    assert said.startswith("::error::") and "no override passes" in said
     assert said.splitlines()[1:] == [f"module.bucket.{kind}.this: delete"]
+
+
+def test_a_refusal_with_nothing_final_says_the_owner_may_override_it() -> None:
+    kind = "aws_s3_bucket_lifecycle_configuration"
+    expiring = _change(f"module.bucket.{kind}.this", kind, ["update"], before={"bucket": SHADOW})
+    code, said = _run(expiring)
+    assert code == 1 and "no override passes" not in said and "Only the owner overrides" in said
 
 
 def test_an_override_does_not_pass_a_lone_forget() -> None:
@@ -289,11 +315,10 @@ def test_an_override_passes_a_delete_of_encryption_or_the_lifecycle_rules(kind) 
     assert _run(deleted, argv=["--override", "pr 1"])[0] == 0
 
 
-@pytest.mark.parametrize("actions", [["update"], ["delete", "create"]])
-def test_an_override_passes_an_update_or_a_replace_of_a_setting_never_deleted(actions) -> None:
-    kind = "aws_s3_bucket_policy"
+@pytest.mark.parametrize("kind", sorted(check.NEVER_DELETED))
+def test_an_override_passes_an_update_of_a_setting_never_deleted(kind) -> None:
     sides = {"before": {"bucket": SHADOW}, "after": {"bucket": SHADOW}}
-    changed = _change(f"module.bucket.{kind}.this", kind, actions, **sides)
+    changed = _change(f"module.bucket.{kind}.this", kind, ["update"], **sides)
     assert _run(changed, argv=["--override", "pr 1"])[0] == 0
 
 
@@ -305,6 +330,8 @@ def _runbook_section(heading: str) -> str:
 
 def test_the_runbook_names_the_line_a_lone_forget_prints_and_each_setting_never_deleted() -> None:
     section = _runbook_section("Check a plan before an apply")
+    rule = section.index("Two kinds of refused change are never overridden.")
+    assert section.index("1. **A `delete` or a replace of one of six settings.**") > rule
     assert f"`{check.LONE_FORGET}`" in section
     for kind in check.NEVER_DELETED:
         assert f"`{kind}`" in section

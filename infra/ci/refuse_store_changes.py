@@ -54,9 +54,10 @@ the owner overrides it.
 
 The owner may override a refusal, on the laptop only, with ``--override "<reason>"``, which
 prints the refused changes and the reason and exits 0. Two kinds of refused change are never
-overridden, and the check still refuses them under ``--override``: a `delete` of a setting
-whose loss weakens what keeps the data from being deleted or read by others, or stops S3's
-events reaching EventBridge, the types `NEVER_DELETED` lists, and a forget without its bucket.
+overridden, and the check still refuses them under ``--override``: a `delete` or a replace
+of a setting whose loss weakens what keeps the data from being deleted or read by others, or
+stops S3's events reaching EventBridge, the types `NEVER_DELETED` lists, and a forget without
+its bucket.
 A store that is retired leaves `PROTECTED` first, so none of this binds it. The reason is one
 printable line with no ``::`` or ``%``, so it can carry no workflow command of its own. No
 workflow passes it, because no apply job's configuration holds a protected bucket and the apply
@@ -112,9 +113,9 @@ COMPUTED = frozenset(
 # same plan, as `_forgotten_buckets` and `refused` say.
 PASSES = frozenset({"no-op", "read", "forget"})
 
-# The settings whose `delete` no override passes: versioning, Object Lock, the public access
-# block, ownership controls, the EventBridge notification, which carries S3's own events to
-# every route, and the policy.
+# The settings whose `delete` or replace no override passes: versioning, Object Lock, the
+# public access block, ownership controls, the EventBridge notification, which carries S3's
+# own events to every route, and the policy.
 NEVER_DELETED = frozenset(
     {
         "aws_s3_bucket_versioning",
@@ -235,8 +236,8 @@ def refused(plan: Mapping[str, Any]) -> list[str]:
 
 
 def never_overridden(plan: Mapping[str, Any]) -> list[str]:
-    """The refused lines no `--override` passes, sorted: a `delete` of a type `NEVER_DELETED`
-    lists, and a forget of a setting without its bucket."""
+    """The refused lines no `--override` passes, sorted: a `delete` or a replace of a type
+    `NEVER_DELETED` lists, and a forget of a setting without its bucket."""
     return sorted(line for line, final in _refusals(plan) if final)
 
 
@@ -265,7 +266,9 @@ def _refusals(plan: Mapping[str, Any]) -> list[tuple[str, bool]]:
         if not _protected(change) or (importing and _imports_its_own_bucket(detail)):
             continue
         done = ["import", *actions] if importing else actions or ["no actions"]
-        final = actions == ["delete"] and change.get("type") in NEVER_DELETED
+        # A replace deletes the setting too, for a moment or, where the create names another
+        # bucket, for good.
+        final = "delete" in actions and change.get("type") in NEVER_DELETED
         found.append(
             (f"{address_without_keys(change.get('address', ''))}: {'/'.join(done)}", final)
         )
@@ -304,10 +307,11 @@ def main(
     if not lines:
         print("the plan changes no protected store and nothing attached to one", file=stdout)
         return 0
-    if reason is not None and final:
+    if final:
         print(
-            "::error::the plan deletes a setting that keeps a protected store's data from being "
-            "deleted or read by others, or that carries its events, or forgets a setting without "
+            "::error::the plan deletes or replaces a setting that keeps a protected store's data "
+            "from being deleted or read by others, or that carries its events, or forgets a "
+            "setting without "
             "its bucket, which no override passes, as docs/what-a-person-runs.md's \"Check a "
             'plan before an apply" says.',
             file=stdout,

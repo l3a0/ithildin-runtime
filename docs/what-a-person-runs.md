@@ -2016,9 +2016,9 @@ A bootstrap or a bucket is applied by hand, from the laptop. There, save the pla
 4. Only where step 3 ended with `PASSED`, run the check again and the apply as one command, `tofu -chdir=<root> show -json check.tfplan | uv run --frozen python infra/ci/refuse_store_changes.py && tofu -chdir=<root> apply check.tfplan`, adding to the check whatever step 3 needed. Then, whether or not the apply ran, run `rm <root>/check.tfplan`, because a saved plan holds the configuration's values. Where execution pages, a kill switch's pull goes unserved or the dead-man check pages after an apply made during a session, do what [Roll back a bad apply on paper](#roll-back-a-bad-apply-on-paper) says, from its first step. On shadow only the revert applies, as [Roll back a bad apply on shadow](#roll-back-a-bad-apply-on-shadow) says.
 5. Where step 4's apply ran with `--override`, record it as a dated line on the issue of the pull request that merged the change. The line names the configuration, the check overridden and the reason, and no account or figure. The laptop's warnings reach only the terminal.
 
-Two kinds of refused change are never overridden. The store check refuses them even with `--override`, and says that no override passes them.
+Two kinds of refused change are never overridden. The store check refuses them even with `--override`. Whether or not an override is given, it then prints only those lines, and says that no override passes them, so fix them in a pull request before reading the rest.
 
-1. **A `delete` of one of six settings.** A `delete` takes the setting out of the code's reach rather than restoring an earlier one.
+1. **A `delete` or a replace of one of six settings.** Either takes the setting out of the code's reach rather than restoring an earlier one, and a replace whose create names another bucket leaves the store without it.
    - Versioning, `aws_s3_bucket_versioning`. S3 refuses to suspend versioning while Object Lock is on, so the delete fails, or leaves versioning on with nothing in the code to keep it so.
    - Object Lock, `aws_s3_bucket_object_lock_configuration`. Object Lock cannot be turned off once it is on, so the delete leaves it acting outside the code.
    - The public access block, `aws_s3_bucket_public_access_block`, and the ownership controls, `aws_s3_bucket_ownership_controls`. Deleting either opens the bucket to grants that let others read it.
@@ -2031,10 +2031,9 @@ Change one of those six settings by a forward change that plans an `update`, as 
 Any other refusal of an apply of a bucket configuration that changes the bucket's settings is on purpose, because it changes a protected store, and the owner may override it once the change is the one the merged pull request means.
 
 1. Check that each refused line names an address that pull request changes.
-2. Read each change in `tofu -chdir=<root> show check.tfplan`. A lifecycle rule that expires a prefix of the journal reads as a plain `update` in step 3's list, and so does an `update` that weakens one of the six settings above.
-3. Stop with nothing applied, and run `rm <root>/check.tfplan`, where an `update` suspends versioning, turns `eventbridge` off, sets a public access block field to `false`, moves ownership away from `BucketOwnerEnforced`, or drops a policy statement that refuses deletes. The check cannot tell such an `update` from a sound one.
-4. Read a `delete` of the encryption or the lifecycle rules the same way, because an override passes it.
-5. Then add `--override "<reason>"` to the store check in steps 3 and 4, naming the pull request, on one printable line with no `::` or `%`. It prints the refused changes beside the reason and exits 0.
+2. Read each change in `tofu -chdir=<root> show check.tfplan`. The check cannot tell a sound change from one that weakens the store, so this read decides.
+3. Where any change would delete, expire or expose recorded data, or stop the store's events reaching EventBridge, stop with nothing applied and run `rm <root>/check.tfplan`. A lifecycle rule that expires a prefix of the journal is one such change, and it reads as a plain `update`. [#816](https://github.com/l3a0/ithildin-runtime/issues/816) tracks the check naming each such change itself.
+4. Otherwise, add `--override "<reason>"` to the store check in the check run and in the check-and-apply command above, naming the pull request, on one printable line with no `::` or `%`. It prints the refused changes beside the reason and exits 0.
 
 #### Roll a change to a protected store back and forward
 
@@ -2081,17 +2080,17 @@ A read that prints anything else shows a setting that is faulty or missing, and 
 
 - Versioning never set prints no `Status`.
 - A notification with no configuration prints nothing.
-- Encryption always prints S3's default, even where the module's resource is gone.
-- Object Lock, the public access block, the ownership controls, the lifecycle rules and the policy fail with an error naming the missing configuration, such as `NoSuchLifecycleConfiguration` or `NoSuchBucketPolicy`.
+- Encryption always prints S3's default, and Object Lock always prints `Enabled` on these buckets, which turn it on at creation. Neither read can show that the module's resource is gone, so only the plan in `tofu show` shows it.
+- The public access block, the ownership controls, the lifecycle rules and the policy fail with an error naming the missing configuration, such as `NoSuchLifecycleConfiguration` or `NoSuchBucketPolicy`.
 
 ##### Undo a faulty setting before a rollback detaches its store
 
 A rollback's `removed` blocks forget every setting of the store, a faulty one included, and the store check passes them with no override. Once a setting is forgotten no `update` can reach it. So undo a faulty setting first, while the code still holds it.
 
 1. Read each setting the change being rolled back created, as [Read a store's settings by hand](#read-a-stores-settings-by-hand) says. Also read each other resource that change brought that names the bucket, such as a replication rule or an inventory, with that resource's own `aws s3api` read. The rollback's step 1 detaches every one of them, and the store check passes their forgets beside the bucket's without reading them. Where none is faulty, go on to the rollback's step 1.
-2. In a pull request, change each faulty setting's code to the value `infra/modules/bucket/main.tf` holds on `main`. For a resource outside the module, change it to a value that neither deletes, expires nor exposes data, or remove it. Keep the block of each of the six settings in [Check a plan before an apply](#check-a-plan-before-an-apply)'s list of changes never overridden, because removing it plans a `delete` that no override passes. A faulty lifecycle rule may be removed instead, and where that removes every rule, the plan deletes the lifecycle configuration, which an override passes once read.
+2. In a pull request, change each faulty setting's code back to the value it held before the change being rolled back. For a resource outside the module, change it to a value that neither deletes, expires nor exposes data, or remove it. Keep the block of each of the six settings in [Check a plan before an apply](#check-a-plan-before-an-apply)'s list of changes never overridden, because removing it plans a `delete` that no override passes. A faulty lifecycle rule may be removed instead, and where that removes every rule, the plan deletes the lifecycle configuration, which an override passes once read.
 3. Once it merges, apply the configuration from `main` as [Check a plan before an apply](#check-a-plan-before-an-apply) says. Expect each faulty setting planned as an `update`, or a removal step 2 made planned as a `delete`, and nothing else. Where the plan holds anything else, stop with nothing applied, run `rm <root>/check.tfplan`, and fix the code in a pull request. The store check refuses the change. Read it in `tofu -chdir=<root> show check.tfplan`, then give the `--override` that section describes, and record it as its step 5 says.
-4. Read each setting step 2 changed again, and expect the value step 2 set. Where one differs, stop, and start the rollback only once a read shows that value.
+4. Read each setting step 2 changed again, and expect the value it held before the change being rolled back. Where one differs, stop, and start the rollback only once a read shows that value.
 
 ##### Bring back a setting a forget already detached
 
