@@ -94,7 +94,7 @@ from ithildinruntime.monitoring import (
     uncut,
 )
 from ithildinruntime.runtime.deployment import stage_table
-from ithildinruntime.runtime.units import RESTARTS
+from ithildinruntime.runtime.units import RESTARTS, STOP_TIMEOUTS
 from tests.core_samples import sample
 from tests.support.gates import CHAN, GLD, USO, book, caps, valuation
 from tests.test_portfolio import CAPS as PORTFOLIO_CAPS
@@ -1891,7 +1891,8 @@ def test_a_stale_supervisor_reason_says_what_to_run_for_a_hung_unit_and_a_stoppe
 def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> None:
     # The whole section, so an instruction cannot change its order, lose its condition or
     # gain a step unseen. Only the numbers come from their sources: the cap and the unit's
-    # start limit from RESTARTS, and the delay from the unit's RestartSec.
+    # start limit from RESTARTS, the delay from the unit's RestartSec, and the stop's longest
+    # wait from STOP_TIMEOUTS.
     doc = (Path(__file__).resolve().parent.parent / "docs" / "what-a-person-runs.md").read_text()
     section = doc.split("#### Bring back a supervisor whose heartbeat stopped\n", 1)[1]
     section = section.split("\n#### ", 1)[0]
@@ -1902,6 +1903,8 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
     # A kill halts nothing while NRestarts is below the cap, and the limit counts the first
     # start, so a unit at its limit prints NRestarts one past the cap.
     below, starts = cap - 1, cap + 1
+    # A stop that stores its halts may take the supervisor's whole stop timeout.
+    stopping = STOP_TIMEOUTS["supervisor"] // 60
     said = (
         "A page titled `No supervisor instance's heartbeat is fresh` says no supervisor "
         "has stored a heartbeat for over a minute of the run. Slice 1 runs one "
@@ -1927,7 +1930,8 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
         "nothing. Where the first command prints `ActiveState=activating`, the unit is "
         f"restarting the supervisor, so read it again after {delay} seconds. Where it "
         "prints `ActiveState=deactivating`, a stop is storing its halts, which can take "
-        "up to 10 minutes, so kill nothing and read it again. ```bash sudo systemctl show"
+        f"up to {stopping} minutes, so kill nothing and read it again. ```bash sudo systemctl "
+        "show"
         " ithildin-supervisor.service -p ActiveState -p NRestarts -p Result -p "
         "ExecMainCode -p ExecMainStatus sudo journalctl "
         "_SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "

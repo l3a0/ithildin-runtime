@@ -1076,7 +1076,8 @@ def a_hung_supervisor_comes_back_with_no_halt() -> None:
     unit, container = "ithildin-supervisor.service", "ithildin-supervisor"
     wait("the supervisor to run", lambda: active(unit) and running(container), 90)
     before = state(unit)["NRestarts"]
-    if not before.isdigit() or int(before) >= SUPERVISOR_CAP or halt_of().exists():
+    # Step 7 leaves one restart, so the kills come at 1 and at 2, as the runbook says.
+    if before != "1" or halt_of().exists():
         raise CheckFailed(f"the supervisor's count or the run's halt was not clear: {before}")
     boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     starts = STORE / "runs" / "ci" / the_run() / "starts" / boot
