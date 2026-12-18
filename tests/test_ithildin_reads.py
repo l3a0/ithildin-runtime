@@ -876,12 +876,17 @@ def test_the_hung_supervisor_runbook_names_the_cap_line_halt_explain_prints() ->
     doc = (Path(__file__).resolve().parent.parent / "docs" / "what-a-person-runs.md").read_text()
     section = doc.split("#### Bring back a supervisor whose heartbeat stopped\n", 1)[1]
     (quoted,) = re.findall(r"prints a `(restart cap: supervisor)` line", section)
+    (unread,) = re.findall(r"says its `(restart cap record supervisor\.json [^`]+)`", section)
     store, _ = base()
     put(store, run_halt_key("shadow", RUN), encode(RunHalt(1, "shadow", RUN, "a fault", NOW)))
     record = CapReached(1, "shadow", RUN, "supervisor", 4, 3, 0, 1, "it ended with 137", NOW)
     put(store, run_cap_key("shadow", RUN, "supervisor"), encode(record))
     _, out, _ = run(store, "halt", "explain")
     assert any(f"{NAME} run {RUN} {quoted} ran 4 restarts" in line for line in out), out
+    # A record this checkout cannot decode prints the other line the section names.
+    put(store, run_cap_key("shadow", RUN, "supervisor"), b"not a record")
+    _, out, _ = run(store, "halt", "explain")
+    assert any(f"{NAME} run {RUN}'s {unread}: " in line for line in out), out
 
 
 @pytest.mark.parametrize("key", [release_key, caps_key])
