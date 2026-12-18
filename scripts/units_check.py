@@ -1068,9 +1068,9 @@ def a_hung_supervisor_comes_back_with_no_halt() -> None:
     """The step `docs/what-a-person-runs.md` gives for a supervisor that hangs while its
     unit stays active: a start does nothing, and a kill restarts it under its cap.
 
-    It kills the frozen supervisor at each count up to the cap, the last at the count the
-    page names as the highest that halts nothing. It shows a restart and a start record,
-    and not a fresh heartbeat."""
+    It kills the frozen supervisor at each count from the one step 7 leaves up to the cap,
+    the last at the count the runbook names as the highest that halts nothing. It shows a
+    restart and a start record, and not a fresh heartbeat."""
     unit, container = "ithildin-supervisor.service", "ithildin-supervisor"
     wait("the supervisor to run", lambda: active(unit) and running(container), 90)
     before = state(unit)["NRestarts"]

@@ -421,19 +421,14 @@ class Watch:
             f"no supervisor instance of {self._deployment} has beaten in the last "
             f"{self._supervisor_limit.total_seconds():.0f} seconds of {self._run}: {seen}. So "
             "nothing watches orders in doubt or writes the run's stop. Read the supervisor's "
-            "journal and its unit first. Where the journal says the run's halt could not be "
-            "stored, or that a heartbeat was not written, the supervisor still runs, so kill "
-            "nothing: pull the kill switch the halt's own alarm names, or fix the store or the "
-            "supervisor's credential. Where the unit shows active and the journal says "
-            "neither, the supervisor hangs and a start of it does nothing, so kill its "
-            "container with `sudo docker kill --signal KILL ithildin-supervisor`, which its "
-            "unit restarts. The restart cap stores no halt for that restart while its restart "
-            "switch reads on and its unit has restarted 2 times or fewer since the session's "
-            "start, with no start by hand since, and otherwise the run halts. Where the unit "
-            "shows failed or inactive, "
-            "its exit's row in `What each exit code means` says whether to start it again. "
-            "`Bring back a supervisor whose heartbeat stopped` in docs/what-a-person-runs.md "
-            "gives the steps",
+            "unit and this run of its journal. Where the unit shows active, a start of it does "
+            "nothing, so kill its container with `sudo docker kill --signal KILL "
+            "ithildin-supervisor`, which its unit restarts. Pull the kill switch first where "
+            "the journal says the run's halt could not be stored or that a heartbeat was not "
+            "written, and pull it where this page goes on after the kill. Where the unit shows "
+            "failed or inactive, its exit's row in `What each exit code means` says whether to "
+            "start it again. `Bring back a supervisor whose heartbeat stopped` in "
+            "docs/what-a-person-runs.md gives the steps",
             scope=self._deployment,
         )
         part = utc_time_part(newest.at) if newest is not None else "none"
