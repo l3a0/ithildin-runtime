@@ -430,7 +430,7 @@ class Watch:
             "`ithildin status` shows no heartbeat newer than the kill within 2 minutes, since "
             "this page may not come again. Where the unit shows failed or inactive, start it "
             "again only where the last step of `Bring back a supervisor whose heartbeat "
-            "stopped` in docs/what-a-person-runs.md allows, which reads the unit's start limit "
+            "stopped` in docs/what-a-person-runs.md allows, which reads its restart cap "
             "and its exit's row. That section gives the steps",
             scope=self._deployment,
         )
