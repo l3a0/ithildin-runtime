@@ -23,8 +23,9 @@
 # never fire. A second alarm watches the schedule: it counts the `Pulse` values in each hour
 # of the latest four days, fills an hour with none with 0, and fires once all 96 hours read 0.
 # Friday's pulse to Monday's is 72 hours, and 73 across November's clock change, which three
-# days would not cover, so four do. A schedule that stops pages four days after its last
-# pulse, while the dead-man check still pages a dead VM at its own time. Without the fill,
+# days would not cover, so four do. A schedule that stops pages within an hour after four days
+# have passed since its last pulse, because CloudWatch evaluates an alarm over more than a day
+# once an hour. The dead-man check still pages a dead VM at its own time. Without the fill,
 # CloudWatch judges by the newest real readings it fetches beyond the four days and ignores
 # the missing-data setting, so four daily spans could hold the alarm OK past its bound (#807).
 #
