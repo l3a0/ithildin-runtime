@@ -203,7 +203,7 @@ def _lifecycle(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | Non
     if not isinstance(old, list) or not isinstance(new, list):
         return OTHER
     if any(_expires(rule) and rule not in old for rule in new):
-        return "adds or widens a lifecycle rule that expires or moves data"
+        return "adds or changes a lifecycle rule that expires or moves data"
     return OTHER if _rest_differs(before, after, {"rule"}) else None
 
 
@@ -225,15 +225,17 @@ def _policy(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
         if statement.get("Effect") == "Deny":
             kept = now.get(sid)
             if kept is None or kept.get("Effect") != "Deny" or not _covers(kept, statement):
-                return "removes or narrows a Deny"
+                return f"removes or narrows a Deny ({sid})"
     for sid, statement in now.items():
         was = by_sid.get(sid)
         if statement.get("Effect") == "Allow":
             if was is None or was.get("Effect") != "Allow" or not _covers(was, statement):
-                return "adds or widens an Allow"
+                return f"adds or widens an Allow ({sid})"
         elif statement.get("Effect") == "Deny":
-            if (was is None or was != statement) and _refuses_a_switch_call(statement):
-                return "adds or widens a Deny that can refuse a kill switch's pull or clear"
+            if (was is None or not _covers(was, statement)) and _refuses_a_switch_call(statement):
+                return (
+                    f"adds or widens a Deny that can refuse a kill switch's pull or clear ({sid})"
+                )
         else:
             return "holds a policy statement the check cannot read"
     return None
@@ -265,7 +267,29 @@ def _set(value: Any) -> set[str] | None:
 
 
 def _matches(patterns: set[str], value: str) -> bool:
+    """Whether a literal call name matches one of the patterns. Call names are matched without
+    regard to case, as IAM matches them."""
     return any(fnmatch.fnmatchcase(value.lower(), p.lower()) for p in patterns)
+
+
+_WILDCARDS = frozenset("*?[")
+
+
+def _covered(wides: set[str], value: str, fold: bool) -> bool:
+    """Whether one of `wides` reaches at least what `value` reaches, as far as the check can
+    show. Both may be patterns, so it never matches one pattern against another. A value is
+    covered by an equal one, or by one that is a prefix with no wildcard followed by a single
+    `*`, such as `<bucket>/*` or `s3:*`, where the value starts with that prefix. A resource
+    keeps its case, because IAM matches an S3 key case by case, and a call name does not."""
+    if fold:
+        wides, value = {w.lower() for w in wides}, value.lower()
+    for wide in wides:
+        if wide == value:
+            return True
+        prefix = wide[:-1]
+        if wide.endswith("*") and not _WILDCARDS & set(prefix) and value.startswith(prefix):
+            return True
+    return False
 
 
 # The conditions on the principal's ARN that the module writes, by whether a longer list widens
@@ -288,7 +312,7 @@ def _covers(wide: Mapping[str, Any], narrow: Mapping[str, Any]) -> bool:
     wide_resources, narrow_resources = _set(wide.get("Resource")), _set(narrow.get("Resource"))
     if wide_resources is None or narrow_resources is None:
         return False
-    if not all(_matches(wide_resources, r) for r in narrow_resources):
+    if not all(_covered(wide_resources, r, fold=False) for r in narrow_resources):
         return False
     return _covers_condition(wide.get("Condition"), narrow.get("Condition"))
 
@@ -298,7 +322,7 @@ def _covers_list(
 ) -> bool:
     if key in wide and key in narrow:
         w, n = _set(wide[key]), _set(narrow[key])
-        return w is not None and n is not None and all(_matches(w, v) for v in n)
+        return w is not None and n is not None and all(_covered(w, v, fold=True) for v in n)
     if negated in wide and negated in narrow:
         w, n = _set(wide[negated]), _set(narrow[negated])
         return w is not None and n is not None and w <= n
@@ -341,16 +365,23 @@ def _refuses_a_switch_call(statement: Mapping[str, Any]) -> bool:
     """Whether a Deny can refuse a write or a delete under `accounts/`. Where the check cannot
     tell, the answer is yes."""
     resources = _set(statement.get("Resource"))
-    # A resource reaches the switch where the ARN of its bucket's switch matches it.
-    if resources is not None and not any(
-        fnmatch.fnmatchcase(f"{r.split('/', 1)[0]}/{SWITCH_KEY}", r) for r in resources
-    ):
+    if resources is not None and not any(_reaches_accounts(r) for r in resources):
         return False
     if "NotAction" in statement:
         excluded = _set(statement["NotAction"])
         return excluded is None or not all(_matches(excluded, call) for call in SWITCH_CALLS)
     actions = _set(statement.get("Action"))
     return actions is None or any(_matches(actions, call) for call in SWITCH_CALLS)
+
+
+def _reaches_accounts(resource: str) -> bool:
+    """Whether a resource can name a key under `accounts/`: one that starts there, one whose
+    first part of the key holds a wildcard, or one that matches every key, such as `*`."""
+    head, _, key = resource.partition("/")
+    if not key:
+        return bool(_WILDCARDS & set(head))
+    first = key.split("/", 1)[0]
+    return first == "accounts" or bool(_WILDCARDS & set(first))
 
 
 _COMPARISONS = {

@@ -294,7 +294,7 @@ def test_a_refusal_names_the_lines_no_override_passes_first_and_the_rest_after(a
     assert said.startswith("::error::") and "no override passes" in said
     assert said.splitlines()[1:] == [
         f"module.bucket.{kind}.this: delete",
-        "Also refused, which an override may pass once those are fixed:",
+        check.ALSO,
         f"module.bucket.{lifecycle}.this: update",
     ]
 
@@ -839,3 +839,51 @@ def test_the_runbook_states_the_test_naming_the_heading() -> None:
     heading = check.NAMED.removesuffix(":")
     assert f"`{heading}`" in section
     assert "Before any override on a protected store, ask the owner in chat." not in section
+
+
+def test_a_change_that_lists_no_actions_is_named_under_an_override() -> None:
+    change = {"address": "aws_s3_bucket.this", "type": "aws_s3_bucket"}
+    change["change"] = {"actions": [], "before": {"bucket": SHADOW}, "after": None}
+    code, said = _run(change, argv=["--override", "pr 1"])
+    assert code == 0
+    assert said.splitlines()[1:] == [
+        check.NAMED,
+        "aws_s3_bucket.this: no actions: lists no actions the check can read",
+    ]
+
+
+def test_a_refusal_no_override_passes_still_names_what_narrows_a_protection() -> None:
+    deleted = _change(
+        "module.bucket.aws_s3_bucket_policy.this",
+        "aws_s3_bucket_policy",
+        ["delete"],
+        before={"bucket": SHADOW, "policy": "{}"},
+        after=None,
+    )
+    code, said = _run(deleted, SUSPEND, argv=["--override", "pr 1"])
+    assert code == 1
+    assert said.splitlines()[1:] == [
+        "module.bucket.aws_s3_bucket_policy.this: delete",
+        check.ALSO,
+        check.NAMED,
+        "module.bucket.aws_s3_bucket_versioning.this: update: suspends versioning",
+    ]
+
+
+def test_an_import_that_weakens_what_aws_holds_is_named_by_the_check() -> None:
+    # Row 9 of #816: a forget detached the setting, someone weakened it by hand, and the roll
+    # forward's import brings it back with the code's value.
+    change = _change(
+        "module.bucket.aws_s3_bucket_versioning.this",
+        "aws_s3_bucket_versioning",
+        ["update"],
+        before=_versioning("Enabled"),
+        after=_versioning("Suspended"),
+        importing={"id": SHADOW},
+    )
+    code, said = _run(change, argv=["--override", "pr 1"])
+    assert code == 0
+    assert said.splitlines()[1:] == [
+        check.NAMED,
+        "module.bucket.aws_s3_bucket_versioning.this: import/update: suspends versioning",
+    ]

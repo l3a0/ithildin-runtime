@@ -142,8 +142,12 @@ LONE_FORGET = "forget without its bucket"
 # The heading over each refused change that removes or narrows a protection, compared with what
 # AWS holds now, and the heading over the rest. An override passes the first only on the
 # owner's yes in chat, as docs/what-a-person-runs.md's "Check a plan before an apply" says.
-NAMED = "Removes or narrows a protection, which an override passes only on the owner's yes in chat:"
+NAMED = "Removes or narrows a protection, or the check cannot show it does not:"
 UNNAMED = "Removes or narrows no protection:"
+
+# The line over what else a plan holds beside a line no override passes. Those lines are read
+# again once the others are fixed, under the two headings above.
+ALSO = "Also refused, to read again once those are fixed:"
 
 # The resource types that can change a bucket or what it holds: the AWS provider's S3 and S3
 # Control resources, the Cloud Control provider's S3 resources, and the AWS provider's
@@ -265,11 +269,15 @@ def never_overridden(plan: Mapping[str, Any]) -> list[str]:
     return sorted(line for line, final, _ in _refusals(plan) if final)
 
 
-def named(plan: Mapping[str, Any]) -> dict[str, str]:
-    """Each refused line an override may pass that removes or narrows a protection, compared
-    with what AWS holds now, with what it removes or narrows in words, as `store_protections`
-    says."""
-    return {line: words for line, final, words in _refusals(plan) if not final and words}
+def overridable(plan: Mapping[str, Any]) -> list[tuple[str, str | None]]:
+    """Each refused line no rule keeps from an override, sorted, with what protection it
+    removes or narrows in words, compared with what AWS holds now, or None where it removes or
+    narrows none, as `store_protections` says. Two changes whose addresses differ only in a key
+    keep a line each."""
+    return sorted(
+        ((line, words) for line, final, words in _refusals(plan) if not final),
+        key=lambda entry: (entry[0], entry[1] or ""),
+    )
 
 
 def _refusals(plan: Mapping[str, Any]) -> list[tuple[str, bool, str | None]]:
@@ -333,7 +341,7 @@ def main(
         plan = json.load(stdin)
         lines = refused(plan)
         final = never_overridden(plan)
-        weakening = named(plan)
+        rest = overridable(plan)
     except Exception as error:  # noqa: BLE001 - any failure refuses, in words of its own
         print(f"::error::the plan could not be read: {type(error).__name__}", file=stdout)
         return 1
@@ -351,11 +359,9 @@ def main(
         )
         for line in final:
             print(line, file=stdout)
-        rest = [line for line in lines if line not in final]
         if rest:
-            print("Also refused, which an override may pass once those are fixed:", file=stdout)
-            for line in rest:
-                print(line, file=stdout)
+            print(ALSO, file=stdout)
+            _print_named(rest, stdout)
         return 1
     if reason is not None:
         print(
@@ -363,7 +369,7 @@ def main(
             f"for this reason: {reason}",
             file=stdout,
         )
-        _print_named(lines, weakening, stdout)
+        _print_named(rest, stdout)
         return 0
     print(
         "::error::the plan changes a protected store or a resource attached to one, which no "
@@ -372,22 +378,22 @@ def main(
         'before an apply" says.',
         file=stdout,
     )
-    _print_named(lines, weakening, stdout)
+    _print_named(rest, stdout)
     return 1
 
 
-def _print_named(lines: Sequence[str], weakening: Mapping[str, str], stdout: TextIO) -> None:
+def _print_named(entries: Sequence[tuple[str, str | None]], stdout: TextIO) -> None:
     """Print each line that removes or narrows a protection under its own heading, with what
     it removes or narrows, and the rest under theirs."""
-    if not weakening:
-        for line in lines:
+    named = [(line, words) for line, words in entries if words]
+    if not named:
+        for line, _ in entries:
             print(line, file=stdout)
         return
     print(NAMED, file=stdout)
-    for line in lines:
-        if line in weakening:
-            print(f"{line}: {weakening[line]}", file=stdout)
-    rest = [line for line in lines if line not in weakening]
+    for line, words in named:
+        print(f"{line}: {words}", file=stdout)
+    rest = [line for line, words in entries if not words]
     if rest:
         print(UNNAMED, file=stdout)
         for line in rest:
