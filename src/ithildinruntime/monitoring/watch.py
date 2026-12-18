@@ -420,7 +420,8 @@ class Watch:
         alarm = SUPERVISOR_STALE(
             f"no supervisor instance of {self._deployment} has beaten in the last "
             f"{self._supervisor_limit.total_seconds():.0f} seconds of {self._run}: {seen}. So "
-            "nothing watches orders in doubt or writes the run's stop. Read the supervisor's "
+            "nothing watches orders in doubt or writes the run's stop. Where nobody can reach "
+            "the VM now, pull the kill switch under `supervisor-stale`. Read the supervisor's "
             "unit and this run of its journal. Where the journal says the run's halt could not "
             "be stored, kill nothing and follow that alarm. Otherwise, where the unit shows "
             "active, a start of it does nothing, so kill its container with `sudo docker kill "
