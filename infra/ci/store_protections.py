@@ -22,9 +22,10 @@ A change the comparison cannot show harmless is named. That covers:
    provider's `aws_s3_bucket` still carries settings such as `versioning` and
    `lifecycle_rule` beside the resources that manage them. Tags are the one exception.
 5. Any change to the bucket's policy document, through `aws_s3_bucket_policy` or the bucket's
-   own `policy` attribute, listing every statement that changed and any change outside them,
-   such as its `Version`, because a policy's reach
-   cannot be compared statement by statement without missing a way it narrows a protection.
+   own `policy` attribute, decided on the policy's text exactly as the plan shows it, listing
+   every statement that changed and any change outside them, such as its `Version`, because a
+   policy's reach cannot be compared statement by statement without missing a way it narrows a
+   protection.
 
 Naming a safe change costs a question to the owner, while passing a harmful one can lose data
 that cannot be recaptured, so it names whenever it is unsure.
@@ -119,10 +120,9 @@ def _bucket(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
         return "lets a destroy delete every object"
     if _rest_differs(before, after, {"force_destroy", "policy"} | BUCKET_OUTPUTS):
         return OTHER
-    if before.get("policy") != after.get("policy"):
-        # The bucket's own policy attribute, which holds no policy as an empty value.
-        return _policy_document(before.get("policy") or "{}", after.get("policy") or "{}")
-    return None
+    # The bucket's own policy attribute, compared as the policy is, where an empty value holds
+    # no policy.
+    return _policy_document(before.get("policy"), after.get("policy"), empty="{}")
 
 
 def _versioning(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
@@ -217,12 +217,16 @@ def _policy(before: Mapping[str, Any], after: Mapping[str, Any]) -> str | None:
     return _policy_document(before.get("policy"), after.get("policy"))
 
 
-def _policy_document(before: Any, after: Any) -> str | None:
-    old, new = _document(before), _document(after)
+def _policy_document(before: Any, after: Any, empty: Any = None) -> str | None:
+    """Whether the policy changed is decided on its text, exactly as the plan shows it, because
+    reading the JSON into Python values counted `true` the same as `1` and two long numbers as
+    one. A change of spacing or key order alone is named too, at the price of one question to
+    the owner. The parsed document only says what changed, never whether it did."""
+    if type(before) is type(after) and before == after:
+        return None
+    old, new = _document(before or empty), _document(after or empty)
     if old is None or new is None:
         return "holds a policy the check cannot read"
-    if _same(old, new):
-        return None
     old_statements, new_statements = _statements(old), _statements(new)
     if old_statements is None or new_statements is None:
         return "holds a policy the check cannot read"
@@ -246,13 +250,17 @@ def _policy_document(before: Any, after: Any) -> str | None:
         {k: v for k, v in new.items() if k != "Statement"},
     ):
         words.append("changes the policy outside its statements, such as its Version")
-    return "; ".join(words) or "changes the order of the policy's statements"
+    if words:
+        return "; ".join(words)
+    if [s["Sid"] for s in old_statements] != [s["Sid"] for s in new_statements]:
+        return "changes the order of the policy's statements"
+    return "changes the policy's text, though the check reads the same statements"
 
 
 def _same(old: Any, new: Any) -> bool:
-    """Whether two parts of a policy hold the same JSON. Python's equality counts `true` the same
-    as `1` and `false` the same as `0`, which AWS reads as different values, so the check compares
-    the JSON text instead, with keys sorted."""
+    """Whether two parts of a policy hold the same JSON, used only to say which parts changed.
+    Python's equality counts `true` the same as `1`, so the parts are compared as JSON text with
+    keys sorted."""
     return json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True)
 
 

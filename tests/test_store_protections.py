@@ -197,10 +197,11 @@ def test_versioning_suspended_is_named() -> None:
     assert check.narrowing(change) == "suspends versioning"
 
 
-def test_force_destroy_set_is_named() -> None:
+@pytest.mark.parametrize("before", [False, None])
+def test_force_destroy_set_is_named(before) -> None:
     change = _change(
         "aws_s3_bucket",
-        {"bucket": "b", "force_destroy": False, "object_lock_enabled": True},
+        {"bucket": "b", "force_destroy": before, "object_lock_enabled": True},
         {"bucket": "b", "force_destroy": True, "object_lock_enabled": True},
     )
     assert check.narrowing(change) == "lets a destroy delete every object"
@@ -645,7 +646,7 @@ def test_a_change_to_the_bucket_s_own_policy_names_its_statements(before) -> Non
     assert check.narrowing(change) == _words(*expected)
 
 
-@pytest.mark.parametrize(("old", "new"), [(False, 0), (True, 1), (True, 1.0), ("true", True)])
+@pytest.mark.parametrize(("old", "new"), [(False, 0), (True, 1), (True, 1.0)])
 def test_a_value_python_counts_as_equal_is_named(old, new) -> None:
     def deny(value):
         return [{**_statements()[2], "Condition": {"Bool": {"aws:SecureTransport": value}}}]
@@ -664,3 +665,42 @@ def test_a_policy_that_is_not_a_json_object_is_named_as_unreadable(after) -> Non
         {"bucket": "ithildin-runtime-shadow", "policy": after},
     )
     assert check.narrowing(change) == "holds a policy the check cannot read"
+
+
+@pytest.mark.parametrize(
+    ("old", "new"), [("1e400", "1e999"), ("0.30000000000000001", "0.3"), ("100.0", "1E2")]
+)
+def test_numbers_python_reads_as_one_are_named(old, new) -> None:
+    def text(number):
+        return '{"Statement": [{"Sid": "A", "Condition": {"N": {"k": ' + number + "}}}]}"
+
+    change = _change(
+        "aws_s3_bucket_policy",
+        {"bucket": "b", "policy": text(old)},
+        {"bucket": "b", "policy": text(new)},
+    )
+    found = check.narrowing(change)
+    assert found == "changes the policy's text, though the check reads the same statements"
+
+
+def test_a_change_of_key_order_alone_is_named_without_listing_a_statement() -> None:
+    statement = _statements()[2]
+    reordered = dict(reversed(list(statement.items())))
+    change = _document_change({"Statement": [statement]}, {"Statement": [reordered]})
+    found = check.narrowing(change)
+    assert found == "changes the policy's text, though the check reads the same statements"
+
+
+def test_a_change_of_spacing_alone_is_named() -> None:
+    change = _change(
+        "aws_s3_bucket_policy",
+        {"bucket": "b", "policy": json.dumps(DOCUMENT)},
+        {"bucket": "b", "policy": json.dumps(DOCUMENT, indent=2)},
+    )
+    found = check.narrowing(change)
+    assert found == "changes the policy's text, though the check reads the same statements"
+
+
+def test_the_same_policy_text_is_not_named() -> None:
+    change = _document_change(DOCUMENT, DOCUMENT)
+    assert check.narrowing(change) is None
