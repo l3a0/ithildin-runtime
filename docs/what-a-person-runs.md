@@ -2016,9 +2016,9 @@ A bootstrap or a bucket is applied by hand, from the laptop. There, save the pla
 4. Only where step 3 ended with `PASSED`, run the check again and the apply as one command, `tofu -chdir=<root> show -json check.tfplan | uv run --frozen python infra/ci/refuse_store_changes.py && tofu -chdir=<root> apply check.tfplan`, adding to the check whatever step 3 needed. Then, whether or not the apply ran, run `rm <root>/check.tfplan`, because a saved plan holds the configuration's values. Where execution pages, a kill switch's pull goes unserved or the dead-man check pages after an apply made during a session, do what [Roll back a bad apply on paper](#roll-back-a-bad-apply-on-paper) says, from its first step. On shadow only the revert applies, as [Roll back a bad apply on shadow](#roll-back-a-bad-apply-on-shadow) says.
 5. Where step 4's apply ran with `--override`, record it as a dated line on the issue of the pull request that merged the change. The line names the configuration, the check overridden and the reason, and no account or figure. The laptop's warnings reach only the terminal.
 
-Two kinds of refused change are never overridden. The store check refuses them even with `--override`. Whether or not an override is given, it says that no override passes them, and prints those lines first. It then prints the rest under a line of their own. Read the rest too, because it can be their cause, such as the bucket's own `delete` where a rollback's `removed` block misses it. Fix them in a pull request.
+Two kinds of refused change are never overridden. The store check refuses them even with `--override`. Whether or not an override is given, it says that no override passes them, and prints those lines first. It then prints the rest under a line of their own. Read the rest too, because it can be their cause, such as the bucket's own `delete` where a rollback's `removed` block misses it. Stop with nothing applied, run `rm <root>/check.tfplan`, and fix the lines no override passes in a pull request.
 
-1. **A `delete` or a replace of one of six settings.** Either takes the setting out of the code's reach rather than restoring an earlier one, and a replace whose create names another bucket leaves the store without it.
+1. **A `delete` or a replace of one of six settings.** Either removes the setting rather than restoring an earlier value, and a replace whose create names another bucket leaves the store without it.
    - Versioning, `aws_s3_bucket_versioning`. S3 refuses to suspend versioning while Object Lock is on, so the delete fails, or leaves versioning on with nothing in the code to keep it so.
    - Object Lock, `aws_s3_bucket_object_lock_configuration`. Object Lock cannot be turned off once it is on, so the delete leaves it acting outside the code.
    - The public access block, `aws_s3_bucket_public_access_block`, and the ownership controls, `aws_s3_bucket_ownership_controls`. Deleting either opens the bucket to grants that let others read it.
@@ -2026,20 +2026,20 @@ Two kinds of refused change are never overridden. The store check refuses them e
    - The policy, `aws_s3_bucket_policy`. Deleting it drops the rules that refuse deletes.
 2. **A forget logged as `forget without its bucket`.** Detach a whole store as [Roll a change to a protected store back and forward](#roll-a-change-to-a-protected-store-back-and-forward) says, or change the setting by a forward change.
 
-Change one of those six settings by a forward change that plans an `update`, as [Undo a faulty setting before a rollback detaches its store](#undo-a-faulty-setting-before-a-rollback-detaches-its-store) says.
+Change one of those six settings by a forward change that plans an `update`.
 
 Any other refusal of an apply of a bucket configuration that changes the bucket's settings is on purpose, because it changes a protected store, and the owner may override it once the change is the one the merged pull request means.
 
 1. Check that each refused line names an address that pull request changes. Where one does not, stop with nothing applied and run `rm <root>/check.tfplan`.
 2. Read each change in `tofu -chdir=<root> show check.tfplan`. The check cannot tell a sound change from one that weakens the store, so this read decides.
-3. Where any change does more than add or restore a protection of the store, stop with nothing applied and run `rm <root>/check.tfplan`. [#816](https://github.com/l3a0/ithildin-runtime/issues/816) lists the changes known to weaken a store, and tracks the check naming each itself.
+3. Where any change does more than add or restore a protection of the store, and the merged pull request does not name that change, stop with nothing applied and run `rm <root>/check.tfplan`. [#816](https://github.com/l3a0/ithildin-runtime/issues/816) lists the changes known to weaken a store, and tracks the check naming each itself.
 4. Otherwise, add `--override "<reason>"` to the store check in steps 3 and 4 of the apply steps above, naming the pull request, on one printable line with no `::` or `%`. It prints the refused changes beside the reason and exits 0.
 
 #### Roll a change to a protected store back and forward
 
 A protected store holds data that cannot be captured again, so a rollback of the change that created it takes it out of OpenTofu's state and leaves it, and its data, where it is. A roll forward brings it back by the bucket's name. [Infrastructure code: rolling a change back and forward](design.md#infrastructure-code-rolling-a-change-back-and-forward) gives the reasoning. A protected store lives in a bucket configuration, `infra/<e>/bucket` or `infra/modules/bucket`, which the owner applies from the laptop. So no workflow applies either step.
 
-These steps are for a change that created a store. They never detach a setting a change added to a store that already existed, such as a lifecycle rule or the policy, because a forget leaves the setting acting on the store in AWS while the drift check reads `pass:`. The store check refuses such a forget. Undo such a change by a forward change that plans an `update` back to the setting's earlier value, which the store check refuses until the owner overrides it, as [Check a plan before an apply](#check-a-plan-before-an-apply) says. Where the setting did not exist before the change, removing it plans a `delete`. An override passes that `delete` for the encryption and the lifecycle rules only, so for the other six settings no override passes it, and the setting stays, changed by an `update` as [Undo a faulty setting before a rollback detaches its store](#undo-a-faulty-setting-before-a-rollback-detaches-its-store) says.
+These steps are for a change that created a store. They never detach a setting a change added to a store that already existed, such as a lifecycle rule or the policy, because a forget leaves the setting acting on the store in AWS while the drift check reads `pass:`. The store check refuses such a forget. Undo such a change by a forward change that plans an `update` back to the setting's earlier value, which the store check refuses until the owner overrides it, as [Check a plan before an apply](#check-a-plan-before-an-apply) says. Where the setting did not exist before the change, removing it plans a `delete`. An override passes that `delete` for the encryption and the lifecycle rules only, so for the other six settings no override passes it, and the setting stays, changed by an `update`.
 
 Between a merge and its apply from the laptop, the drift check finds the merged change not yet applied and pages once, as for any bucket configuration, so apply soon after the merge. The found alarm stays set up to seven hours after the last run that found the difference, and while it is set another difference sends no new page, as [When the drift check finds a difference](#when-the-drift-check-finds-a-difference) says, so read the drift report until it reads `pass:`.
 
@@ -2061,7 +2061,7 @@ The `import` blocks may stay. Once the import is applied, a plan that still hold
 
 ##### Read a store's settings by hand
 
-The store check cannot tell a faulty setting from a sound one, and while a store or a setting is detached the drift check reads `pass:` and compares nothing of it. So the steps below read each setting from AWS by hand, with `<e>` as `shadow` or `paper`.
+The store check cannot tell a faulty setting from a sound one, and while a store or a setting is detached the drift check reads `pass:` and compares nothing of it. So the reads below check each setting from AWS by hand, with `<e>` as `shadow` or `paper`.
 
 **Table:** The read for each setting `infra/modules/bucket` attaches to a store, and what a sound store prints
 
@@ -2073,8 +2073,8 @@ The store check cannot tell a faulty setting from a sound one, and while a store
 | Public access block | `aws_s3_bucket_public_access_block` | `aws s3api get-public-access-block --profile ithildin-<e> --region us-east-1 --bucket ithildin-runtime-<e>` | each of the four fields `true` |
 | Ownership controls | `aws_s3_bucket_ownership_controls` | `aws s3api get-bucket-ownership-controls --profile ithildin-<e> --region us-east-1 --bucket ithildin-runtime-<e>` | `"ObjectOwnership": "BucketOwnerEnforced"` |
 | EventBridge notification | `aws_s3_bucket_notification` | `aws s3api get-bucket-notification-configuration --profile ithildin-<e> --region us-east-1 --bucket ithildin-runtime-<e>` | `"EventBridgeConfiguration": {}` |
-| Lifecycle rules | `aws_s3_bucket_lifecycle_configuration` | `aws s3api get-bucket-lifecycle-configuration --profile ithildin-<e> --region us-east-1 --bucket ithildin-runtime-<e>` | the rules the configuration passes the module as `lifecycle_rules` |
-| Policy | `aws_s3_bucket_policy` | `aws s3api get-bucket-policy --profile ithildin-<e> --region us-east-1 --bucket ithildin-runtime-<e>` | the statements the module builds as `local.statements` |
+| Lifecycle rules | `aws_s3_bucket_lifecycle_configuration` | `aws s3api get-bucket-lifecycle-configuration --profile ithildin-<e> --region us-east-1 --bucket ithildin-runtime-<e>` | the rules the configuration passes the module as `lifecycle_rules`, which shows only that the code is in force, not that the rules are sound. [#817](https://github.com/l3a0/ithildin-runtime/issues/817) tracks how to tell a sound one. |
+| Policy | `aws_s3_bucket_policy` | `aws s3api get-bucket-policy --profile ithildin-<e> --region us-east-1 --bucket ithildin-runtime-<e>` | the statements the module builds as `local.statements`, which shows only that the code is in force, not that the policy is sound. [#817](https://github.com/l3a0/ithildin-runtime/issues/817) tracks how to tell a sound one. |
 
 A read that prints anything else shows a setting that is faulty or missing, and a missing setting does not always show as an error.
 

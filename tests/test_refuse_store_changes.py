@@ -330,6 +330,23 @@ def test_a_forget_of_a_setting_beside_a_second_entry_of_its_bucket_kept_is_refus
     assert said.splitlines()[1:] == [f"module.bucket.{kind}.this: forget without its bucket"]
 
 
+@pytest.mark.parametrize(
+    "sides",
+    [{"before": None, "after": {"bucket": SHADOW}}, {"before": {"bucket": SHADOW}, "after": None}],
+    ids=["created", "deleted"],
+)
+def test_an_entry_named_for_the_bucket_on_one_side_keeps_it_under_an_override(sides) -> None:
+    # A create or a delete of a second entry for the bucket is overridable, yet it still names
+    # the bucket, so the setting's forget beside it stays one no override passes.
+    decoy = _change("aws_s3_bucket.decoy", "aws_s3_bucket", ["forget"], before={"bucket": SHADOW})
+    actions = ["create"] if sides["before"] is None else ["delete"]
+    other = _change("aws_s3_bucket.other", "aws_s3_bucket", actions, **sides)
+    kind = "aws_s3_bucket_policy"
+    code, said = _run(decoy, other, _forget(kind), argv=["--override", "pr 1"])
+    assert code == 1
+    assert f"module.bucket.{kind}.this: forget without its bucket" in said.splitlines()
+
+
 def test_a_refusal_with_nothing_final_says_the_owner_may_override_it() -> None:
     kind = "aws_s3_bucket_lifecycle_configuration"
     expiring = _change(f"module.bucket.{kind}.this", kind, ["update"], before={"bucket": SHADOW})
@@ -374,7 +391,7 @@ def test_the_runbook_names_each_line_never_overridden_under_its_rule_and_the_sto
     assert section.index("1. **A `delete` or a replace of one of six settings.**") > rule
     assert "Whether or not an override is given, it says that no override passes them" in section
     assert "It then prints the rest under a line of their own." in section
-    stop = "3. Where any change does more than add or restore a protection of the store, stop"
+    stop = "3. Where any change does more than add or restore a protection of the store, and the"
     assert stop in section
     assert f"`{check.LONE_FORGET}`" in section
     for kind in check.NEVER_DELETED:
