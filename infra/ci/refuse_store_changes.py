@@ -36,11 +36,11 @@ state and leaves it acting in AWS. A forget of a protected bucket leaves the buc
 data where they are, which is how a rollback detaches a whole store, so it passes. A forget of
 a resource attached to a protected bucket, such as its lifecycle rules or its policy, passes
 only where the same plan forgets that bucket too: for every protected name it names, an
-`aws_s3_bucket` whose `before.bucket` is that name. A forget of one setting on its own would
-leave it acting on a bucket that stays under the code, with nothing in the state to change it
-and the drift check reading `pass:`. So it is refused, and its line says `forget without its
-bucket`. A change that names a protected bucket and lists no actions is a plan the check cannot
-read, so it is refused.
+`aws_s3_bucket` whose `before.bucket` is that name, and no other managed `aws_s3_bucket` named
+for it. A forget of one setting on its own would leave it acting on a bucket that stays under
+the code, with nothing in the state to change it and the drift check reading `pass:`. So it is
+refused, and its line says `forget without its bucket`. A change that names a protected bucket
+and lists no actions is a plan the check cannot read, so it is refused.
 
 A roll forward brings a detached store back with an `import` block, which the plan shows as
 `importing` beside the change's actions. The bucket and each other setting
@@ -172,11 +172,11 @@ def _names(change: Mapping[str, Any]) -> set[str]:
 
 def _forgotten_buckets(changes: Sequence[Mapping[str, Any]]) -> set[Any]:
     """The buckets the plan forgets, each read from its `aws_s3_bucket`'s `before.bucket`, less
-    any bucket another `aws_s3_bucket` change names. An import that plans a forget is refused
-    on its own line, so it counts for nothing here."""
+    any bucket another managed `aws_s3_bucket` entry is named for. An import that plans a
+    forget is refused on its own line, so it counts for nothing here."""
     found, kept = set(), set()
     for change in changes:
-        if change.get("type") != "aws_s3_bucket":
+        if change.get("type") != "aws_s3_bucket" or change.get("mode", "managed") != "managed":
             continue
         detail = change.get("change") or {}
         before = detail.get("before")
@@ -188,8 +188,11 @@ def _forgotten_buckets(changes: Sequence[Mapping[str, Any]]) -> set[Any]:
             found.add(before.get("bucket"))
         else:
             # A bucket another entry keeps under the code is not detached, whatever a second
-            # entry of the same name plans.
-            kept |= _names(change)
+            # entry of the same name plans. Only the entry's own name counts, so another
+            # bucket whose policy names this one keeps nothing.
+            for side in (before, detail.get("after")):
+                if isinstance(side, Mapping):
+                    kept.add(side.get("bucket"))
     return found - kept
 
 

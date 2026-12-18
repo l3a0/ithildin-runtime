@@ -298,7 +298,24 @@ def test_a_refusal_names_the_lines_no_override_passes_first_and_the_rest_after(a
 
 def test_a_refusal_of_only_lines_no_override_passes_prints_no_rest() -> None:
     code, said = _run(_forget("aws_s3_bucket_policy"))
-    assert code == 1 and "Also refused" not in said
+    assert code == 1
+    assert said.splitlines()[1:] == [
+        "module.bucket.aws_s3_bucket_policy.this: forget without its bucket"
+    ]
+
+
+def test_a_whole_store_detach_beside_a_read_or_another_bucket_naming_it_passes() -> None:
+    # A data source's read, and another bucket whose policy names this one, keep nothing.
+    sides = {"before": {"bucket": SHADOW}, "after": {"bucket": SHADOW}}
+    read = _change("data.aws_s3_bucket.shadow", "aws_s3_bucket", ["read"], **sides)
+    read["mode"] = "data"
+    policy = {"bucket": "ithildin-logs", "policy": f"arn:aws:s3:::{SHADOW}"}
+    other = _change("aws_s3_bucket.logs", "aws_s3_bucket", ["no-op"], before=policy, after=policy)
+    detach = [_forget("aws_s3_bucket"), *(_forget(kind) for kind in SETTINGS)]
+    assert _run(*detach, read, other) == (
+        0,
+        "the plan changes no protected store and nothing attached to one\n",
+    )
 
 
 def test_a_forget_of_a_setting_beside_a_second_entry_of_its_bucket_kept_is_refused() -> None:
@@ -355,8 +372,9 @@ def test_the_runbook_names_each_line_never_overridden_under_its_rule_and_the_sto
     section = _runbook_section("Check a plan before an apply")
     rule = section.index("Two kinds of refused change are never overridden.")
     assert section.index("1. **A `delete` or a replace of one of six settings.**") > rule
-    assert "prints those lines first, and then the rest under a line of their own" in section
-    stop = "would delete, expire, overwrite or expose recorded data, weaken what keeps it from"
+    assert "Whether or not an override is given, it says that no override passes them" in section
+    assert "It then prints the rest under a line of their own." in section
+    stop = "3. Where any change does more than add or restore a protection of the store, stop"
     assert stop in section
     assert f"`{check.LONE_FORGET}`" in section
     for kind in check.NEVER_DELETED:
