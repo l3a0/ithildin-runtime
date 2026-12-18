@@ -2431,6 +2431,34 @@ A page titled `<component> reached its restart cap, and trading halts` says a co
 
 A page that says the halt could not be stored, that no run is named to halt, or that the cap could not be checked, means trading may go on. Pull the kill switch at once with the `ithildin switch pull --account <a>` the page names for each account of its environment, then read the unit as above.
 
+#### Bring back a supervisor whose heartbeat stopped
+
+A page titled `No supervisor instance's heartbeat is fresh` says no supervisor has stored a heartbeat for over a minute of the run. Slice 1 runs one supervisor, so until it is back nothing watches orders in doubt or writes the run's stop. The host's watchdog does not watch the supervisor, because the supervisor writes no heartbeat file under `/run/ithildin/beat/`. So a supervisor that hangs, or cannot write its beats, while its unit stays active is caught only by this page, and a start of an active unit does nothing. Which step brings it back depends on what its unit shows. On paper the steps on the VM are the owner's, because paper refuses a session to every other role.
+
+1. **Read its unit and its journal,** on the VM. The journal names its exit, or any heartbeat it could not write.
+
+   ```bash
+   sudo systemctl show ithildin-supervisor.service -p ActiveState -p NRestarts
+   sudo journalctl -u ithildin-supervisor.service --since yesterday --output short-iso
+   ```
+
+2. **Where it prints `ActiveState=active`, the supervisor hangs.** Kill its container. The unit's process ends on the kill, and the unit restarts the supervisor 15 seconds later.
+
+   ```bash
+   sudo docker kill --signal KILL ithildin-supervisor
+   ```
+
+   The restart spends one of the supervisor's 3 restarts in the session, and halts nothing while two things hold: its restart switch reads `on`, and `NRestarts` printed 2 or less. Step 7a of `scripts/units_check.py` shows this under real systemd in CI, freezing the supervisor with `docker pause`, starting its unit to no effect, and killing it. Where the switch is off, the restart is refused and the unit ends with 8. Where `NRestarts` printed 3, the restart reaches the unit's limit. Either way no supervisor runs, so the host's handler stores the run's halt, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says. The kill is still the step, because a halt stops trading safely, while a hung supervisor leaves the run with nothing watching it. Expect `ActiveState=active` and `NRestarts` one higher within a minute, and the page to stop. A supervisor that hangs again after its restart is no hang a kill fixes, so read its journal for the fault it meets.
+
+3. **Where it prints `ActiveState=failed` or `ActiveState=inactive`, the supervisor stopped.** Fix what the journal names, then clear the unit and start it.
+
+   ```bash
+   sudo systemctl reset-failed ithildin-supervisor.service
+   sudo systemctl start ithildin-supervisor.service
+   ```
+
+   A failed unit during a session reached its restart cap, so the run's halt is stored and its own page says so, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says. The start brings the watch back and clears no halt. [What each exit code means](#what-each-exit-code-means) says what each exit asks first. Where it prints `ActiveState=activating`, the unit is already restarting the supervisor, so read it again after 15 seconds.
+
 #### Turn a container's restarts off
 
 Each component has a restart switch, so an incident's evidence is not restarted away. While a component's switch is off, a running component keeps running, and a crash of it takes no restart. Turning the switch back on restarts nothing. [Automatic restarts: the switch that turns healing off](design.md#automatic-restarts-the-switch-that-turns-healing-off) gives the reasons.

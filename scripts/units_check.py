@@ -65,6 +65,11 @@ Then it checks, in order, and stops at the first that fails.
    it back trading with its count one higher.
 7. A supervised restart: the supervisor is crashed, its unit restarts it under
    its cap, and the store holds two start records of one boot.
+7a. A hung supervisor: its container is frozen with `docker pause`, and its unit stays
+    active. A `systemctl start` of the unit changes nothing. A `docker kill --signal KILL`
+    of the frozen container ends its unit's process, the unit restarts it under its cap,
+    it stores a new start record, and the handler counts the restart within its cap and
+    stores no halt.
 8. A worker whose settings are broken ends with 2, is not restarted, and its
    handler pages that it stays down. The forwarder reads that unit's alarm line
    from the journal through its mount and pages it, which the stand-in refuses,
@@ -1049,6 +1054,45 @@ def supervised_restart() -> None:
     say(f"7. the supervisor restarted under its cap, and its start records name one boot: {counts}")
 
 
+def paused(container: str) -> bool:
+    shown = sh("docker", "inspect", "--format", "{{.State.Paused}}", container, check=False)
+    return shown.stdout.strip() == "true"
+
+
+def a_hung_supervisor_comes_back_with_no_halt() -> None:
+    """The step `docs/what-a-person-runs.md` gives for a supervisor that hangs while its
+    unit stays active: a start does nothing, and a kill restarts it under its cap."""
+    unit, container = "ithildin-supervisor.service", "ithildin-supervisor"
+    wait("the supervisor to run", lambda: active(unit) and running(container), 90)
+    before = state(unit)["NRestarts"]
+    if not before.isdigit() or halt_of().exists():
+        raise CheckFailed(f"the supervisor's count or the run's halt was not clear: {before}")
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    starts = STORE / "runs" / "ci" / the_run() / "starts" / boot
+    known = len(list(starts.glob("*.json")))
+    # A hang: the container's processes stop, and its unit's process, `docker run`, waits on.
+    sh("docker", "pause", container)
+    time.sleep(5)
+    sh("systemctl", "start", unit)
+    time.sleep(5)
+    got = state(unit)
+    if got["ActiveState"] != "active" or got["NRestarts"] != before or not paused(container):
+        raise CheckFailed(f"a start of the hung supervisor's unit changed something: {got}")
+    said = len(handler_said())
+    sh("docker", "kill", "--signal", "KILL", container)
+    after = int(before) + 1
+    wait(
+        "the hung supervisor's restart",
+        lambda: state(unit)["NRestarts"] == str(after) and active(unit) and running(container),
+        90,
+    )
+    wait("its new start record", lambda: len(list(starts.glob("*.json"))) > known, 90)
+    counted(f"supervisor's instances ran {restarts(after)}, within its cap of 3", said)
+    if halt_of().exists() or cap_record("supervisor").exists():
+        raise CheckFailed("the kill of a hung supervisor under its cap halted the run")
+    say(f"7a. a start left the hung supervisor hung, and a kill restarted it with no halt: {after}")
+
+
 def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
     unit = "ithildin-cost@2.service"
     settings = RUN / "own" / "cost" / "settings.toml"
@@ -1237,6 +1281,7 @@ def main() -> int:
         lambda: cap_fails_the_unit(push),
         lambda: execution_halts_past_its_restarts(push),
         supervised_restart,
+        a_hung_supervisor_comes_back_with_no_halt,
         lambda: a_setting_stops_a_worker_and_pages(push),
         systemd_restarts_a_frozen_watchdog,
         each_timer_starts_its_own_service,

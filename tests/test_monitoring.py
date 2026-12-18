@@ -1852,6 +1852,42 @@ def test_a_stale_supervisor_heartbeat_pages_once_for_its_newest_beat(world: Worl
     assert alarm.row == SUPERVISOR_STALE.row and "supervisor@boot" in alarm.reason
 
 
+def test_a_stale_supervisor_page_says_what_to_run_for_a_hung_unit_and_a_stopped_one(
+    world: World,
+) -> None:
+    """#825: a start of an active unit does nothing, so the page names the kill for a hung one."""
+    made, _ = watch(world)
+    made.tick()
+    world.timer.move(61)
+    assert made.tick() == [Paged.SENT]
+    (alarm,) = world.channel.alarms
+    reason = " ".join(alarm.reason.split())
+    hung = (
+        "Where the unit shows active, the supervisor hangs and a start of it does nothing, so "
+        "kill its container with `sudo docker kill --signal KILL ithildin-supervisor`, which its "
+        "unit restarts. That halts nothing while its restart switch reads on and its unit has "
+        "restarted 2 times or fewer in the session, and otherwise the run halts."
+    )
+    stopped = (
+        "Where the unit shows failed or inactive, start it again with `sudo systemctl "
+        "reset-failed ithildin-supervisor.service` then `sudo systemctl start "
+        "ithildin-supervisor.service`."
+    )
+    assert hung in reason and stopped in reason
+    # The section the page names exists and gives the same commands.
+    doc = (Path(__file__).resolve().parent.parent / "docs" / "what-a-person-runs.md").read_text()
+    heading = "#### Bring back a supervisor whose heartbeat stopped\n"
+    named = "`Bring back a supervisor whose heartbeat stopped` in docs/what-a-person-runs.md"
+    assert named in reason
+    section = doc.split(heading, 1)[1].split("\n#### ", 1)[0]
+    for command in (
+        "sudo docker kill --signal KILL ithildin-supervisor",
+        "sudo systemctl reset-failed ithildin-supervisor.service",
+        "sudo systemctl start ithildin-supervisor.service",
+    ):
+        assert command in reason and command in section
+
+
 def test_no_supervisor_heartbeat_pages_once_and_none_after_the_runs_stop(world: World) -> None:
     made, _ = watch(world)
     made.tick()
