@@ -1876,7 +1876,13 @@ def test_a_stale_supervisor_reason_says_what_to_run_for_a_hung_unit_and_a_stoppe
         "again. `Bring back a supervisor whose heartbeat stopped` in docs/what-a-person-runs.md "
         "gives the steps"
     )
-    assert said in reason
+    # The whole reason, so an instruction added before or after the steps fails too.
+    head = (
+        f"no supervisor instance of {DEPLOYMENT} has beaten in the last 60 seconds of {RUN}: "
+        r"no heartbeat of it is stored since \d{4}-\d\d-\d\dT\d\d:\d\dZ\. So nothing watches "
+        "orders in doubt or writes the run's stop. "
+    )
+    assert re.fullmatch(head + re.escape(said), reason), reason
 
 
 def _hung_section() -> list[str]:
@@ -1923,6 +1929,16 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
     assert "ended with 3, whose alarm says nothing records the halt, stays stopped" in stopped
     assert "ended with 2, 4, 5 or 6 stores no halt through its cap" in stopped
     assert "Pull the kill switch, then fix what its row names" in stopped
+    assert (
+        "stays stopped for the rest of the session, because a start in this session judges the "
+        "run afresh and stores the run's stop" in stopped
+    )
+    assert "A unit that ended with 7 or 8, or reached its start limit, during a session" in stopped
+    assert (
+        "nobody has started the unit by hand without `systemctl reset-failed` since the "
+        "session's start" in hung
+    )
+    assert "Otherwise the restart is refused, and the host's handler stores the run's halt" in hung
 
 
 def test_the_hung_supervisor_sections_restart_delay_is_the_units() -> None:

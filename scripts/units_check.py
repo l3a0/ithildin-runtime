@@ -1070,7 +1070,9 @@ def a_hung_supervisor_comes_back_with_no_halt() -> None:
 
     It kills the frozen supervisor at each count from the one step 7 leaves up to the cap,
     the last at the count the runbook names as the highest that halts nothing. It shows a
-    restart and a start record, and not a fresh heartbeat."""
+    restart and a start record, and not a fresh heartbeat. A kill past the cap is step 13's,
+    which kills the supervisor with the same signal until its unit stays down and the
+    handler halts the run."""
     unit, container = "ithildin-supervisor.service", "ithildin-supervisor"
     wait("the supervisor to run", lambda: active(unit) and running(container), 90)
     before = state(unit)["NRestarts"]
@@ -1084,8 +1086,9 @@ def a_hung_supervisor_comes_back_with_no_halt() -> None:
         # A hang: the container's processes stop, and its unit's process, `docker run`,
         # waits on.
         sh("docker", "pause", container)
-        time.sleep(5)
+        wait("the supervisor's container to freeze", lambda: paused(container), 30)
         sh("systemctl", "start", unit)
+        # The window in which a start of the active unit would have to show an effect.
         time.sleep(5)
         got = state(unit)
         if (
