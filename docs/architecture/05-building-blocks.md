@@ -1661,7 +1661,7 @@ Slice 1's one VM runs two execution instances, and each instance divides the sha
 
 A fourth instance would bring the sum to 156, past the 150, so a layout past three changes these figures first. `tests/test_request_budget.py` holds each sum against `core.budget`'s figures.
 
-An instance refresh breaks these sums for its overlap. The new VM starts beside the old one, so both VMs run at once, and four execution processes each take the share sized for two. Their shares together are twice the two-instance row's, past the account's limit of 200 a minute, so a burst then can draw 429s. On live a refresh runs only outside sessions, as [When a refresh may run](07-deployment.md#when-a-refresh-may-run) says, so there the overlap meets a session only under the owner's override for an incident. On shadow it meets one at any time, and shadow's broker is simulated. On paper it meets one at any time too, so a 429 there is a price of refreshing during a session. A 429 on a submit leaves that order in doubt until a lookup settles it, a 429 on a cancel counts as no answer, and each one pages.
+An instance refresh breaks these sums for its overlap. The new VM starts beside the old one, so both VMs run at once, and four execution processes each take the share sized for two. Their shares together are twice the two-instance row's, past the account's limit of 200 a minute, so a burst then can draw 429s. The overlap can meet a session in every environment, as [When a refresh may run](07-deployment.md#when-a-refresh-may-run) says. Shadow's broker is simulated, so on paper and live a 429 is a price of refreshing during a session. A 429 on a submit leaves that order in doubt until a lookup settles it, a 429 on a cancel counts as no answer, and each one pages.
 
 The first sketch draws the split to scale, for three instances.
 
@@ -2043,7 +2043,7 @@ The stage does not hold V against the book's corrections or the entry it was rep
 
 #### The book comes from the journal
 
-The journal's entries, applied in order from the first, give the account's `Book`. The broker's positions, open orders and cash are read only in the places [The current book comes from the journal](06-runtime.md#the-current-book-comes-from-the-journal) lists. `Journal` lives in a package of its own, `ithildinruntime.journal`, which imports only `core`. Execution, monitoring, the supervisor and the `ithildin` tool are the only code that may import it. [The journal](08-crosscutting-concepts.md#the-journal) lists the six writers that append to the journal.
+The journal's entries, applied in order from the first, give the account's `Book`. The broker's positions, open orders and cash are read only in the places [The current book comes from the journal](06-runtime.md#the-current-book-comes-from-the-journal) lists. `Journal` lives in a package of its own, `ithildinruntime.journal`, which imports only `core`. Execution, monitoring, the supervisor and the `ithildin` tool are the only code that may import it. [The journal](08-crosscutting-concepts.md#the-journal) lists the writers that append to the journal.
 
 ##### What the book holds
 
@@ -2401,7 +2401,7 @@ An arrow means "may import". The diagram draws four rules.
 
 1. **No worker module imports another worker module.** The workers are data, alpha, risk, cost, portfolio, execution and monitoring. The code they share sits below them, in two packages, so no worker needs a sibling's code.
    1. `core`, which every module may import.
-   2. `journal`, which holds `Journal` and imports only `core`. Only execution, monitoring, the supervisor and the `ithildin` tool may import it, and [The journal](08-crosscutting-concepts.md#the-journal) lists the six writers that append to the journal. Execution's `Account` builds the `Journal` its order paths share, and monitoring's `ReportStage` one for each daily report, each from the `BlobStore` and the account it is handed. No code outside the four importers constructs one.
+   2. `journal`, which holds `Journal` and imports only `core`. Only execution, monitoring, the supervisor and the `ithildin` tool may import it, and [The journal](08-crosscutting-concepts.md#the-journal) lists the writers that append to the journal. Execution's `Account` builds the `Journal` its order paths share, and monitoring's `ReportStage` one for each daily report, each from the `BlobStore` and the account it is handed. No code outside the four importers constructs one.
 
    `adapters`, `execution.brokers` and `runtime.loop` import nothing from `ithildinruntime` but `core`.
 
