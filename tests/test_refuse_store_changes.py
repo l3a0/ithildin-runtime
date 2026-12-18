@@ -251,7 +251,11 @@ def test_an_import_of_the_bucket_that_plans_a_forget_does_not_carry_a_setting() 
 def test_an_import_of_a_setting_that_plans_a_forget_reads_as_an_import() -> None:
     kind = "aws_s3_bucket_policy"
     code, said = _run(_import(kind, SHADOW, ["forget"], after=None))
-    assert code == 1 and said.splitlines()[1:] == [f"module.bucket.{kind}.this: import/forget"]
+    assert code == 1 and said.splitlines()[1:] == [
+        check.NAMED,
+        f"module.bucket.{kind}.this: import/forget: plans an action the check cannot compare",
+        check.ASK,
+    ]
 
 
 def test_the_settings_never_deleted_are_six_of_the_eight() -> None:
@@ -291,7 +295,7 @@ def test_a_refusal_names_the_lines_no_override_passes_first_and_the_rest_after(a
     assert said.startswith("::error::") and "no override passes" in said
     assert said.splitlines()[1:] == [
         f"module.bucket.{kind}.this: delete",
-        "Also refused, which an override may pass once those are fixed:",
+        check.ALSO,
         f"module.bucket.{lifecycle}.this: update",
     ]
 
@@ -385,13 +389,12 @@ def _runbook_section(heading: str) -> str:
     return text[start : text.index("\n#### ", start + 1)]
 
 
-def test_the_runbook_names_each_line_never_overridden_and_sends_an_override_to_the_owner() -> None:
+def test_the_runbook_names_each_line_never_overridden() -> None:
     section = _runbook_section("Check a plan before an apply")
     rule = section.index("Two kinds of refused change are never overridden.")
     assert section.index("1. **A `delete` or a replace of one of six settings.**") > rule
     assert "Whether or not an override is given, it says that no override passes them" in section
     assert "It then prints the rest under a line of their own." in section
-    assert "Before any override on a protected store, ask the owner in chat." in section
     assert f"`{check.LONE_FORGET}`" in section
     for kind in check.NEVER_DELETED:
         assert f"`{kind}`" in section
@@ -766,3 +769,161 @@ def test_the_refused_changes_are_listed_sorted() -> None:
     }
     lines = check.refused(plan)
     assert lines == sorted(lines) and len(lines) == 2
+
+
+def _versioning(status: str) -> dict:
+    return {"bucket": SHADOW, "versioning_configuration": [{"status": status}]}
+
+
+SUSPEND = _change(
+    "module.bucket.aws_s3_bucket_versioning.this",
+    "aws_s3_bucket_versioning",
+    ["update"],
+    before=_versioning("Enabled"),
+    after=_versioning("Suspended"),
+)
+RESTORE = _change(
+    "module.bucket.aws_s3_bucket_versioning.this",
+    "aws_s3_bucket_versioning",
+    ["update"],
+    before=_versioning("Suspended"),
+    after=_versioning("Enabled"),
+)
+
+
+@pytest.mark.parametrize("argv", [[], ["--override", "pr 1"]])
+def test_a_change_that_narrows_a_protection_is_named_under_its_own_heading(argv) -> None:
+    tags = _change(
+        "module.bucket.aws_s3_bucket.this",
+        "aws_s3_bucket",
+        ["update"],
+        before={"bucket": SHADOW, "force_destroy": False, "tags": {}},
+        after={"bucket": SHADOW, "force_destroy": False, "tags": {"a": "1"}},
+    )
+    code, said = _run(SUSPEND, tags, argv=argv)
+    assert code == (0 if argv else 1)
+    assert said.splitlines()[1:] == [
+        check.NAMED,
+        "module.bucket.aws_s3_bucket_versioning.this: update: suspends versioning",
+        check.ASK,
+        check.UNNAMED,
+        "module.bucket.aws_s3_bucket.this: update",
+    ]
+
+
+def test_a_repair_under_an_override_names_nothing() -> None:
+    code, said = _run(RESTORE, argv=["--override", "pr 1"])
+    assert code == 0 and check.NAMED not in said
+    assert said.splitlines()[1:] == ["module.bucket.aws_s3_bucket_versioning.this: update"]
+
+
+def test_the_override_s_reason_changes_no_line() -> None:
+    # Row 8 of #816: a merged pull request naming the change does not make it pass.
+    plain = _run(SUSPEND, argv=["--override", "pr 1"])[1].splitlines()[1:]
+    named = _run(SUSPEND, argv=["--override", "pr 816 means this change"])[1].splitlines()[1:]
+    assert plain == named and check.NAMED in plain
+
+
+def test_a_line_no_override_passes_is_not_named_twice() -> None:
+    deleted = _change(
+        "module.bucket.aws_s3_bucket_policy.this",
+        "aws_s3_bucket_policy",
+        ["delete"],
+        before={"bucket": SHADOW, "policy": "{}"},
+        after=None,
+    )
+    code, said = _run(deleted, argv=["--override", "pr 1"])
+    assert code == 1 and check.NAMED not in said
+
+
+def test_the_runbook_states_the_test_naming_the_heading() -> None:
+    section = _runbook_section("Check a plan before an apply")
+    heading = check.NAMED.removesuffix(":")
+    assert f"`{heading}`" in section
+    assert "Before any override on a protected store, ask the owner in chat." not in section
+    # The ruling on #816 binds these words, so a reversed or deleted rule fails here.
+    for sentence in (
+        "An override passes a plan with no line under that heading, whatever the code, a pull "
+        "request or another step says.",
+        "A line there passes only on the owner's yes in chat, and only where the change removes "
+        "or narrows no protection of the store's data or its events compared with what AWS "
+        "holds now, or is a read grant to one of the platform's own roles.",
+        "Fix any other line in a pull request, and never override it.",
+    ):
+        assert sentence in section
+
+
+def test_a_line_the_check_does_not_compare_is_named_under_an_override() -> None:
+    change = _change(
+        "module.bucket.aws_s3_bucket.this",
+        "aws_s3_bucket",
+        ["update"],
+        before={"bucket": SHADOW, "acl": "private"},
+        after={"bucket": SHADOW, "acl": "public-read"},
+    )
+    code, said = _run(change, argv=["--override", "pr 1"])
+    assert code == 0
+    assert said.splitlines()[1:] == [
+        check.NAMED,
+        "module.bucket.aws_s3_bucket.this: update: changes what the check does not compare",
+        check.ASK,
+    ]
+
+
+def test_a_change_that_lists_no_actions_is_named_under_an_override() -> None:
+    change = {"address": "aws_s3_bucket.this", "type": "aws_s3_bucket"}
+    change["change"] = {"actions": [], "before": {"bucket": SHADOW}, "after": None}
+    code, said = _run(change, argv=["--override", "pr 1"])
+    assert code == 0
+    assert said.splitlines()[1:] == [
+        check.NAMED,
+        "aws_s3_bucket.this: no actions: lists no actions the check can read",
+        check.ASK,
+    ]
+
+
+def test_a_refusal_no_override_passes_still_names_what_narrows_a_protection() -> None:
+    deleted = _change(
+        "module.bucket.aws_s3_bucket_policy.this",
+        "aws_s3_bucket_policy",
+        ["delete"],
+        before={"bucket": SHADOW, "policy": "{}"},
+        after=None,
+    )
+    code, said = _run(deleted, SUSPEND, argv=["--override", "pr 1"])
+    assert code == 1
+    assert said.splitlines()[1:] == [
+        "module.bucket.aws_s3_bucket_policy.this: delete",
+        check.ALSO,
+        check.NAMED,
+        "module.bucket.aws_s3_bucket_versioning.this: update: suspends versioning",
+        check.ASK,
+    ]
+
+
+def test_an_import_that_weakens_what_aws_holds_is_named_by_the_check() -> None:
+    # Row 9 of #816: a forget detached the setting, someone weakened it by hand, and the roll
+    # forward's import brings it back with the code's value.
+    change = _change(
+        "module.bucket.aws_s3_bucket_versioning.this",
+        "aws_s3_bucket_versioning",
+        ["update"],
+        before=_versioning("Enabled"),
+        after=_versioning("Suspended"),
+        importing={"id": SHADOW},
+    )
+    code, said = _run(change, argv=["--override", "pr 1"])
+    assert code == 0
+    assert said.splitlines()[1:] == [
+        check.NAMED,
+        "module.bucket.aws_s3_bucket_versioning.this: import/update: suspends versioning",
+        check.ASK,
+    ]
+
+
+def test_the_printed_instruction_states_the_owner_s_whole_rule() -> None:
+    assert check.ASK == (
+        "Each line above passes only on the owner's yes in chat, and only where it removes or "
+        "narrows no protection or is a read grant to one of the platform's own roles, as "
+        'docs/what-a-person-runs.md\'s "Check a plan before an apply" says.'
+    )
