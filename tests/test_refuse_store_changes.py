@@ -391,7 +391,11 @@ def test_the_runbook_names_each_line_never_overridden_under_its_rule_and_the_sto
     assert section.index("1. **A `delete` or a replace of one of six settings.**") > rule
     assert "Whether or not an override is given, it says that no override passes them" in section
     assert "It then prints the rest under a line of their own." in section
-    stop = "3. Where any change does more than add or restore a protection of the store, and the"
+    assert "3. Stop with nothing applied, run `rm <root>/check.tfplan`, and override" in section
+    stop = (
+        "override nothing that changes a protected store's settings, unless the change only"
+        " adds a protection, or is the exact change another step of this page names"
+    )
     assert stop in section
     assert f"`{check.LONE_FORGET}`" in section
     for kind in check.NEVER_DELETED:

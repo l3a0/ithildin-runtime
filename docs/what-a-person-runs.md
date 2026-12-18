@@ -2018,7 +2018,7 @@ A bootstrap or a bucket is applied by hand, from the laptop. There, save the pla
 
 Two kinds of refused change are never overridden. The store check refuses them even with `--override`. Whether or not an override is given, it says that no override passes them, and prints those lines first. It then prints the rest under a line of their own. Read the rest too, because it can be their cause, such as the bucket's own `delete` where a rollback's `removed` block misses it. Stop with nothing applied, run `rm <root>/check.tfplan`, and fix the lines no override passes in a pull request.
 
-1. **A `delete` or a replace of one of six settings.** Either removes the setting rather than restoring an earlier value, and a replace whose create names another bucket leaves the store without it.
+1. **A `delete` or a replace of one of six settings.** Either takes the setting out of the code's reach rather than restoring an earlier value, and a replace whose create names another bucket leaves the store without it.
    - Versioning, `aws_s3_bucket_versioning`. S3 refuses to suspend versioning while Object Lock is on, so the delete fails, or leaves versioning on with nothing in the code to keep it so.
    - Object Lock, `aws_s3_bucket_object_lock_configuration`. Object Lock cannot be turned off once it is on, so the delete leaves it acting outside the code.
    - The public access block, `aws_s3_bucket_public_access_block`, and the ownership controls, `aws_s3_bucket_ownership_controls`. Deleting either opens the bucket to grants that let others read it.
@@ -2032,7 +2032,7 @@ Any other refusal of an apply of a bucket configuration that changes the bucket'
 
 1. Check that each refused line names an address that pull request changes. Where one does not, stop with nothing applied and run `rm <root>/check.tfplan`.
 2. Read each change in `tofu -chdir=<root> show check.tfplan`. The check cannot tell a sound change from one that weakens the store, so this read decides.
-3. Where any change does more than add or restore a protection of the store, and the merged pull request does not name that change, stop with nothing applied and run `rm <root>/check.tfplan`. [#816](https://github.com/l3a0/ithildin-runtime/issues/816) lists the changes known to weaken a store, and tracks the check naming each itself.
+3. Stop with nothing applied, run `rm <root>/check.tfplan`, and override nothing that changes a protected store's settings, unless the change only adds a protection, or is the exact change another step of this page names for that pull request. [#816](https://github.com/l3a0/ithildin-runtime/issues/816) lists the changes known to weaken a store, and tracks the check naming each itself.
 4. Otherwise, add `--override "<reason>"` to the store check in steps 3 and 4 of the apply steps above, naming the pull request, on one printable line with no `::` or `%`. It prints the refused changes beside the reason and exits 0.
 
 #### Roll a change to a protected store back and forward
@@ -2063,9 +2063,9 @@ The `import` blocks may stay. Once the import is applied, a plan that still hold
 
 The store check cannot tell a faulty setting from a sound one, and while a store or a setting is detached the drift check reads `pass:` and compares nothing of it. So the reads below check each setting from AWS by hand, with `<e>` as `shadow` or `paper`.
 
-**Table:** The read for each setting `infra/modules/bucket` attaches to a store, and what a sound store prints
+**Table:** The read for each setting `infra/modules/bucket` attaches to a store, and what each read should print
 
-| Setting | Resource | Read | A sound store prints |
+| Setting | Resource | Read | Expected read |
 | --- | --- | --- | --- |
 | Versioning | `aws_s3_bucket_versioning` | `aws s3api get-bucket-versioning --profile ithildin-<e> --region us-east-1 --bucket ithildin-runtime-<e>` | `"Status": "Enabled"` |
 | Object Lock | `aws_s3_bucket_object_lock_configuration` | `aws s3api get-object-lock-configuration --profile ithildin-<e> --region us-east-1 --bucket ithildin-runtime-<e>` | `"ObjectLockEnabled": "Enabled"` and no `Rule` |
