@@ -919,3 +919,11 @@ def test_an_import_that_weakens_what_aws_holds_is_named_by_the_check() -> None:
         "module.bucket.aws_s3_bucket_versioning.this: import/update: suspends versioning",
         check.ASK,
     ]
+
+
+def test_the_printed_instruction_states_the_owner_s_whole_rule() -> None:
+    assert check.ASK == (
+        "Each line above passes only on the owner's yes in chat, and only where it removes or "
+        "narrows no protection or is a read grant to one of the platform's own roles, as "
+        'docs/what-a-person-runs.md\'s "Check a plan before an apply" says.'
+    )

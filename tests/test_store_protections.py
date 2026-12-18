@@ -467,7 +467,8 @@ def test_a_lifecycle_rule_that_expires_sooner_is_named() -> None:
     assert check.narrowing(change) == "adds or changes a lifecycle rule that expires or moves data"
 
 
-# Rows 2, 6, 10 and 12: every change to the policy is named, with every statement that changed,
+# Rows 2, 6, 10 and 12: every change to the policy is named, with every statement that changed
+# and any change outside them,
 # because a policy's reach cannot be compared statement by statement without missing a way it
 # narrows a protection.
 
@@ -642,3 +643,24 @@ def test_a_change_to_the_bucket_s_own_policy_names_its_statements(before) -> Non
     )
     expected = ["Other"] if before else ["Other", *sorted(s["Sid"] for s in _statements())]
     assert check.narrowing(change) == _words(*expected)
+
+
+@pytest.mark.parametrize(("old", "new"), [(False, 0), (True, 1), (True, 1.0), ("true", True)])
+def test_a_value_python_counts_as_equal_is_named(old, new) -> None:
+    def deny(value):
+        return [{**_statements()[2], "Condition": {"Bool": {"aws:SecureTransport": value}}}]
+
+    found = check.narrowing(_policy_change(deny(new), deny(old)))
+    assert found == _words("RefuseSwitchDeletes")
+    outside = _document_change({**DOCUMENT, "Id": old}, {**DOCUMENT, "Id": new})
+    assert check.narrowing(outside) == OUTSIDE
+
+
+@pytest.mark.parametrize("after", ["[]", '"policy"', "1"])
+def test_a_policy_that_is_not_a_json_object_is_named_as_unreadable(after) -> None:
+    change = _change(
+        "aws_s3_bucket_policy",
+        _policy(_statements()),
+        {"bucket": "ithildin-runtime-shadow", "policy": after},
+    )
+    assert check.narrowing(change) == "holds a policy the check cannot read"

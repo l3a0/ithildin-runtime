@@ -19,10 +19,11 @@ A change the comparison cannot show harmless is named. That covers:
    create of a setting replaces whatever the bucket holds.
 3. A value the plan does not know yet.
 4. Within a type it compares, a change to any attribute it does not read, because the AWS
-   provider's `aws_s3_bucket` still carries settings such as `policy`, `versioning` and
+   provider's `aws_s3_bucket` still carries settings such as `versioning` and
    `lifecycle_rule` beside the resources that manage them. Tags are the one exception.
 5. Any change to the bucket's policy document, through `aws_s3_bucket_policy` or the bucket's
-   own `policy` attribute, listing every statement that changed, because a policy's reach
+   own `policy` attribute, listing every statement that changed and any change outside them,
+   such as its `Version`, because a policy's reach
    cannot be compared statement by statement without missing a way it narrows a protection.
 
 Naming a safe change costs a question to the owner, while passing a harmful one can lose data
@@ -220,7 +221,7 @@ def _policy_document(before: Any, after: Any) -> str | None:
     old, new = _document(before), _document(after)
     if old is None or new is None:
         return "holds a policy the check cannot read"
-    if old == new:
+    if _same(old, new):
         return None
     old_statements, new_statements = _statements(old), _statements(new)
     if old_statements is None or new_statements is None:
@@ -234,19 +235,29 @@ def _policy_document(before: Any, after: Any) -> str | None:
     now = {s["Sid"]: s for s in new_statements}
     if len(by_sid) != len(old_statements) or len(now) != len(new_statements):
         return "changes the policy, which holds two statements with one Sid"
-    changed = sorted(sid for sid in by_sid.keys() | now.keys() if by_sid.get(sid) != now.get(sid))
+    changed = sorted(
+        sid for sid in by_sid.keys() | now.keys() if not _same(by_sid.get(sid), now.get(sid))
+    )
     words = []
     if changed:
         words.append(f"changes the policy's statements {', '.join(changed)}")
-    if {k: v for k, v in old.items() if k != "Statement"} != {
-        k: v for k, v in new.items() if k != "Statement"
-    }:
+    if not _same(
+        {k: v for k, v in old.items() if k != "Statement"},
+        {k: v for k, v in new.items() if k != "Statement"},
+    ):
         words.append("changes the policy outside its statements, such as its Version")
     return "; ".join(words) or "changes the order of the policy's statements"
 
 
-# AWS allows only letters and digits in a Sid, so anything else is printed by no line, since a
-# line can carry a newline or a workflow command into a log.
+def _same(old: Any, new: Any) -> bool:
+    """Whether two parts of a policy hold the same JSON. Python's equality counts `true` the same
+    as `1` and `false` the same as `0`, which AWS reads as different values, so the check compares
+    the JSON text instead, with keys sorted."""
+    return json.dumps(old, sort_keys=True) == json.dumps(new, sort_keys=True)
+
+
+# The bucket module writes only letters and digits in a Sid, so anything else is printed by no
+# line, since a line can carry a newline or a workflow command into a log.
 _PRINTABLE_SID = re.compile(r"[A-Za-z0-9]+")
 
 
@@ -271,7 +282,8 @@ def _no_repeated_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 def _statements(document: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
     """A policy document's statements, or None where they cannot be read. A document with no
-    statements, such as the bucket's own empty `policy` attribute, holds none."""
+    statements, such as the bucket's own empty `policy` attribute or an `aws_s3_bucket_policy`
+    with no `Statement`, holds none."""
     statements = document.get("Statement", [])
     if isinstance(statements, Mapping):
         statements = [statements]
