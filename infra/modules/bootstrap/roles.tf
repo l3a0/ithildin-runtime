@@ -1263,6 +1263,23 @@ resource "aws_iam_role_policy" "vm" {
         ]
       },
       {
+        # A replacement VM's release, taken from the day's plan, is judged by the pin that
+        # stood when S3 stored the plan, which the pin step finds among the pin's versions.
+        Sid      = "ListThePinsVersions"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucketVersions"]
+        Resource = [local.bucket]
+        Condition = {
+          StringEquals = { "s3:prefix" = "release/pin.json" }
+        }
+      },
+      {
+        Sid      = "ReadThePinsEarlierVersions"
+        Effect   = "Allow"
+        Action   = ["s3:GetObjectVersion"]
+        Resource = ["${local.bucket}/release/pin.json"]
+      },
+      {
         # The host's failure handler, as root, halts a run when a component the order path
         # needs reaches its restart cap: it creates the component's cap record, then the
         # run's halt, each only where absent, as 07-deployment.md's "What reaching a

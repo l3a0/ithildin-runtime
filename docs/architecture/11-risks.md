@@ -57,7 +57,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [Where the VM's image comes from](07-deployment.md#where-the-vms-image-comes-from)
 - [Where the host's files come from](07-deployment.md#where-the-hosts-files-come-from)
 - [What each option costs](07-deployment.md#what-each-option-costs), for why the host's files ship in the release's image
-- [What shipping the host's files in the image must hold](07-deployment.md#what-shipping-the-hosts-files-in-the-image-must-hold), for the session a confinement floor halts
+- [What shipping the host's files in the image must hold](07-deployment.md#what-shipping-the-hosts-files-in-the-image-must-hold), for the replacement VM a deploy can leave refused
 - [When a session counts as open](07-deployment.md#when-a-session-counts-as-open)
 - [How often each kind of drill runs](07-deployment.md#how-often-each-kind-of-drill-runs)
 - [How long the bound is](07-deployment.md#how-long-the-bound-is)

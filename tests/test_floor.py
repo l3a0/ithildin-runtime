@@ -113,8 +113,12 @@ def test_the_comparison(number: int, offset: float | None, verdict: str) -> None
     assert provision.floor_verdict(number, _floor(), _written(offset)) == verdict
 
 
+# The day before the floor rose, when the plan's release was pinned.
+EARLY = RAISED - dt.timedelta(days=1)
+
+
 class Store:
-    """The two keys the pin step's judge reads, each with S3's time."""
+    """The keys the pin step's judge reads, each with S3's time, and the pin's versions."""
 
     def __init__(
         self,
@@ -124,8 +128,13 @@ class Store:
         plan: dt.datetime | None = None,
         rose: dt.datetime = RAISED,
         now: dt.datetime = NOW,
+        versions: list[tuple[str, dt.datetime]] | None = None,
     ) -> None:
         self.now = now
+        # The pin's earlier versions, and the one S3 holds now.
+        self.versions = [(DIGEST, EARLY)] if versions is None else list(versions)
+        if written is not None:
+            self.versions.append((pin, written))
         self.held: dict[str, tuple[bytes, dt.datetime]] = {}
         if written is not None:
             self.held["release/pin.json"] = (json.dumps({"digest": pin}).encode(), written)
@@ -142,6 +151,15 @@ class Store:
     def dated(self, bucket: str, key: str) -> tuple[bytes, dt.datetime] | None:
         self.read.append((bucket, key))
         return self.held.get(key)
+
+    def standing(self, bucket: str, key: str, at: dt.datetime) -> tuple[bytes, dt.datetime] | None:
+        assert key == "release/pin.json"
+        self.read.append((bucket, f"versions of {key}"))
+        earlier = [(t, d) for d, t in self.versions if t <= at]
+        if not earlier:
+            return None
+        stored, digest = max(earlier)
+        return json.dumps({"digest": digest}).encode(), stored
 
 
 @pytest.mark.parametrize(("number", "offset", "verdict"), [c for c in CASES if c.values[1]])
@@ -488,23 +506,37 @@ ON_ITS_DAY = NOW - dt.timedelta(hours=1)
 
 
 @pytest.mark.parametrize("pin", [OTHER, None], ids=["pin-moved", "no-pin"])
-def test_a_plan_whose_pin_moved_is_judged_by_when_s3_stored_the_plan(pin: str | None) -> None:
-    """The pin the plan came from was written before the plan, so the plan's time bounds it."""
-    pin_at = None if pin is None else MID + dt.timedelta(minutes=5)
-    # Stored before the floor rose: a replacement VM runs it and pages.
-    store = Store(pin or OTHER, pin_at, _record(), ON_ITS_DAY, rose=MID)
+def test_a_plan_whose_pin_moved_is_judged_by_the_pin_that_stood_when_s3_stored_it(
+    pin: str | None,
+) -> None:
+    """The plan's release is judged by when the pin it came from was written, never the plan."""
+    pin_at = None if pin is None else NOW - dt.timedelta(minutes=5)
+    # The floor rose before the session started on an older pin, and a deploy moved the pin
+    # mid-session, so a replacement VM runs the plan's release and pages.
+    store = Store(pin or OTHER, pin_at, _record(), ON_ITS_DAY)
     judge = provision.FloorJudge(MACHINE, store, DIGEST, PLAN)
     judge(_layer(2))
-    assert judge.below is not None and judge.below[1] == 2
-    # Stored after the floor rose, as a role inside a container can write it: refused.
-    earlier = ON_ITS_DAY - dt.timedelta(hours=1)
-    store = Store(pin or OTHER, pin_at, _record(), ON_ITS_DAY, rose=earlier)
-    judge = provision.FloorJudge(MACHINE, store, DIGEST, PLAN)
+    assert judge.below == (_floor(), 2)
+    # The pin that stood when S3 stored the plan was written after the floor rose: refused.
+    late = [(DIGEST, RAISED + dt.timedelta(hours=1))]
+    judge = provision.FloorJudge(
+        MACHINE, Store(pin or OTHER, pin_at, _record(), ON_ITS_DAY, versions=late), DIGEST, PLAN
+    )
     with pytest.raises(provision.LayerRefused) as refused:
         judge(_layer(2))
-    assert "the plan was stored after the confinement floor rose" in str(refused.value)
-    # At or above the floor, its time is never read.
+    assert "its pin was written after the confinement floor rose" in str(refused.value)
+    # The pin that stood named another release, as a plan a role inside a container wrote
+    # would show, or no pin stood at all: refused.
+    for versions in ([(OTHER, EARLY)], []):
+        store = Store(pin or OTHER, pin_at, _record(), ON_ITS_DAY, versions=versions)
+        judge = provision.FloorJudge(MACHINE, store, DIGEST, PLAN)
+        with pytest.raises(provision.LayerRefused) as refused:
+            judge(_layer(2))
+        assert "the pin that stood when the day's plan was stored" in str(refused.value)
+    # At or above the floor, neither the plan's time nor the pin's versions is read.
+    store.read.clear()
     judge(_layer(3))
+    assert [k for _, k in store.read if "plan.json" in k or k.startswith("versions")] == []
 
 
 def test_the_judge_dates_the_plan_resolve_read_even_once_the_day_has_turned() -> None:
@@ -545,13 +577,13 @@ def test_a_plan_stored_before_its_own_day_runs_nothing_below_the_floor() -> None
     assert "stored before its own day began" in str(refused.value)
     # 21:00 the evening before on the exchange's clock is 02:00 of the plan's day in UTC.
     evening = dt.datetime(2026, 12, 11, 2, 0, tzinfo=dt.UTC)
-    late_rise = ON_ITS_DAY + dt.timedelta(minutes=10)
+    moved = NOW - dt.timedelta(minutes=5)
     for stored, refuses in [
         (evening, True),
         (dt.datetime(2026, 12, 11, 4, 59, 59, tzinfo=dt.UTC), True),
         (dt.datetime(2026, 12, 11, 5, 0, tzinfo=dt.UTC), False),
     ]:
-        store = Store(OTHER, late, _record(), stored, rose=late_rise)
+        store = Store(OTHER, moved, _record(), stored)
         judge = provision.FloorJudge(MACHINE, store, DIGEST, PLAN)
         if refuses:
             with pytest.raises(provision.LayerRefused) as refused:
@@ -568,6 +600,7 @@ def test_a_plan_stored_before_its_own_day_runs_nothing_below_the_floor() -> None
     with pytest.raises(provision.LayerRefused) as refused:
         judge(_layer(2))
     assert "the day's plan is gone" in str(refused.value)
+    judge(_layer(3))
 
 
 def test_a_pin_that_moved_while_the_pin_step_read_it_refuses() -> None:
@@ -631,12 +664,52 @@ class Opener:
         self.objects = objects
         self.asked: list[tuple[str, str | None]] = []
         self.rewrite: tuple[str, tuple[bytes, str, str]] | None = None
+        # Each key's versions, newest first, as (version id, S3's time, bytes or None for a
+        # delete marker), listed `page` entries at a time.
+        self.versions: dict[str, list[tuple[str, str, bytes | None]]] = {}
+        self.page = 1000
 
     def __call__(self, request, timeout):  # type: ignore[no-untyped-def]
         parts = urllib.parse.urlsplit(request.full_url)
-        query = dict(urllib.parse.parse_qsl(parts.query))
+        query = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
         match = request.get_header("If-match")
         self.asked.append((parts.path, match))
+        if "versions" in query:
+            rows = [
+                (k, v)
+                for k in sorted(self.versions)
+                if k.startswith(query["prefix"])
+                for v in self.versions[k]
+            ]
+            if "key-marker" in query:
+                at = rows.index(
+                    next(
+                        r
+                        for r in rows
+                        if (r[0], r[1][0]) == (query["key-marker"], query["version-id-marker"])
+                    )
+                )
+                rows = rows[at + 1 :]
+            page, rest = rows[: self.page], rows[self.page :]
+            xml = "".join(
+                f"<{'Version' if b is not None else 'DeleteMarker'}><Key>{k}</Key>"
+                f"<VersionId>{v}</VersionId><LastModified>{t}</LastModified>"
+                f"</{'Version' if b is not None else 'DeleteMarker'}>"
+                for k, (v, t, b) in page
+            )
+            more = (
+                f"<IsTruncated>true</IsTruncated><NextKeyMarker>{page[-1][0]}</NextKeyMarker>"
+                f"<NextVersionIdMarker>{page[-1][1][0]}</NextVersionIdMarker>"
+                if rest
+                else "<IsTruncated>false</IsTruncated>"
+            )
+            return 200, f'<ListVersionsResult xmlns="x">{more}{xml}</ListVersionsResult>'.encode()
+        if "versionId" in query:
+            key = urllib.parse.unquote(parts.path[1:])
+            for v, _, b in self.versions.get(key, []):
+                if v == query["versionId"] and b is not None:
+                    return 200, b
+            return 404, b"<Error><Code>NoSuchVersion</Code></Error>"
         if query.get("list-type") == "2":
             prefix = query["prefix"]
             rows = "".join(
@@ -684,6 +757,38 @@ def test_a_key_rewritten_between_the_listing_and_the_read_is_read_again() -> Non
 
 def test_a_key_s3_does_not_hold_reads_as_none() -> None:
     assert _aws(Opener({})).dated(BUCKET, provision.FLOOR_KEY) is None
+
+
+def _pins(opener: Opener) -> None:
+    opener.versions = {
+        "release/pin.json": [
+            ("v3", "2026-12-11T15:00:00.000Z", b'{"digest": "three"}'),
+            ("v2", "2026-12-11T10:00:00.000Z", None),
+            ("v1", "2026-12-10T12:00:00.000Z", b'{"digest": "one"}'),
+        ],
+        "release/pin.json.old": [("x", "2026-12-11T14:00:00.000Z", b"old")],
+    }
+
+
+@pytest.mark.parametrize("page", [1000, 1], ids=["one-page", "a-page-each"])
+def test_the_pin_that_stood_is_the_newest_version_s3_stored_by_then(page: int) -> None:
+    opener = Opener({})
+    _pins(opener)
+    opener.page = page
+    aws = _aws(opener)
+    at = dt.datetime(2026, 12, 11, 9, 0, tzinfo=dt.UTC)
+    assert aws.standing(BUCKET, "release/pin.json", at) == (
+        b'{"digest": "one"}',
+        dt.datetime(2026, 12, 10, 12, 0, tzinfo=dt.UTC),
+    )
+    # A version stored at the very instant stood, and a later one did not.
+    at = dt.datetime(2026, 12, 11, 15, 0, tzinfo=dt.UTC)
+    assert aws.standing(BUCKET, "release/pin.json", at)[0] == b'{"digest": "three"}'
+    # Where a delete marker stood, or nothing yet, no pin stood.
+    at = dt.datetime(2026, 12, 11, 14, 0, tzinfo=dt.UTC)
+    assert aws.standing(BUCKET, "release/pin.json", at) is None
+    at = dt.datetime(2026, 12, 9, tzinfo=dt.UTC)
+    assert aws.standing(BUCKET, "release/pin.json", at) is None
 
 
 # -- the page of a session below the floor -------------------------------------------------

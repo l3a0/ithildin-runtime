@@ -1990,6 +1990,21 @@ def test_every_key_the_pin_check_reads_falls_under_the_vm_roles_read(tmp_path: P
         assert allowed("vm", "s3:GetObject", obj(key)), key
 
 
+def test_the_vm_role_lists_and_reads_the_pins_versions_and_no_other_key_s() -> None:
+    # A replacement VM's release, from the day's plan, is judged by the pin that stood when S3
+    # stored the plan, so the pin step lists the pin's versions and reads one by its version.
+    listing = _statement("vm", "ListThePinsVersions")
+    assert listing["Action"] == ["s3:ListBucketVersions"]
+    assert listing["Resource"] == ["arn:aws:s3:::ithildin-runtime-shadow"]
+    assert listing["Condition"] == {"StringEquals": {"s3:prefix": "release/pin.json"}}
+    reading = _statement("vm", "ReadThePinsEarlierVersions")
+    assert reading["Action"] == ["s3:GetObjectVersion"]
+    assert reading["Resource"] == ["arn:aws:s3:::ithildin-runtime-shadow/release/pin.json"]
+    assert allowed("vm", "s3:GetObjectVersion", obj("release/pin.json"))
+    for key in ("release/floor.json", "release/deploys/x.json", "runs/shadow/2026-12-11/plan.json"):
+        assert not allowed("vm", "s3:GetObjectVersion", obj(key)), key
+
+
 @pytest.mark.parametrize("role", EVERY_ROLE)
 def test_no_role_changes_the_environment_tag_once_a_resource_exists(role) -> None:
     refusal = _statement(role, "RefuseChangingTheEnvironmentTag")

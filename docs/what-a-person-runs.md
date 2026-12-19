@@ -4068,7 +4068,7 @@ Four signals send a person here.
 1. `scripts/confinement_floor.py check` refuses the digest a rollback would write, in route 2 of [Roll shadow back](#roll-shadow-back) or [Roll paper back](#roll-paper-back), other than a refusal saying the apply that writes the floor has not run, which waits for that apply instead.
 2. The page `ithildin-shadow-deploy-floor`, which says shadow's deploy refused a digest below the floor and left shadow's pin as it was.
 3. The page under the promotion's `below-floor` reason, which says paper has waited more than 96 hours for a release at or above the floor.
-4. A push titled `<e>: a session starts below the confinement floor`, or a session that ends with `release layer refused` and the words "the confinement floor rose", "stored before its own day began" or "the confinement floor cannot be judged". The first runs the session and repeats every 7 days while the pin stays below the floor. The second starts no container.
+4. A push titled `<e>: a session starts below the confinement floor`, or a session that ends with `release layer refused` and the words "the confinement floor rose", "stored before its own day began", "the pin that stood when the day's plan was stored" or "the confinement floor cannot be judged". The first runs the session and repeats every 7 days while the pin stays below the floor. The second starts no container.
 
 Each page names the floor's merge and when it rose. Then take these steps.
 

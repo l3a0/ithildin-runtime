@@ -27,6 +27,31 @@
     },
     {
       "Action": [
+        "s3:ListBucketVersions"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "s3:prefix": "release/pin.json"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper"
+      ],
+      "Sid": "ListThePinsVersions"
+    },
+    {
+      "Action": [
+        "s3:GetObjectVersion"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/release/pin.json"
+      ],
+      "Sid": "ReadThePinsEarlierVersions"
+    },
+    {
+      "Action": [
         "s3:PutObject"
       ],
       "Effect": "Allow",

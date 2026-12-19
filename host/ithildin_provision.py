@@ -537,6 +537,57 @@ class Aws:
                 raise Failed(f"s3 refused a read of {key} with {status} {_code(held)}")
         raise Failed(f"{key} was rewritten twice while it was read")
 
+    def standing(self, bucket: str, key: str, at: dt.datetime) -> tuple[bytes, dt.datetime] | None:
+        """The version of `key` that stood at `at`, by S3's listing of its versions, as its
+        bytes and when S3 stored it, or None where none stood, or a delete marker did."""
+        prefix = urllib.parse.quote(key, safe="-_.~")
+        base = f"https://{bucket}.s3.{self.region}.amazonaws.com/"
+        entries: list[tuple[dt.datetime, str, bool]] = []
+        markers = ""
+        while True:
+            status, body = self.call("s3", f"{base}?prefix={prefix}&versions={markers}")
+            if status != 200:
+                raise Failed(
+                    f"s3 refused a listing of {key}'s versions with {status} {_code(body)}"
+                )
+            try:
+                tree = ElementTree.fromstring(body)
+            except ElementTree.ParseError:
+                raise Failed(f"s3 answered a listing of {key}'s versions with no XML") from None
+            fields: dict[str, str] = {}
+            for element in tree:
+                name = _local(element.tag)
+                if name in ("Version", "DeleteMarker"):
+                    found = {_local(e.tag): (e.text or "") for e in element}
+                    if found.get("Key") != key:
+                        continue
+                    try:
+                        entries.append(
+                            (_instant(found["LastModified"]), found["VersionId"], name == "Version")
+                        )
+                    except (KeyError, ValueError):
+                        raise Failed(f"s3 listed a version of {key} with no time or id") from None
+                else:
+                    fields[name] = element.text or ""
+            if fields.get("IsTruncated") != "true":
+                break
+            after = urllib.parse.quote(fields.get("NextKeyMarker", ""), safe="-_.~")
+            version = urllib.parse.quote(fields.get("NextVersionIdMarker", ""), safe="-_.~")
+            markers = f"&key-marker={after}&version-id-marker={version}"
+        earlier = [e for e in entries if e[0] <= at]
+        if not earlier:
+            return None
+        stored, version, kept = max(earlier)
+        if not kept:
+            return None
+        path = urllib.parse.quote(key, safe="/-_.~")
+        status, held = self.call(
+            "s3", f"{base}{path}?versionId={urllib.parse.quote(version, safe='-_.~')}"
+        )
+        if status != 200:
+            raise Failed(f"s3 refused a read of a version of {key} with {status} {_code(held)}")
+        return held, stored
+
     def parameters(self, names: list[str]) -> dict[str, str]:
         """Each parameter's decrypted value, by name. A name Parameter Store lacks fails."""
         status, body = self.call(
@@ -1740,14 +1791,14 @@ class FloorJudge:
     It refuses the layer whole where the floor, or when the pin was written, cannot be read,
     and where the pin names a digest below the floor and was written since the floor rose.
     A release the day's plan names was taken from the pin at the session's start, so it is
-    judged by when that pin was written where the pin still names it. Where the pin names
-    another digest since, or is gone, the pin the plan came from was written before S3 stored
-    the plan, so the plan's own time judges it: below the floor, a plan stored before the
-    floor rose runs and pages, and one stored after is refused. A role inside a container may
-    write a plan, so a plan stored before its own day began on the exchange's clock is refused
-    below the floor too, since it came from no session's start. The price is that a session
-    that started below a floor which had already risen, and whose pin a deploy then moved,
-    refuses a replacement VM, which halts the session rather than run a release nothing dates.
+    judged by when that pin was written. Where the pin still names it, that is the pin S3
+    holds. Where the pin names another digest since, or is gone, it is the version of the pin
+    that stood when S3 stored the plan, read from the bucket's versions, and a plan whose
+    standing pin named another digest is refused below the floor, since a role inside a
+    container may write a plan. So is a plan stored before its own day began on the exchange's
+    clock, since no session's start wrote it. The price is that a deploy which moves the pin
+    between a session's pin step and its plan's store refuses a replacement VM below the floor
+    later that session, which halts the session.
     """
 
     def __init__(self, machine: Machine, aws: Aws, digest: str, source: str) -> None:
@@ -1770,6 +1821,14 @@ class FloorJudge:
         if self.day is not None:
             return None
         raise Failed("the pin moved while the pin step read it, so the next start reads it again")
+
+    def standing(self, stored: dt.datetime) -> dt.datetime | None:
+        """When S3 stored the pin that stood when it stored the day's plan, where that pin
+        names this release, or None where it named another or none stood."""
+        held = self.aws.standing(self.machine.bucket, "release/pin.json", stored)
+        if held is None or _digest_in(held[0], "release/pin.json", "digest") != self.digest:
+            return None
+        return held[1]
 
     def planned(self) -> tuple[dt.datetime, dt.datetime]:
         """When S3 stored the plan `resolve` read, and when its own day began on the exchange's
@@ -1798,7 +1857,8 @@ class FloorJudge:
         if self.day is not None and written is None and verdict == "below":
             try:
                 stored, start = self.planned()
-            except Failed as error:
+                pinned = self.standing(stored) if stored >= start else None
+            except (Failed, ValueError) as error:
                 raise _layer_says(
                     f"the confinement floor cannot be judged: {error.args[0]}",
                     digest,
@@ -1811,14 +1871,14 @@ class FloorJudge:
                     digest,
                     floor_words(digest, number, floor),
                 )
-            verdict = floor_verdict(number, floor, stored)
-            if verdict == "below":
+            if pinned is None:
                 raise _layer_says(
-                    "the pin no longer names the day's plan's release, and the plan was stored "
-                    "after the confinement floor rose, and names a digest below it",
+                    "the pin that stood when the day's plan was stored names another release, or "
+                    "none stood, and the plan names a digest below the confinement floor",
                     digest,
                     floor_words(digest, number, floor),
                 )
+            verdict = floor_verdict(number, floor, pinned)
         if verdict == "below":
             raise _layer_says(
                 "its pin was written after the confinement floor rose, and names a digest below it",
