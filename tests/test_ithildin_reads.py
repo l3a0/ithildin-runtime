@@ -899,6 +899,28 @@ def test_the_hung_supervisor_runbook_names_the_cap_line_halt_explain_prints() ->
     assert named.replace("<component>", "supervisor") == unread
 
 
+def test_the_restart_cap_drill_names_both_cap_lines_halt_explain_prints() -> None:
+    """#731: step 4 of the restart cap's drill reads the cap, or an unread record, from these."""
+    doc = (Path(__file__).resolve().parent.parent / "docs" / "what-a-person-runs.md").read_text()
+    drill = doc.split("#### Drill a restart cap on shadow\n", 1)[1].split("\n#### ", 1)[0]
+    (unread,) = re.findall(
+        r"prints that its `(restart cap record supervisor\.json [^`]+)`, "
+        r"update the checkout and run it again\. The step holds only once the cap's line prints",
+        drill,
+    )
+    store, _ = base()
+    put(store, run_halt_key("shadow", RUN), encode(RunHalt(1, "shadow", RUN, "a fault", NOW)))
+    record = CapReached(1, "shadow", RUN, "supervisor", 1, 3, 0, 1, "it ended with status 7", NOW)
+    put(store, run_cap_key("shadow", RUN, "supervisor"), encode(record))
+    _, out, _ = run(store, "halt", "explain", "--account", NAME)
+    halt = next(i for i, line in enumerate(out) if run_halt_key("shadow", RUN) in line)
+    # The cap's line comes right after the run's halt, as the step says.
+    assert out[halt + 1].startswith(f"{NAME} run {RUN} restart cap: supervisor ran 1 restarts")
+    put(store, run_cap_key("shadow", RUN, "supervisor"), b"not a record")
+    _, out, _ = run(store, "halt", "explain", "--account", NAME)
+    assert any(f"{NAME} run {RUN}'s {unread}: " in line for line in out), out
+
+
 @pytest.mark.parametrize("key", [release_key, caps_key])
 def test_a_release_test_read_the_store_does_not_answer_ends_with_3(key) -> None:
     store, journal = base()
