@@ -72,11 +72,10 @@ removes or narrows no protection of the store's data or its events. `store_prote
 that comparison, and the check prints each change that fails it under `NAMED`, with what it
 removes or narrows, and the rest under `UNNAMED`. A named line does not change the exit code,
 since a flag recording the owner's yes would add nothing a person could not type. The heading
-is what a person reads. A named line passes only on the owner's yes in chat, where it removes
-or narrows no protection, where it is a read grant to one of the platform's own roles, or where
-an entry of docs/design.md's Decisions records the owner's own ruling of it with a link, names
-every statement it lists, changed as it says, and it names no other change. Any other is fixed
-in a pull request, as docs/what-a-person-runs.md's "Check a plan before an apply" says.
+is what a person reads. A named line passes only on the owner's yes in chat, and only in one of
+the three cases docs/what-a-person-runs.md's "Check a plan before an apply" lists. `ASK` points
+there rather than restating the cases, so the runbook is the one place that states them. Any
+other named line is fixed in a pull request.
 A retired store's bucket keeps its Object Lock, so leaving `PROTECTED` does not free it from
 this check. Its bucket and every setting leave OpenTofu's state together instead, either by
 `removed` blocks, which this check passes as a forget, or by `tofu state rm`, which makes no
@@ -162,11 +161,9 @@ LONE_FORGET = "forget without its bucket"
 NAMED = "Removes or narrows a protection, or the check cannot show it does not:"
 UNNAMED = "Removes or narrows no protection:"
 ASK = (
-    "Each line above passes only on the owner's yes in chat, and only where it removes or "
-    "narrows no protection, where it is a read grant to one of the platform's own roles, or "
-    "where an entry of docs/design.md's Decisions records the owner's own ruling of it with a "
-    "link, names every statement it lists, changed as it says, and it names no other change, as "
-    'docs/what-a-person-runs.md\'s "Check a plan before an apply" says.'
+    "Each line above passes only on the owner's yes in chat, and only in one of the three "
+    'cases docs/what-a-person-runs.md\'s "Check a plan before an apply" lists. Read them there '
+    "before asking."
 )
 
 # The line over what else a plan holds beside a line no override passes. Those lines are read

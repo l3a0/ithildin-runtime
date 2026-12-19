@@ -1131,11 +1131,10 @@ def test_an_import_that_weakens_what_aws_holds_is_named_by_the_check() -> None:
     ]
 
 
-def test_the_printed_instruction_states_the_owner_s_whole_rule() -> None:
+def test_the_printed_instruction_points_to_the_runbook_s_three_cases() -> None:
+    # The runbook states the cases once, and the printed line only points there.
     assert check.ASK == (
-        "Each line above passes only on the owner's yes in chat, and only where it removes or "
-        "narrows no protection, where it is a read grant to one of the platform's own roles, or "
-        "where an entry of docs/design.md's Decisions records the owner's own ruling of it with a "
-        "link, names every statement it lists, changed as it says, and it names no other change, as "
-        'docs/what-a-person-runs.md\'s "Check a plan before an apply" says.'
+        "Each line above passes only on the owner's yes in chat, and only in one of the three "
+        'cases docs/what-a-person-runs.md\'s "Check a plan before an apply" lists. Read them there '
+        "before asking."
     )
