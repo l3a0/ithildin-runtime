@@ -94,6 +94,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [Where these steps run](../what-a-person-runs.md#where-these-steps-run)
 - [A policy put in place during one of paper's sessions](../what-a-person-runs.md#a-policy-put-in-place-during-one-of-papers-sessions)
 - [Drill the dead-man check on shadow](../what-a-person-runs.md#drill-the-dead-man-check-on-shadow)
+- [Stop a release the floor keeps from a pin back](../what-a-person-runs.md#stop-a-release-the-floor-keeps-from-a-pin-back)
 
 ## Prices in halts-and-drills.md
 

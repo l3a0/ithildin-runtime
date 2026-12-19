@@ -125,6 +125,7 @@ from .deployment import (
     stop_calendar,
     timer_calendar,
 )
+from .floor import CONFINEMENT_FLOOR
 
 __all__ = [
     "ALARM_TIMEOUT",
@@ -1686,8 +1687,11 @@ def release_files() -> dict[str, str]:
     """The release's layer, one set for every environment, by its path in the layer."""
     files: dict[str, str] = {
         "layer.toml": (
-            "# The format of this release's layer, which the VM's reader checks first.\n"
+            "# The format of this release's layer, which the VM's reader checks first, and the\n"
+            "# confinement floor it was built at, from runtime/floor.py, which the pin step\n"
+            "# compares with the environment's floor.\n"
             f"version = {LAYER_VERSION}\n"
+            f"floor = {CONFINEMENT_FLOOR}\n"
         ),
         "caps.toml": _release_caps(),
         "ithildin_release.py": Path(__file__).with_name("ithildin_release.py").read_text(),

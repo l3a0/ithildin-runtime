@@ -34,6 +34,27 @@
     },
     {
       "Action": [
+        "s3:ListBucket"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow"
+      ],
+      "Sid": "ListTheBucket"
+    },
+    {
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/release/floor.json"
+      ],
+      "Sid": "ReadAndWriteTheConfinementFloor"
+    },
+    {
+      "Action": [
         "sqs:CreateQueue",
         "sqs:SetQueueAttributes",
         "sqs:GetQueueAttributes",

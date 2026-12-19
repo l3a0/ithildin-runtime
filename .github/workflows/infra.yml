@@ -4,7 +4,7 @@
 # no AWS credential, and the `infra` job that the ruleset on main requires. They run
 # whether or not the pull request changes infra/, because a required check that no
 # workflow starts blocks the merge. On a push to main that changes infra/, host/,
-# .ubuntu-version or this file, or a manual dispatch from main: plan and apply infra/test in the `test` GitHub
+# runtime/floor.py, .ubuntu-version or this file, or a manual dispatch from main: plan and apply infra/test in the `test` GitHub
 # environment, with the apply role infra/test/bootstrap creates, infra/shadow in the
 # `shadow` GitHub environment, with the apply role infra/shadow/bootstrap creates, and
 # infra/paper in the `paper` GitHub environment, with the apply role infra/paper/bootstrap
@@ -35,6 +35,9 @@ on:
       # The host's files and the VM's Ubuntu release reach a VM only through its
       # launch template, which infra/shadow and infra/paper/vm write.
       - "host/**"
+      # The confinement floor's number, which the shadow and paper jobs write to each bucket's
+      # release/floor.json, so a fix's merge raises the floor before its deploy writes a pin.
+      - "src/ithildinruntime/runtime/floor.py"
       - ".ubuntu-version"
       - ".github/workflows/infra.yml"
   pull_request:
@@ -208,7 +211,8 @@ jobs:
               exit 1
             }
             # The paths of on.push.paths above, so a merge that starts no run passes here.
-            if ! git diff --quiet "$COMMIT" "$head" -- infra host .ubuntu-version \
+            if ! git diff --quiet "$COMMIT" "$head" -- infra host \
+              src/ithildinruntime/runtime/floor.py .ubuntu-version \
               .github/workflows/infra.yml ':(exclude,glob)infra/**/*.md'; then
               echo "::error::main's head changed infrastructure since this run's commit, so it applies nothing to test. A newer push's run, where one started, applies it. Where that job failed, re-run it in the newest push's run that started an Infra run, and where no such run is newer than this one, or that re-run refuses too, dispatch one with gh workflow run infra.yml --ref main -f paper_vm=false, leaving out -f paper_vm=false where paper's VM job failed in that run too."
               exit 1
@@ -325,7 +329,8 @@ jobs:
               exit 1
             }
             # The paths of on.push.paths above, so a merge that starts no run passes here.
-            if ! git diff --quiet "$COMMIT" "$head" -- infra host .ubuntu-version \
+            if ! git diff --quiet "$COMMIT" "$head" -- infra host \
+              src/ithildinruntime/runtime/floor.py .ubuntu-version \
               .github/workflows/infra.yml ':(exclude,glob)infra/**/*.md'; then
               echo "::error::main's head changed infrastructure since this run's commit, so it applies nothing to shadow. A newer push's run, where one started, applies it. Where that job failed, re-run it in the newest push's run that started an Infra run, and where no such run is newer than this one, or that re-run refuses too, dispatch one with gh workflow run infra.yml --ref main -f paper_vm=false, leaving out -f paper_vm=false where paper's VM job failed in that run too."
               exit 1
@@ -350,6 +355,14 @@ jobs:
           printf 'bucket = "%s"\n' "$TF_STATE_BUCKET_SHADOW" > "$RUNNER_TEMP/shadow.tfbackend"
           tofu -chdir=infra/shadow init -input=false -lockfile=readonly \
             -backend-config="$RUNNER_TEMP/shadow.tfbackend"
+
+      # The confinement floor: the number runtime/floor.py holds and the merge that raised it
+      # to that number, written to the bucket only where it holds another, so S3's time on it
+      # says when the floor rose. The apply role writes no pin, and the bucket refuses this key
+      # every pin writer. docs/architecture/07-deployment.md's fifth rule of shipping the
+      # host's files in the image says what the floor holds back.
+      - name: Write the confinement floor
+        run: python3 scripts/confinement_floor.py write --bucket ithildin-runtime-shadow
 
       # The VM fetches the host's files from GitHub at this commit, and checks each against
       # the SHA-256 the apply reads from this checkout, which holds the same files. Only the
@@ -529,6 +542,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The whole history, so the job finds the merge that raised the confinement floor.
+          fetch-depth: 0
 
       - name: Refuse an empty secret
         env:
@@ -566,14 +581,16 @@ jobs:
             exit 1
           fi
           if [ "$head" != "$COMMIT" ]; then
-            # A shallow fetch of the head alone: the diff needs only its tree, and no later
-            # step of this job reads history.
+            # A shallow fetch of the head alone: the diff needs only its tree. It marks only
+            # the head as shallow, so the later step that reads this commit's history finds
+            # it whole.
             git fetch --quiet --depth=1 origin "$head" || {
               echo "::error::main's head could not be fetched, so this run applies nothing to paper. Re-run it once GitHub answers."
               exit 1
             }
             # The paths of on.push.paths above, so a merge that starts no run passes here.
-            if ! git diff --quiet "$COMMIT" "$head" -- infra host .ubuntu-version \
+            if ! git diff --quiet "$COMMIT" "$head" -- infra host \
+              src/ithildinruntime/runtime/floor.py .ubuntu-version \
               .github/workflows/infra.yml ':(exclude,glob)infra/**/*.md'; then
               echo "::error::main's head changed infrastructure since this run's commit, so it applies nothing to paper. A newer push's run, where one started, applies it. Where that job failed, re-run it in the newest push's run that started an Infra run, and where no such run is newer than this one, or that re-run refuses too, dispatch one with gh workflow run infra.yml --ref main -f paper_vm=false, leaving out -f paper_vm=false where paper's VM job failed in that run too."
               exit 1
@@ -598,6 +615,14 @@ jobs:
           printf 'bucket = "%s"\n' "$TF_STATE_BUCKET_PAPER" > "$RUNNER_TEMP/paper.tfbackend"
           tofu -chdir=infra/paper init -input=false -lockfile=readonly \
             -backend-config="$RUNNER_TEMP/paper.tfbackend"
+
+      # The confinement floor: the number runtime/floor.py holds and the merge that raised it
+      # to that number, written to the bucket only where it holds another, so S3's time on it
+      # says when the floor rose. The apply role writes no pin, and the bucket refuses this key
+      # every pin writer. docs/architecture/07-deployment.md's fifth rule of shipping the
+      # host's files in the image says what the floor holds back.
+      - name: Write the confinement floor
+        run: python3 scripts/confinement_floor.py write --bucket ithildin-runtime-paper
 
       - name: Plan
         env:

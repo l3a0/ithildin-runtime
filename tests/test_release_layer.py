@@ -27,6 +27,7 @@ import pytest
 
 from ithildinruntime.runtime import deployment, drill, execution_worker, settings, units
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
+from ithildinruntime.runtime.floor import CONFINEMENT_FLOOR
 
 ROOT = Path(__file__).resolve().parent.parent
 DIGEST = "sha256:" + "a" * 64
@@ -72,7 +73,10 @@ def test_only_ci_runs_the_release_layer_so_shadow_and_paper_keep_every_file() ->
 def test_the_layer_holds_its_versions_list_and_the_pin_step_reads_the_same_list() -> None:
     files = units.release_files()
     assert tuple(files) == units.LAYERS[units.LAYER_VERSION]
-    assert tomllib.loads(files["layer.toml"]) == {"version": units.LAYER_VERSION}
+    assert tomllib.loads(files["layer.toml"]) == {
+        "version": units.LAYER_VERSION,
+        "floor": CONFINEMENT_FLOOR,
+    }
     assert dict(provision.LAYERS) == dict(units.LAYERS)
     assert provision.LAYER == units.LAYER
     assert str(provision.RELEASE_UNITS) == units.RELEASE_UNITS
@@ -749,7 +753,8 @@ def test_the_pin_step_installs_the_layer_before_it_writes_the_pin(
     order: list[str] = []
     monkeypatch.setattr(provision, "checked", lambda *_: (DIGEST, "the pin", "deploy"))
 
-    def install(image, digest, counts, runner):  # type: ignore[no-untyped-def]
+    def install(image, digest, counts, runner, judge=None):  # type: ignore[no-untyped-def]
+        assert isinstance(judge, provision.FloorJudge)
         order.append(image)
         if digest == OTHER:
             raise provision.LayerRefused("refused")
@@ -800,14 +805,16 @@ def test_the_launch_hook_reads_the_layer_before_it_completes(
     monkeypatch.setattr(provision, "checked", lambda *_: (DIGEST, "the pin", "deploy"))
     monkeypatch.setattr(provision, "vm_counts", _vm_counts)
 
-    def install(image, digest, counts, runner, installs=True):  # type: ignore[no-untyped-def]
+    def install(image, digest, counts, runner, installs=True, judge=None):  # type: ignore[no-untyped-def]
+        # The hook judges the floor where it reads the layer, as the pin step does.
+        assert isinstance(judge, provision.FloorJudge)
         read.append(installs)
 
     monkeypatch.setattr(provision, "install_layer", install)
     assert provision.main(["hook"]) == 0
     assert read == [False] and hook.results == ["CONTINUE"]
 
-    def refuse(image, digest, counts, runner, installs=True):  # type: ignore[no-untyped-def]
+    def refuse(image, digest, counts, runner, installs=True, judge=None):  # type: ignore[no-untyped-def]
         raise provision.LayerRefused(f"release layer refused: {digest}: why")
 
     monkeypatch.setattr(provision, "install_layer", refuse)

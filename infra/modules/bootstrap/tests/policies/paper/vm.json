@@ -17,6 +17,7 @@
       "Effect": "Allow",
       "Resource": [
         "arn:aws:s3:::ithildin-runtime-paper/release/pin.json",
+        "arn:aws:s3:::ithildin-runtime-paper/release/floor.json",
         "arn:aws:s3:::ithildin-runtime-paper/release/deploys/*",
         "arn:aws:s3:::ithildin-runtime-paper/release/promotions/*",
         "arn:aws:s3:::ithildin-runtime-paper/release/blocked/*",

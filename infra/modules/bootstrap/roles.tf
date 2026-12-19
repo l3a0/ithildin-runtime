@@ -631,7 +631,8 @@ resource "aws_iam_role" "apply" {
 
 # It carries the plan credential's limits, as test's does: no ReadOnlyAccess and no
 # ssm:Get*, with every read listed. On the environment's bucket, whose settings and objects
-# are the owner's and the runtime's, it holds no grant. It creates, reads and changes the
+# are the owner's and the runtime's, it lists the keys and reads and writes the confinement
+# floor alone. It creates, reads and changes the
 # session-ready check, and, where apply_changes_vm is set, the VM's group, its network, its
 # launch template and its refresh, through aws_iam_policy.apply_vm below, each named by the
 # environment's own names, or tagged at creation with its tag where EC2 gives the name only
@@ -667,6 +668,16 @@ resource "aws_iam_role_policy" "apply" {
         Effect   = "Allow"
         Action   = ["s3:DeleteObject"]
         Resource = ["arn:aws:s3:::${var.state_bucket}/${local.environment}/terraform.tfstate.tflock"]
+      },
+      # The confinement floor, which infra.yml writes on a merge to main where it changed. The
+      # list lets a read of a floor not yet written answer 404 rather than 403, at the price
+      # that the role can list the name of every key in the bucket.
+      local.list_the_bucket,
+      {
+        Sid      = "ReadAndWriteTheConfinementFloor"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:PutObject"]
+        Resource = ["${local.bucket}/release/floor.json"]
       },
       {
         Sid    = "ManageThe${local.titled}Queues"
@@ -1158,7 +1169,8 @@ resource "aws_iam_role" "deploy" {
 }
 
 # Environment rule 5: put the pin, create a deploy record, read its own deploy records, which
-# a re-run reads back, and read the block records.
+# a re-run reads back, read the block records and the confinement floor, and report a refusal
+# by the floor.
 resource "aws_iam_role_policy" "deploy" {
   count = var.deploy_workflow == null ? 0 : 1
 
@@ -1179,13 +1191,22 @@ resource "aws_iam_role_policy" "deploy" {
         ]
       },
       {
-        Sid    = "ReadDeployAndBlockRecords"
+        Sid    = "ReadDeployAndBlockRecordsAndTheFloor"
         Effect = "Allow"
         Action = ["s3:GetObject"]
         Resource = [
           "${local.bucket}/release/deploys/*",
           "${local.bucket}/release/blocked/*",
+          "${local.bucket}/release/floor.json",
         ]
+      },
+      {
+        # A refusal by the confinement floor reports to deploy.tf's alarm, which pages.
+        Sid       = "ReportAFloorRefusal"
+        Effect    = "Allow"
+        Action    = ["cloudwatch:PutMetricData"]
+        Resource  = ["*"]
+        Condition = { StringEquals = { "cloudwatch:namespace" = local.deploy_namespace } }
       },
       local.refuse_passing,
       local.refuse_vm_changes,
@@ -1228,12 +1249,14 @@ resource "aws_iam_role_policy" "vm" {
       local.list_the_bucket,
       {
         # The pin check: the pin, the records that admit a digest, the block records that
-        # refuse one, and the day's plan, whose release a VM that boots mid-session runs.
+        # refuse one, the confinement floor that bounds it, and the day's plan, whose release
+        # a VM that boots mid-session runs.
         Sid    = "ReadThePinItsRecordsAndEachRunsPlan"
         Effect = "Allow"
         Action = ["s3:GetObject"]
         Resource = [
           "${local.bucket}/release/pin.json",
+          "${local.bucket}/release/floor.json",
           "${local.bucket}/release/deploys/*",
           "${local.bucket}/release/promotions/*",
           "${local.bucket}/release/blocked/*",
@@ -1510,6 +1533,7 @@ locals {
     { for d in aws_iam_role.deploy : "deploy" => { role = d.name, policy = aws_iam_role_policy.deploy[0].name } },
     { for r in aws_iam_role.promotion : "promotion" => { role = r.name, policy = aws_iam_role_policy.promotion[0].name } },
     { for r in aws_iam_role.promotion_route : "promotion-route" => { role = r.name, policy = aws_iam_role_policy.promotion_route[0].name } },
+    { for r in aws_iam_role.deploy_floor_route : "deploy-floor-route" => { role = r.name, policy = aws_iam_role_policy.deploy_floor_route[0].name } },
     { for c in local.components : c => { role = aws_iam_role.process[c].name, policy = aws_iam_role_policy.process[c].name } },
   )
 }

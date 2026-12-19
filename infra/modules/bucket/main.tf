@@ -88,6 +88,7 @@ locals {
     off      = var.off_switch_clearer_arns
     caps     = var.caps_writer_arns
     pause    = var.promotion_pause_writer_arns
+    floor    = var.floor_writer_arns
     settings = var.settings_principal_arns
   }
   all_but_condition = {
@@ -240,6 +241,16 @@ locals {
         Action    = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
         Resource  = ["${local.bucket_arn}/release/promotion-pause.json"]
       }, local.all_but_condition.pause),
+      merge({
+        # The confinement floor bounds which digest a pin may name, so a principal that writes
+        # a pin and the floor could lower the floor and pin back past it. It sits outside the
+        # create-only prefixes because a later fix raises it, and a revert lowers it.
+        Sid       = "RefuseFloorWrites"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+        Resource  = ["${local.bucket_arn}/release/floor.json"]
+      }, local.all_but_condition.floor),
       merge({
         Sid       = "RefuseSettingsChanges"
         Effect    = "Deny"

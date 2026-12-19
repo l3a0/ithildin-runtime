@@ -92,6 +92,12 @@ variable "promotion_pause_writer_arns" {
   nullable    = false
 }
 
+variable "floor_writer_arns" {
+  description = "The principals that may write or delete the confinement floor, release/floor.json, which every pin writer and the VM read. The owner's and the environment's apply role, which writes it on a merge to main and writes no pin. An empty list refuses everyone."
+  type        = list(string)
+  nullable    = false
+}
+
 variable "max_retention_days" {
   description = "When set, the policy refuses any write that sets an Object Lock retention date further out than this many days. Null sets no cap."
   type        = number

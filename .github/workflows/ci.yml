@@ -56,6 +56,20 @@ jobs:
       - name: Check formatting
         run: uv run ruff format --check
 
+      # A pull request that changes a container's confinement raises the confinement floor in
+      # src/ithildinruntime/runtime/floor.py, and one that lowers the floor says why on a line
+      # of its body starting `Floor moves back:`. The check reads the base's units from git, so
+      # it needs the history the checkout leaves out, and it reads the body through `env:`. An
+      # edit to the body starts no run, so the error says to push again.
+      - name: Check the confinement floor
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          git fetch --quiet --no-tags --unshallow origin
+          uv run python scripts/confinement_floor.py change --base "$BASE"
+
       # The replication's run, which tests/support/replication_cache.py keeps under
       # .pytest_cache. That file's own key decides whether a restored run is used, so this
       # key only makes each run save what it ends with. `restore-keys` restores the newest

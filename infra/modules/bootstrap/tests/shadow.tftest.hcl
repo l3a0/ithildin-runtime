@@ -56,6 +56,16 @@ override_resource {
 }
 
 override_resource {
+  target = aws_iam_role.deploy_floor_route[0]
+  values = { arn = "arn:aws:iam::000000000000:role/ithildin-shadow-deploy-floor-route" }
+}
+
+override_resource {
+  target = aws_sqs_queue.deploy_floor_dead_letter[0]
+  values = { arn = "arn:aws:sqs:us-east-1:000000000000:ithildin-shadow-deploy-floor-dead" }
+}
+
+override_resource {
   target = module.drift.aws_sqs_queue.dead_letter[0]
   values = { arn = "arn:aws:sqs:us-east-1:000000000000:ithildin-shadow-drift-dead" }
 }
@@ -352,8 +362,8 @@ run "the_budget_alarm_is_seventy_five_dollars_a_month_to_its_topic" {
       Action    = "SNS:Publish"
       Resource  = "arn:aws:sns:us-east-1:000000000000:ithildin-shadow-alarms"
       Condition = { StringEquals = { "aws:SourceAccount" = "000000000000" } }
-    }] && length(jsondecode(aws_sns_topic_policy.alarms.policy).Statement) == 2
-    error_message = "The alarm topic admits more than this account's budgets and the drift check's alarms publishing to it."
+    }] && length(jsondecode(aws_sns_topic_policy.alarms.policy).Statement) == 3
+    error_message = "The alarm topic admits more than this account's budgets, the drift check's alarms and the deploy's floor alarm publishing to it."
   }
 
   assert {
@@ -438,7 +448,7 @@ run "each_role_holds_its_one_inline_policy_and_only_the_apply_role_a_managed_one
   command = plan
 
   assert {
-    condition     = jsonencode(sort(keys(aws_iam_role_policies_exclusive.each))) == jsonencode(sort(["apply", "deploy", "vm", "image", "alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "shipper", "supervisor"]))
+    condition     = jsonencode(sort(keys(aws_iam_role_policies_exclusive.each))) == jsonencode(sort(["apply", "deploy", "deploy-floor-route", "vm", "image", "alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "shipper", "supervisor"]))
     error_message = "A role is missing from the exclusive list of inline policies."
   }
 
@@ -453,7 +463,7 @@ run "each_role_holds_its_one_inline_policy_and_only_the_apply_role_a_managed_one
   assert {
     condition = alltrue([for k, v in aws_iam_role_policy_attachments_exclusive.each :
       v.role_name == "ithildin-shadow-${k}" && length(v.policy_arns) == (k == "apply" ? 1 : 0)
-    ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 13
+    ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 14
     error_message = "A role other than the apply role may hold an attached managed policy, or the apply role holds more or fewer than one."
   }
 
@@ -582,5 +592,52 @@ run "each_container_has_a_restart_switch_written_on" {
       c => ["/ithildin/shadow/restart/${c}", "String", "on"]
     }
     error_message = "A container's restart switch is missing, named elsewhere, or not written on."
+  }
+}
+
+# A deploy the confinement floor refuses reports one count, and one alarm pages it by email and
+# push, the way the promotion check pages each of its reasons.
+run "the_deploys_floor_refusal_pages_by_email_and_push" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.deploy_floor[0].alarm_name == "ithildin-shadow-deploy-floor"
+      && aws_cloudwatch_metric_alarm.deploy_floor[0].namespace == "Ithildin/Deploy"
+      && aws_cloudwatch_metric_alarm.deploy_floor[0].metric_name == "Refused"
+      && aws_cloudwatch_metric_alarm.deploy_floor[0].dimensions["Reason"] == "below-floor"
+      && length(aws_cloudwatch_metric_alarm.deploy_floor[0].dimensions) == 1
+      && aws_cloudwatch_metric_alarm.deploy_floor[0].threshold == 1
+      && aws_cloudwatch_metric_alarm.deploy_floor[0].datapoints_to_alarm == 1
+      && aws_cloudwatch_metric_alarm.deploy_floor[0].comparison_operator == "GreaterThanOrEqualToThreshold"
+      && aws_cloudwatch_metric_alarm.deploy_floor[0].treat_missing_data == "notBreaching"
+      && aws_cloudwatch_metric_alarm.deploy_floor[0].alarm_actions == toset(["arn:aws:sns:us-east-1:000000000000:ithildin-shadow-alarms"])
+    )
+    error_message = "The deploy's floor alarm does not fire on one refusal and email."
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_cloudwatch_event_rule.deploy_floor[0].event_pattern).resources == ["arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-shadow-deploy-floor"]
+      && aws_cloudwatch_event_target.deploy_floor[0].arn == "arn:aws:events:us-east-1:000000000000:api-destination/ithildin-shadow-push/11111111-2222-3333-4444-555555555555"
+      && aws_iam_role.deploy_floor_route[0].permissions_boundary == "arn:aws:iam::000000000000:policy/ithildin-shadow-session-ready-route-boundary"
+      && startswith(jsondecode(aws_cloudwatch_event_target.deploy_floor[0].input_transformer[0].input_template), "shadow: the deploy refused to pin a release below the confinement floor.")
+    )
+    error_message = "The deploy's floor alarm does not push its page through shadow's push destination."
+  }
+
+  assert {
+    condition = jsondecode(aws_sns_topic_policy.alarms.policy).Statement[2] == {
+      Sid       = "AdmitTheDeploysFloorAlarm"
+      Effect    = "Allow"
+      Principal = { Service = "cloudwatch.amazonaws.com" }
+      Action    = "SNS:Publish"
+      Resource  = "arn:aws:sns:us-east-1:000000000000:ithildin-shadow-alarms"
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = "000000000000" }
+        ArnEquals    = { "aws:SourceArn" = ["arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-shadow-deploy-floor"] }
+      }
+    }
+    error_message = "Shadow's alarm topic does not admit the deploy's floor alarm by name."
   }
 }

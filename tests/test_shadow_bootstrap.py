@@ -1267,6 +1267,7 @@ def test_each_role_holds_one_inline_policy_and_only_the_vm_change_credential_a_m
     # configuration is read beside it, so a role made there is held here too.
     read, own = _configuration(MODULE)
     assert read == [
+        "deploy.tf",
         "drift.tf",
         "logs.tf",
         "main.tf",
@@ -1289,6 +1290,7 @@ def test_each_role_holds_one_inline_policy_and_only_the_vm_change_credential_a_m
     assert policies == [
         "apply",
         "deploy",
+        "deploy_floor_route",
         "drift",
         "image",
         "process",
@@ -1523,6 +1525,8 @@ def test_shadows_moved_blocks_carry_every_resource_it_held_into_the_module() -> 
         *(f"{kind}.{name}" for kind, name in _resources((MODULE / "logs.tf").read_text())),
         # Each container's restart switch, which came with #651.
         *(f"{kind}.{name}" for kind, name in _resources((MODULE / "restart.tf").read_text())),
+        # The deploy's floor alarm and its route, which came with #728.
+        *(f"{kind}.{name}" for kind, name in _resources((MODULE / "deploy.tf").read_text())),
     }
     counted = {"aws_iam_policy.apply_vm", "aws_iam_role.deploy", "aws_iam_role_policy.deploy"}
     _, module = _configuration(MODULE)
@@ -2035,9 +2039,12 @@ PROMOTION_ROWS = [
     # Steps 2, 4, 8 and 10: shadow's deploy records and block records.
     ("2, 4", "s3:GetObject", obj(keys.deploy_record_key(DIGEST)), True),
     ("8, 10", "s3:GetObject", obj(keys.blocked_record_key(DIGEST)), True),
-    # Steps 2, 8, 10 and 11: paper's pin, its promotion and block records.
+    # Steps 2, 8, 10 and 12: paper's pin, its promotion and block records.
     ("2", "s3:GetObject", paper(keys.release_pin_key()), True),
-    ("2, 11", "s3:GetObject", paper(keys.promotion_record_key(DIGEST)), True),
+    ("2, 12", "s3:GetObject", paper(keys.promotion_record_key(DIGEST)), True),
+    # Steps 11 and 13: the confinement floor in both buckets.
+    ("11, 13", "s3:GetObject", obj("release/floor.json"), True),
+    ("11, 13", "s3:GetObject", paper("release/floor.json"), True),
     ("8, 10", "s3:GetObject", paper(keys.blocked_record_key(DIGEST)), True),
     # Step 9: whether paper is clear. Its halts and overrides are listed, never read.
     ("9", "s3:ListBucket", PAPER_BUCKET, True),
@@ -2047,9 +2054,11 @@ PROMOTION_ROWS = [
     ("9", "s3:GetObject", paper(keys.loss_stop_key(PAPER_ACCOUNT)), True),
     ("9", "s3:GetObject", paper(keys.kill_switch_key(PAPER_ACCOUNT)), True),
     ("9", "s3:GetObject", paper(keys.account_lease_key(PAPER_ACCOUNT)), True),
-    # Steps 11 and 12: the promotion record, then the pin.
-    ("11", "s3:PutObject", paper(keys.promotion_record_key(DIGEST)), True),
-    ("12", "s3:PutObject", paper(keys.release_pin_key()), True),
+    # Steps 12 and 13: the promotion record, then the pin.
+    ("12", "s3:PutObject", paper(keys.promotion_record_key(DIGEST)), True),
+    ("13", "s3:PutObject", paper(keys.release_pin_key()), True),
+    # The floor is the apply role's to write, never a pin writer's.
+    ("none", "s3:PutObject", paper("release/floor.json"), False),
     # No step reads these, so none is granted.
     ("none", "s3:GetObject", paper(keys.account_halts_prefix(PAPER_ACCOUNT) + "x.json"), False),
     ("none", "s3:GetObject", paper(f"accounts/{PAPER_ACCOUNT}/overrides/{SHA}.json"), False),
@@ -2134,6 +2143,8 @@ def test_shadows_bucket_lets_the_promotion_role_read_exactly_what_its_policy_rea
 
 
 def test_the_apply_and_vm_change_roles_hold_no_grant_on_the_environments_bucket() -> None:
+    # The apply role lists the keys and reads and writes the confinement floor, and nothing
+    # else, and the VM change role holds no grant there.
     for role, folder, name in (
         ("apply", POLICIES, SHADOW.name),
         ("apply", PAPER_POLICIES, PAPER.name),
@@ -2141,7 +2152,19 @@ def test_the_apply_and_vm_change_roles_hold_no_grant_on_the_environments_bucket(
     ):
         bucket = f"arn:aws:s3:::ithildin-runtime-{name}"
         plan = f"{bucket}/{keys.plan_key(name, RUN)}"
-        for action, resource in (("s3:ListBucket", bucket), ("s3:GetObject", plan)):
+        floor = f"{bucket}/release/floor.json"
+        refused = [
+            ("s3:GetObject", plan),
+            ("s3:PutObject", f"{bucket}/{keys.release_pin_key()}"),
+            ("s3:DeleteObject", floor),
+        ]
+        floors = [("s3:ListBucket", bucket), ("s3:GetObject", floor), ("s3:PutObject", floor)]
+        if role == "apply":
+            for action, resource in floors:
+                assert allowed(role, action, resource, folder=folder), (role, action)
+        else:
+            refused += floors
+        for action, resource in refused:
             assert not allowed(role, action, resource, even_if_conditional=True, folder=folder)
 
 

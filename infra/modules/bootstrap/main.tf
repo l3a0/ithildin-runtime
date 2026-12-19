@@ -88,7 +88,8 @@ resource "aws_sns_topic_policy" "alarms" {
   arn = aws_sns_topic.alarms.arn
 
   # The drift check's alarms are admitted in every environment, and where the environment
-  # has the promotion check, promotion.tf adds a statement admitting its alarms alone.
+  # has the promotion check, promotion.tf adds a statement admitting its alarms alone, and where
+  # it has the deploy role, deploy.tf adds one admitting the deploy's floor alarm.
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = concat([{
@@ -98,7 +99,7 @@ resource "aws_sns_topic_policy" "alarms" {
       Action    = "SNS:Publish"
       Resource  = aws_sns_topic.alarms.arn
       Condition = { StringEquals = { "aws:SourceAccount" = local.account_id } }
-    }], [module.drift.topic_statement], local.promotion_topic_statements)
+    }], [module.drift.topic_statement], local.promotion_topic_statements, local.deploy_topic_statements)
   })
 }
 

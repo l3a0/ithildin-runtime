@@ -67,9 +67,27 @@ class Stand:
         self.put_pin = _done()
         self.calls: list[list[str]] = []
         self.written: dict[str, str] = {}
+        # The confinement floor shadow's bucket holds, when S3 stored it, and the number the
+        # commit's runtime/floor.py holds.
+        self.floor: dict | None = {"format": 1, "floor": 2, "commit": OTHER}
+        self.floor_stored = "2026-11-30T00:00:00+00:00"
+        self.number = 2
+        self.metrics: list[list[dict]] = []
+        self.put_metric = _done()
 
     def __call__(self, command: list[str]) -> subprocess.CompletedProcess:
         self.calls.append(command)
+        if command[:2] == ["git", "show"]:
+            assert command[2] == f"{COMMIT}:src/ithildinruntime/runtime/floor.py"
+            return _done(out=f'"""The floor."""\n\nCONFINEMENT_FLOOR = {self.number}\n')
+        if command[:3] == ["aws", "cloudwatch", "put-metric-data"]:
+            self.metrics.append(json.loads(command[command.index("--metric-data") + 1]))
+            return self.put_metric
+        if command[:3] == ["aws", "s3api", "get-object"] and "release/floor.json" in command:
+            if self.floor is None:
+                return _done(254, err="An error occurred (NoSuchKey) when calling GetObject")
+            Path(command[-1]).write_text(json.dumps(self.floor), encoding="utf-8")
+            return _done(out=json.dumps({"LastModified": self.floor_stored}))
         if command[:3] == ["gh", "api", "--paginate"]:
             path = command[3]
             if path.endswith(f"/commits/{COMMIT}/pulls"):
@@ -143,7 +161,7 @@ def test_a_merged_head_writes_its_record_then_the_pin(capsys) -> None:
     assert len(heads) == 2 and verify < heads[1] < record_at
     assert len(blocks) == 2 and verify < blocks[1] < record_at
     out = capsys.readouterr().out
-    assert "9 of 9 steps passed" in out
+    assert "10 of 10 steps passed" in out
 
 
 def test_the_attestation_is_checked_against_sign_yml_on_main_and_this_commit() -> None:
@@ -219,7 +237,7 @@ def test_a_merge_during_the_deploy_stops_the_record_and_the_pin(capsys) -> None:
     """A run whose first head check passed before a newer merge writes no older pin."""
     stand = Stand()
     stand.heads = [COMMIT, OTHER]
-    _refuse(stand, "step 6 of 9 failed. It requires that the commit is still main's head", capsys)
+    _refuse(stand, "step 6 of 10 failed. It requires that the commit is still main's head", capsys)
     assert not stand.written
 
 
@@ -252,10 +270,10 @@ def test_a_failed_step_reads_as_one_sentence(capsys) -> None:
     assert _deploy(stand) == 1
     lines = capsys.readouterr().out.splitlines()
     at = lines.index(
-        "::error::step 4 of 9 failed. It requires that the digest is not blocked, "
+        "::error::step 4 of 10 failed. It requires that the digest is not blocked, "
         "but the digest is blocked by a rollback's block record."
     )
-    assert lines[at + 1] == "3 of 9 steps passed. Shadow keeps its earlier pin."
+    assert lines[at + 1] == "3 of 10 steps passed. Shadow keeps its earlier pin."
     assert not any(line.startswith("::error::fail") for line in lines)
 
 
@@ -323,7 +341,7 @@ def test_a_record_that_cannot_be_created_or_read_back_stops_the_pin(
     assert _deploy(stand) == 1
     out = capsys.readouterr().out
     number, needs, why = _failed(out)
-    assert (number, needs) == (8, "the deploy record exists")
+    assert (number, needs) == (9, "the deploy record exists")
     # The whole reason, so one that restates the requirement it contradicts fails.
     assert why == said
     assert keys.release_pin_key() not in stand.written

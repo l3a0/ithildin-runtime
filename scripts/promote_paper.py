@@ -51,10 +51,20 @@ makes, and step 7's reads of GitHub and `git`. It takes these in this order.
    lost VM.
 10. **Neither bucket blocks it still, and no pause stands still**, because a block or a
     pause can land while the run reads. One that lands after this step does not stop the run.
-11. **The promotion record exists**, created only where none exists, holding the counts and
+11. **The digest is at or above the confinement floor**, the higher of paper's and shadow's
+    `release/floor.json`, by the digest's commit's number in its
+    src/ithildinruntime/runtime/floor.py, judged by host/ithildin_provision.py's comparison
+    through scripts/confinement_floor.py. A read that fails refuses for `read-failed`. A digest
+    below it waits, writing nothing and paging nothing, while the floor rose less than
+    `FLOOR_BOUND_HOURS` ago, because shadow's deploy of the fix is then on its way. Past that it
+    refuses for `below-floor`, which pages.
+12. **The promotion record exists**, created only where none exists, holding the counts and
     whether step 3 waited for them. A re-run finds its own and goes on where it names the
     same digest.
-12. **Paper's pin names the digest.**
+13. **Paper's pin names the digest.** Where more than the floor's write bound passed between
+    step 11's read of the floor and the end of the pin write, the step reads the floor again,
+    and refuses where it rose past the digest meanwhile, because paper's VM then refuses the
+    pin.
 
 Runs take turns in promote.yml's `promote-paper` concurrency group, which cancels none
 halfway. Each run that reaches the steps reports to the promotion check: a 1 to `Ran`, and for
@@ -73,7 +83,7 @@ Before the first step, two checks end a run that promotes nothing and reports no
 2. A run whose own commit is not `main`'s head refuses, so a re-run of an older night's run
    never judges with older code.
 
-Steps 11 and 12 read the clock again just before they write, and a run that reaches either
+Steps 12 and 13 read the clock again just before they write, and a run that reaches either
 inside session hours waits, writes nothing more, and pages nothing. So no promotion starts a
 write of paper's record or pin inside session hours, however long its reads took.
 
@@ -90,6 +100,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
@@ -97,10 +108,11 @@ from datetime import UTC, datetime
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
+import confinement_floor
 import wait_for_checks
 from deploy_shadow import APPLY_WORKFLOW, SIGNER, starts_the_apply
 
-from ithildinruntime.core import ACCOUNTS, BlobStore, release_pin_key
+from ithildinruntime.core import ACCOUNTS, BlobMissing, BlobStore, release_pin_key
 from ithildinruntime.runtime import promotion, sample
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, SESSION_STOP, SESSION_TIMER
 from ithildinruntime.runtime.ithildin import clearance
@@ -139,6 +151,12 @@ COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 # promotion role alone may write.
 NAMESPACE = "Ithildin/Promotion"
 HEALTHCHECKS = "https://healthchecks.io/api/v3"
+# How long after the floor rose a digest below it waits rather than refusing. A fix's merge
+# raises the floor in both buckets at once through infra.yml's applies, and shadow's deploy of
+# the fix follows within the hour, so a refusal before then would page on every fix. Four days
+# cover a merge on a Friday evening that a weekend of failed deploys holds back, and
+# infra/modules/bootstrap/promotion.tf's alarm for the reason pages on its first count.
+FLOOR_BOUND_HOURS = 96
 
 SHADOW = ENVIRONMENTS["shadow"]
 PAPER = ENVIRONMENTS["paper"]
@@ -437,6 +455,7 @@ class Promote:
         git: Run = lambda args: _run(["git", *args]),
         head: str = "HEAD",
         sample_open: Callable[[], bool] | None = None,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self.repo, self.run_id = repo, run_id
         self.shadow, self.paper, self.checks = shadow, paper, checks
@@ -455,6 +474,9 @@ class Promote:
         self.commit = ""
         self.health: promotion.Health | None = None
         self.at = now()
+        self.clock = clock or time.monotonic
+        self.number: int | None = None
+        self.floor_read: float | None = None
 
     # -- the steps --------------------------------------------------------------------
 
@@ -613,6 +635,34 @@ class Promote:
         if hold is not None:
             raise Refused(Reason.READ_FAILED if hold.unread else Reason.NOT_CLEAR, hold.why)
 
+    def _floor(self) -> object:
+        """The binding floor: the higher of paper's and shadow's, the later one on a tie."""
+        found = [
+            read_floor(store, name)
+            for store, name in ((self.paper, "paper"), (self.shadow, "shadow"))
+        ]
+        return max(found, key=lambda f: (f.number, f.raised))
+
+    def floor(self) -> None:
+        p = confinement_floor.provision()
+        try:
+            self.number = confinement_floor.number_at(self.commit, lambda c: self.git(c[1:]))
+        except confinement_floor.Unread as why:
+            raise Refused(
+                Reason.READ_FAILED, f"the confinement floor cannot be judged: {why}"
+            ) from None
+        self.floor_read = self.clock()
+        found = self._floor()
+        if p.floor_verdict(self.number, found, None) == "at or above":
+            return
+        words = p.floor_words(self.digest, self.number, found)
+        if (self.now() - found.raised).total_seconds() < FLOOR_BOUND_HOURS * 3600:
+            raise NotYet(
+                f"{words}. The floor rose less than {FLOOR_BOUND_HOURS} hours ago, so shadow's "
+                "deploy of a release at or above it may still come"
+            )
+        raise Refused(Reason.BELOW_FLOOR, words)
+
     def outside_session(self) -> None:
         """Wait, writing nothing, where paper's session hours began while the run read."""
         if in_session_hours(self.now()):
@@ -638,6 +688,21 @@ class Promote:
                 Reason.CHECK_FAILED,
                 "the pin write did not succeed, so the pin may still name the earlier digest",
             ) from None
+        p = confinement_floor.provision()
+        if self.floor_read is None or self.number is None:
+            raise Refused(
+                Reason.CHECK_FAILED,
+                "the pin was written with no read of the confinement floor before it",
+            )
+        if self.clock() - self.floor_read <= p.FLOOR_WRITE_BOUND.total_seconds():
+            return
+        found = self._floor()
+        if p.floor_verdict(self.number, found, None) != "at or above":
+            raise Refused(
+                Reason.BELOW_FLOOR,
+                "the confinement floor rose while the pin was written, so paper's VM refuses "
+                f"the pin it wrote: {p.floor_words(self.digest, self.number, found)}",
+            )
 
     def steps(self) -> list[tuple[str, Callable[[], None]]]:
         return [
@@ -659,6 +724,7 @@ class Promote:
             ),
             ("paper is clear", self.clear),
             ("neither bucket blocks the digest still, and no pause stands still", self.not_blocked),
+            ("the digest is at or above the confinement floor", self.floor),
             ("the promotion record exists", self.record),
             ("paper's pin names the digest", self.pin),
         ]
@@ -720,6 +786,41 @@ class Promote:
         return code
 
 
+def read_floor(store: BlobStore, name: str) -> object:
+    """An environment's confinement floor with the time its bucket stored it, or a refusal.
+
+    The record is read between two reads of its header, and a tag that moved between them
+    refuses, so the number and the time always come from one write. A missing record refuses
+    too, since no floor never reads as a floor of zero.
+    """
+    p = confinement_floor.provision()
+    try:
+        before = store.head(p.FLOOR_KEY)
+        body = store.get(p.FLOOR_KEY)
+        after = store.head(p.FLOOR_KEY)
+    except BlobMissing:
+        raise Refused(
+            Reason.READ_FAILED,
+            f"the confinement floor cannot be judged: {name}'s bucket holds no {p.FLOOR_KEY}",
+        ) from None
+    except Exception:
+        raise Refused(
+            Reason.READ_FAILED,
+            f"the confinement floor cannot be judged: {name}'s {p.FLOOR_KEY} could not be read",
+        ) from None
+    if before.etag != after.etag:
+        raise Refused(
+            Reason.READ_FAILED,
+            f"the confinement floor cannot be judged: {name}'s floor moved while the run read it",
+        )
+    try:
+        return p.floor_record(body, after.stored_at)
+    except ValueError as error:
+        raise Refused(
+            Reason.READ_FAILED, f"the confinement floor cannot be judged: {name}'s {error.args[0]}"
+        ) from None
+
+
 def _client(service: str):
     import boto3
     from botocore.config import Config
@@ -735,7 +836,7 @@ def in_session_hours(now: datetime) -> bool:
     The host's session timer starts paper's run at `SESSION_TIMER` on every weekday, a market
     holiday included, and its stop timer stops it at `SESSION_STOP`, both in New York time, as
     runtime.deployment's `timer_calendar` and `stop_calendar` say. The schedule's slots all fall
-    outside that span. A run that starts inside it promotes nothing, and steps 11 and 12 ask
+    outside that span. A run that starts inside it promotes nothing, and steps 12 and 13 ask
     again before they write, so neither the owner's dispatch nor a slot GitHub delays writes
     paper's record or pin while a session runs.
     """

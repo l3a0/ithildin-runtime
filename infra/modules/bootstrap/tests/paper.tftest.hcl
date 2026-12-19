@@ -331,7 +331,7 @@ run "the_promotion_check_pages_a_silent_night_and_each_reason_by_email_and_push"
   }
 
   assert {
-    condition = alltrue([for reason in ["paper-not-clear", "blocked", "promotion-paused", "read-failed", "check-failed"] :
+    condition = alltrue([for reason in ["paper-not-clear", "blocked", "promotion-paused", "read-failed", "check-failed", "below-floor"] :
       aws_cloudwatch_metric_alarm.promotion_refused[reason].alarm_name == "ithildin-paper-promotion-${reason}"
       && aws_cloudwatch_metric_alarm.promotion_refused[reason].metric_name == "Refused"
       && aws_cloudwatch_metric_alarm.promotion_refused[reason].dimensions["Reason"] == reason
@@ -344,19 +344,19 @@ run "the_promotion_check_pages_a_silent_night_and_each_reason_by_email_and_push"
       && aws_cloudwatch_metric_alarm.promotion_refused[reason].treat_missing_data == "notBreaching"
       && aws_cloudwatch_metric_alarm.promotion_refused[reason].alarm_actions == toset(["arn:aws:sns:us-east-1:000000000000:ithildin-paper-alarms"])
       && startswith(aws_cloudwatch_metric_alarm.promotion_refused[reason].alarm_description, "paper: the promotion job refused to promote, for ${reason}: ")
-    ]) && length(aws_cloudwatch_metric_alarm.promotion_refused) == 5
+    ]) && length(aws_cloudwatch_metric_alarm.promotion_refused) == 6
     error_message = "A reason the job reports has no alarm of its own that fires on one refusal and emails."
   }
 
   assert {
-    condition = alltrue([for page in ["silent", "paper-not-clear", "blocked", "promotion-paused", "read-failed", "check-failed"] :
+    condition = alltrue([for page in ["silent", "paper-not-clear", "blocked", "promotion-paused", "read-failed", "check-failed", "below-floor"] :
       jsondecode(aws_cloudwatch_event_rule.promotion[page].event_pattern).resources == ["arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-paper-promotion-${page}"]
       && jsondecode(aws_cloudwatch_event_rule.promotion[page].event_pattern).detail == { state = { value = ["ALARM"] } }
       && aws_cloudwatch_event_target.promotion[page].arn == "arn:aws:events:us-east-1:000000000000:api-destination/ithildin-paper-push/11111111-2222-3333-4444-555555555555"
       && aws_cloudwatch_event_target.promotion[page].dead_letter_config[0].arn == "arn:aws:sqs:us-east-1:000000000000:ithildin-paper-promotion-dead"
       && startswith(jsondecode(aws_cloudwatch_event_target.promotion[page].input_transformer[0].input_template), "paper: the promotion job ")
       && endswith(jsondecode(aws_cloudwatch_event_target.promotion[page].input_transformer[0].input_template), "\nAt <time>: <reason>")
-    ]) && length(aws_cloudwatch_event_target.promotion) == 6
+    ]) && length(aws_cloudwatch_event_target.promotion) == 7
     error_message = "An alarm of the promotion check does not push its own first line through paper's push destination."
   }
 
@@ -365,7 +365,7 @@ run "the_promotion_check_pages_a_silent_night_and_each_reason_by_email_and_push"
     error_message = "The promotion check's route role does not take the route boundary."
   }
 
-  # Only the promotion check's own six rules may take the route role or fill its queue.
+  # Only the promotion check's own seven rules may take the route role or fill its queue.
   assert {
     condition = jsondecode(aws_iam_role.promotion_route[0].assume_role_policy).Statement == [{
       Effect    = "Allow"
@@ -373,10 +373,10 @@ run "the_promotion_check_pages_a_silent_night_and_each_reason_by_email_and_push"
       Action    = "sts:AssumeRole"
       Condition = {
         StringEquals = { "aws:SourceAccount" = "000000000000" }
-        ArnEquals    = { "aws:SourceArn" = [for page in ["blocked", "check-failed", "paper-not-clear", "promotion-paused", "read-failed", "silent"] : "arn:aws:events:us-east-1:000000000000:rule/ithildin-paper-promotion-${page}"] }
+        ArnEquals    = { "aws:SourceArn" = [for page in ["below-floor", "blocked", "check-failed", "paper-not-clear", "promotion-paused", "read-failed", "silent"] : "arn:aws:events:us-east-1:000000000000:rule/ithildin-paper-promotion-${page}"] }
       }
     }]
-    error_message = "The promotion check's route role trusts more than its own six rules."
+    error_message = "The promotion check's route role trusts more than its own seven rules."
   }
 
   assert {
@@ -385,13 +385,13 @@ run "the_promotion_check_pages_a_silent_night_and_each_reason_by_email_and_push"
       Principal = { Service = "events.amazonaws.com" }
       Action    = "sqs:SendMessage"
       Resource  = "arn:aws:sqs:us-east-1:000000000000:ithildin-paper-promotion-dead"
-      Condition = { ArnEquals = { "aws:SourceArn" = [for page in ["blocked", "check-failed", "paper-not-clear", "promotion-paused", "read-failed", "silent"] : "arn:aws:events:us-east-1:000000000000:rule/ithildin-paper-promotion-${page}"] } }
+      Condition = { ArnEquals = { "aws:SourceArn" = [for page in ["below-floor", "blocked", "check-failed", "paper-not-clear", "promotion-paused", "read-failed", "silent"] : "arn:aws:events:us-east-1:000000000000:rule/ithildin-paper-promotion-${page}"] } }
     }]
-    error_message = "The promotion check's dead-letter queue admits more than its own six rules."
+    error_message = "The promotion check's dead-letter queue admits more than its own seven rules."
   }
 
   # The topic admits this account's budgets, the drift check's two alarms, and the promotion
-  # check's six alarms by name.
+  # check's seven alarms by name.
   assert {
     condition = jsondecode(aws_sns_topic_policy.alarms.policy).Statement[2] == {
       Sid       = "AdmitThePromotionChecksAlarms"
@@ -401,12 +401,12 @@ run "the_promotion_check_pages_a_silent_night_and_each_reason_by_email_and_push"
       Resource  = "arn:aws:sns:us-east-1:000000000000:ithildin-paper-alarms"
       Condition = {
         StringEquals = { "aws:SourceAccount" = "000000000000" }
-        ArnEquals = { "aws:SourceArn" = [for page in ["blocked", "check-failed", "paper-not-clear", "promotion-paused", "read-failed", "silent"] :
+        ArnEquals = { "aws:SourceArn" = [for page in ["below-floor", "blocked", "check-failed", "paper-not-clear", "promotion-paused", "read-failed", "silent"] :
           "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-paper-promotion-${page}"
         ] }
       }
     } && length(jsondecode(aws_sns_topic_policy.alarms.policy).Statement) == 3
-    error_message = "Paper's alarm topic admits more than its budgets, the drift check's two alarms and the promotion check's six alarms."
+    error_message = "Paper's alarm topic admits more than its budgets, the drift check's two alarms and the promotion check's seven alarms."
   }
 }
 

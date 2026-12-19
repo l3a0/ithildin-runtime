@@ -55,6 +55,10 @@ SHA-256, and installs them with item 6.
    it writes the pin it copies that layer out of the verified image without running
    it, reads it, and installs it with `install_layer`. A layer it cannot install ends
    with "release layer refused: " and the reason, and leaves no release's file installed.
+   Before it installs, the layer's confinement floor, the number its `layer.toml`
+   names, is compared with the bucket's `release/floor.json`. A layer below the floor is
+   refused where its pin was written after the floor rose, and runs and pages where the
+   pin was written before, as section 3b says.
 4. `firewall` lets only root reach the instance metadata service, by a rule matched on
    the process's owner, and drops traffic from Docker's bridges to the service's two
    addresses, never to all of 169.254.0.0/16, because data, execution and monitoring
@@ -488,6 +492,50 @@ class Aws:
         if status == 404:
             return None
         raise Failed(f"s3 refused a read of {key} with {status} {_code(body)}")
+
+    def dated(self, bucket: str, key: str) -> tuple[bytes, dt.datetime] | None:
+        """The object's bytes and when S3 stored them, or None where it holds no such key.
+
+        The time is S3's own `LastModified`, which no writer sets, read from a listing of the
+        key. The read then asks for that version alone by its ETag, so the bytes are the ones
+        S3 dated. A key rewritten between the two reads is read again once, and fails after.
+        """
+        prefix = urllib.parse.quote(key, safe="-_.~")
+        url = f"https://{bucket}.s3.{self.region}.amazonaws.com/?list-type=2&max-keys=1&prefix={prefix}"
+        for _ in range(2):
+            status, body = self.call("s3", url)
+            if status != 200:
+                raise Failed(f"s3 refused a listing of {key} with {status} {_code(body)}")
+            try:
+                tree = ElementTree.fromstring(body)
+            except ElementTree.ParseError:
+                raise Failed(f"s3 answered a listing of {key} with no XML") from None
+            entry: dict[str, str] = {}
+            for contents in tree.iter():
+                if _local(contents.tag) != "Contents":
+                    continue
+                found = {_local(e.tag): (e.text or "") for e in contents}
+                if found.get("Key") == key:
+                    entry = found
+                    break
+            if not entry:
+                return None
+            try:
+                stored = _instant(entry["LastModified"])
+                tag = entry["ETag"]
+            except (KeyError, ValueError):
+                raise Failed(f"s3 listed {key} with no time or ETag") from None
+            path = urllib.parse.quote(key, safe="/-_.~")
+            status, held = self.call(
+                "s3", f"https://{bucket}.s3.{self.region}.amazonaws.com/{path}", **{"If-Match": tag}
+            )
+            if status == 200:
+                return held, stored
+            if status == 404:
+                return None
+            if status != 412:
+                raise Failed(f"s3 refused a read of {key} with {status} {_code(held)}")
+        raise Failed(f"{key} was rewritten twice while it was read")
 
     def parameters(self, names: list[str]) -> dict[str, str]:
         """Each parameter's decrypted value, by name. A name Parameter Store lacks fails."""
@@ -1143,13 +1191,24 @@ def write_pin(
     counts: Mapping[str, object] | None = None,
 ) -> str:
     """Check the run's digest and pull it, install its release's layer where the VM runs
-    one, and only then write the pin file, which the supervisor and the forwarder read."""
+    one, and only then write the pin file, which the supervisor and the forwarder read.
+
+    Where the VM runs the release's layer, the layer is also judged against the confinement
+    floor before it installs. A digest below the floor whose pin was written before the
+    floor rose runs, and the session pages, once per pin and floor and again each
+    `BELOW_FLOOR_REPEAT`.
+    """
     root = root or RUN
     digest, source, record = checked(machine, aws, runner)
+    below: tuple[Floor, int] | None = None
     if counts is not None:
-        install_layer(f"{IMAGE}@{digest}", digest, counts, runner)
+        judge = FloorJudge(machine, aws, digest, source)
+        install_layer(f"{IMAGE}@{digest}", digest, counts, runner, judge=judge)
+        below = judge.below
     write_file(root / "pin" / "pin", digest + "\n", mode=0o444)
     say(f"the run starts on {digest}, from {source}, with a {record} record and its attestation")
+    if below is not None:
+        page_below_floor(digest, below[0], number=below[1])
     return digest
 
 
@@ -1481,8 +1540,13 @@ def install_layer(
     root: Path = Path("/"),
     *,
     installs: bool = True,
+    judge: Callable[[Mapping[str, bytes]], None] | None = None,
 ) -> None:
     """Read the release's layer from `image` and, where `installs`, install it.
+
+    Where a `judge` is given, it reads the layer's files before anything installs, and a
+    `LayerRefused` it raises refuses the layer whole, as any other refusal does. The pin step
+    and the launch hook judge the confinement floor this way.
 
     A layer that differs from the one installed is refused, and changes nothing, while any
     unit of the run is not stopped, so no release's files change under a running container.
@@ -1496,6 +1560,8 @@ def install_layer(
             folder.mkdir()
             copy_layer(image, folder, runner)
             files = read_layer(folder, counts, digest)
+        if judge is not None:
+            judge(files)
         if not installs:
             say(f"{digest}'s release layer would install here")
             return
@@ -1532,6 +1598,242 @@ def install_layer(
     except OSError as error:
         say(f"the installed layer's digest was not recorded: {type(error).__name__}")
     say(f"{'installed' if changed else 'kept'} {digest}'s release layer")
+
+
+# -- 3b. the confinement floor ------------------------------------------------------------
+#
+# docs/architecture/07-deployment.md's fifth rule of "What shipping the host's files in the
+# image must hold" says what the floor is for. Each fix to a container's confinement raises a
+# number, `CONFINEMENT_FLOOR` in runtime/floor.py, in its own pull request, and the floor is the
+# merge commit of that fix. With linear history, a commit contains that merge exactly when the
+# number it holds is at or above the floor's, so every check here compares numbers.
+#
+# 1. The floor itself is `FLOOR_KEY` in the environment's bucket, which infra.yml's apply job
+#    writes on a merge to `main` with the apply role, and which the bucket refuses every pin
+#    writer. S3's own `LastModified` on it says when the floor rose.
+# 2. A digest's number comes from its own release's layer, `floor` in its `layer.toml`, which
+#    the attested build wrote from that commit's runtime/floor.py. A layer that names none was
+#    built from option 2's first release, `FIRST_FLOOR`, or later and before the number existed,
+#    so it holds floor 1. A pin back to an old image reads that image's own number, never its
+#    floor, so a pin back cannot lower the floor.
+# 3. When a pin was written is S3's `LastModified` on it, which no writer sets. A pin written
+#    up to `FLOOR_GRACE` after the floor rose counts as written before it, because a writer
+#    that checked the floor just before the rise can store its pin just after it, and S3 makes
+#    no write conditional on another key. Every writer bounds the time from its read of the
+#    floor to the end of its pin write by `FLOOR_WRITE_BOUND`, half of the grace, so a write
+#    that passed its check is never judged as written since the floor rose.
+#
+# The pin writers, scripts/deploy_shadow.py, scripts/promote_paper.py and, for the routes by
+# hand, scripts/confinement_floor.py, load this file and call `floor_verdict` and
+# `floor_words`, so each judges and words a refusal as the pin step does, and
+# tests/test_floor.py runs the same cases through all of them.
+
+FLOOR_KEY = "release/floor.json"
+# The merge commit of option 2's first release, the floor before the first confinement fix.
+FIRST_FLOOR = "25dc1185354f571bde91f707e6f6561f68fdcda2"
+# Where the number lives, which a writer reads at a commit with `git show`.
+FLOOR_SOURCE = "src/ithildinruntime/runtime/floor.py"
+_FLOOR_LINE = re.compile(r"^CONFINEMENT_FLOOR = ([1-9][0-9]{0,5})$", re.MULTILINE)
+FLOOR_FORMAT = 1
+FLOOR_GRACE = dt.timedelta(seconds=60)
+FLOOR_WRITE_BOUND = dt.timedelta(seconds=30)
+# How long the page of a session below the floor is held after it pages for the same pin and
+# floor. The host's monotonic clock and /run both restart with a boot, so a new VM or a reboot
+# pages once more.
+BELOW_FLOOR_REPEAT = 7 * 24 * 3600.0
+BELOW_FLOOR_RECORD = RUN / "host" / "alarms" / "floor.json"
+# The runbook's section a refusal and the page name for the stops and the way forward.
+FLOOR_STEPS = "docs/what-a-person-runs.md, Stop a release the floor keeps from a pin back"
+
+Verdict = Literal["at or above", "below, written before it rose", "below"]
+
+
+@dataclass(frozen=True)
+class Floor:
+    """The floor's number, the merge commit that raised it, and when S3 stored it."""
+
+    number: int
+    commit: str
+    raised: dt.datetime
+
+
+def floor_in(text: str) -> int:
+    """The one `CONFINEMENT_FLOOR` line of runtime/floor.py's text, or ValueError."""
+    found = _FLOOR_LINE.findall(text)
+    if len(found) != 1:
+        raise ValueError("runtime/floor.py names no one CONFINEMENT_FLOOR")
+    return int(found[0])
+
+
+def floor_record(body: bytes, raised: dt.datetime) -> Floor:
+    """The floor `FLOOR_KEY` holds, with the time S3 stored it, or ValueError."""
+    try:
+        held = json.loads(body)
+    except ValueError:
+        raise ValueError(f"{FLOOR_KEY} is not JSON") from None
+    if not isinstance(held, dict) or held.get("format") != FLOOR_FORMAT:
+        raise ValueError(f"{FLOOR_KEY} is of no format this reads")
+    number, commit = held.get("floor"), held.get("commit")
+    if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+        raise ValueError(f"{FLOOR_KEY} names no floor number")
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError(f"{FLOOR_KEY} names no merge commit")
+    return Floor(number, commit, raised)
+
+
+def layer_floor(files: Mapping[str, bytes]) -> int:
+    """The floor number a release's layer was built at, 1 where its `layer.toml` names none."""
+    try:
+        value = tomllib.loads(files["layer.toml"].decode()).get("floor", 1)
+    except (KeyError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        raise ValueError("the layer's layer.toml cannot be read") from None
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ValueError("the layer's layer.toml names a floor that is no whole number from 1")
+    return value
+
+
+def floor_verdict(number: int, floor: Floor, written: dt.datetime | None) -> Verdict:
+    """How the floor judges a digest built at `number`, in a pin S3 stored at `written`.
+
+    A writer passes `written=None`, for a pin it is about to write, which the floor binds.
+    """
+    if number >= floor.number:
+        return "at or above"
+    if written is not None and written < floor.raised + FLOOR_GRACE:
+        return "below, written before it rose"
+    return "below"
+
+
+def floor_words(digest: str, number: int, floor: Floor) -> str:
+    """What a refusal and the page of a session below the floor say, the same from every writer."""
+    return (
+        f"{digest} was built at confinement floor {number}, below the floor of {floor.number}, "
+        f"the merge {floor.commit}, which rose at {floor.raised.isoformat()}. "
+        f"A release built from {floor.commit} or later passes, where this environment has run "
+        "one. Where it has run none, a revert merged to main or a later release is the way "
+        f"forward. Meanwhile switch the release's strategies off or pull the kill switch, as "
+        f"{FLOOR_STEPS} says"
+    )
+
+
+def read_floor(bucket: str, aws: Aws) -> Floor:
+    """The environment's floor, or `Failed` where it is missing or cannot be read."""
+    held = aws.dated(bucket, FLOOR_KEY)
+    if held is None:
+        raise Failed(f"the bucket holds no {FLOOR_KEY}, which never reads as no floor")
+    try:
+        return floor_record(*held)
+    except ValueError as error:
+        raise Failed(str(error.args[0])) from None
+
+
+class FloorJudge:
+    """The pin step's and the launch hook's floor check, which a layer's install calls.
+
+    It refuses the layer whole where the floor, or when the pin was written, cannot be read,
+    and where the pin names a digest below the floor and was written since the floor rose.
+    A release the day's plan names was taken from the pin at the session's start, so it is
+    judged by when that pin was written where the pin still names it. Where the pin names
+    another digest since, the session's first pin step judged the one the plan came from, so a
+    replacement VM that serves cancels and the kill switch is never refused by the time: below
+    the floor it runs and pages.
+    """
+
+    def __init__(self, machine: Machine, aws: Aws, digest: str, source: str) -> None:
+        self.machine, self.aws, self.digest, self.source = machine, aws, digest, source
+        # The floor and the digest's number, where it runs below a floor that rose after its pin.
+        self.below: tuple[Floor, int] | None = None
+
+    def written(self) -> dt.datetime | None:
+        """When S3 stored the pin this release came from, or None where only the plan says."""
+        held = self.aws.dated(self.machine.bucket, "release/pin.json")
+        if held is None:
+            if self.source == "the day's plan":
+                return None
+            raise Failed("the bucket holds no pin, so when it was written cannot be read")
+        body, stored = held
+        if _digest_in(body, "release/pin.json", "digest") == self.digest:
+            return stored
+        if self.source == "the day's plan":
+            return None
+        raise Failed("the pin moved while the pin step read it, so the next start reads it again")
+
+    def __call__(self, files: Mapping[str, bytes]) -> None:
+        digest = self.digest
+        try:
+            number = layer_floor(files)
+            floor = read_floor(self.machine.bucket, self.aws)
+            written = self.written()
+        except (Failed, ValueError) as error:
+            raise _layer_says(
+                f"the confinement floor cannot be judged: {error.args[0]}",
+                digest,
+                "A VM apply, or a pin rewritten once the floor reads, would install",
+            ) from None
+        verdict = floor_verdict(number, floor, written)
+        if self.source == "the day's plan" and written is None and verdict == "below":
+            verdict = "below, written before it rose"
+        if verdict == "below":
+            raise _layer_says(
+                "its pin was written after the confinement floor rose, and names a digest below it",
+                digest,
+                floor_words(digest, number, floor),
+            )
+        if verdict == "below, written before it rose":
+            self.below = (floor, number)
+
+
+def page_below_floor(
+    digest: str,
+    floor: Floor,
+    *,
+    number: int,
+    record: Path = BELOW_FLOOR_RECORD,
+    clock: Callable[[], float] = time.monotonic,
+    send: Callable[[str, str, str], int] | None = None,
+    pause: Callable[[float], None] = time.sleep,
+) -> bool:
+    """Page that this session starts below the floor, once per pin and floor and again each
+    `BELOW_FLOOR_REPEAT`, through the host's push topic, as the failure handler pages.
+
+    The session runs whether or not the page goes, because a page that fails never stops a
+    session that serves cancels and the kill switch. It says why in the journal instead.
+    """
+    try:
+        held = json.loads(record.read_text())
+    except (OSError, ValueError):
+        held = None
+    now = clock()
+    if (
+        isinstance(held, dict)
+        and held.get("pin") == digest
+        and held.get("floor") == floor.number
+        and isinstance(held.get("at"), (int, float))
+        and now - held["at"] < BELOW_FLOOR_REPEAT
+    ):
+        say(f"held the page of a session below floor {floor.number} on {digest}")
+        return True
+    host = _host_module()
+    try:
+        environment, address = host.host_settings()  # type: ignore[attr-defined]
+    except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
+        say(f"no page of a session below the floor: the host's settings: {type(error).__name__}")
+        return False
+    title = f"{environment}: a session starts below the confinement floor"
+    body = (
+        f"{floor_words(digest, number, floor)}. The session runs, "
+        "because its pin was written before the floor rose. Runbook: docs/halts-and-drills.md, "
+        "Alarms on deployment and release"
+    )
+    sender = send or host.post  # type: ignore[attr-defined]
+    if not host._push("ithildin-pin.service", address, title, body, sender, pause):  # type: ignore[attr-defined]
+        return False
+    try:
+        record.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        record.write_text(json.dumps({"pin": digest, "floor": floor.number, "at": now}))
+    except OSError as error:
+        say(f"no record of the page of a session below the floor: {type(error).__name__}")
+    return True
 
 
 def install(host: Path, environment: str, root: Path = Path("/"), runner: Run = run) -> None:
@@ -2563,7 +2865,14 @@ def main(
             counts = vm_counts()
             if counts is not None:
                 try:
-                    install_layer(f"{IMAGE}@{digest}", digest, counts, runner, installs=False)
+                    install_layer(
+                        f"{IMAGE}@{digest}",
+                        digest,
+                        counts,
+                        runner,
+                        installs=False,
+                        judge=FloorJudge(machine, aws, digest, source),
+                    )
                 except LayerRefused as refused:
                     # A new VM ends here, and this step's page says why. On a reboot no hook
                     # waits, and the pin step refuses the same layer and pages with the step

@@ -152,6 +152,10 @@ class Reason(StrEnum):
     # missing, a promotion
     # record naming another digest, a record or pin write that failed, or a step that raised.
     CHECK_FAILED = "check-failed"
+    # The digest's commit is below the confinement floor of paper or shadow, and the floor rose
+    # longer ago than scripts/promote_paper.py's FLOOR_BOUND_HOURS, so shadow has not deployed a
+    # release at or above it in that time.
+    BELOW_FLOOR = "below-floor"
 
 
 class Refused(Exception):

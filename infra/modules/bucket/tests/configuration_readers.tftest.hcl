@@ -14,6 +14,7 @@ variables {
   off_switch_clearer_arns     = ["arn:aws:iam::000000000000:role/owner"]
   caps_writer_arns            = ["arn:aws:iam::000000000000:role/owner"]
   promotion_pause_writer_arns = ["arn:aws:iam::000000000000:role/owner"]
+  floor_writer_arns           = ["arn:aws:iam::000000000000:role/owner"]
   lifecycle_rules             = []
 }
 

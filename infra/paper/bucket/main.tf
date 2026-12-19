@@ -58,7 +58,8 @@ module "bucket" {
 
   # Environment rule 5: that environment's own runtime, VM change, promotion and apply roles,
   # and the owner's. Paper has no deploy role, since only the promotion job writes its pin.
-  # The apply and VM change roles hold no grant on the bucket.
+  # The apply role reads and writes the confinement floor alone, and the VM change role holds
+  # no grant on the bucket.
   allowed_principal_arns = concat(
     local.runtime_roles,
     [local.vm_role, local.apply_role, local.vm_change_role, local.promotion_role, local.owner_role],
@@ -71,6 +72,7 @@ module "bucket" {
   off_switch_clearer_arns     = [local.owner_role]
   caps_writer_arns            = [local.owner_role]
   promotion_pause_writer_arns = [local.owner_role]
+  floor_writer_arns           = [local.owner_role, local.apply_role]
 
   # The drift check reads the bucket's settings and no object. infra/paper/bootstrap creates
   # its role.

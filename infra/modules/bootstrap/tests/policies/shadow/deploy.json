@@ -28,9 +28,25 @@
       "Effect": "Allow",
       "Resource": [
         "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*",
-        "arn:aws:s3:::ithildin-runtime-shadow/release/blocked/*"
+        "arn:aws:s3:::ithildin-runtime-shadow/release/blocked/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/release/floor.json"
       ],
-      "Sid": "ReadDeployAndBlockRecords"
+      "Sid": "ReadDeployAndBlockRecordsAndTheFloor"
+    },
+    {
+      "Action": [
+        "cloudwatch:PutMetricData"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "cloudwatch:namespace": "Ithildin/Deploy"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "ReportAFloorRefusal"
     },
     {
       "Action": [

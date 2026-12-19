@@ -1454,6 +1454,8 @@ def test_papers_vm_job_runs_shadows_rollout_steps_with_papers_names() -> None:
             "Refuse a plan that removes or disables a queue, rule, target or queue policy",
             # Paper's VM job reads main's head on every run, earlier, as HEAD_STEP below.
             "Refuse a re-run that is not main's head",
+            # Paper's floor is written by `tofu apply (paper)`, which holds paper's apply role.
+            "Write the confinement floor",
         )
     ]
 

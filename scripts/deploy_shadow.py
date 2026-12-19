@@ -2,7 +2,7 @@
 
 publish.yml's `deploy` job runs this after its `publish` job has pushed and attested the
 runtime image, in the `shadow` GitHub environment, first without AWS credentials for steps
-1 to 3, then with the deploy role's credentials for all nine.
+1 to 3, then with the deploy role's credentials for all ten.
 docs/architecture/07-deployment.md's environment rule 1 lists the steps, and this takes
 them in this order.
 
@@ -23,15 +23,23 @@ them in this order.
    steps 4 and 5 run.
 7. **The digest is still not blocked**, checked again, because a rollback's block can
    land while the deploy runs.
-8. **The deploy record exists.** It is created only where none exists, which the bucket
+8. **The digest is at or above the confinement floor.** The commit's floor number, from its
+   src/ithildinruntime/runtime/floor.py, is at least the one shadow's `release/floor.json`
+   holds, judged by host/ithildin_provision.py's comparison through
+   scripts/confinement_floor.py. A refusal reports a `Refused` count with the reason
+   `below-floor` to the `Ithildin/Deploy` namespace, whose alarm pages, because a red run
+   alone reaches nobody. A read that fails refuses, rather than reading as no floor.
+9. **The deploy record exists.** It is created only where none exists, which the bucket
    enforces under `release/deploys/`. A re-run finds its own, reads it back, and goes on
    where it names the same digest. So a record names a digest that passed every check
    before its pin write, which can still fail after it.
-9. **The pin names the digest.** `release/pin.json` holds the digest alone, which the VM
-   reads once a session.
+10. **The pin names the digest.** `release/pin.json` holds the digest alone, which the VM
+    reads once a session. Where more than `FLOOR_WRITE_BOUND` passed between step 8's read of
+    the floor and the end of the pin write, the step reads the floor again, and fails where
+    the floor rose past the digest meanwhile, because the VM then refuses the pin.
 
 Deploy jobs run one at a time, in publish.yml's `deploy-shadow` concurrency group, so two
-runs never interleave steps 6 to 9.
+runs never interleave steps 6 to 10.
 
 A public repository's logs are readable by anyone, so it prints only a pass for each step
 that passed, a line naming the step that failed, what that step requires and why it
@@ -58,6 +66,7 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
+import confinement_floor
 import wait_for_checks
 
 # runtime/deployment.py's bucket for shadow, which tests/test_deploy_shadow.py holds equal.
@@ -65,6 +74,10 @@ BUCKET = "ithildin-runtime-shadow"
 PIN_KEY = "release/pin.json"
 DEPLOYS = "release/deploys"
 BLOCKED = "release/blocked"
+# The namespace a floor refusal reports to, which infra/modules/bootstrap/deploy.tf's alarm
+# reads and tests/test_deploy_shadow.py holds equal.
+NAMESPACE = "Ithildin/Deploy"
+FLOOR_REASON = "below-floor"
 SIGNER = ".github/workflows/sign.yml"
 APPLY_WORKFLOW = "infra.yml"
 APPLY_JOB = "tofu apply (shadow)"
@@ -76,6 +89,7 @@ APPLY_PATHS = (
     "infra/**",
     "!infra/**/*.md",
     "host/**",
+    "src/ithildinruntime/runtime/floor.py",
     ".ubuntu-version",
     ".github/workflows/infra.yml",
 )
@@ -150,11 +164,14 @@ class Deploy:
         read_apply: Callable[[str, str], list[Mapping] | None] | None = None,
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.repo, self.commit, self.digest, self.run_id = repo, commit, digest, run_id
-        self.run, self.sleep, self.now = run, sleep, now
+        self.run, self.sleep, self.now, self.clock = run, sleep, now, clock
         self.read_apply = read_apply or _read_apply
         self.pull_request: int | None = None
+        self.number: int | None = None
+        self.floor_read: float | None = None
 
     # -- reads ------------------------------------------------------------------------
 
@@ -239,6 +256,37 @@ class Deploy:
         if done.returncode != 0:
             raise Refused(f"the digest has no attestation by {SIGNER} on main for this commit")
 
+    def _floor(self) -> object:
+        try:
+            return confinement_floor.read_floor(BUCKET, self.run)
+        except confinement_floor.Unread as why:
+            raise Refused(f"the confinement floor cannot be judged: {why}") from None
+
+    def floor(self) -> None:
+        p = confinement_floor.provision()
+        try:
+            self.number = confinement_floor.number_at(self.commit, self.run)
+        except confinement_floor.Unread as why:
+            raise Refused(f"the confinement floor cannot be judged: {why}") from None
+        self.floor_read = self.clock()
+        found = self._floor()
+        if p.floor_verdict(self.number, found, None) != "at or above":
+            self._report_refusal()
+            raise Refused(p.floor_words(self.digest, self.number, found))
+
+    def _report_refusal(self) -> None:
+        done = self.run([
+            "aws", "cloudwatch", "put-metric-data", "--namespace", NAMESPACE,
+            "--metric-data",
+            json.dumps([{
+                "MetricName": "Refused",
+                "Dimensions": [{"Name": "Reason", "Value": FLOOR_REASON}],
+                "Value": 1, "Unit": "Count",
+            }]),
+        ])  # fmt: skip
+        if done.returncode != 0:
+            print("::error::the floor's refusal could not be reported, so it pages nobody")
+
     def deploy_record(self) -> None:
         key = f"{DEPLOYS}/{self.digest}.json"
         record = {
@@ -285,6 +333,18 @@ class Deploy:
             raise Refused(
                 "the pin write did not succeed, so the pin may still name the earlier digest"
             )
+        p = confinement_floor.provision()
+        if self.floor_read is None or self.number is None:
+            raise Refused("the pin was written with no read of the confinement floor before it")
+        if self.clock() - self.floor_read <= p.FLOOR_WRITE_BOUND.total_seconds():
+            return
+        found = self._floor()
+        if p.floor_verdict(self.number, found, None) != "at or above":
+            self._report_refusal()
+            raise Refused(
+                "the confinement floor rose while the pin was written, so the VM refuses the "
+                f"pin it wrote: {p.floor_words(self.digest, self.number, found)}"
+            )
 
     def steps(self) -> list[tuple[str, Callable[[], None]]]:
         return [
@@ -295,6 +355,7 @@ class Deploy:
             ("the digest is attested by sign.yml on main for this commit", self.attested),
             ("the commit is still main's head", self.head),
             ("the digest is still not blocked", self.not_blocked),
+            ("the digest is at or above the confinement floor", self.floor),
             ("the deploy record exists", self.deploy_record),
             ("shadow's pin names the digest", self.pin),
         ]

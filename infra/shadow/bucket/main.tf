@@ -58,7 +58,7 @@ locals {
   # What paper's promotion role reads here, the same keys its own policy names in
   # infra/modules/bootstrap/promotion.tf, which tests/test_shadow_bootstrap.py holds equal:
   # each finished session's records, its decisions' results and its comparison with a
-  # replay, the pin, and the deploy and block records.
+  # replay, the pin, the confinement floor, and the deploy and block records.
   promotion_reads = [
     "runs/shadow/*/stop.json",
     "runs/shadow/*/halt.json",
@@ -66,6 +66,7 @@ locals {
     "runs/shadow/*/result.json",
     "runs/shadow/*/monitoring/replay/replay.json",
     "release/pin.json",
+    "release/floor.json",
     "release/deploys/*",
     "release/blocked/*",
   ]
@@ -80,7 +81,7 @@ module "bucket" {
   name = "ithildin-runtime-shadow"
 
   # Environment rule 5: that environment's own runtime, deploy, promotion and apply roles,
-  # and the owner's. The apply role holds no grant on the bucket.
+  # and the owner's. The apply role reads and writes the confinement floor alone.
   allowed_principal_arns = concat(
     local.runtime_roles,
     [local.vm_role, local.deploy_role, local.apply_role, local.owner_role],
@@ -94,6 +95,7 @@ module "bucket" {
   off_switch_clearer_arns     = [local.owner_role]
   caps_writer_arns            = [local.owner_role]
   promotion_pause_writer_arns = [local.owner_role]
+  floor_writer_arns           = [local.owner_role, local.apply_role]
 
   # The drift check reads the bucket's settings and no object. infra/shadow/bootstrap creates
   # its role.

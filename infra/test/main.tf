@@ -63,6 +63,7 @@ module "bucket" {
   off_switch_clearer_arns     = [local.owner_role]
   caps_writer_arns            = [local.owner_role]
   promotion_pause_writer_arns = [local.owner_role]
+  floor_writer_arns           = [local.owner_role]
 
   # The drift check reads the bucket's settings and no object. infra/test/bootstrap creates
   # its role.
