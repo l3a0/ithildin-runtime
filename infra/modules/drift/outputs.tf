@@ -14,7 +14,7 @@ output "log_group" {
 }
 
 output "bound_seconds" {
-  description = "The missing-result bound, from infra/drift.json, which the silent alarm's period is."
+  description = "The missing-result bound, from infra/drift.json, which the silent alarm's hourly periods span."
   value       = local.bound_second
 }
 

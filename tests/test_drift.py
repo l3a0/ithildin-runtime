@@ -152,8 +152,10 @@ def test_the_host_files_are_the_ones_infra_yml_finds_the_commit_by() -> None:
 
 def test_the_schedule_and_the_bound_are_infra_drift_jsons() -> None:
     assert WORKFLOW[True]["schedule"] == [{"cron": TIMING["schedule"]}]
-    # The silent alarm's period is the bound, and CloudWatch takes at most a day for one
-    # period of one evaluation. GitHub drops scheduled runs under load, so the bound spans
+    # The silent alarm reads one hourly period for each hour of the bound. CloudWatch evaluates an
+    # alarm that spans more than a day only once an hour, on data up to the top of the hour, per its
+    # alarm evaluation page, so a bound past 24 hours would page up to an hour late rather than
+    # within one 15-minute slot of it. GitHub drops scheduled runs under load, so the bound spans
     # many slots of the schedule, which runs every 15 minutes.
     assert TIMING["schedule"] == "*/15 * * * *"
     assert isinstance(TIMING["bound_hours"], int)

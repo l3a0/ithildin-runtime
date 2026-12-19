@@ -1,11 +1,12 @@
 # What the session-ready module builds, and what it refuses. The first alarm fires only on a
 # period that holds the schedule's 0 and no report of 1, and counts a period with no data as
-# healthy. The second fires on four 24-hour spans in a row with no pulse from the schedule,
-# and counts a span with no data as a failure. Each alarm's route carries only its own change to
-# ALARM, to the destination the owner made, with a dead-letter queue only those rules may
-# write. Each role's one inline policy and its trust are read from the configured policy, so
-# widening either fails here. A policy resource or attachment added to the module, or one
-# attached from outside it, is not read here, and #202 is asked to refuse it on shadow. Each run that expects a refusal breaks one check alone.
+# healthy. The second fires on 96 hours in a row with no pulse from the schedule, and fills an
+# hour with no data with 0, so it counts as a failure. Each alarm's route carries only its own
+# change to ALARM, to the destination the owner made, with a dead-letter queue only those rules
+# may write. Each role's one inline policy and its trust are read from the configured policy, so
+# widening either fails here. A policy resource or attachment added to the module, or one attached
+# from outside it, is not read here, and #202 is asked to refuse it on shadow. Each run that
+# expects a refusal breaks one check alone.
 
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
@@ -151,23 +152,35 @@ run "a_schedule_that_stops_writing_pages_after_about_four_days" {
   command = apply
 
   assert {
-    condition     = output.check.schedule_alarm.metric == "Pulse" && output.check.schedule_alarm.statistic == "SampleCount"
-    error_message = "The second alarm counts the schedule's pulses."
+    condition     = output.check.schedule_alarm.metric == "Pulse" && output.check.schedule_alarm.statistic == "SampleCount" && output.check.schedule_alarm.dimensions["Deployment"] == "shadow" && length(output.check.schedule_alarm.dimensions) == 1
+    error_message = "The second alarm counts its own deployment's pulses from the schedule."
   }
 
   assert {
-    condition     = output.check.schedule_alarm.period == 86400 && output.check.schedule_alarm.evaluation == 4 && output.check.schedule_alarm.datapoints == 4
-    error_message = "Four 24-hour spans in a row, longer than a weekend across a clock change, fire it."
+    condition     = output.check.schedule_alarm.period == 3600 && output.check.schedule_alarm.evaluation == 96 && output.check.schedule_alarm.datapoints == 96
+    error_message = "Four days of hours in a row, longer than a weekend across a clock change, fire it."
+  }
+
+  # An hour with no pulse reads 0 through the fill, so CloudWatch judges the four days' own hours
+  # and never older readings it fetches beyond them (#807).
+  assert {
+    condition     = output.check.schedule_alarm.expression == "FILL(m1, 0)"
+    error_message = "The second alarm does not fill an hour with no pulse with 0, so readings older than four days can hold it OK."
   }
 
   assert {
     condition     = output.check.schedule_alarm.threshold == 1 && output.check.schedule_alarm.comparison == "LessThanThreshold"
-    error_message = "A span fires it when it holds no pulse."
+    error_message = "An hour fires it when it holds no pulse."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.pulse.actions_enabled == false && length(coalesce(aws_cloudwatch_metric_alarm.pulse.alarm_actions, toset([]))) == 0
+    error_message = "The schedule's alarm pages only through its route, with no action of its own."
   }
 
   assert {
     condition     = output.check.schedule_alarm.missing == "breaching"
-    error_message = "A span with no pulse counts as a failure."
+    error_message = "An hour with no pulse counts as a failure."
   }
 }
 
@@ -372,5 +385,15 @@ run "a_prefix_and_a_deployment_of_20_characters_each_are_accepted" {
   assert {
     condition     = length(aws_sqs_queue.dead_letter.name) <= 80 && alltrue([for n in [aws_cloudwatch_metric_alarm.ready.alarm_name, aws_cloudwatch_metric_alarm.pulse.alarm_name] : length(n) <= 255])
     error_message = "The queue's name fits SQS's 80 characters and each alarm's fits CloudWatch's 255."
+  }
+
+  assert {
+    condition     = output.check.schedule_alarm.dimensions["Deployment"] == "a-deployment-20-char"
+    error_message = "The schedule's alarm reads the pulses of the deployment it was given, not a fixed one."
+  }
+
+  assert {
+    condition     = alltrue([for m in output.check.pulse.MetricData : m.Dimensions == [{ Name = "Deployment", Value = "a-deployment-20-char" }]])
+    error_message = "The schedule writes its pulses under the deployment it was given, not a fixed one."
   }
 }

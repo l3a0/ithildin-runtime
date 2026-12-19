@@ -1797,7 +1797,7 @@ def test_a_kept_record_naming_another_digest_refuses(world: World, capsys) -> No
 
 def test_what_a_run_reports_is_what_the_check_s_alarms_read() -> None:
     text = (ROOT / "infra/modules/bootstrap/promotion.tf").read_text()
-    assert 'metric_name         = "Ran"' in text and 'metric_name         = "Refused"' in text
+    assert 'metric_name = "Ran"' in text and 'metric_name         = "Refused"' in text
     assert "dimensions          = { Reason = each.key }" in text
     assert SCRIPT.metric_data(None) == [{"MetricName": "Ran", "Value": 1, "Unit": "Count"}]
     for reason in Reason:
@@ -1893,6 +1893,41 @@ def test_every_scheduled_slot_falls_outside_paper_s_session_hours() -> None:
     crons = [entry["cron"] for entry in _promote_job()[True]["schedule"]]
     assert crons == ["*/15 23 * * *", "*/15 0-12 * * *"]
     assert not [at for at in slots if SCRIPT.in_session_hours(at)]
+
+
+def test_the_silence_alarm_s_bound_covers_the_longest_gap_the_crons_allow() -> None:
+    # Two nights that each report can sit apart from the first slot of one to the last slot
+    # of the next. The alarm fires once every hour of its bound reads no report, so the bound
+    # is the first whole hour past that gap: shorter pages on a night that reported, and
+    # longer pages later than the crons need.
+    slots = sorted(
+        timedelta(hours=hour, minutes=minute)
+        for entry in _promote_job()[True]["schedule"]
+        for minutes, hours in [_cron_slots(entry["cron"])]
+        for hour in hours
+        for minute in minutes
+    )
+    day = timedelta(days=1)
+    # The day's longest wait between slots is the gap between nights, so a night starts on
+    # the slot after it and ends on the slot before it, the next day where it crosses midnight.
+    waits = [(slots[(i + 1) % len(slots)] - at) % day for i, at in enumerate(slots)]
+    first = slots[(waits.index(max(waits)) + 1) % len(slots)]
+    last = slots[waits.index(max(waits))]
+    gap = day + (last - first) % day
+    assert gap == timedelta(hours=37, minutes=45)
+    text = (ROOT / "infra/modules/bootstrap/promotion.tf").read_text()
+    (bound,) = re.findall(r"^\s*promotion_bound_hours\s*=\s*(\d+)$", text, re.MULTILINE)
+    assert int(bound) == gap // timedelta(hours=1) + 1
+    assert "evaluation_periods  = local.promotion_bound_hours" in text
+    assert "datapoints_to_alarm = local.promotion_bound_hours" in text
+
+
+def _cron_slots(cron: str) -> tuple[list[int], list[int]]:
+    """The minutes and the hours of a cron of the form `*/N H * * *` or `*/N H-H * * *`."""
+    minutes, hours, *rest = cron.split()
+    assert rest == ["*", "*", "*"] and minutes.startswith("*/"), cron
+    low, _, high = hours.partition("-")
+    return list(range(0, 60, int(minutes[2:]))), list(range(int(low), int(high or low) + 1))
 
 
 def test_the_session_hours_follow_the_host_s_timers() -> None:

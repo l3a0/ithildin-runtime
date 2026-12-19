@@ -295,23 +295,39 @@ run "the_promotion_role_trusts_promote_yml_in_the_paper_promotion_environment_on
   }
 }
 
-run "the_promotion_check_pages_a_silent_day_and_each_reason_by_email_and_push" {
+run "the_promotion_check_pages_a_silent_night_and_each_reason_by_email_and_push" {
   command = plan
 
   assert {
     condition = (
       aws_cloudwatch_metric_alarm.promotion_silent[0].alarm_name == "ithildin-paper-promotion-silent"
-      && aws_cloudwatch_metric_alarm.promotion_silent[0].namespace == "Ithildin/Promotion"
-      && aws_cloudwatch_metric_alarm.promotion_silent[0].metric_name == "Ran"
-      && aws_cloudwatch_metric_alarm.promotion_silent[0].statistic == "Sum"
-      && aws_cloudwatch_metric_alarm.promotion_silent[0].period == 86400
-      && aws_cloudwatch_metric_alarm.promotion_silent[0].evaluation_periods == 1
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].namespace == null
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].metric_name == null
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].period == null
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].evaluation_periods == 38
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].datapoints_to_alarm == 38
+      && length(aws_cloudwatch_metric_alarm.promotion_silent[0].metric_query) == 2
+      && one([for q in aws_cloudwatch_metric_alarm.promotion_silent[0].metric_query : q.expression if q.return_data == true]) == "FILL(m1, 0)"
+      && one([for q in aws_cloudwatch_metric_alarm.promotion_silent[0].metric_query : q.id if length(q.metric) > 0]) == "m1"
+      && one([for q in aws_cloudwatch_metric_alarm.promotion_silent[0].metric_query : q.metric[0] if length(q.metric) > 0]).namespace == "Ithildin/Promotion"
+      && one([for q in aws_cloudwatch_metric_alarm.promotion_silent[0].metric_query : q.metric[0] if length(q.metric) > 0]).metric_name == "Ran"
+      && one([for q in aws_cloudwatch_metric_alarm.promotion_silent[0].metric_query : q.metric[0] if length(q.metric) > 0]).stat == "Sum"
+      && one([for q in aws_cloudwatch_metric_alarm.promotion_silent[0].metric_query : q.metric[0] if length(q.metric) > 0]).period == 3600
       && aws_cloudwatch_metric_alarm.promotion_silent[0].threshold == 1
       && aws_cloudwatch_metric_alarm.promotion_silent[0].comparison_operator == "LessThanThreshold"
       && aws_cloudwatch_metric_alarm.promotion_silent[0].treat_missing_data == "breaching"
+      && one([for q in aws_cloudwatch_metric_alarm.promotion_silent[0].metric_query : q.metric[0] if length(q.metric) > 0]).dimensions == null
       && aws_cloudwatch_metric_alarm.promotion_silent[0].alarm_actions == toset(["arn:aws:sns:us-east-1:000000000000:ithildin-paper-alarms"])
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].actions_enabled != false
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].ok_actions == null
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].insufficient_data_actions == null
     )
-    error_message = "The promotion check's silence alarm does not fire on a day with no report, or does not email."
+    error_message = "The promotion check's silence alarm does not fire once 38 hourly periods, each with an empty hour filled with 0, hold no report, or does not email, or emails on recovery or on missing data."
+  }
+
+  assert {
+    condition     = startswith(aws_cloudwatch_metric_alarm.promotion_silent[0].alarm_description, "paper: the promotion job sent no report for 38 hours, ")
+    error_message = "The promotion check's silence page does not say it waited 38 hours."
   }
 
   assert {
