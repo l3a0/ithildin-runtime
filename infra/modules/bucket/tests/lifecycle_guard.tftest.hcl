@@ -427,7 +427,7 @@ run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_halts_and_dril
   }
 }
 
-run "only_the_owner_may_make_a_plain_delete_under_runs" {
+run "every_principal_but_the_owner_is_refused_a_plain_delete_under_runs" {
   command = plan
 
   variables {

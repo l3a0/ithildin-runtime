@@ -56,8 +56,10 @@ locals {
 
   # One exception to the refused delete: the owner may make a plain delete under runs/,
   # so a record that a compromised VM wrote ahead for a later session can be kept from
-  # being read as that session's own. The delete leaves a delete marker, Object Lock keeps
-  # the version, and no principal may delete a version, so nothing recorded is lost.
+  # being read as that session's own. The delete leaves a delete marker and keeps the
+  # version: no principal may delete a version, and the lifecycle precondition below refuses
+  # any rule that would expire one under runs/. No write there sets a retention date yet,
+  # as #11 weighs, so these two are what keep it.
   runs = "${local.bucket_arn}/runs/*"
 
   people = concat(var.owner_principal_arns, var.operator_principal_arns)
