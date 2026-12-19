@@ -1037,24 +1037,28 @@ def test_the_runbook_states_the_test_naming_the_heading() -> None:
     for sentence in (
         "An override passes a plan with no line under that heading, whatever the code, a pull "
         "request or another step says.",
-        "A line there passes only on the owner's yes in chat, and only in one of three cases.",
-        "1. The change removes or narrows no protection of the store's data or its events "
-        "compared with what AWS holds now.",
-        "2. The change is a read grant to one of the platform's own roles.",
         "Fix any other line in a pull request, and never override it.",
     ):
         assert sentence in section
     # The ruling on #741 adds a third case, a narrowing a Decisions entry records the owner
-    # ruling, so a case dropped or loosened fails here.
-    for sentence in (
-        "3. The change is a narrowing the owner has ruled, where all three of these hold.",
-        "An entry of design.md's [Decisions](design.md#decisions) records the owner's own ruling "
-        "of the narrowing, with a link to it,",
-        "Every statement the named line lists is one that entry names, changed as it says.",
-        "The line names no other change, such as one outside the statements or one the check "
-        "cannot place.",
-    ):
-        assert sentence in section
+    # ruling. The block is pinned whole, numbers and indents included, so a case dropped,
+    # added or loosened, or a condition moved out of case 3, fails here.
+    assert (
+        "A line there passes only on the owner's yes in chat, and only in one of three cases.\n\n"
+        "1. The change removes or narrows no protection of the store's data or its events "
+        "compared with what AWS holds now.\n"
+        "2. The change is a read grant to one of the platform's own roles.\n"
+        "3. The change is a narrowing the owner has ruled, where all three of these hold.\n"
+        "   1. An entry of design.md's [Decisions](design.md#decisions) records the owner's own "
+        "ruling of the narrowing, with a link to it, as entry 3 of 2026-12-18 does for the "
+        "owner's plain delete under `runs/`.\n"
+        "   2. Every statement the named line lists is one that entry names, changed as it says.\n"
+        "   3. The line names no other change, such as one outside the statements or one the "
+        "check cannot place.\n\n"
+        "Ask naming the line and what it changes, for a read grant the role and the statement, "
+        "and for a narrowing the owner ruled the Decisions entry. For a create, first read what "
+        "AWS holds,"
+    ) in section
     assert "This doc proposes one more case" not in section
     assert "Until the owner rules" not in section
 
@@ -1130,7 +1134,8 @@ def test_an_import_that_weakens_what_aws_holds_is_named_by_the_check() -> None:
 def test_the_printed_instruction_states_the_owner_s_whole_rule() -> None:
     assert check.ASK == (
         "Each line above passes only on the owner's yes in chat, and only where it removes or "
-        "narrows no protection, is a read grant to one of the platform's own roles, or is a "
-        "narrowing an entry of docs/design.md's Decisions records the owner ruling, as "
+        "narrows no protection, where it is a read grant to one of the platform's own roles, or "
+        "where an entry of docs/design.md's Decisions records the owner's own ruling of it with a "
+        "link, names every statement it lists, changed as it says, and it names no other change, as "
         'docs/what-a-person-runs.md\'s "Check a plan before an apply" says.'
     )
