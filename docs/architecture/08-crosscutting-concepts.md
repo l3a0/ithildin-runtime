@@ -291,7 +291,7 @@ Changing an entry would break the link from the entry after it. Beside that link
 
 1. It refuses any replacement or delete by every principal, the owner's included.
 2. It keeps every version.
-3. It locks each entry with S3 Object Lock.
+3. It is to lock each entry with S3 Object Lock, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds. No write sets a retention date yet.
 4. It alarms on a delete event.
 
 Before live, the live journal, every override, every release, every halt and every recorded capture are replicated to a bucket in a second AWS account, as [The replica before live](../design.md#rule-1-the-replica-before-live) says.
