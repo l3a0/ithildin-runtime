@@ -1,8 +1,9 @@
 """The confinement floor's number, which each fix to a container's confinement raises.
 
 docs/architecture/07-deployment.md's fifth rule of "What shipping the host's files in the image
-must hold" says why: while option 2 is on, no pin written after a fix merges names a digest
-built before it, so a pin back never undoes a confinement fix. The floor is the merge commit of
+must hold" says why: no pin written after a fix merges names a digest built before it, so a
+pin back never undoes a confinement fix. The writers judge it in every environment, and the pin
+step only where option 2 is on. The floor is the merge commit of
 the latest fix, and `main`'s history is linear, so a commit holds that merge exactly when the
 number below, as that commit holds it, is at or above the floor's.
 
