@@ -285,7 +285,8 @@ finished. Each quality has a home in these two docs.
    silence nothing inside can report, as architecture/06-runtime.md's
    `## When something is wrong` says.
 6. **Auditing.** Every order is journaled before it is sent, the journal is
-   a hash-chained log under Object Lock, every blob names the blobs it was
+   a hash-chained log in a bucket with Object Lock enabled, whose retention
+   [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds, every blob names the blobs it was
    made from, and an organization trail records every account's API calls.
 7. **Testing.** What is tested is what runs, as `## One runtime` says, and
    CI runs module tests, contract suites against every adapter and drills

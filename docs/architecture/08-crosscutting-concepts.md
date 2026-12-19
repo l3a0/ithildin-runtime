@@ -287,7 +287,7 @@ Only execution, monitoring, the supervisor and the `ithildin` tool may import th
 
 Who may write which kind is held by two things, and neither is the bucket's grant, which admits a key under `journal/<account>/` whatever the body says. Only `record` adds an entry in this code, and `tests/test_order_sweep.py` shows, in the spellings its tests plant, that only the order path names six of the kinds an order moves by: `intent`, `verdict`, `sending`, `ack`, `in_doubt` and `abandoned`. A `rejected` and an `expired` are recorded by the reads of the broker in recover, the send stage and the read after the close too, through `Account.record`, which takes no kind of the path's own but `rejected`, and a fill by those reads alone. The send stage records its `decision` entry through it as well. [What a journal entry's body holds](#what-a-journal-entrys-body-holds-and-how-a-retry-is-recognised) names each kind's writer. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds the question of what a prefix grant cannot limit.
 
-Changing an entry would break the link from the entry after it. Beside that link, the bucket does four things, so an edit cannot hide.
+Changing an entry would break the link from the entry after it. Beside that link, the bucket does three things, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) adds a fourth, so an edit cannot hide.
 
 1. It refuses any replacement or delete by every principal, the owner's included.
 2. It keeps every version.
