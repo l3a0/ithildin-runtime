@@ -1984,14 +1984,134 @@ The drill of paper's rollback gates leaving paper, so it stays with the rows on 
 
 #### Recover from a compromised build
 
-A compromised build step reaches root on every VM whose switch for option 2 is on, the VM's role and every worker's credential, as the first rule of [What shipping the host's files in the image must hold](architecture/07-deployment.md#what-shipping-the-hosts-files-in-the-image-must-hold) says. Root can rewrite the VM's layer, the pin step and its attestation check among them, so a pin back to a clean digest leaves the compromise in place. Only the owner recovers, because the recovery writes credentials. It holds six things before trading resumes, and [#741](https://github.com/l3a0/ithildin-runtime/issues/741) holds the steps that meet them, which a drill on shadow runs before shadow's switch turns on.
+A compromised build step reaches root on every VM whose switch for option 2 is on, the VM's role and every worker's credential, as the first rule of [What shipping the host's files in the image must hold](architecture/07-deployment.md#what-shipping-the-hosts-files-in-the-image-must-hold) says. Root can rewrite the VM's layer, the pin step and its attestation check among them, so a pin back to a clean digest leaves the compromise in place. Only the owner recovers, because the recovery writes credentials. It holds six things before trading resumes.
 
 1. Paper's broker key is deleted at the broker, and every resting order cancelled there.
 2. Every account's kill switch is pulled, with `--name compromised`, as [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps) says.
 3. Every digest the compromised step built is blocked, as route 2 of [Roll shadow back](#roll-shadow-back) and of [Roll paper back](#roll-paper-back) blocks one, and the merge that built them is reverted, the build step first where it was compromised.
 4. Every VM is replaced, the push topic and dead-man addresses are renewed before a new VM reads them at its first boot, and both alarms are shown to work afterwards.
-5. No AWS session an old VM could have copied stays valid, and no record written ahead of a session under `runs/<deployment>/` is read as that session's own. How such a record leaves the protected bucket is [#656](https://github.com/l3a0/ithildin-runtime/issues/656)'s decision.
-6. Paper's broker key is renewed, the account is checked against the journal with `ithildin status --account paper1` before any switch is cleared, and the recovery is recorded as a dated line on [#691](https://github.com/l3a0/ithildin-runtime/issues/691), naming each digest blocked, the merge that built them and each credential renewed, and no account or credential value.
+5. No AWS session an old VM could have copied stays valid, and no record written ahead of a session under `runs/<deployment>/` is read as that session's own.
+6. Paper's broker key is renewed, the account is checked against the journal with `ithildin status --account paper1` before any switch is cleared, and the recovery is recorded as a dated line on [#691](https://github.com/l3a0/ithildin-runtime/issues/691), naming each digest blocked, the merge that built them, each credential renewed and each record removed, and no account or credential value.
+
+The nine steps below meet the six, in an order where each step needs the ones before it. Run them in this order, on shadow and paper together. A drill on shadow runs them before shadow's switch for option 2 turns on.
+
+1. [Stop the broker and every account](#stop-the-broker-and-every-account), from a clean checkout.
+2. [Revert the compromise](#revert-the-compromise), before any other merge of the recovery.
+3. [Block every bad digest and move the pins](#block-every-bad-digest-and-move-the-pins).
+4. [Stop every old VM](#stop-every-old-vm).
+5. [Revoke every session the compromise could hold](#revoke-every-session-the-compromise-could-hold).
+6. [Renew the page addresses](#renew-the-page-addresses).
+7. [List what the compromise wrote, and remove what it wrote ahead](#list-what-the-compromise-wrote-and-remove-what-it-wrote-ahead).
+8. [Start the new VMs](#start-the-new-vms).
+9. [Check the accounts, show the alarms work, and clear](#check-the-accounts-show-the-alarms-work-and-clear).
+
+##### When the compromise's window opens and closes
+
+Steps 3 and 7 read what was built and written in the compromise's window. It opens at the merge of the first pull request that carries the compromise, which `gh pr view <n> --repo l3a0/ithildin-runtime --json mergedAt` prints. It closes at step 5's revoke, not when the old VMs end, because a session copied from an old VM can write until the revoke. Write both times in UTC with an offset, as `2026-12-18T16:58:16+00:00`, the form the AWS CLI prints a key's `LastModified` in, so the listings below compare like with like.
+
+The compromise is either a step inside the image's build, or a workflow or action that builds and publishes every merge. A compromised workflow also holds the session of every role a workflow on `main` assumes in the window, and can read the `paper-promotion` environment's `HEALTHCHECKS_READ_KEY`. Step 5 covers both kinds.
+
+##### Stop the broker and every account
+
+Every command until step 2's revert lands runs from a checkout of the last commit before the window, never from `main`. A checkout of `main` inside the window, with its dependencies installed from `uv.lock`, can carry the compromise onto the laptop, where the `ithildin` tool runs under the owner's role, the one role every account's policy exempts. That commit must still read the journal's kinds, so the warnings in [Roll shadow back](#roll-shadow-back) about commits before [PR #538](https://github.com/l3a0/ithildin-runtime/pull/538), [PR #667](https://github.com/l3a0/ithildin-runtime/pull/667) and [PR #754](https://github.com/l3a0/ithildin-runtime/pull/754) apply to it. Where the window opened before one of those merges, stop and ask the owner before running any command from it.
+
+1. **Make the clean checkout.** Run `git worktree add ../ithildin-clean <the last commit before the window>`, then `uv sync --locked --extra ithildin` inside it, which installs the dependencies that commit's lock names. Run every `ithildin` command below from it with `uv run --locked --extra ithildin ithildin ...`.
+2. **End paper's broker key at Alpaca**, in Alpaca's paper dashboard, so no VM can send an order or a cancel with it. This step is the owner's alone. Leave `/ithildin/paper/broker/key` as it is, because step 9 overwrites it.
+3. **Cancel every resting order at Alpaca's own console.** Paper's VM still runs, so its record of cancels does not count.
+4. **Pull every account's kill switch** as `compromised`, under the rules of [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps), with `ithildin switch pull --account <a> --name compromised --reason "build compromised, clears on a pull made on a new VM after the recovery"` for `paper1` and for `shadow1`. With paper's key ended, paper's pull names the console and exits with code 4, which step 3 has already done. Leave the entry standing. Step 9 clears it, and only on the line of a pull made on a new VM.
+
+On shadow, whose broker is simulated and has no key, sub-steps 2 and 3 do not run.
+
+##### Revert the compromise
+
+1. Open a pull request that reverts the merge holding the compromised step, the build step or the workflow first where it was one of them. Revert every later merge of the window that carries the compromise too.
+2. Merge it before any other merge of the recovery, the capacity merges of steps 4 and 8 included. A compromised workflow or action builds and publishes every merge until its revert, so each recovery merge after the revert builds from clean code, and each one before it would not.
+3. From here on, run the `ithildin` tool from a checkout of `main` at the revert or later, with `uv sync --locked --extra ithildin` run again in it.
+
+##### Block every bad digest and move the pins
+
+1. **List every digest built in the window.** List shadow's deploy records with `aws s3 ls s3://ithildin-runtime-shadow/release/deploys/` and paper's promotion records with `aws s3 ls s3://ithildin-runtime-paper/release/promotions/`, each in a tab holding that account's keys. Read each record whose time falls at or after the window's start with `aws s3 cp s3://<bucket>/<prefix><digest>.json -`. Every record whose `commit` is a merge of the window, from the first one that carries the compromise up to the revert, names a bad digest. The revert's own digest and every later one are clean.
+2. **Block each bad digest on each environment**, by sub-step 6 of route 2 of [Roll shadow back](#roll-shadow-back) in `ithildin-runtime-shadow` and the same write in `ithildin-runtime-paper`. A digest paper never took is still blocked there, so a later promotion cannot take it.
+3. **Check shadow's pin.** The revert's merge deploys its own digest to shadow, so `aws s3 cp s3://ithildin-runtime-shadow/release/pin.json -` names the revert's digest or a later one. Where it still names a bad digest, because the revert's deploy failed, fix that deploy first, as [When a deploy to shadow fails](#when-a-deploy-to-shadow-fails) says.
+4. **Move paper's pin by hand**, by route 2 of [Roll paper back](#roll-paper-back), to a promoted digest built before the window. The promotion job refuses while paper's switch is pulled, under `paper-not-clear`, so the revert's digest never reaches paper while `compromised` stands. Once paper's switch for option 2 is on, that digest must also sit at or above option 2's first release, the merge that closes [#726](https://github.com/l3a0/ithildin-runtime/issues/726), and at or above the confinement floor of [#728](https://github.com/l3a0/ithildin-runtime/issues/728). Where no promoted digest qualifies, paper's VM stays at capacity 0 after step 4, step 8 skips paper, and the owner decides.
+
+##### Stop every old VM
+
+1. Merge a pull request that sets `vm_capacity` to `0` for shadow's group, in the three places [Drill the VM group's rollback](#drill-the-vm-groups-rollback) names, and another for paper's group, in the three places [Start paper's VM after the first promotion](#start-papers-vm-after-the-first-promotion) names. Each is a pull request of its own and changes nothing else. Each may merge during a session.
+2. Wait until every old VM has ended. In a tab holding each account's keys, run `aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names ithildin-<e>-vm --query 'AutoScalingGroups[0].[DesiredCapacity,length(Instances)]' --output text`, and go on only once it prints `0` and `0` for both groups.
+
+Step 5 revokes while no VM runs. A revoke after a new VM starts refuses that VM's own sessions until EC2 renews them, which can take hours and pages each hour from the credentials step. Each container's restart switch then reads as `unread`, so execution starts halted and every restart is refused.
+
+##### Revoke every session the compromise could hold
+
+1. **Revoke as the owner's role.** On shadow and on paper, the account's policies refuse an IAM write on the VM's, execution's, monitoring's and the supervisor's roles to every principal but `OrganizationAccountAccessRole`, so run these in a tab holding that account's keys, which is that role. Note the time, which closes the window.
+2. **Revoke every role a VM session or a workflow on `main` could hold**: the VM's role, each process role, and the image, deploy, apply, promotion, VM change and drift roles. A copied VM session could have taken a process role's session before the revoke, and a compromised workflow holds the workflow roles. The list below leaves out the roles that EventBridge and the scheduler assume, whose names end in `-route` or `-due`, which no VM or workflow holds. The policy is the one the IAM console's "Revoke active sessions" adds, which refuses every session issued before its time.
+
+   ```bash
+   now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+   for role in $(aws iam list-roles --query "Roles[?starts_with(RoleName, 'ithildin-<e>-') && !ends_with(RoleName, '-route') && !ends_with(RoleName, '-due')].RoleName" --output text); do
+     echo "$role"
+     aws iam put-role-policy --role-name "$role" --policy-name AWSRevokeOlderSessions --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Action\":[\"*\"],\"Resource\":[\"*\"],\"Condition\":{\"DateLessThan\":{\"aws:TokenIssueTime\":\"$now\"}}}]}"
+   done
+   ```
+
+3. **Where the compromise was a workflow or action, renew `HEALTHCHECKS_READ_KEY`.** Make a new read-only API key in marketlake's healthchecks.io project, set it with `gh secret set HEALTHCHECKS_READ_KEY --env paper-promotion --repo l3a0/ithildin-runtime`, which asks for the value, then delete the old key in healthchecks.io. Then read the drift report after the revert, as [When the drift check finds a difference](#when-the-drift-check-finds-a-difference) says, for any change made outside an apply.
+4. **Leave the revoke's policy in place for a day.** `aws_iam_role_policies_exclusive` in `infra/modules/bootstrap/roles.tf` removes `AWSRevokeOlderSessions` at the next bootstrap apply, which lets every session issued before the revoke act again. So run no bootstrap apply on either account until the longest session issued before the revoke has expired. A session of every role but the VM's and the image build's lasts at most 3,600 seconds. Those two roles reach their instances as instance credentials, which can last longer, so the drill measures how long the VM's last, and the wait is a day or that measured lifetime, whichever is longer.
+5. **Read every drift run's report until that apply.** Each run reports the revoke's policy on each role as a difference, which is expected. The found alarm stays set while each run reports it, and while it is set a second difference sends no new page, as [When the drift check finds a difference](#when-the-drift-check-finds-a-difference) says. So a change a copied session made would page nobody. Read each run's report in `/ithildin/<e>/drift` for any line other than the revoke's policy, and handle each such line by that section.
+
+##### Renew the page addresses
+
+A VM reads the push topic and the dead-man address once, at its first boot, because `ithildin-settings.service` is a oneshot unit wanted by `multi-user.target`. The VM's role may read both parameters, so a copied VM session still valid would read new ones. So this step comes after the revoke and before step 8, while no VM runs. Take it on each environment, in a tab holding that account's keys, with `<e>` its name.
+
+1. **Make a new ntfy topic** under a name nobody can guess. Subscribe the owner's phone to it, and unsubscribe the phone from the old topic, because root on an old VM knows the old topic and could post false pages to it.
+2. **Write the new topic** with `read -rs address`, then `aws ssm put-parameter --name /ithildin/<e>/heartbeat/push_topic --type SecureString --overwrite --value "$address"`.
+3. **Move the session-ready route's destination**, which the drift check's and the promotion job's pages use too, with `aws events update-api-destination --region us-east-1 --name ithildin-<e>-push --invocation-endpoint "$address"`, then `unset address`.
+4. **Replace the dead-man check.** A check takes a new ping address only as a new check, and root on an old VM could keep pinging the old one.
+   1. Read the old check's name, schedule, grace and description on healthchecks.io, and note which checks each integration reaches, as shadow's setup does in [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1).
+   2. Delete the old check. The promotion job finds the check by its name, and refuses while healthchecks.io holds two checks of that name, as `find` in `scripts/promote_paper.py` does. So the old one goes before the new one takes its name.
+   3. Create the new check with the old one's name, schedule, grace and description.
+   4. Add an ntfy integration that posts to the new topic. Give it to the new check alone, turn it off on every other check, marketlake's included, and give the new check email and this integration only. Delete the old ntfy integration, which posts to the old topic. Read the result back on the Integrations page, as shadow's setup does.
+   5. Write the new check's own ping address, `https://hc-ping.com/<uuid>`, with `read -rs address`, then `aws ssm put-parameter --name /ithildin/<e>/heartbeat/dead_man --type SecureString --overwrite --value "$address"`, then `unset address`.
+   6. Send the check a failure through the parameter, as sub-step 8 of step 5 of shadow's setup does, and expect `OK HTTP 200`, the check down, and the page on the new topic and in the inbox and on no other topic. No VM pings the check yet, so a failure is safe now, and a failure to a running check would leave it down and silent.
+   7. Pause the check, with its manual resume left off, so the new VM's first ping resumes it.
+
+##### List what the compromise wrote, and remove what it wrote ahead
+
+The process roles may create journal entries, as execution, monitoring and the supervisor do, halts, pages, leases, a run's records and, on shadow, the calls under `sim/<account>/` that make the simulated broker's book. Root on an old VM, or a copied session, may have written any of these in the window.
+
+1. **List every object created in the window**, in each environment's bucket. This covers every prefix a process role's grant in `infra/modules/bootstrap/roles.tf` lets it create, among them `journal/`, `runs/`, `sim/`, `accounts/<account>/`, `heartbeats/`, `flags/`, `load/` and `leases/`. Keep the listing outside the repository, because it names keys of the account.
+
+   ```bash
+   aws s3api list-objects-v2 --bucket ithildin-runtime-<e> --query "Contents[?LastModified>='<window start>' && LastModified<='<revoke time>'].[LastModified,Key]" --output text > <file outside the repository>
+   ```
+
+2. **Remove each record written ahead.** A run's key is its session date, `runs/<deployment>/<YYYY-MM-DD>/`, so a record written for a later session waits there for that session, and no later write replaces it. Every object in the listing under a run whose date is a session that had not started by the revoke is such a record. Remove each with a plain delete, under the owner's exception to the bucket's refusal, which [Rule 1: what the bucket's policy refuses](design.md#rule-1-what-the-buckets-policy-refuses) states. Never pass `--version-id`, which the bucket refuses to everyone.
+
+   ```bash
+   aws s3api delete-object --bucket ithildin-runtime-<e> --key <key>
+   aws s3api head-object --bucket ithildin-runtime-<e> --key <key>
+   aws s3api list-object-versions --bucket ithildin-runtime-<e> --prefix <key> --query '[Versions[].VersionId,DeleteMarkers[].VersionId]'
+   ```
+
+   Expect the `head-object` to answer `Not Found`, and the listing of versions to show the record's version kept beside a delete marker. Object Lock keeps that version as evidence, and the session's own create-only write later lands on the key and reads as the record.
+3. **Resolve every journal entry and broker call in the listing** against the broker's own record before step 9 checks the account. On paper that record is Alpaca's order and fill history. Where the broker differs from the book, correct the book with [`ithildin override`](#ithildin-override---account-a). On shadow no outside record exists, so the listing itself is the check, and every entry and call in it must be one shadow's own runs wrote.
+4. **Undo each forged entry of a kind only a person writes.** `core/readers.py` lists those kinds, such as `clear` and `strategy_on`. The S3 grant cannot tell an entry the compromise wrote from the owner's, so any entry of those kinds in the window that the owner did not write is forged. Undo its effect before any switch clears, such as switching a strategy off again with `ithildin strategy off` after a forged `strategy_on`.
+5. **Where an entry or a call cannot be corrected, retire the account.** A forged journal entry that sits ahead of the journal's last real entry, or a forged call under `sim/`, cannot be removed, because the bucket refuses every delete under `journal/` and `sim/`, and `ithildin override` cannot correct it. Where one is found, the owner decides whether to retire the account and open a new one with [`ithildin account open`](#ithildin-account-open---account-a---cash-c), which needs its own row in `ACCOUNTS` and its grants, as that command's case 5 says.
+
+##### Start the new VMs
+
+1. Merge the revert of each capacity pull request of step 4, each a pull request of its own. Skip paper's where step 3 left paper at capacity 0.
+2. Expect each merge's rollout to wait for a new VM in service and pass, and the read of step 4 to print `1` and `1`. Each new VM boots on its environment's clean pin and reads the new addresses at its first boot.
+3. Since [PR #791](https://github.com/l3a0/ithildin-runtime/pull/791), a new VM's execution takes over a send stage an old VM left, reading the claim and stage records that VM wrote. On paper, with its key ended, the takeover and every pull fail and page until step 9 renews the key. Expect those pages.
+
+##### Check the accounts, show the alarms work, and clear
+
+1. **Renew paper's broker key**, by steps 4 to 7 of [Give paper its broker key and open its account](#give-paper-its-broker-key-and-open-its-account), between sessions, with no order open. Step 7's recover, read with `ithildin status --account paper1`, checks the account against Alpaca. On shadow there is no key, so read `ithildin status --account shadow1` for the next decision's recover.
+2. **Check the dead-man check** after the new VM's first session, as [Check the dead-man check after shadow's first session](#check-the-dead-man-check-after-shadows-first-session) says, with that environment's check, and expect it to read up.
+3. **Drill the push topic** on each environment, by the five steps of [Drill the push topic](#drill-the-push-topic), with paper's names on paper, and expect each push on that environment's new topic and on no other, the old one included.
+4. **Clear `compromised`**, by the rules of [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps). A `switch_done` entry written in the window may be forged, so it does not count. Pull again under `compromised` on the new VM, in an open session before the cancel cutoff, after paper's key is renewed, and clear only on the line of that pull, once the send of each decision already due has ended. Do this only once sub-steps 1 to 3 and step 7's listing are resolved.
+5. **Record the recovery** as a dated line on [#691](https://github.com/l3a0/ithildin-runtime/issues/691), naming each digest blocked, the merges that built them, the revert, each credential renewed, each record removed and the revoke's time, and no account or credential value.
+6. **Apply each bootstrap from `main`** once step 5's wait has passed and the drift reports since the revoke hold no line but the revoke's policy, as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says for shadow and [Change a role's grant or the bucket's settings on paper](#change-a-roles-grant-or-the-buckets-settings-on-paper) for paper. Expect the plan to remove `AWSRevokeOlderSessions` from each revoked role and to change nothing else. The next drift run then reads `pass:`.
 
 ### Check an apply on shadow and paper
 
@@ -2030,7 +2150,7 @@ Two kinds of refused change are never overridden. The store check refuses them e
 
 Change one of those six settings by a forward change that plans an `update`.
 
-An apply of a bucket configuration that changes the bucket's settings is refused by step 3 on purpose, because it changes a protected store. Where the change is the one the merged pull request means, check that each refused line names an address that pull request changes, and read each change in `tofu -chdir=<root> show check.tfplan`. The check compares each refused change with what AWS held when step 1's plan read it, and lists under `Removes or narrows a protection, or the check cannot show it does not` each change that removes or narrows a protection of the store's data or its events, every change to the bucket's policy, and each change it cannot compare, with what it found. An override passes a plan with no line under that heading, whatever the code, a pull request or another step says. A line there passes only on the owner's yes in chat, and only where the change removes or narrows no protection of the store's data or its events compared with what AWS holds now, or is a read grant to one of the platform's own roles. Ask naming the line and what it changes, and for a read grant the role and the statement. For a create, first read what AWS holds, as [Read a store's settings by hand](#read-a-stores-settings-by-hand) says, because the plan shows none of it. Fix any other line in a pull request, and never override it. [#820](https://github.com/l3a0/ithildin-runtime/issues/820) tracks how to judge each kind of named line. Then add `--override "<reason>"` to the store check in steps 3 and 4, naming the pull request, on one printable line with no `::` or `%`. It prints the refused changes beside the reason and exits 0.
+An apply of a bucket configuration that changes the bucket's settings is refused by step 3 on purpose, because it changes a protected store. Where the change is the one the merged pull request means, check that each refused line names an address that pull request changes, and read each change in `tofu -chdir=<root> show check.tfplan`. The check compares each refused change with what AWS held when step 1's plan read it, and lists under `Removes or narrows a protection, or the check cannot show it does not` each change that removes or narrows a protection of the store's data or its events, every change to the bucket's policy, and each change it cannot compare, with what it found. An override passes a plan with no line under that heading, whatever the code, a pull request or another step says. A line there passes only on the owner's yes in chat, and only where the change removes or narrows no protection of the store's data or its events compared with what AWS holds now, is a read grant to one of the platform's own roles, or is exactly a narrowing that an entry of design.md's [Decisions](design.md#decisions) rules, such as the owner's plain delete under `runs/` in `RefuseRunDeletesButTheOwners`. Ask naming the line and what it changes, for a read grant the role and the statement, and for a ruled narrowing the entry and the statement. A ruled narrowing passes only where every statement the named line lists is one the entry names, changed as the entry says. For a create, first read what AWS holds, as [Read a store's settings by hand](#read-a-stores-settings-by-hand) says, because the plan shows none of it. Fix any other line in a pull request, and never override it. [#820](https://github.com/l3a0/ithildin-runtime/issues/820) tracks how to judge each kind of named line. Then add `--override "<reason>"` to the store check in steps 3 and 4, naming the pull request, on one printable line with no `::` or `%`. It prints the refused changes beside the reason and exits 0.
 
 #### Roll a change to a protected store back and forward
 

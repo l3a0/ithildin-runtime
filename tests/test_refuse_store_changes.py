@@ -1033,13 +1033,17 @@ def test_the_runbook_states_the_test_naming_the_heading() -> None:
     heading = check.NAMED.removesuffix(":")
     assert f"`{heading}`" in section
     assert "Before any override on a protected store, ask the owner in chat." not in section
-    # The ruling on #816 binds these words, so a reversed or deleted rule fails here.
+    # The ruling on #816 binds these words, and #741's case for a narrowing an entry of
+    # design.md's Decisions rules, so a reversed or deleted rule fails here.
     for sentence in (
         "An override passes a plan with no line under that heading, whatever the code, a pull "
         "request or another step says.",
         "A line there passes only on the owner's yes in chat, and only where the change removes "
         "or narrows no protection of the store's data or its events compared with what AWS "
-        "holds now, or is a read grant to one of the platform's own roles.",
+        "holds now, is a read grant to one of the platform's own roles, or is exactly a "
+        "narrowing that an entry of design.md's [Decisions](design.md#decisions) rules",
+        "A ruled narrowing passes only where every statement the named line lists is one the "
+        "entry names, changed as the entry says.",
         "Fix any other line in a pull request, and never override it.",
     ):
         assert sentence in section

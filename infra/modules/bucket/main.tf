@@ -45,14 +45,20 @@ locals {
   bucket_arn = "arn:aws:s3:::${var.name}"
   objects    = "${local.bucket_arn}/*"
 
-  # The prefixes nobody may rewrite or delete: a run's records, the journal, the
-  # simulated broker's accounts, the deploy records, every halt, an account's and a
-  # strategy's, since `*` in an ARN also matches `/`, and each drill's record, which a
-  # gate reads.
+  # The prefixes nobody may rewrite or delete, but for the owner's plain delete under
+  # runs/ below: a run's records, the journal, the simulated broker's accounts, the deploy
+  # records, every halt, an account's and a strategy's, since `*` in an ARN also matches
+  # `/`, and each drill's record, which a gate reads.
   create_only = [
     for prefix in ["runs", "journal", "sim", "release/deploys", "accounts/*/halts", "drills"] :
     "${local.bucket_arn}/${prefix}/*"
   ]
+
+  # One exception to the refused delete: the owner may make a plain delete under runs/,
+  # so a record that a compromised VM wrote ahead for a later session can be kept from
+  # being read as that session's own. The delete leaves a delete marker, Object Lock keeps
+  # the version, and no principal may delete a version, so nothing recorded is lost.
+  runs = "${local.bucket_arn}/runs/*"
 
   people = concat(var.owner_principal_arns, var.operator_principal_arns)
 
@@ -89,6 +95,7 @@ locals {
     caps     = var.caps_writer_arns
     pause    = var.promotion_pause_writer_arns
     settings = var.settings_principal_arns
+    runs     = var.owner_principal_arns
   }
   all_but_condition = {
     for name, arns in local.all_but :
@@ -120,8 +127,22 @@ locals {
         Effect    = "Deny"
         Principal = "*"
         Action    = ["s3:DeleteObject", "s3:DeleteObjectVersion"]
-        Resource  = local.create_only
+        Resource  = [for r in local.create_only : r if r != local.runs]
       },
+      {
+        Sid       = "RefuseRunVersionDeletes"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:DeleteObjectVersion"
+        Resource  = [local.runs]
+      },
+      merge({
+        Sid       = "RefuseRunDeletesButTheOwners"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:DeleteObject"
+        Resource  = [local.runs]
+      }, local.all_but_condition.runs),
       {
         Sid       = "RefuseLeaseDeletes"
         Effect    = "Deny"

@@ -319,7 +319,7 @@ The bucket's policy makes the eleven refusals in this table.
 | Refused to | What the policy refuses |
 | --- | --- |
 | The runtime's principals | Any write on the prefixes the table of what each role may do lists that lacks the refuse-if-it-exists condition, and any delete, while a lease may be rewritten with `If-Match` on its current tag, which takes, renews or releases it, or takes it over once expired |
-| Every principal, the owner's and the operator's included | Any write on `runs/`, `journal/`, `sim/`, `release/deploys/`, each halts folder, an account's and a strategy's, and `drills/`, that lacks the refuse-if-it-exists condition, and any delete there |
+| Every principal, the owner's and the operator's included | Any write on `runs/`, `journal/`, `sim/`, `release/deploys/`, each halts folder, an account's and a strategy's, and `drills/`, that lacks the refuse-if-it-exists condition, and any delete there, except the owner's plain delete under `runs/`, which hides a record a compromised VM wrote ahead and keeps its version, as [Rule 1: what the bucket's policy refuses](../design.md#rule-1-what-the-buckets-policy-refuses) says |
 | Every principal | Any delete under `leases/` |
 | The owner's and the operator's principals | Any write under `leases/accounts/` that lacks `If-Match` |
 | Any principal that is not one of that environment's own runtime, deploy, promotion, plan, apply or VM change roles, the owner's or the operator's, or on live the drill job's role and the approved drill role, matched on `aws:PrincipalArn` | Every S3 action on the bucket |
