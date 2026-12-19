@@ -3588,7 +3588,7 @@ The order close−20 sent rests until the close as usual, because the run's halt
 A VM replaced after step 1 takes the stopped unit with it, and the new VM starts a supervisor of its own and pages that the machine changed. What to do then depends on step 3's listing, because the halt sits in the bucket and outlives the VM.
 
 1. **It shows `halt.json`.** Go on with the next step. Step 5 needs no start, and a second stop would show nothing, because the run already holds its halt. Where a page of step 2 never came, leave the drill unrecorded and run it again in a later session. Clear the holds at the next session either way.
-2. **It shows no `halt.json`.** Pull the kill switch as [Where the restart cap's drill fails](#where-the-restart-caps-drill-fails) says, with one exception. Where the session on the old VM closed within 3 minutes of the stop and no page about the cap came, the old VM went before its handler could finish. Then leave the drill unrecorded and start again from step 1 on the new VM, once `ithildin status` shows its supervisor's heartbeat less than a minute old and while the close is still ahead, or else in a later session. Where it is unclear when the old VM went, pull.
+2. **It shows no `halt.json`.** Pull the kill switch as [Where the restart cap's drill fails](#where-the-restart-caps-drill-fails) says, with one exception. Where the terminal's connection to the old VM ended within 3 minutes of the stop and no page about the cap came, the old VM went before its handler could finish. Then leave the drill unrecorded and start again from step 1 on the new VM, once `ithildin status` shows its supervisor's heartbeat less than a minute old and while the close is still ahead, or else in a later session. Where it is unclear when the old VM went, pull.
 
 [When a merge replaces the VM during a drill](#when-a-merge-replaces-the-vm-during-a-drill) says what every drill has in common.
 
@@ -3613,7 +3613,7 @@ A VM replaced after step 1 takes the stopped unit with it, and the new VM starts
 
    A listing that prints an error shows neither that the halt is there nor that it is missing. Sign in again where the error names the login, and read once more.
 
-4. **Expect the tool to name the cap.** `uv run --locked --extra ithildin ithildin halt explain --account shadow1` prints the run's halt and, on the line after it, the supervisor's restart cap. The drill tries no clear, because a run's halt has no id for `ithildin halt clear` to take. `tests/test_ithildin.py` holds that a clear of an account's halt refuses while the run holds the record.
+4. **Expect the tool to name the cap.** `uv run --locked --extra ithildin ithildin halt explain --account shadow1` prints the run's halt and, on the line after it, the supervisor's restart cap. Where it prints that its `restart cap record supervisor.json is not one this checkout reads`, update the checkout and run it again. The step holds only once the cap's line prints, so a record the handler wrote badly still fails it. The drill tries no clear, because a run's halt has no id for `ithildin halt clear` to take. `tests/test_ithildin.py` holds that a clear of an account's halt refuses while the run holds the record.
 5. **Start the supervisor again** on the VM, whatever steps 2 to 4 showed, since nothing watches the rest of the session until it runs.
 
    ```bash
