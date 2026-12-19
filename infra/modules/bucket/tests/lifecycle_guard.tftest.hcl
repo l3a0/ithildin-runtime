@@ -80,6 +80,18 @@ run "a_rule_inside_a_runs_prefix_is_refused" {
   expect_failures = [aws_s3_bucket_lifecycle_configuration.this]
 }
 
+# After the owner's plain delete under runs/, the record is a noncurrent version, so a rule
+# that expires noncurrent versions there would destroy what the delete kept.
+run "expiring_noncurrent_versions_under_runs_is_refused" {
+  command = plan
+
+  variables {
+    lifecycle_rules = [{ id = "runs", prefix = "runs/", expire_noncurrent_days = 1 }]
+  }
+
+  expect_failures = [aws_s3_bucket_lifecycle_configuration.this]
+}
+
 run "expiring_a_current_lease_is_refused" {
   command = plan
 
@@ -382,20 +394,92 @@ run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_halts_and_dril
     lifecycle_rules = []
   }
 
-  # Every principal, the owner's included, is refused a rewrite and a delete there, so a
-  # deploy record, a halt or a drill's record, once written, stays as written.
+  # Every principal, the owner's included, is refused a rewrite there, so a deploy record,
+  # a halt or a drill's record, once written, stays as written.
   assert {
-    condition = alltrue([for sid in ["RefuseCreateOnlyWritesWithoutIfNoneMatch", "RefuseCreateOnlyDeletes"] :
-      one([for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s.Resource if s.Sid == sid]) == [
-        "arn:aws:s3:::example-runtime/runs/*",
+    condition = one([for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s.Resource if s.Sid == "RefuseCreateOnlyWritesWithoutIfNoneMatch"]) == [
+      "arn:aws:s3:::example-runtime/runs/*",
+      "arn:aws:s3:::example-runtime/journal/*",
+      "arn:aws:s3:::example-runtime/sim/*",
+      "arn:aws:s3:::example-runtime/release/deploys/*",
+      "arn:aws:s3:::example-runtime/accounts/*/halts/*",
+      "arn:aws:s3:::example-runtime/drills/*",
+    ]
+    error_message = "The create-only write refusal does not cover exactly runs/, journal/, sim/, release/deploys/, every halts folder and drills/."
+  }
+
+  # Every principal is refused any delete on every create-only prefix but runs/.
+  assert {
+    condition = [for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s if s.Sid == "RefuseCreateOnlyDeletes"] == [{
+      Sid       = "RefuseCreateOnlyDeletes"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = ["s3:DeleteObject", "s3:DeleteObjectVersion"]
+      Resource = [
         "arn:aws:s3:::example-runtime/journal/*",
         "arn:aws:s3:::example-runtime/sim/*",
         "arn:aws:s3:::example-runtime/release/deploys/*",
         "arn:aws:s3:::example-runtime/accounts/*/halts/*",
         "arn:aws:s3:::example-runtime/drills/*",
       ]
-    ])
-    error_message = "The create-only refusals do not cover exactly runs/, journal/, sim/, release/deploys/, every halts folder and drills/."
+    }]
+    error_message = "The create-only delete refusal does not refuse every principal any delete under journal/, sim/, release/deploys/, every halts folder and drills/."
+  }
+
+  # Under runs/ a version delete stays refused to every principal, the owner's included,
+  # so a plain delete there leaves the record's version for good.
+  assert {
+    condition = [for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s if s.Sid == "RefuseRunVersionDeletes"] == [{
+      Sid       = "RefuseRunVersionDeletes"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:DeleteObjectVersion"
+      Resource  = ["arn:aws:s3:::example-runtime/runs/*"]
+    }]
+    error_message = "Every principal is not refused a version delete under runs/."
+  }
+}
+
+run "every_principal_but_the_owner_is_refused_a_plain_delete_under_runs" {
+  command = plan
+
+  variables {
+    lifecycle_rules         = []
+    operator_principal_arns = ["arn:aws:iam::000000000000:role/operator"]
+  }
+
+  # A record a compromised VM wrote ahead for a later session is removed by the owner's
+  # plain delete. The operator is refused it, as every other principal is.
+  assert {
+    condition = [for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s if s.Sid == "RefuseRunDeletesButTheOwners"] == [{
+      Sid       = "RefuseRunDeletesButTheOwners"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:DeleteObject"
+      Resource  = ["arn:aws:s3:::example-runtime/runs/*"]
+      Condition = { StringNotLike = { "aws:PrincipalArn" = ["arn:aws:iam::000000000000:role/owner"] } }
+    }]
+    error_message = "The policy does not refuse every principal but the owner a plain delete under runs/."
+  }
+}
+
+run "an_empty_list_of_owners_refuses_everyone_a_delete_under_runs" {
+  command = plan
+
+  variables {
+    lifecycle_rules      = []
+    owner_principal_arns = []
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s if s.Sid == "RefuseRunDeletesButTheOwners"] == [{
+      Sid       = "RefuseRunDeletesButTheOwners"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:DeleteObject"
+      Resource  = ["arn:aws:s3:::example-runtime/runs/*"]
+    }]
+    error_message = "An empty list of owners does not refuse every principal a plain delete under runs/."
   }
 }
 

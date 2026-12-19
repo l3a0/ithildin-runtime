@@ -50,7 +50,7 @@ variable "settings_principal_arns" {
 }
 
 variable "owner_principal_arns" {
-  description = "The owner's principals, refused a write under leases/accounts/ that lacks If-Match."
+  description = "The owner's principals, refused a write under leases/accounts/ that lacks If-Match, and the only ones allowed a plain delete under runs/."
   type        = list(string)
   nullable    = false
 }

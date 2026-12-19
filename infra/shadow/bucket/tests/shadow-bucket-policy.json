@@ -56,7 +56,6 @@
       "Effect": "Deny",
       "Principal": "*",
       "Resource": [
-        "arn:aws:s3:::ithildin-runtime-shadow/runs/*",
         "arn:aws:s3:::ithildin-runtime-shadow/journal/*",
         "arn:aws:s3:::ithildin-runtime-shadow/sim/*",
         "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*",
@@ -64,6 +63,31 @@
         "arn:aws:s3:::ithildin-runtime-shadow/drills/*"
       ],
       "Sid": "RefuseCreateOnlyDeletes"
+    },
+    {
+      "Action": "s3:DeleteObjectVersion",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/*"
+      ],
+      "Sid": "RefuseRunVersionDeletes"
+    },
+    {
+      "Action": "s3:DeleteObject",
+      "Condition": {
+        "StringNotLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole"
+          ]
+        }
+      },
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/*"
+      ],
+      "Sid": "RefuseRunDeletesButTheOwners"
     },
     {
       "Action": [
