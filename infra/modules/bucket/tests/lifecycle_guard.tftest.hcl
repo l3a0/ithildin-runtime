@@ -79,6 +79,18 @@ run "a_rule_inside_a_runs_prefix_is_refused" {
   expect_failures = [aws_s3_bucket_lifecycle_configuration.this]
 }
 
+# After the owner's plain delete under runs/, the record is a noncurrent version, so a rule
+# that expires noncurrent versions there would destroy what the delete kept.
+run "expiring_noncurrent_versions_under_runs_is_refused" {
+  command = plan
+
+  variables {
+    lifecycle_rules = [{ id = "runs", prefix = "runs/", expire_noncurrent_days = 1 }]
+  }
+
+  expect_failures = [aws_s3_bucket_lifecycle_configuration.this]
+}
+
 run "expiring_a_current_lease_is_refused" {
   command = plan
 

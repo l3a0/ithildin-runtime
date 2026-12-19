@@ -1043,6 +1043,16 @@ def test_the_runbook_states_the_test_naming_the_heading() -> None:
         "Fix any other line in a pull request, and never override it.",
     ):
         assert sentence in section
+    # #741's case for a narrowing the owner rules waits for that ruling, so the words that
+    # keep it a proposal fail here if they are dropped or turned into a rule.
+    for sentence in (
+        "This doc proposes one more case, which waits for the owner's ruling on "
+        "[#741](https://github.com/l3a0/ithildin-runtime/issues/741).",
+        "Until the owner rules, `RefuseRunDeletesButTheOwners` and the two statements beside "
+        "it pass no override on shadow or paper, and the store check's printed instruction "
+        "states only the ruled rule.",
+    ):
+        assert sentence in section
 
 
 def test_a_line_the_check_does_not_compare_is_named_under_an_override() -> None:
