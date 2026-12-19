@@ -420,9 +420,18 @@ class Watch:
         alarm = SUPERVISOR_STALE(
             f"no supervisor instance of {self._deployment} has beaten in the last "
             f"{self._supervisor_limit.total_seconds():.0f} seconds of {self._run}: {seen}. So "
-            "nothing watches orders in doubt or writes the run's stop. Read the supervisor's "
-            "journal, which names its exit or any heartbeat it could not write, then start its "
-            "unit again",
+            "nothing watches orders in doubt or writes the run's stop. Where nobody can reach "
+            "the VM now, pull the kill switch under `supervisor-stale`. Read the supervisor's "
+            "unit and this run of its journal. Where the journal says the run's halt could not "
+            "be stored, kill nothing and follow that alarm. Otherwise, where the unit shows "
+            "active, a start of it does nothing, so kill its container with `sudo docker kill "
+            "--signal KILL ithildin-supervisor`, which its unit restarts, pulling the kill "
+            "switch first where the journal says a heartbeat was not written. Pull it where "
+            "`ithildin status` shows no heartbeat newer than the kill within 2 minutes, since "
+            "this page may not come again. Where the unit shows failed, inactive or still "
+            "stopping, pull the kill switch, and start it again only where the last step of "
+            "`Bring back a supervisor whose heartbeat stopped` in docs/what-a-person-runs.md "
+            "allows, which reads its restart cap and its exit's row. That section gives the steps",
             scope=self._deployment,
         )
         part = utc_time_part(newest.at) if newest is not None else "none"

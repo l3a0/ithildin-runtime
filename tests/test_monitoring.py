@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -93,6 +94,7 @@ from ithildinruntime.monitoring import (
     uncut,
 )
 from ithildinruntime.runtime.deployment import stage_table
+from ithildinruntime.runtime.units import RESTARTS, STOP_TIMEOUTS
 from tests.core_samples import sample
 from tests.support.gates import CHAN, GLD, USO, book, caps, valuation
 from tests.test_portfolio import CAPS as PORTFOLIO_CAPS
@@ -1850,6 +1852,156 @@ def test_a_stale_supervisor_heartbeat_pages_once_for_its_newest_beat(world: Worl
     assert made.tick() == [Paged.QUIET]
     (alarm,) = world.channel.alarms
     assert alarm.row == SUPERVISOR_STALE.row and "supervisor@boot" in alarm.reason
+
+
+def test_a_stale_supervisor_reason_says_what_to_run_for_a_hung_unit_and_a_stopped_one(
+    world: World,
+) -> None:
+    """#825: a start of an active unit does nothing, so the reason names the kill for a hung one.
+
+    The reason reaches the journal and `ithildin alarm explain`, not the phone."""
+    made, _ = watch(world)
+    made.tick()
+    world.timer.move(61)
+    assert made.tick() == [Paged.SENT]
+    (alarm,) = world.channel.alarms
+    reason = " ".join(alarm.reason.split())
+    said = (
+        "Where nobody can reach the VM now, pull the kill switch under `supervisor-stale`. "
+        "Read the supervisor's unit and this run of its journal. Where the journal says the "
+        "run's halt could not be stored, kill nothing and follow that alarm. Otherwise, where "
+        "the unit shows active, a start of it does nothing, so kill its container with `sudo "
+        "docker kill --signal KILL ithildin-supervisor`, which its unit restarts, pulling the "
+        "kill switch first where the journal says a heartbeat was not written. Pull it where "
+        "`ithildin status` shows no heartbeat newer than the kill within 2 minutes, since this "
+        "page may not come again. Where the unit shows failed, inactive or still stopping, pull "
+        "the kill switch, and start it again only "
+        "where the last step of `Bring back a supervisor whose heartbeat stopped` in "
+        "docs/what-a-person-runs.md allows, which reads its restart cap and its exit's "
+        "row. That section gives the steps"
+    )
+    # The whole reason, so an instruction added before or after the steps fails too.
+    head = (
+        f"no supervisor instance of {DEPLOYMENT} has beaten in the last 60 seconds of {RUN}: "
+        r"no heartbeat of it is stored since \d{4}-\d\d-\d\dT\d\d:\d\dZ\. So nothing watches "
+        "orders in doubt or writes the run's stop. "
+    )
+    assert re.fullmatch(head + re.escape(said), reason), reason
+
+
+def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> None:
+    # The whole section, so an instruction cannot change its order, lose its condition or
+    # gain a step unseen. Numbers a table holds come from it: the cap, the unit's start limit
+    # and step 7a's kills from RESTARTS, the delay from the unit's RestartSec, and the stop's
+    # longest wait from STOP_TIMEOUTS. The exit codes are the exit-code table's, ExecMainCode's
+    # 2 and 3 are systemd's codes for a process a signal killed or dumped, and the minute and
+    # the 2 minutes are the runbook's own waits.
+    doc = (Path(__file__).resolve().parent.parent / "docs" / "what-a-person-runs.md").read_text()
+    section = doc.split("#### Bring back a supervisor whose heartbeat stopped\n", 1)[1]
+    section = section.split("\n#### ", 1)[0]
+    unit = Path(__file__).resolve().parent.parent / "host" / "paper" / "systemd"
+    text = (unit / "ithildin-supervisor.service").read_text()
+    (delay,) = re.findall(r"^RestartSec=(\d+)s$", text, re.MULTILINE)
+    cap = RESTARTS["supervisor"]
+    # A kill halts nothing while NRestarts is below the cap, and the limit counts the first
+    # start.
+    below, starts = cap - 1, cap + 1
+    # A stop that stores its halts may outlast the supervisor's stop timeout.
+    assert STOP_TIMEOUTS["supervisor"] % 60 == 0, "the section states the stop in minutes"
+    stopping = STOP_TIMEOUTS["supervisor"] // 60
+    # Step 7a kills at each count from the one restart step 7 leaves up to one below the cap.
+    kills = " and at ".join(str(n) for n in range(1, cap))
+    said = (
+        "A page titled `No supervisor instance's heartbeat is fresh` says no supervisor "
+        "has stored a heartbeat for over a minute of the run. Slice 1 runs one "
+        "supervisor, so until it is back nothing watches orders in doubt or writes the "
+        "run's stop. The host's watchdog does not watch the supervisor, because the "
+        "supervisor writes no heartbeat file under `/run/ithildin/beat/`. So a supervisor"
+        " that hangs while its unit stays active is caught only by this page, and a start"
+        " of an active unit does nothing. The steps on the VM are the owner's, because "
+        "shadow and paper refuse a session to every other role. Wherever a step below "
+        "pulls the kill switch under `supervisor-stale`, and wherever the owner cannot "
+        "reach the VM, the pull is `ithildin switch pull --account <account> --name "
+        'supervisor-stale --reason "no supervisor heartbeat is fresh, ends once ithildin '
+        'status shows one"`, which the operator may run too, as [Which duty each '
+        "credential holds](#which-duty-each-credential-holds) says. It stops every new "
+        "order while nothing may be watching the run. Clear it, as [Resume "
+        "trading](#resume-trading) says, once `ithildin status --account <account>` shows"
+        " a fresh `supervisor's last heartbeat`. Where the supervisor stays down for the "
+        "rest of the session, that is after the next morning's start, so read it then. "
+        "The page is no sign of recovery, because once no heartbeat is left in its window"
+        " it pages only once in the run. 1. **Read its unit and this run of its "
+        "journal,** on the VM. The second command reads only the unit's current run, so a"
+        " fault an earlier run met does not show. Run `ithildin status --account "
+        "<account>` again too. Where its `supervisor's last heartbeat` is now under a "
+        "minute old, the supervisor is back, so kill nothing. Where the first command "
+        "prints `ActiveState=activating`, the unit is restarting the supervisor, so read "
+        f"it again after {delay} seconds. Where it prints `ActiveState=deactivating`, a "
+        f"stop is storing its halts, which can outlast the unit's {stopping}-minute stop "
+        "timeout, so pull the kill switch under `supervisor-stale`, kill nothing and read"
+        " it again. ```bash sudo systemctl show ithildin-supervisor.service -p "
+        "ActiveState -p NRestarts -p Result -p ExecMainCode -p ExecMainStatus sudo "
+        "journalctl _SYSTEMD_INVOCATION_ID=$(systemctl show -p InvocationID --value "
+        "ithildin-supervisor.service) --output short-iso ``` 2. **Where this run's "
+        "journal says the run's halt could not be stored, kill nothing.** The supervisor "
+        "tries the halt again on each tick and writes no heartbeat meanwhile, and a "
+        "restart would know nothing of the halt. Follow that alarm: it names its own kill"
+        " switch entry, `run-halt-unstored`, and says when to clear it. 3. **Otherwise, "
+        "where it prints `ActiveState=active`, kill its container,** because a start of "
+        "an active unit does nothing. Where this run's journal says a heartbeat was not "
+        "written, pull the kill switch under `supervisor-stale` first, because the "
+        "restart may meet the same fault and end on an exit that stores no halt. The "
+        f"unit's process ends on the kill, and the unit restarts the supervisor {delay} "
+        "seconds later. ```bash sudo docker kill --signal KILL ithildin-supervisor ``` "
+        f"The restart spends one of the supervisor's {cap} restarts. The restart cap "
+        f"stores no halt for it while `NRestarts` printed {below} or less, its restart "
+        "switch reads `on`, which `sudo python3 /usr/lib/ithildin/ithildin_host.py "
+        "restart-switch ithildin-supervisor.service` prints, the same read its unit's "
+        "start makes, and nobody has started the unit by hand without `systemctl "
+        f"reset-failed` since the session's start. The unit's limit allows {starts} "
+        "starts, its first included, and `reset-failed` clears it. Otherwise the restart "
+        "is refused, and the host's handler stores the run's halt, or pages to pull the "
+        "kill switch where it cannot, as [Read a component that reached its restart "
+        "cap](#read-a-component-that-reached-its-restart-cap) says. Step 7a of "
+        "`scripts/units_check.py` shows the case with no halt under real systemd in CI. "
+        "It freezes the supervisor with `docker pause`, starts its unit to no effect, and"
+        f" kills it at {kills} restarts, expecting a restart, a new start record and no "
+        "halt each time. Expect `ActiveState=active` with `NRestarts` one higher within a"
+        " minute, and, within 2 minutes of the kill, `ithildin status --account "
+        "<account>` to show a `supervisor's last heartbeat` newer than the kill. Where it"
+        " does not, pull the kill switch under `supervisor-stale`, then read the unit "
+        "again from step 1. 4. **Where it prints `ActiveState=failed` or "
+        "`ActiveState=inactive`, the supervisor stopped, so pull the kill switch under "
+        "`supervisor-stale` first,** because nothing watches the run while it is down, "
+        "whatever stopped it. Then run `ithildin halt explain --account <account>; echo "
+        '"exit $?"` from the laptop, which prints its exit code last. A start waits until'
+        " all three of these allow it, and any one of them holds it. 1. **The restart "
+        "cap.** Where it prints a `restart cap: supervisor` line for today's run, or says"
+        " its `restart cap record supervisor.json is not one this checkout reads`, or any"
+        " page about the supervisor's restart cap came, such as one saying it could not "
+        "be checked, follow [Read a component that reached its restart "
+        "cap](#read-a-component-that-reached-its-restart-cap), through every read and "
+        "every pull it asks for, before any start. Its clear waits for the next session, "
+        "and does not hold the start. 2. **The store.** Where `halt explain` exits with "
+        "any code other than 0, start nothing until a run of it exits 0, because only "
+        "then has it read the store and every cap record. 3. **The exit.** Read the row "
+        "of its exit, the `ExecMainStatus` step 1 printed, in [What each exit code "
+        "means](#what-each-exit-code-means) before starting it, because some exits keep "
+        "it stopped. Where `ExecMainCode` printed 2 or 3, a signal ended the process and "
+        "`ExecMainStatus` names the signal, so its row is the one for any other exit. - A"
+        " supervisor that ended with 3, whose alarm says nothing records the halt, stays "
+        "stopped for the rest of the session, because a start in this session judges the "
+        "run afresh and stores the run's stop. - One that ended with 2, 4, 5 or 6 stores "
+        "no halt through its cap, and after 2, 5 or 6 the workers may trade on with "
+        "nothing watching them, so fix what its row names. Once all three allow it, clear"
+        " the unit and start it. The start brings the watch back and clears no halt. "
+        "```bash sudo systemctl reset-failed ithildin-supervisor.service sudo systemctl "
+        "start ithildin-supervisor.service ```"
+    )
+    assert " ".join(section.split()) == said
+    # The joined text drops indentation, so pin the exit notes inside the list's third item.
+    assert "\n      - A supervisor that ended with 3," in section
+    assert "\n      - One that ended with 2, 4, 5 or 6" in section
 
 
 def test_no_supervisor_heartbeat_pages_once_and_none_after_the_runs_stop(world: World) -> None:
