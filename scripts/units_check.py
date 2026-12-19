@@ -65,6 +65,13 @@ Then it checks, in order, and stops at the first that fails.
    it back trading with its count one higher.
 7. A supervised restart: the supervisor is crashed, its unit restarts it under
    its cap, and the store holds two start records of one boot.
+7a. A hung supervisor: its container is frozen with `docker pause`, and its unit stays
+    active. A `systemctl start` of the unit changes nothing. A `docker kill --signal KILL`
+    of the frozen container ends its unit's process, the unit restarts it under its cap,
+    it stores a new start record, and the handler counts the restart within its cap and
+    stores no halt. It runs at each count up to the cap, the last a kill at 2 restarts,
+    which uses the fourth and last start the unit's limit allows before step 11's
+    `reset-failed`.
 8. A worker whose settings are broken ends with 2, is not restarted, and its
    handler pages that it stays down. The forwarder reads that unit's alarm line
    from the journal through its mount and pages it, which the stand-in refuses,
@@ -886,6 +893,9 @@ def runner_facts(container: str) -> dict[str, str]:
     return {name: pairs.get(name, "") for name in names}
 
 
+# The supervisor's restart cap, from runtime/units.py's RESTARTS.
+SUPERVISOR_CAP = 3
+
 # The restarts of one execution instance past which its start comes up halted, from
 # runtime/units.py.
 HALTED_PAST = 3
@@ -1047,6 +1057,69 @@ def supervised_restart() -> None:
     if counts.get(boot, 0) < 2:
         raise CheckFailed(f"the start records name no restart on this boot {boot}: {counts}")
     say(f"7. the supervisor restarted under its cap, and its start records name one boot: {counts}")
+
+
+def paused(container: str) -> bool:
+    shown = sh("docker", "inspect", "--format", "{{.State.Paused}}", container, check=False)
+    return shown.stdout.strip() == "true"
+
+
+def a_hung_supervisor_comes_back_with_no_halt() -> None:
+    """The step `docs/what-a-person-runs.md` gives for a supervisor that hangs while its
+    unit stays active: a start does nothing, and a kill restarts it under its cap.
+
+    It kills the frozen supervisor at each count from the one step 7 leaves up to the cap,
+    the last at the count the runbook names as the highest that halts nothing. It shows a
+    restart and a start record, and not a fresh heartbeat. A kill past the cap is step 13's,
+    which kills the supervisor with the same signal until its unit stays down and the
+    handler halts the run."""
+    unit, container = "ithildin-supervisor.service", "ithildin-supervisor"
+    wait("the supervisor to run", lambda: active(unit) and running(container), 90)
+    before = state(unit)["NRestarts"]
+    # Step 7 leaves one restart, so the kills come at 1 and at 2, as the runbook says.
+    if before != "1" or halt_of().exists():
+        raise CheckFailed(f"the supervisor's count or the run's halt was not clear: {before}")
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    starts = STORE / "runs" / "ci" / the_run() / "starts" / boot
+    for after in range(int(before) + 1, SUPERVISOR_CAP + 1):
+        wait("the supervisor to run", lambda: active(unit) and running(container), 90)
+        known = len(list(starts.glob("*.json")))
+        # A hang: the container's processes stop, and its unit's process, `docker run`,
+        # waits on.
+        sh("docker", "pause", container)
+        wait("the supervisor's container to freeze", lambda: paused(container), 30)
+        sh("systemctl", "start", unit)
+        # The window in which a start of the active unit would have to show an effect.
+        time.sleep(5)
+        got = state(unit)
+        if (
+            got["ActiveState"] != "active"
+            or got["NRestarts"] != str(after - 1)
+            or not paused(container)
+        ):
+            raise CheckFailed(f"a start of the hung supervisor's unit changed something: {got}")
+        said = len(handler_said())
+        sh("docker", "kill", "--signal", "KILL", container)
+        wait(
+            f"the hung supervisor's restart {after}",
+            lambda n=after: (
+                state(unit)["NRestarts"] == str(n) and active(unit) and running(container)
+            ),
+            # The runbook expects the restart within a minute.
+            60,
+        )
+        wait("its new start record", lambda n=known: len(list(starts.glob("*.json"))) > n, 90)
+        counted(
+            f"supervisor's instances ran {restarts(after)}, within its cap of {SUPERVISOR_CAP}",
+            said,
+        )
+        if halt_of().exists() or cap_record("supervisor").exists():
+            raise CheckFailed(f"the kill of a hung supervisor at {after - 1} halted the run")
+    killed = ", ".join(str(n) for n in range(int(before), SUPERVISOR_CAP))
+    say(
+        "7a. a start left the hung supervisor hung, and a kill restarted it with no halt at "
+        f"each of {killed} restarts"
+    )
 
 
 def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
@@ -1237,6 +1310,7 @@ def main() -> int:
         lambda: cap_fails_the_unit(push),
         lambda: execution_halts_past_its_restarts(push),
         supervised_restart,
+        a_hung_supervisor_comes_back_with_no_halt,
         lambda: a_setting_stops_a_worker_and_pages(push),
         systemd_restarts_a_frozen_watchdog,
         each_timer_starts_its_own_service,

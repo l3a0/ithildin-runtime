@@ -12,8 +12,10 @@ from __future__ import annotations
 import dataclasses
 import io
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -867,6 +869,34 @@ def test_bare_halt_explain_names_each_restart_cap_beside_the_runs_halt() -> None
         "`ithildin halt clear` refuses until the next session's start has run"
     )
     assert out[3].startswith(f"{NAME} run {RUN}'s restart cap record risk.json is not one")
+
+
+def test_the_hung_supervisor_runbook_names_the_cap_line_halt_explain_prints() -> None:
+    """#825: step 4 of the runbook's hung supervisor section reads the cap from this line."""
+    doc = (Path(__file__).resolve().parent.parent / "docs" / "what-a-person-runs.md").read_text()
+    section = doc.split("#### Bring back a supervisor whose heartbeat stopped\n", 1)[1]
+    section = section.split("\n#### ", 1)[0]
+    (quoted,) = re.findall(r"prints a `(restart cap: supervisor)` line", section)
+    (unread,) = re.findall(r"says its `(restart cap record supervisor\.json [^`]+)`", section)
+    store, _ = base()
+    put(store, run_halt_key("shadow", RUN), encode(RunHalt(1, "shadow", RUN, "a fault", NOW)))
+    record = CapReached(1, "shadow", RUN, "supervisor", 4, 3, 0, 1, "it ended with 137", NOW)
+    put(store, run_cap_key("shadow", RUN, "supervisor"), encode(record))
+    _, out, _ = run(store, "halt", "explain")
+    assert any(f"{NAME} run {RUN} {quoted} ran 4 restarts" in line for line in out), out
+    # A record this checkout cannot decode prints the other line the section names.
+    put(store, run_cap_key("shadow", RUN, "supervisor"), b"not a record")
+    _, out, _ = run(store, "halt", "explain")
+    assert any(f"{NAME} run {RUN}'s {unread}: " in line for line in out), out
+    # The cap's own section names the same line for any component, as the reader meets it there.
+    capped = doc.split("#### Read a component that reached its restart cap\n", 1)[1]
+    capped = capped.split("\n#### ", 1)[0]
+    (named,) = re.findall(
+        r"prints that a `(restart cap record <component>\.json [^`]+)`, "
+        r"update the checkout and run it again\.",
+        capped,
+    )
+    assert named.replace("<component>", "supervisor") == unread
 
 
 @pytest.mark.parametrize("key", [release_key, caps_key])
