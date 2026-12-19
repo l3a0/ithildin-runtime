@@ -2349,9 +2349,9 @@ def test_a_sent_record_the_owner_writes_frees_an_unreadable_claim(world: World) 
     prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
     world.pages.resend(prefix)
     assert world.pages.owed == (key,)
-    # As the runbook's row says, since the bucket refuses a delete under runs/: a person
-    # reads it and pages what it held, and the owner writes an empty sent record at the
-    # claim's key with its last claim.json replaced by sent.json.
+    # As the runbook's row says, since the bucket refuses a delete under runs/ to all but
+    # the owner's role: a person reads it and pages what it held, and the owner writes an
+    # empty sent record at the claim's key with its last claim.json replaced by sent.json.
     sent = key[: -len("claim.json")] + "sent.json"
     assert sent == page_sent_key(DEPLOYMENT, RUN, "halt-abc-none")
     world.store.create(sent, b"", sha256_of(b""))
