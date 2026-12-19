@@ -73,8 +73,9 @@ that comparison, and the check prints each change that fails it under `NAMED`, w
 removes or narrows, and the rest under `UNNAMED`. A named line does not change the exit code,
 since a flag recording the owner's yes would add nothing a person could not type. The heading
 is what a person reads. A named line passes only on the owner's yes in chat, where it removes
-or narrows no protection or is a read grant to one of the platform's own roles, and any other
-is fixed in a pull request, as docs/what-a-person-runs.md's "Check a plan before an apply" says.
+or narrows no protection, is a read grant to one of the platform's own roles, or is a narrowing
+an entry of docs/design.md's Decisions records the owner ruling, and any other is fixed in a
+pull request, as docs/what-a-person-runs.md's "Check a plan before an apply" says.
 A retired store's bucket keeps its Object Lock, so leaving `PROTECTED` does not free it from
 this check. Its bucket and every setting leave OpenTofu's state together instead, either by
 `removed` blocks, which this check passes as a forget, or by `tofu state rm`, which makes no
@@ -161,7 +162,8 @@ NAMED = "Removes or narrows a protection, or the check cannot show it does not:"
 UNNAMED = "Removes or narrows no protection:"
 ASK = (
     "Each line above passes only on the owner's yes in chat, and only where it removes or "
-    "narrows no protection or is a read grant to one of the platform's own roles, as "
+    "narrows no protection, is a read grant to one of the platform's own roles, or is a "
+    "narrowing an entry of docs/design.md's Decisions records the owner ruling, as "
     'docs/what-a-person-runs.md\'s "Check a plan before an apply" says.'
 )
 

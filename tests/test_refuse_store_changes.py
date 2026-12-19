@@ -1037,22 +1037,26 @@ def test_the_runbook_states_the_test_naming_the_heading() -> None:
     for sentence in (
         "An override passes a plan with no line under that heading, whatever the code, a pull "
         "request or another step says.",
-        "A line there passes only on the owner's yes in chat, and only where the change removes "
-        "or narrows no protection of the store's data or its events compared with what AWS "
-        "holds now, or is a read grant to one of the platform's own roles.",
+        "A line there passes only on the owner's yes in chat, and only in one of three cases.",
+        "1. The change removes or narrows no protection of the store's data or its events "
+        "compared with what AWS holds now.",
+        "2. The change is a read grant to one of the platform's own roles.",
         "Fix any other line in a pull request, and never override it.",
     ):
         assert sentence in section
-    # #741's case for a narrowing the owner rules waits for that ruling, so the words that
-    # keep it a proposal fail here if they are dropped or turned into a rule.
+    # The ruling on #741 adds a third case, a narrowing a Decisions entry records the owner
+    # ruling, so a case dropped or loosened fails here.
     for sentence in (
-        "This doc proposes one more case, which waits for the owner's ruling on "
-        "[#741](https://github.com/l3a0/ithildin-runtime/issues/741).",
-        "Until the owner rules, `RefuseRunDeletesButTheOwners` and the two statements beside "
-        "it pass no override on shadow or paper, and the store check's printed instruction "
-        "states only the ruled rule.",
+        "3. The change is a narrowing the owner has ruled, where all three of these hold.",
+        "An entry of design.md's [Decisions](design.md#decisions) records the owner's own ruling "
+        "of the narrowing, with a link to it,",
+        "Every statement the named line lists is one that entry names, changed as it says.",
+        "The line names no other change, such as one outside the statements or one the check "
+        "cannot place.",
     ):
         assert sentence in section
+    assert "This doc proposes one more case" not in section
+    assert "Until the owner rules" not in section
 
 
 def test_a_line_the_check_does_not_compare_is_named_under_an_override() -> None:
@@ -1126,6 +1130,7 @@ def test_an_import_that_weakens_what_aws_holds_is_named_by_the_check() -> None:
 def test_the_printed_instruction_states_the_owner_s_whole_rule() -> None:
     assert check.ASK == (
         "Each line above passes only on the owner's yes in chat, and only where it removes or "
-        "narrows no protection or is a read grant to one of the platform's own roles, as "
+        "narrows no protection, is a read grant to one of the platform's own roles, or is a "
+        "narrowing an entry of docs/design.md's Decisions records the owner ruling, as "
         'docs/what-a-person-runs.md\'s "Check a plan before an apply" says.'
     )
