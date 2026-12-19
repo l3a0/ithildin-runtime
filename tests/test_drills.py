@@ -1143,11 +1143,24 @@ def test_the_restart_cap_drill_says_what_a_replaced_vm_leaves_to_do() -> None:
     # `When a merge replaces the VM during a drill` gives no one row for this drill.
     section = _restart_cap_drill()
     assert "1. **It shows `halt.json`.** Go on with the next step. Step 5 needs no start" in section
+    # A missing page of step 2 leaves nothing to record, since the halt alone shows no page.
+    assert (
+        "Where a page of step 2 never came, leave the drill unrecorded and run it again in a later "
+        "session." in section
+    )
     # With no halt listed the pull is the rule. Only an old VM that went before its handler could
     # page or store starts again, since each page about the cap means the handler ran.
     assert "2. **It shows no `halt.json`.** Pull the kill switch as [Where the restart" in section
-    assert "closed within 3 minutes of the stop and no page about the cap came" in section
-    assert "leave the drill unrecorded and start again from step 1 on the new VM" in section
+    assert (
+        "Where the terminal's connection to the old VM ended within 3 minutes of the stop and no "
+        "page about the cap came" in section
+    )
+    # A stop on the new VM before its supervisor beats would reach no supervisor to stop.
+    assert (
+        "leave the drill unrecorded and start again from step 1 on the new VM, once `ithildin "
+        "status` shows its supervisor's heartbeat less than a minute old and while the close is "
+        "still ahead" in section
+    )
     assert "Where it is unclear when the old VM went, pull." in section
     # The failing path and the record name the exception too, so neither contradicts it.
     fails = section.split("##### Where the restart cap's drill fails\n", 1)[1]
