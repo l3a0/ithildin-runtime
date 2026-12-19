@@ -3,25 +3,31 @@
 src/ithildinruntime/runtime/floor.py says what the floor is, and host/ithildin_provision.py's
 "the confinement floor" section how the pin step judges it. This file loads that section, so
 every writer judges and words a refusal through `floor_verdict` and `floor_words`, the pin
-step's own. It imports nothing from src/ithildinruntime, so shadow's deploy runs it with the
-system's Python. Five commands use it.
+step's own. Only its `confinement` command, which CI alone runs, imports from
+src/ithildinruntime, so shadow's deploy runs the rest with the system's Python. Five commands use
+it.
 
 1. `record` prints the floor `release/floor.json` holds for this checkout's `main`: the number
    runtime/floor.py holds, and the merge commit that raised it to that number, from `main`'s
    history. A checkout with the whole history is needed, which infra.yml's apply jobs have.
 2. `write --bucket <bucket>` writes that record, under the apply role in infra.yml's apply jobs,
    only where the bucket holds another, so S3's `LastModified` on it stays the time the floor
-   rose. Nothing else writes the key, which the bucket refuses every other principal but the
-   owner's.
+   rose. Each write is conditional, so the role needs no listing to tell a missing floor from a
+   refused read: a key it cannot read is created only where none exists, and one it read is
+   replaced only while it still holds what was read. Nothing else writes the key, which the
+   bucket refuses every other principal but the owner's.
 3. `check --bucket <bucket> --digest <digest>` is the routes by hand's check, before a block or a
    pin is written. It reads the floor, the commit the digest's deploy or promotion record names,
    and that commit's number, from a checkout with the whole history, and prints the pin step's
-   words. It ends with 1 where the floor refuses a pin of the digest written now.
+   words. It ends with 1 where the floor refuses a pin of the digest written now, and where the
+   bucket's floor is below the number this checkout's `main` holds, since the apply that writes
+   it has then not run.
 4. `confinement --src <folder>` prints, as JSON, each container's confinement flags from every
    unit the runtime/units.py under that folder writes: the release's units and each
    environment's host files.
 5. `change --base <commit>` is CI's check of a pull request against its base. It fails where a
-   container's confinement differs and the floor's number did not rise, and where the number
+   container's confinement differs or its unit is gone and the floor's number did not rise, and
+   where the number
    fell and the pull request's body, in `PR_BODY`, holds no line starting `Floor moves back:`.
 
 Each failure prints one line starting `::error::`, and never what `git` or the AWS CLI printed.
@@ -207,26 +213,37 @@ def write(bucket: str, run: Run = _run) -> int:
         if done.returncode == 0:
             try:
                 same = json.loads(held.read_text()) == wanted
-            except ValueError:
-                same = False
+                etag = json.loads(done.stdout)["ETag"]
+            except (ValueError, KeyError, TypeError):
+                print(f"::error::{p.FLOOR_KEY} could not be read, so the floor is not written")
+                return 1
             if same:
                 print(
                     f"pass: the bucket's floor is already {wanted['floor']}, so nothing is written"
                 )
                 return 0
-        elif "NoSuchKey" not in done.stderr and "(404)" not in done.stderr:
-            print(f"::error::{p.FLOOR_KEY} could not be read, so the floor is not written")
-            return 1
+            # Replace only what was read, so a write the owner made meanwhile is never lost.
+            condition = ["--if-match", str(etag)]
+        else:
+            # Without a listing S3 answers a missing key and a refused read alike, so create the
+            # key only where none exists, and a key that exists but cannot be read fails below.
+            condition = ["--if-none-match", "*"]
         out = Path(folder) / "floor.json"
         out.write_text(body)
         done = run(
             [
                 "aws", "s3api", "put-object", "--bucket", bucket, "--key", p.FLOOR_KEY,
-                "--body", str(out), "--content-type", "application/json",
+                "--body", str(out), "--content-type", "application/json", *condition,
             ]
         )  # fmt: skip
     if done.returncode != 0:
-        print(f"::error::{p.FLOOR_KEY} could not be written, so the floor did not move")
+        if "PreconditionFailed" in done.stderr or "(412)" in done.stderr:
+            print(
+                f"::error::{p.FLOOR_KEY} is held but could not be read, or changed while the job "
+                "read it, so the floor is not written"
+            )
+        else:
+            print(f"::error::{p.FLOOR_KEY} could not be written, so the floor did not move")
         return 1
     print(f"pass: the floor is now {wanted['floor']}, the merge {wanted['commit']}")
     return 0
@@ -268,6 +285,14 @@ def check(bucket: str, digest: str, run: Run = _run) -> int:
         number = number_at(digest_commit(bucket, digest, run), run)
     except Unread as why:
         print(f"refused: the confinement floor cannot be judged: {why}. Write no block and no pin.")
+        return 1
+    held = p.floor_in((ROOT / p.FLOOR_SOURCE).read_text())
+    if floor.number < held:
+        print(
+            f"refused: the bucket's confinement floor is {floor.number}, below the {held} this "
+            "checkout's main holds, so the apply that writes it has not run. Write no block and "
+            "no pin until a tofu apply job of main has passed."
+        )
         return 1
     if p.floor_verdict(number, floor, None) != "at or above":
         print(f"refused: {p.floor_words(digest, number, floor)}. Write no block and no pin.")
@@ -352,7 +377,9 @@ def judge_change(
 ) -> tuple[bool, str]:
     """Whether a change passes the floor's two rules, and the line that says so."""
     p = provision()
-    moved = sorted(set(before) ^ set(after) | {k for k in before if before.get(k) != after.get(k)})
+    # A unit the change adds moves nothing a pin back could undo, so only units the base holds
+    # count, a retired one included, since a pin back brings it back.
+    moved = sorted(k for k in before if before.get(k) != after.get(k))
     # A change that lowers the number answers to the second rule alone, since a revert of a fix
     # moves the same flags back.
     if moved and after_number == before_number:

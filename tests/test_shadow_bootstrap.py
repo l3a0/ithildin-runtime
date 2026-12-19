@@ -2142,8 +2142,8 @@ def test_shadows_bucket_lets_the_promotion_role_read_exactly_what_its_policy_rea
     assert sorted(_list(INFRA / "bucket" / "main.tf", "promotion_reads")) == role
 
 
-def test_the_apply_and_vm_change_roles_hold_no_grant_on_the_environments_bucket() -> None:
-    # The apply role lists the keys and reads and writes the confinement floor, and nothing
+def test_the_apply_role_holds_only_the_floor_and_the_vm_change_role_nothing_on_the_bucket() -> None:
+    # The apply role reads and writes the confinement floor, lists no key, and holds nothing
     # else, and the VM change role holds no grant there.
     for role, folder, name in (
         ("apply", POLICIES, SHADOW.name),
@@ -2157,8 +2157,9 @@ def test_the_apply_and_vm_change_roles_hold_no_grant_on_the_environments_bucket(
             ("s3:GetObject", plan),
             ("s3:PutObject", f"{bucket}/{keys.release_pin_key()}"),
             ("s3:DeleteObject", floor),
+            ("s3:ListBucket", bucket),
         ]
-        floors = [("s3:ListBucket", bucket), ("s3:GetObject", floor), ("s3:PutObject", floor)]
+        floors = [("s3:GetObject", floor), ("s3:PutObject", floor)]
         if role == "apply":
             for action, resource in floors:
                 assert allowed(role, action, resource, folder=folder), (role, action)

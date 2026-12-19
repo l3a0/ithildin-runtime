@@ -1711,8 +1711,9 @@ def floor_words(digest: str, number: int, floor: Floor) -> str:
         f"the merge {floor.commit}, which rose at {floor.raised.isoformat()}. "
         f"A release built from {floor.commit} or later passes, where this environment has run "
         "one. Where it has run none, a revert merged to main or a later release is the way "
-        f"forward. Meanwhile switch the release's strategies off or pull the kill switch, as "
-        f"{FLOOR_STEPS} says"
+        "forward, and paper takes it at its next promotion once shadow runs it. To stop a bad "
+        "release meanwhile, switch its strategies off, which never holds paper's promotion as a "
+        f"pulled kill switch does, as {FLOOR_STEPS} says"
     )
 
 
@@ -1736,7 +1737,9 @@ class FloorJudge:
     judged by when that pin was written where the pin still names it. Where the pin names
     another digest since, the session's first pin step judged the one the plan came from, so a
     replacement VM that serves cancels and the kill switch is never refused by the time: below
-    the floor it runs and pages.
+    the floor it runs and pages. That holds only for a plan S3 stored on its own day. A plan
+    stored before its day began on the exchange's clock came from no session's start, since a
+    role inside a container can write one ahead, so below the floor it is refused.
     """
 
     def __init__(self, machine: Machine, aws: Aws, digest: str, source: str) -> None:
@@ -1758,6 +1761,16 @@ class FloorJudge:
             return None
         raise Failed("the pin moved while the pin step read it, so the next start reads it again")
 
+    def ahead(self) -> bool:
+        """Whether S3 stored the day's plan before its own day began on the exchange's clock."""
+        day = session_date(self.aws.clock())
+        key = f"runs/{self.machine.deployment}/{day}/plan.json"
+        held = self.aws.dated(self.machine.bucket, key)
+        if held is None:
+            raise Failed("the day's plan is gone, so when it was written cannot be read")
+        start = dt.datetime.combine(dt.date.fromisoformat(day), dt.time(), tzinfo=ZONE)
+        return held[1] < start
+
     def __call__(self, files: Mapping[str, bytes]) -> None:
         digest = self.digest
         try:
@@ -1772,6 +1785,21 @@ class FloorJudge:
             ) from None
         verdict = floor_verdict(number, floor, written)
         if self.source == "the day's plan" and written is None and verdict == "below":
+            try:
+                ahead = self.ahead()
+            except Failed as error:
+                raise _layer_says(
+                    f"the confinement floor cannot be judged: {error.args[0]}",
+                    digest,
+                    "A VM apply, or a pin rewritten once the plan reads, would install",
+                ) from None
+            if ahead:
+                raise _layer_says(
+                    "the day's plan was stored before its own day began, and names a digest "
+                    "below the confinement floor",
+                    digest,
+                    floor_words(digest, number, floor),
+                )
             verdict = "below, written before it rose"
         if verdict == "below":
             raise _layer_says(

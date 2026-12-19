@@ -669,10 +669,9 @@ resource "aws_iam_role_policy" "apply" {
         Action   = ["s3:DeleteObject"]
         Resource = ["arn:aws:s3:::${var.state_bucket}/${local.environment}/terraform.tfstate.tflock"]
       },
-      # The confinement floor, which infra.yml writes on a merge to main where it changed. The
-      # list lets a read of a floor not yet written answer 404 rather than 403, at the price
-      # that the role can list the name of every key in the bucket.
-      local.list_the_bucket,
+      # The confinement floor, which infra.yml writes on a merge to main where it changed. Each
+      # write is conditional, so the role needs no listing to tell a floor not yet written from
+      # one it may not read.
       {
         Sid      = "ReadAndWriteTheConfinementFloor"
         Effect   = "Allow"

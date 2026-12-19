@@ -52,6 +52,9 @@ OTHER = "sha256:" + "b" * 64
 COMMIT = "c" * 40
 FLOOR_COMMIT = "f" * 40
 RAISED = dt.datetime(2026, 12, 10, 21, 0, tzinfo=dt.UTC)
+# A replacement VM's start the next morning, 09:00 on the exchange's clock.
+NOW = dt.datetime(2026, 12, 11, 14, 0, tzinfo=dt.UTC)
+TODAY = dt.date(2026, 12, 11)
 BUCKET = "ithildin-runtime-shadow"
 MACHINE = provision.Machine(
     environment="shadow",
@@ -111,13 +114,25 @@ def test_the_comparison(number: int, offset: float | None, verdict: str) -> None
 class Store:
     """The two keys the pin step's judge reads, each with S3's time."""
 
-    def __init__(self, pin: str, written: dt.datetime | None, floor: bytes | None) -> None:
+    def __init__(
+        self,
+        pin: str,
+        written: dt.datetime | None,
+        floor: bytes | None,
+        plan: dt.datetime | None = None,
+    ) -> None:
         self.held: dict[str, tuple[bytes, dt.datetime]] = {}
         if written is not None:
             self.held["release/pin.json"] = (json.dumps({"digest": pin}).encode(), written)
         if floor is not None:
             self.held[provision.FLOOR_KEY] = (floor, RAISED)
+        if plan is not None:
+            body = json.dumps({"release": DIGEST}).encode()
+            self.held[f"runs/shadow/{TODAY.isoformat()}/plan.json"] = (body, plan)
         self.read: list[tuple[str, str]] = []
+
+    def clock(self) -> dt.datetime:
+        return NOW
 
     def dated(self, bucket: str, key: str) -> tuple[bytes, dt.datetime] | None:
         self.read.append((bucket, key))
@@ -206,6 +221,60 @@ def test_the_deploy(number: int, offset: float | None, verdict: str) -> None:
         assert metrics == []
 
 
+def _deploy_run(floors: list[bytes | None], metrics: list) -> object:
+    """A run whose floor reads answer from `floors` in turn, at a digest built at floor 3."""
+
+    def run(command: list[str]) -> subprocess.CompletedProcess:
+        if command[:2] == ["git", "show"]:
+            return _done(out="CONFINEMENT_FLOOR = 3\n")
+        if command[:3] == ["aws", "s3api", "get-object"]:
+            floor = floors.pop(0)
+            if floor is None:
+                return _done(254, err="An error occurred (NoSuchKey)")
+            Path(command[-1]).write_bytes(floor)
+            return _done(out=json.dumps({"LastModified": RAISED.isoformat()}))
+        if command[:3] == ["aws", "s3api", "put-object"]:
+            return _done()
+        if command[:3] == ["aws", "cloudwatch", "put-metric-data"]:
+            metrics.append(command)
+            return _done()
+        raise AssertionError(command)
+
+    return run
+
+
+def test_the_deploy_refuses_a_floor_it_cannot_read() -> None:
+    metrics: list = []
+    job = deploy_shadow.Deploy(
+        "o/r", COMMIT, DIGEST, "1-1", run=_deploy_run([None], metrics), clock=lambda: 0.0
+    )
+    with pytest.raises(deploy_shadow.Refused) as refused:
+        job.floor()
+    assert "the bucket holds no release/floor.json" in str(refused.value)
+
+
+def test_the_writers_keep_the_write_bound_inside_the_grace() -> None:
+    """A pin written within the bound of a floor read lands inside the grace of any rise."""
+    assert provision.FLOOR_WRITE_BOUND * 2 <= provision.FLOOR_GRACE
+
+
+@pytest.mark.parametrize(("second", "refuses"), [(3, False), (4, True)], ids=["same", "rose"])
+def test_the_deploy_reads_the_floor_again_after_a_slow_pin_write(second, refuses) -> None:
+    metrics: list = []
+    ticks = iter([0.0, provision.FLOOR_WRITE_BOUND.total_seconds() + 1])
+    run = _deploy_run([_record(3), _record(second)], metrics)
+    job = deploy_shadow.Deploy("o/r", COMMIT, DIGEST, "1-1", run=run, clock=lambda: next(ticks))
+    job.floor()
+    if refuses:
+        with pytest.raises(deploy_shadow.Refused) as refused:
+            job.pin()
+        assert "rose while the pin was written" in str(refused.value)
+        assert len(metrics) == 1 and deploy_shadow.FLOOR_REASON in metrics[0][-1]
+    else:
+        job.pin()
+        assert metrics == []
+
+
 def _promotion(tmp_path: Path, number: int, now: dt.datetime) -> object:
     shadow, paper = FolderStore(tmp_path / "shadow"), FolderStore(tmp_path / "paper")
     for store, n in ((shadow, 3), (paper, 2)):
@@ -249,6 +318,62 @@ def test_the_promotion_waits_while_the_floor_is_fresh(tmp_path: Path) -> None:
     assert f"less than {promote_paper.FLOOR_BOUND_HOURS} hours ago" in waits.value.why
 
 
+@pytest.mark.parametrize(("second", "refuses"), [(3, False), (4, True)], ids=["same", "rose"])
+def test_the_promotion_reads_the_floor_again_after_a_slow_pin_write(
+    tmp_path: Path, second: int, refuses: bool
+) -> None:
+    saturday = dt.datetime(2026, 12, 19, 17, 0, tzinfo=dt.UTC)
+    job = _promotion(tmp_path, 3, saturday)
+    ticks = iter([0.0, provision.FLOOR_WRITE_BOUND.total_seconds() + 1])
+    job.clock = lambda: next(ticks)
+    job.floor()
+    body = json.dumps({"format": 1, "floor": second, "commit": FLOOR_COMMIT}).encode()
+    held = job.shadow.head(provision.FLOOR_KEY).etag
+    sha = __import__("hashlib").sha256(body).hexdigest()
+    job.shadow.replace_if_match(provision.FLOOR_KEY, body, sha, held)
+    if refuses:
+        with pytest.raises(Refused) as refused:
+            job.pin()
+        assert refused.value.reason == Reason.BELOW_FLOOR
+        assert "rose while the pin was written" in refused.value.why
+    else:
+        job.pin()
+
+
+class _Moving:
+    """A store whose floor's tag moves between the run's two reads of its header."""
+
+    def __init__(self, store: FolderStore, fail: bool = False) -> None:
+        self.store, self.fail, self.heads = store, fail, 0
+
+    def head(self, key: str):  # type: ignore[no-untyped-def]
+        held = self.store.head(key)
+        self.heads += 1
+        return held if self.heads == 1 else type(held)(**{**held.__dict__, "etag": "moved"})
+
+    def get(self, key: str) -> bytes:
+        if self.fail:
+            raise OSError("network")
+        return self.store.get(key)
+
+
+def test_the_promotion_refuses_a_floor_that_moved_or_failed_while_it_read(tmp_path: Path) -> None:
+    job = _promotion(tmp_path, 3, dt.datetime.now(dt.UTC))
+    with pytest.raises(Refused) as refused:
+        promote_paper.read_floor(_Moving(job.shadow), "shadow")
+    assert refused.value.reason == Reason.READ_FAILED
+    assert "moved while the run read it" in refused.value.why
+    with pytest.raises(Refused) as refused:
+        promote_paper.read_floor(_Moving(job.shadow, fail=True), "shadow")
+    assert "could not be read" in refused.value.why
+
+
+def test_the_bound_the_promotion_waits_is_the_one_its_page_says() -> None:
+    text = (ROOT / "infra" / "modules" / "bootstrap" / "promotion.tf").read_text()
+    assert promote_paper.FLOOR_BOUND_HOURS == 96
+    assert f"{promote_paper.FLOOR_BOUND_HOURS} hours" in text
+
+
 def test_the_promotion_refuses_a_floor_it_cannot_read(tmp_path: Path) -> None:
     job = _promotion(tmp_path, 3, dt.datetime.now(dt.UTC))
     job.shadow = FolderStore(tmp_path / "bare")
@@ -256,6 +381,36 @@ def test_the_promotion_refuses_a_floor_it_cannot_read(tmp_path: Path) -> None:
         job.floor()
     assert refused.value.reason == Reason.READ_FAILED
     assert "shadow's bucket holds no release/floor.json" in refused.value.why
+
+
+def _hand_run(floor: bytes | None) -> object:
+    def run(command: list[str]) -> subprocess.CompletedProcess:
+        if command[:3] == ["aws", "s3api", "get-object"]:
+            key = command[command.index("--key") + 1]
+            out = Path(command[-1])
+            if key == provision.FLOOR_KEY and floor is not None:
+                out.write_bytes(floor)
+                return _done(out=json.dumps({"LastModified": RAISED.isoformat()}))
+            if key == f"release/deploys/{DIGEST}.json":
+                out.write_text(json.dumps({"digest": DIGEST, "commit": COMMIT}))
+                return _done()
+            return _done(254, err="An error occurred (NoSuchKey)")
+        if command[:2] == ["git", "show"]:
+            return _done(out="CONFINEMENT_FLOOR = 9\n")
+        raise AssertionError(command)
+
+    return run
+
+
+def test_the_check_by_hand_refuses_a_floor_it_cannot_read_or_one_main_passed(
+    monkeypatch, capsys
+) -> None:
+    assert floor_script.check(BUCKET, DIGEST, _hand_run(None)) == 1
+    assert "cannot be judged" in capsys.readouterr().out
+    # The checkout's main holds 4, so a bucket at 3 has not had main's apply.
+    monkeypatch.setattr(floor_script.provision(), "floor_in", lambda text: 4)
+    assert floor_script.check(BUCKET, DIGEST, _hand_run(_record(3))) == 1
+    assert "the apply that writes it has not run" in capsys.readouterr().out
 
 
 # -- the pin step's judge ----------------------------------------------------------------
@@ -306,9 +461,44 @@ def test_the_plan_s_release_is_judged_by_its_pin_while_the_pin_still_names_it() 
         judge(_layer(2))
     # The pin moved on since the session's start, so its first pin step judged the plan's
     # release, and a replacement VM runs it and pages rather than refusing.
-    judge = provision.FloorJudge(MACHINE, Store(OTHER, late, _record()), DIGEST, "the day's plan")
+    on_its_day = NOW - dt.timedelta(hours=1)
+    store = Store(OTHER, late, _record(), on_its_day)
+    judge = provision.FloorJudge(MACHINE, store, DIGEST, "the day's plan")
     judge(_layer(2))
     assert judge.below == (_floor(), 2)
+    # The same holds where the bucket holds no pin at all.
+    judge = provision.FloorJudge(
+        MACHINE, Store(DIGEST, None, _record(), on_its_day), DIGEST, "the day's plan"
+    )
+    judge(_layer(2))
+    assert judge.below == (_floor(), 2)
+
+
+def test_a_release_the_pin_names_refuses_where_the_bucket_holds_no_pin() -> None:
+    judge = provision.FloorJudge(MACHINE, Store(DIGEST, None, _record()), DIGEST, "the pin")
+    with pytest.raises(provision.LayerRefused) as refused:
+        judge(_layer(5))
+    assert "holds no pin" in str(refused.value)
+
+
+def test_a_plan_stored_before_its_own_day_runs_nothing_below_the_floor() -> None:
+    """A plan written ahead came from no session's start, so it is judged as written now."""
+    late = RAISED + dt.timedelta(hours=1)
+    # 17:00 the day before, on the exchange's clock.
+    ahead = dt.datetime(2026, 12, 10, 22, 0, tzinfo=dt.UTC)
+    judge = provision.FloorJudge(
+        MACHINE, Store(OTHER, late, _record(), ahead), DIGEST, "the day's plan"
+    )
+    with pytest.raises(provision.LayerRefused) as refused:
+        judge(_layer(2))
+    assert "stored before its own day began" in str(refused.value)
+    # A plan written ahead of a digest at or above the floor still installs.
+    judge(_layer(3))
+    # A plan whose time cannot be read refuses only what it would judge.
+    judge = provision.FloorJudge(MACHINE, Store(OTHER, late, _record()), DIGEST, "the day's plan")
+    with pytest.raises(provision.LayerRefused) as refused:
+        judge(_layer(2))
+    assert "the day's plan is gone" in str(refused.value)
 
 
 def test_a_pin_that_moved_while_the_pin_step_read_it_refuses() -> None:
@@ -338,6 +528,28 @@ def test_the_pin_step_pages_a_session_below_the_floor_after_it_writes_the_pin(
     (tmp_path / "pin").mkdir()
     provision.write_pin(MACHINE, None, None, tmp_path, counts={"execution": 1})  # type: ignore[arg-type]
     assert order == ["install", f"page {DIGEST} 3 2"]
+
+
+def test_the_layer_installs_nothing_its_judge_refuses(monkeypatch) -> None:
+    order: list[str] = []
+    monkeypatch.setattr(provision, "copy_layer", lambda image, folder, runner: None)
+    monkeypatch.setattr(provision, "read_layer", lambda folder, counts, digest: _layer(2))
+
+    def wanted(files, root):  # type: ignore[no-untyped-def]
+        order.append("install")
+        raise RuntimeError("stop here")
+
+    def refuse(files):  # type: ignore[no-untyped-def]
+        order.append("judge")
+        raise provision.LayerRefused("below the floor")
+
+    monkeypatch.setattr(provision, "_wanted", wanted)
+    with pytest.raises(provision.LayerRefused):
+        provision.install_layer("image", DIGEST, {}, judge=refuse)
+    assert order == ["judge"]
+    with pytest.raises(RuntimeError):
+        provision.install_layer("image", DIGEST, {}, judge=lambda files: order.append("judge"))
+    assert order == ["judge", "judge", "install"]
 
 
 # -- S3's dated read -----------------------------------------------------------------------
@@ -483,25 +695,31 @@ def test_the_record_names_the_newest_commit_that_raised_the_number(monkeypatch) 
     assert floor_script.record(run)["commit"] == "r2"
 
 
+ETAG = '"e1"'
+
+
 @pytest.mark.parametrize(
-    ("held", "puts", "code"),
+    ("held", "condition", "answer", "code"),
     [
-        (None, 1, 0),
-        ({"format": 1, "floor": CONFINEMENT_FLOOR, "commit": provision.FIRST_FLOOR}, 0, 0),
-        ({"format": 1, "floor": 99, "commit": provision.FIRST_FLOOR}, 1, 0),
-        ("refused", 0, 1),
+        (None, ["--if-none-match", "*"], 0, 0),
+        ({"format": 1, "floor": CONFINEMENT_FLOOR, "commit": provision.FIRST_FLOOR}, None, 0, 0),
+        ({"format": 1, "floor": 99, "commit": provision.FIRST_FLOOR}, ["--if-match", ETAG], 0, 0),
+        ({"format": 1, "floor": 99, "commit": provision.FIRST_FLOOR}, ["--if-match", ETAG], 412, 1),
+        ("refused", ["--if-none-match", "*"], 412, 1),
+        ("refused", ["--if-none-match", "*"], 0, 0),
     ],
-    ids=["missing", "same", "other", "unreadable"],
+    ids=["missing", "same", "other", "other-moved", "unreadable-held", "refused-missing"],
 )
 def test_the_floor_is_written_only_where_the_bucket_holds_another(
-    monkeypatch, held: object, puts: int, code: int
+    monkeypatch, held: object, condition: list[str] | None, answer: int, code: int
 ) -> None:
+    """Each write is conditional, so the apply role needs no listing of the bucket."""
     monkeypatch.setattr(
         floor_script,
         "record",
         lambda run=None: {"format": 1, "floor": CONFINEMENT_FLOOR, "commit": provision.FIRST_FLOOR},
     )
-    wrote: list[dict] = []
+    wrote: list[list[str]] = []
 
     def run(command: list[str]) -> subprocess.CompletedProcess:
         if command[2] == "get-object":
@@ -510,13 +728,15 @@ def test_the_floor_is_written_only_where_the_bucket_holds_another(
             if held == "refused":
                 return _done(254, err="An error occurred (AccessDenied)")
             Path(command[-1]).write_text(json.dumps(held))
-            return _done()
+            return _done(out=json.dumps({"ETag": ETAG}))
         assert command[2] == "put-object"
-        wrote.append(json.loads(Path(command[command.index("--body") + 1]).read_text()))
+        wrote.append(command[command.index("application/json") + 1 :])
+        if answer:
+            return _done(254, err="An error occurred (PreconditionFailed) (412)")
         return _done()
 
     assert floor_script.write(BUCKET, run) == code
-    assert len(wrote) == puts
+    assert wrote == ([] if condition is None else [condition])
 
 
 # -- CI's check of a change ----------------------------------------------------------------
@@ -532,6 +752,7 @@ LOOSER = {"release/systemd/ithildin-risk@.service": [["--user 60105:60105"]]}
         (UNIT, LOOSER, (1, 1), "", False),
         (UNIT, LOOSER, (1, 2), "", True),
         (UNIT, {}, (1, 1), "", False),
+        ({}, UNIT, (1, 1), "", True),
         (UNIT, UNIT, (2, 1), "", False),
         (UNIT, UNIT, (2, 1), "## Why\n\nFloor moves back: reverts #900's fix.\n", True),
         (UNIT, UNIT, (2, 1), "floor moves back: lower case\n", False),
@@ -544,6 +765,7 @@ LOOSER = {"release/systemd/ithildin-risk@.service": [["--user 60105:60105"]]}
         "moved-not-raised",
         "moved-and-raised",
         "unit-removed",
+        "unit-added",
         "lowered-unsaid",
         "lowered-said",
         "lowered-misspelled",
@@ -569,6 +791,33 @@ def test_the_check_reads_each_container_s_confinement_flags() -> None:
     assert floor_script.unit_confinement(
         "ExecStart=/usr/bin/docker run --rm --user=1:1 \\\n  --read-only -v /a:/b img cmd\n"
     ) == [["--read-only", "--user=1:1", "-v /a:/b"]]
+
+
+# Every docker run flag that confines a container, written out here so a flag dropped from the
+# check's list fails this test rather than leaving with its own case.
+CONFINING = (
+    "--user", "--cap-drop", "--cap-add", "--security-opt", "--read-only", "--privileged",
+    "--network", "--net", "--pid", "--ipc", "--uts", "--userns", "--cgroupns", "--mount",
+    "--volume", "-v", "--tmpfs", "--device", "--group-add",
+)  # fmt: skip
+
+
+@pytest.mark.parametrize("flag", CONFINING)
+def test_the_check_reads_every_confinement_flag(flag: str) -> None:
+    line = f"ExecStart=/usr/bin/docker run --rm {flag} x img cmd\n"
+    assert floor_script.unit_confinement(line) != [[]], flag
+
+
+def test_ci_reads_the_base_s_confinement_from_the_base_s_code(tmp_path: Path) -> None:
+    """A base whose units differ reads differently, so the base read never takes the head's."""
+    import shutil
+
+    shutil.copytree(ROOT / "src", tmp_path / "src")
+    units = tmp_path / "src" / "ithildinruntime" / "runtime" / "units.py"
+    units.write_text(units.read_text().replace('"--cap-drop ALL"', '"--cap-drop NET_RAW"', 1))
+    assert floor_script._confinement_at(tmp_path / "src") != floor_script._confinement_at(
+        ROOT / "src"
+    )
 
 
 def test_a_commit_before_the_number_existed_holds_floor_one_after_option_2() -> None:
