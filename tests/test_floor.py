@@ -55,6 +55,8 @@ RAISED = dt.datetime(2026, 12, 10, 21, 0, tzinfo=dt.UTC)
 # A replacement VM's start the next morning, 09:00 on the exchange's clock.
 NOW = dt.datetime(2026, 12, 11, 14, 0, tzinfo=dt.UTC)
 TODAY = dt.date(2026, 12, 11)
+# What the pin step names the day's plan by, which carries the day `resolve` read.
+PLAN = provision.PLAN_SOURCE + TODAY.isoformat()
 BUCKET = "ithildin-runtime-shadow"
 MACHINE = provision.Machine(
     environment="shadow",
@@ -120,19 +122,22 @@ class Store:
         written: dt.datetime | None,
         floor: bytes | None,
         plan: dt.datetime | None = None,
+        rose: dt.datetime = RAISED,
+        now: dt.datetime = NOW,
     ) -> None:
+        self.now = now
         self.held: dict[str, tuple[bytes, dt.datetime]] = {}
         if written is not None:
             self.held["release/pin.json"] = (json.dumps({"digest": pin}).encode(), written)
         if floor is not None:
-            self.held[provision.FLOOR_KEY] = (floor, RAISED)
+            self.held[provision.FLOOR_KEY] = (floor, rose)
         if plan is not None:
             body = json.dumps({"release": DIGEST}).encode()
             self.held[f"runs/shadow/{TODAY.isoformat()}/plan.json"] = (body, plan)
         self.read: list[tuple[str, str]] = []
 
     def clock(self) -> dt.datetime:
-        return NOW
+        return self.now
 
     def dated(self, bucket: str, key: str) -> tuple[bytes, dt.datetime] | None:
         self.read.append((bucket, key))
@@ -407,10 +412,26 @@ def test_the_check_by_hand_refuses_a_floor_it_cannot_read_or_one_main_passed(
 ) -> None:
     assert floor_script.check(BUCKET, DIGEST, _hand_run(None)) == 1
     assert "cannot be judged" in capsys.readouterr().out
-    # The checkout's main holds 4, so a bucket at 3 has not had main's apply.
-    monkeypatch.setattr(floor_script.provision(), "floor_in", lambda text: 4)
+    p = floor_script.provision()
+
+    def numbers(digest: int, checkout: int) -> None:
+        # The digest's commit's file, which `git show` prints, and this checkout's own.
+        shown = "CONFINEMENT_FLOOR = 9\n"
+        monkeypatch.setattr(p, "floor_in", lambda text: digest if text == shown else checkout)
+
+    # The checkout holds 4, so a bucket at 3 has not had that apply, and a digest at 2 waits.
+    numbers(2, 4)
     assert floor_script.check(BUCKET, DIGEST, _hand_run(_record(3))) == 1
-    assert "the apply that writes it has not run" in capsys.readouterr().out
+    assert "the apply that writes the floor has not run" in capsys.readouterr().out
+    # A digest at or above the checkout's number passes either floor.
+    numbers(4, 4)
+    assert floor_script.check(BUCKET, DIGEST, _hand_run(_record(3))) == 0
+    # A bucket that holds the checkout's number judges as the pin step does.
+    numbers(3, 3)
+    assert floor_script.check(BUCKET, DIGEST, _hand_run(_record(3))) == 0
+    numbers(2, 3)
+    assert floor_script.check(BUCKET, DIGEST, _hand_run(_record(3))) == 1
+    assert "below the floor of 3" in capsys.readouterr().out
 
 
 # -- the pin step's judge ----------------------------------------------------------------
@@ -456,22 +477,54 @@ def test_a_floor_that_cannot_be_read_refuses_the_layer(floor: bytes | None) -> N
 def test_the_plan_s_release_is_judged_by_its_pin_while_the_pin_still_names_it() -> None:
     late = RAISED + dt.timedelta(hours=1)
     # The pin still names the plan's digest and was written after the rise: refused.
-    judge = provision.FloorJudge(MACHINE, Store(DIGEST, late, _record()), DIGEST, "the day's plan")
+    judge = provision.FloorJudge(MACHINE, Store(DIGEST, late, _record()), DIGEST, PLAN)
     with pytest.raises(provision.LayerRefused):
         judge(_layer(2))
-    # The pin moved on since the session's start, so its first pin step judged the plan's
-    # release, and a replacement VM runs it and pages rather than refusing.
-    on_its_day = NOW - dt.timedelta(hours=1)
-    store = Store(OTHER, late, _record(), on_its_day)
-    judge = provision.FloorJudge(MACHINE, store, DIGEST, "the day's plan")
+
+
+# The floor rose mid-session, at 08:30 on the exchange's clock, after the session's plan.
+MID = NOW - dt.timedelta(minutes=30)
+ON_ITS_DAY = NOW - dt.timedelta(hours=1)
+
+
+@pytest.mark.parametrize("pin", [OTHER, None], ids=["pin-moved", "no-pin"])
+def test_a_plan_whose_pin_moved_is_judged_by_when_s3_stored_the_plan(pin: str | None) -> None:
+    """The pin the plan came from was written before the plan, so the plan's time bounds it."""
+    pin_at = None if pin is None else MID + dt.timedelta(minutes=5)
+    # Stored before the floor rose: a replacement VM runs it and pages.
+    store = Store(pin or OTHER, pin_at, _record(), ON_ITS_DAY, rose=MID)
+    judge = provision.FloorJudge(MACHINE, store, DIGEST, PLAN)
     judge(_layer(2))
-    assert judge.below == (_floor(), 2)
-    # The same holds where the bucket holds no pin at all.
-    judge = provision.FloorJudge(
-        MACHINE, Store(DIGEST, None, _record(), on_its_day), DIGEST, "the day's plan"
-    )
+    assert judge.below is not None and judge.below[1] == 2
+    # Stored after the floor rose, as a role inside a container can write it: refused.
+    earlier = ON_ITS_DAY - dt.timedelta(hours=1)
+    store = Store(pin or OTHER, pin_at, _record(), ON_ITS_DAY, rose=earlier)
+    judge = provision.FloorJudge(MACHINE, store, DIGEST, PLAN)
+    with pytest.raises(provision.LayerRefused) as refused:
+        judge(_layer(2))
+    assert "the plan was stored after the confinement floor rose" in str(refused.value)
+    # At or above the floor, its time is never read.
+    judge(_layer(3))
+
+
+def test_the_judge_dates_the_plan_resolve_read_even_once_the_day_has_turned() -> None:
+    tomorrow = NOW + dt.timedelta(hours=16)
+    store = Store(OTHER, MID, _record(), ON_ITS_DAY, rose=MID, now=tomorrow)
+    judge = provision.FloorJudge(MACHINE, store, DIGEST, PLAN)
     judge(_layer(2))
-    assert judge.below == (_floor(), 2)
+    assert (BUCKET, f"runs/shadow/{TODAY.isoformat()}/plan.json") in store.read
+
+
+def test_resolve_names_the_day_of_the_plan_it_read() -> None:
+    class Plans:
+        def clock(self) -> dt.datetime:
+            return NOW
+
+        def get_object(self, bucket: str, key: str) -> bytes | None:
+            assert key == f"runs/shadow/{TODAY.isoformat()}/plan.json"
+            return json.dumps({"release": DIGEST}).encode()
+
+    assert provision.resolve(MACHINE, Plans()) == (DIGEST, PLAN)
 
 
 def test_a_release_the_pin_names_refuses_where_the_bucket_holds_no_pin() -> None:
@@ -486,16 +539,32 @@ def test_a_plan_stored_before_its_own_day_runs_nothing_below_the_floor() -> None
     late = RAISED + dt.timedelta(hours=1)
     # 17:00 the day before, on the exchange's clock.
     ahead = dt.datetime(2026, 12, 10, 22, 0, tzinfo=dt.UTC)
-    judge = provision.FloorJudge(
-        MACHINE, Store(OTHER, late, _record(), ahead), DIGEST, "the day's plan"
-    )
+    judge = provision.FloorJudge(MACHINE, Store(OTHER, late, _record(), ahead), DIGEST, PLAN)
     with pytest.raises(provision.LayerRefused) as refused:
         judge(_layer(2))
     assert "stored before its own day began" in str(refused.value)
+    # 21:00 the evening before on the exchange's clock is 02:00 of the plan's day in UTC.
+    evening = dt.datetime(2026, 12, 11, 2, 0, tzinfo=dt.UTC)
+    late_rise = ON_ITS_DAY + dt.timedelta(minutes=10)
+    for stored, refuses in [
+        (evening, True),
+        (dt.datetime(2026, 12, 11, 4, 59, 59, tzinfo=dt.UTC), True),
+        (dt.datetime(2026, 12, 11, 5, 0, tzinfo=dt.UTC), False),
+    ]:
+        store = Store(OTHER, late, _record(), stored, rose=late_rise)
+        judge = provision.FloorJudge(MACHINE, store, DIGEST, PLAN)
+        if refuses:
+            with pytest.raises(provision.LayerRefused) as refused:
+                judge(_layer(2))
+            assert "stored before its own day began" in str(refused.value), stored
+        else:
+            judge(_layer(2))
+            assert judge.below is not None, stored
+    judge = provision.FloorJudge(MACHINE, Store(OTHER, late, _record(), ahead), DIGEST, PLAN)
     # A plan written ahead of a digest at or above the floor still installs.
     judge(_layer(3))
     # A plan whose time cannot be read refuses only what it would judge.
-    judge = provision.FloorJudge(MACHINE, Store(OTHER, late, _record()), DIGEST, "the day's plan")
+    judge = provision.FloorJudge(MACHINE, Store(OTHER, late, _record()), DIGEST, PLAN)
     with pytest.raises(provision.LayerRefused) as refused:
         judge(_layer(2))
     assert "the day's plan is gone" in str(refused.value)
@@ -707,11 +776,20 @@ ETAG = '"e1"'
         ({"format": 1, "floor": 99, "commit": provision.FIRST_FLOOR}, ["--if-match", ETAG], 412, 1),
         ("refused", ["--if-none-match", "*"], 412, 1),
         ("refused", ["--if-none-match", "*"], 0, 0),
+        ("garbled", ["--if-match", ETAG], 0, 0),
     ],
-    ids=["missing", "same", "other", "other-moved", "unreadable-held", "refused-missing"],
+    ids=[
+        "missing",
+        "same",
+        "other",
+        "other-moved",
+        "unreadable-held",
+        "refused-missing",
+        "garbled",
+    ],
 )
 def test_the_floor_is_written_only_where_the_bucket_holds_another(
-    monkeypatch, held: object, condition: list[str] | None, answer: int, code: int
+    monkeypatch, capsys, held: object, condition: list[str] | None, answer: int, code: int
 ) -> None:
     """Each write is conditional, so the apply role needs no listing of the bucket."""
     monkeypatch.setattr(
@@ -727,7 +805,7 @@ def test_the_floor_is_written_only_where_the_bucket_holds_another(
                 return _done(254, err="An error occurred (NoSuchKey)")
             if held == "refused":
                 return _done(254, err="An error occurred (AccessDenied)")
-            Path(command[-1]).write_text(json.dumps(held))
+            Path(command[-1]).write_text("not json{" if held == "garbled" else json.dumps(held))
             return _done(out=json.dumps({"ETag": ETAG}))
         assert command[2] == "put-object"
         wrote.append(command[command.index("application/json") + 1 :])
@@ -737,6 +815,8 @@ def test_the_floor_is_written_only_where_the_bucket_holds_another(
 
     assert floor_script.write(BUCKET, run) == code
     assert wrote == ([] if condition is None else [condition])
+    if answer:
+        assert "changed while the job read it" in capsys.readouterr().out
 
 
 # -- CI's check of a change ----------------------------------------------------------------
@@ -808,16 +888,32 @@ def test_the_check_reads_every_confinement_flag(flag: str) -> None:
     assert floor_script.unit_confinement(line) != [[]], flag
 
 
-def test_ci_reads_the_base_s_confinement_from_the_base_s_code(tmp_path: Path) -> None:
-    """A base whose units differ reads differently, so the base read never takes the head's."""
+@pytest.mark.parametrize(("looser", "code"), [(False, 0), (True, 1)], ids=["same", "base-differs"])
+def test_ci_reads_the_base_s_confinement_from_the_base_s_code(
+    tmp_path: Path, capsys, looser: bool, code: int
+) -> None:
+    """The change check reads the base's units from the base's own src, never the head's."""
     import shutil
+    import tarfile
 
-    shutil.copytree(ROOT / "src", tmp_path / "src")
-    units = tmp_path / "src" / "ithildinruntime" / "runtime" / "units.py"
-    units.write_text(units.read_text().replace('"--cap-drop ALL"', '"--cap-drop NET_RAW"', 1))
-    assert floor_script._confinement_at(tmp_path / "src") != floor_script._confinement_at(
-        ROOT / "src"
-    )
+    shutil.copytree(ROOT / "src", tmp_path / "src", ignore=shutil.ignore_patterns("__pycache__"))
+    if looser:
+        units = tmp_path / "src" / "ithildinruntime" / "runtime" / "units.py"
+        units.write_text(units.read_text().replace('"--cap-drop ALL"', '"--cap-drop NET_RAW"', 1))
+    base = "c" * 40
+
+    def run(command: list[str]) -> subprocess.CompletedProcess:
+        if command[:2] == ["git", "show"]:
+            return _done(out=f"CONFINEMENT_FLOOR = {CONFINEMENT_FLOOR}\n")
+        if command[:2] == ["git", "archive"]:
+            assert base in command
+            out = next(c for c in command if c.startswith("--output="))
+            with tarfile.open(out.removeprefix("--output="), "w") as held:
+                held.add(tmp_path / "src", arcname="src")
+            return _done()
+        raise AssertionError(command)
+
+    assert floor_script.change(base, "", run) == code, capsys.readouterr().out
 
 
 def test_a_commit_before_the_number_existed_holds_floor_one_after_option_2() -> None:

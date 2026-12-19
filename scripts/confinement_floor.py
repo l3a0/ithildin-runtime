@@ -19,9 +19,9 @@ it.
 3. `check --bucket <bucket> --digest <digest>` is the routes by hand's check, before a block or a
    pin is written. It reads the floor, the commit the digest's deploy or promotion record names,
    and that commit's number, from a checkout with the whole history, and prints the pin step's
-   words. It ends with 1 where the floor refuses a pin of the digest written now, and where the
-   bucket's floor is below the number this checkout's `main` holds, since the apply that writes
-   it has then not run.
+   words. It ends with 1 where the floor refuses a pin of the digest written now, and where both
+   the bucket's floor and the digest's number are below the number this checkout holds, since
+   the apply that writes the floor has then not run.
 4. `confinement --src <folder>` prints, as JSON, each container's confinement flags from every
    unit the runtime/units.py under that folder writes: the release's units and each
    environment's host files.
@@ -212,11 +212,15 @@ def write(bucket: str, run: Run = _run) -> int:
         )
         if done.returncode == 0:
             try:
-                same = json.loads(held.read_text()) == wanted
                 etag = json.loads(done.stdout)["ETag"]
             except (ValueError, KeyError, TypeError):
                 print(f"::error::{p.FLOOR_KEY} could not be read, so the floor is not written")
                 return 1
+            try:
+                same = json.loads(held.read_text()) == wanted
+            except ValueError:
+                # A held floor that does not parse refuses every layer, so the apply replaces it.
+                same = False
             if same:
                 print(
                     f"pass: the bucket's floor is already {wanted['floor']}, so nothing is written"
@@ -287,11 +291,12 @@ def check(bucket: str, digest: str, run: Run = _run) -> int:
         print(f"refused: the confinement floor cannot be judged: {why}. Write no block and no pin.")
         return 1
     held = p.floor_in((ROOT / p.FLOOR_SOURCE).read_text())
-    if floor.number < held:
+    if number < held and floor.number < held:
         print(
             f"refused: the bucket's confinement floor is {floor.number}, below the {held} this "
-            "checkout's main holds, so the apply that writes it has not run. Write no block and "
-            "no pin until a tofu apply job of main has passed."
+            f"checkout holds, and {digest} was built at {number}, so the apply that writes the "
+            "floor has not run. Write no block and no pin until a tofu apply job of main has "
+            "passed, then run this check again."
         )
         return 1
     if p.floor_verdict(number, floor, None) != "at or above":

@@ -982,9 +982,15 @@ def _digest_in(body: bytes, key: str, field: str) -> str:
     return value
 
 
+# What `resolve` names the day's plan by, followed by the day, so the floor's judge dates the
+# same plan the run started on rather than reading the clock a second time.
+PLAN_SOURCE = "the day's plan of "
+
+
 def resolve(machine: Machine, aws: Aws) -> tuple[str, str]:
     """The digest the run starts on, and what named it: the day's plan, else the pin."""
-    plan = f"runs/{machine.deployment}/{session_date(aws.clock())}/plan.json"
+    day = session_date(aws.clock())
+    plan = f"runs/{machine.deployment}/{day}/plan.json"
     try:
         held = aws.get_object(machine.bucket, plan)
     except Failed as error:
@@ -992,7 +998,7 @@ def resolve(machine: Machine, aws: Aws) -> tuple[str, str]:
             f"release pin missing or unreadable: the day's plan: {error.args[0]}"
         ) from None
     if held is not None:
-        return _digest_in(held, plan, "release"), "the day's plan"
+        return _digest_in(held, plan, "release"), PLAN_SOURCE + day
     try:
         pin = aws.get_object(machine.bucket, "release/pin.json")
     except Failed as error:
@@ -1735,15 +1741,19 @@ class FloorJudge:
     and where the pin names a digest below the floor and was written since the floor rose.
     A release the day's plan names was taken from the pin at the session's start, so it is
     judged by when that pin was written where the pin still names it. Where the pin names
-    another digest since, the session's first pin step judged the one the plan came from, so a
-    replacement VM that serves cancels and the kill switch is never refused by the time: below
-    the floor it runs and pages. That holds only for a plan S3 stored on its own day. A plan
-    stored before its day began on the exchange's clock came from no session's start, since a
-    role inside a container can write one ahead, so below the floor it is refused.
+    another digest since, or is gone, the pin the plan came from was written before S3 stored
+    the plan, so the plan's own time judges it: below the floor, a plan stored before the
+    floor rose runs and pages, and one stored after is refused. A role inside a container may
+    write a plan, so a plan stored before its own day began on the exchange's clock is refused
+    below the floor too, since it came from no session's start. The price is that a session
+    that started below a floor which had already risen, and whose pin a deploy then moved,
+    refuses a replacement VM, which halts the session rather than run a release nothing dates.
     """
 
     def __init__(self, machine: Machine, aws: Aws, digest: str, source: str) -> None:
         self.machine, self.aws, self.digest, self.source = machine, aws, digest, source
+        # The day of the plan `resolve` read, or None where the pin named the release.
+        self.day = source.removeprefix(PLAN_SOURCE) if source.startswith(PLAN_SOURCE) else None
         # The floor and the digest's number, where it runs below a floor that rose after its pin.
         self.below: tuple[Floor, int] | None = None
 
@@ -1751,25 +1761,26 @@ class FloorJudge:
         """When S3 stored the pin this release came from, or None where only the plan says."""
         held = self.aws.dated(self.machine.bucket, "release/pin.json")
         if held is None:
-            if self.source == "the day's plan":
+            if self.day is not None:
                 return None
             raise Failed("the bucket holds no pin, so when it was written cannot be read")
         body, stored = held
         if _digest_in(body, "release/pin.json", "digest") == self.digest:
             return stored
-        if self.source == "the day's plan":
+        if self.day is not None:
             return None
         raise Failed("the pin moved while the pin step read it, so the next start reads it again")
 
-    def ahead(self) -> bool:
-        """Whether S3 stored the day's plan before its own day began on the exchange's clock."""
-        day = session_date(self.aws.clock())
-        key = f"runs/{self.machine.deployment}/{day}/plan.json"
+    def planned(self) -> tuple[dt.datetime, dt.datetime]:
+        """When S3 stored the plan `resolve` read, and when its own day began on the exchange's
+        clock."""
+        assert self.day is not None
+        key = f"runs/{self.machine.deployment}/{self.day}/plan.json"
         held = self.aws.dated(self.machine.bucket, key)
         if held is None:
             raise Failed("the day's plan is gone, so when it was written cannot be read")
-        start = dt.datetime.combine(dt.date.fromisoformat(day), dt.time(), tzinfo=ZONE)
-        return held[1] < start
+        start = dt.datetime.combine(dt.date.fromisoformat(self.day), dt.time(), tzinfo=ZONE)
+        return held[1], start
 
     def __call__(self, files: Mapping[str, bytes]) -> None:
         digest = self.digest
@@ -1784,23 +1795,30 @@ class FloorJudge:
                 "A VM apply, or a pin rewritten once the floor reads, would install",
             ) from None
         verdict = floor_verdict(number, floor, written)
-        if self.source == "the day's plan" and written is None and verdict == "below":
+        if self.day is not None and written is None and verdict == "below":
             try:
-                ahead = self.ahead()
+                stored, start = self.planned()
             except Failed as error:
                 raise _layer_says(
                     f"the confinement floor cannot be judged: {error.args[0]}",
                     digest,
                     "A VM apply, or a pin rewritten once the plan reads, would install",
                 ) from None
-            if ahead:
+            if stored < start:
                 raise _layer_says(
                     "the day's plan was stored before its own day began, and names a digest "
                     "below the confinement floor",
                     digest,
                     floor_words(digest, number, floor),
                 )
-            verdict = "below, written before it rose"
+            verdict = floor_verdict(number, floor, stored)
+            if verdict == "below":
+                raise _layer_says(
+                    "the pin no longer names the day's plan's release, and the plan was stored "
+                    "after the confinement floor rose, and names a digest below it",
+                    digest,
+                    floor_words(digest, number, floor),
+                )
         if verdict == "below":
             raise _layer_says(
                 "its pin was written after the confinement floor rose, and names a digest below it",
