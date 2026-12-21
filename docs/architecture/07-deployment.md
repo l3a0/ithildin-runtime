@@ -1742,7 +1742,7 @@ The deployment checks stay on healthchecks.io, outside AWS, because they must st
 
 | Check | Push | Email |
 | --- | --- | --- |
-| A deployment's dead-man check | Pushover, to its app on the phone, by healthchecks.io's Pushover integration for that environment, repeated until acknowledged. A copy goes to its environment's push topic, by healthchecks.io's ntfy integration for that environment | healthchecks.io's email integration |
+| A deployment's dead-man check | Pushover, to its app on the phone, by healthchecks.io's Pushover integration for that environment, repeated until acknowledged or the check comes back up, for at most 3 hours. A copy goes to its environment's push topic, by healthchecks.io's ntfy integration for that environment | healthchecks.io's email integration |
 | A session-ready check | Its environment's push topic, by the EventBridge route | None |
 | The promotion check | Its environment's push topic, by the EventBridge route | An SNS topic, on every firing |
 | The live drill check | Its environment's push topic, by the EventBridge route | An SNS topic, on every firing |
