@@ -5236,7 +5236,7 @@ This section lists every decision made on the project, oldest first, one heading
 2. The owner ruled that one ntfy account carries every environment's dead-man pushes, rather than one account per environment, answering "yes" to "one ntfy account for all environments' dead-man pushes" after a recommendation of one account kept for these pushes alone, as [#208](https://github.com/l3a0/ithildin-runtime/issues/208#issuecomment-7923811896) records.
    - **The metric** was how far one leaked token reaches. Any token reaches its whole account, but all the tokens sit in one healthchecks.io project, so a leak there likely reaches every token however many accounts hold them.
    - **The price** is that one leaked token reaches every environment's dead-man push. One account per environment would cost 18 US dollars a month in all for three environments, 12 more than one account, and would confine a leak only where a single token leaked on its own.
-   - **Governs:** the sign-in row and the token row in `## Configuration` here, `### The heartbeat` in architecture/03-context-and-scope.md, the threat row "14.2 pings and alarms" in architecture/06-runtime.md, and step 1 and the steps for a leaked token of `#### Give each dead-man check's ntfy integration the owner's token` in what-a-person-runs.md.
+   - **Governs:** the sign-in row and the token row in `## Configuration` here, `### The heartbeat` in architecture/03-context-and-scope.md, the threat row "14.2 pings and alarms" in architecture/06-runtime.md, and step 1 and the paragraph on a leaked token of `#### Give each dead-man check's ntfy integration the owner's token` in what-a-person-runs.md.
 
 ## Considered and rejected
 
