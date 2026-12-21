@@ -242,7 +242,7 @@ def test_the_table_of_paths_gives_each_path_its_drill_and_its_rows() -> None:
             ["supervisor-restarted"],
             ["A unit or the Docker daemon failed, restarts or reached its limit"],
         ),
-        ("healthchecks.io's ntfy integration", [], ["Dead-man"]),
+        ("healthchecks.io's Pushover integration", [], ["Dead-man"]),
         (
             "The EventBridge route from a CloudWatch alarm, which "
             "[How each check reaches the owner]"

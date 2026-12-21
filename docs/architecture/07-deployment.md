@@ -1702,7 +1702,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
 #### Environment rule 9: every running environment has its own heartbeat check
 
-**Every running environment has its own heartbeat check, and the pipeline has a CloudWatch alarm.** Each deployment gets a check on healthchecks.io named after its environment and deployment, whose description carries the first command to run, its runbook row and the broker's console, and says to read the host's journal for a refused push, so the push on a phone says what to do. [What each reason of a withheld ping asks](../halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) says what to read, since the forwarder writes no line of its own for a refusal. The promotion job reports each run that reaches its steps to a CloudWatch alarm of its own, so a dropped schedule alarms.
+**Every running environment has its own heartbeat check, and the pipeline has a CloudWatch alarm.** Each deployment gets a check on healthchecks.io named after its environment and deployment, whose description carries the first command to run, its runbook row and the broker's console, and says to read the host's journal for a refused push, so the alert on a phone says what to do. [What each reason of a withheld ping asks](../halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) says what to read, since the forwarder writes no line of its own for a refusal. The promotion job reports each run that reaches its steps to a CloudWatch alarm of its own, so a dropped schedule alarms.
 
 ##### How many heartbeat checks there are
 
@@ -1742,7 +1742,7 @@ The deployment checks stay on healthchecks.io, outside AWS, because they must st
 
 | Check | Push | Email |
 | --- | --- | --- |
-| A deployment's dead-man check | Its environment's push topic, by healthchecks.io's ntfy integration for that environment | healthchecks.io's email integration |
+| A deployment's dead-man check | The Pushover app, by healthchecks.io's Pushover integration for that environment, repeated until acknowledged. A copy goes to its environment's push topic, by healthchecks.io's ntfy integration for that environment | healthchecks.io's email integration |
 | A session-ready check | Its environment's push topic, by the EventBridge route | None |
 | The promotion check | Its environment's push topic, by the EventBridge route | An SNS topic, on every firing |
 | The live drill check | Its environment's push topic, by the EventBridge route | An SNS topic, on every firing |
@@ -1758,6 +1758,7 @@ flowchart LR
     hc["healthchecks.io's integrations"]
     rule["EventBridge rule"]
     sns["SNS topic"]
+    pushover["The Pushover app"]
     push["That environment's push topic, on ntfy"]
     dlq[("Dead-letter queue")]
     owner(["The owner's phone and inbox"])
@@ -1768,15 +1769,17 @@ flowchart LR
     drill --> rule
     promo --> sns
     drill --> sns
-    hc -->|"push"| push
+    hc -->|"alert that repeats until acknowledged"| pushover
+    hc -->|"a copy, which ntfy may refuse"| push
     hc -->|"email"| owner
     rule --> push
     rule -.->|"a refused push"| dlq
+    pushover --> owner
     push --> owner
     sns -->|"email"| owner
 ```
 
-A [drill](../halts-and-drills.md#drills-with-no-alarm) confirms that a push arrives on each environment's push topic, because the phone subscribes to each of the three by hand and a dead subscription looks like silence.
+A [drill](../halts-and-drills.md#drills-with-no-alarm) confirms that a push arrives on each environment's push topic, because the phone subscribes to each of the three by hand and a dead subscription looks like silence. The dead-man drill confirms that the Pushover alert arrives, as [Drill the dead-man check on shadow](../what-a-person-runs.md#drill-the-dead-man-check-on-shadow) says.
 
 #### Environment rule 9: email on two checks
 
