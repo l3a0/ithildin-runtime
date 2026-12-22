@@ -25,6 +25,8 @@ pages none of it.
    stays down, reached its start limit or could not be read, its result and its
    count of restarts. A unit whose start a unit it requires held back pages that
    it did not start, names that unit, and quotes nothing of its earlier run.
+   Every page of the pin step ends with the step at the broker, because no unit of
+   the run started to serve a cancel.
    A unit that restarts, or whose state could not be read, pages once and again
    each `REPEAT` while it goes on, and any change of outcome pages at once. A
    provisioning step's page carries the last line host/ithildin_provision.py
@@ -469,20 +471,27 @@ def execution_step(
 LAYER_REFUSED = "release layer refused: "
 
 
-def layer_step(unit: str, said: str, caps: Mapping[str, object] | None) -> str:
-    """The broker step the pin step's page adds where it refused the release's layer, or "".
+def pin_step(unit: str, said: str, caps: Mapping[str, object] | None) -> str:
+    """The broker step every page of the pin step's unit adds, or "" for another unit.
 
-    A refused layer starts no container, so none runs to act on a cancel or a pull of the
-    kill switch until a release's layer installs. The step is caps.toml's, which on shadow
-    says no step waits at a broker.
+    A pin step that did not pass starts no unit of the run, so no execution instance runs to
+    serve a cancel or a pull of the kill switch, whatever stopped it. A refused layer installs
+    no unit either, so its words name the layer. The step is caps.toml's, which on shadow says
+    no step waits at a broker. It stands where a person restarted the pin step while an
+    instance still ran too, because it asks only for cancels and a pull that stands.
     """
-    if unit != PIN_UNIT or not said.startswith(LAYER_REFUSED):
+    if unit != PIN_UNIT:
         return ""
     console = caps.get("console") if caps is not None else None
     step = console if isinstance(console, str) and console else CONSOLE
+    if said.startswith(LAYER_REFUSED):
+        return (
+            " No container runs to act on a cancel or a pull of the kill switch until a "
+            f"release's layer installs. {step}."
+        )
     return (
-        " No container runs to act on a cancel or a pull of the kill switch until a release's "
-        f"layer installs. {step}."
+        " No unit of the run started, so none serves a cancel or a pull of the kill switch. "
+        f"{step}."
     )
 
 
@@ -497,7 +506,7 @@ def alarm_text(
     """The page's title and body for a unit that failed, saying whether it restarts.
 
     `said` is a provisioning step's own last line in the run that failed, which the body
-    quotes. `step` is `execution_step`'s, which the body ends with. `blocked` is
+    quotes. `step` is `execution_step`'s or `pin_step`'s, which the body ends with. `blocked` is
     `blocked_by`'s, which names what held back a unit that did not start.
     """
     result = state.get("Result") or "unknown"
@@ -776,7 +785,8 @@ def alarm(
             if unit in PROVISIONING and state.get("Result") == "start-limit-hit"
             else provision_said(unit, runner)
         )
-        step += layer_step(unit, said, wording)
+        # A held-back start ran nothing, so its last run's line does not say what stopped it.
+        step += pin_step(unit, "" if blocked else said, wording)
         title, body = alarm_text(unit, environment, state, said, step, blocked)
         if not _push(unit, address, title, body, send, pause):
             return 1
