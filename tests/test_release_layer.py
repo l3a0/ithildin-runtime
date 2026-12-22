@@ -56,17 +56,28 @@ def _vm_counts() -> dict[str, object]:
 # -- what the two layers share ------------------------------------------------------------
 
 
-def test_only_ci_runs_the_release_layer_so_shadow_and_paper_keep_every_file() -> None:
-    assert {name for name, place in ENVIRONMENTS.items() if place.layered} == {"ci"}
+def test_only_ci_and_paper_run_the_release_layer_so_shadow_keeps_every_file(
+    tmp_path: Path,
+) -> None:
+    assert {name for name, place in ENVIRONMENTS.items() if place.layered} == {"ci", "paper"}
     assert deployment.Environment.__dataclass_fields__["layered"].default is False
-    for name in ("shadow", "paper"):
+    shadow = units.host_files(ENVIRONMENTS["shadow"])
+    assert "systemd/ithildin-supervisor.service" in shadow
+    assert "units.env" not in shadow
+    assert "counts" not in tomllib.loads(shadow["caps.toml"])
+    carried = [name for name in units.release_files() if name.startswith("systemd/")]
+    assert len(carried) == 10
+    for name in ("ci", "paper"):
         files = units.host_files(ENVIRONMENTS[name])
-        assert "systemd/ithildin-supervisor.service" in files
-        assert "units.env" not in files
-        assert "counts" not in tomllib.loads(files["caps.toml"])
-    ci = units.host_files(CI)
-    assert not any(name in ci for name in units.release_files() if name.startswith("systemd/"))
-    assert "systemd/ithildin-pin.service" in ci and "units.env" in ci
+        assert not any(unit in files for unit in carried)
+        assert "systemd/ithildin-pin.service" in files and "units.env" in files
+        # The VM's own reader takes the release's layer with these counts.
+        counts = tomllib.loads(files["caps.toml"])["counts"]
+        folder = tmp_path / name
+        for path, text in units.release_files().items():
+            (folder / path).parent.mkdir(parents=True, exist_ok=True)
+            (folder / path).write_text(text)
+        assert set(provision.read_layer(folder, counts, DIGEST)) == set(units.release_files())
 
 
 def test_the_layer_holds_its_versions_list_and_the_pin_step_reads_the_same_list() -> None:
@@ -510,14 +521,14 @@ def test_the_start_runs_the_pin_step_to_its_end_before_the_target(
 def test_a_page_reads_the_vms_own_words_only_where_it_runs_the_release_layer(
     tmp_path: Path,
 ) -> None:
-    for name in ("shadow", "paper"):
+    path = tmp_path / "shadow.toml"
+    path.write_text(units.host_files(ENVIRONMENTS["shadow"])["caps.toml"])
+    assert host.vm_words(path) is None
+    for name in ("ci", "paper"):
         path = tmp_path / f"{name}.toml"
         path.write_text(units.host_files(ENVIRONMENTS[name])["caps.toml"])
-        assert host.vm_words(path) is None
-    path = tmp_path / "ci.toml"
-    path.write_text(units.host_files(CI)["caps.toml"])
-    table = tomllib.loads(path.read_text())
-    assert host.vm_words(path) == {"console": table["console"], "accounts": table["accounts"]}
+        table = tomllib.loads(path.read_text())
+        assert host.vm_words(path) == {"console": table["console"], "accounts": table["accounts"]}
 
 
 # -- settings, the broker's share and the drill ---------------------------------------------
