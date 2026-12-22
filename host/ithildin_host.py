@@ -26,7 +26,7 @@ pages none of it.
    count of restarts. A unit whose start a unit it requires held back pages that
    it did not start, names that unit, and quotes nothing of its earlier run.
    Every page of the pin step ends with the step at the broker, because no unit of
-   the run started to serve a cancel.
+   the run started on that VM to serve a cancel.
    A unit that restarts, or whose state could not be read, pages once and again
    each `REPEAT` while it goes on, and any change of outcome pages at once. A
    provisioning step's page carries the last line host/ithildin_provision.py
@@ -474,11 +474,13 @@ LAYER_REFUSED = "release layer refused: "
 def pin_step(unit: str, said: str, caps: Mapping[str, object] | None) -> str:
     """The broker step every page of the pin step's unit adds, or "" for another unit.
 
-    A pin step that did not pass starts no unit of the run, so no execution instance runs to
-    serve a cancel or a pull of the kill switch, whatever stopped it. A refused layer installs
-    no unit either, so its words name the layer. The step is caps.toml's, which on shadow says
-    no step waits at a broker. It stands where a person restarted the pin step while an
-    instance still ran too, because it asks only for cancels and a pull that stands.
+    A pin step that did not pass starts no unit of the run on its VM, so nothing the start
+    would have run serves a cancel or a pull of the kill switch. A VM started beside the one it
+    replaces can fail here too, while execution on the old one still serves both, so the
+    sentence speaks for its own VM. A refused layer installs no unit either, so its words name
+    the layer. The step is caps.toml's, which on shadow says no step waits at a broker. It
+    stands on every page, one of a pin step a person restarted beside a running instance
+    included, because it asks only for cancels and a pull that stands.
     """
     if unit != PIN_UNIT:
         return ""
@@ -490,7 +492,9 @@ def pin_step(unit: str, said: str, caps: Mapping[str, object] | None) -> str:
             f"release's layer installs. {step}."
         )
     return (
-        " No unit of the run started, so none serves a cancel or a pull of the kill switch. "
+        " No unit of the run started on this VM, so until execution runs here, this VM serves no "
+        "cancel and no pull of the kill switch. Where it is replacing a VM whose execution still "
+        "runs, that VM serves both. "
         f"{step}."
     )
 

@@ -436,7 +436,11 @@ NO_CONTAINER = (
     " No container runs to act on a cancel or a pull of the kill switch until a release's "
     "layer installs."
 )
-NO_UNIT = " No unit of the run started, so none serves a cancel or a pull of the kill switch."
+NO_UNIT = (
+    " No unit of the run started on this VM, so until execution runs here, this VM serves no "
+    "cancel and no pull of the kill switch. Where it is replacing a VM whose execution still "
+    "runs, that VM serves both."
+)
 
 
 def test_only_the_pin_steps_unit_adds_the_step_and_a_refused_layer_keeps_its_own_words() -> None:
@@ -446,18 +450,23 @@ def test_only_the_pin_steps_unit_adds_the_step_and_a_refused_layer_keeps_its_own
     pin_missing = "release pin missing or unreadable"
     assert host.pin_step(host.PIN_UNIT, pin_missing, caps) == f"{NO_UNIT} Cancel at the site."
     for line in (said, pin_missing):
-        assert host.pin_step("ithildin-data@1.service", line, caps) == ""
-        assert host.pin_step("ithildin-supervisor.service", line, caps) == ""
-        assert host.pin_step(host.PIN_UNIT, line, None).endswith(f" {host.CONSOLE}.")
+        others = host.PROVISIONING | host.RUN_ENTRY | {"ithildin-data@1.service"}
+        for unit in others - {host.PIN_UNIT}:
+            assert host.pin_step(unit, line, caps) == ""
+        for unworded in (None, {}, {"console": ""}):
+            assert host.pin_step(host.PIN_UNIT, line, unworded).endswith(f" {host.CONSOLE}.")
 
 
 PIN_FAILED = "ActiveState=failed\nResult=exit-code\nExecMainStatus=1\nNRestarts=0\n"
 PIN_LIMIT = "ActiveState=failed\nResult=start-limit-hit\nExecMainStatus=1\nNRestarts=0\n"
+KILLED = "ithildin-pin.service: start operation timed out. Terminating."
 PIN_HELD_BACK = "ActiveState=inactive\nResult=success\nExecMainStatus=0\nNRestarts=0\n"
 
 
 def _pin_page(tmp_path: Path, state: str, line: str, vm: Path, release: Path) -> tuple[str, str]:
     """The one page the handler sends for the pin step in `state`, whose run last wrote `line`.
+
+    A `line` of `KILLED` is a run that ended before it wrote a line of its own.
 
     An inactive pin step is one the firewall step, which it requires, held back.
     """
@@ -478,7 +487,7 @@ def _pin_page(tmp_path: Path, state: str, line: str, vm: Path, release: Path) ->
         elif argv[:3] == ["systemctl", "show", host.PIN_UNIT]:
             out = state
         elif argv[:1] == ["journalctl"]:
-            out = f"{host.PROVISION_SAYS}{line}\n"
+            out = f"{KILLED}\n" if line == KILLED else f"{host.PROVISION_SAYS}{line}\n"
         return subprocess.CompletedProcess(argv, 0, out, "")
 
     code = host.alarm(
@@ -561,6 +570,15 @@ def _layout(tmp_path: Path, layout: str) -> tuple[Path, Path, str]:
             NO_UNIT,
             False,
         ),
+        (PIN_FAILED, KILLED, "failed and stays down", NO_UNIT, False),
+        # systemd gave no answer to the handler's read of the unit.
+        (
+            "",
+            "release pin missing or unreadable: the bucket holds no pin",
+            "failed, and its state could not be read",
+            NO_UNIT,
+            True,
+        ),
         (
             PIN_FAILED,
             f"{host.LAYER_REFUSED}{DIGEST}: why. Pin a release",
@@ -569,7 +587,16 @@ def _layout(tmp_path: Path, layout: str) -> tuple[Path, Path, str]:
             True,
         ),
     ],
-    ids=["digest", "no pin", "another Ubuntu", "start limit", "held back", "refused layer"],
+    ids=[
+        "digest",
+        "no pin",
+        "another Ubuntu",
+        "start limit",
+        "held back",
+        "killed",
+        "state unread",
+        "refused layer",
+    ],
 )
 def test_every_page_of_the_pin_step_ends_with_the_step_at_the_broker(
     tmp_path: Path, layout: str, state: str, line: str, headline: str, because: str, quoted: bool
