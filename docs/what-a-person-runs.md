@@ -2732,7 +2732,7 @@ A change to either is a pull request of its own. The timer's unit reads `SESSION
 
 ### Drill shadow before paper's gate
 
-Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. Paper's gate is read at the Live step, which leaves paper, and a registered sample's opening reads the records that page names for it. While no registered sample is open on paper, paper starts and runs without any of these records, and its runs are exploratory, so a drill that fails, or that passed on an older release, does not stop paper's sessions. The `named-pulls` record still comes before a clear by name on paper, as its row under [Record a drill](#record-a-drill) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Seven drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel, the move flag, the day order's window and the kill switch. The dead-man check's drill runs from the laptop and healthchecks.io's web page. Seven mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run, the clock's halts, the sync thread's alarm, the claim with no runner, the long wait on a claim and the restart cap. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from nine that change it on purpose: the supervisor's restart, the kill switch's drill, which pulls and clears the kill switch and cancels the session's market-on-close order, the stored halt's drill, which halts the session's last decision, the late cancel's drill, which pulls the kill switch and halts the run, the clock's drill, which halts the session's last decision and then steps the host's clock before the close, the day order's window's drill, which halts the drill strategy for the rest of the session and halts the session's last decision in the send stage, the claim with no runner's drill, which restarts execution@1 twice and execution@2 where it started with no VM, the long wait's drill, which pulls and clears the kill switch, halts the session's last decision, and restarts execution@2, and the restart cap's drill, which stops the supervisor and halts the run once the session's last decision has sent. The sync thread's drill fails the broker's fills from the blob's write until close−8, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
+Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. Paper's gate is read at the Live step, which leaves paper, and a registered sample's opening reads the records that page names for it. While no registered sample is open on paper, paper starts and runs without any of these records, and its runs are exploratory, so a drill that fails, or that passed on an older release, does not stop paper's sessions. The `named-pulls` record still comes before a clear by name on paper, as its row under [Record a drill](#record-a-drill) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Seven drills run from the laptop: reading the broker key, the push topic, a stored halt, the late cancel, the move flag, the day order's window and the kill switch. The dead-man check's drill runs from the laptop and healthchecks.io's web page. Eight mix steps in a session on the VM with steps from the laptop: the routes to the broker key, a supervisor restarted mid-run, the clock's halts, the sync thread's alarm, the claim with no runner, the long wait on a claim, a stale supervisor heartbeat and the restart cap. The rest run in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from ten that change it on purpose: the supervisor's restart, the kill switch's drill, which pulls and clears the kill switch and cancels the session's market-on-close order, the stored halt's drill, which halts the session's last decision, the late cancel's drill, which pulls the kill switch and halts the run, the clock's drill, which halts the session's last decision and then steps the host's clock before the close, the day order's window's drill, which halts the drill strategy for the rest of the session and halts the session's last decision in the send stage, the claim with no runner's drill, which restarts execution@1 twice and execution@2 where it started with no VM, the long wait's drill, which pulls and clears the kill switch, halts the session's last decision, and restarts execution@2, the stale heartbeat's drill, which freezes the supervisor and then kills it once the session's last decision has sent, and the restart cap's drill, which stops the supervisor and halts the run once the session's last decision has sent. The sync thread's drill fails the broker's fills from the blob's write until close−8, which pages and halts nothing. The move flag's drill adds one flag to one decision's snapshot and a page, and changes no price and no order.
 
 Before the first drill is recorded, the owner applies `infra/shadow/bucket` from a checkout of `main`, once [PR #433](https://github.com/l3a0/ithildin-runtime/pull/433), which made `drills/` create-only, has merged, with the `init` and `apply` of step 4 of [Set up the shadow environment](#set-up-the-shadow-environment). Until then nothing in the bucket refuses a rewrite or a delete of a record. Then read the policy back and expect `2`, one for each refusal that names the prefix:
 
@@ -2761,7 +2761,8 @@ Run them in this order, apart from drill 16, which opens the digest's first sess
 15. [Drill the long wait on a claim on shadow](#drill-the-long-wait-on-a-claim-on-shadow), in a session where no other drill acts on the decision at close−20, since it halts that decision. Its pull must stand until the session's close, or the session reads as unhealthy and holds the digest under test from paper, as [its steps](#drill-the-long-wait-on-a-claim-on-shadow) say. It may share the session of drill 14 once both instances carry their VM again.
 16. [Drill the dead-man check on shadow](#drill-the-dead-man-check-on-shadow), which this order does not bind. It runs on the morning of the digest's first session, between 09:05 and 09:45 New York time with its change of schedule saved by 09:30, since a `down` change of the check after a session's first expected ping holds that session's digest from paper while a registered sample is open there.
 17. [Drill the kill switch on shadow](#drill-the-kill-switch-on-shadow), in a session where no other drill acts on the decision at close−20, since it cancels that decision's order.
-18. [Drill a restart cap on shadow](#drill-a-restart-cap-on-shadow), after the session's last decision, in a session where no other drill acts on that decision or after it, since it halts the run and holds every strategy at the next session's start until `ithildin halt clear` runs.
+18. [Drill a stale supervisor heartbeat on shadow](#drill-a-stale-supervisor-heartbeat-on-shadow), after the session's last decision has sent, in a session whose run holds no halt, since monitoring judges no heartbeat after one. It may share the session of drill 19 where it runs first.
+19. [Drill a restart cap on shadow](#drill-a-restart-cap-on-shadow), after the session's last decision, in a session where no other drill acts on that decision or after it but drill 18, which runs before it, since it halts the run and holds every strategy at the next session's start until `ithildin halt clear` runs.
 
 The records of drills 7, 8, 9 and 10 also carry the push of every row that runs in test alone and whose page takes the same path, so those rows need no shadow drill of their own, as [Which shadow record carries each page's path](halts-and-drills.md#which-shadow-record-carries-each-pages-path) says. A record carries them only while shadow's VM in service is the one the drill ran on, because part of each path ships with the host's files, which reach a VM only at its first boot. Before counting such a record, check that each condition below holds. Where one does not, the drill runs again, in a session that condition 3 passes. A refresh or a replacement under way is the one exception, and condition 2 says to wait for it to end and read again.
 
@@ -2791,7 +2792,7 @@ A merge may replace shadow's VM at any time, so no drill asks anyone to hold one
 | --- | --- |
 | In the bucket, and it names no VM | Go on with the next step. A step that runs on the VM runs on the new one |
 | In the bucket, and it names the old VM, or a later step compares it with something of the old VM | Do not go on. First do the drill's own clears of anything it left in the bucket, such as a pulled switch, then run it again in another session. The two drills below are of this kind |
-| On the old VM, such as a moved file, a blocked address, a stepped clock, or a stopped unit | The mark went with the old VM, and the new one starts without it, so there is nothing on the VM to undo. First do the drill's own clears of anything it left in the bucket, such as a pulled switch. Then open a session on the new VM and start the drill again from its first step, where its times still allow. Otherwise run it in a later session |
+| On the old VM, such as a moved file, a blocked address, a stepped clock, a frozen container, or a stopped unit | The mark went with the old VM, and the new one starts without it, so there is nothing on the VM to undo. First do the drill's own clears of anything it left in the bucket, such as a pulled switch. Then open a session on the new VM and start the drill again from its first step, where its times still allow. Otherwise run it in a later session |
 
 Two drills leave a mark in the bucket that names the old VM or is read against it.
 
@@ -2848,6 +2849,7 @@ The command takes the digest from the session's plan, names the deployment whose
 | `kill-switch` | Kill switch pulled | paper | Yes |
 | `dead-man` | Dead-man | paper | Yes |
 | `restart-cap` | A component the order path depends on reaches its restart cap across its instances in a session, which halts the run | paper | Yes |
+| `supervisor-stale` | No supervisor instance's heartbeat is fresh | paper | Yes |
 | `startup-check` | A release fails a Startup check | paper | No |
 | `protected-stores-write` | Writing the protected stores | live | No |
 | `store-rollback` | Roll an infrastructure change back and forward again | paper | No |
@@ -3703,6 +3705,80 @@ Take these steps on a weekday morning between 09:05 and 09:45 New York time, wit
 6. **Expect the check up after the 10:00 decision.** Monitoring's ping after that decision brings it up, and healthchecks.io sends an up push to shadow's topic. That push is not the drill's page. Where the check still reads down at 10:16, the grace has passed with no ping, so handle it as the row "Dead-man" says.
 
 Record nothing where step 1 printed a date or an error, where step 2 found the check down, or where step 3's save marked it down. Otherwise record with `--drill dead-man --session <YYYY-MM-DD> --outcome held --push arrived` where the owner confirms that step 4's push reached the phone by 09:40 on shadow's topic and on no other, step 5's schedule read back as that section gives it, and step 6's check read up by 10:16. Record with `--outcome failed` in every other case: with `--push missing` where no push reached shadow's topic, and with `--push arrived` where it did and something else failed, such as the push reaching another topic too. The note says it drilled a missed ping before the session, the times of both changes of schedule and what step 5 read back, when the check went down and came up, and whether the email came, and names no ping id.
+
+#### Drill a stale supervisor heartbeat on shadow
+
+A supervisor that hangs while its unit stays active stops watching the run, and nothing on the host notices. The host's watchdog reads no heartbeat file of the supervisor's, and the restart cap's handler runs only for a unit that fails. So monitoring's page `No supervisor instance's heartbeat is fresh` is the only sign of it. The drill freezes the supervisor's container, shows that the page reaches the phone and that nothing halts, and unfreezes it. Then it freezes the supervisor once more and kills it, to measure how long the way back in [Bring back a supervisor whose heartbeat stopped](#bring-back-a-supervisor-whose-heartbeat-stopped) takes.
+
+A stop of the unit would not show this. It halts the run through the supervisor's restart cap at once, as [Drill a restart cap on shadow](#drill-a-restart-cap-on-shadow) shows, and monitoring stops judging the heartbeat once a halt is stored.
+
+##### When to run the stale heartbeat's drill
+
+Run it between the session's last decision, at close−20, and the close, once that decision's send result is stored, which `uv run --locked --extra ithildin ithildin status --account shadow1` shows. Allow 10 minutes. Two conditions hold for the whole drill.
+
+1. **No decision is left to send,** so no order waits on a supervisor that cannot watch it. The order close−20 sent rests until the close as usual.
+2. **The run holds no halt,** which `ithildin status` shows too, because monitoring judges no heartbeat after one. So where the restart cap's drill shares the session, this drill comes first, and that one starts only once step 4 has shown a fresh heartbeat, or step 7 where the kill runs.
+
+Two more hold for the kill of steps 5 to 7. The host's handler counts the kill as one restart and stores no halt where both hold, and it halts the run where either fails. Where either fails, run steps 1 to 4 alone.
+
+1. **The supervisor has a restart left.** `sudo systemctl show ithildin-supervisor.service -p NRestarts` on the VM prints 2 or less, and nobody has started the unit by hand without `systemctl reset-failed` since the session's start.
+2. **Every restart switch reads on,** which `ithildin status` shows as `supervisor's last heartbeat: restart switches all on (9)`.
+
+##### The steps of the stale heartbeat's drill
+
+1. **Freeze the supervisor's container** on shadow's VM, in a session opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, and note the time it prints. Keep that session open until step 4.
+
+   ```bash
+   date -u +%Y%m%dT%H%M%S; sudo docker pause ithildin-supervisor
+   ```
+
+2. **Expect one page on the phone** within about 70 seconds, titled `ithildin shadow: monitoring.supervisor-stale`, whose body opens `shadow monitoring: No supervisor instance's heartbeat is fresh`. Monitoring looks every 10 seconds, and pages once the newest heartbeat is more than 60 seconds old. Do not follow the page's own steps, because step 4 brings this supervisor back.
+3. **Expect nothing else, while it is still frozen.** On the VM, `sudo systemctl show ithildin-supervisor.service -p ActiveState -p NRestarts` prints `ActiveState=active` and the count it printed before. No page says that `ithildin-supervisor.service` failed. From the laptop, the first listing prints nothing, since the run holds no `halt.json` and no `caps/supervisor.json`. The second prints one folder whose name starts `supervisor-stale-`, holding a `claim.json`, which monitoring stores before it pushes, and a `sent.json`, which it stores once the push server took the page.
+
+   ```bash
+   aws s3 ls --profile ithildin-shadow --region us-east-1 --recursive s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/ | grep -E 'halt\.json|caps/'
+   aws s3 ls --profile ithildin-shadow --region us-east-1 --recursive s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/monitoring/pages/ | grep supervisor-stale
+   ```
+
+   A first listing that prints an error shows nothing about a halt. Sign in again where the error names the login, and read once more.
+
+4. **Unfreeze it, expecting a fresh heartbeat and no second page.** `ithildin status --account shadow1` shows a `supervisor's last heartbeat` newer than the time the command prints, within about 10 seconds. Wait one minute more, and run step 3's second listing again. It still prints the one folder.
+
+   ```bash
+   date -u +%Y%m%dT%H%M%S; sudo docker unpause ithildin-supervisor
+   ```
+
+   The freeze can catch a heartbeat half stored, which then lands at the unfreeze with the time of the freeze. Monitoring can page once more for it before the next heartbeat. That page names a heartbeat no later than step 1's time, and the note says so. It fails nothing.
+
+5. **Freeze it again and kill it,** where both conditions for the kill hold, and note the time it prints.
+
+   ```bash
+   sudo docker pause ithildin-supervisor; date -u +%Y%m%dT%H%M%S; sudo docker kill --signal KILL ithildin-supervisor
+   ```
+
+6. **Expect the restart** within a minute. The unit reads `ActiveState=active` with `NRestarts` one higher, and one page comes, titled `ithildin shadow: ithildin-supervisor.service failed and restarts`, unless the host sent that page within the last hour. The first listing of step 3 still prints nothing. Where the restart takes longer than a minute from the last heartbeat, the stale heartbeat's page comes once more, for that newer heartbeat, and fails nothing.
+7. **Measure the time to the first fresh heartbeat.** Run `ithildin status --account shadow1` until it shows a `supervisor's last heartbeat` newer than the kill, which the runbook expects within 2 minutes. Then print the first heartbeat after the kill, with step 5's time in place of `<time>`. The key it prints ends in the heartbeat's own UTC time, and the measurement is that time less step 5's. Where it prints `None`, no heartbeat has landed yet.
+
+   ```bash
+   aws s3api list-objects-v2 --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --prefix heartbeats/shadow/supervisor/ --start-after heartbeats/shadow/supervisor/<time> --query 'Contents[0].Key' --output text
+   ```
+
+   Post the measurement on [#784](https://github.com/l3a0/ithildin-runtime/issues/784) as a dated comment, with the count of restarts the kill came at. The 2 minutes are a working value, and the measurement plus a margin sets them.
+
+##### Where the stale heartbeat's drill goes wrong
+
+1. **No page comes within 3 minutes of the freeze.** Unfreeze the supervisor, and record the drill as failed. Read step 3's second listing. No folder means monitoring did not page, so read `sudo journalctl -u 'ithildin-monitoring@*' --since -15min` on the VM. A folder means monitoring did, and the push did not arrive.
+2. **A halt, a cap record or a page that the unit failed comes before the kill.** Something ended the frozen supervisor. Unfreeze it where `sudo docker ps` still lists it, record the drill as failed, and follow [Bring back a supervisor whose heartbeat stopped](#bring-back-a-supervisor-whose-heartbeat-stopped).
+3. **The session on the VM is lost while the supervisor is frozen.** The container stays frozen until somebody unfreezes it, and a frozen supervisor stores no stop for the run, which holds every strategy at the next session's start. So open a new session and unfreeze it before the close.
+4. **No heartbeat newer than the kill shows within 2 minutes.** Pull the kill switch under `supervisor-stale` and go on as [Bring back a supervisor whose heartbeat stopped](#bring-back-a-supervisor-whose-heartbeat-stopped) says. Post that on [#784](https://github.com/l3a0/ithildin-runtime/issues/784) too, with the time the heartbeat came, if it did.
+5. **The kill halts the run.** No order was left to send, so the halt stops none this session. The run stores no clean stop, so the next session's start holds every strategy, and [Record the restart cap's drill and clear its hold](#record-the-restart-caps-drill-and-clear-its-hold) says how to clear the holds. The restart cap's drill cannot run in this session. Post what the handler stored on [#784](https://github.com/l3a0/ithildin-runtime/issues/784).
+6. **A merge replaces the VM.** The new VM starts a supervisor that beats, and the frozen one goes with the old VM. Before step 4 has finished, leave the drill unrecorded and start again from step 1 on the new VM, once `ithildin status` shows its supervisor's heartbeat less than a minute old and while 10 minutes are left before the close, or else in a later session. After step 4, record the drill and leave the kill for a later session.
+
+##### Record the stale heartbeat's drill
+
+Record with `--drill supervisor-stale --session <YYYY-MM-DD> --outcome held --push arrived` where steps 2 to 4 held. The kill decides nothing in the record, because the row asks only for the freeze, and its result goes on the issue as step 7 says. Record with `--outcome failed` in every other case but a replaced VM, with `--push arrived` where step 2's page came and `--push missing` where it did not. The note gives the seconds from step 1's time to the page, and names no boot id.
+
+Where the restart cap's drill follows in the same session, record this one after it. That drill's stop leaves the supervisor down with the run halted. Where its start came more than 70 seconds after the stop, the note says whether the stale heartbeat's page came in between, which it should not. Do not hold that start back to learn this.
 
 #### Drill a restart cap on shadow
 

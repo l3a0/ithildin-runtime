@@ -1854,6 +1854,24 @@ def test_a_stale_supervisor_heartbeat_pages_once_for_its_newest_beat(world: Worl
     assert alarm.row == SUPERVISOR_STALE.row and "supervisor@boot" in alarm.reason
 
 
+def test_a_fresh_supervisor_heartbeat_after_a_stale_one_pages_nothing_more(world: World) -> None:
+    # A supervisor that hung and beats again on its own leaves the one page it raised. Going
+    # quiet again is a new silence, named by its own newest beat, so it pages once of its own.
+    made, _ = watch(world)
+    beat(world, FIRST)
+    assert made.tick() == []
+    world.timer.move(61)
+    assert made.tick() == [Paged.SENT]
+    for _ in range(6):
+        world.timer.move(10)
+        beat(world, world.timer.now())
+        assert made.tick() == []
+    assert len(world.channel.alarms) == 1
+    world.timer.move(61)
+    assert made.tick() == [Paged.SENT]
+    assert len(world.channel.alarms) == 2
+
+
 def test_a_stale_supervisor_reason_says_what_to_run_for_a_hung_unit_and_a_stopped_one(
     world: World,
 ) -> None:

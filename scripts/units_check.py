@@ -72,6 +72,12 @@ Then it checks, in order, and stops at the first that fails.
     stores no halt. It runs at each count up to the cap, the last a kill at 2 restarts,
     which uses the fourth and last start the unit's limit allows before step 11's
     `reset-failed`.
+7b. A supervisor frozen until its heartbeat is stale: its unit stays active past its
+    restart delay and the host watchdog's 30 seconds, with no restart, no run's halt, no cap
+    record and no page of its unit. Monitoring claims its page for the stale heartbeat once,
+    past 60 seconds. Unfrozen, the supervisor beats again and monitoring claims no second
+    page. The page is read as its claim in the store, because the image does not trust the
+    stand-in push server's certificate, so no push of monitoring's is heard.
 8. A worker whose settings are broken ends with 2, is not restarted, and its
    handler pages that it stays down. The forwarder reads that unit's alarm line
    from the journal through its mount and pages it, which the stand-in refuses,
@@ -896,6 +902,11 @@ def runner_facts(container: str) -> dict[str, str]:
 # The supervisor's restart cap, from runtime/units.py's RESTARTS.
 SUPERVISOR_CAP = 3
 
+# How old the supervisor's newest heartbeat may be before monitoring pages, and the seconds
+# between monitoring's looks at it, from monitoring/watch.py.
+STALE_AFTER = 60.0
+WATCH_EVERY = 10.0
+
 # The restarts of one execution instance past which its start comes up halted, from
 # runtime/units.py.
 HALTED_PAST = 3
@@ -1122,6 +1133,69 @@ def a_hung_supervisor_comes_back_with_no_halt() -> None:
     )
 
 
+def newest_beat() -> str:
+    """The UTC time in the key of the supervisor's newest heartbeat, or nothing with none."""
+    beats = (STORE / "heartbeats" / "ci" / "supervisor").glob("*.json")
+    return max((path.stem for path in beats), default="")
+
+
+def stale_claims() -> list[str]:
+    """The name of each page monitoring claimed in this run for a stale supervisor."""
+    pages = STORE / "runs" / "ci" / the_run() / "monitoring" / "pages"
+    return sorted(path.parent.name for path in pages.glob("supervisor-stale-*/claim.json"))
+
+
+def a_frozen_supervisor_pages_once_and_halts_nothing(push: PushServer) -> None:
+    """The drill `supervisor-stale` in docs/what-a-person-runs.md, up to its unfreeze.
+
+    Nothing on the host kills a frozen supervisor, since it writes no heartbeat file the
+    watchdog reads, and the cap's handler runs only for a unit that fails. So monitoring's
+    page is the only sign of it, and this shows the page comes and nothing else does."""
+    unit, container = "ithildin-supervisor.service", "ithildin-supervisor"
+    wait("the supervisor to run", lambda: active(unit) and running(container), 90)
+    if halt_of().exists() or cap_record("supervisor").exists():
+        raise CheckFailed("the run already held a halt or the supervisor's cap record")
+    # Frozen just after a beat, so no beat is caught half stored to land at the unfreeze.
+    known = newest_beat()
+    wait("the supervisor's next heartbeat", lambda: newest_beat() > known, 60)
+    sh("docker", "pause", container)
+    wait("the supervisor's container to freeze", lambda: paused(container), 30)
+    last, earlier = newest_beat(), stale_claims()
+    before, paged, said = state(unit), len(push.pages), len(handler_said())
+    page = f"supervisor-stale-{last}"
+
+    def untouched(when: str) -> None:
+        got = state(unit)
+        if (got["ActiveState"], got["NRestarts"]) != ("active", before["NRestarts"]):
+            raise CheckFailed(f"{when} the frozen supervisor's unit did not stay as it was: {got}")
+        if halt_of().exists() or cap_record("supervisor").exists():
+            raise CheckFailed(f"{when} the frozen supervisor halted the run")
+        titles = [p["title"] for p in push.pages[paged:] if unit in p["title"]]
+        if titles or unit in handler_said()[said:]:
+            raise CheckFailed(f"{when} the host's handler ran for the frozen supervisor: {titles}")
+
+    wait(
+        "monitoring's claim on the stale heartbeat",
+        lambda: page in stale_claims(),
+        STALE_AFTER + 60,
+    )
+    untouched("once monitoring paged,")
+    if not paused(container) or newest_beat() != last:
+        raise CheckFailed("the supervisor did not stay frozen until monitoring paged")
+    sh("docker", "unpause", container)
+    # Its tick is 10 seconds.
+    wait("the unfrozen supervisor's heartbeat", lambda: newest_beat() > last, 30)
+    # Two more looks at least of each monitoring instance, in which a second page would show.
+    time.sleep(3 * WATCH_EVERY)
+    untouched("after the unfreeze,")
+    if stale_claims() != sorted([*earlier, page]):
+        raise CheckFailed(f"the freeze claimed other than its one page: {stale_claims()}")
+    say(
+        f"7b. a frozen supervisor kept its unit active and halted nothing, monitoring paged it "
+        f"once past {STALE_AFTER:g}s, and its next heartbeat paged no more"
+    )
+
+
 def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
     unit = "ithildin-cost@2.service"
     settings = RUN / "own" / "cost" / "settings.toml"
@@ -1311,6 +1385,7 @@ def main() -> int:
         lambda: execution_halts_past_its_restarts(push),
         supervised_restart,
         a_hung_supervisor_comes_back_with_no_halt,
+        lambda: a_frozen_supervisor_pages_once_and_halts_nothing(push),
         lambda: a_setting_stops_a_worker_and_pages(push),
         systemd_restarts_a_frozen_watchdog,
         each_timer_starts_its_own_service,

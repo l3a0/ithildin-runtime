@@ -150,6 +150,9 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
             push=True,
         ),
         "startup-check": Drill("A release fails a Startup check", "paper", push=False),
+        "supervisor-stale": Drill(
+            "No supervisor instance's heartbeat is fresh", "paper", push=True
+        ),
     }
 )
 
