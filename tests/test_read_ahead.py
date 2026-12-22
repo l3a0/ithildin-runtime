@@ -197,6 +197,24 @@ def test_whatever_a_read_raises_reaches_its_take(error: type[BaseException]) -> 
         assert isinstance(found, error) if key == "k0020" else found == b""
 
 
+def test_a_thread_that_cannot_start_raises_and_leaves_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    start, started = threading.Thread.start, []
+
+    def sixth_refused(thread: threading.Thread) -> None:
+        if len(started) == 5:
+            raise RuntimeError("can't start new thread")
+        started.append(thread)
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", sixth_refused)
+    ahead = read_ahead(lambda _: b"", _keys(LONG))
+    next(ahead)[1]()
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        next(ahead)
+    assert len(started) == 5
+    assert reads_ended()
+
+
 ENDING = """
 import sys, threading, time
 from concurrent.futures import ThreadPoolExecutor

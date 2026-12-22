@@ -22,9 +22,8 @@ from threading import Event, Thread
 __all__ = ["AT_ONCE", "Take", "read_ahead"]
 
 # How many reads are under way at once. Python runs one thread's code at a time and a read costs
-# the VM's processor about 5 ms, so past this most of what is left is the processor's. At 5 ms
-# an entry a journal of about 5,800 entries takes the watchdog's 30 seconds again. #842 is to
-# land before then.
+# the VM's processor about 5 ms, so past this most of what is left is the processor's. How
+# long a log this serves is in 08-crosscutting-concepts.md.
 AT_ONCE = 16
 # How many blobs may be asked for and not yet handed over. It is more than are under way, so one
 # slow read leaves no thread idle, and it bounds what a log of any length holds in memory.
@@ -43,7 +42,8 @@ def read_ahead(get: Callable[[str], bytes], keys: Iterable[str]) -> Iterator[tup
     of the few blobs added since the last starts no thread.
 
     `get` is called from several threads. Closing the iterator starts no further
-    read, and waits for none under way. The threads are daemons, so a process
+    read, and waits for none under way. A take of a blob whose read never began
+    then raises `CancelledError`. The threads are daemons, so a process
     that ends waits for none of them either. An executor's would hold it until
     each read ended, and would refuse a read begun once the main thread returned.
     """
