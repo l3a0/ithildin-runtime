@@ -406,7 +406,7 @@ This form has four prices.
 1. Each call costs one read for the next number, and one more for each close it asks for, since it lets the log go to read one. On S3 a key that is not there reads as missing only to a role whose grant to list the bucket carries no prefix condition, since a read of one object carries no prefix, as `infra/test/bootstrap/roles.tf` says of the test role. To any other role it reads as access denied, and every call fails. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds each role's grant.
 2. Two instances halt on the clock where theirs differ by more than the time between their calls. One VM has one clock. Two VMs inside [the clock's bound](03-context-and-scope.md#what-halts-on-a-reading) can differ by up to twice it, so twice the bound has to stay below that time.
 3. Nothing here keeps two processes from acting at once. The account's lease does, which `execution/lease.py` holds.
-4. A process that starts reads the whole log, in turn, and reports nothing to the receive loop while it does. Two orders a decision leave three blobs, as `tests/test_simulated_log.py` counts over 100 decisions, so the 1,461 decisions of acceptance test 1 leave at most 4,384. The journal's cold read has the same shape and more entries, and [#154](https://github.com/l3a0/ithildin-runtime/issues/154) holds both.
+4. A process that starts reads the whole log, and reports nothing to the receive loop while it does. [How a log is read from its start](#how-a-log-is-read-from-its-start) says how. Two orders a decision leave three blobs, as `tests/test_simulated_log.py` counts over 100 decisions, so the 1,461 decisions of acceptance test 1 leave at most 4,384. The journal is read the same way and has more entries.
 
 #### Account controls
 
@@ -664,7 +664,19 @@ A blob cannot hold its own hash, so `JournalEntry.hash()` computes it as the SHA
 2. That each key's number equals the `seq` inside it.
 3. That it knows the entry's `format`.
 
-Beside those three, the reader halts on a `prev_hash` that is not the hash of the entry before it and on a gap in the numbers, as [Rule 8](../design.md#rule-8-the-journal-is-the-one-numbered-log) says, on a key listed at or below the entry last read, and on any key under the journal's prefix that is not an entry's. A number a listing left out is a gap where its own key holds nothing, because a folder listed beside a writer can miss an entry. It skips `journal/<account>/checkpoints/`, where the checkpoints this doc proposes for [#154](https://github.com/l3a0/ithildin-runtime/issues/154) sit.
+Beside those three, the reader halts on a `prev_hash` that is not the hash of the entry before it and on a gap in the numbers, as [Rule 8](../design.md#rule-8-the-journal-is-the-one-numbered-log) says, on a key listed at or below the entry last read, and on any key under the journal's prefix that is not an entry's. A number a listing left out is a gap where its own key holds nothing, because a folder listed beside a writer can miss an entry. It skips `journal/<account>/checkpoints/`, where the checkpoints design.md proposes for [#842](https://github.com/l3a0/ithildin-runtime/issues/842) will sit.
+
+#### How a log is read from its start
+
+A process that starts holds nothing of the account's journal, so its first view reads every entry. After the run's stop, that read has 30 seconds, because nothing beats once the receive loop has ended, and the host's watchdog ends a process whose last beat is older than that. Nearly all of the time is spent waiting for S3's answer to each read. So `core.read_ahead` has 16 reads under way at once and hands the blobs over in order. The journal and the simulated account's log are both read this way.
+
+1. **The checks do not change.** Each blob is still read and checked in its turn, so a log with two faults halts on the earlier one. A read that fails raises when its turn comes, and the next view goes on from the last entry checked.
+2. **A short read stays one at a time.** The first blob is read alone, and so are the rest where no more than 16 follow. So the order path, which takes one entry or the few added since its last view, starts no thread.
+3. **What is held is bounded.** At most 64 blobs are asked for and not yet handed over, whatever the log's length.
+
+On 2026-12-22 a read of shadow's 1,149 entries from a laptop took 65 seconds one at a time and 4 seconds this way.
+
+The price is up to 16 threads while the log is read, and up to 63 reads past a blob that halts it. The read also still grows with the log, so this shortens it and does not bound it. [#842](https://github.com/l3a0/ithildin-runtime/issues/842)'s checkpoint removes the read of each entry.
 
 Every journal format ever written stays readable by every later release, because the book can always be replayed from the first entry, even when a rebuild starts from a book snapshot, and each format has a committed fixture entry and a test that replays it.
 

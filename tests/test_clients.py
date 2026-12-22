@@ -13,6 +13,7 @@ import botocore.exceptions
 import pytest
 
 from ithildinruntime.adapters import AwsClients, CredentialFileError
+from ithildinruntime.core import AT_ONCE
 
 FILE_KEY, ENV_KEY, NEW_KEY = "AKIAFILEFAKE0000000", "AKIAENVFAKE00000000", "AKIANEWFAKE00000000"
 
@@ -265,3 +266,10 @@ def test_a_destination_that_cannot_be_described_names_the_code_alone(answer, cod
     with pytest.raises(DestinationUnread) as raised:
         Clients._of(_Events(answer)).destination("ithildin-shadow-push")
     assert str(raised.value) == code
+
+
+def test_the_s3_client_sends_once_and_has_a_connection_for_each_read_under_way(no_metadata) -> None:
+    config = AwsClients("us-east-1").s3().meta.config
+    assert config.retries["total_max_attempts"] == 1
+    # Two cold reads at once, the journal's and the simulated account's, beside botocore's ten.
+    assert config.max_pool_connections == 10 + 2 * AT_ONCE
