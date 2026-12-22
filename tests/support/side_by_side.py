@@ -3,11 +3,26 @@
 from __future__ import annotations
 
 import threading
+import time
 from collections.abc import Mapping
 
 from ithildinruntime.core import BlobStore
 
-__all__ = ["Failing", "Meeting", "MeetingStore"]
+__all__ = ["Failing", "Holding", "Meeting", "MeetingStore", "reads_ended"]
+
+
+def reads_ended() -> bool:
+    """Whether every thread of `core.read_ahead` ends within ten seconds.
+
+    A reader that closes waits for none, so one of them may still have a read to
+    note after it.
+    """
+    end = time.monotonic() + 10
+    while any(t.name.startswith("read-ahead") for t in threading.enumerate()):
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.005)
+    return True
 
 
 class Meeting:
@@ -74,3 +89,18 @@ class Failing:
         if key in self.down:
             raise self.down[key]
         return self._store.get(key)
+
+
+class Holding(Failing):
+    """A store whose reads, other than those of `free`'s keys, wait until `go` is set."""
+
+    def __init__(self, store: BlobStore, free: frozenset[str]) -> None:
+        super().__init__(store, {})
+        self._free = free
+        self.go = threading.Event()
+
+    def get(self, key: str) -> bytes:
+        found = super().get(key)
+        if key not in self._free:
+            assert self.go.wait(10)
+        return found

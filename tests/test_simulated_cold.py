@@ -22,7 +22,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.execution.brokers.log import SimEdit, SimEvents, SimulatedAccount
 from tests.support.journals import Memory
-from tests.support.side_by_side import Failing, Meeting, MeetingStore
+from tests.support.side_by_side import Failing, Holding, Meeting, MeetingStore, reads_ended
 
 ACCOUNT, WRITER = "sim-1", "b" * 32
 AT = datetime(2026, 12, 22, 15, 0, tzinfo=UTC)
@@ -114,6 +114,7 @@ def test_a_store_that_fails_partway_fails_the_call_and_the_next_goes_on_from_the
     with pytest.raises(BrokerUnavailable, match="account_log failed with StoreUnavailable"):
         log.catch_up()
     assert log.number == FAULT - 1
+    assert reads_ended()
     down.down = {}
     down.asked.clear()
     log.catch_up()
@@ -132,3 +133,15 @@ def test_calls_a_listing_left_out_are_found_by_their_own_keys(store: Memory) -> 
     log.catch_up()
     assert log.number == LONG
     assert sorted(short.asked) == [key(n) for n in range(1, LONG + 2)]
+
+
+def test_a_halt_stops_the_reads_behind_it(store: Memory) -> None:
+    _not_canonical(store, 2)
+    held = Holding(store, frozenset({key(1), key(2)}))
+    with pytest.raises(Halt) as raised:
+        cold(held).catch_up()
+    held.go.set()
+    assert reads_ended()
+    # As the journal's own test says, nothing but the reader's close can have stopped the rest.
+    assert len(held.asked) <= 2 + AT_ONCE
+    assert "canonical" in raised.value.reason

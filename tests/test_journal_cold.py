@@ -25,7 +25,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.keys import checkpoint_key
 from ithildinruntime.journal import JOURNAL_FORMAT, Journal, View
 from tests.support.journals import ACCOUNT, Memory, add, opening, read
-from tests.support.side_by_side import Failing, Meeting, MeetingStore
+from tests.support.side_by_side import Failing, Holding, Meeting, MeetingStore, reads_ended
 
 AT = datetime(2026, 12, 22, 15, 0, tzinfo=UTC)
 LONG = 6 * AT_ONCE
@@ -172,6 +172,7 @@ def test_a_store_that_fails_partway_raises_then_and_the_next_view_goes_on_from_t
     journal = Journal(down, ACCOUNT)
     with pytest.raises(StoreUnavailable, match=key(FAULT)):
         journal.view()
+    assert reads_ended()
     down.down = {}
     down.asked.clear()
     assert held(journal.view()) == held(Journal(store, ACCOUNT).view())
@@ -203,3 +204,24 @@ def test_no_checkpoint_is_read(store: Memory) -> None:
     noted = Failing(store, {})
     assert Journal(noted, ACCOUNT).view().through.seq == LONG
     assert sorted(noted.asked) == [key(n) for n in range(1, LONG + 1)]
+
+
+def test_a_halt_stops_the_reads_behind_it(store: Memory) -> None:
+    _not_canonical(store, 2)
+    held = Holding(store, frozenset({key(1), key(2)}))
+    with pytest.raises(Halt) as raised:
+        Journal(held, ACCOUNT).view()
+    held.go.set()
+    assert reads_ended()
+    # Entry 1, the 16 under way at the halt, and one more its thread may have begun by then. The
+    # halt is still held here, so nothing but the reader's own close can have stopped the rest.
+    assert len(held.asked) <= 2 + AT_ONCE
+    assert "canonical" in raised.value.reason
+
+
+def test_a_view_through_an_entry_checks_and_folds_nothing_past_it(store: Memory) -> None:
+    whole = Journal(store, ACCOUNT).view()
+    _not_canonical(store, LATER)
+    view = Journal(store, ACCOUNT).view(FAULT)
+    assert view.through.seq == FAULT
+    assert dict(view.reads) == {n: r for n, r in whole.reads.items() if n <= FAULT}

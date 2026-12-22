@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import CancelledError
 
 import pytest
 
 from ithildinruntime.core import AT_ONCE, read_ahead
-from tests.support.side_by_side import Meeting
+from tests.support.side_by_side import Meeting, reads_ended
 
 LONG = 20 * AT_ONCE
 
@@ -18,17 +21,27 @@ def _keys(n: int) -> list[str]:
     return [f"k{i:04d}" for i in range(n)]
 
 
-def _names() -> set[str]:
-    return {t.name for t in threading.enumerate() if t.name.startswith("read-ahead")}
+def _taken(take: Callable[[], bytes]) -> bytes | BaseException:
+    """What a take gives or raises, or a failed test where it gives neither in ten seconds."""
+    found: list[bytes | BaseException] = []
+
+    def run() -> None:
+        try:
+            found.append(take())
+        except BaseException as error:
+            found.append(error)
+
+    taker = threading.Thread(target=run, daemon=True)
+    taker.start()
+    taker.join(10)
+    assert found, "the take never ended"
+    return found[0]
 
 
 @pytest.fixture(autouse=True)
 def no_thread_left() -> Iterator[None]:
     yield
-    end = time.monotonic() + 10
-    while _names() and time.monotonic() < end:
-        time.sleep(0.01)
-    assert not _names()
+    assert reads_ended()
 
 
 def test_each_blob_comes_in_its_keys_order_however_the_reads_end() -> None:
@@ -148,7 +161,90 @@ def test_closing_it_starts_no_further_read_and_waits_for_none() -> None:
     ahead.close()
     assert time.monotonic() - started < 5
     go.set()
-    end = time.monotonic() + 10
-    while _names() and time.monotonic() < end:
-        time.sleep(0.01)
+    assert reads_ended()
     assert len(asked) == 1 + AT_ONCE
+
+
+def test_a_blob_not_taken_before_the_close_is_never_waited_for() -> None:
+    go, under_way = threading.Event(), threading.Barrier(AT_ONCE + 1)
+
+    def get(key: str) -> bytes:
+        if key != "k0000":
+            under_way.wait(10)
+            assert go.wait(10)
+        return b""
+
+    ahead = read_ahead(get, _keys(LONG))
+    next(ahead)[1]()
+    takes = [next(ahead)[1] for _ in range(2 * AT_ONCE)]
+    under_way.wait(10)
+    ahead.close()
+    go.set()
+    # The first 16 were under way, and each one behind them was never begun.
+    assert [_taken(take) for take in takes[:AT_ONCE]] == [b""] * AT_ONCE
+    assert all(isinstance(_taken(take), CancelledError) for take in takes[AT_ONCE:])
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, SystemExit, StopIteration])
+def test_whatever_a_read_raises_reaches_its_take(error: type[BaseException]) -> None:
+    def get(key: str) -> bytes:
+        if key == "k0020":
+            raise error
+        return b""
+
+    for key, take in read_ahead(get, _keys(LONG)):
+        found = _taken(take) if key != "k0000" else take()
+        assert isinstance(found, error) if key == "k0020" else found == b""
+
+
+ENDING = """
+import sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
+from ithildinruntime.core import read_ahead
+
+wait, begun = float(sys.argv[2]), threading.Event()
+
+def get(key):
+    if key == "40":
+        begun.set()
+    time.sleep(wait if int(key) >= 40 else 0)
+    return b"x"
+
+def read(after):
+    time.sleep(after)
+    blobs = [take() for _, take in read_ahead(get, [str(n) for n in range(200)])]
+    print(len(blobs), "read")
+
+if sys.argv[1] == "daemon":
+    threading.Thread(target=read, args=(0,), daemon=True).start()
+    begun.wait(10)
+else:
+    pool = ThreadPoolExecutor(1)
+    pool.submit(read, float(sys.argv[3])).add_done_callback(lambda f: f.result())
+    pool.shutdown(wait=False)
+"""
+
+
+def _ending(*args: str) -> tuple[str, str, float]:
+    """What a process prints, and how long it takes, whose main thread returns during a read."""
+    began = time.monotonic()
+    ran = subprocess.run(
+        [sys.executable, "-c", ENDING, *args], capture_output=True, text=True, timeout=60
+    )
+    return ran.stdout, ran.stderr, time.monotonic() - began
+
+
+def test_a_process_that_ends_waits_for_no_read_of_a_daemon_thread() -> None:
+    # Monitoring's watch and execution's start read a journal on a daemon thread. One left behind
+    # says nothing, where an error would page, and its reads of 30 seconds hold nothing up.
+    out, err, took = _ending("daemon", "30")
+    assert (out, err) == ("", "")
+    assert took < 25
+
+
+@pytest.mark.parametrize("after", ["0", "0.5"])
+def test_a_read_goes_on_once_the_main_thread_has_returned(after: str) -> None:
+    # The receive loop leaves a handler that outlasts its stop timeout to finish by itself. An
+    # error raised in one would store a halt as its decision's result.
+    out, err, _ = _ending("handler", "0.02", after)
+    assert (out, err) == ("200 read\n", "")

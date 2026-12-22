@@ -168,8 +168,8 @@ class Journal:
         A call with nothing new costs one listing.
 
         `through` gives the reading at an earlier entry, folded from the first
-        with nothing read past it, which at a verdict's `book` is the book it was given on. It
-        halts past the end.
+        with nothing past it checked or folded, which at a verdict's `book` is
+        the book it was given on. It halts past the end.
         """
         if through is not None:
             return self._released(self._view_at(through))
