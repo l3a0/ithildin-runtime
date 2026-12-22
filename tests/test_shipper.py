@@ -1221,3 +1221,111 @@ def test_reports_keep_their_minute_when_the_wall_clock_steps_back(tmp_path: Path
     tick[0] -= provision.REPORT_EVERY / 2
     made.step(feed([]))
     assert sum(said.startswith("fill ") for said in told) == 3
+
+
+# -- the runbook's drills of the three alarms on paper ----------------------------------------
+
+
+def _paper_drill(name: str) -> str:
+    """The runbook's steps for one of the shipper's drills, by its heading's words."""
+    text = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    section = text.split("### Drill the log shipper's alarms on paper\n", 1)[1]
+    section = section.split("\n### ", 1)[0]
+    return section.split(f"#### {name}\n", 1)[1].split("\n#### ", 1)[0]
+
+
+def _greps(section: str) -> list[re.Pattern[str]]:
+    """Each filter the section's reads of the shipper's own lines pass them through."""
+    rows = [row for row in section.splitlines() if "-u ithildin-shipper.service" in row]
+    found = [re.search(r"\| grep (?:-E )?'([^']+)'", row) for row in rows]
+    assert rows and all(found), rows
+    return [re.compile(match.group(1)) for match in found if match]
+
+
+def test_the_suppressed_drills_flood_passes_journalds_limit_and_the_shipper_pages_it() -> None:
+    drill = _paper_drill("Drill the suppressed-lines alarm")
+    flood = re.search(r"--unit=(\S+) bash -c 'seq (\d+); sleep (\d+); echo ", drill)
+    assert flood is not None
+    unit, count, wait = flood[1], int(flood[2]), int(flood[3])
+    settings = units.JOURNAL_SETTINGS
+    # journald multiplies its limit by (k - 16) / 4, where k is the whole base-2 log of the
+    # journal's room in bytes, which never passes the journal's own bound.
+    most, now = (
+        int(settings["RateLimitBurst"]) * (room.bit_length() - 1 - 16) // 4
+        for room in (provision.JOURNAL_MAX_USE, provision.JOURNAL_MAX_USE - 1)
+    )
+    assert f"It is {now:,} while 1 to 2 GiB is left" in drill and f"{most:,} at most" in drill
+    assert count > most
+    # journald says what it dropped only at the unit's next line after its window ends.
+    assert wait > int(settings["RateLimitIntervalSec"].removesuffix("s"))
+    # The shipper pages a unit it ships, and the forwarder pages none of the flood's own lines.
+    for name in (unit, *re.findall(r"such as `(ithildin-[a-z0-9.-]+)`", drill)):
+        assert provision.SHIPPED_UNIT.fullmatch(name) and runtime_component(name) is None, name
+
+
+def test_the_load_drills_units_pass_the_planning_rate_and_none_passes_journalds_limit() -> None:
+    drill = _paper_drill("Drill the load alarm")
+    made = re.search(
+        r"for n in ([\d ]+); do sudo systemd-run --unit=(\S+) "
+        r"bash -c 'for s in \{1\.\.(\d+)\}; do seq (\d+); sleep 1; done'; done",
+        drill,
+    )
+    assert made is not None
+    writers, seconds, rate = made[1].split(), int(made[3]), int(made[4])
+    assert len(writers) >= 4 and rate <= 300
+    assert len(writers) * rate > provision.SHIP_PLAN_RATE
+    settings = units.JOURNAL_SETTINGS
+    window = int(settings["RateLimitIntervalSec"].removesuffix("s"))
+    assert rate * window < int(settings["RateLimitBurst"])
+    # Three minutes hold a whole minute between two reports, whenever the reports fall.
+    assert seconds >= 3 * provision.REPORT_EVERY
+    assert not provision.SHIPPED_UNIT.fullmatch(made[2].replace("$n", "1"))
+
+
+def test_the_lag_drills_rule_refuses_the_shipper_alone_and_goes_before_a_day_passes() -> None:
+    drill = _paper_drill("Drill the lag alarm")
+    rule = "OUTPUT -m owner --uid-owner ithildin-shipper -j REJECT"
+    where = rule.replace("OUTPUT ", "OUTPUT 1 ")
+    timer = re.search(
+        r"--on-active=(\d+)h --unit (\S+) /usr/sbin/iptables -w 30 -D (.+?) &&", drill
+    )
+    assert timer is not None and timer[3] == rule
+    # The timer leaves the lag time to page, and ends the refusal before the store refuses a
+    # batch whose lines span a day.
+    pages = provision.SHIP_LAG_BOUND * provision.SHIP_WARN
+    assert pages < dt.timedelta(hours=int(timer[1])) < dt.timedelta(hours=23)
+    assert f"sudo iptables -w 30 -I {where}" in drill
+    assert f"\n   sudo iptables -w 30 -D {rule}\n   sudo systemctl stop {timer[2]}.timer\n" in drill
+    assert f"--uid-owner {units.HOST_USERS['shipper']} -j REJECT" in drill
+
+
+def test_the_lag_drill_reads_the_lines_a_refused_shipper_writes(tmp_path: Path, capsys) -> None:
+    # The shipper refused by the drill's rule, driven here with a connection refused at once.
+    def refused(request, timeout):
+        raise ConnectionRefusedError
+
+    aws = provision.Aws(
+        "us-east-1", provision.Credential("K", "s", "t", NOW), opener=refused, pause=lambda _: None
+    )
+    now = NOW + provision.SHIP_LAG_BOUND * provision.SHIP_WARN
+    made = provision.Shipper(
+        write=provision.Logs(aws, "/ithildin/paper/host").put,
+        state=tmp_path,
+        usage=lambda: 0,
+        newest=lambda: None,
+        clock=lambda: now,
+        notify=lambda _: None,
+    )
+    made.step(feed([line(1)]))
+    said = capsys.readouterr().out.splitlines()
+    drill = _paper_drill("Drill the lag alarm")
+    refusal = re.search(r"The shipper's lines read `([^`]+)`", drill)
+    assert refusal is not None and f"ithildin-provision: {refusal[1]}" in said
+    for found in _greps(drill):
+        assert [row for row in said if found.search(row)], found.pattern
+    (alarm,) = [row for row in said if row.startswith("ALARM ")]
+    assert refusal[1].split(": ", 1)[1] in alarm
+    report = _greps(_paper_drill("Before the shipper's drills"))
+    assert [row for row in said if report[0].search(row)] == [
+        row for row in said if "removed by rotation unshipped" in row
+    ]
