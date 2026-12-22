@@ -17,6 +17,7 @@ from pathlib import Path
 
 import pytest
 
+from ithildinruntime.adapters.ntfy import page_of
 from ithildinruntime.core import (
     ACCOUNTS,
     DRILL_RECORD_FORMAT,
@@ -34,6 +35,7 @@ from ithildinruntime.core import (
     release_pin_key,
     supervisor_start_key,
 )
+from ithildinruntime.monitoring.alarms import SWITCH_PULLED
 from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.drills import drill_record
@@ -154,15 +156,18 @@ def test_each_record_line_of_the_runbook_names_a_drill_the_tool_records() -> Non
     assert named == set(DRILLS) - {"named-pulls"}
 
 
-def test_the_kill_switch_drill_records_its_push_as_missing_until_its_page_is_built() -> None:
-    # No code pages a pull whose cancels finish yet, so the line that records the kill
-    # switch's drill says the push was missing, and says nowhere that it arrived.
+def test_the_kill_switch_drill_passes_only_where_its_page_arrived() -> None:
+    # The row needs a push, so a record that held says the page came, and a run whose page never
+    # came records as failed with the push missing.
     section = RUNBOOK.read_text().split("#### Drill the kill switch on shadow", 1)[1]
     section = section.split("\n#### ", 1)[0]
-    lines = [line for line in section.splitlines() if "--outcome" in line]
-    assert lines
-    for line in lines:
-        assert "--push missing" in line and "--push arrived" not in line, line
+    assert DRILLS["kill-switch"].push
+    assert re.findall(r"--outcome held --push (\w+)", section) == ["arrived"]
+    assert "Record with `--outcome failed` in every other case, with `--push missing`" in section
+    # The page the steps expect is the one monitoring sends.
+    page = page_of("shadow", "monitoring", SWITCH_PULLED("a reason"))
+    assert f"titled `{page.title}`" in section
+    assert f"opens `{page.body.splitlines()[0]}`" in section
 
 
 def _tables() -> dict[tuple[str, str], str]:
