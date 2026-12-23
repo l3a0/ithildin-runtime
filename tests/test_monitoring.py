@@ -95,7 +95,7 @@ from ithildinruntime.monitoring import (
     uncut,
 )
 from ithildinruntime.runtime.deployment import stage_table
-from ithildinruntime.runtime.units import RESTARTS, STOP_TIMEOUTS
+from ithildinruntime.runtime.units import RESTARTS, STOP_TIMEOUTS, release_files
 from tests.core_samples import sample
 from tests.support.gates import CHAN, GLD, USO, book, caps, valuation
 from tests.test_portfolio import CAPS as PORTFOLIO_CAPS
@@ -1956,8 +1956,7 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
     doc = (Path(__file__).resolve().parent.parent / "docs" / "what-a-person-runs.md").read_text()
     section = doc.split("#### Bring back a supervisor whose heartbeat stopped\n", 1)[1]
     section = section.split("\n#### ", 1)[0]
-    unit = Path(__file__).resolve().parent.parent / "host" / "paper" / "systemd"
-    text = (unit / "ithildin-supervisor.service").read_text()
+    text = release_files()["systemd/ithildin-supervisor.service"]
     (delay,) = re.findall(r"^RestartSec=(\d+)s$", text, re.MULTILINE)
     cap = RESTARTS["supervisor"]
     # A kill halts nothing while NRestarts is below the cap, and the limit counts the first

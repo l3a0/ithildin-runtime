@@ -943,7 +943,9 @@ def test_the_startup_drill_kill_loop_waits_two_minutes() -> None:
 
 def test_the_startup_drill_timing_follows_the_unit() -> None:
     # The step's timing reads the restart delay execution's unit starts from.
-    unit = (DOCS.parent / "host" / "paper" / "systemd" / "ithildin-execution@.service").read_text()
+    from ithildinruntime.runtime.units import release_files
+
+    unit = release_files()["systemd/ithildin-execution@.service"]
     for setting in ("RestartSec=5s", "RestartSteps=6", "RestartMaxDelaySec=30s"):
         assert f"\n{setting}\n" in unit
     assert "the restart's delay grows from 5 seconds" in _startup_drill()
