@@ -8,6 +8,7 @@ and the import rule` says what it holds and why.
 
 from .accounts import *  # noqa: F403
 from .accounts import __all__ as _accounts
+from .ahead import AT_ONCE, read_ahead
 from .alarms import *  # noqa: F403
 from .alarms import __all__ as _alarms
 from .broker import SHADOW_NO_BROKER, BrokerUnavailable, error_name
@@ -155,6 +156,7 @@ __all__ = [
     "RECOVER_SETTINGS_FORMAT",
     "AFTER_CLOSE_OUTPUT",
     "ALPHA_COMPONENT",
+    "AT_ONCE",
     "BOOK_OUTPUT",
     "CAPS_OUTPUT",
     "CLOSE_STAGE",
@@ -237,6 +239,7 @@ __all__ = [
     "is_switch_name",
     "body_bytes",
     "is_nonce",
+    "read_ahead",
     "read_body",
     "pull_part",
     "pull_step",
