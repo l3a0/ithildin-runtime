@@ -923,7 +923,7 @@ class _Wire:
 
 
 def _dropped(kind: str) -> Exception:
-    """A connection AWS closed, or one that never opened, the two faults of 2026-12-23."""
+    """A connection AWS closed or that never opened, as on 2026-12-23, or that sent nothing."""
     import botocore.exceptions
 
     return getattr(botocore.exceptions, kind)(endpoint_url="https://ssm.example")
@@ -949,7 +949,9 @@ def _real_switches(tmp_path: Path, boot: Path, monkeypatch: pytest.MonkeyPatch):
     return made._switches, clients
 
 
-@pytest.mark.parametrize("kind", ["ConnectionClosedError", "ConnectTimeoutError"])
+@pytest.mark.parametrize(
+    "kind", ["ConnectionClosedError", "ConnectTimeoutError", "ReadTimeoutError"]
+)
 def test_the_supervisors_read_of_the_switches_outlives_one_dropped_connection(
     tmp_path: Path, boot: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
