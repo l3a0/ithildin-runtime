@@ -1348,8 +1348,11 @@ def test_the_lag_drills_rule_refuses_the_shipper_alone_and_goes_before_a_day_pas
     drill = _paper_drill("Drill the lag alarm")
     rule = "OUTPUT -m owner --uid-owner ithildin-shipper -j REJECT"
     where = rule.replace("OUTPUT ", "OUTPUT 1 ")
+    # The timer holds a clock time. A count of hours starts again when the pin step reloads systemd.
     timer = re.search(
-        r"--on-active=(\d+)h --unit (\S+) /usr/sbin/iptables -w 30 -D (.+?) &&", drill
+        r"""--on-calendar="\$\(date -u -d '\+(\d+) hours' '\+%F %T UTC'\)" """
+        r"--unit (\S+) /usr/sbin/iptables -w 30 -D (.+?) &&",
+        drill,
     )
     assert timer is not None and timer[3] == rule
     # The timer leaves the lag time to page, and ends the refusal before the store refuses a

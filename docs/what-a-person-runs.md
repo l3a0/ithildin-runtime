@@ -4016,7 +4016,7 @@ A second attempt waits an hour after the last `shipper.load` alarm in the shippe
 
 The shipper pages once its oldest unwritten line has waited 18 hours, which is 75% of its one-day bound. The drill gets there by refusing the shipper's writes overnight, with a firewall rule on the VM that rejects every packet from the shipper's own user. The lines stay in the journal, and the shipper writes them once the rule is gone.
 
-The rule must be gone within 23 hours. CloudWatch Logs [refuses a batch of lines that spans more than 24 hours](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutLogEvents.html), and the shipper does not cut its batches by time, so a longer refusal can stop it for good, as [#824](https://github.com/l3a0/ithildin-runtime/issues/824) tracks. A timer on the VM therefore deletes the rule after 22 hours, whether or not anyone is there.
+The rule must be gone within 23 hours. CloudWatch Logs [refuses a batch of lines that spans more than 24 hours](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutLogEvents.html), and the shipper does not cut its batches by time, so a longer refusal can stop it for good, as [#824](https://github.com/l3a0/ithildin-runtime/issues/824) tracks. A timer on the VM therefore deletes the rule after 22 hours, whether or not anyone is there. It holds the clock time to fire at, because the 09:00 start can reload systemd, and [a reload starts a timer's count of hours again](https://github.com/systemd/systemd/blob/v255/src/core/timer.c).
 
 **Table:** The lag drill's times, for a refusal started at 14:45
 
@@ -4038,7 +4038,7 @@ While the rule stands, `ithildin alarm explain` cannot read any alarm reason pap
 2. **Start the timer, then insert the rule**, and list the chain. Expect `Running timer as unit: drill-shipper-behind.timer`, and a line holding `--uid-owner 60110 -j REJECT`, which is the shipper's user.
 
    ```bash
-   sudo systemd-run --on-active=22h --unit drill-shipper-behind /usr/sbin/iptables -w 30 -D OUTPUT -m owner --uid-owner ithildin-shipper -j REJECT && { sudo iptables -w 30 -C OUTPUT -m owner --uid-owner ithildin-shipper -j REJECT 2>/dev/null || sudo iptables -w 30 -I OUTPUT 1 -m owner --uid-owner ithildin-shipper -j REJECT; }
+   sudo systemd-run --on-calendar="$(date -u -d '+22 hours' '+%F %T UTC')" --unit drill-shipper-behind /usr/sbin/iptables -w 30 -D OUTPUT -m owner --uid-owner ithildin-shipper -j REJECT && { sudo iptables -w 30 -C OUTPUT -m owner --uid-owner ithildin-shipper -j REJECT 2>/dev/null || sudo iptables -w 30 -I OUTPUT 1 -m owner --uid-owner ithildin-shipper -j REJECT; }
    sudo iptables -S OUTPUT
    ```
 
