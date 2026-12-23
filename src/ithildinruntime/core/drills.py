@@ -168,6 +168,9 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
         "shipper-suppressed": Drill(
             "The host's journal suppressed lines of a runtime unit", "paper", push=True
         ),
+        "supervisor-stale": Drill(
+            "No supervisor instance's heartbeat is fresh", "paper", push=True
+        ),
     }
 )
 
