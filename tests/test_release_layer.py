@@ -80,6 +80,27 @@ def test_only_ci_and_paper_run_the_release_layer_so_shadow_keeps_every_file(
         assert set(provision.read_layer(folder, counts, DIGEST)) == set(units.release_files())
 
 
+def test_papers_layer_names_the_published_image_and_counts_the_workers_its_target_starts() -> None:
+    """Each release unit puts these values in its `docker run` line, and execution divides the
+    broker's rate limit by its count, so a wrong one regenerated with its files fails here."""
+    files = units.host_files(ENVIRONMENTS["paper"])
+    lines = [line for line in files["units.env"].splitlines() if not line.startswith("#")]
+    assert lines == [
+        "ITHILDIN_IMAGE=ghcr.io/l3a0/ithildin-runtime",
+        'ITHILDIN_LOCAL=""',
+        'ITHILDIN_LAKE=""',
+    ]
+    started = re.findall(
+        r"ithildin-([a-z]+)@\d+\.service", files["systemd/ithildin-workers.target"]
+    )
+    # One VM runs one supervisor and one forwarder, which no worker target starts.
+    assert tomllib.loads(files["caps.toml"])["counts"] == {
+        "vms": 1,
+        "supervisor": 1,
+        "forwarder": 1,
+    } | {name: started.count(name) for name in started}
+
+
 def test_the_layer_holds_its_versions_list_and_the_pin_step_reads_the_same_list() -> None:
     files = units.release_files()
     assert tuple(files) == units.LAYERS[units.LAYER_VERSION]
