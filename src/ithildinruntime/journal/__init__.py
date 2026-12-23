@@ -24,7 +24,7 @@ from .lone_legs import lone_legs, planned_orders
 from .orders import DOUBTFUL, ENDED, NOT_SENT, OPEN, lost_from, may_be_lost
 from .sessions import earlier_in_session
 from .stop import Owed, orphan_firing, owed, read_stop, stop_blob, verdict_firing
-from .switch import CancelledBy, cancelled_by, cancels_done, standing_pulls
+from .switch import CancelledBy, cancelled_by, cancels_done, done_read_at, standing_pulls
 
 __all__ = [
     "CancelledBy",
@@ -45,6 +45,7 @@ __all__ = [
     "View",
     "cancelled_by",
     "cancels_done",
+    "done_read_at",
     "earlier_in_session",
     "lone_legs",
     "lost_from",

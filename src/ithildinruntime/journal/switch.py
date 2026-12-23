@@ -42,8 +42,8 @@ doubt falls, by the error that costs it less.
 version's, or one of a version stored strictly later, since execution journals
 `switch_done` only on a broker read made after it read the version it names.
 The `ithildin` tool reads it at a pull's deadline, and monitoring's watch pages
-where it finds none by then, and again once it finds one. That second page's
-reason counts what the pull cancelled, which `cancelled_by` works out.
+where it finds none by then, and once it finds one of its own run. That second
+page's reason counts what the pull cancelled, which `cancelled_by` works out.
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ from .entries import (
     SwitchPullNamedEntry,
 )
 
-__all__ = ["CancelledBy", "cancelled_by", "cancels_done", "standing_pulls"]
+__all__ = ["CancelledBy", "cancelled_by", "cancels_done", "done_read_at", "standing_pulls"]
 
 
 class CancelledBy(NamedTuple):
@@ -97,6 +97,16 @@ def cancels_done(view: View, tag: str, stored_at: datetime) -> int | None:
         return own
     later = [seq for (_, at), seq in view.switched.items() if at > stored_at]
     return min(later) if later else None
+
+
+def done_read_at(view: View, done: int) -> datetime:
+    """When the newest broker read before the `switch_done` of number `done` was made.
+
+    Execution journals a `switch_done` only on a read, so one always stands before it. It
+    is that read, or one another stage made since, so it is never older than the read the
+    entry rests on, and it tells which run the entry belongs to.
+    """
+    return view.reads[max(seq for seq in view.reads if seq < done)].at
 
 
 def cancelled_by(view: View, tag: str, stored_at: datetime) -> CancelledBy:

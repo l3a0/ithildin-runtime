@@ -69,13 +69,15 @@ seconds from its start through the session, and each tick does eight things.
    `switch_done` covers, under the same two rules. So a pull pages here or as
    late, and a late one whose cancels then end pages here too. No start, stop
    or cutoff bounds it, since it counts no deadline: a pull served after a
-   restart, or by the next run, pages when its cancels are done. A switch
-   still pulled in the next run pages once there too. A pull cleared before a
+   restart, or by the next run, pages when its cancels are done. It pages only
+   in the run whose execution journaled the `switch_done`, as
+   `journal.done_read_at` tells. That entry is never withdrawn, so in a later
+   run it says nothing of an order placed by hand since. A pull cleared before a
    tick finds it done pages nothing, and neither does one written by hand. The
    reason counts what the pull's cancels ended, and goes to the host's journal
-   alone. It runs last in the tick, so a slow push of it holds back no late
-   page, sweep or ping of that tick, and a fault of it pages once an hour as
-   item 7's does.
+   and the page's claim, never to the page. It runs last in the tick, so a
+   slow push of it holds back no late page, sweep or ping of that tick, and a
+   fault of it pages once an hour as item 7's does.
 
 A tick that raises is caught, so one bad read stops no later tick. A watch
 whose thread has stopped is caught by the next decision, which pages it as
@@ -130,6 +132,7 @@ from ithildinruntime.journal import (
     View,
     cancelled_by,
     cancels_done,
+    done_read_at,
     standing_pulls,
 )
 
@@ -491,9 +494,14 @@ class Watch:
         return paged
 
     def _watch_pulled(self, now: datetime) -> list[Paged]:
-        """Page each standing pull whose cancels are done, from the view the late check judged."""
-        view, account = self._view, self._account
-        if view is None or account is None:
+        """Page each standing pull whose cancels this run ended, from the view the late check
+        judged.
+
+        A `switch_done` is never withdrawn, so one of an earlier run says nothing of what
+        rests now, and pages nothing here.
+        """
+        view, account, start = self._view, self._account, self._run_start
+        if view is None or account is None or start is None:
             return []
         paged = []
         fault = None
@@ -506,7 +514,7 @@ class Watch:
                     assert isinstance(record, SwitchPullEntry | SwitchPullNamedEntry)
                     version = (record.switch, record.pulled_at)
                     done = cancels_done(view, *version)
-                    if done is None or version in seen:
+                    if done is None or version in seen or done_read_at(view, done) < start:
                         continue
                     seen.add(version)
                     claim = page_claim_key(

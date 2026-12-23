@@ -168,6 +168,15 @@ def test_the_kill_switch_drill_passes_only_where_its_page_arrived() -> None:
     page = page_of("shadow", "monitoring", SWITCH_PULLED("a reason"))
     assert f"titled `{page.title}`" in section
     assert f"opens `{page.body.splitlines()[0]}`" in section
+    # So are the claim it reads the reason from, which `test_switch_pulled.py` holds, and the
+    # release's check for the page.
+    assert "--include 'switch-pulled-*/claim.json'" in section and "jq -r .reason" in section
+    assert "`Orders the journal holds that it cancelled: 1.`" in section
+    assert f"monitoring/alarms.py | grep -c '{SWITCH_PULLED.cause}'`" in section
+    late = RUNBOOK.read_text().split("#### Drill the late cancel under a pulled switch\n", 1)[1]
+    late = late.split("\n#### ", 1)[0]
+    assert f"one new page, titled `{page.title}`" in late
+    assert f"grep -c '{SWITCH_PULLED.cause}' ../shadow-release-<commit>" in late
 
 
 def _tables() -> dict[tuple[str, str], str]:

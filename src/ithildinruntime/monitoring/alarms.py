@@ -126,8 +126,8 @@ REPLAY_SLOW = Kind(
     _OPERATIONS,
     "The comparison with the replay passes half the time from the close to the stall",
 )
-# A pull whose cancels execution journaled done, so new orders are stopped and nothing waits on a
-# person until the switch is cleared. One whose cancels are late pages `SWITCH_LATE`, and this too
+# A pull whose cancels execution journaled done, so new orders are stopped and no cancel waits
+# on a person. One whose cancels are late pages `SWITCH_LATE`, and this too
 # once they are done, so the title says so and never reads as a second pull.
 SWITCH_PULLED = Kind(
     "monitoring.switch-pulled",

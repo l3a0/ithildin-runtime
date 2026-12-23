@@ -21,6 +21,9 @@ from ithildinruntime.core import (
     SWITCH_STAGE,
     Alarm,
     BlobRef,
+    OrderState,
+    Retry,
+    Storage,
     kill_switch_key,
     page_claim_key,
     plan_key,
@@ -28,24 +31,42 @@ from ithildinruntime.core import (
     run_stop_key,
 )
 from ithildinruntime.execution.brokers.faults import ForeignOrder
+from ithildinruntime.execution.switch import _in_pull
 from ithildinruntime.journal import (
     CancelledBy,
+    Journal,
     RowCancelAnswerEntry,
     RowCancelEntry,
+    SwitchClearEntry,
     SwitchClearNamedEntry,
     SwitchDoneEntry,
+    SwitchPullEntry,
     SwitchPullNamedEntry,
     cancelled_by,
 )
 from ithildinruntime.monitoring import watch as monitoring_watch
 from ithildinruntime.monitoring.alarms import SWITCH_LATE, SWITCH_PULLED, SWITCH_UNREAD
+from ithildinruntime.monitoring.pages import Pages
 from ithildinruntime.monitoring.watch import Watch
-from tests.support.journals import BY, add, cancel, read
+from tests.support.journals import (
+    BY,
+    add,
+    cancel,
+    cancel_refused,
+    decision,
+    fill,
+    filled,
+    planned,
+    read,
+    route,
+)
 from tests.support.journals import cancelled as cancelled_entry
 from tests.support.sim_world import ACCOUNT as SIM_ACCOUNT
+from tests.support.sim_world import DEPLOYMENT as SIM_DEPLOYMENT
 from tests.support.sim_world import USO
 from tests.test_kill_switch import FIRST, SECOND, done_entries, resting, switch
 from tests.test_kill_switch import pull as pull_simulated
+from tests.test_monitoring import Channel
 from tests.test_row_cancel import planted
 from tests.test_switch_late import (
     ACCOUNT,
@@ -54,14 +75,39 @@ from tests.test_switch_late import (
     PLANNED,
     PULLED,
     RUN,
-    World,
 )
+from tests.test_switch_late import World as LateWorld
 from tests.test_switch_late import resting as resting_order
 
 SOON = PULLED + timedelta(seconds=20)
 LATE = SWITCH_LATE.cause
 DONE = SWITCH_PULLED.cause
 UNREAD = f"{SWITCH_UNREAD.cause}:{ACCOUNT}"
+
+
+class World(LateWorld):
+    """The late page's world, whose `switch_done` rests on a read made after the pull."""
+
+    def done(self, tag: str, at: datetime, read_at: datetime | None = None) -> None:
+        seq = add(self.journal, read(read_at or at + timedelta(seconds=5)))
+        add(self.journal, SwitchDoneEntry(tag, at, seq))
+
+
+def next_run(world: World) -> tuple[Watch, datetime]:
+    """The watch of the run a day later, and that run's start."""
+    start = PLANNED + timedelta(days=1)
+    world.store.put(plan_key(DEPLOYMENT, "2026-12-16"), start)
+    watch = Watch(
+        pages=world.pages(),
+        store=world.store,
+        deployment=DEPLOYMENT,
+        run="2026-12-16",
+        timer=world.timer,
+        clock=None,
+        record=world.lines.append,
+        account=ACCOUNT,
+    )
+    return watch, start
 
 
 @pytest.fixture
@@ -117,7 +163,98 @@ def test_a_later_versions_switch_done_covers_the_pull(world: World) -> None:
     assert ticked(world, world.watch(), SOON) == [DONE]
 
 
-# Rule 2: one page for each version of the switch in each run, whichever instance ticks.
+def test_a_pull_in_doubt_beside_a_clear_of_another_version_pages_once_done(world: World) -> None:
+    world.pull(PULLED, tag='"mine"')
+    add(world.journal, SwitchClearEntry('"other"', PULLED, "done", BY))
+    world.done('"mine"', PULLED)
+    assert ticked(world, world.watch(), SOON) == [DONE]
+
+
+# A `switch_done` is never withdrawn, so it tells what rests only in the run that journaled it.
+
+
+def test_a_later_run_pages_no_pull_whose_cancels_an_earlier_run_ended(world: World) -> None:
+    finished(world)
+    assert ticked(world, world.watch(), SOON) == [DONE]
+    watch, start = next_run(world)
+    assert ticked(world, watch, start + timedelta(minutes=1)) == [DONE]
+    # Nor once that run has read the broker itself, a read the earlier entry does not rest on.
+    add(world.journal, read(start + timedelta(minutes=2)))
+    assert ticked(world, watch, start + 2 * CANCEL_LIMIT) == [DONE]
+
+
+def test_a_pull_the_next_run_ends_pages_there(world: World) -> None:
+    entry = world.pull(PULLED)
+    watch, start = next_run(world)
+    assert ticked(world, watch, start + timedelta(seconds=10)) == []
+    world.done(entry.switch, entry.pulled_at, start + timedelta(seconds=15))
+    assert ticked(world, watch, start + timedelta(seconds=20)) == [DONE]
+
+
+def test_an_order_placed_by_hand_under_a_standing_switch_brings_no_page_that_cancels_are_done() -> (
+    None
+):
+    # Execution's own pass, over the simulated broker, ends the cancels in one run, and the watch
+    # over the same store pages. An order placed by hand then rests as the next run starts.
+    made = resting()
+    pull_simulated(made)
+    stood = made.store.head(kill_switch_key(SIM_ACCOUNT))
+    journal = Journal(made.store, SIM_ACCOUNT, "f" * 32)
+    said = SwitchPullNamedEntry(stood.etag, stood.stored_at, "owner", NONCE, True, "stop", BY)
+    add(journal, said)
+    made.restart()
+    channel = Channel()
+    clock = made.clock
+
+    def watch(run: str) -> Watch:
+        made.store.put(plan_key(SIM_DEPLOYMENT, run), b"{}")
+        storage = Storage(
+            made.store,
+            timer=clock,
+            pause=clock.wait,
+            retry=Retry(timedelta(seconds=2), 0.5, 1.0),
+            alerts=Channel(),
+            owner_step="x",
+        )
+        pages = Pages(
+            storage=storage,
+            store=made.store,
+            alerts=channel,
+            instance="monitoring@a",
+            now=clock.now,
+            record=lambda line: None,
+        )
+        made_watch = Watch(
+            pages=pages,
+            store=made.store,
+            deployment=SIM_DEPLOYMENT,
+            run=run,
+            timer=clock,
+            clock=None,
+            record=lambda line: None,
+            account=SIM_ACCOUNT,
+        )
+        # This store stamps every blob with one fixed time, so the run's start is the clock's.
+        made_watch._run_start = clock.now()
+        return made_watch
+
+    first = watch("2099-01-01")
+    stage = switch(made)
+    for _ in range(5):
+        clock.at += timedelta(seconds=10)
+        if stage(lambda: None) is True:
+            break
+    assert done_entries(made)
+    first.tick()
+    assert channel.causes().count(DONE) == 1
+    planted(made, ForeignOrder(USO, Decimal(3), None))
+    clock.at += timedelta(hours=16)
+    assert len(made.broker().open_orders().orders) == 1
+    watch("2099-01-02").tick()
+    assert channel.causes().count(DONE) == 1
+
+
+# Rule 2: one page for each version of the switch, whichever instance ticks.
 
 
 def test_the_page_is_claimed_under_the_run_by_the_pulls_version(world: World) -> None:
@@ -137,28 +274,16 @@ def test_a_restarted_monitoring_pages_no_second_time(world: World) -> None:
     assert ticked(world, world.watch("monitoring@b"), SOON + timedelta(seconds=10)) == [DONE]
 
 
-def test_a_switch_still_pulled_in_the_next_run_pages_once_there(world: World) -> None:
-    finished(world)
-    assert ticked(world, world.watch(), SOON) == [DONE]
-    start = PLANNED + timedelta(days=1)
-    world.store.put(plan_key(DEPLOYMENT, "2026-12-16"), start)
-    watch = Watch(
-        pages=world.pages(),
-        store=world.store,
-        deployment=DEPLOYMENT,
-        run="2026-12-16",
-        timer=world.timer,
-        clock=None,
-        record=world.lines.append,
-        account=ACCOUNT,
-    )
-    assert ticked(world, watch, start + timedelta(minutes=1)) == [DONE] * 2
-    assert ticked(world, watch, start + timedelta(minutes=5)) == [DONE] * 2
-
-
 def test_two_pulls_of_two_versions_page_twice(world: World) -> None:
     finished(world, PULLED, "owner")
     finished(world, PULLED + timedelta(seconds=5), "risk")
+    assert ticked(world, world.watch(), SOON) == [DONE] * 2
+
+
+def test_two_pulls_of_one_tag_at_two_times_page_twice(world: World) -> None:
+    for at, name in ((PULLED, "owner"), (PULLED + timedelta(seconds=5), "risk")):
+        world.pull(at, name, '"same"')
+        world.done('"same"', at)
     assert ticked(world, world.watch(), SOON) == [DONE] * 2
 
 
@@ -181,13 +306,20 @@ def test_two_entries_of_one_version_page_once_and_make_one_page(
 
 def test_the_page_carries_its_row_and_neither_a_step_nor_what_was_cancelled(world: World) -> None:
     order = resting_order(world)
-    entry = finished(world)
+    entry = world.pull(PULLED)
+    cancelled(world, order, folder_of(entry.switch, PULLED))
+    world.done(entry.switch, entry.pulled_at)
     ticked(world, world.watch(), SOON)
     (alarm,) = world.channel.alarms
     assert alarm.step == "" and alarm.row == "Kill switch pulled, and its cancels are done"
     page = page_of(DEPLOYMENT, "monitoring", alarm)
     assert page.title == f"ithildin {DEPLOYMENT}: monitoring.switch-pulled"
-    assert page.body.split("\n")[0] == f"{DEPLOYMENT} monitoring: {SWITCH_PULLED.row}"
+    first, then = page.body.split("\n")[:2]
+    assert first == f"{DEPLOYMENT} monitoring: {SWITCH_PULLED.row}"
+    assert then == (
+        "Run first: ithildin status. Who clears: the operator or the owner, and on a live "
+        "account the owner alone."
+    )
     for held in (ACCOUNT, order, entry.switch, "Orders the journal", "Orders at the broker"):
         assert held not in page.title + page.body, held
 
@@ -195,7 +327,6 @@ def test_the_page_carries_its_row_and_neither_a_step_nor_what_was_cancelled(worl
 def test_the_monitoring_line_names_the_pull_its_done_and_what_its_cancels_ended(
     world: World,
 ) -> None:
-    resting_order(world)
     entry = world.pull(PULLED)
     pulled = len(list(world.journal.read()))
     world.done(entry.switch, entry.pulled_at)
@@ -204,9 +335,10 @@ def test_the_monitoring_line_names_the_pull_its_done_and_what_its_cancels_ended(
     (alarm,) = world.channel.alarms
     line = monitoring_line(alarm)
     assert f"the kill switch of {ACCOUNT} was pulled under the name owner in entry {pulled}" in line
-    assert "stored 2026-12-15T15:00:00Z" in line
+    # The line is JSON, which escapes the version's own quotes.
+    assert f"the version {entry.switch} stored 2026-12-15T15:00:00Z" in alarm.reason
     assert f"entry {done} says execution's cancels for it are done" in line
-    # The journal still holds the order, so a pull that cancelled nothing says none.
+    # Nothing rested, so the pull cancelled nothing and says so.
     assert "Orders the journal holds that it cancelled: 0." in line
     assert "settled, stamped or not: 0." in line
 
@@ -244,8 +376,37 @@ def cancelled(world: World, order: str, folder: str | None, stage: str = SWITCH_
     add(world.journal, cancelled_entry(order, sent))
 
 
+def listed(world: World, folder: str, name: str = "orders") -> int:
+    """A read of the switch's pass in `folder`, of the broker's open orders or of one order."""
+    ref = BlobRef(f"{folder}/a-{name}-1.json", "0" * 64)
+    return add(world.journal, replace(read(), stage=SWITCH_STAGE, ref=ref))
+
+
 def folder_of(tag: str, at: datetime) -> str:
     return f"decisions/x/execution/switch/{pull_part(tag, at)}"
+
+
+@pytest.mark.parametrize(
+    ("stage", "tag", "name", "mine"),
+    [
+        (SWITCH_STAGE, None, "orders", True),
+        (SWITCH_STAGE, None, "lookup", True),
+        ("execution/recover", None, "orders", False),
+        (SWITCH_STAGE, '"before"', "orders", False),
+    ],
+)
+def test_the_count_and_executions_own_rule_agree_on_which_reads_are_the_pulls(
+    world: World, stage: str, tag: str | None, name: str, mine: bool
+) -> None:
+    order = resting_order(world)
+    entry = world.pull(PULLED)
+    ref = BlobRef(f"{folder_of(tag or entry.switch, PULLED)}/a-{name}-1.json", "0" * 64)
+    seen = replace(read(), stage=stage, ref=ref)
+    sent = add(world.journal, cancel(order, "b1", cause=add(world.journal, seen)))
+    add(world.journal, cancelled_entry(order, sent))
+    world.done(entry.switch, entry.pulled_at)
+    assert _in_pull(seen, pull_part(entry.switch, PULLED)) is mine
+    assert cancelled_by(world.journal.view(), entry.switch, PULLED).orders == int(mine)
 
 
 def test_a_cancel_on_a_read_of_the_version_that_covers_the_pull_counts(world: World) -> None:
@@ -279,9 +440,7 @@ def test_a_cancel_the_switch_did_not_send_counts_for_none(world: World, stage: s
 def test_an_order_the_cancel_has_not_ended_counts_for_none(world: World) -> None:
     order = resting_order(world)
     entry = world.pull(PULLED)
-    ref = BlobRef(f"{folder_of(entry.switch, PULLED)}/a-orders-1.json", "0" * 64)
-    cause = add(world.journal, replace(read(), stage=SWITCH_STAGE, ref=ref))
-    add(world.journal, cancel(order, "b1", cause=cause))
+    add(world.journal, cancel(order, "b1", cause=listed(world, folder_of(entry.switch, PULLED))))
     world.done(entry.switch, entry.pulled_at)
     assert cancelled_by(world.journal.view(), entry.switch, PULLED) == CancelledBy(0, 0)
 
@@ -299,18 +458,14 @@ def test_a_cancel_on_the_pulls_own_read_counts_where_a_later_version_covers_it(
 def test_each_row_the_pulls_cancels_settled_counts_once_and_no_other_row(world: World) -> None:
     entry = world.pull(PULLED)
 
-    def listed(folder: str) -> int:
-        ref = BlobRef(f"{folder}/a-orders-1.json", "0" * 64)
-        return add(world.journal, replace(read(), stage=SWITCH_STAGE, ref=ref))
-
     def row(broker: str, seen: int, attempt: int = 1, outcome: str = "settled") -> None:
         sent = add(world.journal, RowCancelEntry(broker, None, seen, attempt, seen))
         answer = RowCancelAnswerEntry(sent, outcome, "said so", None, False, PULLED)
         add(world.journal, answer)
 
-    before = listed(folder_of('"before"', PULLED - timedelta(hours=1)))
+    before = listed(world, folder_of('"before"', PULLED - timedelta(hours=1)))
     row("x1", before)
-    mine = listed(folder_of(entry.switch, PULLED))
+    mine = listed(world, folder_of(entry.switch, PULLED))
     row("x2", mine)
     row("x2", mine, attempt=2)
     row("x3", mine, outcome="refused")
@@ -318,7 +473,81 @@ def test_each_row_the_pulls_cancels_settled_counts_once_and_no_other_row(world: 
     assert cancelled_by(world.journal.view(), entry.switch, PULLED) == CancelledBy(0, 1)
 
 
+def test_an_order_a_fill_ended_before_the_cancel_counts_for_none(world: World) -> None:
+    order = resting_order(world)
+    entry = world.pull(PULLED)
+    add(world.journal, cancel(order, "b1", cause=listed(world, folder_of(entry.switch, PULLED))))
+    add(world.journal, filled(fill("f1", qty=5)))
+    assert world.journal.view().orders[order].state is OrderState.FILLED
+    world.done(entry.switch, entry.pulled_at)
+    assert cancelled_by(world.journal.view(), entry.switch, PULLED) == CancelledBy(0, 0)
+
+
+def test_an_order_refused_once_and_then_cancelled_on_a_lookup_counts_once(world: World) -> None:
+    order = resting_order(world)
+    entry = world.pull(PULLED)
+    folder = folder_of(entry.switch, PULLED)
+    first = add(world.journal, cancel(order, "b1", cause=listed(world, folder)))
+    add(world.journal, cancel_refused(order, first))
+    again = add(world.journal, cancel(order, "b1", 2, listed(world, folder, "lookup")))
+    add(world.journal, cancelled_entry(order, again))
+    world.done(entry.switch, entry.pulled_at)
+    assert cancelled_by(world.journal.view(), entry.switch, PULLED) == CancelledBy(1, 0)
+
+
+def test_a_cancel_whose_only_cause_is_a_lookup_counts(world: World) -> None:
+    order = resting_order(world)
+    entry = world.pull(PULLED)
+    looked = listed(world, folder_of(entry.switch, PULLED), "lookup")
+    sent = add(world.journal, cancel(order, "b1", cause=looked))
+    add(world.journal, cancelled_entry(order, sent))
+    world.done(entry.switch, entry.pulled_at)
+    assert cancelled_by(world.journal.view(), entry.switch, PULLED) == CancelledBy(1, 0)
+
+
+def test_an_earlier_pull_that_was_done_and_cleared_adds_nothing_to_this_ones_count(
+    world: World,
+) -> None:
+    order = resting_order(world)
+    first = world.pull(PULLED)
+    cancelled(world, order, folder_of(first.switch, PULLED))
+    world.done(first.switch, first.pulled_at)
+    clear(world, first)
+    entry = finished(world, PULLED + timedelta(seconds=5), "risk")
+    assert cancelled_by(world.journal.view(), entry.switch, entry.pulled_at) == CancelledBy(0, 0)
+
+
+def test_a_row_settled_on_a_read_of_the_version_that_covers_the_pull_counts(world: World) -> None:
+    entry = world.pull(PULLED)
+    later = PULLED + timedelta(seconds=1)
+    seen = listed(world, folder_of('"later"', later))
+    sent = add(world.journal, RowCancelEntry("x2", None, seen, 1, seen))
+    add(world.journal, RowCancelAnswerEntry(sent, "settled", "said so", None, False, PULLED))
+    world.done('"later"', later)
+    assert cancelled_by(world.journal.view(), entry.switch, PULLED) == CancelledBy(0, 1)
+
+
+def test_a_settled_row_that_carries_a_client_order_id_counts(world: World) -> None:
+    order = planned(1, 5)
+    add(world.journal, read())
+    add(world.journal, decision(order))
+    for record in route("InDoubt", order, decided=3):
+        add(world.journal, record)
+    entry = world.pull(PULLED)
+    seen = listed(world, folder_of(entry.switch, PULLED))
+    sent = add(world.journal, RowCancelEntry("x2", order.client_order_id, seen, 1, seen))
+    add(world.journal, RowCancelAnswerEntry(sent, "settled", "said so", None, False, PULLED))
+    world.done(entry.switch, entry.pulled_at)
+    assert cancelled_by(world.journal.view(), entry.switch, PULLED) == CancelledBy(0, 1)
+
+
 # Rule 5: whoever pulled, the page goes out.
+
+
+def test_a_pull_from_before_named_entries_pages_too(world: World) -> None:
+    add(world.journal, SwitchPullEntry('"old"', PULLED, "stop", BY))
+    world.done('"old"', PULLED)
+    assert ticked(world, world.watch(), SOON) == [DONE]
 
 
 @pytest.mark.parametrize("name", ["owner", "risk", "outside-1"])
@@ -338,7 +567,8 @@ def test_a_pull_after_the_runs_stop_pages_once_its_cancels_are_done(world: World
 
 
 def test_a_pull_before_the_runs_start_pages_once_its_cancels_are_done(world: World) -> None:
-    finished(world, PLANNED - timedelta(hours=15))
+    entry = world.pull(PLANNED - timedelta(hours=15))
+    world.done(entry.switch, entry.pulled_at, PLANNED + timedelta(seconds=5))
     assert ticked(world, world.watch(), PLANNED + timedelta(seconds=10)) == [DONE]
 
 
@@ -360,22 +590,24 @@ def test_a_done_with_no_pull_in_the_journal_pages_nothing(world: World) -> None:
 def test_the_done_page_goes_out_after_the_late_page_the_sweep_and_the_pings(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    finished(world)
-    world.pull(PULLED + timedelta(seconds=10), name="risk")
+    entry = world.pull(PULLED)
     watch = world.watch()
     order: list[str] = []
     push = world.channel.push
 
     def pushed(alarm: Alarm) -> None:
-        order.append(alarm.cause)
+        if alarm.cause in (LATE, DONE):
+            order.append(alarm.cause)
         push(alarm)
 
     monkeypatch.setattr(world.channel, "push", pushed)
     for part in ("_sweep", "_take_pings"):
         real = getattr(watch, part)
         monkeypatch.setattr(watch, part, lambda now, p=part, r=real: order.append(p) or r(now))
+    ticked(world, watch, PULLED + CANCEL_LIMIT)
+    world.done(entry.switch, entry.pulled_at)
     ticked(world, watch, PULLED + 2 * CANCEL_LIMIT)
-    assert order == [LATE, "_sweep", "_take_pings", DONE]
+    assert order == [LATE, "_sweep", "_take_pings", "_sweep", "_take_pings", DONE]
 
 
 def test_the_done_page_reads_no_journal_of_its_own(
@@ -458,8 +690,7 @@ def test_a_fault_of_a_done_page_pages_though_a_read_fault_paged_this_hour(
 def test_a_fault_of_a_done_page_pages_though_a_late_pages_fault_did_this_hour(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    finished(world)
-    world.pull(PULLED + timedelta(seconds=10), name="risk")
+    entry = world.pull(PULLED)
     watch = world.watch()
     page = watch._pages.page
 
@@ -469,6 +700,8 @@ def test_a_fault_of_a_done_page_pages_though_a_late_pages_fault_did_this_hour(
         return page(alarm, claim)
 
     monkeypatch.setattr(watch._pages, "page", fails)
+    assert ticked(world, watch, PULLED + CANCEL_LIMIT) == [UNREAD]
+    world.done(entry.switch, entry.pulled_at)
     assert ticked(world, watch, PULLED + 2 * CANCEL_LIMIT) == [UNREAD] * 2
 
 
