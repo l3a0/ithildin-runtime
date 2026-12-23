@@ -3937,7 +3937,7 @@ The log shipper copies each platform unit's lines from the VM's journal to the e
 
 #### Before the shipper's drills
 
-1. **Take sessions no other drill on paper uses.** The forwarder pages every one of these alarms, so a drill that stops it holds their pages back. All three can start on one day, and the last one ends the next morning.
+1. **Take sessions in which no other drill stops paper's forwarder or replaces its VM.** The forwarder pages every one of these alarms, so a drill that stops it holds their pages back. All three can start on one day, and the last one ends the next morning.
 2. **Run each while the forwarder runs**, from the 09:00 start to the 17:30 stop on a weekday that holds a session. An alarm written outside those hours pages at the next start.
 3. **Start the first two just after a decision of paper's has stored its send result**, which `uv run --locked --extra ithildin ithildin status --account paper1` shows, so each ends before the next decision.
 4. **Open a session on paper's VM**, as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, with `--profile ithildin-paper` and the group `ithildin-paper-vm`. An agent can run every step, on the VM and on the laptop. The owner alone says whether each page reached the phone, and the record's `--push` follows that answer.
@@ -3947,13 +3947,13 @@ The log shipper copies each platform unit's lines from the VM's journal to the e
    sudo journalctl -u ithildin-shipper.service --since -5min -o cat | grep ': fill ' | tail -1
    ```
 
-A second attempt must not repeat a cause that paged within the last hour. The forwarder holds such an alarm as a repeat, so its silence would read as a missing page. Each drill says below what its second attempt does.
+A second attempt must not repeat a cause whose alarm was written within the last hour. The forwarder holds a repeat back, for 15 minutes in the cause's first hour and for an hour after that, so a held page would read as a missing one. After an hour with no alarm of that cause, the next one pages at once as a new cause. Each drill says below what its second attempt does.
 
-A merge may replace paper's VM at any time, and no drill asks anyone to hold one. The drill's units and its rule go with the old VM, so there is nothing to undo on the new one. Record nothing for that attempt, and run the drill again from its first step.
+A merge may replace paper's VM at any time, and no drill asks anyone to hold one. The drill's units and its rule go with the old VM, so there is nothing to undo on the new one. Record nothing for that attempt, and run the drill again from its first step, as [When a merge replaces the VM during a drill](#when-a-merge-replaces-the-vm-during-a-drill) says.
 
 #### Drill the suppressed-lines alarm
 
-journald limits how many lines one unit may write in 30 seconds, and drops the rest. The limit starts at 10,000 and grows with the room the journal has left. It is 35,000 while 1 to 2 GiB is left of the journal's 2 GiB, and 37,500 at most. So the drill writes 60,000 lines at once.
+journald limits how many lines one unit may write in 30 seconds, and drops the rest. The limit starts at 10,000 and [grows with the room the journal has left](https://github.com/systemd/systemd/blob/v255/src/journal/journald-rate-limit.c). It is 35,000 while 1 to 2 GiB is left of the journal's 2 GiB, and 37,500 at most. So the drill writes 60,000 lines at once.
 
 journald says how many lines it dropped only when the same unit writes again after those 30 seconds, so the drill's unit waits 31 seconds and writes one more line. The unit's name starts `ithildin-`, because the shipper pages only for a unit it ships. The forwarder does not page this unit's own lines.
 
@@ -3970,7 +3970,7 @@ journald says how many lines it dropped only when the same unit writes again aft
    sudo journalctl -u ithildin-shipper.service --since -10min -o cat | grep 'ALARM shipper'
    ```
 
-3. **Expect the page on the phone**, titled `ithildin paper: shipper.suppressed`.
+3. **Expect the page on the phone** within 15 minutes of the `ALARM` line, titled `ithildin paper: shipper.suppressed`.
 4. **Record it**, as [Record the shipper's drills](#record-the-shippers-drills) says. Where journald wrote no `Suppressed` line, the drill tested nothing, so record nothing and run it again.
 
 A second attempt uses a new unit name, such as `ithildin-drill-flood-2.service`, because the alarm's cause names the unit. The drill can be rehearsed on shadow first, with shadow's profile and group, and only paper's record counts.
@@ -3979,7 +3979,7 @@ A second attempt uses a new unit name, such as `ithildin-drill-flood-2.service`,
 
 The shipper pages once the journal takes 1,000 lines a second, counted over the minute between two of its reports. So the drill writes for four minutes, which covers at least two whole reports. It writes from five units at up to 250 lines a second each, about 1,200 a second in all. Each unit writes at most 7,500 lines in 30 seconds, under journald's lowest limit of 10,000, so this drill raises no suppressed-lines alarm. The units' names do not start `ithildin-`, which keeps their lines out of the log store.
 
-1. **Wait until the page of the drill before it has come**, so each page reads as its own, then start the five units.
+1. **Wait until the page of the drill before it has come, or its 15 minutes have ended**, so each page reads as its own. Then start the five units, at least 5 minutes before paper's next decision.
 
    ```bash
    for n in 1 2 3 4 5; do sudo systemd-run --unit=drill-load-$n.service bash -c 'for s in {1..240}; do seq 250; sleep 1; done'; done
@@ -3993,22 +3993,28 @@ The shipper pages once the journal takes 1,000 lines a second, counted over the 
 
    Where the units have to stop early, run `sudo systemctl stop 'drill-load-*.service'`.
 
-3. **Expect the page on the phone**, titled `ithildin paper: shipper.load`.
+3. **Expect the page on the phone** within 15 minutes of the `ALARM` line, titled `ithildin paper: shipper.load`.
 4. **Expect no suppressed line of these units.** This prints nothing.
 
    ```bash
    sudo journalctl -u systemd-journald.service --since -10min -o cat | grep 'from drill-load'
    ```
 
-5. **Record it**, as [Record the shipper's drills](#record-the-shippers-drills) says. Where no report reached 1,000, the units wrote too slowly to test the alarm, so record nothing and run it again.
+5. **Record it**, as [Record the shipper's drills](#record-the-shippers-drills) says. Where no report reached 1,000, count the units' own lines by the minute, because the report is part of what the drill tests.
 
-A second attempt waits an hour after the last `shipper.load` alarm in the shipper's lines, because that cause names no unit.
+   ```bash
+   sudo journalctl -u 'drill-load-*' --since -15min -o short-iso | cut -c1-16 | sort | uniq -c
+   ```
+
+   Where every whole minute holds 60,000 lines or more, the units wrote fast enough and the shipper missed it, so record the drill as failed. Where one holds fewer, they wrote too slowly to test the alarm, so record nothing and run it again.
+
+A second attempt waits an hour after the last `shipper.load` alarm in the shipper's lines, because every attempt shares that cause.
 
 #### Drill the lag alarm
 
 The shipper pages once its oldest unwritten line has waited 18 hours, which is 75% of its one-day bound. The drill gets there by refusing the shipper's writes overnight, with a firewall rule on the VM that rejects every packet from the shipper's own user. The lines stay in the journal, and the shipper writes them once the rule is gone.
 
-The rule must be gone within 23 hours. CloudWatch Logs refuses a batch of lines that spans more than 24 hours, and the shipper does not cut its batches by time, so a longer refusal can stop it for good, as [#824](https://github.com/l3a0/ithildin-runtime/issues/824) tracks. A timer on the VM therefore deletes the rule after 22 hours, whether or not anyone is there.
+The rule must be gone within 23 hours. CloudWatch Logs [refuses a batch of lines that spans more than 24 hours](https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/API_PutLogEvents.html), and the shipper does not cut its batches by time, so a longer refusal can stop it for good, as [#824](https://github.com/l3a0/ithildin-runtime/issues/824) tracks. A timer on the VM therefore deletes the rule after 22 hours, whether or not anyone is there.
 
 **Table:** The lag drill's times, for a refusal started at 14:45
 
@@ -4024,14 +4030,28 @@ A Friday does not work, because the alarm would wait for Monday's start. Start b
 
 The rule goes on the VM rather than on the shipper's role in AWS. Paper's bootstrap allows that role one inline policy, so the drift check would page a second one, an apply would remove it, and it would outlast a replaced VM.
 
-While the rule stands, `ithildin alarm explain` cannot read any alarm reason paper has written since the refusal began. Read those on the VM, as [Where an alarm's reason is read](#where-an-alarms-reason-is-read) says.
+While the rule stands, `ithildin alarm explain` cannot read any alarm reason paper has written since the refusal began. Read those on the VM the same day, as [Where an alarm's reason is read](#where-an-alarms-reason-is-read) says, because a merge that replaces the VM takes them with it.
 
 1. **Note the VM's instance id and the shipper's last count.** The id is the one the session was opened with. The count is the number before `removed by rotation unshipped` in the report that [Before the shipper's drills](#before-the-shippers-drills) reads.
-2. **Start the timer, then insert the rule**, and list the chain. Expect a line holding `--uid-owner 60110 -j REJECT`, which is the shipper's user, and the firewall step's own rule on `169.254.169.254/32`, which must stay.
+2. **Start the timer, then insert the rule**, and list the chain. Expect `Running timer as unit: drill-shipper-behind.timer`, and a line holding `--uid-owner 60110 -j REJECT`, which is the shipper's user.
 
    ```bash
    sudo systemd-run --on-active=22h --unit drill-shipper-behind /usr/sbin/iptables -w 30 -D OUTPUT -m owner --uid-owner ithildin-shipper -j REJECT && { sudo iptables -w 30 -C OUTPUT -m owner --uid-owner ithildin-shipper -j REJECT 2>/dev/null || sudo iptables -w 30 -I OUTPUT 1 -m owner --uid-owner ithildin-shipper -j REJECT; }
    sudo iptables -S OUTPUT
+   ```
+
+   Where `systemd-run` says the unit is already loaded, an earlier run on this boot left it, and this line inserted no rule. Any rule in the list is then an old one, whose timer has gone or ends too early for this run. Clear both, wait for a report that shows `lag 0%`, and run this step again. Any of the three may say there is nothing to clear.
+
+   ```bash
+   sudo iptables -w 30 -D OUTPUT -m owner --uid-owner ithildin-shipper -j REJECT
+   sudo systemctl stop drill-shipper-behind.timer
+   sudo systemctl reset-failed drill-shipper-behind.service drill-shipper-behind.timer
+   ```
+
+   The list also shows the firewall step's own rule, a line holding `-d 169.254.169.254/32 -m owner ! --uid-owner 0 -j REJECT`. It keeps the instance metadata service, which hands out the VM role's credential, to root. No command of this drill removes it. Where it is missing, put it back at once and tell the owner.
+
+   ```bash
+   sudo iptables -w 30 -I OUTPUT 1 -d 169.254.169.254/32 -m owner ! --uid-owner 0 -j REJECT
    ```
 
 3. **Expect the refusal within 2 minutes.** The shipper's lines read `no line written to the log store: logs did not answer after 3 tries, the last with 0`, about every 25 seconds.
@@ -4043,13 +4063,13 @@ While the rule stands, `ithildin alarm explain` cannot read any alarm reason pap
    Where none comes, delete the rule as step 6 says, record nothing, and find out why the rule did not hold.
 
 4. **The next morning, check the same VM still holds the rule.** Read the group's instance id as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, with paper's names, and expect the id from step 1. Then, on the VM, expect `sudo iptables -S OUTPUT` to list the rule. Another id means a merge or a replacement ended the attempt, and the lines the old VM held since the refusal began never reach the log store. A reboot of the same VM drops the rule too, and loses none. In both cases record nothing, and run the drill again on another day.
-5. **Expect the page on the phone soon after 09:00**, titled `ithildin paper: shipper.behind`. The alarm repeats each minute, so a second page can come with it or follow it. On the VM, the alarm's first line is from about 18 hours after the refusal began, and its reason ends with the store's last refusal.
+5. **Expect the page on the phone soon after 09:00**, titled `ithildin paper: shipper.behind`. The alarm repeats each minute, so a second page can come with it or follow it. On the VM, the alarm's first line is from about 18 hours after the refusal began, and its reason names the store's last refusal.
 
    ```bash
-   sudo journalctl -u ithildin-shipper.service --since -2h | grep 'ALARM shipper' | head -1
+   sudo journalctl -u ithildin-shipper.service --since -6h | grep 'ALARM shipper' | head -1
    ```
 
-6. **Delete the rule as soon as the page has come**, then stop the timer and list the chain. Where no page has come by 12:30, delete it all the same. Expect no line holding `60110`, and the rule on `169.254.169.254/32` still there. Where the delete says the rule does not exist, the timer already deleted it.
+6. **Delete the rule as soon as the page has come**, then stop the timer and list the chain. Where no page has come by 12:30, delete it all the same. Expect no line holding `60110`, and the firewall step's own rule on `169.254.169.254/32` still there, which step 2 says how to put back. Where the delete says the rule does not exist, the timer already deleted it.
 
    ```bash
    sudo iptables -w 30 -D OUTPUT -m owner --uid-owner ithildin-shipper -j REJECT
@@ -4063,9 +4083,9 @@ While the rule stands, `ithildin alarm explain` cannot read any alarm reason pap
    sudo journalctl -u ithildin-shipper.service --since -5min -o cat | grep ': fill ' | tail -1
    ```
 
-   Where the lag does not fall, the lines say why. Keep the VM and tell the owner, because the journal holds the unwritten lines for 7 days.
+   Where the lag does not fall, the shipper's lines say why. Tell the owner at once, because the journal holds the unwritten lines for 7 days at most, and a merge that replaces the VM loses them sooner. A VM replaced before the lag reads 0% ends the attempt even where the page came, so record nothing.
 
-8. **Record it against the session in which the page came**, as [Record the shipper's drills](#record-the-shippers-drills) says.
+8. **Record it against the session in which the page came or was due**, as [Record the shipper's drills](#record-the-shippers-drills) says.
 
 A second attempt runs on another day.
 
@@ -4082,10 +4102,10 @@ uv run --locked --extra ithildin ithildin drill record --account paper1 --drill 
 ```
 
 ```bash
-uv run --locked --extra ithildin ithildin drill record --account paper1 --drill shipper-behind --session <the date the page came> --outcome held --push arrived --note "<when the refusal began and ended, when the page came, and the lag after it>"
+uv run --locked --extra ithildin ithildin drill record --account paper1 --drill shipper-behind --session <the date the page came or was due> --outcome held --push arrived --note "<when the refusal began and ended, when the page came, and the lag after it>"
 ```
 
-Record `--outcome held` only where every expectation of the drill's steps held, and `--outcome failed` otherwise. Record `--push missing` where the shipper's `ALARM` line stands in the journal and the owner says no page came within 15 minutes of it, or for the lag drill by 12:30. Where the page is missing, tell the owner at once, because a real alarm of the shipper's would be missing too. Each record goes on [#762](https://github.com/l3a0/ithildin-runtime/issues/762) as a dated comment without its `by`, and the last passing one closes that issue by hand.
+Record `--outcome held` only where every expectation of the drill's steps held, and `--outcome failed` otherwise. Record `--push missing` where the owner says no page came within 15 minutes of the shipper's `ALARM` line, or for the lag drill by 12:30. Record it too where that line never came, though the drill caused what it reports. The note then says whether the line stands in the journal, which tells a page lost on its way to the phone from an alarm the shipper never wrote. The lag drill's `--session` is the date of the morning its page came or was due. Where the page is missing, tell the owner at once, because a real alarm of the shipper's would be missing too. Each record goes on [#762](https://github.com/l3a0/ithildin-runtime/issues/762) as a dated comment without its `by`, and the last passing one closes that issue by hand.
 
 ### Send paper's first order
 

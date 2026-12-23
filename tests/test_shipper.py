@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import fnmatch
 import importlib.util
 import io
 import json
@@ -29,6 +30,7 @@ from pathlib import Path
 
 import pytest
 
+from ithildinruntime.adapters.ntfy import page_of
 from ithildinruntime.core import Alarm
 from ithildinruntime.monitoring.ping import SETTLED_AFTER
 from ithildinruntime.runtime import entry, units
@@ -1234,15 +1236,35 @@ def _paper_drill(name: str) -> str:
     return section.split(f"#### {name}\n", 1)[1].split("\n#### ", 1)[0]
 
 
-def _greps(section: str) -> list[re.Pattern[str]]:
-    """Each filter the section's reads of the shipper's own lines pass them through."""
-    rows = [row for row in section.splitlines() if "-u ithildin-shipper.service" in row]
-    found = [re.search(r"\| grep (?:-E )?'([^']+)'", row) for row in rows]
+def _greps(section: str, unit: str = "ithildin-shipper.service") -> list[re.Pattern[str]]:
+    """Each filter the section's reads of a unit's own lines pass them through."""
+    rows = [row for row in section.splitlines() if f"-u {unit}" in row]
+    found = [re.search(r"\| grep (?:-E )?(?:'([^']+)'|(\w+))", row) for row in rows]
     assert rows and all(found), rows
-    return [re.compile(match.group(1)) for match in found if match]
+    return [re.compile(match.group(1) or match.group(2)) for match in found if match]
 
 
-def test_the_suppressed_drills_flood_passes_journalds_limit_and_the_shipper_pages_it() -> None:
+def _printed(tmp_path: Path, **given) -> provision.Shipper:
+    """A shipper that prints each line as it does on the host, for `capsys` to read."""
+    given = {"write": Store().write, "newest": lambda: None, "clock": lambda: NOW} | given
+    return provision.Shipper(state=tmp_path, usage=lambda: 0, notify=lambda _: None, **given)
+
+
+def _names_its_page(drill: str, said: list[str]) -> None:
+    """The drill names the title of the page its one alarm line sends, and so does the table."""
+    (alarm,) = [row for row in said if row.startswith("ALARM ")]
+    title = f"`{page_of('paper', *Alarm.from_line(alarm)).title}`"
+    assert f"titled {title}" in drill
+    text = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    (row,) = [row for row in text.splitlines() if row.startswith("| `shipper-") and title in row]
+    name = row.split("`")[1]
+    record = f"drill record --account paper1 --drill {name} "
+    assert record in _paper_drill("Record the shipper's drills")
+
+
+def test_the_suppressed_drills_flood_passes_journalds_limit_and_the_shipper_pages_it(
+    tmp_path: Path, capsys
+) -> None:
     drill = _paper_drill("Drill the suppressed-lines alarm")
     flood = re.search(r"--unit=(\S+) bash -c 'seq (\d+); sleep (\d+); echo ", drill)
     assert flood is not None
@@ -1261,9 +1283,22 @@ def test_the_suppressed_drills_flood_passes_journalds_limit_and_the_shipper_page
     # The shipper pages a unit it ships, and the forwarder pages none of the flood's own lines.
     for name in (unit, *re.findall(r"such as `(ithildin-[a-z0-9.-]+)`", drill)):
         assert provision.SHIPPED_UNIT.fullmatch(name) and runtime_component(name) is None, name
+    # Each read of the journal finds the line it is there for.
+    journald, dropped = provision.JOURNALD_UNIT, count - now
+    assert f"with a count of about {dropped:,}." in drill
+    suppressed = f"Suppressed {dropped} messages from {unit}"
+    assert all(found.search(suppressed) for found in _greps(drill, journald))
+    _printed(tmp_path).take(line(1, suppressed, journald))
+    said = capsys.readouterr().out.splitlines()
+    assert all(any(found.search(row) for row in said) for found in _greps(drill))
+    assert f"names the cause `shipper.suppressed:{unit}`" in drill
+    assert Alarm.from_line(said[0])[1].cause == f"shipper.suppressed:{unit}"
+    _names_its_page(drill, said)
 
 
-def test_the_load_drills_units_pass_the_planning_rate_and_none_passes_journalds_limit() -> None:
+def test_the_load_drills_units_pass_the_planning_rate_and_none_passes_journalds_limit(
+    tmp_path: Path, capsys
+) -> None:
     drill = _paper_drill("Drill the load alarm")
     made = re.search(
         r"for n in ([\d ]+); do sudo systemd-run --unit=(\S+) "
@@ -1273,13 +1308,36 @@ def test_the_load_drills_units_pass_the_planning_rate_and_none_passes_journalds_
     assert made is not None
     writers, seconds, rate = made[1].split(), int(made[3]), int(made[4])
     assert len(writers) >= 4 and rate <= 300
-    assert len(writers) * rate > provision.SHIP_PLAN_RATE
+    # Each turn of a unit's loop takes a little over its second, so the rate leaves room.
+    assert len(writers) * rate >= 1.2 * provision.SHIP_PLAN_RATE
     settings = units.JOURNAL_SETTINGS
     window = int(settings["RateLimitIntervalSec"].removesuffix("s"))
     assert rate * window < int(settings["RateLimitBurst"])
     # Three minutes hold a whole minute between two reports, whenever the reports fall.
     assert seconds >= 3 * provision.REPORT_EVERY
-    assert not provision.SHIPPED_UNIT.fullmatch(made[2].replace("$n", "1"))
+    unit = made[2].replace("$n", "1")
+    assert not provision.SHIPPED_UNIT.fullmatch(unit)
+    # The stop, the count of the units' own lines and the read for a suppressed line all name
+    # the units the drill starts. That last read expects nothing, so a wrong name would pass it.
+    named = re.findall(r"(?:systemctl stop|journalctl -u) '([^']+)'", drill)
+    assert len(named) == 2 and all(fnmatch.fnmatchcase(unit, name) for name in named), named
+    (found,) = _greps(drill, provision.JOURNALD_UNIT)
+    assert found.search(f"Suppressed 1 messages from {unit}")
+    assert f"holds {provision.SHIP_PLAN_RATE * 60:,.0f} lines or more" in drill
+    # The read of the shipper's lines finds the report past the rate and the alarm after it.
+    tick = [0.0]
+    places = iter([line(1), line(1 + 60 * len(writers) * rate)])
+    host = _printed(tmp_path, newest=lambda: next(places), monotonic=lambda: tick[0])
+    host.report()
+    capsys.readouterr()
+    tick[0] = 60.0
+    host.report()
+    said = capsys.readouterr().out.splitlines()
+    (read,) = _greps(drill)
+    assert len(said) == 2 and all(read.search(row) for row in said)
+    assert "lines a second written to the journal" in said[0] and "ALARM shipper" in said[1]
+    assert "names the cause `shipper.load`" in drill
+    _names_its_page(drill, said)
 
 
 def test_the_lag_drills_rule_refuses_the_shipper_alone_and_goes_before_a_day_passes() -> None:
@@ -1293,9 +1351,22 @@ def test_the_lag_drills_rule_refuses_the_shipper_alone_and_goes_before_a_day_pas
     # The timer leaves the lag time to page, and ends the refusal before the store refuses a
     # batch whose lines span a day.
     pages = provision.SHIP_LAG_BOUND * provision.SHIP_WARN
-    assert pages < dt.timedelta(hours=int(timer[1])) < dt.timedelta(hours=23)
-    assert f"sudo iptables -w 30 -I {where}" in drill
-    assert f"\n   sudo iptables -w 30 -D {rule}\n   sudo systemctl stop {timer[2]}.timer\n" in drill
+    hours = dt.timedelta(hours=int(timer[1]))
+    assert pages < hours < dt.timedelta(hours=23)
+    # The page gives the times of a refusal started at 14:45, and waits on the page till 12:30.
+    began = dt.datetime(2026, 12, 15, 14, 45)
+    assert f"deletes the rule after {timer[1]} hours" in drill
+    assert f"\n| {began + hours:%H:%M} | The timer deletes the rule" in drill
+    assert f"\n| About {began + pages:%H:%M} the next day | The lag reaches 75%" in drill
+    assert f"{began + hours:%H:%M}" > "12:30" and "no page has come by 12:30" in drill
+    # The rule goes in once the timer runs, and only where it does not stand already.
+    assert (
+        f"-D {rule} && {{ sudo iptables -w 30 -C {rule} 2>/dev/null "
+        f"|| sudo iptables -w 30 -I {where}; }}\n"
+    ) in drill
+    ends = f"\n   sudo iptables -w 30 -D {rule}\n   sudo systemctl stop {timer[2]}.timer\n"
+    assert drill.count(ends) == 2
+    assert f"systemctl reset-failed {timer[2]}.service {timer[2]}.timer\n" in drill
     assert f"--uid-owner {units.HOST_USERS['shipper']} -j REJECT" in drill
 
 
@@ -1308,14 +1379,8 @@ def test_the_lag_drill_reads_the_lines_a_refused_shipper_writes(tmp_path: Path, 
         "us-east-1", provision.Credential("K", "s", "t", NOW), opener=refused, pause=lambda _: None
     )
     now = NOW + provision.SHIP_LAG_BOUND * provision.SHIP_WARN
-    made = provision.Shipper(
-        write=provision.Logs(aws, "/ithildin/paper/host").put,
-        state=tmp_path,
-        usage=lambda: 0,
-        newest=lambda: None,
-        clock=lambda: now,
-        notify=lambda _: None,
-    )
+    write = provision.Logs(aws, "/ithildin/paper/host").put
+    made = _printed(tmp_path, write=write, clock=lambda: now)
     made.step(feed([line(1)]))
     said = capsys.readouterr().out.splitlines()
     drill = _paper_drill("Drill the lag alarm")
@@ -1325,6 +1390,8 @@ def test_the_lag_drill_reads_the_lines_a_refused_shipper_writes(tmp_path: Path, 
         assert [row for row in said if found.search(row)], found.pattern
     (alarm,) = [row for row in said if row.startswith("ALARM ")]
     assert refusal[1].split(": ", 1)[1] in alarm
+    assert "its reason names the store's last refusal" in drill
+    _names_its_page(drill, said)
     report = _greps(_paper_drill("Before the shipper's drills"))
     assert [row for row in said if report[0].search(row)] == [
         row for row in said if "removed by rotation unshipped" in row
