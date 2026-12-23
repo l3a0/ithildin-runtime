@@ -95,9 +95,9 @@ A hardware key guards the sign-in, not what the sign-in leaves behind. Three fac
 2. Its token sits in `~/.aws/sso/cache`, where any process of that user can read it.
 3. While it lasts, it mints credentials for every permission set the user holds.
 
-Agent sessions run as the owner's user on the owner's machine, so the owner's live-writing permission set is never signed in where agents run. It lives under a separate OS user or device, with a session short enough to need a fresh key touch. Before live is switched on, the owner tries a write to the owner's records with everything an agent session can reach, and sees it refused, as the Live row of [the charter's stages](team-charter.md#5-release) says.
+Agent sessions run as the owner's user on the owner's machine, so the owner's live-writing permission set is never signed in where agents run. It lives under a separate OS user or device, with a session short enough to need a fresh key touch. Before live is switched on, the owner tries a write to the owner's records with everything an agent session can reach, while the owner's login is still valid, and sees it refused, as the Live row of [the charter's stages](team-charter.md#5-release) says.
 
-Until the operator's credential below exists, agent sessions use the owner's AWS login on test, shadow and paper, with the owner's permission. So AWS refuses a session there only what it refuses the owner's role, and the written rules alone limit the rest. The rest includes routes to paper's broker key, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says.
+Agent sessions use the owner's AWS login on test, shadow and paper, with the owner's permission. So AWS refuses a session there only what it refuses the owner's role, and the written rules alone limit the rest. The rest includes routes to paper's broker key, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says.
 
 #### The operator's credential
 
