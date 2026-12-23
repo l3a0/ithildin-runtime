@@ -4175,11 +4175,11 @@ ls ./journal-<a>/ | wc -l
 An error or a count of 0 gives no answer, so the pin waits.
 
 1. **More than 2,000 entries:** never pick such a digest, and never revert that pull request. Fix forward in a pull request that keeps it.
-2. **2,000 or fewer:** the digest may run the next session. Count again before each session after that. Once the count passes 2,000, pull the account's kill switch before the session opens, and fix forward as item 1 says.
+2. **2,000 or fewer:** the digest may run until the journal passes 2,000 entries, at about 155 entries a session. Fix forward before then.
 
-On paper a set switch also holds back the promotion that carries the fix. [#854](https://github.com/l3a0/ithildin-runtime/issues/854) is to say how the fix gets there, and until it does the owner decides.
+On paper a set kill switch holds back the promotion that carries the fix. [#854](https://github.com/l3a0/ithildin-runtime/issues/854) is to say how the fix gets there, and until it does the owner decides.
 
-A release from before that merge reads the journal one entry at a time, and a journal gains about 155 entries a session. Past about 2,300 entries, by estimate, the host's watchdog kills a process that has to read the journal during a session, and does so again after each restart. No order is then sent, and a pull of the kill switch cancels nothing. On a day when S3 answers slowly that can start at about 1,150 entries. So take from a pull's line whether to cancel at the broker's console, as [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps) says.
+A release from before that merge reads the journal one entry at a time. Past about 2,300 entries, by estimate, the host's watchdog kills a process that has to read the journal during a session, and does so again after each restart. No order is then sent, and a pull of the kill switch cancels nothing. On a day when S3 answers slowly that can start at about 1,150 entries, and after the run's stop it starts there on any day. So take from a pull's line whether to cancel at the broker's console, as [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps) says.
 
 Once an environment's switch for option 2 is on, never pick a digest built before the merge that closes [#726](https://github.com/l3a0/ithildin-runtime/issues/726), option 2's first release, and never revert that merge by route 1. Its image carries no release's layer, so that environment's pin step refuses it and no container starts, as [Rule 6: a rollback is a pin to an earlier digest](architecture/07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) says. While the switch is off, the pin step does not refuse that release, because the VM apply installs every host file, though the confinement floor below still bars it.
 
