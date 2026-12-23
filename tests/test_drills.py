@@ -1468,7 +1468,8 @@ def test_the_restart_switch_drill_halts_the_run_only_once_no_decision_is_left() 
         ("Where a merge replaces the VM during the restart switch's drill", "Turn it back on"),
         (
             "Before the restart switch's drill",
-            "Each clear by name waits until the owner has read a passing record of the",
+            "Each clear by name waits until the owner has read a passing record of the "
+            "`named-pulls` drill",
         ),
     ],
 )
@@ -1486,7 +1487,7 @@ def test_the_restart_switch_drill_leaves_time_to_pull_twice_before_the_cutoff() 
     assert by
     steps, latest = _case("Execution's case"), int(by.group(1))
     assert timedelta(minutes=latest - CANCEL_CUTOFF) >= 2 * CANCEL_LIMIT
-    assert f"Where close−{latest} has passed, do not pull." in steps
+    assert f"Where close−{latest} has passed, do not pull. Take step 7," in steps
     # The kill comes after close−20's decision and early enough to see both starts and pull.
     kill = re.search(r"or where close−(\d+) has passed, kill nothing", steps)
     assert kill and 20 > int(kill.group(1)) >= latest + 2
