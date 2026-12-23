@@ -27,8 +27,8 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections import deque
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import closing
 from datetime import datetime
 
 from ithildinruntime.core import (
@@ -46,6 +46,7 @@ from ithildinruntime.core import (
     encode,
     find_in,
     journal_entry_key,
+    read_ahead,
 )
 
 from .book import Step, View, after, empty
@@ -109,7 +110,7 @@ class Journal:
     entry before, so a store that lost entries after this `Journal` checked
     them is not caught here. The next full read halts on such a gap, and a lost
     newest entry is caught only by the bucket's refusal of deletes, its Object
-    Lock, its alarm on a delete and the head comparison that is #154's.
+    Lock, its alarm on a delete and the head comparison that is #844's.
 
     One `Journal` may be shared between threads. Of two that record on the same
     view, one is acknowledged and the other gets `NumberTaken`, even where both
@@ -167,8 +168,8 @@ class Journal:
         A call with nothing new costs one listing.
 
         `through` gives the reading at an earlier entry, folded from the first
-        with nothing read past it, which at a verdict's `book` is the book it was given on. It
-        halts past the end.
+        with nothing past it checked or folded, which at a verdict's `book` is
+        the book it was given on. It halts past the end.
         """
         if through is not None:
             return self._released(self._view_at(through))
@@ -335,7 +336,7 @@ class Journal:
         not chain, a gap in the numbers, a key listed at or below the entry
         last read and a key that is not an entry's. A number the listing left
         out is a gap where its own key holds nothing.
-        Checkpoints, which #154 writes under the same prefix, are skipped.
+        Checkpoints, which #842 writes under the same prefix, are skipped.
         """
         if isinstance(after, bool) or not isinstance(after, int) or after < 0:
             raise ValueError(f"after {after!r} is not an entry number or 0")
@@ -346,44 +347,36 @@ class Journal:
         """Every entry after `on` with its hash. `on`'s is trusted as the first one's link."""
         seq, expected = on.seq, on.entry_hash
         start = journal_entry_key(self._account, seq) if seq else None
-        keys = deque(self._store.list(self._prefix, start))
-        while keys:
-            key = keys.popleft()
-            if not key.startswith(self._prefix):
-                raise Halt(f"journal {self._account}: the listing returned {key}")
-            name = key[len(self._prefix) :]
-            if name.startswith(_CHECKPOINTS):
-                continue
-            if not _ENTRY_NAME.fullmatch(name):
-                raise Halt(f"journal {self._account}: {key} is not an entry's key")
-            number = int(name[:12])
-            if number <= seq:
-                raise Halt(f"journal {self._account}: the listing returned {key} after entry {seq}")
-            if number == seq + 1:
-                data = self._get(key)
-            else:
+        checkpoints = self._prefix + _CHECKPOINTS
+        listed = self._store.list(self._prefix, start)
+        keys = [key for key in listed if not key.startswith(checkpoints)]
+        with closing(read_ahead(self._store.get, keys)) as blobs:
+            for key, take in blobs:
+                if not key.startswith(self._prefix):
+                    raise Halt(f"journal {self._account}: the listing returned {key}")
+                name = key[len(self._prefix) :]
+                if not _ENTRY_NAME.fullmatch(name):
+                    raise Halt(f"journal {self._account}: {key} is not an entry's key")
+                number = int(name[:12])
+                if number <= seq:
+                    raise Halt(
+                        f"journal {self._account}: the listing returned {key} after entry {seq}"
+                    )
                 # A folder listed while a writer adds to it can show an entry
                 # and miss the one before it, so the missing one is asked for
                 # by its own key before its gap halts.
-                keys.appendleft(key)
-                try:
-                    data = self._store.get(journal_entry_key(self._account, seq + 1))
-                except BlobMissing:
-                    raise Halt(
-                        f"journal {self._account}: entry {seq + 1} is missing, "
-                        f"and the next key is entry {number}"
-                    ) from None
-                number = seq + 1
-            entry = self._checked(number, data)
-            if entry.prev_hash != expected:
-                raise Halt(
-                    f"journal {self._account}: entry {number}'s prev_hash does not "
-                    f"match the SHA-256 of entry {seq}'s stored bytes"
-                )
-            seq = number
-            expected = entry.hash()
-            self._advance(JournalAck(seq=seq, entry_hash=expected))
-            yield entry, expected
+                while seq < number:
+                    at = seq + 1
+                    data = self._taken(key, take) if at == number else self._unlisted(at, number)
+                    entry = self._checked(at, data)
+                    if entry.prev_hash != expected:
+                        raise Halt(
+                            f"journal {self._account}: entry {at}'s prev_hash does not "
+                            f"match the SHA-256 of entry {seq}'s stored bytes"
+                        )
+                    seq, expected = at, entry.hash()
+                    self._advance(JournalAck(seq=seq, entry_hash=expected))
+                    yield entry, expected
 
     def _check_link(self, entry: JournalEntry) -> None:
         if isinstance(entry.seq, bool) or not isinstance(entry.seq, int) or entry.seq < FIRST_SEQ:
@@ -408,11 +401,21 @@ class Journal:
             raise Halt(f"journal {self._account}: entry {seq} is missing") from None
         return self._checked(seq, data).hash()
 
-    def _get(self, key: str) -> bytes:
+    def _taken(self, key: str, take: Callable[[], bytes]) -> bytes:
         try:
-            return self._store.get(key)
+            return take()
         except BlobMissing:
             raise Halt(f"journal {self._account}: {key} was listed and then missing") from None
+
+    def _unlisted(self, seq: int, listed: int) -> bytes:
+        """Entry `seq`'s bytes, which the listing left out before entry `listed`."""
+        try:
+            return self._store.get(journal_entry_key(self._account, seq))
+        except BlobMissing:
+            raise Halt(
+                f"journal {self._account}: entry {seq} is missing, "
+                f"and the next key is entry {listed}"
+            ) from None
 
     def _checked(self, seq: int, data: bytes) -> JournalEntry:
         """Entry `seq`'s stored bytes, read back with the reader's three checks."""

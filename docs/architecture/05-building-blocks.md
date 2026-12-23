@@ -2066,7 +2066,7 @@ The gate reads two facts from `corrections`: the newest correction's number agai
 
 A view never changes. It copies the positions, the cash and every order that has not ended, which do not grow with the journal. Orders that ended, decisions, reads and fills are kept once, and a view shows none whose entry is past its own.
 
-`view(through=n)` gives the reading at an earlier entry, folded from the first, with nothing read past it. A `verdict` entry names the entry before it as its `book`, so that view holds the book and the order the gate was asked on. The entry holds the rest of what the gate was handed, but no entry holds the stress records it was built with, so the verdict's own `stress_move` stands for the caps' where its answer is rebuilt.
+`view(through=n)` gives the reading at an earlier entry, folded from the first, with nothing past it checked or folded. A `verdict` entry names the entry before it as its `book`, so that view holds the book and the order the gate was asked on. The entry holds the rest of what the gate was handed, but no entry holds the stress records it was built with, so the verdict's own `stress_move` stands for the caps' where its answer is rebuilt.
 
 ##### Nothing is stored that a replay would refuse
 
@@ -2429,6 +2429,7 @@ An arrow means "may import". The diagram draws four rules.
    - `moves`, `largest_move`, `stress_vintage` and `STRESS_WINDOW`, which measure the stress move, name the bars it read and give the two sessions it spans, the tracked stress records and their reader, and `hold_to_record`, which holds the caps to them, because the gate, the risk model and portfolio construction each call it;
    - `mark`, `exposure`, `classify`, `held`, `value_book`, `session_bar`, `worst_loss` and `fall_from_peak`, the one price, range, adding-or-reducing, list of what is held, valuation, bar of the session a valuation is of, loss under the stress move and fall from the peak, so the gate, the daily report, the risk model, portfolio construction and execution each count a book one way, and the alpha model's signal reads the price its position is sized at, `quote_faults`, `require_quote`, `readable_until` and `midpoint`, the one judge of a quote, the last moment one can be read and the price read of one, because data judges the quote the mark values at, and `series_of` and `unstated_fields`, which data reads too, because no worker may import another;
    - `clock_faults`, the one rule that halts on a reading of the machine's clock, with `CLOCK_BOUND`, which is also added to every quote's age, `SYNC_BOUND`, `ANSWER_BOUND` and `DRIFT_PPM`, because data, execution and monitoring each judge a clock;
+   - `read_ahead`, which reads a log's blobs 16 at a time and hands them over in order, because the journal and the simulated account's log are both read from their start by it;
    - `reconcile`, the one comparison of a book and the journal's records of its open orders with the broker's account.
 
    `core` holds ports and no adapter, so no module can build an S3 store or an SQS queue and choose its own mode.
