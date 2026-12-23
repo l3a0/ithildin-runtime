@@ -309,8 +309,8 @@ def test_every_instance_refused_by_its_restart_switch_halts_trading(
 ) -> None:
     """#651: a restart the switch refused ends on 8, which reads as down, never as kept.
 
-    Shadow's and paper's own tables are read too, with their bucket swapped for the
-    test's folder, since ci reads these components from the release's table.
+    Shadow reads these components from its own table, and ci and paper from the release's.
+    Shadow's and paper's bucket is swapped for the test's folder.
     """
     refused = KEPT.replace("NRestarts=0", "NRestarts=1").format(n=units.RESTART_REFUSED)
     files = Host(tmp_path, environment)
