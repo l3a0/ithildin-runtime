@@ -101,9 +101,9 @@ writes outside the journal, so a drill explains a difference only through a
 journaled record of the kinds listed above. This stage writes its result once a
 session, right after the send stage of the session's last decision, and a
 drill's own record is written after the drill, so even if this stage read it, a
-drill that acts on that last decision would write its own record too late. #440,
-deferred, holds the plan for code that would read a marker a drill writes before
-it acts.
+drill that acts on that last decision would write its own record too late. A
+session a drill halted is compared like any other, and `runtime.promotion`
+leaves it out of a release's health.
 
 Only shadow compares. A backtest is its own replay, and paper's comparison,
 whose found error switches a strategy off, is #57's, so in every other mode the
