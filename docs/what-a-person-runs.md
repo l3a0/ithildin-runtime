@@ -4005,6 +4005,8 @@ Start step 1 at about 08:40 New York time in winter and 08:50 in summer, and wri
    sudo systemctl is-active ithildin-pin.service ithildin-supervisor.service ithildin-execution@1 ithildin-execution@2
    ```
 
+   Execution serves the drill's pulls once it starts, so monitoring's page `Kill switch pulled, and its cancels are done` may come before the clear or just after it. It needs no step, and the record does not judge it.
+
    Then clear the drill's entry, so the session trades, and read what else stands. Expect the clear to journal itself and to name both pulls it ends.
 
    ```bash
@@ -4043,7 +4045,7 @@ First read `ithildin status --account paper1`, and expect `restart switches all 
    for i in 1 2; do p="s3://ithildin-runtime-paper/runs/paper/<YYYY-MM-DD>/execution/instances/ithildin-execution-$i/starts/"; k=$(aws s3 ls --profile ithildin-paper --region us-east-1 "$p" | awk '{print $4}' | sort | tail -1); aws s3 cp --profile ithildin-paper --region us-east-1 "$p$k" - | jq -r '"\(.count) \(.halted) \(.serving_at)"'; done
    ```
 
-3. **Pull paper's kill switch, and expect it served.** Expect the pull to journal itself and, after its wait of two minutes, to print that execution's entry says its cancels for this pull are done, with exit code 0.
+3. **Pull paper's kill switch, and expect it served.** Expect the pull to journal itself and, after its wait of two minutes, to print that execution's entry says its cancels for this pull are done, with exit code 0. Monitoring's page `Kill switch pulled, and its cancels are done` may come too. It needs no step, and the record does not judge it.
 
    ```bash
    uv run --locked --extra ithildin ithildin switch pull --account paper1 --name startup-check --reason "startup-check drill; ends once execution has served it"
