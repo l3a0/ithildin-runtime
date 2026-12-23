@@ -8,7 +8,7 @@ under `### Alarms of monitoring`.
 
 Only two of the kill switch's carry a fixed step, since a person at the phone may
 need to cancel at the broker's site at once. The third says its cancels are
-done, so nothing waits on a person. A claim stores no step, so
+done, so no cancel waits on a person. A claim stores no step, so
 `STEPS` gives it back by the alarm's cause when a claim is pushed again.
 """
 

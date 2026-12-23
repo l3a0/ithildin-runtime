@@ -183,6 +183,26 @@ def test_a_later_run_pages_no_pull_whose_cancels_an_earlier_run_ended(world: Wor
     assert ticked(world, watch, start + 2 * CANCEL_LIMIT) == [DONE]
 
 
+def test_a_later_run_that_ends_a_newer_pull_pages_that_one_alone(world: World) -> None:
+    # The older pull is covered by a later version's `switch_done`, so the newest one covers it
+    # too, and it keeps the first.
+    world.pull(PULLED)
+    finished(world, PULLED + timedelta(seconds=5), "risk")
+    assert ticked(world, world.watch(), SOON) == [DONE] * 2
+    watch, start = next_run(world)
+    finished(world, start + timedelta(minutes=1), "outside-1")
+    assert ticked(world, watch, start + timedelta(minutes=2)) == [DONE] * 3
+
+
+def test_the_run_is_told_by_when_the_read_was_made_not_by_its_decision(world: World) -> None:
+    entry = world.pull(PULLED)
+    # A decision due before the plan was stored, whose read of the broker came after.
+    made = replace(read(PULLED + timedelta(seconds=5)), decision_at=PLANNED - timedelta(minutes=1))
+    seq = add(world.journal, made)
+    add(world.journal, SwitchDoneEntry(entry.switch, entry.pulled_at, seq))
+    assert ticked(world, world.watch(), SOON) == [DONE]
+
+
 def test_a_pull_the_next_run_ends_pages_there(world: World) -> None:
     entry = world.pull(PULLED)
     watch, start = next_run(world)
@@ -191,9 +211,7 @@ def test_a_pull_the_next_run_ends_pages_there(world: World) -> None:
     assert ticked(world, watch, start + timedelta(seconds=20)) == [DONE]
 
 
-def test_an_order_placed_by_hand_under_a_standing_switch_brings_no_page_that_cancels_are_done() -> (
-    None
-):
+def test_a_later_runs_first_tick_pages_no_old_pull_while_an_order_placed_by_hand_rests() -> None:
     # Execution's own pass, over the simulated broker, ends the cancels in one run, and the watch
     # over the same store pages. An order placed by hand then rests as the next run starts.
     made = resting()
@@ -515,6 +533,17 @@ def test_an_earlier_pull_that_was_done_and_cleared_adds_nothing_to_this_ones_cou
     clear(world, first)
     entry = finished(world, PULLED + timedelta(seconds=5), "risk")
     assert cancelled_by(world.journal.view(), entry.switch, entry.pulled_at) == CancelledBy(0, 0)
+
+
+def test_a_newer_pulls_cancels_add_nothing_to_an_older_ones_count(world: World) -> None:
+    order = resting_order(world)
+    older = finished(world)
+    newer = world.pull(PULLED + timedelta(seconds=5), "risk")
+    cancelled(world, order, folder_of(newer.switch, newer.pulled_at))
+    world.done(newer.switch, newer.pulled_at)
+    view = world.journal.view()
+    assert cancelled_by(view, older.switch, older.pulled_at) == CancelledBy(0, 0)
+    assert cancelled_by(view, newer.switch, newer.pulled_at) == CancelledBy(1, 0)
 
 
 def test_a_row_settled_on_a_read_of_the_version_that_covers_the_pull_counts(world: World) -> None:

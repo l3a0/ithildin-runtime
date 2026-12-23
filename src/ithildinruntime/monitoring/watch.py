@@ -63,8 +63,9 @@ seconds from its start through the session, and each tick does eight things.
    past the cutoff, or where the session table cannot say when the cutoff
    falls, where the watch gives the whole limit, and the tool counts from the
    pull alone.
-8. **It pages a pull of the kill switch whose cancels are done**, once a run,
-   whoever pulled, so the owner hears that new orders are stopped. It reads
+8. **It pages a pull of the kill switch whose cancels are done**, once for
+   each version of the switch, whoever pulled, so the owner hears that new
+   orders are stopped. It reads
    the view item 7 judged in the same tick, and each pull standing there that a
    `switch_done` covers, under the same two rules. So a pull pages here or as
    late, and a late one whose cancels then end pages here too. No start, stop
