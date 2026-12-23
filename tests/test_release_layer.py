@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ast
 import copy
+import dataclasses
 import hashlib
 import importlib.util
 import json
@@ -463,13 +464,180 @@ def test_a_release_part_out_of_its_range_is_read_as_unchecked(tmp_path: Path) ->
         host.read_caps(*_caps(tmp_path, "not toml ["))
 
 
-def test_the_pin_steps_page_adds_the_broker_step_only_for_a_refused_layer() -> None:
+NO_CONTAINER = (
+    " No container runs to act on a cancel or a pull of the kill switch until a release's "
+    "layer installs."
+)
+NO_UNIT = (
+    " No unit of the run started on this VM, so until execution runs here, this VM serves no "
+    "cancel and no pull of the kill switch. Where it is replacing a VM whose execution still "
+    "runs, that VM serves both."
+)
+
+
+def test_only_the_pin_steps_unit_adds_the_step_and_a_refused_layer_keeps_its_own_words() -> None:
     caps = {"console": "Cancel at the site"}
     said = f"{host.LAYER_REFUSED}{DIGEST}: why. Pin a release"
-    assert "Cancel at the site." in host.layer_step(host.PIN_UNIT, said, caps)
-    assert host.layer_step(host.PIN_UNIT, "release pin missing", caps) == ""
-    assert host.layer_step("ithildin-data@1.service", said, caps) == ""
-    assert host.CONSOLE in host.layer_step(host.PIN_UNIT, said, None)
+    assert host.pin_step(host.PIN_UNIT, said, caps) == f"{NO_CONTAINER} Cancel at the site."
+    pin_missing = "release pin missing or unreadable"
+    assert host.pin_step(host.PIN_UNIT, pin_missing, caps) == f"{NO_UNIT} Cancel at the site."
+    for line in (said, pin_missing):
+        others = host.PROVISIONING | host.RUN_ENTRY | {"ithildin-data@1.service"}
+        for unit in others - {host.PIN_UNIT}:
+            assert host.pin_step(unit, line, caps) == ""
+        for unworded in (None, {}, {"console": ""}):
+            assert host.pin_step(host.PIN_UNIT, line, unworded).endswith(f" {host.CONSOLE}.")
+
+
+PIN_FAILED = "ActiveState=failed\nResult=exit-code\nExecMainStatus=1\nNRestarts=0\n"
+PIN_LIMIT = "ActiveState=failed\nResult=start-limit-hit\nExecMainStatus=1\nNRestarts=0\n"
+KILLED = "ithildin-pin.service: start operation timed out. Terminating."
+PIN_HELD_BACK = "ActiveState=inactive\nResult=success\nExecMainStatus=0\nNRestarts=0\n"
+
+
+def _pin_page(tmp_path: Path, state: str, line: str, vm: Path, release: Path) -> tuple[str, str]:
+    """The one page the handler sends for the pin step in `state`, whose run last wrote `line`.
+
+    A `line` of `KILLED` is a run that ended before it wrote a line of its own.
+
+    An inactive pin step is one the firewall step, which it requires, held back.
+    """
+    settings, topic = tmp_path / "host.toml", tmp_path / "topic"
+    topic.write_text("https://push.example/topic\n")
+    settings.write_text(f'environment = "ci"\npush_topic = "{topic}"\n')
+    firewall = "ithildin-firewall.service"
+    sent: list[tuple[str, str]] = []
+
+    def runner(argv, *_, **__):  # type: ignore[no-untyped-def]
+        out = ""
+        if "--property=InvocationID" in argv:
+            out = "abc123\n"
+        elif "--property=Requires" in argv:
+            out = f"{firewall}\n"
+        elif "--property=Id" in argv:
+            out = f"Id={firewall}\nActiveState=failed\nSubState=failed\n"
+        elif argv[:3] == ["systemctl", "show", host.PIN_UNIT]:
+            out = state
+        elif argv[:1] == ["journalctl"]:
+            out = f"{KILLED}\n" if line == KILLED else f"{host.PROVISION_SAYS}{line}\n"
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    code = host.alarm(
+        host.PIN_UNIT,
+        settings=settings,
+        runner=runner,
+        send=lambda address, title, body: sent.append((title, body)) or 200,
+        pause=lambda _: None,
+        alarms=tmp_path / "alarms",
+        clock=lambda: 0.0,
+        caps_path=vm,
+        release_caps=release,
+    )
+    assert code == 0
+    (page,) = sent
+    return page
+
+
+def _layout(tmp_path: Path, layout: str) -> tuple[Path, Path, str]:
+    """The VM's and the release's parts of the caps table as `layout` holds them, and the step.
+
+    The VM's file is the one its environment writes, with its step's words replaced by words no
+    other file holds, since paper's own are the general step's too.
+    """
+    vm, release = tmp_path / "caps.toml", tmp_path / "release-caps.toml"
+    if layout == "unreadable":
+        vm.write_text("not toml [")
+        return vm, release, host.CONSOLE
+    name, _, parts = layout.partition(" ")
+    place = dataclasses.replace(ENVIRONMENTS[name], layered=parts != "one file")
+    written = units.host_files(place)["caps.toml"]
+    words = f"The step {name}'s file words"
+    vm.write_text(written.replace(tomllib.loads(written)["console"], words))
+    if parts == "both parts":
+        release.write_text(units.release_files()["caps.toml"])
+    return vm, release, words
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "shadow one file",
+        "paper one file",
+        # Option 2 splits the table in two, and a first or refused layer leaves the VM's part alone.
+        "paper both parts",
+        "paper no release part",
+        "unreadable",
+    ],
+)
+@pytest.mark.parametrize(
+    ("state", "line", "headline", "because", "quoted"),
+    [
+        (
+            PIN_FAILED,
+            f"release pin not trusted: {DIGEST}: no deploy or promotion record",
+            "failed and stays down",
+            NO_UNIT,
+            True,
+        ),
+        (
+            PIN_FAILED,
+            "release pin missing or unreadable: the bucket holds no pin",
+            "failed and stays down",
+            NO_UNIT,
+            True,
+        ),
+        (
+            PIN_FAILED,
+            f"release image refused: {DIGEST} is Ubuntu 24.04 and the host is Ubuntu 26.04",
+            "failed and stays down",
+            NO_UNIT,
+            True,
+        ),
+        (PIN_LIMIT, "the run starts on an earlier pin", "reached its start limit", NO_UNIT, False),
+        # The last run's line is of a refused layer, which did not hold this start back.
+        (
+            PIN_HELD_BACK,
+            f"{host.LAYER_REFUSED}{DIGEST}: why",
+            "did not start and stays down",
+            NO_UNIT,
+            False,
+        ),
+        (PIN_FAILED, KILLED, "failed and stays down", NO_UNIT, False),
+        # systemd gave no answer to the handler's read of the unit.
+        (
+            "",
+            "release pin missing or unreadable: the bucket holds no pin",
+            "failed, and its state could not be read",
+            NO_UNIT,
+            True,
+        ),
+        (
+            PIN_FAILED,
+            f"{host.LAYER_REFUSED}{DIGEST}: why. Pin a release",
+            "failed and stays down",
+            NO_CONTAINER,
+            True,
+        ),
+    ],
+    ids=[
+        "digest",
+        "no pin",
+        "another Ubuntu",
+        "start limit",
+        "held back",
+        "killed",
+        "state unread",
+        "refused layer",
+    ],
+)
+def test_every_page_of_the_pin_step_ends_with_the_step_at_the_broker(
+    tmp_path: Path, layout: str, state: str, line: str, headline: str, because: str, quoted: bool
+) -> None:
+    vm, release, words = _layout(tmp_path, layout)
+    title, body = _pin_page(tmp_path, state, line, vm, release)
+    assert headline in title
+    assert body.endswith(f"which checks the pin again and starts the run.{because} {words}.")
+    assert (line in body) is quoted
 
 
 @pytest.mark.parametrize(
