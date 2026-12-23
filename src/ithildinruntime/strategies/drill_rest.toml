@@ -2,7 +2,8 @@
 # and none between, so each decision sends one order, unless the decision before
 # sent none or its order did not fill. A decision at or after close−20 sends a
 # market-on-close order, which shadow's simulated broker rests until the close,
-# as the late-cancel drill needs, and Alpaca's paper account until just before it.
+# as the late-cancel drill needs, and on a full day Alpaca's paper account until
+# just before it.
 # An earlier decision sends a market order for the day, which fills at once. It
 # trades no edge. Each module that reads a setting of this strategy adds a
 # section of its own.
