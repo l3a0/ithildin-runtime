@@ -1014,22 +1014,36 @@ def test_the_startup_drill_clears_only_a_served_pull_and_says_what_a_failure_wai
     served = "Clear the drill's entry only where step 3's line says execution's cancels are done"
     assert undo.index(served) < undo.index("switch clear")
     unserved = "Otherwise do what the line says, leave both instances as they stand, tell the owner"
-    assert undo.index(served) < undo.index(unserved) < undo.index("switch clear")
+    failed = f"{unserved}, and record the drill as failed."
+    assert undo.index(served) < undo.index(failed) < undo.index("switch clear")
     # A pull made because something failed waits on the owner, not on execution serving it.
     waits = "the reason `startup-check drill failed; ends once the owner has read why`"
     assert _startup_drill().count(waits) == 3
 
 
-def test_the_startup_drill_says_the_pulled_switchs_page_may_come_and_is_not_judged() -> None:
-    # Each case has a pull that execution serves, and a step that says nothing of its page
-    # would leave the drill's reader to record an expected page as a failure.
-    page = f"onitoring's page `{DRILLS['kill-switch'].row}` may come"
-    unjudged = "It needs no step, and the record does not judge it."
-    first, second = _startup_drill().split("#### A check other than the digest", 1)
+def test_the_startup_drill_clears_its_first_pulls_only_once_execution_served_them() -> None:
+    first = _startup_drill().split("#### A check other than the digest", 1)[0]
     undo = first[first.index("5. **Undo it.**") :]
-    assert undo.index(page) < undo.index(unjudged) < undo.index("switch clear")
+    page = f"Clear only once monitoring's page `{DRILLS['kill-switch'].row}` has come."
+    again = "Clear only where that pull's line says execution's cancels are done. Otherwise leave"
+    ends = (
+        "the switch pulled, do what the line says, tell the owner, and record the drill as failed."
+    )
+    assert undo.index(page) < undo.index(f"{again} {ends}") < undo.index("switch clear")
+    # A day the drill is not run leaves step 1's pull for the 09:00 run to serve first.
+    unrun = first[first.index("Where the pin is not written by 08:58") :]
+    assert unrun.index("once that run has served it, as the end of step 5 says") < unrun.index(
+        "switch clear"
+    )
+
+
+def test_the_startup_drills_second_pull_says_its_page_may_come_and_is_not_judged() -> None:
+    # A step that says nothing of the page would leave an expected page read as a failure.
+    second = _startup_drill().split("#### A check other than the digest", 1)[1]
     pull = second[second.index("3. **Pull paper's") : second.index("4. **Undo it.**")]
-    assert pull.index(page) < pull.index(unjudged) < pull.index("ithildin switch pull")
+    page = f"Monitoring's page `{DRILLS['kill-switch'].row}` may come too."
+    unjudged = f"{page} It needs no step, and the record does not judge it."
+    assert pull.index(unjudged) < pull.index("ithildin switch pull")
 
 
 _STUBS = {

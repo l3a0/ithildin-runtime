@@ -3957,7 +3957,7 @@ Start step 1 at about 08:40 New York time in winter and 08:50 in summer, and wri
 1. **Pull paper's kill switch, after the promotion job's last run of the night and before 09:00 New York time.** The job runs every 15 minutes until 12:45 UTC, which is 07:45 New York time in winter and 08:45 in summer, so pull after that run ends. A set switch keeps a later run from moving paper's pin. No execution runs before the session, so expect the pull to journal itself, to stand, and to name the broker's console, with exit code 4.
 
    ```bash
-   uv run --locked --extra ithildin ithildin switch pull --account paper1 --name startup-check --reason "startup-check drill; ends once the pin is trusted again and the run has started"
+   uv run --locked --extra ithildin ithildin switch pull --account paper1 --name startup-check --reason "startup-check drill; ends once the pin is trusted again and execution has served it"
    ```
 
    Then check that no promotion run is still going, since a run that passed its check of the switch before the pull still writes the pin, and that write does not check the pin is the one it read. Expect every run listed to show `completed`, and wait until one that does not has. Only then read paper's pin, note its digest as `<trusted>`, and expect its promotion record to be listed, as [Start paper's VM after the first promotion](#start-papers-vm-after-the-first-promotion) checks. Where none is listed, write nothing, leave the pull standing and tell the owner. The VM's pin check refuses a digest with no record, so step 5 would leave paper down, and a clear checks the same record and is refused. The pull above shows it first, because it is not journaled.
@@ -3971,7 +3971,7 @@ Start step 1 at about 08:40 New York time in winter and 08:50 in summer, and wri
    aws s3 ls --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/release/promotions/<trusted>.json
    ```
 
-   Where the pin is not written by 08:58, whatever the cause, write no pin that day, because the run starts on `<trusted>` at 09:00. Clear the drill's entry with the reason below, which says so in the journal, and run the drill on another day. The one exception is a pin with no promotion record, where the pull stands and the owner is told, as above.
+   Where the pin is not written by 08:58, whatever the cause, write no pin that day, because the run starts on `<trusted>` at 09:00. Clear the drill's entry once that run has served it, as the end of step 5 says, with the reason below, which says so in the journal, and run the drill on another day. The one exception is a pin with no promotion record, where the pull stands and the owner is told, as above.
 
    ```bash
    uv run --locked --extra ithildin ithildin switch clear --account paper1 --name startup-check --reason "startup-check drill: not run, and the drill never wrote the pin"
@@ -3988,7 +3988,7 @@ Start step 1 at about 08:40 New York time in winter and 08:50 in summer, and wri
 4. **Pull again, and expect nothing to serve it.** Expect the pull to stand and to name the broker's console, with exit code 4. Before 09:30 the session has not opened, so the line says the pull is past its session's cancel cutoff and names the console at once. From 09:30 it waits two minutes and then says no entry shows its cancels done. Either way the line also says the pull is not journaled, because no record of the pin is stored. That is expected while the pin names the 64 zeros, needs no action, and step 5's clear ends it. No order of this session was sent, so none rests at the broker.
 
    ```bash
-   uv run --locked --extra ithildin ithildin switch pull --account paper1 --name startup-check --reason "startup-check drill; ends once the pin is trusted again and the run has started"
+   uv run --locked --extra ithildin ithildin switch pull --account paper1 --name startup-check --reason "startup-check drill; ends once the pin is trusted again and execution has served it"
    ```
 
 5. **Undo it.** First read the pin and expect the 64 zeros. Where it already names `<trusted>`, an earlier try of this step wrote it, so go on to the VM's units. Where it names anything else, stop, leave the pin and the switch as they stand, and tell the owner. Where it names the zeros, write `<trusted>` back to the pin and read it back, then, on the VM, run the two units the page names. Expect the last line to print `active` for the pin unit at once, and for the supervisor and both execution units within about two minutes, because execution starts only once the supervisor has stored today's plan. So run that line again until it prints `active` four times. Where it has not after 5 minutes, leave the switch pulled, take the step of any page that came, other than the pages of a new VM that refused the pin, and tell the owner. Expect `ithildin status --account paper1`, from the laptop, to show today's plan on `<trusted>`. Where the undo comes after 10:00, a decision already past halts alone, and its stored-halt page needs no action.
@@ -4005,12 +4005,14 @@ Start step 1 at about 08:40 New York time in winter and 08:50 in summer, and wri
    sudo systemctl is-active ithildin-pin.service ithildin-supervisor.service ithildin-execution@1 ithildin-execution@2
    ```
 
-   Execution serves the drill's pulls once it starts, so monitoring's page `Kill switch pulled, and its cancels are done` may come before the clear or just after it. It needs no step, and the record does not judge it.
+   Then wait until execution has served the drill's pulls, because active units do not show it and a clear deletes the switch whether or not it has. Execution serves them once it starts. Clear only once monitoring's page `Kill switch pulled, and its cancels are done` has come. A page that the cancels are not done may come first, so take its step and leave the switch pulled. The record judges neither page.
 
-   Then clear the drill's entry, so the session trades, and read what else stands. Expect the clear to journal itself and to name both pulls it ends.
+   Where the page has not come within four minutes, pull again with step 4's command, at 09:30 New York time or later, because an earlier pull names the console at once. Clear only where that pull's line says execution's cancels are done. Otherwise leave the switch pulled, do what the line says, tell the owner, and record the drill as failed.
+
+   The clear lets the session trade. Expect it to journal itself and to name each pull it ends, then read what else stands.
 
    ```bash
-   uv run --locked --extra ithildin ithildin switch clear --account paper1 --name startup-check --reason "startup-check drill: the pin is trusted again and the run started"
+   uv run --locked --extra ithildin ithildin switch clear --account paper1 --name startup-check --reason "startup-check drill: the pin is trusted again and execution served the pulls"
    uv run --locked --extra ithildin ithildin status --account paper1
    ```
 
