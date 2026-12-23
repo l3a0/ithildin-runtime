@@ -920,7 +920,8 @@ def test_the_startup_drill_checks_what_could_leave_paper_down_before_it_writes_t
     assert "aws login --profile ithildin-owner" in first
     # A clear by name ends every pull under it, so one left by an earlier run is read first.
     assert "**No pull named `startup-check` stands on paper.**" in first
-    assert set(re.findall(r"--account paper1 --name (\S+)", section)) == {"startup-check"}
+    switched = re.findall(r"^ +uv run .* ithildin switch \w+ --account paper1 (.*)$", section, re.M)
+    assert switched and all(rest.startswith("--name startup-check ") for rest in switched)
     # The runs that could move the pin or replace the VM are read before the pin is written.
     write = section.index("0000000000000000\"}' | aws s3 cp")
     # A pull request's `Infra` run touches no VM, and enough of them push main's off the list.
@@ -933,6 +934,7 @@ def test_the_startup_drill_checks_what_could_leave_paper_down_before_it_writes_t
     assert section.index("not written by 08:58, whatever the cause, write no pin that day") < write
     assert section.index('--reason "startup-check drill: not run') < write
     assert "Expect every `Infra` run on `main` listed to show `completed` too" in section
+    assert section.index("run the second line again just before step 2's write") < write
     # An undo that does not come up keeps the switch pulled.
     assert "Where it has not after 5 minutes, leave the switch pulled" in section
 
@@ -987,6 +989,16 @@ def test_the_startup_drill_expects_a_refused_new_vm_to_wait_out_of_service(
     assert (
         "Pull paper's kill switch with step 3's command of the second case, even where" in section
     )
+
+
+def test_the_startup_drill_clears_only_a_served_pull_and_says_what_a_failure_waits_on() -> None:
+    second = _startup_drill().split("#### A check other than the digest", 1)[1]
+    undo = second[second.index("4. **Undo it.**") :]
+    served = "Clear the drill's entry only where step 3's line says execution's cancels are done"
+    assert undo.index(served) < undo.index("switch clear")
+    # A pull made because something failed waits on the owner, not on execution serving it.
+    waits = "the reason `startup-check drill failed; ends once the owner has read why`"
+    assert _startup_drill().count(waits) == 3
 
 
 _STUBS = {
