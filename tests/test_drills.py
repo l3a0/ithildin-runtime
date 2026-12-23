@@ -869,6 +869,64 @@ def test_the_startup_drill_expects_the_page_the_pin_check_sends() -> None:
     assert section.index(f"sudo {stop}") < section.index(f"sudo {start}")
 
 
+def test_a_digest_with_no_record_installs_none_of_the_releases_units(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Step 3 reads the supervisor as `inactive`, because the pin step refuses the digest before
+    # it installs the release's layer, runs a command or writes the VM's pin file.
+    from ithildinruntime.runtime import units
+    from ithildinruntime.runtime.deployment import ENVIRONMENTS
+    from tests.test_provision import MACHINE, Commands, Fake, aws, provision
+
+    installed: list[str] = []
+    monkeypatch.setattr(provision, "install_layer", lambda image, *_: installed.append(image))
+    fake, commands = Fake(), Commands()
+    zeros = "sha256:" + "0" * 64
+    fake.objects["release/pin.json"] = (200, json.dumps({"digest": zeros}).encode())
+    counts = tomllib.loads(units.host_files(ENVIRONMENTS["paper"])["caps.toml"])["counts"]
+    with pytest.raises(provision.Untrusted, match="no deploy or promotion record"):
+        provision.write_pin(MACHINE, aws(fake), commands, tmp_path, counts=counts)
+    assert installed == [] and commands.ran == []
+    assert not (tmp_path / "pin").exists()
+    # The pin step's unit is the VM's own, and the supervisor's comes from the image.
+    vm = units.host_files(ENVIRONMENTS["paper"])
+    assert "systemd/ithildin-pin.service" in vm
+    assert "systemd/ithildin-supervisor.service" not in vm
+    assert "systemd/ithildin-supervisor.service" in units.release_files()
+
+
+def test_the_startup_drill_reads_the_units_ci_reads_after_a_refused_pin() -> None:
+    # What `is-active` prints is systemd's to say, so CI's units check runs the same read under
+    # real systemd, once with no release layer installed and once with the last run's.
+    section = _startup_drill()
+    read = "systemctl is-active ithildin-pin.service ithildin-supervisor.service"
+    assert f"expect `sudo {read}` to print `failed` and `inactive`" in section
+    check = (DOCS.parent / "scripts" / "units_check.py").read_text()
+    assert ", ".join(f'"{word}"' for word in read.split()) in check
+    assert check.count('push, ["failed", "inactive"]') == 2
+    # The undo reads four units, and execution's come up only after the plan is stored.
+    undo = (
+        "sudo systemctl is-active ithildin-pin.service ithildin-supervisor.service "
+        "ithildin-execution@1 ithildin-execution@2"
+    )
+    assert undo in section and "until it prints `active` four times" in section
+
+
+def test_the_startup_drill_checks_what_could_leave_paper_down_before_it_writes_the_pin() -> None:
+    section = _startup_drill()
+    first = section.split("#### The release's own digest\n", 1)[0]
+    listed = re.findall(r"^(\d)\. \*\*", first, re.M)
+    assert "Before the drill, check five things." in first and listed == list("12345")
+    # `ithildin status` prints these words where every restart switch reads on.
+    assert "`restart switches all on (9)`" in first
+    assert "aws login --profile ithildin-owner" in first
+    # The runs that could move the pin or replace the VM are read before the pin is written.
+    write = section.index("0000000000000000\"}' | aws s3 cp")
+    for workflow in ("promote.yml", "infra.yml"):
+        assert section.index(f"gh run list --workflow {workflow}") < write
+        assert (DOCS.parent / ".github" / "workflows" / workflow).is_file()
+
+
 _STUBS = {
     # Each kill stops the container; systemd counts the restart two ticks later and the
     # container runs three ticks after that, so a function that returns on the count alone
