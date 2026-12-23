@@ -317,6 +317,9 @@ class BlobStore(Protocol):
     `StaleTag`, `BlobMissing`, or `StoreUnavailable` for any other refusal and
     for no answer. Workers write through `core.Storage`, which applies the rule
     for each kind of stage on top of this port.
+
+    A worker calls it from several threads at once, and `core.read_ahead` calls
+    `get` from several for one reader.
     """
 
     def create(self, key: str, data: bytes, sha256: str) -> str:
