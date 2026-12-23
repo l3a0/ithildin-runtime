@@ -216,7 +216,7 @@ def test_1_every_blob_the_run_writes_is_where_papers_execution_role_may_create_o
 
 
 def test_2_and_7_a_fill_stays_out_of_every_strategys_book_and_the_next_day_plans() -> None:
-    # The broker refuses the cancel, so the order fills at the close, as paper's may on receipt.
+    # The broker refuses the cancel, so the order fills at the close.
     # The run fails, since its cancel did not hold, and still journals its end.
     made = world(Faults(cancels={ID: CancelFault.REFUSE}))
     assert bought(made) == 1

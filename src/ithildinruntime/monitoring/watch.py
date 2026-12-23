@@ -2,7 +2,7 @@
 
 A decision runs a few times a day, and a fault between two of them must still
 page. So monitoring runs a watch beside its receive loop, every `WATCH_EVERY`
-seconds from its start through the session, and each tick does seven things.
+seconds from its start through the session, and each tick does eight things.
 
 1. **It reads the clock** through `Clock.reading`, from the time servers'
    answers in memory, and records each reading as one line of the host's
@@ -15,10 +15,11 @@ seconds from its start through the session, and each tick does seven things.
      older than `NEAR_AGE`, half of `SYNC_BOUND`.
 2. **It reads the supervisor's newest heartbeat**, under the writer
    `supervisor`, and judges the time the blob holds. One older than
-   `SUPERVISOR_LIMIT` pages once for that newest beat, so a supervisor that
-   stays gone pages once. The watch stops judging once the run's stop or halt is
-   stored, so a run that ended raises no second alarm for the supervisors that
-   exited after it.
+   `SUPERVISOR_LIMIT` pages once for that newest beat, and once more when no
+   beat is left in the `_WINDOW` it lists, so a supervisor that stays gone pages
+   twice. The watch stops judging once the run's stop or halt is stored, so a
+   run that ended raises no second alarm for the supervisors that exited after
+   it.
 3. **It pages the load the release fixes**, once, at its first tick: the
    findings `runtime/deployment.py`'s `release_load` computes from the plan and
    the release's table, as `monitoring/load.py` says. A finding at the rewrite's
@@ -63,6 +64,22 @@ seconds from its start through the session, and each tick does seven things.
    past the cutoff, or where the session table cannot say when the cutoff
    falls, where the watch gives the whole limit, and the tool counts from the
    pull alone.
+8. **It pages a pull of the kill switch whose cancels are done**, once for
+   each version of the switch, whoever pulled, so the owner hears that new
+   orders are stopped. It reads
+   the view item 7 judged in the same tick, and each pull standing there that a
+   `switch_done` covers, under the same two rules. So a pull pages here or as
+   late, and a late one whose cancels then end pages here too. No start, stop
+   or cutoff bounds it, since it counts no deadline: a pull served after a
+   restart, or by the next run, pages when its cancels are done. It pages only
+   in the run whose execution journaled the `switch_done`, as
+   `journal.done_read_at` tells. That entry is never withdrawn, so in a later
+   run it says nothing of an order placed by hand since. A pull cleared before a
+   tick finds it done pages nothing, and neither does one written by hand. The
+   reason counts what the pull's cancels ended, and goes to the host's journal
+   and the page's claim, never to the page. It runs last in the tick, so a
+   slow push of it holds back no late page, sweep or ping of that tick, and a
+   fault of it pages once an hour as item 7's does.
 
 A tick that raises is caught, so one bad read stops no later tick. A watch
 whose thread has stopped is caught by the next decision, which pages it as
@@ -115,7 +132,9 @@ from ithildinruntime.journal import (
     SwitchPullEntry,
     SwitchPullNamedEntry,
     View,
+    cancelled_by,
     cancels_done,
+    done_read_at,
     standing_pulls,
 )
 
@@ -126,6 +145,7 @@ from .alarms import (
     LOAD_PLANNING,
     SUPERVISOR_STALE,
     SWITCH_LATE,
+    SWITCH_PULLED,
     SWITCH_UNREAD,
 )
 from .entries import PingOnly
@@ -269,6 +289,8 @@ class Watch:
         self._journal = None if account is None else Journal(store, account)
         # When the store stored the run's plan, read once, since a plan is stored once.
         self._run_start: datetime | None = None
+        # The journal's view the tick's late check judged, or `None` where it judged none.
+        self._view: View | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -323,6 +345,7 @@ class Watch:
             self._watch_switch,
             self._sweep,
             self._take_pings,
+            self._watch_pulled,
         )
         for part in parts:
             try:
@@ -439,6 +462,7 @@ class Watch:
         return [self._pages.page(alarm, claim)]
 
     def _watch_switch(self, now: datetime) -> list[Paged]:
+        self._view = None
         if self._journal is None or self._account is None:
             return []
         key = plan_key(self._deployment, self._run)
@@ -451,6 +475,7 @@ class Watch:
             view = self._journal.view()
             key = f"the kill switch's pulls in the journal of {self._account}"
             late = self._late_pulls(view, self._run_start, stopped, now)
+            self._view = view
         except Exception as error:
             # Any fault, not only a store's or a journal's, pages, since a check that raises on
             # every tick would otherwise leave a pull nothing serves with no page at all.
@@ -470,11 +495,47 @@ class Watch:
             paged.append(self._unread(now, key, fault, "switch-unread-page"))
         return paged
 
+    def _watch_pulled(self, now: datetime) -> list[Paged]:
+        """Page each standing pull whose cancels this run ended, from the view the late check
+        judged.
+
+        A `switch_done` is never withdrawn, so one of an earlier run says nothing of what
+        rests now, and pages nothing here.
+        """
+        view, account, start = self._view, self._account, self._run_start
+        if view is None or account is None or start is None:
+            return []
+        paged = []
+        fault = None
+        seen: set[tuple[str, datetime]] = set()
+        for seqs in standing_pulls(view.persons.items()).values():
+            for seq in seqs:
+                # One pull's fault stops none after it, and pages below.
+                try:
+                    record = view.persons[seq]
+                    assert isinstance(record, SwitchPullEntry | SwitchPullNamedEntry)
+                    version = (record.switch, record.pulled_at)
+                    done = cancels_done(view, *version)
+                    if done is None or version in seen or done_read_at(view, done) < start:
+                        continue
+                    seen.add(version)
+                    claim = page_claim_key(
+                        self._deployment, self._run, f"switch-pulled-{_version_part(version)}"
+                    )
+                    alarm = SWITCH_PULLED(_pulled(account, seq, record, done, view))
+                    paged.append(self._pages.page(alarm, claim))
+                except Exception as error:
+                    fault = fault or error
+        if fault is not None:
+            key = f"a pull of the kill switch of {account} whose cancels are done"
+            paged.append(self._unread(now, key, fault, "switch-unread-pulled"))
+        return paged
+
     def _unread(self, now: datetime, key: str, error: Exception, name: str) -> Paged:
         said = error.reason if isinstance(error, Halt) else f"{type(error).__name__}: {error}"
         alarm = SWITCH_UNREAD(
             f"monitoring could not read or judge {key}: {said}. While it stays so, a pull "
-            "whose cancels are late may get no page of its own",
+            "may get no page of its own, one whose cancels are late included",
             scope=self._account,
         )
         hour = now.strftime("%Y%m%dT%HZ")
@@ -667,6 +728,35 @@ def _version_part(version: tuple[str, datetime]) -> str:
     return hashlib.sha256(f"{tag}|{at.isoformat()}".encode()).hexdigest()[:16]
 
 
+def _shown(pull: SwitchPullEntry | SwitchPullNamedEntry, account: str, seq: int) -> str:
+    """Which pull an alarm's reason speaks of: the account, its name, its entry and its version."""
+    name = f" under the name {pull.name}" if isinstance(pull, SwitchPullNamedEntry) else ""
+    return (
+        f"the kill switch of {account} was pulled{name} in entry {seq}, the version {pull.switch} "
+        f"stored {pull.pulled_at:%Y-%m-%dT%H:%M:%S}Z"
+    )
+
+
+def _pulled(
+    account: str,
+    seq: int,
+    pull: SwitchPullEntry | SwitchPullNamedEntry,
+    done: int,
+    view: View,
+) -> str:
+    """The reason of a pull whose cancels are done, with how many orders they ended.
+
+    It goes to the `MONITORING` line of the host's journal, and the page carries none of it.
+    """
+    ended = cancelled_by(view, pull.switch, pull.pulled_at)
+    return (
+        f"{_shown(pull, account, seq)}, and entry {done} says execution's cancels for it are "
+        f"done. Orders the journal holds that it cancelled: {ended.orders}. Orders at the broker "
+        f"that its cancels by the broker's id alone settled, stamped or not: {ended.rows}. No new "
+        "order goes out until the switch is cleared"
+    )
+
+
 def _late(
     account: str,
     seq: int,
@@ -679,7 +769,6 @@ def _late(
 
     It goes to the `MONITORING` line of the host's journal, and the page carries none of it.
     """
-    name = f" under the name {pull.name}" if isinstance(pull, SwitchPullNamedEntry) else ""
     since = (
         f"counted from the run's start at {counted:%Y-%m-%dT%H:%M:%S}Z, since it came before it"
         if counted > pull.pulled_at
@@ -690,9 +779,8 @@ def _late(
         for o in view.live.values()
     )
     return (
-        f"the kill switch of {account} was pulled{name} in entry {seq}, the version {pull.switch} "
-        f"stored {pull.pulled_at:%Y-%m-%dT%H:%M:%S}Z, and no entry says execution's cancels for "
-        f"it are done by its deadline, {deadline:%Y-%m-%dT%H:%M:%S}Z, {since}. The journal "
+        f"{_shown(pull, account, seq)}, and no entry says execution's cancels for it are done by "
+        f"its deadline, {deadline:%Y-%m-%dT%H:%M:%S}Z, {since}. The journal "
         f"holds these orders open: {held or 'none'}. Execution may still be cancelling or may "
         "have stopped, so cancel each order still open in the account at the broker's own site, "
         "and leave the switch pulled"

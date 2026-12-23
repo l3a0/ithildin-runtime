@@ -66,6 +66,7 @@ from ithildinruntime.core import (
     page_claim_key,
     page_sent_key,
     result_key,
+    run_halt_key,
     run_stop_key,
     sha256_of,
 )
@@ -1854,6 +1855,62 @@ def test_a_stale_supervisor_heartbeat_pages_once_for_its_newest_beat(world: Worl
     assert alarm.row == SUPERVISOR_STALE.row and "supervisor@boot" in alarm.reason
 
 
+def test_a_fresh_supervisor_heartbeat_after_a_stale_one_pages_nothing_more(world: World) -> None:
+    # A supervisor that hung and beats again on its own leaves the one page it raised. Going
+    # quiet again is a new silence, named by its own newest beat, so it pages once of its own.
+    made, _ = watch(world)
+    beat(world, FIRST)
+    assert made.tick() == []
+    world.timer.move(61)
+    assert made.tick() == [Paged.SENT]
+    for _ in range(6):
+        world.timer.move(10)
+        beat(world, world.timer.now())
+        assert made.tick() == []
+    assert len(world.channel.alarms) == 1
+    world.timer.move(61)
+    assert made.tick() == [Paged.SENT]
+    assert len(world.channel.alarms) == 2
+
+
+def test_a_beat_caught_half_stored_by_a_freeze_pages_once_more_when_it_lands(
+    world: World,
+) -> None:
+    from ithildinruntime.core.keys import utc_time_part
+
+    # The runbook's drill tells this second page by its folder, which names the freeze's time.
+    made, _ = watch(world)
+    beat(world, FIRST)
+    assert made.tick() == []
+    world.timer.move(1)
+    caught = world.timer.now()
+    world.timer.move(60)
+    assert made.tick() == [Paged.SENT]
+    world.timer.move(60)
+    beat(world, caught)
+    assert made.tick() == [Paged.SENT]
+    names = {key.split("/")[-2] for key in world.store.list("", "") if key.endswith("claim.json")}
+    assert names == {f"supervisor-stale-{utc_time_part(at)}" for at in (FIRST, caught)}
+
+
+def test_a_supervisor_quiet_past_the_watchs_window_pages_once_more(world: World) -> None:
+    # The watch lists 5 minutes of heartbeats, so the last one leaves its list and the page is
+    # claimed again under no heartbeat's name. The runbook's drill unfreezes before then.
+    made, _ = watch(world)
+    beat(world, FIRST)
+    assert made.tick() == []
+    world.timer.move(61)
+    assert made.tick() == [Paged.SENT]
+    world.timer.move(238)
+    assert made.tick() == [Paged.QUIET]
+    world.timer.move(2)
+    assert made.tick() == [Paged.SENT]
+    world.timer.move(600)
+    assert made.tick() == [Paged.QUIET]
+    names = [key.split("/")[-2] for key in world.store.list("", "") if key.endswith("claim.json")]
+    assert "supervisor-stale-none" in names and len(world.channel.alarms) == 2
+
+
 def test_a_stale_supervisor_reason_says_what_to_run_for_a_hung_unit_and_a_stopped_one(
     world: World,
 ) -> None:
@@ -1922,12 +1979,16 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
         "pulls the kill switch under `supervisor-stale`, and wherever the owner cannot "
         "reach the VM, the pull is `ithildin switch pull --account <account> --name "
         'supervisor-stale --reason "no supervisor heartbeat is fresh, ends once ithildin '
-        'status shows one"`, which the operator may run too, as [Which duty each '
+        'status shows one, the cancels of this pull are done and no send still runs"`, '
+        "which the operator may run too, as [Which duty each "
         "credential holds](#which-duty-each-credential-holds) says. It stops every new "
         "order while nothing may be watching the run. Clear it, as [Resume "
         "trading](#resume-trading) says, once `ithildin status --account <account>` shows"
-        " a fresh `supervisor's last heartbeat`. Where the supervisor stays down for the "
-        "rest of the session, that is after the next morning's start, so read it then. "
+        " a fresh `supervisor's last heartbeat`, execution's cancels for the pull are done, "
+        "and the send of each decision already due has ended. The second rule of [Every kill "
+        "switch pull in these steps](#every-kill-switch-pull-in-these-steps) says how to tell "
+        "the last two. Where the supervisor stays down for the rest of the session, a fresh "
+        "heartbeat comes only after the next morning's start, so read it then. "
         "The page is no sign of recovery, because once no heartbeat is left in its window"
         " it pages only once in the run. 1. **Read its unit and this run of its "
         "journal,** on the VM. The second command reads only the unit's current run, so a"
@@ -2003,7 +2064,10 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
     assert "\n      - One that ended with 2, 4, 5 or 6" in section
 
 
-def test_no_supervisor_heartbeat_pages_once_and_none_after_the_runs_stop(world: World) -> None:
+@pytest.mark.parametrize("ended", [run_stop_key, run_halt_key])
+def test_no_supervisor_heartbeat_pages_once_and_none_after_the_runs_stop(
+    world: World, ended: Callable[[str, str], str]
+) -> None:
     made, _ = watch(world)
     made.tick()
     world.timer.move(61)
@@ -2011,7 +2075,7 @@ def test_no_supervisor_heartbeat_pages_once_and_none_after_the_runs_stop(world: 
     world.timer.move(60)
     assert made.tick() == [Paged.QUIET]
     data = b"{}"
-    world.store.create(run_stop_key(DEPLOYMENT, RUN), data, sha256_of(data))
+    world.store.create(ended(DEPLOYMENT, RUN), data, sha256_of(data))
     other, _ = watch(world)
     other.tick()
     world.timer.move(120)

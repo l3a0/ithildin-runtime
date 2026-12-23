@@ -75,9 +75,16 @@ Alpaca's order documentation says market-on-close orders "submitted after 3:50pm
 
 One simulator fills by order type in backtest and shadow, a market order at the decision quote as [#16](https://github.com/l3a0/ithildin-runtime/issues/16) says.
 
-Alpaca's paper account accepts market-on-close orders. Two sources describe how it fills them.
+Alpaca's paper account accepts market-on-close orders, and on a full day it keeps one working until just before the close. Two paper orders show it, each a different part.
+
+1. **Paper does not fill the order when it arrives.** [The order of 2026-12-18](https://github.com/l3a0/ithildin-runtime/issues/513#issuecomment-7853488323), which the contract suite sent to measure a cancel, was still working about six and a half minutes later, when its cancel at close−13 landed with nothing filled.
+2. **Paper fills the order just before the close.** [The last fill of 2026-12-17](https://github.com/l3a0/ithildin-runtime/issues/513#issuecomment-7917116813) came at 20:59:55 UTC, 5 seconds before the close. That record does not name its order. The order is inferred to be the market-on-close order that the drill strategy, `drill_rest`, sent at close−20, because the strategy sends market orders at every earlier decision and paper filled [the two market orders measured that day](https://github.com/l3a0/ithildin-runtime/issues/513#issuecomment-7815544530) within about a second of accepting them.
+
+No order has shown yet when paper fills one on a half day.
+
+Two sources describe how paper prices the fill.
 
 1. Its [paper trading page](https://docs.alpaca.markets/docs/paper-trading) says it fills "based on the real-time quotes" and gives "partial fills for a random size 10% of the time".
-2. [Alpaca staff on its forum](https://forum.alpaca.markets/t/opening-and-closing-market-prices-in-paper-trading/11664) say paper does not tell a market-on-close order from a market order.
+2. [Alpaca staff on its forum](https://forum.alpaca.markets/t/opening-and-closing-market-prices-in-paper-trading/11664) say paper fills every market order at the current quote and does not tell a market-on-close order from one. The two orders above show that it does tell them apart in when they fill.
 
 So paper fills measure the quote near the close rather than the closing auction's price, and the random partial fills exercise the path that keeps a pair whole.
