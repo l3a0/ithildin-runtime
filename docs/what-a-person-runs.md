@@ -2827,7 +2827,7 @@ Paper's Startup check drill writes the pin a new VM checks before it goes into s
 Every case has three things in common.
 
 1. The new VM pages that the machine changed, and that page is no part of the drill.
-2. Any page the drill was waiting for from the old VM may never come, so its silence shows nothing. Record a run as failed only where the fault was the platform's, or where the drill halted a decision and could not finish, and otherwise leave it unrecorded and run it again.
+2. Any page the drill was waiting for from the old VM may never come, so its silence shows nothing. Where the drill halted a decision, record it as [Record a drill](#record-a-drill) says. Otherwise record a run as failed only where the fault was the platform's, and leave any other run unrecorded and run it again.
 3. A drill whose record must name the VM it ran on still checks that, as the three steps above say for drills 7, 8, 9 and 10, so a replacement during one of those means running it again on a later date.
 
 [Open a session on shadow's VM](#open-a-session-on-shadows-vm) finds the VM now in service. Paper's drills follow the same rows with paper's names.
