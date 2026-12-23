@@ -1300,15 +1300,21 @@ def the_stop_leaves_nothing_and_the_next_morning_starts_again(push: PushServer) 
     if others:
         raise CheckFailed(f"the stop paged: {others}")
     # A morning whose pin step fails starts nothing on a VM that keeps the last run's layer.
-    # The stop and the start, which its page names, then start the run.
+    # That start clears the failures of alpha@1, which reached its cap, and cost@2, which
+    # stayed down. The stop and the start, which its page names, then start the run.
     if state_of("ithildin-supervisor.service", "LoadState") != "loaded":
         raise CheckFailed("the stop left no supervisor unit from the last run's layer")
     refused = "[Service]\nExecStartPre=/bin/false\n"
-    _pin_drill(refused, push, ["failed", "inactive"], reset=False)
+    got = _pin_drill(refused, push, ["failed", "inactive"], reset=False)
+    # The supervisor's page of the stop just before may still be on its way.
+    paged = [p["title"] for p in got if "ithildin-supervisor" not in p["title"]]
+    if paged != ["ithildin ci: ithildin-pin.service failed and stays down"]:
+        raise CheckFailed(f"a morning whose pin step failed paged {got}")
+    if any(active(u) for u in UNITS) or containers():
+        raise CheckFailed(f"a morning whose pin step failed started something: {containers()}")
     sh("systemctl", "start", "ithildin-stop.service")
     sh("systemctl", "start", "ithildin-start.service")
     wait("the supervisor's new release file", lambda: (RUN / "release" / "release").exists(), 120)
-    # alpha@1 reached its cap and cost@2 stayed down, and the morning clears both.
     wait("every unit to run again", lambda: all(active(u) for u in UNITS), 180)
     say(
         "11. the stop left nothing running, a morning whose pin step failed started nothing, "

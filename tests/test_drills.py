@@ -916,15 +916,66 @@ def test_the_startup_drill_checks_what_could_leave_paper_down_before_it_writes_t
     section = _startup_drill()
     first = section.split("#### The release's own digest\n", 1)[0]
     listed = re.findall(r"^(\d)\. \*\*", first, re.M)
-    assert "Before the drill, check five things." in first and listed == list("12345")
-    # `ithildin status` prints these words where every restart switch reads on.
-    assert "`restart switches all on (9)`" in first
+    assert "Before the drill, check four things." in first and listed == list("1234")
     assert "aws login --profile ithildin-owner" in first
     # The runs that could move the pin or replace the VM are read before the pin is written.
     write = section.index("0000000000000000\"}' | aws s3 cp")
-    for workflow in ("promote.yml", "infra.yml"):
-        assert section.index(f"gh run list --workflow {workflow}") < write
-        assert (DOCS.parent / ".github" / "workflows" / workflow).is_file()
+    # A pull request's `Infra` run touches no VM, and enough of them push main's off the list.
+    for workflow in ("promote.yml", "infra.yml --branch main"):
+        read = f"gh run list --workflow {workflow} --repo l3a0/ithildin-runtime --limit 5"
+        assert section.index(f"   {read} --json status,createdAt\n") < write
+        assert (DOCS.parent / ".github" / "workflows" / workflow.split()[0]).is_file()
+    # A pin written after the run's start at 09:00 would show nothing, so the last time to
+    # write it comes first, with a clear whose reason is true of a drill that never ran.
+    assert section.index("not written by 08:58, whatever the cause, write no pin that day") < write
+    assert section.index('--reason "startup-check drill: not run') < write
+    assert "Expect every `Infra` run on `main` listed to show `completed` too" in section
+    # An undo that does not come up keeps the switch pulled.
+    assert "Where it has not after 5 minutes, leave the switch pulled" in section
+
+
+def test_the_startup_drill_reads_the_restart_switches_in_the_session() -> None:
+    # `ithildin status` reads the switches from the supervisor's newest heartbeat of the last
+    # day, so before 09:00 it shows the last session's, or none on a Monday.
+    from datetime import timedelta
+
+    from ithildinruntime.runtime.ithildin import reads
+    from ithildinruntime.runtime.restart_switches import COMPONENTS
+
+    digest, second = _startup_drill().split("#### A check other than the digest", 1)
+    assert reads._WINDOW == timedelta(days=1)
+    words = f"`restart switches all on ({len(COMPONENTS)})` from a heartbeat of this session"
+    assert words in second and "restart switches" not in digest
+    assert second.index(words) < second.index("**Kill each execution container")
+
+
+def test_the_startup_drill_expects_a_refused_new_vm_to_wait_out_of_service(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A new VM's launch hook refuses the 64 zeros and completes nothing, so the VM waits out
+    # of service for the hook's hour while the old one serves.
+    from types import SimpleNamespace
+
+    from tests.test_provision import MACHINE, Commands, Fake, aws, provision
+
+    fake, commands = Fake(), Commands()
+    fake.objects["release/pin.json"] = (
+        200,
+        json.dumps({"digest": "sha256:" + "0" * 64}).encode(),
+    )
+    client = aws(fake)
+    completed: list[object] = []
+    monkeypatch.setattr(client, "complete_hook", lambda *a, **k: completed.append((a, k)))
+    monkeypatch.setattr(provision, "read_machine", lambda: MACHINE)
+    monkeypatch.setattr(
+        provision, "metadata", lambda opener: (SimpleNamespace(region="r", instance="i"), None)
+    )
+    monkeypatch.setattr(provision, "Aws", lambda *a, **k: client)
+    assert provision.main(["hook"], runner=commands) == 1
+    assert completed == []
+    vm = (DOCS.parent / "infra" / "modules" / "vm" / "vm.tf").read_text()
+    assert re.search(r"hook_timeout\s*=\s*3600\b", vm)
+    assert "waits out of service for up to an hour" in _startup_drill()
 
 
 _STUBS = {
