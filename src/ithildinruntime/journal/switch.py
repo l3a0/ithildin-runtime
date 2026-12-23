@@ -42,7 +42,8 @@ doubt falls, by the error that costs it less.
 version's, or one of a version stored strictly later, since execution journals
 `switch_done` only on a broker read made after it read the version it names.
 The `ithildin` tool reads it at a pull's deadline, and monitoring's watch pages
-where it finds none by then.
+where it finds none by then, and once it finds one of its own run. That second
+page's reason counts what the pull cancelled, which `cancelled_by` works out.
 """
 
 from __future__ import annotations
@@ -50,8 +51,9 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from datetime import datetime
 from types import MappingProxyType
+from typing import NamedTuple
 
-from ithildinruntime.core import UNNAMED
+from ithildinruntime.core import SWITCH_STAGE, UNNAMED, OrderState, pull_part
 
 from .book import View
 from .entries import (
@@ -62,7 +64,22 @@ from .entries import (
     SwitchPullNamedEntry,
 )
 
-__all__ = ["cancels_done", "standing_pulls"]
+__all__ = ["CancelledBy", "cancelled_by", "cancels_done", "done_read_at", "standing_pulls"]
+
+
+class CancelledBy(NamedTuple):
+    """What a pull's cancels ended.
+
+    - `orders` counts the orders the journal ends `Cancelled` that the pull
+      sent a cancel by client order id.
+    - `rows` counts the broker's rows a cancel by the broker's id alone
+      settled, which is how the pass reaches an order without the platform's
+      stamp. A row settles once the broker's copy shows the order ended, by the
+      cancel or by a fill that beat it.
+    """
+
+    orders: int
+    rows: int
 
 
 def cancels_done(view: View, tag: str, stored_at: datetime) -> int | None:
@@ -80,6 +97,47 @@ def cancels_done(view: View, tag: str, stored_at: datetime) -> int | None:
         return own
     later = [seq for (_, at), seq in view.switched.items() if at > stored_at]
     return min(later) if later else None
+
+
+def done_read_at(view: View, done: int) -> datetime:
+    """When the newest broker read before the `switch_done` of number `done` was made.
+
+    Execution journals a `switch_done` only on a read, so one always stands before it. It
+    is that read, or one another stage made since, so it is never older than the read the
+    entry rests on, and it tells which run the entry belongs to.
+    """
+    return view.reads[max(seq for seq in view.reads if seq < done)].at
+
+
+def cancelled_by(view: View, tag: str, stored_at: datetime) -> CancelledBy:
+    """What the cancels of the pull of version `tag` at `stored_at` ended.
+
+    A cancel is the pull's where its cause is a `read` in the folder
+    `core.pull_part` names for the pull, as `execution/switch.py` counts it.
+    A pass serves the switch's newest version, so the version whose
+    `switch_done` covers the pull counts too. A cancel sent while no read of
+    the pull stood names no such read, so it is left out.
+    """
+    done = cancels_done(view, tag, stored_at)
+    versions = {(tag, stored_at)} | {v for v, seq in view.switched.items() if seq == done}
+    folders = tuple(f"/{pull_part(*version)}" for version in versions)
+    reads = {
+        seq
+        for seq, read in view.reads.items()
+        if read.stage == SWITCH_STAGE and read.ref.key.rpartition("/")[0].endswith(folders)
+    }
+    cancels = {seq for seq, cause in view.causes.items() if cause in reads}
+    orders = sum(
+        order.state is OrderState.CANCELLED and any(e.seq in cancels for e in order.entries)
+        for order in view.orders.values()
+    )
+    settled = view.rows_settled
+    rows = {
+        row.entry.broker_order_id
+        for seq, row in view.row_cancels.items()
+        if seq in settled and row.entry.read in reads
+    }
+    return CancelledBy(orders, len(rows))
 
 
 def standing_pulls(
