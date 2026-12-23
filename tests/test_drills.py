@@ -1255,7 +1255,9 @@ def test_the_restart_switch_drill_expects_the_two_pages_of_a_refused_restart(
     hosts = DOCS.parent / "host" / "paper" / "systemd"
     for name in ("ithildin-forwarder.service", "ithildin-alpha@.service"):
         assert "\nRestartSec=15s\n" in (hosts / name).read_text()
-    assert "about 15 seconds later" in _case("The forwarder's case")
+    forwarder = _case("The forwarder's case")
+    assert re.search(r"\b15 seconds\b", forwarder)
+    assert f"`ExecMainStatus={RESTART_REFUSED}`" in forwarder
 
 
 def test_the_restart_switch_drill_expects_no_halt_of_the_forwarder_and_one_of_alpha(
@@ -1263,9 +1265,10 @@ def test_the_restart_switch_drill_expects_no_halt_of_the_forwarder_and_one_of_al
 ) -> None:
     # The host's handler, driven on the state each refused restart leaves, stores nothing for
     # the forwarder, and the run's halt and the cap's record once neither alpha runs.
+    from ithildinruntime.core.keys import run_cap_key, run_halt_key
     from ithildinruntime.core.runs import CapReached
     from ithildinruntime.runtime.units import RESTART_REFUSED
-    from tests.test_restart_cap import KEPT, Host, Systemd
+    from tests.test_restart_cap import KEPT, RUN, Host, Systemd
 
     refused = KEPT.replace("NRestarts=0", "NRestarts=1").format(n=RESTART_REFUSED)
     for name in ("forwarder", "alpha"):
@@ -1274,7 +1277,7 @@ def test_the_restart_switch_drill_expects_no_halt_of_the_forwarder_and_one_of_al
     unit = "ithildin-forwarder.service"
     assert files.check(unit, Systemd({unit: refused})) == 0
     assert files.pages == [] and not files.store.exists()
-    assert "Expect the unit down and nothing halted." in _case("The forwarder's case")
+    assert "The second prints nothing." in _case("The forwarder's case")
 
     files = Host(tmp_path / "alpha")
     pair = ("ithildin-alpha@1.service", "ithildin-alpha@2.service")
@@ -1288,6 +1291,12 @@ def test_the_restart_switch_drill_expects_no_halt_of_the_forwarder_and_one_of_al
     assert f"`{record.parent.name}/{record.name}`" in steps
     assert decode(record.read_bytes(), CapReached).last_exit.endswith(f"status {RESTART_REFUSED}")
     assert f"ends `status {RESTART_REFUSED}`" in steps
+    # The listing and the read name the keys the handler wrote, in paper's bucket.
+    for key in (run_halt_key("paper", RUN), run_cap_key("paper", RUN, "alpha")):
+        assert key.startswith(f"runs/paper/{RUN}/")
+    run = "s3://ithildin-runtime-paper/runs/paper/<YYYY-MM-DD>/"
+    assert f"--recursive {run} | grep -E 'halt\\.json|caps/'" in steps
+    assert f"{run}caps/alpha.json - | jq -r .last_exit" in steps
 
 
 def test_the_restart_switch_drill_pulls_on_each_page_that_lets_trading_go_on(
@@ -1317,10 +1326,16 @@ def test_the_restart_switch_drill_pulls_on_each_page_that_lets_trading_go_on(
         ((title, body),) = files.pages
         assert title.endswith(words) and "ithildin switch pull" in body, title
         assert words in fails, words
-    assert "ithildin switch pull --account paper1 --name restart-switch-drill" in fails
+    # A listing that shows no halt pulls too, and an entry of its own keeps execution's apart.
+    assert "shows no `halt.json` 3 minutes after the kill" in fails
+    for command in ("pull", "clear"):
+        assert f"ithildin switch {command} --account paper1 --name restart-switch-halt" in fails
+    assert "restart-switch-drill" not in fails
+    assert "the pull's cancels are done" in fails
 
 
 def test_the_restart_switch_drill_expects_the_halt_a_switched_off_restart_writes() -> None:
+    from ithildinruntime.core.keys import execution_start_key
     from ithildinruntime.core.runs import ExecutionStart
     from ithildinruntime.runtime.alarms import EXECUTION_HALTED
     from ithildinruntime.runtime.restarts import HALTED_ENTRY
@@ -1340,6 +1355,9 @@ def test_the_restart_switch_drill_expects_the_halt_a_switched_off_restart_writes
     fields = re.findall(r"\\\(\.([a-z_]+)\)", read.group(1))
     assert fields == ["started_at", "serving_at", "count", "halted"]
     assert set(fields) <= set(ExecutionStart.__dataclass_fields__)
+    key = execution_start_key("paper", "2026-11-03", "ithildin-execution-1", NOW)
+    folder = key.rsplit("/", 1)[0].replace("2026-11-03", "<YYYY-MM-DD>")
+    assert f"s3://ithildin-runtime-paper/{folder[: -len('1/starts')]}$i/starts/" in steps
     assert f"a start within {EXECUTION_MAX_DELAY} seconds of the kill" in steps
     assert f"`ithildin paper: {EXECUTION_HALTED.cause}`" in steps
     assert f"a pull named `{HALTED_ENTRY}`" in steps
@@ -1370,6 +1388,12 @@ def test_the_restart_switch_drill_flips_each_switch_off_and_on_in_its_own_case()
         )
         kill, back = steps.index("docker kill --signal KILL"), steps.index("systemctl reset-failed")
         assert off < kill < on < back, component
+        # Each unit the case killed is started again after its count is cleared.
+        for name in re.findall(r"ithildin-\S+", steps[kill:].splitlines()[0]):
+            unit = re.sub(r"-([12])$", r"@\1", name)
+            assert re.search(rf"systemctl reset-failed [^&\n]*{re.escape(unit)}(?![-\w])", steps)
+            again = rf"systemctl (?:re)?start [^\n]*{re.escape(unit)}(?![-\w])"
+            assert re.search(again, steps[back:]), unit
         assert line(component) in steps, component
     assert f"`ithildin paper: {RESTART_SWITCH.cause}`" in _case("The forwarder's case")
 
@@ -1380,7 +1404,6 @@ def test_the_restart_switch_drill_halts_the_run_only_once_no_decision_is_left() 
     titles = ["The forwarder's case", "Execution's case", "The order path's case"]
     places = [section.index(f"\n#### {title}\n") for title in titles]
     assert places == sorted(places)
-    assert "The order path's case comes last because it halts the run" in section
     assert "wait until close−20's decision has stored its send result" in _case(titles[2])
     steps = _case(titles[1])
     sent = steps.index("execution/send/outcome.json")
@@ -1390,7 +1413,75 @@ def test_the_restart_switch_drill_halts_the_run_only_once_no_decision_is_left() 
     first = steps.index("sudo systemctl restart ithildin-execution@1")
     second = steps.index("sudo systemctl restart ithildin-execution@2")
     assert sent < kill < pull < clear < first < second
-    assert "shadow1" not in section
+    for shadows in ("shadow1", "--profile ithildin-shadow", "ithildin-runtime-shadow"):
+        assert shadows not in section, shadows
+
+
+@pytest.mark.parametrize(
+    ("case", "rule"),
+    [
+        # A clear before the cancels are done lets trading resume over an order left open.
+        ("Execution's case", "only once a pull's line has said that the cancels are done"),
+        ("Execution's case", "has passed, do not pull."),
+        ("Execution's case", "do not make that pull"),
+        ("Execution's case", "restart both instances before close+5"),
+        ("Execution's case", "No `sending` entry."),
+        ("Execution's case", "or where close−17 has passed, kill nothing"),
+        # A run's halt and a pull the last case left would hide this one's.
+        ("The order path's case", "the kill switch is not pulled"),
+        ("Where a merge replaces the VM during the restart switch's drill", "Turn it back on"),
+        ("Before the restart switch's drill", "a passing record of the `named-pulls` drill"),
+    ],
+)
+def test_the_restart_switch_drill_keeps_each_step_that_guards_an_order(
+    case: str, rule: str
+) -> None:
+    assert rule in _case(case)
+
+
+def test_the_restart_switch_drill_leaves_time_to_pull_twice_before_the_cutoff() -> None:
+    # Each pull waits CANCEL_LIMIT for its cancels, and a cancel past the cutoff may not land.
+    from ithildinruntime.core.runs import CANCEL_CUTOFF, CANCEL_LIMIT
+
+    by = re.search(r"Pull the kill switch at once, by close−(\d+)", _case("Execution's case"))
+    assert by
+    assert timedelta(minutes=int(by.group(1)) - CANCEL_CUTOFF) >= 2 * CANCEL_LIMIT
+
+
+def test_the_restart_switch_drill_finds_the_order_in_the_sends_own_outcome() -> None:
+    # A renamed field or key leaves the filter printing nothing, so the case would never run.
+    # The filter's path is walked through an outcome the codec wrote, since no test runs jq.
+    from ithildinruntime.core.keys import output_key, result_key
+    from ithildinruntime.core.records import BlobHeader, OrderState, SendOutcome, SentOrder
+    from ithildinruntime.core.storage import OutputFile, encode_output
+    from ithildinruntime.execution.send import OUTCOME_OUTPUT
+
+    steps = _case("Execution's case")
+    run, stage = NOW.date().isoformat(), "execution/send"
+    folder = output_key("paper", run, NOW, stage, OUTCOME_OUTPUT).split("/")
+    keys = (
+        output_key("paper", run, NOW, stage, OUTCOME_OUTPUT),
+        result_key("paper", run, NOW, stage),
+    )
+    outcome, result = (
+        "s3://ithildin-runtime-paper/"
+        + key.replace(run, "<YYYY-MM-DD>").replace(folder[3], "<decision>")
+        for key in keys
+    )
+    # The result is stored after the outcome, so it lists only once the send has ended.
+    assert steps.index(f"{result}\n") < steps.index(f"{outcome} - | jq -r '")
+    read = re.search(
+        r"jq -r '\.(\w+)\.(\w+)\[0\]\.(\w+)\[\] "
+        r'\| select\(\.(\w+) == "(\w+)"\) \| \.(\w+)',
+        steps,
+    )
+    assert read
+    body, entries, orders, state, value, name = read.groups()
+    header = BlobHeader(1, "paper", run, stage, "decision", NOW, {}, "r", {"drill_rest": "d" * 64})
+    sent = SendOutcome(NOW, (SentOrder("ith-1", OrderState.ACKNOWLEDGED),), (), ())
+    written = json.loads(encode_output(SendOutcome, OutputFile(header, (sent,), False)))
+    (order,) = written[body][entries][0][orders]
+    assert (order[state], order[name]) == (value, "ith-1")
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="inotify is Linux's")
@@ -1421,6 +1512,8 @@ def test_the_restart_switchs_rows_name_paper_and_the_steps(drill: str) -> None:
     assert "| On paper, " in row and f"as `{drill}`" in row
     assert "what-a-person-runs.md#drill-a-restart-switch-on-paper" in row
     assert f"--account paper1 --drill {drill} --session" in _restart_switch_drill()
+    if drill == "restart-switch-crash":
+        assert "for one component of each class" in row
     # No sort is built, so a halted start serves the kill switch and no other person's cancel.
     assert "every cancel but a plan's own" not in row
     turned_off = RUNBOOK.read_text().split("#### Turn a container's restarts off\n", 1)[1]
