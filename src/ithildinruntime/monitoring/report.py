@@ -455,8 +455,9 @@ class ReportStage:
             alarm = JOURNAL_MOVED(
                 f"journal {account} no longer reads as it was written, so the book may lack a "
                 f"fill or an order: {moved.why}. Pull the account's kill switch now with "
-                f"{pull_step(account, JOURNAL_MOVED_ENTRY)}, compare the account's positions and "
-                "orders with the broker's, and tell the owner. A start that folds an older entry "
+                f"{pull_step(account, JOURNAL_MOVED_ENTRY)} from a checkout of current main, "
+                "compare the account's positions and orders with the broker's, and tell the owner. "
+                "A start that folds an older entry "
                 "from its checkpoint does not halt on this",
                 scope=f"{account}:{moved.seq}",
             )

@@ -143,7 +143,8 @@ JOURNAL_MOVED = Kind(
     STATUS,
     Clears.OWNER,
     "The journal lost or changed an entry, so the book may lack a fill: pull at once with "
-    f"{pull_step('<account>', JOURNAL_MOVED_ENTRY)}, and tell the owner",
+    f"{pull_step('<account>', JOURNAL_MOVED_ENTRY)} from a checkout of current main, and tell the "
+    "owner",
 )
 CHECKPOINTS_BEHIND = Kind(
     "monitoring.checkpoints-behind",

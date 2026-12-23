@@ -682,7 +682,7 @@ A checkpoint is one blob that holds the stored bytes of 500 entries in a row, on
 
 One case halts the start, and it shows in step 4. An entry's own key holds nothing, so the start looks at each checkpoint past that entry. Where one's last entry is gone from its own key too, and the checkpoint passes every check on its own entries, the journal once held those entries and lost them. The book may then lack a fill. A read S3 does not answer there stops the start until the next try, because going on without it could go on past a loss. A journal that lost nothing never gets there, since a checkpoint is stored only after every entry it holds.
 
-A start also goes on past a lost entry whose number another entry has taken. It cannot tell a right checkpoint from a wrong one that passes every check, so it takes the checkpoint as bad and reads the journal's own entries. A start on this release halts before it can write that entry, so in practice it takes a rollback to a release that skips checkpoints. The compare of the book with the broker halts the account where the lost entry moved a position, an open order or cash, and the daily report pages the loss.
+A start also goes on past a lost entry whose number another entry has taken. It cannot tell a right checkpoint from a wrong one that passes every check, so it takes the checkpoint as bad and reads the journal's own entries. A start on this release halts before it can write that entry, so in practice it takes a rollback to a release that skips checkpoints, or a command run from a checkout of one. The compare of the book with the broker halts the account where the lost entry moved a position, an open order or cash, and the daily report pages the loss.
 
 A start that a failed read cuts off keeps what it has folded, and goes on with the next checkpoint when it is tried again. Once a view has reached the newest entry, later views read on from there and ask for no checkpoint. Three reads never use one: `Journal.read`, `Journal.survey`, which the daily report makes, and a view at an earlier entry.
 
@@ -705,9 +705,9 @@ The third row is how a lost newest entry shows once another entry sits at its nu
 
 1. A later loss right beside one already paged pages nothing, and neither does one a single entry past a changed entry, whose next entry no longer links to it.
 2. A loss is paged once more, under a later number, on a day S3 does not give the checkpoint that shows where it starts.
-3. Once a loss has been paged, a read S3 refuses past it, or a key past it that is no entry's, is not named on any page of the report's, because the figures halt on the loss first. That loss's page has already asked for a pull of the kill switch.
+3. Once a loss has been paged, a read S3 refuses past it may be named on no page, because a figure that halts on the loss does not reach it. That loss's page has already asked for a pull of the kill switch.
 
-A key in the journal's folder that is no entry's shows no loss, so the read goes on past it. It halts the report's figures that read past it, whose pages name it, and each start whose listing shows it. A start lists only what sorts past the last entry its checkpoints gave it. The read ends at a gap of more than 500 numbers, because it asks for each missing entry by itself.
+A key in the journal's folder that is no entry's shows no loss, so the read goes on past it. It halts the report's figures that read past it, whose pages name it, and each start whose listing shows it. A start lists only what sorts past the last entry its checkpoints cover, a bad one included. The read ends at a gap of more than 500 numbers, because it asks for each missing entry by itself.
 
 The report also pages each session while more than 2,500 entries sit in no checkpoint that holds exactly them, except on a backtest, whose supervisor writes none. Entries whose checkpoint S3 did not give that day count too, because a start may read them one by one as well. So do the entries of a checkpoint whose own entries the journal has since lost or changed.
 
