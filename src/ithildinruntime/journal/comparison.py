@@ -150,7 +150,7 @@ class Comparison:
                 held = [sha256_of(line) for line in data.split(b"\n")]
                 if held == run:
                     self.uncovered -= len(run)
-                elif self._passes(last, data):
+                elif self._journal.passes(last, data):
                     reached = CHECKPOINT
                     for n, digest in enumerate(held, first):
                         own = run[n - first] if n - first < len(run) else None
@@ -174,11 +174,3 @@ class Comparison:
             return self._journal.holds(seq)
         except StoreError:
             return True
-
-    def _passes(self, last: int, data: bytes) -> bool:
-        try:
-            self._journal.held_in(last, data, None)
-        except Exception:
-            # Bytes no reader can take are the checkpoint's fault, whatever they raise.
-            return False
-        return True

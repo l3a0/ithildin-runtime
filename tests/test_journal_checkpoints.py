@@ -255,7 +255,8 @@ def test_a_checkpoint_past_the_newest_entry_costs_less_than_one_run(
     assert held(Journal(noted, ACCOUNT).view()) == whole
     # The entries are asked for by number, one run at a time, until one is missing. So however
     # far past the end it sits, nothing past the run the journal ends in is asked for.
-    past = [k for k in noted.asked if "/checkpoints/" not in k and k > key(LONG)]
+    own = key(1000 * CHECKPOINT)  # the one read that tells a lost end from a bad checkpoint
+    past = [k for k in noted.asked if "/checkpoints/" not in k and key(LONG) < k != own]
     assert past and max(past) <= key(ENDS[-1] + CHECKPOINT)
 
 
@@ -292,9 +293,50 @@ def test_a_newest_entry_a_good_checkpoint_shows_is_gone_halts_the_start(count: i
     # A view short of it would plan on a book that may lack a fill, and the next entry recorded
     # would take the lost one's number and hide the loss.
     for _ in range(2):
-        with pytest.raises(Halt, match=f"entry {ENDS[1]} is gone, and the checkpoint that ends"):
+        first = ENDS[1] - count + 1
+        with pytest.raises(Halt, match=f"entry {first} is gone, and the checkpoint at entry"):
             journal.view()
     assert store.blobs == before
+
+
+@pytest.mark.parametrize("unread", [checkpoint_key(ACCOUNT, ENDS[1]), key(ENDS[1])])
+@pytest.mark.parametrize("failures", [1, 2, 3])
+def test_a_read_with_no_answer_never_lets_a_start_go_on_past_a_lost_entry(
+    unread: str, failures: int
+) -> None:
+    class Unanswered(Memory):
+        left = failures
+
+        def get(self, name: str) -> bytes:
+            if name == unread and self.left:
+                self.left -= 1
+                raise StoreUnavailable(name, "503 SlowDown")
+            return super().get(name)
+
+    whole_store = long_journal(ENDS[1])
+    lose(whole_store, ENDS[1])
+    journal = Journal(Unanswered(whole_store.blobs), ACCOUNT, WRITER)
+    # The first try keeps what it folded, so the next one starts inside the checkpoint.
+    for _ in range(failures):
+        with pytest.raises((Halt, StoreUnavailable)):
+            journal.view()
+    with pytest.raises(Halt, match=f"entry {ENDS[1]} is gone"):
+        journal.view()
+
+
+def test_a_later_checkpoint_shows_a_loss_that_starts_in_a_bad_ones_entries() -> None:
+    store = long_journal(ENDS[1])
+    lose(store, *range(ENDS[0] - 20, ENDS[1] + 1))
+    put(store, ENDS[0], b"{}")
+    with pytest.raises(Halt, match=f"entry {ENDS[0] - 20} is gone"):
+        Journal(store, ACCOUNT).view()
+
+
+def test_a_start_asks_for_no_checkpoint_twice_where_nothing_is_lost(store: Memory) -> None:
+    down = Failing(store, {})
+    Journal(down, ACCOUNT).view()
+    for end in ENDS:
+        assert down.asked.count(checkpoint_key(ACCOUNT, end)) == 1
 
 
 @pytest.mark.parametrize("fault", WRONG)
@@ -304,19 +346,21 @@ def test_a_bad_checkpoint_past_the_newest_entry_halts_no_start(fault: str) -> No
     lose(store, ENDS[1])
     put(store, ENDS[1], data)
     if "forged" in fault:
-        # Its entries pass every check and link on, so nothing tells it from a right one.
+        # Its entries pass every check, so nothing tells it from a right one.
         with pytest.raises(Halt, match="is gone"):
             Journal(store, ACCOUNT).view()
     else:
         assert Journal(store, ACCOUNT).view().through.seq == ENDS[1] - 1
 
 
-def test_a_checkpoint_past_the_newest_entry_that_links_to_another_halts_no_start() -> None:
+def test_a_checkpoint_past_the_newest_entry_that_links_to_another_halts_the_start() -> None:
     store = long_journal(ENDS[1])
     data = relinked(checkpoint_of(store, ENDS[1]))
     lose(store, ENDS[1])
     put(store, ENDS[1], data)
-    assert Journal(store, ACCOUNT).view().through.seq == ENDS[1] - 1
+    # The supervisor proved its link before it stored it, so the journal moved, as the report says.
+    with pytest.raises(Halt, match="is gone"):
+        Journal(store, ACCOUNT).view()
 
 
 # A store that fails partway

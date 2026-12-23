@@ -24,8 +24,8 @@ journal entry is hashed and checked` says how an entry is hashed. In short:
   entry from its own key. The entries stay the only authority: a checkpoint is
   used only once its entries pass every check above and its last one's hash is
   that of the entry at its own key. Any other reads as absent and halts nothing.
-  One that passes them all, whose last entry's own key holds nothing, is no bad
-  checkpoint but proof that the journal lost that entry, and it halts a start.
+  Where a start meets a missing entry, a checkpoint past it that passes its own
+  checks shows that the journal lost the entry, and that halts the start.
   08-crosscutting-concepts.md's `#### How a log is read from its start` holds
   the rules, and `comparison.py` the daily check of each checkpoint.
 
@@ -104,10 +104,6 @@ class Fault:
     halt: Halt
 
 
-class _EntryLost(Halt):
-    """A checkpoint that passes every check shows the journal held an entry that is gone."""
-
-
 class NumberTaken(Exception):
     """Another writer, or another call of this one, already holds this number.
 
@@ -143,7 +139,7 @@ class Journal:
     entry before, so a store that lost entries after this `Journal` checked
     them is not caught here, and neither is an older entry a checkpoint gave.
     The daily report's full read finds such a gap. A lost newest entry halts a
-    start where a checkpoint ends with it. Any other is left to the bucket's
+    start where a checkpoint holds it. Any other is left to the bucket's
     refusal of deletes, its Object Lock and its alarm on a delete, to the daily
     report where a checkpoint holds it, and to the head comparison that is
     #844's.
@@ -206,7 +202,7 @@ class Journal:
         A call with nothing new costs one listing. Until a call has once reached
         the newest entry, each folds from the checkpoints past what is folded
         first, so a start that a failed read cut off goes on from the next one.
-        It halts where a checkpoint shows the journal lost the entry it ends with.
+        It halts where a checkpoint shows the journal lost its newest entries.
 
         `through` gives the reading at an earlier entry, folded from the first
         with nothing past it checked or folded, which at a verdict's `book` is
@@ -335,6 +331,19 @@ class Journal:
             held.append((entry, link))
         return tuple(held)
 
+    def passes(self, last: int, data: bytes) -> bool:
+        """Whether the checkpoint `data` ending with entry `last` passes a reader's checks alone.
+
+        They leave out its first entry's link and its last one's own key. The
+        supervisor stores a checkpoint only where both agree, so where this
+        passes and the journal differs, it is the journal that moved.
+        """
+        try:
+            self.held_in(last, data, None)
+        except Halt:
+            return False
+        return True
+
     def write_checkpoints(self) -> list[int]:
         """Store each checkpoint the journal's entries fill and that is not there, and name them.
 
@@ -366,19 +375,16 @@ class Journal:
 
         Each run of entries whose checkpoint is missing or fails its check is
         read from the entries' own keys, and the next checkpoint is used after
-        it. Where an entry's own key holds nothing it stops there, because only
-        the listing the caller reads next tells a gap from the journal's end. A
-        checkpoint that proves its last entry is gone halts, because the fold
-        would lack what the journal held, and the next entry recorded would take
-        a lost one's number and hide the loss.
+        it. Where an entry's own key holds nothing it stops there, unless a
+        checkpoint shows the journal lost it, because only the listing the
+        caller reads next tells a gap from the journal's end.
         """
-        for last in self.checkpoints(found.through.seq):
+        ends = self.checkpoints(found.through.seq)
+        for last in ends:
             while (seq := found.through.seq) < last:
                 if seq == last - CHECKPOINT:
                     try:
                         held = self._proved(found.through, last, self.checkpoint(last))
-                    except _EntryLost:
-                        raise
                     except Exception:
                         # Whatever is wrong with a checkpoint, its entries' own keys still hold
                         # them, and nothing can remove it, so it may stop no start.
@@ -396,8 +402,25 @@ class Journal:
                         self._advance(JournalAck(entry.seq, digest))
                         found = self._keep(after(found, entry), digest)
                 except BlobMissing:
+                    self._check_not_lost(found.through.seq + 1, [end for end in ends if end >= run])
                     return found
         return found
+
+    def _check_not_lost(self, gone: int, ends: list[int]) -> None:
+        """Halt where a checkpoint past entry `gone`, whose own key holds nothing, shows its loss.
+
+        A fold short of it would lack what the journal held, and the next entry
+        recorded would take a lost one's number and hide the loss. A checkpoint
+        is stored only after each entry it holds, so a journal that lost nothing
+        never asks. A read the store does not answer raises, because a start
+        that went on without it could go on past a loss.
+        """
+        for last in ends:
+            if not self.holds(last) and self.passes(last, self.checkpoint(last)):
+                raise Halt(
+                    f"journal {self._account}: entry {gone} is gone, and the checkpoint at entry "
+                    f"{last}, whose entries pass every check, shows the journal went on past it"
+                )
 
     def _proved(
         self, on: JournalAck, last: int, data: bytes
@@ -409,13 +432,7 @@ class Journal:
         own key.
         """
         held = self.held_in(last, data, on.entry_hash)
-        try:
-            own = self._store.get(journal_entry_key(self._account, last))
-        except BlobMissing:
-            raise _EntryLost(
-                f"journal {self._account}: entry {last} is gone, and the checkpoint that ends "
-                f"with it, whose entries pass every check, shows the journal held it"
-            ) from None
+        own = self._store.get(journal_entry_key(self._account, last))
         if held[-1][1] != sha256_of(own):
             raise Halt(
                 f"journal {self._account}: the checkpoint at entry {last} ends with another "

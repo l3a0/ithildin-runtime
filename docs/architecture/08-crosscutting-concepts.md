@@ -680,7 +680,7 @@ A checkpoint is one blob that holds the stored bytes of 500 entries in a row, on
 4. Where the checkpoint is missing, cannot be read, is in a format this release does not know, or fails a check, it reads that checkpoint's 500 entries from their own keys. Then it goes on with the next checkpoint.
 5. After the last checkpoint it lists the entries past it, and reads each from its own key.
 
-One case halts the start rather than sending it to step 4. The checkpoint's entries pass every check and link on from what the start has folded, and its last entry's own key holds nothing. The journal held that entry and lost it, so the book may lack a fill.
+One case halts the start, and it shows in step 4. An entry's own key holds nothing, so the start looks at each checkpoint past that entry. Where one's last entry is gone from its own key too, and the checkpoint passes every check on its own entries, the journal once held those entries and lost them. The book may then lack a fill. A read S3 does not answer there stops the start until the next try, because going on without it could go on past a loss. A journal that lost nothing never gets there, since a checkpoint is stored only after every entry it holds.
 
 A start that a failed read cuts off keeps what it has folded, and goes on with the next checkpoint when it is tried again. Once a view has reached the newest entry, later views read on from there and ask for no checkpoint. Two reads never use one: `Journal.read`, which the daily report makes, and a view at an earlier entry.
 
