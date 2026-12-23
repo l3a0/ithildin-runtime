@@ -12,6 +12,8 @@ from __future__ import annotations
 import io
 import json
 import re
+import shutil
+import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -1265,9 +1267,8 @@ def test_the_stale_heartbeat_drill_names_the_page_and_the_keys_monitoring_writes
     assert "ends in a time no later than step 1's, to the second" in section
     assert "A second folder named `supervisor-stale-none` means" in section
     assert "Neither fails the drill, and the note names the folder. Any other second" in section
-    assert (
-        "A folder whose name ends in a time minutes before step 1's, or in `none`, is an" in section
-    )
+    assert "whose name ends in a time minutes before step 1's is an earlier page's" in section
+    assert "so is a `supervisor-stale-none` the listing dates before step 1's time" in section
     # The listing starts at the kill's second in the key's own form. A heartbeat made in that
     # second lists too, though it is from before the kill, so the command prints two keys.
     assert "--query 'Contents[:2].Key'" in section
@@ -1309,7 +1310,12 @@ def test_the_stale_heartbeat_drill_kills_only_where_the_hosts_handler_stores_no_
     section = _stale_drill()
     assert f"-p NRestarts` on the VM prints {cap - 1} or less, and nobody has started" in section
     # The switch is read as the unit's restart reads it, by the host's own command.
-    monkeypatch.setattr(host, "restart_switch", lambda name: "on" if name == unit else "off")
+    caps = tmp_path / "caps.toml"
+    caps.write_text(f'deployment = "ci"\nfolder = "{tmp_path / "store"}"\n')
+    (tmp_path / "store" / "restart").mkdir(parents=True)
+    (tmp_path / "store" / "restart" / "supervisor").write_text("on\n")
+    found = (caps, *host.restart_switch.__defaults__[1:])
+    monkeypatch.setattr(host.restart_switch, "__defaults__", found)
     capsys.readouterr()
     assert host.main(["restart-switch", unit]) == 0
     printed = capsys.readouterr().out.strip()
@@ -1354,10 +1360,44 @@ def test_the_stale_heartbeat_drill_judges_the_freeze_before_it_kills() -> None:
     # A supervisor nobody can bring back leaves nothing watching the run, so the switch is pulled.
     pull = "pull the kill switch under `supervisor-stale`"
     assert f"Where no session opens, {pull}" in section
+    assert "Clear each hold that reads `<YYYY-MM-DD> ended uncleanly`" in section
     assert "Until the close the pull also cancels the order close−20 sent." in section
+    assert "From close−10 it exits with code 4, which here asks for no second pull." in section
     assert f"No heartbeat newer than the kill shows within 2 minutes.** {pull.capitalize()}" in (
         section
     )
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="the runbook's read runs jq")
+def test_the_stale_heartbeat_drills_read_counts_a_pull_that_was_cleared(tmp_path: Path) -> None:
+    # Status shows no pull once it is cleared, so the drill counts the journal's own entries.
+    from ithildinruntime.journal.entries import SwitchClearNamedEntry, SwitchPullNamedEntry
+    from tests.test_ithildin_reads import NOW, base, run
+
+    (filtered,) = re.findall(
+        r"&&\n   jq -s --arg day \"\$\(date -u \+%F\)\" '([^']+)'", _stale_drill()
+    )
+    store, journal = base()
+
+    def read(day: str) -> subprocess.CompletedProcess[str]:
+        folder = tmp_path / str(len(list(tmp_path.iterdir())))
+        folder.mkdir()
+        for key, data in store.blobs.items():
+            if key.startswith("journal/shadow1/") and "checkpoints/" not in key:
+                (folder / key.rsplit("/", 1)[1]).write_bytes(data)
+        argv = ["jq", "-s", "--arg", "day", day, filtered, *map(str, folder.iterdir())]
+        return subprocess.run(argv, capture_output=True, text=True)
+
+    day = f"{NOW:%Y-%m-%d}"
+    assert read(day).stdout == "0\n"
+    wrong = read("2020-01-01")
+    assert wrong.returncode != 0 and wrong.stdout == ""
+    pull = SwitchPullNamedEntry("e", NOW, "drill-a", "ab" * 16, True, "a drill", BY)
+    journal.record(journal.view(), pull, NOW)
+    clear = SwitchClearNamedEntry("e", NOW, "drill-a", "ab" * 16, "done", BY)
+    journal.record(journal.view(), clear, NOW)
+    assert any(line.endswith("kill switch: not pulled") for line in run(store, "status")[1])
+    assert read(day).stdout == "2\n"
 
 
 def test_the_stale_heartbeat_drill_runs_before_the_restart_caps_and_after_the_last_decision() -> (
@@ -1373,8 +1413,9 @@ def test_the_stale_heartbeat_drill_runs_before_the_restart_caps_and_after_the_la
     assert (
         "**No decision is left to send, and no order is in doubt or cancel unsettled,**" in section
     )
-    assert "prints `kill switch: not pulled`, and nobody has pulled the switch since" in section
-    # What `status` prints for a send that settled and for one whose result is a halt.
+    assert "prints `kill switch: not pulled`, and the read below prints `0`" in section
+    # What `status` prints for a send that settled and for one whose result is a halt, which
+    # `test_send.py` shows a send that leaves an order in doubt stores.
     from ithildinruntime.core.keys import result_key
     from ithildinruntime.core.names import SEND_STAGE
     from tests.test_ithildin_reads import DECISION, base, record, result, run
