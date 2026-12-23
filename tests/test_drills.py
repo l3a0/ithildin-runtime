@@ -1235,7 +1235,7 @@ def test_the_restart_switch_drill_expects_the_two_pages_of_a_refused_restart(
     case: str, units: list[str]
 ) -> None:
     # The kill's own page says the unit restarts, and the refused restart's that it stays down.
-    from ithildinruntime.runtime.units import RESTART_REFUSED
+    from ithildinruntime.runtime.units import RESTART_REFUSED, release_files
     from tests.test_restart_cap import KEPT, host
 
     refused = dict(line.split("=", 1) for line in KEPT.format(n=RESTART_REFUSED).split())
@@ -1254,9 +1254,9 @@ def test_the_restart_switch_drill_expects_the_two_pages_of_a_refused_restart(
         container = host.container_of(unit)
         assert re.search(rf"docker kill --signal KILL [^\n]*{container}\b", steps), container
     # The refused restart follows the kill by the unit's own delay.
-    hosts = DOCS.parent / "host" / "paper" / "systemd"
+    files = release_files()
     for name in ("ithildin-forwarder.service", "ithildin-alpha@.service"):
-        assert "\nRestartSec=15s\n" in (hosts / name).read_text()
+        assert "\nRestartSec=15s\n" in files[f"systemd/{name}"]
     forwarder = _case("The forwarder's case")
     assert re.search(r"\b15 seconds\b", forwarder)
     assert f"`ExecMainStatus={RESTART_REFUSED}`" in forwarder
@@ -1439,7 +1439,7 @@ def test_the_restart_switch_drill_halts_the_run_only_once_no_decision_is_left() 
         ("Where the order path's case fails", "errors twice and the cap's page has not come"),
         (
             "Where a merge replaces the VM during the restart switch's drill",
-            "Where it shows none, pull the kill switch with the command under",
+            "Otherwise pull the kill switch with the command under",
         ),
         (
             "Where a merge replaces the VM during the restart switch's drill",
@@ -1450,6 +1450,8 @@ def test_the_restart_switch_drill_halts_the_run_only_once_no_decision_is_left() 
             "Where step 2 has not run, pull nothing",
         ),
         ("Where the order path's case fails", "says when to pull again"),
+        ("Execution's case", "execution's case; ends once its cancels are done"),
+        ("Execution's case", "Then pull once more with the same command"),
         # The down instance's morning start reads `0 null` too, so only its time tells them apart.
         ("Execution's case", "shows a start newer than the time the command printed"),
         # A pull an earlier case left has its own cause, which this case would run over.
@@ -1476,7 +1478,9 @@ def test_the_restart_switch_drill_leaves_time_to_pull_twice_before_the_cutoff() 
     # The kill comes after close−20's decision and early enough to see both starts and pull.
     kill = re.search(r"or where close−(\d+) has passed, kill nothing", steps)
     assert kill and 20 > int(kill.group(1)) >= latest + 2
-    assert f"From close−{CANCEL_CUTOFF} on it always" in _case("Where the order path's case fails")
+    assert f"From close−{CANCEL_CUTOFF} on it ends on exit code 4" in _case(
+        "Where the order path's case fails"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1494,12 +1498,28 @@ def test_the_restart_switch_drill_clears_a_failures_pull_on_a_reason_and_its_can
     pull = re.search(rf"switch pull --account paper1 --name {name} --reason \"([^\"]+)\"", steps)
     assert pull and "ends once the owner has read why and its cancels are done" in pull.group(1)
     assert f"switch clear --account paper1 --name {name} --reason" in steps
-    assert "clears the pull once two things hold" in steps and "cancels are done" in steps
+    # The reason above says "its cancels", so this reads the sentence beside the clear.
+    assert "clears the pull once two things hold" in steps
+    assert "and the pull's cancels are done" in steps
 
 
 def test_the_restart_switch_drill_ends_with_every_switch_on() -> None:
     last = _case("Record the restart switch's drill and clear its hold")
     assert last.index("`restart switches all on (9)`") < last.index("ithildin drill record")
+    assert "Where a switch is still off, turn it on again." in last
+    assert "`kill switch: not pulled`" in last
+
+
+def test_the_restart_switch_drill_restarts_the_instance_that_is_down_first() -> None:
+    # The other instance alone serves the kill switch, so it waits for a start newer than the time.
+    steps = _case("Execution's case")
+    for instance in (1, 2):
+        unit = f"ithildin-execution@{instance}"
+        assert (
+            f"date -u +%H:%M:%S; sudo systemctl reset-failed {unit} && "
+            f"sudo systemctl restart {unit}"
+        ) in steps
+    assert "Where that is `ithildin-execution-2`, swap `1` and `2` in the two restart" in steps
 
 
 def test_the_restart_switch_drill_finds_the_order_in_the_sends_own_outcome() -> None:

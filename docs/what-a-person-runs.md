@@ -3951,11 +3951,11 @@ The order path's case comes last because it halts the run, and the next session'
 
 Every step acts on paper alone. Check six things on the day.
 
-1. **The owner runs it, or a session the owner sends.** Opening a session on the VM and writing a restart switch take the owner's role. The clear by name in execution's case waits until the owner has read a passing record of the `named-pulls` drill, as that drill's row under [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) says.
+1. **The owner runs it, or a session the owner sends.** Opening a session on the VM and writing a restart switch take the owner's role. Each clear by name waits until the owner has read a passing record of the `named-pulls` drill, as that drill's row under [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) says.
 2. **No other drill acts on this session.** That includes the drills of the log shipper's alarms, [#762](https://github.com/l3a0/ithildin-runtime/issues/762), whose pages go through the forwarder.
 3. **`uv run --locked --extra ithildin ithildin status --account paper1` shows a clean run.** It prints `supervisor's last heartbeat: restart switches all on (9)`, `kill switch: not pulled`, `strategy drill_rest: on` and no halt of today's run.
 4. **The next session runs no step of the contract-suite command.** On a full day close−20's order sells the one share of GLD the strategy holds, so execution's case, which cancels it, leaves the share held overnight. [Send the first order with the drill strategy](#send-the-first-order-with-the-drill-strategy) starts no `buy` while any GLD is held.
-5. **The watchdog has killed no execution container in the last four days.** The host's watchdog kills a container that has written no heartbeat for 30 seconds, and execution's case needs both instances to come back. Expect the command below, which can take a few minutes, to print a `watching the heartbeat files` line for each start of the watchdog and no `killed` line. Where it prints a `killed` line, do not run execution's case until its cause is fixed. [#841](https://github.com/l3a0/ithildin-runtime/issues/841) tracks one such cause, a new process's slow read of the journal. Where it prints nothing, the log is missing, so do not run that case either.
+5. **The watchdog has killed no execution container in the last four days.** The host's watchdog kills a container that has written no heartbeat for 30 seconds, and execution's case needs both instances to come back. Expect the command below, which can take a few minutes, to print a `watching the heartbeat files` line for each session that started in those four days, today's included, and no `killed` line. Where it prints a `killed` line, do not run execution's case until its cause is fixed. [#841](https://github.com/l3a0/ithildin-runtime/issues/841) tracks one such cause, a new process's slow read of the journal. Where one of those sessions has no line, its log is missing, so do not run that case either.
 
    ```bash
    aws logs tail /ithildin/paper/host --profile ithildin-paper --region us-east-1 --since 4d --log-stream-name-prefix ithildin-watchdog --format short --filter-pattern '?"killed ithildin-execution" ?"watching the heartbeat files"'
@@ -3974,8 +3974,8 @@ A merge can replace paper's VM at any time, and nobody holds one for a drill. Th
 
 Then what to do depends on the case.
 
-- **The forwarder's or execution's.** Leave that case unrecorded and start it again from its first step on the new VM where its times still allow, or else in a later session.
-- **The order path's.** Where step 2 has not run, pull nothing and leave the case unrecorded. Otherwise take step 3's listing. Where it shows `halt.json` and every page of step 3 came, go on with step 4, and step 5 needs no start. Where it shows `halt.json` and a page is missing, leave the case unrecorded, and clear the holds at the next session all the same. Where it shows none, pull the kill switch with the command under [Where the order path's case fails](#where-the-order-paths-case-fails), clear it as that section says, and leave the case unrecorded.
+- **The forwarder's or execution's.** Leave that case unrecorded and start it again from its first step on the new VM where its times still allow, or else in a later session. Where execution's step 7 is done, go on with its step 8 instead.
+- **The order path's.** Where step 2 has not run, pull nothing and leave the case unrecorded. Otherwise take step 3's listing. Where it shows `halt.json` and every page of step 3 came, go on with step 4, and step 5 needs no start. Where it shows `halt.json` and a page is missing, leave the case unrecorded, and clear the holds at the next session all the same. Otherwise pull the kill switch with the command under [Where the order path's case fails](#where-the-order-paths-case-fails), clear it as that section says, and leave the case unrecorded.
 
 [When a merge replaces the VM during a drill](#when-a-merge-replaces-the-vm-during-a-drill) says what every drill has in common.
 
@@ -4055,14 +4055,14 @@ Nothing serves the kill switch from the kill until a new instance does, which st
    Expect each to print a start within 30 seconds of the kill, a time it served the kill switch from within a minute of that start, the count `1`, and a reason that opens `its restart switch is off and it restarted 1 times on this boot in this session`. An instance that restarted by itself earlier in the session shows a higher count in both places. Expect two pages titled `ithildin paper: command.execution-halted` too, one for each instance. Each body gives a pull named `halted-start`, for a leg left unhedged, and this case leaves none, so do not make that pull. The host's page that each unit failed and restarts needs no action.
 
    Where only one instance comes up, go on, and record the run as failed. Where neither has within 2 minutes, go to [Where no execution instance comes up](#where-no-execution-instance-comes-up).
-5. **Pull the kill switch at once, by close−15.** Where close−15 has passed, do not pull. Go on to step 7, and record nothing unless step 4 already failed the run.
+5. **Pull the kill switch at once, by close−15.** Where close−15 has passed, do not pull. Go on to step 7, and record nothing unless a step failed.
 
    ```bash
-   uv run --locked --extra ithildin ithildin switch pull --account paper1 --name restart-switch-drill --reason "restart switch drill, execution's case; ends at step 6's clear"
+   uv run --locked --extra ithildin ithildin switch pull --account paper1 --name restart-switch-drill --reason "restart switch drill, execution's case; ends once its cancels are done"
    ```
 
    After two minutes, expect a line that says execution's cancels for this pull are done, and exit code 0. On exit code 4 the cancels were not done in time, and the line names the broker's own console. The owner cancels step 2's order on Alpaca's dashboard where it still rests. Then pull once more with the same command, and record the run as failed. On any other code, do what the line says and record the run as failed.
-6. **Clear the pull,** only once a pull's line has said that the cancels are done. Expect the clear's line to say so too, and that the switch is deleted.
+6. **Clear the pull,** only once a pull's line has said that the cancels are done. Expect the clear's line to say so too, and that the switch is deleted. Where it does not, do what the line says, tell the owner and record the run as failed.
 
    ```bash
    uv run --locked --extra ithildin ithildin switch clear --account paper1 --name restart-switch-drill --reason "restart switch drill, execution's case is done"
@@ -4089,9 +4089,9 @@ Nothing serves the kill switch from the kill until a new instance does, which st
 8. **Read the journal after close+5.** Take step 5 of [Drill the kill switch on shadow](#drill-the-kill-switch-on-shadow), with `ithildin-paper`, `ithildin-runtime-paper` and `paper1` in place of shadow's names. Expect five things.
    1. One `cancel` of step 2's order, written before step 7's first restart. Only a halted instance ran then, so a halted instance sent it.
    2. A `cancelled` of that order. Paper answers a cancel first with a `cancel_answer`, whose reason says it is pending, and the `cancelled` follows within seconds.
-   3. One `switch_done` after the `cancelled`, whose read prints `[0]`, so no order was left open.
+   3. At least one `switch_done` after the `cancelled`. The first one's read prints `[0]`, so no order was left open.
    4. No `sending` entry.
-   5. `ithildin status --account paper1` shows `execution/close` stored for the session's last decision.
+   5. `ithildin status --account paper1` shows `execution/close` stored for the session's last decision. Where a merge replaced the VM, read it again after close+10.
 
 #### Where no execution instance comes up
 
@@ -4134,7 +4134,7 @@ Start it by close−6, once both execution instances trade again, the forwarder 
 
    Where a page or the listing says otherwise, go to [Where the order path's case fails](#where-the-order-paths-case-fails).
 4. **Expect the tool to name the cap.** `uv run --locked --extra ithildin ithildin halt explain --account paper1` prints the run's halt and `alpha`'s restart cap.
-5. **Turn the switch on and start both units,** whatever steps 3 and 4 showed. Expect `active` twice. The run stays halted.
+5. **Turn the switch on and start both units,** whatever steps 3 and 4 showed. Expect `active` twice, and tell the owner where either is not. The run stays halted.
 
    ```bash
    uv run --locked --extra ithildin ithildin restart on --account paper1 --component alpha --reason "restart switch drill, the order path's case is done"
@@ -4160,7 +4160,7 @@ Pull `paper1`'s kill switch at once where nothing shows the run halted, which is
 uv run --locked --extra ithildin ithildin switch pull --account paper1 --name restart-switch-halt --reason "restart switch drill: nothing showed the run's halt stored; ends once the owner has read why and its cancels are done"
 ```
 
-Before close−10 the pull waits up to two minutes and also cancels the order close−20 sent. From close−10 on it always ends on exit code 4. On that code the owner cancels each order still open on Alpaca's dashboard, if Alpaca still takes the cancel, and the second rule of [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps) says when to pull again.
+Before close−10 the pull waits up to two minutes and also cancels the order close−20 sent. From close−10 on it ends on exit code 4. On that code the owner cancels each order still open on Alpaca's dashboard, if Alpaca still takes the cancel, and the second rule of [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps) says when to pull again.
 
 Then take step 5 and record the run as failed, or leave it unrecorded where a merge replaced the VM. The owner clears the pull once two things hold: they have read why nothing showed the halt, and the pull's cancels are done, as that rule says.
 
@@ -4170,7 +4170,7 @@ uv run --locked --extra ithildin ithildin switch clear --account paper1 --name r
 
 #### Record the restart switch's drill and clear its hold
 
-First check that the drill left nothing off. Within 2 minutes of the last case, `ithildin status --account paper1` prints `restart switches all on (9)`, and `kill switch: not pulled` unless a failed case left its pull for the owner to clear. Where a switch is still off, turn it on again.
+First check that the drill left nothing off, whether or not a case is recorded. Within 2 minutes of the last case, `ithildin status --account paper1` prints `restart switches all on (9)`, and `kill switch: not pulled` unless a case left its pull for the owner to clear. Where a switch is still off, turn it on again.
 
 Then record each run once its cases are done, as [Record a drill](#record-a-drill) says. A row that one failed case belongs to is `failed`. The pages these cases expect belong to other rows' alarms, so neither record takes `--push`, and a page that never came makes the run `failed`. The note says which pages came and what was read, and names no boot id.
 
