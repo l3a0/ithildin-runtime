@@ -150,6 +150,18 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
             push=True,
         ),
         "startup-check": Drill("A release fails a Startup check", "paper", push=False),
+        "shipper-behind": Drill(
+            "The log buffer's fill or the shipping lag passes 75% of its bound", "paper", push=True
+        ),
+        "shipper-load": Drill(
+            "The host's journal takes log lines at the rate where planning another log shipper "
+            "starts",
+            "paper",
+            push=True,
+        ),
+        "shipper-suppressed": Drill(
+            "The host's journal suppressed lines of a runtime unit", "paper", push=True
+        ),
     }
 )
 
