@@ -51,6 +51,8 @@ from botocore.exceptions import (
 )
 from botocore.exceptions import ConnectionError as StsConnectionError
 
+from ithildinruntime.core import AT_ONCE
+
 from .logs import LogReader
 from .sqs import LONGEST_WAIT, READ_MARGIN
 
@@ -219,7 +221,15 @@ class AwsClients:
         return None if found is None else found.method
 
     def s3(self) -> Any:
-        return self._session.client("s3", config=Config(retries={"total_max_attempts": 1}))
+        """An S3 client that sends each call once, with a connection for each read under way.
+
+        botocore keeps ten connections by default, and drops any past them with a
+        warning on the host's journal. `core.read_ahead` has `AT_ONCE` reads under
+        way, and execution on shadow can read the journal and the simulated
+        account's log at once, so each has its own beside the ten.
+        """
+        config = Config(retries={"total_max_attempts": 1}, max_pool_connections=10 + 2 * AT_ONCE)
+        return self._session.client("s3", config=config)
 
     def caller(self) -> str:
         """The ARN STS gives the clients' credential, which a person's journal entry names.
