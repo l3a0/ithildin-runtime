@@ -164,6 +164,15 @@ resource "aws_iam_role_policy" "promotion" {
         ]
       },
       {
+        # Step 3: the source's drill records, which name the sessions a drill halted, so
+        # none of them counts toward a release's health. A drill marked as halting later
+        # needs no change here.
+        Sid      = "ReadTheSourcesDrillRecords"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["${local.source_bucket}/drills/*"]
+      },
+      {
         # Steps 2, 8, 10 and 11: whether the release was promoted already, its block
         # records, and the promotion record a re-run reads back.
         Sid    = "ReadThePinAndThePromotionAndBlockRecords"

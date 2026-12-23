@@ -140,17 +140,38 @@ def test_each_drill_names_a_row_the_doc_holds_with_its_gate(drill: str) -> None:
     assert re.fullmatch(r"[a-z]+(-[a-z]+)*", drill)
 
 
+def test_the_runbook_s_deadline_is_the_promotion_job_s_first_run_of_the_night() -> None:
+    workflow = (DOCS.parent / ".github" / "workflows" / "promote.yml").read_text()
+    evening = re.findall(r'cron: "\*/15 (\d+) \* \* \*"', workflow)
+    section = RUNBOOK.read_text().split("#### Record a drill\n", 1)[1].split("**Table:**")[0]
+    assert re.findall(r"before (\d+):00 UTC", section) == evening == ["23"]
+
+
 def test_the_tool_records_exactly_the_drills_the_runbook_gives_steps_for() -> None:
     text = RUNBOOK.read_text()
     table = text.split("**Table:** Each drill's short name and the row it records", 1)[1]
     rows = re.findall(
-        r"^\| `([a-z-]+)` \| ([^|]+?) \| ([^|]+?) \| (Yes|No) \|$",
+        r"^\| `([a-z-]+)` \| ([^|]+?) \| ([^|]+?) \| (Yes|No) \| (Yes|No) \|$",
         table.split("\n\n", 2)[1],
         re.M,
     )
     # The gate is compared too, since a row such as "Dead-man" stands under two gates.
-    assert {name: (row, gate, push == "Yes") for name, row, gate, push in rows} == {
-        name: (drill.row, drill.gate, drill.push) for name, drill in DRILLS.items()
+    assert {
+        n: (row, gate, push == "Yes", halts == "Yes") for n, row, gate, push, halts in rows
+    } == {name: (drill.row, drill.gate, drill.push, drill.halts) for name, drill in DRILLS.items()}
+
+
+def test_the_drills_whose_session_counts_toward_no_health_are_the_ones_that_halt_it() -> None:
+    # `clock-near` halts nothing, and one run of the clock drill's steps records it with `clock`.
+    assert {name for name, drill in DRILLS.items() if drill.halts} == {
+        "claim-wait-long",
+        "clock",
+        "clock-near",
+        "outcome-window",
+        "restart-cap",
+        "restart-switch-crash",
+        "stored-halt",
+        "switch-cancel-late",
     }
 
 

@@ -52,6 +52,16 @@
       ],
       "Effect": "Allow",
       "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/drills/*"
+      ],
+      "Sid": "ReadTheSourcesDrillRecords"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
         "arn:aws:s3:::ithildin-runtime-paper/release/pin.json",
         "arn:aws:s3:::ithildin-runtime-paper/release/promotions/*",
         "arn:aws:s3:::ithildin-runtime-paper/release/blocked/*"
