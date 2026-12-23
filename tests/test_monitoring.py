@@ -66,6 +66,7 @@ from ithildinruntime.core import (
     page_claim_key,
     page_sent_key,
     result_key,
+    run_halt_key,
     run_stop_key,
     sha256_of,
 )
@@ -1872,6 +1873,24 @@ def test_a_fresh_supervisor_heartbeat_after_a_stale_one_pages_nothing_more(world
     assert len(world.channel.alarms) == 2
 
 
+def test_a_supervisor_quiet_past_the_watchs_window_pages_once_more(world: World) -> None:
+    # The watch lists 5 minutes of heartbeats, so the last one leaves its list and the page is
+    # claimed again under no heartbeat's name. The runbook's drill unfreezes before then.
+    made, _ = watch(world)
+    beat(world, FIRST)
+    assert made.tick() == []
+    world.timer.move(61)
+    assert made.tick() == [Paged.SENT]
+    world.timer.move(238)
+    assert made.tick() == [Paged.QUIET]
+    world.timer.move(2)
+    assert made.tick() == [Paged.SENT]
+    world.timer.move(600)
+    assert made.tick() == [Paged.QUIET]
+    names = [key.split("/")[-2] for key in world.store.list("", "") if key.endswith("claim.json")]
+    assert "supervisor-stale-none" in names and len(world.channel.alarms) == 2
+
+
 def test_a_stale_supervisor_reason_says_what_to_run_for_a_hung_unit_and_a_stopped_one(
     world: World,
 ) -> None:
@@ -2022,7 +2041,10 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
     assert "\n      - One that ended with 2, 4, 5 or 6" in section
 
 
-def test_no_supervisor_heartbeat_pages_once_and_none_after_the_runs_stop(world: World) -> None:
+@pytest.mark.parametrize("ended", [run_stop_key, run_halt_key])
+def test_no_supervisor_heartbeat_pages_once_and_none_after_the_runs_stop(
+    world: World, ended: Callable[[str, str], str]
+) -> None:
     made, _ = watch(world)
     made.tick()
     world.timer.move(61)
@@ -2030,7 +2052,7 @@ def test_no_supervisor_heartbeat_pages_once_and_none_after_the_runs_stop(world: 
     world.timer.move(60)
     assert made.tick() == [Paged.QUIET]
     data = b"{}"
-    world.store.create(run_stop_key(DEPLOYMENT, RUN), data, sha256_of(data))
+    world.store.create(ended(DEPLOYMENT, RUN), data, sha256_of(data))
     other, _ = watch(world)
     other.tick()
     world.timer.move(120)

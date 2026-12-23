@@ -1223,7 +1223,12 @@ def test_the_stale_heartbeat_drill_names_the_page_and_the_keys_monitoring_writes
         run_halt_key,
     )
     from ithildinruntime.monitoring.alarms import SUPERVISOR_STALE
-    from ithildinruntime.monitoring.watch import SUPERVISOR_LIMIT, SUPERVISOR_WRITER, WATCH_EVERY
+    from ithildinruntime.monitoring.watch import (
+        _WINDOW,
+        SUPERVISOR_LIMIT,
+        SUPERVISOR_WRITER,
+        WATCH_EVERY,
+    )
 
     section = _stale_drill()
     assert SUPERVISOR_STALE.row == DRILLS["supervisor-stale"].row
@@ -1233,6 +1238,11 @@ def test_the_stale_heartbeat_drill_names_the_page_and_the_keys_monitoring_writes
     assert f"within about {limit + every} seconds" in section
     assert f"Monitoring looks every {every} seconds" in section
     assert f"more than {limit} seconds old" in section
+    assert f"start came more than {limit + every} seconds after the stop" in section
+    window = int(_WINDOW.total_seconds() / 60)
+    assert f"Unfreeze it within {window - 1} minutes of step 1's time" in section
+    assert f"Monitoring reads {window} minutes of heartbeats" in section
+    assert f"none is left in its last {window} minutes" in _stale_row()
     assert f"within about {limit + every} seconds of its last heartbeat" in _stale_row()
 
     def shadows(key: str) -> str:
@@ -1248,8 +1258,12 @@ def test_the_stale_heartbeat_drill_names_the_page_and_the_keys_monitoring_writes
     run_ = "runs/shadow/<YYYY-MM-DD>/"
     for key in (run_halt_key("shadow", SESSION), run_cap_key("shadow", SESSION, "supervisor")):
         assert f"`{shadows(key).removeprefix(run_)}`" in section, key
-    # The listing starts after the kill's time in the key's own form, so its first key is the
-    # first heartbeat made after the kill, in the same second included.
+        # The listing passes when it prints nothing, so its pattern has to match each key.
+        (pattern,) = re.findall(rf"{re.escape(bucket + run_)} \| grep -E '([^']+)'", section)
+        assert re.search(pattern, key), key
+    # The listing starts at the kill's second in the key's own form. A heartbeat made in that
+    # second lists too, though it is from before the kill, so the command prints two keys.
+    assert "--query 'Contents[:2].Key'" in section
     from datetime import UTC, datetime
 
     at = datetime(2026, 12, 22, 20, 40, 1, 5, tzinfo=UTC)
@@ -1257,7 +1271,7 @@ def test_the_stale_heartbeat_drill_names_the_page_and_the_keys_monitoring_writes
     prefix = key.rsplit("/", 1)[0] + "/"
     assert f"--prefix {prefix} --start-after {prefix}<time> " in section
     printed = at.strftime("%Y%m%dT%H%M%S")
-    assert section.count("date -u +%Y%m%dT%H%M%S;") == 3
+    assert section.count("date -u +%Y%m%dT%H%M%S") == 3
     assert f"{prefix}{printed}" < key
     earlier = heartbeat_key("shadow", SUPERVISOR_WRITER, at.replace(second=0, microsecond=999999))
     assert earlier < f"{prefix}{printed}"
@@ -1268,9 +1282,6 @@ def test_the_stale_heartbeat_drill_kills_only_where_the_hosts_handler_stores_no_
 ) -> None:
     # The kill's two conditions are the handler's own: a restart under the cap and a switch
     # that lets it run. The handler, driven on the state each leaves, stores a halt past either.
-    from ithildinruntime.core import HEARTBEAT_FORMAT, Heartbeat, SwitchPosition
-    from ithildinruntime.runtime.ithildin.reads import _switches
-    from ithildinruntime.runtime.restart_switches import COMPONENTS
     from ithildinruntime.runtime.units import RESTARTS
     from tests.test_restart_cap import KEPT, KILLED, WAITS, Host, Systemd, host
 
@@ -1290,16 +1301,9 @@ def test_the_stale_heartbeat_drill_kills_only_where_the_hosts_handler_stores_no_
     assert refused.halt().exists()
     section = _stale_drill()
     assert f"-p NRestarts` on the VM prints {cap - 1} or less, and nobody has started" in section
-    beat = Heartbeat(
-        format=HEARTBEAT_FORMAT,
-        writer="supervisor@boot",
-        at=NOW,
-        restarts=tuple(SwitchPosition(name, "on") for name in COMPONENTS),
-    )
-    line = f"`supervisor's last heartbeat: restart switches {_switches(beat)}`"
-    assert (
-        f"2. **Every restart switch reads on,** which `ithildin status` shows as {line}" in section
-    )
+    # The switch is read as the unit's restart reads it, by the host's own command.
+    read = f"sudo python3 /usr/lib/ithildin/ithildin_host.py restart-switch {unit}"
+    assert f"2. **The supervisor's restart switch reads on.** `{read}` on the VM" in section
     assert "Where either fails, run steps 1 to 4 alone." in section
     # The restart's own page is the host's, in the words it titles a unit that restarts.
     state = dict(line.split("=", 1) for line in WAITS.format(n=0).split())
@@ -1313,7 +1317,7 @@ def test_the_stale_heartbeat_drill_judges_the_freeze_before_it_kills() -> None:
     section = _stale_drill()
     steps = section.split("##### The steps of the stale heartbeat's drill\n", 1)[1]
     steps = steps.split("\n##### ", 1)[0]
-    freeze = "sudo docker pause ithildin-supervisor\n"
+    freeze = "sudo docker pause ithildin-supervisor; date"
     unfreeze = "sudo docker unpause ithildin-supervisor\n"
     kill = "sudo docker kill --signal KILL ithildin-supervisor\n"
     order = [
@@ -1346,6 +1350,25 @@ def test_the_stale_heartbeat_drill_runs_before_the_restart_caps_and_after_the_la
     assert "between the session's last decision, at close−20, and the close" in section
     assert "once that decision's send result is stored" in section
     assert "this drill comes first" in section
+    # A frozen supervisor halts nothing on an order in doubt, and stores no stop at the close.
+    assert "**No decision is left to send and no order is in doubt,**" in section
+    # What `status` prints for a send that settled and for one that left an order in doubt.
+    from tests.test_ithildin_reads import base, record, result, run
+    from tests.test_ithildin_reads import put as put_
+
+    key, lines = "runs/shadow/2026-12-01/20261201T194000Z/send/result.json", {}
+    for name, halt in (("settled", None), ("in doubt", record("the order is InDoubt"))):
+        store, _ = base()
+        put_(store, key, result("send", halt))
+        _, out, _ = run(store, "status")
+        assert any(line.endswith("kill switch: not pulled") for line in out)
+        (lines[name],) = [line for line in out if "stage send: decision" in line]
+    assert lines["settled"].endswith("succeeded")
+    assert not lines["in doubt"].endswith("succeeded")
+    assert "ends that decision's `stage send` line with `succeeded`" in section
+    assert "prints `kill switch: not pulled`" in section
+    assert "2. **The run holds no halt,**" in section
+    assert "open a new session and unfreeze it before the close" in section
     listed = RUNBOOK.read_text().split("### Drill shadow before paper's gate", 1)[1]
     numbers = {
         anchor: int(n)
@@ -1365,10 +1388,15 @@ def test_the_stale_heartbeat_row_freezes_and_sends_the_stop_to_the_restart_caps_
     # asks for a freeze, and hands the stop to the row whose drill records it.
     row = _stale_row()
     assert "On shadow, once the session's last decision has sent, freeze the supervisor's" in row
-    assert "and leave its unit running" in row and "record it as `supervisor-stale`" in row
+    assert "container with `docker pause` and leave its unit running" in row
+    assert "record it as `supervisor-stale`" in row
+    # What the drill expects of a freeze, which a stop could not give.
+    assert (
+        "and no run's halt, no restart cap record and no page that its unit failed. Then unfreeze "
+        "it, expecting a fresh heartbeat and no second page," in row
+    )
     assert "#drill-a-stale-supervisor-heartbeat-on-shadow" in row
     assert "Paper needs no drill of its own" in row
-    assert "Stop every supervisor unit mid-run" not in row
     assert "A stop of the supervisor's unit does not drill this row." in row
     assert (
         f"The drill `restart-cap` records that stop, under the row `{DRILLS['restart-cap'].row}`"

@@ -121,6 +121,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -1150,7 +1151,7 @@ def a_frozen_supervisor_pages_once_and_halts_nothing(push: PushServer) -> None:
 
     Nothing on the host kills a frozen supervisor, since it writes no heartbeat file the
     watchdog reads, and the cap's handler runs only for a unit that fails. So monitoring's
-    page is the only sign of it, and this shows the page comes and nothing else does."""
+    page is the only one for it, and this shows the page comes and nothing else does."""
     unit, container = "ithildin-supervisor.service", "ithildin-supervisor"
     wait("the supervisor to run", lambda: active(unit) and running(container), 90)
     if halt_of().exists() or cap_record("supervisor").exists():
@@ -1179,6 +1180,11 @@ def a_frozen_supervisor_pages_once_and_halts_nothing(push: PushServer) -> None:
         lambda: page in stale_claims(),
         STALE_AFTER + 60,
     )
+    # The key ends in the beat's own time, so an early page shows here.
+    beaten = datetime.strptime(last, "%Y%m%dT%H%M%S.%fZ").replace(tzinfo=UTC)
+    quiet = (datetime.now(UTC) - beaten).total_seconds()
+    if quiet <= STALE_AFTER:
+        raise CheckFailed(f"monitoring paged a heartbeat only {quiet:.0f}s old")
     untouched("once monitoring paged,")
     if not paused(container) or newest_beat() != last:
         raise CheckFailed("the supervisor did not stay frozen until monitoring paged")
@@ -1192,7 +1198,7 @@ def a_frozen_supervisor_pages_once_and_halts_nothing(push: PushServer) -> None:
         raise CheckFailed(f"the freeze claimed other than its one page: {stale_claims()}")
     say(
         f"7b. a frozen supervisor kept its unit active and halted nothing, monitoring paged it "
-        f"once past {STALE_AFTER:g}s, and its next heartbeat paged no more"
+        f"once its heartbeat was {quiet:.0f}s old, and its next heartbeat paged no more"
     )
 
 

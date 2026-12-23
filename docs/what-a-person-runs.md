@@ -3708,7 +3708,7 @@ Record nothing where step 1 printed a date or an error, where step 2 found the c
 
 #### Drill a stale supervisor heartbeat on shadow
 
-A supervisor that hangs while its unit stays active stops watching the run, and nothing on the host notices. The host's watchdog reads no heartbeat file of the supervisor's, and the restart cap's handler runs only for a unit that fails. So monitoring's page `No supervisor instance's heartbeat is fresh` is the only sign of it. The drill freezes the supervisor's container, shows that the page reaches the phone and that nothing halts, and unfreezes it. Then it freezes the supervisor once more and kills it, to measure how long the way back in [Bring back a supervisor whose heartbeat stopped](#bring-back-a-supervisor-whose-heartbeat-stopped) takes.
+A supervisor that hangs while its unit stays active stops watching the run, and nothing on the host notices. The host's watchdog reads no heartbeat file of the supervisor's, and the restart cap's handler runs only for a unit that fails. So monitoring's page `No supervisor instance's heartbeat is fresh` is the only page for it. The drill freezes the supervisor's container, shows that the page reaches the phone and that nothing halts, and unfreezes it. Then it freezes the supervisor once more and kills it, to measure how long the way back in [Bring back a supervisor whose heartbeat stopped](#bring-back-a-supervisor-whose-heartbeat-stopped) takes.
 
 A stop of the unit would not show this. It halts the run through the supervisor's restart cap at once, as [Drill a restart cap on shadow](#drill-a-restart-cap-on-shadow) shows, and monitoring stops judging the heartbeat once a halt is stored.
 
@@ -3716,24 +3716,26 @@ A stop of the unit would not show this. It halts the run through the supervisor'
 
 Run it between the session's last decision, at close−20, and the close, once that decision's send result is stored, which `uv run --locked --extra ithildin ithildin status --account shadow1` shows. Allow 10 minutes. Two conditions hold for the whole drill.
 
-1. **No decision is left to send,** so no order waits on a supervisor that cannot watch it. The order close−20 sent rests until the close as usual.
+1. **No decision is left to send and no order is in doubt,** because only the supervisor halts the run on an order left in doubt, and a frozen one cannot. A send that leaves an order in doubt, or a cancel unsettled, stores a halt as its result. So `ithildin status` ends that decision's `stage send` line with `succeeded`, and prints `kill switch: not pulled`. The order close−20 sent rests until the close as usual.
 2. **The run holds no halt,** which `ithildin status` shows too, because monitoring judges no heartbeat after one. So where the restart cap's drill shares the session, this drill comes first, and that one starts only once step 4 has shown a fresh heartbeat, or step 7 where the kill runs.
 
-Two more hold for the kill of steps 5 to 7. The host's handler counts the kill as one restart and stores no halt where both hold, and it halts the run where either fails. Where either fails, run steps 1 to 4 alone.
+The kill of steps 5 to 7 measures the 2 minutes the runbook gives a killed supervisor to come back. Run it only until a measurement on [#784](https://github.com/l3a0/ithildin-runtime/issues/784) has set that time, and after that run steps 1 to 4 alone. Two more conditions hold for it. The host's handler counts the kill as one restart and stores no halt where both hold, and it can halt the run where either fails. Where either fails, run steps 1 to 4 alone.
 
 1. **The supervisor has a restart left.** `sudo systemctl show ithildin-supervisor.service -p NRestarts` on the VM prints 2 or less, and nobody has started the unit by hand without `systemctl reset-failed` since the session's start.
-2. **Every restart switch reads on,** which `ithildin status` shows as `supervisor's last heartbeat: restart switches all on (9)`.
+2. **The supervisor's restart switch reads on.** `sudo python3 /usr/lib/ithildin/ithildin_host.py restart-switch ithildin-supervisor.service` on the VM prints `on`, the same read the unit's restart makes.
 
 ##### The steps of the stale heartbeat's drill
 
-1. **Freeze the supervisor's container** on shadow's VM, in a session opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, and note the time it prints. Keep that session open until step 4.
+1. **Freeze the supervisor's container** on shadow's VM, in a session opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, and note the restart count and the time it prints. Keep that session open until step 4, or step 6 where the kill runs.
 
    ```bash
-   date -u +%Y%m%dT%H%M%S; sudo docker pause ithildin-supervisor
+   sudo systemctl show ithildin-supervisor.service -p NRestarts; sudo docker pause ithildin-supervisor; date -u +%Y%m%dT%H%M%S
    ```
 
+   Unfreeze it within 4 minutes of step 1's time, as step 4 says, whatever is still unread. Monitoring reads 5 minutes of heartbeats, and pages a second time once none is left in them. Step 3's reads can finish after the unfreeze, because a halt, a cap record and a restart all stay on record.
+
 2. **Expect one page on the phone** within about 70 seconds, titled `ithildin shadow: monitoring.supervisor-stale`, whose body opens `shadow monitoring: No supervisor instance's heartbeat is fresh`. Monitoring looks every 10 seconds, and pages once the newest heartbeat is more than 60 seconds old. Do not follow the page's own steps, because step 4 brings this supervisor back.
-3. **Expect nothing else, while it is still frozen.** On the VM, `sudo systemctl show ithildin-supervisor.service -p ActiveState -p NRestarts` prints `ActiveState=active` and the count it printed before. No page says that `ithildin-supervisor.service` failed. From the laptop, the first listing prints nothing, since the run holds no `halt.json` and no `caps/supervisor.json`. The second prints one folder whose name starts `supervisor-stale-`, holding a `claim.json`, which monitoring stores before it pushes, and a `sent.json`, which it stores once the push server took the page.
+3. **Expect nothing else, while it is still frozen.** On the VM, `sudo systemctl show ithildin-supervisor.service -p ActiveState -p NRestarts` prints `ActiveState=active` and step 1's count. No page says that `ithildin-supervisor.service` failed. From the laptop, the first listing prints nothing, since the run holds no `halt.json` and no `caps/supervisor.json`. The second prints one folder whose name starts `supervisor-stale-`, holding a `claim.json`, which monitoring stores before it pushes, and a `sent.json`, which it stores once the push server took the page.
 
    ```bash
    aws s3 ls --profile ithildin-shadow --region us-east-1 --recursive s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/ | grep -E 'halt\.json|caps/'
@@ -3748,7 +3750,7 @@ Two more hold for the kill of steps 5 to 7. The host's handler counts the kill a
    date -u +%Y%m%dT%H%M%S; sudo docker unpause ithildin-supervisor
    ```
 
-   The freeze can catch a heartbeat half stored, which then lands at the unfreeze with the time of the freeze. Monitoring can page once more for it before the next heartbeat. That page names a heartbeat no later than step 1's time, and the note says so. It fails nothing.
+   The freeze can catch a heartbeat half stored, which then lands at the unfreeze with the time of the freeze. Monitoring can page once more for it before the next heartbeat. The two pages look the same on the phone, so read the second listing: the second folder's name then ends in a time no later than step 1's, to the second. A second folder named `supervisor-stale-none` means the freeze ran until no heartbeat was left in monitoring's 5 minutes. Neither fails the drill, and the note names the folder. Any other second folder fails it.
 
 5. **Freeze it again and kill it,** where both conditions for the kill hold, and note the time it prints.
 
@@ -3756,27 +3758,30 @@ Two more hold for the kill of steps 5 to 7. The host's handler counts the kill a
    sudo docker pause ithildin-supervisor; date -u +%Y%m%dT%H%M%S; sudo docker kill --signal KILL ithildin-supervisor
    ```
 
-6. **Expect the restart** within a minute. The unit reads `ActiveState=active` with `NRestarts` one higher, and one page comes, titled `ithildin shadow: ithildin-supervisor.service failed and restarts`, unless the host sent that page within the last hour. The first listing of step 3 still prints nothing. Where the restart takes longer than a minute from the last heartbeat, the stale heartbeat's page comes once more, for that newer heartbeat, and fails nothing.
-7. **Measure the time to the first fresh heartbeat.** Run `ithildin status --account shadow1` until it shows a `supervisor's last heartbeat` newer than the kill, which the runbook expects within 2 minutes. Then print the first heartbeat after the kill, with step 5's time in place of `<time>`. The key it prints ends in the heartbeat's own UTC time, and the measurement is that time less step 5's. Where it prints `None`, no heartbeat has landed yet.
+6. **Expect the restart** within a minute. The unit reads `ActiveState=active` with `NRestarts` one higher, and one page comes, titled `ithildin shadow: ithildin-supervisor.service failed and restarts`, unless the host sent that page within the last hour. The restarted supervisor also pages each other restart switch that is not on, which fails nothing. The first listing of step 3 still prints nothing. Where the restart takes longer than a minute from the last heartbeat, the stale heartbeat's page comes once more, for that newer heartbeat, and fails nothing.
+7. **Measure the time to the first fresh heartbeat.** Run `ithildin status --account shadow1` until it shows a `supervisor's last heartbeat` newer than the kill, which the runbook expects within 2 minutes. Then print the first two heartbeats from step 5's second on, with step 5's time in place of `<time>`. Each key ends in the heartbeat's own UTC time. One in the same second as step 5's was made before the kill, so skip it. The measurement is the other's time less step 5's. Where nothing but such a key shows, or it prints `None`, no heartbeat has landed yet.
 
    ```bash
-   aws s3api list-objects-v2 --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --prefix heartbeats/shadow/supervisor/ --start-after heartbeats/shadow/supervisor/<time> --query 'Contents[0].Key' --output text
+   aws s3api list-objects-v2 --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --prefix heartbeats/shadow/supervisor/ --start-after heartbeats/shadow/supervisor/<time> --query 'Contents[:2].Key' --output text
    ```
 
    Post the measurement on [#784](https://github.com/l3a0/ithildin-runtime/issues/784) as a dated comment, with the count of restarts the kill came at. The 2 minutes are a working value, and the measurement plus a margin sets them.
 
 ##### Where the stale heartbeat's drill goes wrong
 
+Some of these end in a pull of the kill switch. Before close−10 the pull also cancels the order close−20 sent. From close−10 that order rests until the close, and the pull exits with code 4, which here asks for no second pull.
+
 1. **No page comes within 3 minutes of the freeze.** Unfreeze the supervisor, and record the drill as failed. Read step 3's second listing. No folder means monitoring did not page, so read `sudo journalctl -u 'ithildin-monitoring@*' --since -15min` on the VM. A folder means monitoring did, and the push did not arrive.
-2. **A halt, a cap record or a page that the unit failed comes before the kill.** Something ended the frozen supervisor. Unfreeze it where `sudo docker ps` still lists it, record the drill as failed, and follow [Bring back a supervisor whose heartbeat stopped](#bring-back-a-supervisor-whose-heartbeat-stopped).
+2. **A halt, a cap record or a page that the unit failed comes before the kill.** Something ended the frozen supervisor, or it halted the run itself once unfrozen, as it does where it cannot read the journal, and its alarm says so. Unfreeze it where `sudo docker ps` still lists it, record the drill as failed, and follow [Bring back a supervisor whose heartbeat stopped](#bring-back-a-supervisor-whose-heartbeat-stopped). A halt leaves the same holds as item 6's, and the restart cap's drill cannot run in this session.
 3. **The session on the VM is lost while the supervisor is frozen.** The container stays frozen until somebody unfreezes it, and a frozen supervisor stores no stop for the run, which holds every strategy at the next session's start. So open a new session and unfreeze it before the close.
-4. **No heartbeat newer than the kill shows within 2 minutes.** Pull the kill switch under `supervisor-stale` and go on as [Bring back a supervisor whose heartbeat stopped](#bring-back-a-supervisor-whose-heartbeat-stopped) says. Post that on [#784](https://github.com/l3a0/ithildin-runtime/issues/784) too, with the time the heartbeat came, if it did.
-5. **The kill halts the run.** No order was left to send, so the halt stops none this session. The run stores no clean stop, so the next session's start holds every strategy, and [Record the restart cap's drill and clear its hold](#record-the-restart-caps-drill-and-clear-its-hold) says how to clear the holds. The restart cap's drill cannot run in this session. Post what the handler stored on [#784](https://github.com/l3a0/ithildin-runtime/issues/784).
-6. **A merge replaces the VM.** The new VM starts a supervisor that beats, and the frozen one goes with the old VM. Before step 4 has finished, leave the drill unrecorded and start again from step 1 on the new VM, once `ithildin status` shows its supervisor's heartbeat less than a minute old and while 10 minutes are left before the close, or else in a later session. After step 4, record the drill and leave the kill for a later session.
+4. **No heartbeat newer than the unfreeze shows within 2 minutes.** Record the drill as failed, and follow [Bring back a supervisor whose heartbeat stopped](#bring-back-a-supervisor-whose-heartbeat-stopped) from its first step. Monitoring may not page again.
+5. **No heartbeat newer than the kill shows within 2 minutes.** Pull the kill switch under `supervisor-stale` and go on as [Bring back a supervisor whose heartbeat stopped](#bring-back-a-supervisor-whose-heartbeat-stopped) says. Post that on [#784](https://github.com/l3a0/ithildin-runtime/issues/784) too, with the time the heartbeat came, if it did.
+6. **The kill halts the run.** No order was left to send, so the halt stops none this session. The run stores no clean stop, so the next session's start holds every strategy, and [Record the restart cap's drill and clear its hold](#record-the-restart-caps-drill-and-clear-its-hold) says how to clear the holds. The restart cap's drill cannot run in this session. Post what the handler stored on [#784](https://github.com/l3a0/ithildin-runtime/issues/784).
+7. **A merge replaces the VM.** The new VM starts a supervisor that beats, and the frozen one goes with the old VM. Before step 4 has finished, leave the drill unrecorded and start again from step 1 on the new VM, once `ithildin status` shows its supervisor's heartbeat less than a minute old and while 10 minutes are left before the close, or else in a later session. After step 4, record the drill and leave the kill for a later session.
 
 ##### Record the stale heartbeat's drill
 
-Record with `--drill supervisor-stale --session <YYYY-MM-DD> --outcome held --push arrived` where steps 2 to 4 held. The kill decides nothing in the record, because the row asks only for the freeze, and its result goes on the issue as step 7 says. Record with `--outcome failed` in every other case but a replaced VM, with `--push arrived` where step 2's page came and `--push missing` where it did not. The note gives the seconds from step 1's time to the page, and names no boot id.
+Record with `--drill supervisor-stale --session <YYYY-MM-DD> --outcome held --push arrived` where steps 2 to 4 held. The kill decides nothing in the record, because the record rests on the freeze, and its result goes on the issue as step 7 says. Record with `--outcome failed` in every other case but a replaced VM, with `--push arrived` where step 2's page came and `--push missing` where it did not. The note gives the seconds from step 1's time to the page, and names no boot id.
 
 Where the restart cap's drill follows in the same session, record this one after it. That drill's stop leaves the supervisor down with the run halted. Where its start came more than 70 seconds after the stop, the note says whether the stale heartbeat's page came in between, which it should not. Do not hold that start back to learn this.
 
