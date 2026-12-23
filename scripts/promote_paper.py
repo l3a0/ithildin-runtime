@@ -19,7 +19,9 @@ makes, and step 7's reads of GitHub and `git`. It takes these in this order.
    registered sample is open on paper. While none is open, the step waits for no session and
    holds the digest only where a finished session on it since its deploy has a decision that
    no stored comparison matched, a comparison that halted or was never stored included, or a
-   run with no stop stored a comparison that does not match. A digest not
+   run with no stop stored a comparison that does not match. A session that a halting
+   drill's record in shadow's bucket names is judged and then counts toward nothing, and a
+   line of its own names it by that record's key. A digest not
    yet healthy, or held, ends the run with nothing written and pages nothing, since the
    comparison pages each difference, each decision it did not compare, and its own halt.
 4. **Shadow holds a deploy record for it**, which names its commit.
@@ -51,9 +53,9 @@ makes, and step 7's reads of GitHub and `git`. It takes these in this order.
    lost VM.
 10. **Neither bucket blocks it still, and no pause stands still**, because a block or a
     pause can land while the run reads. One that lands after this step does not stop the run.
-11. **The promotion record exists**, created only where none exists, holding the counts and
-    whether step 3 waited for them. A re-run finds its own and goes on where it names the
-    same digest.
+11. **The promotion record exists**, created only where none exists, holding the counts,
+    whether step 3 waited for them and the drilled sessions they leave out. A re-run finds
+    its own and goes on where it names the same digest.
 12. **Paper's pin names the digest.**
 
 Runs take turns in promote.yml's `promote-paper` concurrency group, which cancels none
@@ -485,6 +487,9 @@ class Promote:
         self.health = promotion.healthy(
             self.shadow, SHADOW.name, names, self.digest, self.checks, self.at
         )
+        if self.health.drilled:
+            left_out = promotion.left_out_words(self.health.drilled)
+            print(f"pass: the counts leave out {left_out}")
 
     def deploy_record(self) -> None:
         self.commit = promotion.deploy_commit(self.shadow, self.digest)

@@ -19,6 +19,11 @@ format is written here once and kept.
    the tool records, by a short name, with its row's exact words and gate, and
    `tests/test_drills.py` fails a row the doc does not hold with that gate. A
    part that writes the steps of another row adds it here.
+4. **A drill that halts its session says so.** `halts` marks each drill whose
+   steps halt a stage, a strategy or the run. `runtime.promotion` reads those
+   drills' records from shadow's bucket, and counts a session one names toward
+   no release's health. `clock-near` is marked because one run of the clock
+   drill's steps writes its record and `clock`'s.
 
 `read_move_drill` reads the blob a person writes to plant one move flag in
 shadow's data, which shadow's data worker reads. It lives here, beside the
@@ -64,6 +69,9 @@ class Drill:
     push: bool
     # Whether the record says if an email arrived, on the rows the doc names for it.
     email: bool = False
+    # Whether its steps halt a stage, a strategy or the run of the session it runs in, so the
+    # promotion to paper counts that session toward no release's health.
+    halts: bool = False
 
 
 @dataclass(frozen=True)
@@ -105,7 +113,9 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
         "absent-switch": Drill("An absent switch", "paper", push=False),
         "absent-partition": Drill("An absent partition", "paper", push=False),
         "push-topic": Drill("The push topic", "paper", push=True),
-        "stored-halt": Drill("A stage stored a halt that names no earlier one", "paper", push=True),
+        "stored-halt": Drill(
+            "A stage stored a halt that names no earlier one", "paper", push=True, halts=True
+        ),
         "move-flag": Drill(
             "A close, or a quote's midpoint, past the written multiple of the lookback's "
             "standard deviation, which alerts and halts nothing",
@@ -116,18 +126,23 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
             "Two named pulls on `shadow1`", "Before paper relies on a clear by name", push=False
         ),
         "outcome-window": Drill(
-            "A strategy's outcome match found a dropped or duplicated outcome", "paper", push=True
+            "A strategy's outcome match found a dropped or duplicated outcome",
+            "paper",
+            push=True,
+            halts=True,
         ),
         "switch-cancel-late": Drill(
             "A cancel the kill switch's pass waits on, left pending past its deadline",
             "paper",
             push=True,
+            halts=True,
         ),
         "clock": Drill(
             "The machine's clock is past its bound of a time server, a server's last answer is "
             "too old, a server has given no answer, or no time server was asked",
             "paper",
             push=True,
+            halts=True,
         ),
         "sync-late": Drill(
             "Execution's sync thread has finished no pass for 6 minutes", "paper", push=True
@@ -136,10 +151,14 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
             "The machine's clock nears its bound of a time server, which halts nothing",
             "paper",
             push=True,
+            halts=True,
         ),
         "claim-no-runner": Drill("The send stage's claim names no runner", "paper", push=True),
         "claim-wait-long": Drill(
-            "The send stage waits more than 70 seconds on a live call's claim", "paper", push=True
+            "The send stage waits more than 70 seconds on a live call's claim",
+            "paper",
+            push=True,
+            halts=True,
         ),
         "kill-switch": Drill("Kill switch pulled, and its cancels are done", "paper", push=True),
         "dead-man": Drill("Dead-man", "paper", push=True),
@@ -148,10 +167,11 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
             "instances in a session, which halts the run",
             "paper",
             push=True,
+            halts=True,
         ),
         "startup-check": Drill("A release fails a Startup check", "paper", push=False),
         "restart-switch-crash": Drill(
-            "Flip a restart switch, then crash the component", "paper", push=False
+            "Flip a restart switch, then crash the component", "paper", push=False, halts=True
         ),
         "restart-switch-execution": Drill(
             "Kill execution with its switch off", "paper", push=False

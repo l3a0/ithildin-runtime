@@ -31,8 +31,9 @@ what a gate reads, so a drill with no record counts for nothing.
    topic's or an IAM user's, is the person's to leave out.
 5. It reads the caller's ARN from STS before it writes, so the record names
    who ran the drill, and it writes create-only, so no record is written over.
-6. It runs no release check. No release reads a drill's record, and a gate
-   that does reads `core.DrillRecord`'s format.
+6. It runs no release check. No release reads a drill's record. Paper's
+   promotion job reads the records of a drill that halts, from `main`'s
+   checkout, and it reads `core.DrillRecord`'s format, as a gate does.
 """
 
 from __future__ import annotations
