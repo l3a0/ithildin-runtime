@@ -11,7 +11,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
+import shutil
+import subprocess
 import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1340,3 +1343,293 @@ def test_the_restart_cap_row_names_shadow_and_the_drill_starts_the_supervisor_ag
     # A late order ends it on the same status, with an alarm that names the order.
     quiet = "and no alarm of the supervisor's came with it, it needs no action"
     assert f"ended with status {EXIT_HALTED} {quiet}" in section
+
+
+def _stale_drill() -> str:
+    """The runbook's steps for the drill of a stale supervisor heartbeat on shadow."""
+    section = RUNBOOK.read_text().split("#### Drill a stale supervisor heartbeat on shadow\n", 1)[1]
+    return section.split("\n#### ", 1)[0]
+
+
+def _stale_row() -> str:
+    return next(
+        line
+        for line in DOC.read_text().splitlines()
+        if line.startswith(f"| {DRILLS['supervisor-stale'].row} |")
+    )
+
+
+def test_the_stale_heartbeat_drill_names_the_page_and_the_keys_monitoring_writes() -> None:
+    # A renamed alarm, key or limit would leave a step expecting what never comes.
+    from ithildinruntime.core.keys import (
+        heartbeat_key,
+        page_claim_key,
+        page_sent_key,
+        run_cap_key,
+        run_halt_key,
+    )
+    from ithildinruntime.monitoring.alarms import SUPERVISOR_STALE
+    from ithildinruntime.monitoring.watch import (
+        _WINDOW,
+        SUPERVISOR_LIMIT,
+        SUPERVISOR_WRITER,
+        WATCH_EVERY,
+    )
+
+    section = _stale_drill()
+    assert SUPERVISOR_STALE.row == DRILLS["supervisor-stale"].row
+    assert f"titled `ithildin shadow: {SUPERVISOR_STALE.cause}`" in section
+    assert f"whose body opens `shadow monitoring: {SUPERVISOR_STALE.row}`" in section
+    limit, every = int(SUPERVISOR_LIMIT.total_seconds()), int(WATCH_EVERY)
+    assert f"within about {limit + every} seconds" in section
+    assert f"Monitoring looks every {every} seconds" in section
+    assert f"more than {limit} seconds old" in section
+    assert f"start came more than {limit + every} seconds after the stop" in section
+    window = int(_WINDOW.total_seconds() / 60)
+    assert f"Unfreeze it within {window - 1} minutes of step 1's time" in section
+    assert f"Monitoring reads {window} minutes of heartbeats" in section
+    assert f"none is left in its last {window} minutes" in _stale_row()
+    assert f"within about {limit + every} seconds of its last heartbeat" in _stale_row()
+
+    def shadows(key: str) -> str:
+        return key.replace(SESSION, "<YYYY-MM-DD>")
+
+    bucket = "s3://ithildin-runtime-shadow/"
+    page = "supervisor-stale-20261222T204001.123456Z"
+    claim = shadows(page_claim_key("shadow", SESSION, page))
+    folder, name = claim.split(page + "/")
+    assert f"{bucket}{folder} | grep supervisor-stale" in section and f"`{name}`" in section
+    sent = shadows(page_sent_key("shadow", SESSION, page))
+    assert f"`{sent.removeprefix(folder + page + '/')}`" in section
+    run_ = "runs/shadow/<YYYY-MM-DD>/"
+    for key in (run_halt_key("shadow", SESSION), run_cap_key("shadow", SESSION, "supervisor")):
+        assert f"`{shadows(key).removeprefix(run_)}`" in section, key
+        # The listing passes when it prints nothing, so its pattern has to match each key.
+        (pattern,) = re.findall(rf"{re.escape(bucket + run_)} \| grep -E '([^']+)'", section)
+        assert re.search(pattern, key), key
+    # A second page is judged by its folder, as the watch's own tests name each.
+    assert "ends in a time no later than step 1's, to the second" in section
+    assert "A second folder named `supervisor-stale-none` means" in section
+    assert "Neither fails the drill, and the note names the folder. Any other second" in section
+    assert "whose name ends in a time minutes before step 1's is an earlier page's" in section
+    assert "so is a `supervisor-stale-none` the listing dates before step 1's time" in section
+    # Step 1 prints UTC, and the listing prints the laptop's zone unless told otherwise.
+    assert re.search(r"^   TZ=UTC aws s3 ls .+ grep supervisor-stale$", section, re.M)
+    # The listing starts at the kill's second in the key's own form. A heartbeat made in that
+    # second lists too, though it is from before the kill, so the command prints two keys.
+    assert "--query 'Contents[:2].Key'" in section
+    from datetime import UTC, datetime
+
+    at = datetime(2026, 12, 22, 20, 40, 1, 5, tzinfo=UTC)
+    key = heartbeat_key("shadow", SUPERVISOR_WRITER, at)
+    prefix = key.rsplit("/", 1)[0] + "/"
+    assert f"--prefix {prefix} --start-after {prefix}<time> " in section
+    printed = at.strftime("%Y%m%dT%H%M%S")
+    assert section.count("date -u +%Y%m%dT%H%M%S") == 3
+    assert f"{prefix}{printed}" < key
+    earlier = heartbeat_key("shadow", SUPERVISOR_WRITER, at.replace(second=0, microsecond=999999))
+    assert earlier < f"{prefix}{printed}"
+
+
+def test_the_stale_heartbeat_drill_kills_only_where_the_hosts_handler_stores_no_halt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The kill's two conditions are the handler's own: a restart under the cap and a switch
+    # that lets it run. The handler, driven on the state each leaves, stores a halt past either.
+    from ithildinruntime.runtime.units import HOST_SCRIPT, RESTARTS
+    from tests.test_restart_cap import KEPT, KILLED, WAITS, Host, Systemd, host
+
+    unit, cap = "ithildin-supervisor.service", RESTARTS["supervisor"]
+    halts = {}
+    for spent in range(cap + 1):
+        (tmp_path / str(spent)).mkdir()
+        files = Host(tmp_path / str(spent))
+        # A kill leaves the unit waiting on its restart, and at its limit failed.
+        state = WAITS.format(n=spent) if spent < cap else KILLED.format(n=spent + 1)
+        assert files.check(unit, Systemd({unit: state})) == 0
+        halts[spent] = files.halt().exists()
+    assert halts == {spent: spent == cap for spent in range(cap + 1)}
+    (tmp_path / "refused").mkdir()
+    refused = Host(tmp_path / "refused")
+    assert refused.check(unit, Systemd({unit: KEPT.format(n=host.REFUSED)})) == 0
+    assert refused.halt().exists()
+    section = _stale_drill()
+    assert f"-p NRestarts` on the VM prints {cap - 1} or less, and nobody has started" in section
+    # The switch is read as the unit's restart reads it, by the host's own command.
+    caps = tmp_path / "caps.toml"
+    caps.write_text(f'deployment = "ci"\nfolder = "{tmp_path / "store"}"\n')
+    (tmp_path / "store" / "restart").mkdir(parents=True)
+    (tmp_path / "store" / "restart" / "supervisor").write_text("on\n")
+    found = (caps, *host.restart_switch.__defaults__[1:])
+    monkeypatch.setattr(host.restart_switch, "__defaults__", found)
+    capsys.readouterr()
+    assert host.main(["restart-switch", unit]) == 0
+    printed = capsys.readouterr().out.strip()
+    read = f"sudo python3 {HOST_SCRIPT} restart-switch {unit}"
+    said = f"2. **The supervisor's restart switch reads on.** `{read}` on the VM prints `{printed}`"
+    assert said in section
+    assert "Where either fails, run steps 1 to 4 alone." in section
+    # The restart's own page is the host's, in the words it titles a unit that restarts.
+    state = dict(line.split("=", 1) for line in WAITS.format(n=0).split())
+    title, _ = host.alarm_text(unit, "shadow", state)
+    assert f"titled `{title}`" in section
+
+
+def test_the_stale_heartbeat_drill_judges_the_freeze_before_it_kills() -> None:
+    # The kill restarts the unit and could halt the run, so every expectation of the freeze is
+    # read before it, and the record rests on the freeze alone.
+    section = _stale_drill()
+    steps = section.split("##### The steps of the stale heartbeat's drill\n", 1)[1]
+    steps = steps.split("\n##### ", 1)[0]
+    freeze = "sudo docker pause ithildin-supervisor; date"
+    unfreeze = "sudo docker unpause ithildin-supervisor\n"
+    kill = "sudo docker kill --signal KILL ithildin-supervisor\n"
+    order = [
+        steps.index(freeze),
+        steps.index("2. **Expect one page on the phone**"),
+        steps.index("3. **Expect nothing else, while it is still frozen.**"),
+        steps.index("4. **Unfreeze it, expecting a fresh heartbeat and no second page.**"),
+        steps.index(unfreeze),
+        steps.index("5. **Freeze it again and kill it,**"),
+        steps.index(kill),
+        steps.index("6. **Expect the restart**"),
+        steps.index("7. **Measure the time to the first fresh heartbeat.**"),
+    ]
+    assert order == sorted(order)
+    assert "systemctl stop" not in section and "systemctl start" not in section
+    held = "--drill supervisor-stale --session <YYYY-MM-DD> --outcome held --push arrived"
+    assert f"`{held}` where steps 2 to 4 held. The kill decides nothing in the record" in section
+    # The bound is the runbook's own, which the drill measures.
+    back = RUNBOOK.read_text().split("#### Bring back a supervisor whose heartbeat stopped\n", 1)[1]
+    assert "within 2 minutes of the kill" in back.split("\n#### ", 1)[0]
+    assert "which the runbook expects within 2 minutes" in section
+    # A supervisor nobody can bring back leaves nothing watching the run, so the switch is pulled.
+    pull = "pull the kill switch under `supervisor-stale`"
+    assert f"Where no session opens, {pull}" in section
+    assert "Clear each hold that reads `<YYYY-MM-DD> ended uncleanly`" in section
+    assert "Until the close the pull also cancels the order close−20 sent." in section
+    late = f"From close−10 it exits with code {ithildin.UNSERVED}, which here asks for no second"
+    assert late in section
+    assert "The next session's start may then hold every strategy" in section
+    assert f"No heartbeat newer than the kill shows within 2 minutes.** {pull.capitalize()}" in (
+        section
+    )
+
+
+@pytest.mark.skipif(
+    shutil.which("jq") is None and not os.environ.get("CI"),
+    reason="the runbook's read runs jq, as CI's runner does",
+)
+def test_the_stale_heartbeat_drills_read_counts_a_pull_that_was_cleared(tmp_path: Path) -> None:
+    # Status shows no pull once it is cleared, so the drill counts the journal's own entries.
+    from ithildinruntime.core.keys import journal_entry_key
+    from ithildinruntime.journal.entries import SwitchClearNamedEntry, SwitchPullNamedEntry
+    from tests.test_ithildin_reads import NOW, base, run
+
+    copied, counted = re.findall(r"^   (j=.+) &&\n   (find .+)$", _stale_drill(), re.M)[0]
+    folder = journal_entry_key("shadow1", 1).rsplit("/", 1)[0]
+    assert f" s3://ithildin-runtime-shadow/{folder}/ " in copied
+    today = '"$(date -u +%F)"'
+    assert counted.count(today) == 1
+    store, journal = base()
+
+    def read(day: str) -> subprocess.CompletedProcess[str]:
+        folder = tmp_path / str(len(list(tmp_path.iterdir())))
+        folder.mkdir()
+        for key, data in store.blobs.items():
+            if key.startswith("journal/shadow1/") and "checkpoints/" not in key:
+                (folder / key.rsplit("/", 1)[1]).write_bytes(data)
+        argv = ["bash", "-c", counted.replace(today, day)]
+        env = {**os.environ, "j": str(folder)}
+        return subprocess.run(argv, capture_output=True, text=True, env=env)
+
+    day = f"{NOW:%Y-%m-%d}"
+    assert read(day).stdout == "0\n"
+    wrong = read("2020-01-01")  # An empty copy reads the same way, as a day with no entry.
+    assert wrong.returncode != 0 and wrong.stdout == ""
+    pull = SwitchPullNamedEntry("e", NOW, "drill-a", "ab" * 16, True, "a drill", BY)
+    journal.record(journal.view(), pull, NOW)
+    clear = SwitchClearNamedEntry("e", NOW, "drill-a", "ab" * 16, "done", BY)
+    journal.record(journal.view(), clear, NOW)
+    assert any(line.endswith("kill switch: not pulled") for line in run(store, "status")[1])
+    assert read(day).stdout == "2\n"
+
+
+def test_the_stale_heartbeat_drill_runs_before_the_restart_caps_and_after_the_last_decision() -> (
+    None
+):
+    # Monitoring judges no heartbeat once the run is halted, and the restart cap's drill halts
+    # it, so the runbook's order puts this drill first where they share a session.
+    section = _stale_drill()
+    assert "between the session's last decision, at close−20, and the close" in section
+    assert "once that decision's send result is stored" in section
+    assert "this drill comes first" in section
+    # A frozen supervisor halts nothing on an order in doubt, and stores no stop at the close.
+    assert (
+        "**No decision is left to send, and no order is in doubt or cancel unsettled,**" in section
+    )
+    assert "prints `kill switch: not pulled`, and the read below prints `0`" in section
+    assert "After any pull or clear that session, run the drill in another." in section
+    # What `status` prints for a send that settled and for one whose result is a halt, which
+    # `test_send.py` shows a send that leaves an order in doubt stores.
+    from ithildinruntime.core.keys import result_key
+    from ithildinruntime.core.names import SEND_STAGE
+    from tests.test_ithildin_reads import DECISION, base, record, result, run
+    from tests.test_ithildin_reads import put as put_
+
+    key, lines = result_key("shadow", "2026-12-01", DECISION, SEND_STAGE), {}
+    for name, halt in (("settled", None), ("in doubt", record("the order is InDoubt"))):
+        store, _ = base()
+        put_(store, key, result(SEND_STAGE, halt))
+        _, out, _ = run(store, "status")
+        assert any(line.endswith("kill switch: not pulled") for line in out)
+        (lines[name],) = [line for line in out if f"stage {SEND_STAGE}: decision" in line]
+    assert lines["settled"].endswith("succeeded")
+    assert not lines["in doubt"].endswith("succeeded")
+    assert f"ends that decision's `stage {SEND_STAGE}` line with `succeeded`" in section
+    assert "2. **The run holds no halt,**" in section
+    assert "open a new session and unfreeze it before the close" in section
+    listed = RUNBOOK.read_text().split("### Drill shadow before paper's gate", 1)[1]
+    numbers = {
+        anchor: int(n)
+        for n, anchor in re.findall(
+            r"^(\d+)\. \[Drill [^\]]+\]\(#(drill-[a-z0-9-]+)\)", listed, re.M
+        )
+    }
+    stale = numbers["drill-a-stale-supervisor-heartbeat-on-shadow"]
+    cap = numbers["drill-a-restart-cap-on-shadow"]
+    assert cap == stale + 1
+    assert f"It may share the session of drill {cap} where it runs first." in listed
+    assert (
+        "in a session with no pull or clear of the kill switch, whose run holds no halt" in listed
+    )
+    assert f"no other drill acts on that decision or after it but drill {stale}," in listed
+
+
+def test_the_stale_heartbeat_row_freezes_and_sends_the_stop_to_the_restart_caps_drill() -> None:
+    # A stop of the unit halts the run before a heartbeat is old enough to page, so the row
+    # asks for a freeze, and hands the stop to the row whose drill records it.
+    row = _stale_row()
+    assert "On shadow, once the session's last decision has sent, freeze the supervisor's" in row
+    assert "container with `docker pause` and leave its unit running" in row
+    assert "record it as `supervisor-stale`" in row
+    # What the drill expects of a freeze, which a stop could not give.
+    assert (
+        "and no run's halt, no restart cap record and no page that its unit failed. Then unfreeze "
+        "it, expecting a fresh heartbeat and no second page," in row
+    )
+    assert "#drill-a-stale-supervisor-heartbeat-on-shadow" in row
+    assert "Paper needs no drill of its own" in row
+    assert "A stop of the supervisor's unit does not drill this row." in row
+    assert (
+        f"The drill `restart-cap` records that stop, under the row `{DRILLS['restart-cap'].row}`"
+        in row
+    )
+    assert "Step 7b of `scripts/units_check.py`" in row
+    # Step 7b is the units check's own, and it runs before the step whose cap halts the run.
+    check = (DOCS.parent / "scripts" / "units_check.py").read_text()
+    assert "\n7b. A supervisor frozen until its heartbeat is stale" in check
+    ran = check.split("    checks = [\n", 1)[1]
+    assert ran.index("a_frozen_supervisor_pages_once_and_halts_nothing(push)") < ran.index(
+        "a_component_past_its_cap_halts_the_run(push)"
+    )
