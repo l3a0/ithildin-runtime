@@ -1513,6 +1513,18 @@ def test_the_restart_switch_drill_leaves_time_to_pull_twice_before_the_cutoff() 
     )
 
 
+def test_the_restart_switch_drill_names_the_page_its_pull_brings_and_does_not_judge_it() -> None:
+    # The last section fails a run whose expected page never came, so this one says it is no part
+    # of the record.
+    from ithildinruntime.monitoring.watch import WATCH_EVERY
+
+    pull = _case("Execution's case").split("\n5. ", 1)[1].split("\n6. ", 1)[0]
+    title = page_of("paper", "monitoring", SWITCH_PULLED("a reason")).title
+    every = f"within about {int(WATCH_EVERY)} seconds of the cancels ending"
+    assert f"Monitoring pages too, {every}, titled `{title}`." in pull
+    assert "That page needs no step, and the record does not judge it." in pull
+
+
 @pytest.mark.parametrize(
     ("case", "name"),
     [

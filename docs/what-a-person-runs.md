@@ -4172,7 +4172,7 @@ Nothing serves the kill switch from the kill until a new instance does, which st
    uv run --locked --extra ithildin ithildin switch pull --account paper1 --name restart-switch-drill --reason "restart switch drill, execution's case; ends once its cancels are done"
    ```
 
-   After two minutes, expect a line that says execution's cancels for this pull are done, and exit code 0. On exit code 4 the cancels were not done in time, and the line names the broker's own console. The owner cancels step 2's order on Alpaca's dashboard where it still rests. Then pull once more with the same command, and record the run as failed. On any other code, do what the line says and record the run as failed.
+   After two minutes, expect a line that says execution's cancels for this pull are done, and exit code 0. Monitoring pages too, within about 10 seconds of the cancels ending, titled `ithildin paper: monitoring.switch-pulled`. That page needs no step, and the record does not judge it. On exit code 4 the cancels were not done in time, and the line names the broker's own console. The owner cancels step 2's order on Alpaca's dashboard where it still rests. Then pull once more with the same command, and record the run as failed. On any other code, do what the line says and record the run as failed.
 6. **Clear the pull,** only once a pull's line has said that the cancels are done. Expect the clear's line to say so too, and that the switch is deleted. Where it does not, do what the line says, tell the owner and record the run as failed.
 
    ```bash
