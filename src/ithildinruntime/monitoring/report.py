@@ -25,8 +25,8 @@ handler works in this order.
    the only one that asks for every entry by its own key once a start folds
    from checkpoints, so it runs whatever the figures and the report do, and it
    costs neither anything. A wrong checkpoint, and an entry the journal lost or
-   changed, page once for good, since nobody can delete the one and the other
-   stays lost unless the owner puts it back. More than `UNCOVERED_LIMIT`
+   changed, each page under a claim that outlives every run, since nobody can
+   delete the one or put the other back. More than `UNCOVERED_LIMIT`
    entries in no good checkpoint page each session but on a backtest, whose
    supervisor writes none.
 
@@ -474,7 +474,7 @@ class ReportStage:
             alarm = CHECKPOINT_WRONG(
                 f"the checkpoint of journal {account} at entry {last} fails a reader's check. No "
                 "start uses it, and each reads its entries from their own keys. Nobody can "
-                "delete it, so this pages once. Find what wrote it, since the supervisor stores "
+                "delete it. Find what wrote it, since the supervisor stores "
                 f"none that fails a start's check{ends}",
                 scope=f"{account}:{last}",
             )

@@ -682,7 +682,7 @@ A checkpoint is one blob that holds the stored bytes of 500 entries in a row, on
 
 One case halts the start, and it shows in step 4. An entry's own key holds nothing, so the start looks at each checkpoint past that entry. Where one's last entry is gone from its own key too, and the checkpoint passes every check on its own entries, the journal once held those entries and lost them. The book may then lack a fill. A read S3 does not answer there stops the start until the next try, because going on without it could go on past a loss. A journal that lost nothing never gets there, since a checkpoint is stored only after every entry it holds.
 
-One loss passes a start. Where another entry already sits at the lost number, the start cannot tell a right checkpoint from a wrong one that passes every check, so it takes the checkpoint as bad and reads the journal's own entries. A start on this release halts before it can write that entry, so in practice it takes a rollback to a release that skips checkpoints. The compare of the book with the broker halts the account where the lost entry moved a position, an open order or cash, and the daily report pages the loss.
+A start also goes on past a lost entry whose number another entry has taken. It cannot tell a right checkpoint from a wrong one that passes every check, so it takes the checkpoint as bad and reads the journal's own entries. A start on this release halts before it can write that entry, so in practice it takes a rollback to a release that skips checkpoints. The compare of the book with the broker halts the account where the lost entry moved a position, an open order or cash, and the daily report pages the loss.
 
 A start that a failed read cuts off keeps what it has folded, and goes on with the next checkpoint when it is tried again. Once a view has reached the newest entry, later views read on from there and ask for no checkpoint. Three reads never use one: `Journal.read`, `Journal.survey`, which the daily report makes, and a view at an earlier entry.
 
@@ -690,7 +690,7 @@ The supervisor writes the checkpoints after it has stored the run's stop, on sha
 
 ##### How the daily report checks each checkpoint
 
-The daily report reads every entry from its own key once a session, and compares each checkpoint with what it read. Where one of its figures halts partway through the journal, or an entry is gone or fails a check, that read still goes on to the newest entry. Otherwise the first lost entry, which stays lost, would hide every later fault. It pages one of two faults, once for each, since nobody can delete a checkpoint and a lost entry stays lost unless the owner puts it back. A wrong checkpoint pages once more where the journal comes to end before it, because the journal may then have lost its newest entries.
+The daily report reads every entry from its own key once a session, and compares each checkpoint with what it read. Where one of its figures halts partway through the journal, or an entry is gone or fails a check, that read still goes on to the newest entry. Otherwise the first lost entry, which stays lost, would hide every later fault. It pages one of two faults. A lost or changed entry pages once, because it stays that way. A wrong checkpoint, which nobody can delete, pages at most twice, once while the journal reaches it and once while the journal ends before it, because a journal that comes to end before it may have lost its newest entries.
 
 **Table:** What the comparison finds, and what it means
 
@@ -705,9 +705,9 @@ The third row is how a lost newest entry shows once another entry sits at its nu
 
 1. A later loss right beside one already paged pages nothing, and neither does one a single entry past a changed entry, whose next entry no longer links to it.
 2. A loss is paged once more, under a later number, on a day S3 does not give the checkpoint that shows where it starts.
-3. Once a loss has been paged, a read S3 refuses past it is not named on any page, because the figures halt on the loss first. That loss's page has already asked for a pull of the kill switch.
+3. Once a loss has been paged, a read S3 refuses past it, or a key past it that is no entry's, is not named on any page, because the figures halt on the loss first. That loss's page has already asked for a pull of the kill switch.
 
-A key in the journal's folder that is no entry's shows no loss, so the read goes on past it. It halts the report's figures and every start, and the figures' pages name it. The read ends at a gap of more than 500 numbers, because it asks for each missing entry by itself.
+A key in the journal's folder that is no entry's shows no loss, so the read goes on past it. It halts the report's figures, whose pages name it, and each start whose listing shows it. A start lists only what sorts past the last checkpoint it used. The read ends at a gap of more than 500 numbers, because it asks for each missing entry by itself.
 
 The report also pages each session while more than 2,500 entries sit in no checkpoint that holds exactly them, except on a backtest, whose supervisor writes none. Entries whose checkpoint S3 did not give that day count too, because a start may read them one by one as well. So do the entries of a checkpoint whose own entries the journal has since lost or changed.
 
@@ -896,7 +896,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | An owner's record confirming a broker's trade, under a prefix [#11](https://github.com/l3a0/ithildin-runtime/issues/11) names | [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds the key |
 | A load page's claim and its sent record, which outlive every run and release, one for each load parameter and level in the environment, such as `load/portfolios-8/` at the rewrite's planning level and `load/vm_group_deployments-2/` for a VM group's second deployment | `load/<parameter>-<level>/claim.json`, `load/<parameter>-<level>/sent.json` |
 | Monitoring's claim on a flag's page and its sent record, which outlive every run | `flags/<deployment>/<instrument>/<session>-<field>-<rule>/claim.json`, `.../sent.json` |
-| Monitoring's claim on the page of a wrong journal checkpoint, `checkpoint-<seq>`, or of an entry the journal lost or changed, `entry-<seq>`, where 0 stands for a key that is no entry's, and its sent record, which outlive every run, so each pages once | `flags/<deployment>/journal.<account>/<page>/claim.json`, `.../sent.json` |
+| Monitoring's claim on the page of a wrong journal checkpoint, `checkpoint-<seq>`, of one the journal ends before, `checkpoint-<seq>-past-the-end`, or of an entry the journal lost or changed, `entry-<seq>`, and its sent record, which outlive every run, so each pages once | `flags/<deployment>/journal.<account>/<page>/claim.json`, `.../sent.json` |
 | Monitoring's claim on each other page of a run and its sent record | `runs/<deployment>/<run>/monitoring/pages/<page>/claim.json`, `.../sent.json` |
 | Monitoring's record of a ping-only entry of the plan, which the run's stop waits for | `runs/<deployment>/<run>/monitoring/pings/<decision>.json`, with the entry's time in the decision's form |
 | Monitoring's record of each ping it sent or withheld, and the supervisor's heartbeat | `heartbeats/<deployment>/monitoring/<UTC time>.json`, `heartbeats/<deployment>/supervisor/<UTC time>.json` |

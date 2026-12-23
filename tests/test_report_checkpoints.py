@@ -128,8 +128,11 @@ def test_a_journal_that_ends_before_a_wrong_checkpoint_already_paged_pages_again
     # No good checkpoint holds these, so this page is all that says they are gone.
     for seq in range(CHECKPOINT + 200, LONG + 1):
         (world.root / journal_entry_key(ACCOUNT, seq)).unlink()
-    for day in (TUE, TUE + timedelta(days=1)):
-        reported(world, day)
+    reported(world, TUE)
+    # The journal ends one entry further the next day, and the page is not sent again.
+    journal = Journal(world.store, ACCOUNT, WRITER)
+    journal.record(journal.view(), read(at_open(MON)), at_open(MON))
+    reported(world, TUE + timedelta(days=1))
     assert raised(world) == [wrong(2 * CHECKPOINT)] * 2
     assert "The journal ends" not in world.channel.alarms[0].reason
     assert f"The journal ends at entry {CHECKPOINT + 199}" in world.channel.alarms[-1].reason
@@ -137,13 +140,13 @@ def test_a_journal_that_ends_before_a_wrong_checkpoint_already_paged_pages_again
 
 def test_a_key_that_is_no_entrys_pages_through_the_figures_it_halts(world: World) -> None:
     store = journal_of()
-    store.create(f"journal/{ACCOUNT}/stray.json", b"{}", "")
+    store.create(f"journal/{ACCOUNT}/000000000005.json.tmp", b"{}", "")
     write_out(store, world.root)
-    report = reported(world)
-    assert all(missing(report).values()) and missing(report)
+    # A start folds past it from the checkpoints, so only the figures that read every entry halt.
+    assert missing(reported(world)) == {PAST_WINDOW: True, CLOSED: True}
     # Nothing is lost, so no page asks for the kill switch, and each figure's names the key.
     assert raised(world) == []
-    assert any("stray.json" in a.reason for a in world.channel.alarms)
+    assert any("000000000005.json.tmp" in a.reason for a in world.channel.alarms)
 
 
 def test_a_second_loss_pages_the_day_after_the_first(world: World) -> None:
