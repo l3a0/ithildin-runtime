@@ -39,7 +39,9 @@ Then it checks, in order, and stops at the first that fails.
    and pages once through the right unit. A pin step a failed unit it requires
    held back pages through its own handler, naming that unit. One that fails on
    its own pages through its own handler. One whose job the stop cancelled while
-   it waited pages nothing. The start pages in none of the three.
+   it waited pages nothing. The start pages in none of the three. No release layer is
+   installed yet, and `systemctl is-active` prints `failed` for a pin step that failed
+   and `inactive` for the supervisor, which has no unit.
 1. Every unit starts from its real file: the supervisor, the forwarder, the
    watchdog and, once the supervisor writes the release file, every worker. The
    release's units are the ones the pin step installed from the image, under
@@ -72,6 +74,12 @@ Then it checks, in order, and stops at the first that fails.
     stores no halt. It runs at each count up to the cap, the last a kill at 2 restarts,
     which uses the fourth and last start the unit's limit allows before step 11's
     `reset-failed`.
+7b. A supervisor frozen until its heartbeat is stale: its unit stays active past its
+    restart delay and the host watchdog's 30 seconds, with no restart, no run's halt, no cap
+    record and no page of its unit. Monitoring claims its page for the stale heartbeat once,
+    past 60 seconds. Unfrozen, the supervisor beats again and monitoring claims no second
+    page. The page is read as its claim in the store, because the image does not trust the
+    stand-in push server's certificate, so no push of monitoring's is heard.
 8. A worker whose settings are broken ends with 2, is not restarted, and its
    handler pages that it stays down. The forwarder reads that unit's alarm line
    from the journal through its mount and pages it, which the stand-in refuses,
@@ -84,8 +92,10 @@ Then it checks, in order, and stops at the first that fails.
 11. A `docker stop` of the forwarder restarts it. Then the stop timer's service
     stops every unit, keeps the release file until each has stopped, leaves no
     container and no release file, and pages nothing but the supervisor stopped
-    before its run's stop. The next morning's start then runs every unit again, those at their
-    cap or down included.
+    before its run's stop. A morning whose pin step fails starts nothing, with the last
+    run's layer still installed, and `systemctl is-active` prints the same two words. The
+    stop and the start its page names then run every unit again, those at their cap or down
+    included.
 12. Alpha's two instances are crashed in turn. One restart below its cap and at it,
     the handler counts them across both and stores no halt. One above, it stores the
     run's halt and the cap's record, and pages that trading halts.
@@ -115,6 +125,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -443,8 +454,28 @@ PIN_DROP_IN = Path("/run/systemd/system/ithildin-pin.service.d/zz-drill.conf")
 DRILL_UNIT = Path("/run/systemd/system/ithildin-drill-false.service")
 
 
-def _pin_drill(drop_in: str, push: PushServer) -> list[dict[str, str]]:
-    """Run the start with `drop_in` on the pin step, and give the pages it sent."""
+def _handlers_ended() -> None:
+    """Wait until every page of a failure so far has been sent."""
+    time.sleep(5)
+    wait(
+        "every run of the failure handler to end",
+        lambda: not sh(
+            "systemctl", "list-units", "--all", "--plain", "--no-legend",
+            "--state=activating,active", "ithildin-alarm@*",
+        ).stdout.strip(),
+        120,
+    )  # fmt: skip
+
+
+def _pin_drill(
+    drop_in: str, push: PushServer, prints: list[str] | None = None, reset: bool = True
+) -> list[dict[str, str]]:
+    """Run the start with `drop_in` on the pin step, and give the pages it sent.
+
+    `prints` is what `systemctl is-active` prints for the pin step and the supervisor after
+    it, which paper's Startup check drill in docs/what-a-person-runs.md reads. `reset` off
+    leaves the units' failures for the next start to clear.
+    """
     PIN_DROP_IN.parent.mkdir(parents=True, exist_ok=True)
     PIN_DROP_IN.write_text(drop_in)
     sh("systemctl", "daemon-reload")
@@ -455,20 +486,18 @@ def _pin_drill(drop_in: str, push: PushServer) -> list[dict[str, str]]:
             raise CheckFailed("the start started the run though its pin step did not pass")
         if state("ithildin-start.service")["Result"] != "success":
             raise CheckFailed(f"the start failed: {state('ithildin-start.service')}")
-        time.sleep(5)
-        wait(
-            "every run of the failure handler to end",
-            lambda: not sh(
-                "systemctl", "list-units", "--all", "--plain", "--no-legend",
-                "--state=activating,active", "ithildin-alarm@*",
-            ).stdout.strip(),
-            120,
-        )  # fmt: skip
+        _handlers_ended()
+        if prints is not None:
+            read = ("systemctl", "is-active", "ithildin-pin.service", "ithildin-supervisor.service")
+            printed = sh(*read, check=False).stdout.split()
+            if printed != prints:
+                raise CheckFailed(f"a pin step that did not pass left the units {printed}")
         return push.pages[before:]
     finally:
         PIN_DROP_IN.unlink(missing_ok=True)
         sh("systemctl", "daemon-reload")
-        sh("systemctl", "reset-failed", "ithildin-*", check=False)
+        if reset:
+            sh("systemctl", "reset-failed", "ithildin-*", check=False)
 
 
 def a_pin_step_that_does_not_pass_pages_once(push: PushServer) -> None:
@@ -486,8 +515,12 @@ def a_pin_step_that_does_not_pass_pages_once(push: PushServer) -> None:
         raise CheckFailed(f"a pin step a failed unit held back paged {got}")
     if any(start in p["title"] for p in got):
         raise CheckFailed(f"the start paged too: {got}")
-    # The pin step runs and fails: its own handler pages, and the start does not.
-    got = _pin_drill("[Service]\nExecStartPre=/bin/false\n", push)
+    # The pin step runs and fails: its own handler pages, and the start does not. No release
+    # layer is installed yet, as on a VM that has run no session, so the supervisor has no unit.
+    loaded = state_of("ithildin-supervisor.service", "LoadState")
+    if loaded != "not-found":
+        raise CheckFailed(f"the supervisor's unit is {loaded} before any layer is installed")
+    got = _pin_drill("[Service]\nExecStartPre=/bin/false\n", push, ["failed", "inactive"])
     if [p["title"] for p in got if pin in p["title"]] != [
         f"ithildin ci: {pin} failed and stays down"
     ] or any(start in p["title"] for p in got):
@@ -896,6 +929,11 @@ def runner_facts(container: str) -> dict[str, str]:
 # The supervisor's restart cap, from runtime/units.py's RESTARTS.
 SUPERVISOR_CAP = 3
 
+# How old the supervisor's newest heartbeat may be before monitoring pages, and the seconds
+# between monitoring's looks at it, from monitoring/watch.py.
+STALE_AFTER = 60.0
+WATCH_EVERY = 10.0
+
 # The restarts of one execution instance past which its start comes up halted, from
 # runtime/units.py.
 HALTED_PAST = 3
@@ -1122,6 +1160,74 @@ def a_hung_supervisor_comes_back_with_no_halt() -> None:
     )
 
 
+def newest_beat() -> str:
+    """The UTC time in the key of the supervisor's newest heartbeat, or nothing with none."""
+    beats = (STORE / "heartbeats" / "ci" / "supervisor").glob("*.json")
+    return max((path.stem for path in beats), default="")
+
+
+def stale_claims() -> list[str]:
+    """The name of each page monitoring claimed in this run for a stale supervisor."""
+    pages = STORE / "runs" / "ci" / the_run() / "monitoring" / "pages"
+    return sorted(path.parent.name for path in pages.glob("supervisor-stale-*/claim.json"))
+
+
+def a_frozen_supervisor_pages_once_and_halts_nothing(push: PushServer) -> None:
+    """The drill `supervisor-stale` in docs/what-a-person-runs.md, up to its unfreeze.
+
+    Nothing on the host kills a frozen supervisor, since it writes no heartbeat file the
+    watchdog reads, and the cap's handler runs only for a unit that fails. So monitoring's
+    page is the only one for it, and this shows the page comes and nothing else does."""
+    unit, container = "ithildin-supervisor.service", "ithildin-supervisor"
+    wait("the supervisor to run", lambda: active(unit) and running(container), 90)
+    if halt_of().exists() or cap_record("supervisor").exists():
+        raise CheckFailed("the run already held a halt or the supervisor's cap record")
+    # Frozen just after a beat, so no beat is caught half stored to land at the unfreeze.
+    known = newest_beat()
+    wait("the supervisor's next heartbeat", lambda: newest_beat() > known, 60)
+    sh("docker", "pause", container)
+    wait("the supervisor's container to freeze", lambda: paused(container), 30)
+    last, earlier = newest_beat(), stale_claims()
+    before, paged, said = state(unit), len(push.pages), len(handler_said())
+    page = f"supervisor-stale-{last}"
+
+    def untouched(when: str) -> None:
+        got = state(unit)
+        if (got["ActiveState"], got["NRestarts"]) != ("active", before["NRestarts"]):
+            raise CheckFailed(f"{when} the frozen supervisor's unit did not stay as it was: {got}")
+        if halt_of().exists() or cap_record("supervisor").exists():
+            raise CheckFailed(f"{when} the frozen supervisor halted the run")
+        titles = [p["title"] for p in push.pages[paged:] if unit in p["title"]]
+        if titles or unit in handler_said()[said:]:
+            raise CheckFailed(f"{when} the host's handler ran for the frozen supervisor: {titles}")
+
+    wait(
+        "monitoring's claim on the stale heartbeat",
+        lambda: page in stale_claims(),
+        STALE_AFTER + 60,
+    )
+    # The key ends in the beat's own time, so an early page shows here.
+    beaten = datetime.strptime(last, "%Y%m%dT%H%M%S.%fZ").replace(tzinfo=UTC)
+    quiet = (datetime.now(UTC) - beaten).total_seconds()
+    if quiet <= STALE_AFTER:
+        raise CheckFailed(f"monitoring paged a heartbeat only {quiet:.0f}s old")
+    untouched("once monitoring paged,")
+    if not paused(container) or newest_beat() != last:
+        raise CheckFailed("the supervisor did not stay frozen until monitoring paged")
+    sh("docker", "unpause", container)
+    # Its tick is 10 seconds.
+    wait("the unfrozen supervisor's heartbeat", lambda: newest_beat() > last, 30)
+    # Two more looks at least of each monitoring instance, in which a second page would show.
+    time.sleep(3 * WATCH_EVERY)
+    untouched("after the unfreeze,")
+    if stale_claims() != sorted([*earlier, page]):
+        raise CheckFailed(f"the freeze claimed other than its one page: {stale_claims()}")
+    say(
+        f"7b. a frozen supervisor kept its unit active and halted nothing, monitoring paged it "
+        f"once its heartbeat was {quiet:.0f}s old, and its next heartbeat paged no more"
+    )
+
+
 def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
     unit = "ithildin-cost@2.service"
     settings = RUN / "own" / "cost" / "settings.toml"
@@ -1278,11 +1384,28 @@ def the_stop_leaves_nothing_and_the_next_morning_starts_again(push: PushServer) 
     others = [p["title"] for p in push.pages[before:] if "ithildin-supervisor" not in p["title"]]
     if others:
         raise CheckFailed(f"the stop paged: {others}")
+    # A morning whose pin step fails starts nothing on a VM that keeps the last run's layer.
+    # That start clears the failures of alpha@1, which reached its cap, and cost@2, which
+    # stayed down. The stop and the start, which its page names, then start the run.
+    if state_of("ithildin-supervisor.service", "LoadState") != "loaded":
+        raise CheckFailed("the stop left no supervisor unit from the last run's layer")
+    # The supervisor's page of the stop just before goes out first, so no page of this start
+    # can be taken for it.
+    _handlers_ended()
+    refused = "[Service]\nExecStartPre=/bin/false\n"
+    got = _pin_drill(refused, push, ["failed", "inactive"], reset=False)
+    if [p["title"] for p in got] != ["ithildin ci: ithildin-pin.service failed and stays down"]:
+        raise CheckFailed(f"a morning whose pin step failed paged {got}")
+    if any(active(u) for u in UNITS) or containers():
+        raise CheckFailed(f"a morning whose pin step failed started something: {containers()}")
+    sh("systemctl", "start", "ithildin-stop.service")
     sh("systemctl", "start", "ithildin-start.service")
     wait("the supervisor's new release file", lambda: (RUN / "release" / "release").exists(), 120)
-    # alpha@1 reached its cap and cost@2 stayed down, and the morning clears both.
     wait("every unit to run again", lambda: all(active(u) for u in UNITS), 180)
-    say("11. the stop left nothing running, and the next morning started every unit again")
+    say(
+        "11. the stop left nothing running, a morning whose pin step failed started nothing, "
+        "and the stop and start its page names started every unit again"
+    )
 
 
 def main() -> int:
@@ -1311,6 +1434,7 @@ def main() -> int:
         lambda: execution_halts_past_its_restarts(push),
         supervised_restart,
         a_hung_supervisor_comes_back_with_no_halt,
+        lambda: a_frozen_supervisor_pages_once_and_halts_nothing(push),
         lambda: a_setting_stops_a_worker_and_pages(push),
         systemd_restarts_a_frozen_watchdog,
         each_timer_starts_its_own_service,
