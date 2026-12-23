@@ -79,6 +79,7 @@ from enum import StrEnum
 from typing import Protocol
 
 from ithildinruntime.core import (
+    DRILL_RECORD_FORMAT,
     DRILLS,
     REPLAY_OUTPUT,
     REPLAY_STAGE,
@@ -98,6 +99,7 @@ from ithildinruntime.core import (
     deploy_record_key,
     drill_records_prefix,
     load_sessions,
+    match_keys,
     output_key,
     plan_key,
     promotion_pause_key,
@@ -435,17 +437,26 @@ def drilled(
     failed, from the first day `healthy` reads. A record is written on or after its session's
     date, so none of a session in the window is older. A record that cannot be read refuses,
     rather than reading as no drill, and is named by its key alone, because its `by` names
-    the account and the job's log is public.
+    the account and the job's log is public. A name `ithildin drill record` never writes
+    refuses too, and is not printed, because its text could hold anything.
     """
     since = f"{(now - LOOK_BACK).date():%Y%m%d}"
     found: dict[tuple[str, str], tuple[str, ...]] = {}
     for drill in sorted(name for name, known in DRILLS.items() if known.halts):
         prefix = drill_records_prefix(drill)
-        for key in _listed(shadow, prefix, f"{prefix}{since}", f"shadow's {drill} drill records"):
+        what = f"shadow's {drill} drill records"
+        keys = _listed(shadow, prefix, f"{prefix}{since}", what)
+        if match_keys(keys, prefix) != keys:
+            raise Refused(Reason.READ_FAILED, f"{what} hold a name no drill record has")
+        for key in keys:
             record = _decoded(shadow, key, DrillRecord, f"the drill record at {key}")
             if record is None:
                 raise Refused(
                     Reason.READ_FAILED, f"the drill record at {key} was listed and is gone"
+                )
+            if record.format != DRILL_RECORD_FORMAT:
+                raise Refused(
+                    Reason.READ_FAILED, f"the drill record at {key} is not one this checkout reads"
                 )
             if record.digest == digest:
                 session = (record.deployment, record.session)

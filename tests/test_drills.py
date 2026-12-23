@@ -140,6 +140,13 @@ def test_each_drill_names_a_row_the_doc_holds_with_its_gate(drill: str) -> None:
     assert re.fullmatch(r"[a-z]+(-[a-z]+)*", drill)
 
 
+def test_the_runbook_s_deadline_is_the_promotion_job_s_first_run_of_the_night() -> None:
+    workflow = (DOCS.parent / ".github" / "workflows" / "promote.yml").read_text()
+    evening = re.findall(r'cron: "\*/15 (\d+) \* \* \*"', workflow)
+    section = RUNBOOK.read_text().split("#### Record a drill\n", 1)[1].split("**Table:**")[0]
+    assert re.findall(r"before (\d+):00 UTC", section) == evening == ["23"]
+
+
 def test_the_tool_records_exactly_the_drills_the_runbook_gives_steps_for() -> None:
     text = RUNBOOK.read_text()
     table = text.split("**Table:** Each drill's short name and the row it records", 1)[1]

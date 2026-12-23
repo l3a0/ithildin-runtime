@@ -1587,10 +1587,10 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
    A session that a drill halted counts toward neither N nor M, because a halt planted to test an alarm says nothing about the release. `core.DRILLS` marks each drill whose steps halt a stage, a strategy or the run, and the job reads those drills' records under `drills/` in shadow's bucket, from the first day of the window below. Three rules bind that read.
 
    - It leaves out the session a record names by its deployment, session and digest, whether the drill held or failed.
-   - A record only takes evidence away. A drilled session is still judged like any other, so a difference, a missed ping or a plan of another release in it still holds the digest.
-   - A listed record that is gone or cannot be read refuses the promotion under `read-failed`, rather than reading as no drill.
+   - A record only takes evidence away. A drilled session is still judged like any other, so a difference nothing explains, a missed ping or a plan of another release in it still holds the digest.
+   - A listed record that is gone or cannot be read refuses the promotion under `read-failed`, rather than reading as no drill. So does a name that no drill record has.
 
-   The job's line and the promotion record name the drilled sessions apart from the counted ones, by date and by each record's key. The line prints nothing else a record holds, because a record's `by` names the account and the job's log is public. The price is that a release whose only finished session was drilled waits for another session.
+   The job's line and the promotion record name the drilled sessions apart from the counted ones, by date and by each record's key. The line prints nothing else a record holds, because a record's `by` names the account and the job's log is public. The price is that a release whose only finished session was drilled waits for another session, and that one record the job cannot read holds every release. Nobody can rewrite or delete a record in shadow's bucket, so that hold ends with a merge that lets the job read or pass over the record, or once the record is older than the window.
 
    A marked decision never counts toward M. Every finished session on the digest in the last 14 days must be healthy, so one unhealthy session holds the digest until the owner's next merge builds a new one, or until that session is more than 14 days old. That window binds while a registered sample is open. While none is open, step 3 reads every run since the deploy.
 

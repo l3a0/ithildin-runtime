@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import traceback
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -50,6 +51,7 @@ from ithildinruntime.core import (
     account_lease_key,
     blocked_record_key,
     build_plan,
+    decode,
     deploy_record_key,
     drill_record_key,
     encode,
@@ -397,7 +399,8 @@ def test_a_healthy_digest_is_promoted_once(world: World, capsys) -> None:
     assert record["sessions"] == {"shadow": [RUN]} and record["decisions"] == {"shadow": 1}
     assert record["waited_for_shadow"] is True and record["drilled"] == {}
     assert _pin(world) == DIGEST and world.reports == [None]
-    assert "12 of 12 steps passed" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "12 of 12 steps passed" in out and "leave out" not in out
     # A second run changes nothing.
     assert world.promote() == 0
     assert world.pins == [DIGEST] and world.reports == [None, None]
@@ -889,7 +892,7 @@ def write_drill(
     record = DrillRecord(
         format=DRILL_RECORD_FORMAT, drill=drill, row=DRILLS[drill].row, gate=DRILLS[drill].gate,
         environment="shadow", deployment=deployment, session=session, digest=digest, at=at,
-        held=held, push=None, email=None, by=BY, note=NOTE,
+        held=held, push=True if DRILLS[drill].push else None, email=None, by=BY, note=NOTE,
     )  # fmt: skip
     key = drill_record_key(drill, at)
     _put(shadow, key, encode(record))
@@ -916,6 +919,7 @@ def test_a_drilled_session_alone_never_promotes_its_release(world: World, capsys
     out = capsys.readouterr().out
     assert "shadow has 0 finished sessions and 0 counted decisions" in out
     assert f"leaving out 1 session a drill halted: shadow's {run}, by {key}" in out
+    assert BY not in out and NOTE not in out
     assert world.reports == [None] and _pin(world) is None
 
 
@@ -1022,6 +1026,28 @@ def _unreadable_record(world: World) -> None:
     _put(world.shadow, DRILLED_KEY, json.dumps({"by": BY, "note": NOTE}).encode())
 
 
+def _record_quoted_by_the_codec(world: World) -> None:
+    # Every field is there, so the codec's own words would quote the value of `at`.
+    write_drill(world.shadow)
+    body = json.loads(world.shadow.get(DRILLED_KEY))
+    (world.tmp / "shadow" / DRILLED_KEY).write_text(json.dumps({**body, "at": BY}))
+
+
+def _record_of_a_later_format(world: World) -> None:
+    write_drill(world.shadow)
+    record = decode(world.shadow.get(DRILLED_KEY), DrillRecord)
+    later = encode(replace(record, format=DRILL_RECORD_FORMAT + 1))
+    (world.tmp / "shadow" / DRILLED_KEY).write_bytes(later)
+
+
+def _named_with_a_newline(world: World) -> None:
+    _put(world.shadow, f"drills/stored-halt/20261203-{NOTE}\n::warning::x.json", b"{}")
+
+
+def _named_with_an_arn(world: World) -> None:
+    _put(world.shadow, f"drills/stored-halt/20261203-{BY}.json", b"{}")
+
+
 def _record_unanswered(world: World) -> None:
     write_drill(world.shadow)
     world.shadow = Failing(world.tmp / "shadow", gets=("drills/",))
@@ -1039,12 +1065,25 @@ def _records_unlisted(world: World) -> None:
 @pytest.mark.parametrize(
     ("breaks", "said"),
     [
-        (_unreadable_record, f"the drill record at {DRILLED_KEY}"),
+        (_unreadable_record, f"the drill record at {DRILLED_KEY} is not one this checkout reads"),
+        (_record_quoted_by_the_codec, f"at {DRILLED_KEY} is not one this checkout reads"),
+        (_record_of_a_later_format, f"at {DRILLED_KEY} is not one this checkout reads"),
+        (_named_with_a_newline, "shadow's stored-halt drill records hold a name no drill record"),
+        (_named_with_an_arn, "shadow's stored-halt drill records hold a name no drill record"),
         (_record_unanswered, f"the drill record at {DRILLED_KEY} could not be read"),
         (_record_gone, f"the drill record at {DRILLED_KEY} was listed and is gone"),
         (_records_unlisted, "shadow's stored-halt drill records could not be listed"),
     ],
-    ids=["not-a-record", "no-answer", "gone", "not-listed"],
+    ids=[
+        "not-a-record",
+        "codec-words",
+        "later-format",
+        "newline-name",
+        "arn-name",
+        "no-answer",
+        "gone",
+        "not-listed",
+    ],
 )
 def test_a_drill_record_the_job_cannot_read_refuses(
     world: World, capsys, breaks, said: str
@@ -1053,8 +1092,15 @@ def test_a_drill_record_the_job_cannot_read_refuses(
     assert world.promote() == 1
     out = capsys.readouterr().out
     assert said in out and f"refused, for {Reason.READ_FAILED}" in out
-    assert BY not in out and NOTE not in out
+    assert BY not in out and NOTE not in out and "::warning::x" not in out
     assert world.reports == [Reason.READ_FAILED] and _pin(world) is None
+
+
+def test_the_words_name_every_drilled_session() -> None:
+    drilled = {"shadow": {"2026-12-03": ("c",), "2026-12-02": ("a", "b")}}
+    assert promotion.left_out_words(drilled) == (
+        "2 sessions a drill halted: shadow's 2026-12-02, by a and b, shadow's 2026-12-03, by c"
+    )
 
 
 def test_the_drill_records_are_read_from_the_first_day_the_sessions_are(tmp_path: Path) -> None:

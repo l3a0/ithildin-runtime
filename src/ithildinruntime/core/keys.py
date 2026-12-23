@@ -289,12 +289,12 @@ def match_key(deployment: str, run: str, at: datetime) -> str:
     return f"{match_prefix(deployment, run)}{utc_time_part(at)}.json"
 
 
-# A match record's name under its run's `match/` folder, as `match_key` builds it.
+# The name `match_key` and `drill_record_key` give a record under its folder.
 _MATCH_NAME = re.compile(r"[0-9]{8}T[0-9]{6}\.[0-9]{6}Z\.json")
 
 
 def match_keys(keys: list[str], prefix: str) -> list[str]:
-    """The keys under `prefix` that `match_key` builds, in order.
+    """The keys under `prefix` that `match_key` or `drill_record_key` builds, in order.
 
     Another role's grant on a stage's folder can reach a deeper key under
     `match/`, since a wildcard in a resource crosses `/`, so a reader takes only
