@@ -1588,7 +1588,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    - It leaves out the session a record names by its deployment, session and digest, whether the drill held or failed.
    - A record only takes evidence away. A drilled session is still judged like any other, so a difference nothing explains, a missed ping or a plan of another release in it still holds the digest.
-   - A listed record that is gone or cannot be read refuses the promotion under `read-failed`, rather than reading as no drill. So does a name that no drill record has.
+   - A listed record that is gone or cannot be read refuses the promotion under `read-failed`, rather than reading as no drill. So does a listed name that no drill record has.
 
    The job's line and the promotion record name the drilled sessions apart from the counted ones, by date and by each record's key. The line prints nothing else a record holds, because a record's `by` names the account and the job's log is public. The price is that a release whose only finished session was drilled waits for another session, and that one record the job cannot read holds every release. Nobody can rewrite or delete a record in shadow's bucket, so that hold ends with a merge that lets the job read or pass over the record, or once the record is older than the window.
 

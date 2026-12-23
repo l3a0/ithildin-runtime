@@ -1045,6 +1045,8 @@ def _named_with_a_newline(world: World) -> None:
 
 
 def _named_with_an_arn(world: World) -> None:
+    # A valid record beside it does not excuse the odd name.
+    write_drill(world.shadow)
     _put(world.shadow, f"drills/stored-halt/20261203-{BY}.json", b"{}")
 
 
