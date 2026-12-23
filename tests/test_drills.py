@@ -235,6 +235,7 @@ def test_the_table_of_paths_gives_each_path_its_drill_and_its_rows() -> None:
             [
                 "A close, or a quote's midpoint, past the written multiple",
                 "A close below its bar's low",
+                "A checkpoint of the journal does not match the journal's own entry at its number",
             ],
         ),
         (

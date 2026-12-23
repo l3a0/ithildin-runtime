@@ -791,8 +791,9 @@ def calls_of(world: World) -> int:
     return len(world.store.calls)
 
 
-# The store calls one start over `World.left` makes, so the next case covers each of them.
-CALLS = 127
+# The store calls one start over `World.left` makes, so the next case covers each of them,
+# the first view's list of the journal's checkpoints among them.
+CALLS = 128
 
 
 def test_the_store_calls_of_one_start_are_counted(world: World) -> None:

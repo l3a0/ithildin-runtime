@@ -3,8 +3,9 @@
 `core.alarms` says what a `Kind` carries. Each names the opening words of its
 row in `docs/halts-and-drills.md`, which `tests/test_alarms.py` checks. A flag,
 the clock and a cut target name the rows their own sections already held, the
-kill switch's three are under `### Alarms on the order path`, and the rest are
-under `### Alarms of monitoring`.
+kill switch's three are under `### Alarms on the order path`, the three on the
+journal's checkpoints are under `### Alarms on storage and backups`, and the
+rest name their section in the code below.
 
 Two of the kill switch's carry a fixed step, since a person at the phone may
 need to cancel at the broker's site at once. The third says its cancels are
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 from ithildinruntime.core import EXPLAIN, STATUS, Clears, Kind
 from ithildinruntime.core.broker_step import CONSOLE_STEP, ON_SHADOW
+from ithildinruntime.core.switch import pull_step
 
 __all__ = [
     "BELOW_LOW_FLAG",
@@ -117,14 +119,15 @@ MATCH_LATE = Kind(
 JOB_UNREAD = Kind("monitoring.job-unread", _MONITORING, "Monitoring cannot tell whether a job ran")
 _CHECKPOINT_ROW = "A checkpoint of the journal does not match the journal's own entry at its number"
 # A start reads a wrong checkpoint's entries from their own keys, so nothing waits on this one.
+# An entry the journal lost beside it pages on its own.
 CHECKPOINT_WRONG = Kind(
     "monitoring.checkpoint-wrong",
     _STORAGE,
     _CHECKPOINT_ROW,
     STATUS,
     step=(
-        "The checkpoint is wrong and the journal's own entries are whole, so nothing waits on "
-        "this. Find what wrote it"
+        "The checkpoint's own bytes fail a reader's check, so no start uses it and nothing waits "
+        "on this. Find what wrote it"
     ),
 )
 # The kill switch entry the page below has a person pull under, so clearing it ends this cause's
@@ -138,8 +141,8 @@ JOURNAL_MOVED = Kind(
     _CHECKPOINT_ROW,
     STATUS,
     Clears.OWNER,
-    "The journal lost or changed an entry, so the book may lack a fill. Pull the account's kill "
-    f"switch under the name {JOURNAL_MOVED_ENTRY}, and tell the owner",
+    "The journal lost or changed an entry, so the book may lack a fill: pull at once with "
+    f"{pull_step('<account>', JOURNAL_MOVED_ENTRY)}, and tell the owner",
 )
 CHECKPOINTS_BEHIND = Kind(
     "monitoring.checkpoints-behind",

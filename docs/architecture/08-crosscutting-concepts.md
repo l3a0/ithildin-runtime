@@ -406,7 +406,7 @@ This form has four prices.
 1. Each call costs one read for the next number, and one more for each close it asks for, since it lets the log go to read one. On S3 a key that is not there reads as missing only to a role whose grant to list the bucket carries no prefix condition, since a read of one object carries no prefix, as `infra/test/bootstrap/roles.tf` says of the test role. To any other role it reads as access denied, and every call fails. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds each role's grant.
 2. Two instances halt on the clock where theirs differ by more than the time between their calls. One VM has one clock. Two VMs inside [the clock's bound](03-context-and-scope.md#what-halts-on-a-reading) can differ by up to twice it, so twice the bound has to stay below that time.
 3. Nothing here keeps two processes from acting at once. The account's lease does, which `execution/lease.py` holds.
-4. A process that starts reads the whole log, and reports nothing to the receive loop while it does. [How a log is read from its start](#how-a-log-is-read-from-its-start) says how. Two orders a decision leave three blobs, as `tests/test_simulated_log.py` counts over 100 decisions, so the 1,461 decisions of acceptance test 1 leave at most 4,384. The journal is read the same way and has more entries.
+4. A process that starts reads the whole log, and reports nothing to the receive loop while it does. [How a log is read from its start](#how-a-log-is-read-from-its-start) says how. Two orders a decision leave three blobs, as `tests/test_simulated_log.py` counts over 100 decisions, so the 1,461 decisions of acceptance test 1 leave at most 4,384. The journal has more entries, and a start takes the older ones from checkpoints.
 
 #### Account controls
 
@@ -680,26 +680,28 @@ A checkpoint is one blob that holds the stored bytes of 500 entries in a row, on
 4. Where the checkpoint is missing, cannot be read, is in a format this release does not know, or fails a check, it reads that checkpoint's 500 entries from their own keys. Then it goes on with the next checkpoint.
 5. After the last checkpoint it lists the entries past it, and reads each from its own key.
 
+One case halts the start rather than sending it to step 4. The checkpoint's entries pass every check and link on from what the start has folded, and its last entry's own key holds nothing. The journal held that entry and lost it, so the book may lack a fill.
+
 A start that a failed read cuts off keeps what it has folded, and goes on with the next checkpoint when it is tried again. Once a view has reached the newest entry, later views read on from there and ask for no checkpoint. Two reads never use one: `Journal.read`, which the daily report makes, and a view at an earlier entry.
 
-The supervisor writes the checkpoints after it has stored the run's stop, on shadow, paper and live. It writes each whole run of 500 entries that has none, so one missed on another day is made up. It reads the entries from their own keys, and stores the blob only where a start's own check of it passes. The same entries always give the same bytes, so two supervisors cannot disagree. A fault while it writes leaves the stop and the exit as they were, and one line in the host's log. No checkpoint sits at entry 1, whose key a policy refuses every runtime role.
+The supervisor writes the checkpoints after it has stored the run's stop, on shadow, paper and live. It writes each whole run of 500 entries that has none, so one missed on another day is made up. It reads the entries from their own keys, and stores the blob only where a start's own check of it passes. The same entries always give the same bytes, so two supervisors cannot disagree. A fault while it writes leaves the stop and the exit as they were, and one line in the host's log. The host takes the session as over once the supervisor exits, so until the write ends, which on most days is one listing or one blob, a worker that restarts too often still counts against its restart cap. No checkpoint sits at entry 1, whose key a policy refuses every runtime role.
 
 ##### How the daily report checks each checkpoint
 
-The daily report reads every entry from its own key once a session, and compares each checkpoint with what it read. Where one of its figures halts partway through the journal, that read still goes on to the newest entry. It pages one of two faults, once for each, since nobody can delete a checkpoint or bring back an entry.
+The daily report reads every entry from its own key once a session, and compares each checkpoint with what it read. Where one of its figures halts partway through the journal, or an entry is gone or fails a check, that read still goes on to the newest entry. Otherwise the first lost entry, which stays lost, would hide every later fault. It pages one of two faults, once for each, since nobody can delete a checkpoint or bring back an entry.
 
 **Table:** What the comparison finds, and what it means
 
 | What it finds | What it means |
 | --- | --- |
-| The journal's own read passes, and the checkpoint fails a reader's check | The checkpoint is wrong. No start uses it, and the book is right |
-| The journal's own read halts | The journal lost or changed an entry. The book may lack a fill |
-| Every entry of the checkpoint passes a reader's checks, and the journal holds another entry at one of its numbers, or none | The journal lost or changed an entry too. The supervisor stored that checkpoint only once it matched the journal, so the journal is what moved |
+| The checkpoint's own entries fail a reader's check | The checkpoint is wrong. No start uses it, and it says nothing about the journal |
+| An entry's own key holds nothing, or holds bytes that fail a reader's check | The journal lost or changed that entry. The book may lack a fill |
+| The checkpoint's own entries pass every check, and the journal holds another entry at one of its numbers, or none | The journal lost or changed an entry too. The supervisor stored that checkpoint only once it matched the journal, so the journal is what moved |
 | S3 did not answer the read | Neither. The next day's report compares again |
 
-The third row is how a lost newest entry shows. Execution writes its next entry at the lost one's number, and the journal then reads as whole.
+The third row is how a lost newest entry shows once execution has written its next entry at the lost one's number, because the journal then reads as whole. The comparison leaves out one check that a start makes, the link from the entry before the checkpoint's first. A checkpoint that fails on that link alone was right when the supervisor stored it, so it too shows that the journal moved. Numbers in a row that are gone or changed are one loss, and the page names the first of them.
 
-The report also pages each session while more than 2,500 entries sit in no checkpoint that holds exactly them, except on a backtest, whose supervisor writes none.
+The report also pages each session while more than 2,500 entries sit in no checkpoint that holds exactly them, except on a backtest, whose supervisor writes none. Entries whose checkpoint S3 did not give that day are left out of the count.
 
 The price is in two parts. Each entry is stored twice, about 28 MB a year at today's load, and a start from a checkpoint no longer notices an older entry that is gone or changed, which waits for the daily report.
 

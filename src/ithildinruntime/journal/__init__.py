@@ -19,7 +19,7 @@ from .chain import (
     Journal,
     NumberTaken,
 )
-from .comparison import Comparison, Moved
+from .comparison import Comparison
 from .entries import *  # noqa: F403
 from .entries import __all__ as _entries
 from .lone_legs import lone_legs, planned_orders
@@ -40,7 +40,6 @@ __all__ = [
     "JOURNAL_FORMAT",
     "Dispute",
     "Journal",
-    "Moved",
     "NOT_SENT",
     "NumberTaken",
     "OPEN",

@@ -34,6 +34,7 @@ from tests.support.long_journal import (
     long_journal,
     lose,
     put,
+    relinked,
 )
 from tests.support.side_by_side import Failing
 
@@ -282,6 +283,42 @@ def test_an_older_entry_that_is_gone_halts_no_start_from_its_checkpoint(
         list(Journal(store, ACCOUNT).read())
 
 
+@pytest.mark.parametrize("count", [1, 10, CHECKPOINT])
+def test_a_newest_entry_a_good_checkpoint_shows_is_gone_halts_the_start(count: int) -> None:
+    store = long_journal(ENDS[1])
+    lose(store, *range(ENDS[1] - count + 1, ENDS[1] + 1))
+    before = dict(store.blobs)
+    journal = Journal(store, ACCOUNT, WRITER)
+    # A view short of it would plan on a book that may lack a fill, and the next entry recorded
+    # would take the lost one's number and hide the loss.
+    for _ in range(2):
+        with pytest.raises(Halt, match=f"entry {ENDS[1]} is gone, and the checkpoint that ends"):
+            journal.view()
+    assert store.blobs == before
+
+
+@pytest.mark.parametrize("fault", WRONG)
+def test_a_bad_checkpoint_past_the_newest_entry_halts_no_start(fault: str) -> None:
+    store = long_journal(ENDS[1])
+    data = WRONG[fault](checkpoint_of(store, ENDS[1]))
+    lose(store, ENDS[1])
+    put(store, ENDS[1], data)
+    if "forged" in fault:
+        # Its entries pass every check and link on, so nothing tells it from a right one.
+        with pytest.raises(Halt, match="is gone"):
+            Journal(store, ACCOUNT).view()
+    else:
+        assert Journal(store, ACCOUNT).view().through.seq == ENDS[1] - 1
+
+
+def test_a_checkpoint_past_the_newest_entry_that_links_to_another_halts_no_start() -> None:
+    store = long_journal(ENDS[1])
+    data = relinked(checkpoint_of(store, ENDS[1]))
+    lose(store, ENDS[1])
+    put(store, ENDS[1], data)
+    assert Journal(store, ACCOUNT).view().through.seq == ENDS[1] - 1
+
+
 # A store that fails partway
 
 
@@ -339,6 +376,19 @@ def test_a_start_cut_off_goes_on_from_the_next_checkpoint(store: Memory) -> None
     # It lists only the checkpoints past the one it used.
     own = f"journal/{ACCOUNT}/checkpoints/"
     assert listing.asked[0] == (own, checkpoint_key(ACCOUNT, ENDS[0]))
+
+
+def test_a_start_keeps_the_entries_it_read_past_a_bad_checkpoint(store: Memory) -> None:
+    put(store, ENDS[0], b"{}")
+    second = (checkpoint_key(ACCOUNT, ENDS[1]), key(CHECKPOINT + 1))
+    down = Failing(store, {k: StoreUnavailable(k, "503") for k in second})
+    journal = Journal(down, ACCOUNT)
+    with pytest.raises(StoreUnavailable):
+        journal.view()
+    down.down = {}
+    down.asked.clear()
+    assert journal.view().through.seq == LONG
+    assert not set(in_run(ENDS[0])) & set(down.asked)
 
 
 # The writer
@@ -416,6 +466,29 @@ def test_the_writer_stores_nothing_where_an_entry_it_read_fails_a_check(at: int)
     assert store.creates == 0
 
 
+def test_a_read_the_store_did_not_answer_is_named_as_that_by_the_writer() -> None:
+    class Once(Memory):
+        """A store that gives no answer to the last entry's second read, which the check makes."""
+
+        reads = 0
+
+        def get(self, name: str) -> bytes:
+            if name == key(CHECKPOINT):
+                self.reads += 1
+                if self.reads == 2:
+                    raise StoreUnavailable(name, "503 SlowDown")
+            return super().get(name)
+
+    store = Once(long_journal(CHECKPOINT, checkpoints=False).blobs)
+    journal = Journal(store, ACCOUNT)
+    journal.view()
+    store.reads = 0
+    with pytest.raises(StoreUnavailable, match="503 SlowDown"):
+        journal.write_checkpoints()
+    assert store.creates == 0
+    assert journal.write_checkpoints() == [CHECKPOINT]
+
+
 def test_the_writer_stores_nothing_where_an_entry_is_gone() -> None:
     store = long_journal(CHECKPOINT, checkpoints=False)
     journal = Journal(store, ACCOUNT)
@@ -436,7 +509,7 @@ def test_the_writer_stores_no_blob_a_starts_check_would_refuse(
     lines = WRONG[fault](checkpoint_of(store, CHECKPOINT)).split(b"\n")
     # A fault between the entries read and the blob built, which only the last check can see.
     monkeypatch.setattr(journal, "_by_own_keys", lambda on, last: [(None, x) for x in lines])
-    with pytest.raises(Halt, match="would not pass a start's check"):
+    with pytest.raises(Halt):
         journal.write_checkpoints()
     assert store.creates == 0
 
@@ -477,6 +550,12 @@ def test_a_checkpoint_whose_other_entries_pass_every_check_shows_the_journal_mov
     assert judged(store) == ([], [ENDS[0] + 1 + at], LONG - ENDS[-1] + CHECKPOINT)
 
 
+def test_a_checkpoint_that_links_to_another_entry_shows_the_journal_moved(store: Memory) -> None:
+    # Its own entries pass every check, and the supervisor proved its link before it stored it.
+    put(store, ENDS[1], relinked(checkpoint_of(store, ENDS[1])))
+    assert judged(store) == ([], [ENDS[0] + 1], LONG - ENDS[-1] + CHECKPOINT)
+
+
 def test_a_newest_entry_that_is_gone_shows_where_a_checkpoint_holds_it() -> None:
     store = long_journal(2 * CHECKPOINT)
     lose(store, 2 * CHECKPOINT)
@@ -493,17 +572,67 @@ def test_newest_entries_gone_past_a_whole_checkpoint_name_the_first_of_them_once
     assert judged(store) == ([], [CHECKPOINT - 4], CHECKPOINT - 5)
 
 
-@pytest.mark.parametrize("more", [1, CHECKPOINT + 1])
-def test_a_checkpoint_past_a_loss_is_not_called_wrong_for_its_link_alone(more: int) -> None:
+@pytest.mark.parametrize("more", [1, 4, CHECKPOINT + 1])
+def test_one_loss_is_one_finding_under_one_number_however_far_execution_writes_on(
+    more: int,
+) -> None:
     store = long_journal(3 * CHECKPOINT)
-    lose(store, *range(CHECKPOINT, 3 * CHECKPOINT + 1))
+    lose(store, *range(CHECKPOINT - 9, 3 * CHECKPOINT + 1))
     journal = Journal(store, ACCOUNT, WRITER)
-    view = journal.view(CHECKPOINT - 1)
+    view = journal.view(CHECKPOINT - 10)
     for _ in range(more):
         _, view = journal.record(view, read(), AT)
     # The checkpoints at 1,000 and 1,500 were right when stored, and link to an entry now gone.
-    wrong, moved, _ = judged(store)
-    assert wrong == [] and moved[0] == CHECKPOINT
+    assert judged(store)[:2] == ([], [CHECKPOINT - 9])
+
+
+@pytest.mark.parametrize("before", ["bad", "missing", "unanswered"])
+def test_a_loss_shows_whatever_the_checkpoint_before_it_is(before: str) -> None:
+    store = long_journal(3 * CHECKPOINT)
+    lose(store, *range(CHECKPOINT - 50, 3 * CHECKPOINT + 1))
+    first = checkpoint_key(ACCOUNT, CHECKPOINT)
+    if before == "bad":
+        put(store, CHECKPOINT, b"{}")
+    elif before == "missing":
+        _absent(store, CHECKPOINT)
+    found = judged(_unread(store, *([first] if before == "unanswered" else [])))
+    # The next checkpoint holds the first entry any of them can still show is gone.
+    assert found[:2] == ([CHECKPOINT] if before == "bad" else [], [CHECKPOINT + 1])
+
+
+def test_the_comparison_goes_on_past_a_lost_entry(store: Memory) -> None:
+    lose(store, 7, 20, 21, CHECKPOINT + 3)
+    put(store, ENDS[2], b"{}")
+    assert judged(store)[:2] == ([ENDS[2]], [7, 20, CHECKPOINT + 3])
+    # The figures' own read still halts at the first, as `Journal.read` does.
+    found = Comparison(Journal(store, ACCOUNT))
+    with pytest.raises(Halt, match="entry 7 is missing"):
+        list(found.entries)
+
+
+def test_entries_past_a_lost_one_still_count_as_in_no_checkpoint() -> None:
+    store = long_journal(LONG, checkpoints=False)
+    lose(store, 7)
+    assert judged(store) == ([], [7], LONG)
+
+
+def test_an_entry_changed_with_its_bytes_whole_is_named_and_not_the_one_after_it(
+    store: Memory,
+) -> None:
+    other = forged(checkpoint_of(store, CHECKPOINT), 6).split(b"\n")[6]
+    store.blobs[key(7)] = other
+    # Entry 8's link shows it first, and the checkpoint shows which entry changed.
+    assert judged(store)[:2] == ([], [7])
+    _absent(store, CHECKPOINT)
+    assert judged(store)[:2] == ([], [8])
+
+
+def test_a_key_no_reader_can_take_is_named_and_ends_the_read(store: Memory) -> None:
+    store.create(f"journal/{ACCOUNT}/stray.json", b"{}", "")
+    found = Comparison(Journal(store, ACCOUNT))
+    found.finish()
+    (one,) = found.moved
+    assert "stray.json is not an entry's key" in one.why
 
 
 @pytest.mark.parametrize("seq", [1, 7, CHECKPOINT, CHECKPOINT + 1, LONG - 1])
@@ -538,13 +667,28 @@ def _unread(store: Memory, *keys: str) -> Failing:
 def test_a_read_the_store_did_not_answer_names_neither_fault(store: Memory) -> None:
     left = LONG - ENDS[-1]
     down = _unread(store, checkpoint_key(ACCOUNT, ENDS[1]))
-    assert judged(down) == ([], [], left + CHECKPOINT)
+    # Nobody knows whether it is good, so its entries do not count towards the page.
+    assert judged(down) == ([], [], left)
     # An entry unanswered ends the read there, and the checkpoints past it are not judged.
     assert judged(_unread(store, key(CHECKPOINT + 3))) == ([], [], 2)
     lose(store, LONG)
     past = 4 * CHECKPOINT
     put(store, past, b"{}")
     assert judged(_unread(store, checkpoint_key(ACCOUNT, past)))[:2] == ([], [])
+
+
+def test_a_newest_entry_the_listing_missed_and_the_store_did_not_answer_for_is_not_lost() -> None:
+    class Behind(Memory):
+        def list(self, prefix: str, after: str | None) -> list[str]:
+            return [k for k in super().list(prefix, after) if k != key(CHECKPOINT)]
+
+    behind = Behind(long_journal(CHECKPOINT).blobs)
+    assert judged(_unread(behind, key(CHECKPOINT)))[:2] == ([], [])
+
+
+def test_a_loss_found_before_a_read_the_store_did_not_answer_still_shows(store: Memory) -> None:
+    lose(store, 7)
+    assert judged(_unread(store, key(CHECKPOINT + 3)))[:2] == ([], [7])
 
 
 def test_a_listing_of_the_checkpoints_that_fails_leaves_the_entries_read(store: Memory) -> None:

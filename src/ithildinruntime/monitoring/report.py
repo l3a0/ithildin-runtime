@@ -452,7 +452,7 @@ class ReportStage:
         read.finish()
         for moved in read.moved:
             alarm = JOURNAL_MOVED(
-                f"journal {account} lost or changed entry {moved.seq}, so the book may lack a "
+                f"journal {account} no longer reads as it was written, so the book may lack a "
                 f"fill or an order: {moved.why}. Pull the account's kill switch now with "
                 f"{pull_step(account, JOURNAL_MOVED_ENTRY)}, compare the account's positions and "
                 "orders with the broker's, and tell the owner. A start that folds an older entry "
@@ -461,12 +461,17 @@ class ReportStage:
             )
             self._page_once(alarm, f"entry-{moved.seq}")
         for last in read.wrong:
+            ends = (
+                f". The journal ends at entry {read.through}, before it, so compare the account's "
+                "positions and orders with the broker's"
+                if last > read.through
+                else ""
+            )
             alarm = CHECKPOINT_WRONG(
-                f"the checkpoint of journal {account} at entry {last} holds other bytes than its "
-                f"entries, and the journal's own read passed through entry {read.through}. No "
+                f"the checkpoint of journal {account} at entry {last} fails a reader's check. No "
                 "start uses it, and each reads its entries from their own keys. Nobody can "
                 "delete it, so this pages once. Find what wrote it, since the supervisor stores "
-                "none that fails a start's check",
+                f"none that fails a start's check{ends}",
                 scope=f"{account}:{last}",
             )
             self._page_once(alarm, f"checkpoint-{last}")
@@ -475,8 +480,8 @@ class ReportStage:
             alarm = CHECKPOINTS_BEHIND(
                 f"{read.uncovered} entries of journal {account} sit in no checkpoint that holds "
                 f"exactly them, past the {UNCOVERED_LIMIT} allowed, so a start reads each from "
-                "its own key. Read the supervisor's lines after its stop in the host's log, "
-                "which name why it stored none",
+                "its own key. The supervisor stores each after it has stored a run's stop, so "
+                "read what it wrote at the last stop, as this page's row says",
                 scope=f"{account}:{day.isoformat()}",
             )
             name = f"checkpoints-behind-{day.isoformat()}"

@@ -70,8 +70,10 @@ One start runs in this order.
    Once the stop is stored, and outside a backtest, it stores each checkpoint of
    the journal that `CHECKPOINT` entries fill and that is not there, as
    `Journal.write_checkpoints` says, so one missed on another day is made up.
-   Nothing waits for it then. A fault while it writes leaves the stop and the
-   exit as they were, and one line of standard error names it.
+   No worker waits for it then. The host takes the session as over once this
+   process exits, so its restart cap still counts until the write ends. A fault
+   while it writes leaves the stop and the exit as they were, and one line of
+   standard error names it.
 9. A result still missing `STALL_AFTER_CLOSE` past the close, a blob a stored
    halt names that is still not stored or a result that cannot be read that
    long past the close, an outcome match
@@ -1319,7 +1321,7 @@ class Supervisor:
     def _write_checkpoints(self, journal: Journal) -> None:
         """Store the checkpoints the journal's entries fill, once the run's stop is stored.
 
-        Any error is dropped, because the stop stands and nothing waits for this.
+        Any error is dropped, because the stop stands and no worker waits for this.
         The next stop makes up what this one missed, and the daily report pages
         once too many entries sit in no good checkpoint.
         """

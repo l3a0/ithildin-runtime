@@ -37,6 +37,7 @@ from ithildinruntime.core import (
     Plan,
     PlanDecision,
     flag_claim_key,
+    journal_page_claim_key,
     load_claim_key,
     load_sent_key,
     load_sessions,
@@ -515,13 +516,19 @@ def test_every_prefix_monitoring_claims_under_is_one_the_sweep_reads(world: Worl
     called = set()
     for path in source.glob("*.py"):
         called |= set(re.findall(r"\b(\w+_claim_key)\(", path.read_text()))
-    assert called == {"page_claim_key", "flag_claim_key", "load_claim_key"}
+    assert called == {
+        "page_claim_key",
+        "flag_claim_key",
+        "load_claim_key",
+        "journal_page_claim_key",
+    }
     made, _ = watch_of(world)
     prefixes = made._prefixes()
     for key in (
         page_claim_key(DEPLOYMENT, RUN, "x"),
         flag_claim_key(DEPLOYMENT, "GLD", "x"),
         load_claim_key("portfolios", "8"),
+        journal_page_claim_key(DEPLOYMENT, "paper-1", "entry-7"),
     ):
         assert any(key.startswith(prefix) for prefix in prefixes), key
 

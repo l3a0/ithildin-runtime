@@ -36,6 +36,7 @@ __all__ = [
     "long_journal",
     "lose",
     "put",
+    "relinked",
     "write_out",
 ]
 
@@ -95,6 +96,17 @@ def forged(data: bytes, at: int) -> bytes:
         built = held.built_at + timedelta(microseconds=1) if n == at else held.built_at
         prev = held.prev_hash if link is None else link
         lines[n] = encode(JournalEntry(held.seq, held.format, built, held.body, prev))
+        link = sha256_of(lines[n])
+    return b"\n".join(lines)
+
+
+def relinked(data: bytes) -> bytes:
+    """`data` with its first entry linked to another hash and every later link worked out again."""
+    link = "f" * 64
+    lines = data.split(b"\n")
+    for n, line in enumerate(lines):
+        held = decode(line, JournalEntry)
+        lines[n] = encode(JournalEntry(held.seq, held.format, held.built_at, held.body, link))
         link = sha256_of(lines[n])
     return b"\n".join(lines)
 

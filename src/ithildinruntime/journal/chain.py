@@ -24,6 +24,8 @@ journal entry is hashed and checked` says how an entry is hashed. In short:
   entry from its own key. The entries stay the only authority: a checkpoint is
   used only once its entries pass every check above and its last one's hash is
   that of the entry at its own key. Any other reads as absent and halts nothing.
+  One that passes them all, whose last entry's own key holds nothing, is no bad
+  checkpoint but proof that the journal lost that entry, and it halts a start.
   08-crosscutting-concepts.md's `#### How a log is read from its start` holds
   the rules, and `comparison.py` the daily check of each checkpoint.
 
@@ -36,8 +38,9 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterator, Mapping
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import datetime
 
 from ithildinruntime.core import (
@@ -70,6 +73,7 @@ __all__ = [
     "FIRST_SEQ",
     "FORMATS",
     "JOURNAL_FORMAT",
+    "Fault",
     "Journal",
     "NumberTaken",
 ]
@@ -84,11 +88,24 @@ FIRST_SEQ = 1
 FIRST_PREV_HASH = "0" * 64
 
 # How many entries a checkpoint holds. It is part of the stored form: a checkpoint's key names its
-# last entry, and one already written can be neither replaced nor deleted.
+# last entry, and one already written can be neither replaced nor deleted. So another size or
+# another container goes under a prefix of its own, and this one stays readable at 500.
 CHECKPOINT = 500
 
 _ENTRY_NAME = re.compile(r"[0-9]{12}\.json")
 _CHECKPOINTS = "checkpoints/"
+
+
+@dataclass(frozen=True, slots=True)
+class Fault:
+    """An entry that is gone or that fails a reader's check, with the halt a reader raises on it."""
+
+    seq: int
+    halt: Halt
+
+
+class _EntryLost(Halt):
+    """A checkpoint that passes every check shows the journal held an entry that is gone."""
 
 
 class NumberTaken(Exception):
@@ -125,10 +142,11 @@ class Journal:
     decides who holds each number. The memory is trusted for the link to the
     entry before, so a store that lost entries after this `Journal` checked
     them is not caught here, and neither is an older entry a checkpoint gave.
-    The daily report's full read halts on such a gap. A lost newest entry is
-    caught by the bucket's refusal of deletes, its Object Lock and its alarm on
-    a delete, by the daily report where a checkpoint holds it, and by the head
-    comparison that is #844's.
+    The daily report's full read finds such a gap. A lost newest entry halts a
+    start where a checkpoint ends with it. Any other is left to the bucket's
+    refusal of deletes, its Object Lock and its alarm on a delete, to the daily
+    report where a checkpoint holds it, and to the head comparison that is
+    #844's.
 
     One `Journal` may be shared between threads. Of two that record on the same
     view, one is acknowledged and the other gets `NumberTaken`, even where both
@@ -188,6 +206,7 @@ class Journal:
         A call with nothing new costs one listing. Until a call has once reached
         the newest entry, each folds from the checkpoints past what is folded
         first, so a start that a failed read cut off goes on from the next one.
+        It halts where a checkpoint shows the journal lost the entry it ends with.
 
         `through` gives the reading at an earlier entry, folded from the first
         with nothing past it checked or folded, which at a verdict's `book` is
@@ -334,11 +353,7 @@ class Journal:
                 continue
             on = JournalAck(last - CHECKPOINT, self._hash_of(last - CHECKPOINT))
             data = b"\n".join(line for _, line in self._by_own_keys(on, last))
-            if self._proved(on, last, data) is None:
-                raise Halt(
-                    f"journal {self._account}: the checkpoint built at entry {last} would not "
-                    f"pass a start's check, so it is not stored"
-                )
+            self._proved(on, last, data)
             try:
                 self._store.create(checkpoint_key(self._account, last), data, sha256_of(data))
             except KeyExists:
@@ -352,12 +367,22 @@ class Journal:
         Each run of entries whose checkpoint is missing or fails its check is
         read from the entries' own keys, and the next checkpoint is used after
         it. Where an entry's own key holds nothing it stops there, because only
-        the listing the caller reads next tells a gap from the journal's end.
+        the listing the caller reads next tells a gap from the journal's end. A
+        checkpoint that proves its last entry is gone halts, because the fold
+        would lack what the journal held, and the next entry recorded would take
+        a lost one's number and hide the loss.
         """
         for last in self.checkpoints(found.through.seq):
             while (seq := found.through.seq) < last:
                 if seq == last - CHECKPOINT:
-                    held = self._proved(found.through, last)
+                    try:
+                        held = self._proved(found.through, last, self.checkpoint(last))
+                    except _EntryLost:
+                        raise
+                    except Exception:
+                        # Whatever is wrong with a checkpoint, its entries' own keys still hold
+                        # them, and nothing can remove it, so it may stop no start.
+                        held = None
                     if held is not None:
                         for entry, digest in held:
                             self._advance(JournalAck(entry.seq, digest))
@@ -375,24 +400,28 @@ class Journal:
         return found
 
     def _proved(
-        self, on: JournalAck, last: int, data: bytes | None = None
-    ) -> tuple[tuple[JournalEntry, str], ...] | None:
-        """The entries of the checkpoint that ends with entry `last`, or `None` where it fails.
+        self, on: JournalAck, last: int, data: bytes
+    ) -> tuple[tuple[JournalEntry, str], ...]:
+        """The entries of the checkpoint `data` that ends with entry `last`, or a halt.
 
         They are proved to be the journal's before any is given: they chain on
         from `on`, and the last one's hash is that of the entry read from its
-        own key. `data` is a checkpoint not stored yet, and otherwise it is read.
+        own key.
         """
+        held = self.held_in(last, data, on.entry_hash)
         try:
-            held = self.held_in(
-                last, self.checkpoint(last) if data is None else data, on.entry_hash
+            own = self._store.get(journal_entry_key(self._account, last))
+        except BlobMissing:
+            raise _EntryLost(
+                f"journal {self._account}: entry {last} is gone, and the checkpoint that ends "
+                f"with it, whose entries pass every check, shows the journal held it"
+            ) from None
+        if held[-1][1] != sha256_of(own):
+            raise Halt(
+                f"journal {self._account}: the checkpoint at entry {last} ends with another "
+                f"entry than the journal holds there"
             )
-            own = sha256_of(self._store.get(journal_entry_key(self._account, last)))
-        except Exception:
-            # Whatever is wrong with a checkpoint, its entries' own keys still hold them, and
-            # nothing can remove it, so none may stop a start.
-            return None
-        return held if held[-1][1] == own else None
+        return held
 
     def _by_own_keys(self, on: JournalAck, last: int) -> Iterator[tuple[JournalEntry, bytes]]:
         """Each entry after `on` through `last` with its bytes, read by its number and checked.
@@ -514,9 +543,30 @@ class Journal:
             raise ValueError(f"after {after!r} is not an entry number or 0")
         yield from self._read_on(JournalAck(after, self._hash_of(after)))
 
+    def survey(self) -> Iterator[tuple[JournalEntry, str] | Fault]:
+        """`read_hashed` from the first entry, going on past each entry that would halt it.
+
+        Such an entry is a `Fault` in its place, and the one after it is checked
+        without its link, because the hash it has to carry is not known. It
+        still halts on a listing no reader can take, and raises what the store
+        does.
+        """
+        return self._each(JournalAck(0, FIRST_PREV_HASH))
+
     def _read_on(self, on: JournalAck) -> Iterator[tuple[JournalEntry, str]]:
         """Every entry after `on` with its hash. `on`'s is trusted as the first one's link."""
-        seq, expected = on.seq, on.entry_hash
+        with closing(self._each(on)) as found:
+            for one in found:
+                if isinstance(one, Fault):
+                    raise one.halt
+                entry, digest = one
+                self._advance(JournalAck(seq=entry.seq, entry_hash=digest))
+                yield one
+
+    def _each(self, on: JournalAck) -> Generator[tuple[JournalEntry, str] | Fault]:
+        """Every entry after `on` with its hash, or its fault, as `survey` says."""
+        seq = on.seq
+        link: str | None = on.entry_hash
         start = journal_entry_key(self._account, seq) if seq else None
         checkpoints = self._prefix + _CHECKPOINTS
         listed = self._store.list(self._prefix, start)
@@ -537,12 +587,22 @@ class Journal:
                 # and miss the one before it, so the missing one is asked for
                 # by its own key before its gap halts.
                 while seq < number:
-                    at = seq + 1
-                    data = self._taken(key, take) if at == number else self._unlisted(at, number)
-                    entry = self._linked(at, expected, data)
-                    seq, expected = at, entry.hash()
-                    self._advance(JournalAck(seq=seq, entry_hash=expected))
-                    yield entry, expected
+                    seq += 1
+                    try:
+                        data = (
+                            self._taken(key, take) if seq == number else self._unlisted(seq, number)
+                        )
+                        entry = (
+                            self._checked(seq, data)
+                            if link is None
+                            else self._linked(seq, link, data)
+                        )
+                    except Halt as halt:
+                        link = None
+                        yield Fault(seq, halt)
+                        continue
+                    link = entry.hash()
+                    yield entry, link
 
     def _check_link(self, entry: JournalEntry) -> None:
         if isinstance(entry.seq, bool) or not isinstance(entry.seq, int) or entry.seq < FIRST_SEQ:
