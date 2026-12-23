@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import traceback
+from dataclasses import replace
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -26,12 +27,15 @@ import yaml
 
 from ithildinruntime.adapters import FolderStore
 from ithildinruntime.core import (
+    DRILL_RECORD_FORMAT,
+    DRILLS,
     REPLAY_OUTPUT,
     REPLAY_STAGE,
     BlobHeader,
     BlobMissing,
     BlobRef,
     DecisionResult,
+    DrillRecord,
     ExchangeTime,
     Halt,
     HaltRecord,
@@ -47,7 +51,9 @@ from ithildinruntime.core import (
     account_lease_key,
     blocked_record_key,
     build_plan,
+    decode,
     deploy_record_key,
+    drill_record_key,
     encode,
     encode_output,
     kill_switch_key,
@@ -391,9 +397,10 @@ def test_a_healthy_digest_is_promoted_once(world: World, capsys) -> None:
     # The record holds the counts, and the pin names the digest after it.
     assert record["digest"] == DIGEST and record["commit"] == COMMIT
     assert record["sessions"] == {"shadow": [RUN]} and record["decisions"] == {"shadow": 1}
-    assert record["waited_for_shadow"] is True
+    assert record["waited_for_shadow"] is True and record["drilled"] == {}
     assert _pin(world) == DIGEST and world.reports == [None]
-    assert "12 of 12 steps passed" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "12 of 12 steps passed" in out and "leave out" not in out
     # A second run changes nothing.
     assert world.promote() == 0
     assert world.pins == [DIGEST] and world.reports == [None, None]
@@ -861,6 +868,253 @@ def test_a_session_whose_every_decision_halted_still_counts_as_a_session(
     health = _healthy(shadow, Checks(), NOW)
     assert health.sessions == {"shadow": ("2026-12-02", RUN)}
     assert health.decisions == {"shadow": 1}
+
+
+# -- A session a drill halted, #440
+
+DRILLED_AT = datetime(2026, 12, 3, 21, 15, 4, 250000, tzinfo=UTC)
+DRILLED_KEY = drill_record_key("stored-halt", DRILLED_AT)
+BY = "arn:aws:sts::111111111111:assumed-role/Owner/someone"
+NOTE = "a note only the bucket holds"
+
+
+def write_drill(
+    shadow: FolderStore,
+    drill: str = "stored-halt",
+    at: datetime = DRILLED_AT,
+    *,
+    deployment: str = "shadow",
+    session: str = RUN,
+    digest: str = DIGEST,
+    held: bool = True,
+) -> str:
+    """One drill's record, as `ithildin drill record` stores it, and its key."""
+    record = DrillRecord(
+        format=DRILL_RECORD_FORMAT, drill=drill, row=DRILLS[drill].row, gate=DRILLS[drill].gate,
+        environment="shadow", deployment=deployment, session=session, digest=digest, at=at,
+        held=held, push=True if DRILLS[drill].push else None, email=None, by=BY, note=NOTE,
+    )  # fmt: skip
+    key = drill_record_key(drill, at)
+    _put(shadow, key, encode(record))
+    return key
+
+
+def _drilled_before(world: World) -> None:
+    """A drilled session the day before the healthy one, on the same digest."""
+    write_session(world.shadow, run="2026-12-02", at=AT - timedelta(days=1))
+    write_drill(world.shadow, session="2026-12-02")
+
+
+def test_a_drilled_session_alone_never_promotes_its_release(world: World, capsys) -> None:
+    # Shadow decides every 20 minutes and the drill halts one decision, so the session's other
+    # decisions all compare as matched and would promote the release by themselves.
+    run = "2026-12-03"
+    earlier = AT - timedelta(minutes=20)
+    _only_session(world, earlier=(earlier,), halted=True)
+    whole = DecisionResult(header=_header("data", earlier, run), outputs=(), halt=None)
+    _put(world.shadow, result_key("shadow", run, earlier, "data"), encode(whole))
+    assert _healthy(world.shadow, world.checks, NOW).decisions == {"shadow": 1}
+    key = write_drill(world.shadow)
+    assert world.promote() == 0
+    out = capsys.readouterr().out
+    assert "shadow has 0 finished sessions and 0 counted decisions" in out
+    assert f"leaving out 1 session a drill halted: shadow's {run}, by {key}" in out
+    assert BY not in out and NOTE not in out
+    assert world.reports == [None] and _pin(world) is None
+
+
+def test_a_drilled_session_is_left_out_beside_a_healthy_one_and_named_apart(
+    world: World, capsys
+) -> None:
+    _drilled_before(world)
+    assert world.promote() == 0
+    out = capsys.readouterr().out
+    left = f"1 session a drill halted: shadow's 2026-12-02, by {DRILLED_KEY}"
+    assert f"pass: the counts leave out {left}\n" in out
+    # The job's log is public, and `by` names the account.
+    assert BY not in out and NOTE not in out and "arn:" not in out
+    record = json.loads(world.paper.get(promotion_record_key(DIGEST)))
+    assert record["sessions"] == {"shadow": [RUN]} and record["decisions"] == {"shadow": 1}
+    assert record["drilled"] == {"shadow": {"2026-12-02": [DRILLED_KEY]}}
+    assert _pin(world) == DIGEST
+
+
+@pytest.mark.parametrize("held", [True, False])
+@pytest.mark.parametrize("drill", sorted(name for name, d in DRILLS.items() if d.halts))
+def test_each_drill_that_halts_takes_its_session_out_whether_it_held_or_failed(
+    tmp_path: Path, drill: str, held: bool
+) -> None:
+    shadow = FolderStore(tmp_path / "drilled")
+    write_session(shadow)
+    write_drill(shadow, drill, held=held)
+    with pytest.raises(promotion.NotYet, match="has 0 finished sessions"):
+        _healthy(shadow, Checks(), NOW)
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        {"drill": "kill-switch"},
+        {"digest": OLDER},
+        {"session": "2026-12-02"},
+        {"deployment": "shadow2"},
+    ],
+    ids=["halts-nothing", "another-digest", "another-session", "another-deployment"],
+)
+def test_a_drill_record_of_anything_else_leaves_the_session_counted(
+    tmp_path: Path, record: dict
+) -> None:
+    shadow = FolderStore(tmp_path / "counted")
+    write_session(shadow)
+    write_drill(shadow, **record)
+    health = _healthy(shadow, Checks(), NOW)
+    assert health.sessions == {"shadow": (RUN,)} and health.drilled == {}
+
+
+def test_a_holiday_s_run_a_drill_names_is_still_no_session(tmp_path: Path) -> None:
+    # The run was never a session, so it is not one the drill took out of the counts either.
+    shadow = FolderStore(tmp_path / "holiday")
+    write_holiday(shadow, THANKSGIVING)
+    write_session(shadow)
+    write_drill(shadow, session=THANKSGIVING.isoformat())
+    health = _healthy(shadow, Checks(), NOW)
+    assert health.sessions == {"shadow": (RUN,)} and health.drilled == {}
+
+
+def test_a_session_two_drills_name_lists_both_records(tmp_path: Path) -> None:
+    shadow = FolderStore(tmp_path / "twice")
+    write_session(shadow, run="2026-12-02", at=AT - timedelta(days=1))
+    write_session(shadow)
+    clock = write_drill(shadow, "clock", session="2026-12-02")
+    halt = write_drill(shadow, session="2026-12-02")
+    health = _healthy(shadow, Checks(), NOW)
+    assert health.drilled == {"shadow": {"2026-12-02": (clock, halt)}}
+    assert promotion.left_out_words(health.drilled) == (
+        f"1 session a drill halted: shadow's 2026-12-02, by {clock} and {halt}"
+    )
+
+
+@pytest.mark.parametrize(
+    "unhealthy",
+    [{"end": Compared.DIFFERS}, {"replay_release": OLDER}, {"plan_release": OLDER}],
+    ids=["differs", "another-release", "plan-names-another"],
+)
+def test_a_drill_s_record_never_excuses_an_unhealthy_session(
+    tmp_path: Path, unhealthy: dict
+) -> None:
+    # A record only takes evidence away, so the drilled session's own fault still keeps the
+    # digest waiting beside a healthy session.
+    shadow = FolderStore(tmp_path / "unhealthy")
+    write_session(shadow, run="2026-12-02", at=AT - timedelta(days=1), **unhealthy)
+    write_session(shadow)
+    with pytest.raises(promotion.NotYet) as before:
+        _healthy(shadow, Checks(), NOW)
+    write_drill(shadow, session="2026-12-02")
+    with pytest.raises(promotion.NotYet) as after:
+        _healthy(shadow, Checks(), NOW)
+    assert after.value.why == before.value.why
+
+
+def test_a_drill_s_record_never_excuses_a_missed_ping(world: World) -> None:
+    _drilled_before(world)
+    world.checks.down.append(AT - timedelta(days=1) + timedelta(seconds=1))
+    assert world.promote() == 0
+    assert _pin(world) is None
+
+
+def _unreadable_record(world: World) -> None:
+    _put(world.shadow, DRILLED_KEY, json.dumps({"by": BY, "note": NOTE}).encode())
+
+
+def _record_quoted_by_the_codec(world: World) -> None:
+    # Every field is there, so the codec's own words would quote the value of `at`.
+    write_drill(world.shadow)
+    body = json.loads(world.shadow.get(DRILLED_KEY))
+    (world.tmp / "shadow" / DRILLED_KEY).write_text(json.dumps({**body, "at": BY}))
+
+
+def _record_of_a_later_format(world: World) -> None:
+    write_drill(world.shadow)
+    record = decode(world.shadow.get(DRILLED_KEY), DrillRecord)
+    later = encode(replace(record, format=DRILL_RECORD_FORMAT + 1))
+    (world.tmp / "shadow" / DRILLED_KEY).write_bytes(later)
+
+
+def _named_with_a_newline(world: World) -> None:
+    _put(world.shadow, f"drills/stored-halt/20261203-{NOTE}\n::warning::x.json", b"{}")
+
+
+def _named_with_an_arn(world: World) -> None:
+    # A valid record beside it does not excuse the odd name.
+    write_drill(world.shadow)
+    _put(world.shadow, f"drills/stored-halt/20261203-{BY}.json", b"{}")
+
+
+def _record_unanswered(world: World) -> None:
+    write_drill(world.shadow)
+    world.shadow = Failing(world.tmp / "shadow", gets=("drills/",))
+
+
+def _record_gone(world: World) -> None:
+    _hide(world, DRILLED_KEY)
+    write_drill(world.shadow)
+
+
+def _records_unlisted(world: World) -> None:
+    world.shadow = Failing(world.tmp / "shadow", lists=("drills/stored-halt/",))
+
+
+@pytest.mark.parametrize(
+    ("breaks", "said"),
+    [
+        (_unreadable_record, f"the drill record at {DRILLED_KEY} is not one this checkout reads"),
+        (_record_quoted_by_the_codec, f"at {DRILLED_KEY} is not one this checkout reads"),
+        (_record_of_a_later_format, f"at {DRILLED_KEY} is not one this checkout reads"),
+        (_named_with_a_newline, "shadow's stored-halt drill records hold a name no drill record"),
+        (_named_with_an_arn, "shadow's stored-halt drill records hold a name no drill record"),
+        (_record_unanswered, f"the drill record at {DRILLED_KEY} could not be read"),
+        (_record_gone, f"the drill record at {DRILLED_KEY} was listed and is gone"),
+        (_records_unlisted, "shadow's stored-halt drill records could not be listed"),
+    ],
+    ids=[
+        "not-a-record",
+        "codec-words",
+        "later-format",
+        "newline-name",
+        "arn-name",
+        "no-answer",
+        "gone",
+        "not-listed",
+    ],
+)
+def test_a_drill_record_the_job_cannot_read_refuses(
+    world: World, capsys, breaks, said: str
+) -> None:
+    breaks(world)
+    assert world.promote() == 1
+    out = capsys.readouterr().out
+    assert said in out and f"refused, for {Reason.READ_FAILED}" in out
+    assert BY not in out and NOTE not in out and "::warning::x" not in out
+    assert world.reports == [Reason.READ_FAILED] and _pin(world) is None
+
+
+def test_the_words_name_every_drilled_session() -> None:
+    drilled = {"shadow": {"2026-12-03": ("c",), "2026-12-02": ("a", "b")}}
+    assert promotion.left_out_words(drilled) == (
+        "2 sessions a drill halted: shadow's 2026-12-02, by a and b, shadow's 2026-12-03, by c"
+    )
+
+
+def test_the_drill_records_are_read_from_the_first_day_the_sessions_are(tmp_path: Path) -> None:
+    # The oldest session `healthy` reads is LOOK_BACK before now, and a record is written on or
+    # after its session's date, so the listing starts on that day and reads nothing older.
+    shadow = FolderStore(tmp_path / "window")
+    first = (NOW - promotion.LOOK_BACK).date()
+    start = datetime.combine(first, time(), UTC)
+    kept = write_drill(shadow, at=start, session=first.isoformat())
+    old = drill_record_key("stored-halt", start - timedelta(microseconds=1))
+    _put(shadow, old, b"not json")
+    assert promotion.drilled(shadow, DIGEST, NOW) == {("shadow", first.isoformat()): (kept,)}
 
 
 def test_an_early_close_s_run_with_no_decision_is_no_session(tmp_path: Path) -> None:
@@ -1404,7 +1658,10 @@ def _cleared_halt(world: World) -> None:
 
 
 @pytest.mark.parametrize("sample", [True, False], ids=["sample-open", "no-sample"])
-@pytest.mark.parametrize("setup", [None, _strategy_halt, _halt, _cleared_halt, _block_paper])
+@pytest.mark.parametrize(
+    "setup",
+    [None, _strategy_halt, _halt, _cleared_halt, _block_paper, _drilled_before],
+)
 def test_every_call_a_promotion_makes_is_one_the_role_and_shadows_bucket_grant(
     world: World, setup, sample: bool
 ) -> None:
@@ -1426,6 +1683,8 @@ def test_every_call_a_promotion_makes_is_one_the_role_and_shadows_bucket_grant(
         assert "accounts/paper1/caps.json" in read
         assert any(k.startswith("accounts/paper1/releases/") for k in read)
         assert any(k.startswith("journal/paper1/") for k in read)
+    if setup is _drilled_before:
+        assert (("s3:GetObject", DRILLED_KEY) in calls["shadow"]) is sample
     shadow_reads = _list(ROOT / "infra" / "shadow" / "bucket" / "main.tf", "promotion_reads")
     for where, made in calls.items():
         bucket = f"arn:aws:s3:::ithildin-runtime-{where}"
@@ -1704,7 +1963,7 @@ class _Unanswering(FolderStore):
 
 
 def _health() -> promotion.Health:
-    return promotion.Health(DIGEST, {"shadow": (RUN,)}, {"shadow": 1}, True)
+    return promotion.Health(DIGEST, {"shadow": (RUN,)}, {"shadow": 1}, True, {})
 
 
 def test_a_promotion_record_that_cannot_be_created_refuses(tmp_path: Path) -> None:

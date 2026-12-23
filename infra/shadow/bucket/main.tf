@@ -58,7 +58,8 @@ locals {
   # What paper's promotion role reads here, the same keys its own policy names in
   # infra/modules/bootstrap/promotion.tf, which tests/test_shadow_bootstrap.py holds equal:
   # each finished session's records, its decisions' results and its comparison with a
-  # replay, the pin, and the deploy and block records.
+  # replay, the pin, the deploy and block records, and the drill records, which name the
+  # sessions a drill halted.
   promotion_reads = [
     "runs/shadow/*/stop.json",
     "runs/shadow/*/halt.json",
@@ -68,6 +69,7 @@ locals {
     "release/pin.json",
     "release/deploys/*",
     "release/blocked/*",
+    "drills/*",
   ]
   deploy_role = "${local.role}/ithildin-shadow-deploy"
   apply_role  = "${local.role}/ithildin-shadow-apply"

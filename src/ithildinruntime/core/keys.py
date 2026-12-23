@@ -49,6 +49,7 @@ __all__ = [
     "decision_part",
     "deploy_record_key",
     "drill_record_key",
+    "drill_records_prefix",
     "execution_instance_prefix",
     "execution_start_key",
     "explain_command",
@@ -289,12 +290,12 @@ def match_key(deployment: str, run: str, at: datetime) -> str:
     return f"{match_prefix(deployment, run)}{utc_time_part(at)}.json"
 
 
-# A match record's name under its run's `match/` folder, as `match_key` builds it.
+# The name `match_key` and `drill_record_key` give a record under its folder.
 _MATCH_NAME = re.compile(r"[0-9]{8}T[0-9]{6}\.[0-9]{6}Z\.json")
 
 
 def match_keys(keys: list[str], prefix: str) -> list[str]:
-    """The keys under `prefix` that `match_key` builds, in order.
+    """The keys under `prefix` that `match_key` or `drill_record_key` builds, in order.
 
     Another role's grant on a stage's folder can reach a deeper key under
     `match/`, since a wildcard in a resource crosses `/`, so a reader takes only
@@ -795,5 +796,10 @@ def pin_change_key(at: datetime) -> str:
     return f"release/changes/{utc_time_part(at)}.json"
 
 
+def drill_records_prefix(drill: str) -> str:
+    """The folder of one drill's records, which a reader lists."""
+    return f"drills/{_name(drill, 'drill')}/"
+
+
 def drill_record_key(drill: str, at: datetime) -> str:
-    return f"drills/{_name(drill, 'drill')}/{utc_time_part(at)}.json"
+    return f"{drill_records_prefix(drill)}{utc_time_part(at)}.json"
