@@ -249,15 +249,19 @@ class AwsClients:
         client = self._session.client("ssm", config=Config(retries={"total_max_attempts": 1}))
         return SsmAnswers(client)
 
-    def parameters(self) -> Any:
-        """A Parameter Store client of one try, which waits at most `SECRET_TIMEOUT` a part.
+    def parameters(self, tries: int = 1) -> Any:
+        """A Parameter Store client of at most `tries` tries, each waiting `SECRET_TIMEOUT` a part.
 
-        The supervisor reads every restart switch through it once a minute, and its
-        heartbeat waits on the read, so a store that sends nothing costs a beat a few
-        seconds rather than the full default timeouts.
+        The supervisor reads every restart switch through a client of two tries once a
+        minute, so one dropped connection pages nobody. Its heartbeat waits on the
+        read, so a store that sends nothing costs a beat about nine seconds, both tries
+        and the pause between them, rather than the full default timeouts.
+        `ithildin restart` writes a switch through a client of one try, because Parameter
+        Store keeps each write as a version of its own, and a write sent again after
+        a lost answer would record one flip twice.
         """
         config = Config(
-            retries={"total_max_attempts": 1},
+            retries={"total_max_attempts": tries},
             connect_timeout=SECRET_TIMEOUT,
             read_timeout=SECRET_TIMEOUT,
         )
