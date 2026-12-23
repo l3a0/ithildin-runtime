@@ -2728,9 +2728,10 @@ close−20 a market-on-close order. A decision whose order was cancelled, refuse
 or never sent leaves the book where it was, so the next decision finds nothing
 to change and sends nothing. Shadow's simulated broker rests the
 market-on-close order until the close, so a drill that needs an order resting
-after a decision waits on no market move. Alpaca's paper account fills it on
-receipt, as [How each mode fills a market-on-close
-order](architecture/09-decisions.md#how-each-mode-fills-a-market-on-close-order) says, with nothing left resting to cancel.
+after a decision waits on no market move. On a full day Alpaca's paper account
+keeps it working until just before the close, as [How each mode fills a
+market-on-close order](architecture/09-decisions.md#how-each-mode-fills-a-market-on-close-order) says, so a cancel sent before
+the cancel cutoff at close−10 can find it there too.
 The file lists USO at zero shares, so that its stress record is
 `chan_bollinger`'s, and `tests/test_stress.py` holds every record to its own
 strategy's legs and first sessions. The price is that a stale or missing USO
