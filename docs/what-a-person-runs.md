@@ -3970,7 +3970,7 @@ A merge can replace paper's VM at any time, and nobody holds one for a drill. Th
 Then what to do depends on the case.
 
 - **The forwarder's or execution's.** Leave that case unrecorded and start it again from its first step on the new VM where its times still allow, or else in a later session.
-- **The order path's.** Where step 2 has not run, pull nothing and leave the case unrecorded. Otherwise take step 3's listing. Where it shows `halt.json` and every page of step 3 came, go on with step 4, and step 5 needs no start. Where it shows `halt.json` and a page is missing, leave the case unrecorded, and clear the holds at the next session all the same. Where it shows none, pull the kill switch as [Where the order path's case fails](#where-the-order-paths-case-fails) says, with one exception. Where the terminal's connection to the old VM ended within 3 minutes of the kill and no page about the cap came, pull nothing and leave the case unrecorded. Where it is unclear when the old VM went, pull.
+- **The order path's.** Where step 2 has not run, pull nothing and leave the case unrecorded. Otherwise take step 3's listing. Where it shows `halt.json` and every page of step 3 came, go on with step 4, and step 5 needs no start. Where it shows `halt.json` and a page is missing, leave the case unrecorded, and clear the holds at the next session all the same. Where it shows none, pull the kill switch with the command under [Where the order path's case fails](#where-the-order-paths-case-fails), clear it as that section says, and leave the case unrecorded.
 
 [When a merge replaces the VM during a drill](#when-a-merge-replaces-the-vm-during-a-drill) says what every drill has in common.
 
@@ -4148,7 +4148,7 @@ About 30 minutes after the close the supervisor finds the run halted and ends on
 Pull `paper1`'s kill switch at once where nothing shows the run halted, which is any of these three.
 
 1. A page says the run's halt could not be stored, that no run is named to halt, or that the restart cap could not be checked.
-2. Step 3's listing reads the bucket and shows no `halt.json` 3 minutes after the kill. The one exception is a VM replaced within those 3 minutes, as [Where a merge replaces the VM during the restart switch's drill](#where-a-merge-replaces-the-vm-during-the-restart-switchs-drill) says.
+2. Step 3's listing reads the bucket and shows no `halt.json` 3 minutes after the kill.
 3. Step 3's listing errors twice and the cap's page has not come.
 
 ```bash
@@ -4157,7 +4157,7 @@ uv run --locked --extra ithildin ithildin switch pull --account paper1 --name re
 
 Before close−10 the pull waits up to two minutes and also cancels the order close−20 sent. From close−10 on it always ends on exit code 4. On that code the owner cancels each order still open on Alpaca's dashboard, if Alpaca still takes the cancel, and the second rule of [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps) says when to pull again.
 
-Then take step 5 and record the run as failed. The owner clears the pull once two things hold: they have read why nothing showed the halt, and the pull's cancels are done, as that rule says.
+Then take step 5 and record the run as failed, or leave it unrecorded where a merge replaced the VM. The owner clears the pull once two things hold: they have read why nothing showed the halt, and the pull's cancels are done, as that rule says.
 
 ```bash
 uv run --locked --extra ithildin ithildin switch clear --account paper1 --name restart-switch-halt --reason "<what the owner read>"

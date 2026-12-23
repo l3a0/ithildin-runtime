@@ -1437,7 +1437,7 @@ def test_the_restart_switch_drill_halts_the_run_only_once_no_decision_is_left() 
         ("Where the order path's case fails", "errors twice and the cap's page has not come"),
         (
             "Where a merge replaces the VM during the restart switch's drill",
-            "Where it is unclear when the old VM went, pull.",
+            "Where it shows none, pull the kill switch with the command under",
         ),
         (
             "Where a merge replaces the VM during the restart switch's drill",
