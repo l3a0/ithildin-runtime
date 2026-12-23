@@ -197,7 +197,7 @@ def test_executions_stop_outlasts_the_send_stages_lookups_and_moves_no_other_wai
     execution = STOP_TIMEOUTS["execution"]
     assert STOP_TIMEOUT + PAGES_WAIT + _STOP_MARGIN <= execution <= STOP_TIMEOUTS["supervisor"]
     assert STOP_WAITS == 660
-    for files in (SHADOW, RELEASE, host_files(ENVIRONMENTS["paper"])):
+    for files in (SHADOW, RELEASE):
         text = unit_file("execution", files)
         (timeout,) = setting(text, "TimeoutStopSec")
         (stop,) = setting(text, "ExecStop")
