@@ -215,7 +215,7 @@ jobs:
             fi
           fi
 
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_TEST_APPLY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -332,7 +332,7 @@ jobs:
             fi
           fi
 
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_SHADOW_APPLY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -420,7 +420,7 @@ jobs:
       # credentials renewed just before it. The first leg stops after LEG seconds and hands
       # the rest of the wait to `Finish rolling the VM out`.
       - name: Renew the credentials for the rollout
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_SHADOW_APPLY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -472,7 +472,7 @@ jobs:
 
       - name: Renew the credentials for the rest of the rollout
         if: steps.roll.outputs.again == 'true'
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_SHADOW_APPLY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -580,7 +580,7 @@ jobs:
             fi
           fi
 
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_PAPER_APPLY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -742,7 +742,7 @@ jobs:
           done
           exit "$missing"
 
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_PAPER_VM_CHANGE_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -821,7 +821,7 @@ jobs:
       # credentials renewed just before it. The first leg stops after LEG seconds and hands
       # the rest of the wait to `Finish rolling the VM out`.
       - name: Renew the credentials for the rollout
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_PAPER_VM_CHANGE_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -873,7 +873,7 @@ jobs:
 
       - name: Renew the credentials for the rest of the rollout
         if: steps.roll.outputs.again == 'true'
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: ${{ secrets.AWS_PAPER_VM_CHANGE_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
