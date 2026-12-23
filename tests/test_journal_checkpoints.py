@@ -11,7 +11,7 @@ bad one is folded, and only its own entries cost a read.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import fields
+from dataclasses import fields, replace
 
 import pytest
 
@@ -21,11 +21,12 @@ from ithildinruntime.core import (
     Halt,
     JournalEntry,
     StoreUnavailable,
+    decode,
     encode,
     journal_entry_key,
 )
 from ithildinruntime.core.keys import checkpoint_key
-from ithildinruntime.journal import CHECKPOINT, Comparison, Journal, View, chain
+from ithildinruntime.journal import CHECKPOINT, JOURNAL_FORMAT, Comparison, Journal, View, chain
 from tests.support.journals import ACCOUNT, AT, WRITER, Memory, add, read
 from tests.support.long_journal import (
     WRONG,
@@ -284,6 +285,14 @@ def test_a_changed_entry_read_from_its_own_key_halts_the_start(
         put(store, bad, b"{}")
     store.blobs[key(changed)] = forged(store.blobs[key(changed)], 0)
     with pytest.raises(Halt, match=f"entry {changed + 1}'s prev_hash"):
+        Journal(store, ACCOUNT).view()
+
+
+def test_an_entry_of_a_later_format_halts_the_start(store: Memory) -> None:
+    put(store, CHECKPOINT, b"{}")
+    made = decode(store.blobs[key(250)], JournalEntry)
+    store.blobs[key(250)] = encode(replace(made, format=JOURNAL_FORMAT + 1))
+    with pytest.raises(Halt, match=f"entry 250 has format {JOURNAL_FORMAT + 1}"):
         Journal(store, ACCOUNT).view()
 
 
