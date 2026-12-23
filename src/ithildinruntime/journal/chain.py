@@ -98,7 +98,10 @@ _CHECKPOINTS = "checkpoints/"
 
 @dataclass(frozen=True, slots=True)
 class Fault:
-    """An entry that is gone or that fails a reader's check, with the halt a reader raises on it."""
+    """An entry that is gone or that fails a reader's check, with the halt a reader raises on it.
+
+    `seq` is 0 for a key the listing holds that is no entry's, or is out of order.
+    """
 
     seq: int
     halt: Halt
@@ -564,9 +567,11 @@ class Journal:
         """`read_hashed` from the first entry, going on past each entry that would halt it.
 
         Such an entry is a `Fault` in its place, and the one after it is checked
-        without its link, because the hash it has to carry is not known. It
-        still halts on a listing no reader can take, and raises what the store
-        does.
+        without its link, because the hash it has to carry is not known. A key
+        that is no entry's is a `Fault` too, and is passed over. It ends at a
+        gap of more than `CHECKPOINT` numbers, because each is asked for alone
+        and one stray key with a large number would keep it asking for hours.
+        It raises what the store does.
         """
         return self._each(JournalAck(0, FIRST_PREV_HASH))
 
@@ -590,16 +595,11 @@ class Journal:
         keys = [key for key in listed if not key.startswith(checkpoints)]
         with closing(read_ahead(self._store.get, keys)) as blobs:
             for key, take in blobs:
-                if not key.startswith(self._prefix):
-                    raise Halt(f"journal {self._account}: the listing returned {key}")
-                name = key[len(self._prefix) :]
-                if not _ENTRY_NAME.fullmatch(name):
-                    raise Halt(f"journal {self._account}: {key} is not an entry's key")
-                number = int(name[:12])
-                if number <= seq:
-                    raise Halt(
-                        f"journal {self._account}: the listing returned {key} after entry {seq}"
-                    )
+                try:
+                    number = self._number_of(key, seq)
+                except Halt as halt:
+                    yield Fault(0, halt)
+                    continue
                 # A folder listed while a writer adds to it can show an entry
                 # and miss the one before it, so the missing one is asked for
                 # by its own key before its gap halts.
@@ -617,9 +617,23 @@ class Journal:
                     except Halt as halt:
                         link = None
                         yield Fault(seq, halt)
+                        if number - seq > CHECKPOINT:
+                            return
                         continue
                     link = entry.hash()
                     yield entry, link
+
+    def _number_of(self, key: str, seq: int) -> int:
+        """The entry number the listed `key` names, which has to be past entry `seq`."""
+        if not key.startswith(self._prefix):
+            raise Halt(f"journal {self._account}: the listing returned {key}")
+        name = key[len(self._prefix) :]
+        if not _ENTRY_NAME.fullmatch(name):
+            raise Halt(f"journal {self._account}: {key} is not an entry's key")
+        number = int(name[:12])
+        if number <= seq:
+            raise Halt(f"journal {self._account}: the listing returned {key} after entry {seq}")
+        return number
 
     def _check_link(self, entry: JournalEntry) -> None:
         if isinstance(entry.seq, bool) or not isinstance(entry.seq, int) or entry.seq < FIRST_SEQ:

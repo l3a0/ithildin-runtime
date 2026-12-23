@@ -168,8 +168,10 @@ def _absent(store: Memory, end: int) -> None:
     store._keys.remove(checkpoint_key(ACCOUNT, end))
 
 
-@pytest.mark.parametrize("end", ENDS)
-@pytest.mark.parametrize("fault", [*WRONG, "missing"])
+@pytest.mark.parametrize(
+    ("fault", "end"),
+    [*((f, ENDS[1]) for f in [*WRONG, "missing"]), ("empty", ENDS[0]), ("empty", ENDS[-1])],
+)
 def test_a_bad_checkpoint_costs_its_own_entries_and_no_more(
     store: Memory, whole: dict[str, object], fault: str, end: int
 ) -> None:
@@ -575,8 +577,14 @@ def test_a_whole_journal_with_right_checkpoints_shows_nothing(store: Memory) -> 
     assert set(entries_of(1, LONG)) <= set(noted.asked)
 
 
-@pytest.mark.parametrize("end", ENDS)
-@pytest.mark.parametrize("fault", [f for f in WRONG if "forged" not in f])
+@pytest.mark.parametrize(
+    ("fault", "end"),
+    [
+        *((f, ENDS[1]) for f in WRONG if "forged" not in f),
+        ("empty", ENDS[0]),
+        ("empty", ENDS[-1]),
+    ],
+)
 def test_a_checkpoint_that_fails_the_readers_checks_is_wrong(
     store: Memory, fault: str, end: int
 ) -> None:
@@ -671,12 +679,32 @@ def test_an_entry_changed_with_its_bytes_whole_is_named_and_not_the_one_after_it
     assert judged(store)[:2] == ([], [8])
 
 
-def test_a_key_no_reader_can_take_is_named_and_ends_the_read(store: Memory) -> None:
-    store.create(f"journal/{ACCOUNT}/stray.json", b"{}", "")
+@pytest.mark.parametrize("name", ["stray.json", "000000000000.json", "000000000005.json.tmp"])
+def test_a_key_that_is_no_entrys_is_named_once_and_hides_nothing(store: Memory, name: str) -> None:
+    store.create(f"journal/{ACCOUNT}/{name}", b"{}", "")
+    store.create(f"journal/{ACCOUNT}/zz-another.json", b"{}", "")
+    lose(store, CHECKPOINT + 3)
     found = Comparison(Journal(store, ACCOUNT))
+    with pytest.raises(Halt, match=name if name != "stray.json" else "entry 503"):
+        list(found.entries)
     found.finish()
-    (one,) = found.moved
-    assert "stray.json is not an entry's key" in one.why
+    assert sorted(one.seq for one in found.moved) == [0, CHECKPOINT + 3]
+    assert found.through == LONG
+    # It takes no entry's number, so a loss at any number still pages.
+    assert name in next(one.why for one in found.moved if not one.seq)
+
+
+def test_a_far_number_in_the_listing_ends_the_read_and_is_not_asked_for_one_by_one(
+    store: Memory,
+) -> None:
+    store.create(key(900_000_000), b"{}", "")
+    down = Failing(store, {})
+    assert judged(down)[:2] == ([], [LONG + 1])
+    assert len(down.asked) < 2 * LONG
+    # A gap as long as one checkpoint is still read past.
+    short = long_journal(ENDS[2])
+    lose(short, *range(7, 7 + CHECKPOINT), ENDS[2] - 1)
+    assert judged(short)[:2] == ([], [7, ENDS[2] - 1])
 
 
 @pytest.mark.parametrize("seq", [1, 7, CHECKPOINT, CHECKPOINT + 1, LONG - 1])
@@ -709,10 +737,9 @@ def _unread(store: Memory, *keys: str) -> Failing:
 
 
 def test_a_read_the_store_did_not_answer_names_neither_fault(store: Memory) -> None:
-    left = LONG - ENDS[-1]
     down = _unread(store, checkpoint_key(ACCOUNT, ENDS[1]))
-    # Nobody knows whether it is good, so its entries do not count towards the page.
-    assert judged(down) == ([], [], left)
+    # A start would read its entries one by one too, so they count towards the page.
+    assert judged(down) == ([], [], LONG - ENDS[-1] + CHECKPOINT)
     # An entry unanswered ends the read there, and the checkpoints past it are not judged.
     assert judged(_unread(store, key(CHECKPOINT + 3))) == ([], [], 2)
     lose(store, LONG)

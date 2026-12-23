@@ -126,8 +126,8 @@ CHECKPOINT_WRONG = Kind(
     _CHECKPOINT_ROW,
     STATUS,
     step=(
-        "The checkpoint's own bytes fail a reader's check, so no start uses it and nothing waits "
-        "on this. Find what wrote it"
+        "The checkpoint's own bytes fail a reader's check, so no start uses it. Read this alarm's "
+        "reason, which says whether the journal ends before it, and find what wrote it"
     ),
 )
 # The kill switch entry the page below has a person pull under, so clearing it ends this cause's

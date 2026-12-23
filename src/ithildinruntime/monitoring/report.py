@@ -478,10 +478,11 @@ class ReportStage:
         behind = read.listed and read.uncovered > UNCOVERED_LIMIT
         if behind and self._mode is not Mode.BACKTEST:
             alarm = CHECKPOINTS_BEHIND(
-                f"{read.uncovered} entries of journal {account} sit in no checkpoint that holds "
-                f"exactly them, past the {UNCOVERED_LIMIT} allowed, so a start reads each from "
-                "its own key. The supervisor stores each after it has stored a run's stop, so "
-                "read what it wrote at the last stop, as this page's row says",
+                f"{read.uncovered} entries of journal {account} sit in no checkpoint the report "
+                f"could read that holds exactly them, past the {UNCOVERED_LIMIT} allowed, so a "
+                "start reads each from its own key. The supervisor stores each after it has "
+                "stored a run's stop, so read what it wrote at the last stop, as this page's row "
+                "says",
                 scope=f"{account}:{day.isoformat()}",
             )
             name = f"checkpoints-behind-{day.isoformat()}"

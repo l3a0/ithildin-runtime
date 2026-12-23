@@ -9,7 +9,7 @@ all once a session, and this is that read, which its figures share. design.md's
   newest entry. A lost entry stays lost, so a read that ended there would find
   nothing after it on any later day.
 - **A checkpoint is wrong** where its own entries fail a reader's check. No
-  start uses it, so nothing waits on it but finding what wrote it.
+  start uses it, and it says nothing about the journal.
 - **The journal lost or changed an entry** where that entry fails its own read,
   and where a checkpoint whose own entries pass every check holds another entry
   at that number, or one past the newest. The supervisor stored that checkpoint
@@ -18,9 +18,11 @@ all once a session, and this is that read, which its figures share. design.md's
   a fill. Its first entry's link to the entry before it is not asked, because a
   link to an entry the journal no longer holds is how a loss shows.
 - **Numbers in a row that are gone or changed are one loss**, named by the
-  first, so one loss is one finding on every day it stands.
+  first of them the read can show, so one loss is one finding under one number
+  on each day the store answers.
 - **A read the store did not answer is neither.** The next day's read compares
-  again.
+  again. A checkpoint not read that day can hide where a loss starts, so that
+  loss is then named by a later number.
 """
 
 from __future__ import annotations
@@ -51,10 +53,11 @@ class Comparison:
     newest entry, and the findings are read after it.
 
     - `wrong` holds the last entry's number of each checkpoint that is wrong.
-    - `moved` holds the first entry of each loss or change.
+    - `moved` holds the first entry of each loss or change, and 0 once where the
+      journal's listing holds a key that is no entry's.
     - `through` is the newest number read.
-    - `uncovered` is how many of the entries read sit in no checkpoint that holds
-      exactly them, less those whose checkpoint the store did not give.
+    - `uncovered` is how many of the entries read sit in no checkpoint that was
+      read and holds exactly them.
     - `listed` is false where the store did not list the checkpoints, so none
       was compared and `uncovered` says nothing.
     """
@@ -99,6 +102,11 @@ class Comparison:
         run: list[str | Halt] = []
         try:
             for one in self._journal.survey():
+                if isinstance(one, Fault) and not one.seq:
+                    if all(found.seq for found in self.moved):
+                        self.moved.append(Moved(0, one.halt.reason))
+                    yield one.halt
+                    continue
                 if isinstance(one, Fault):
                     self.through = one.seq
                     run.append(one.halt)
@@ -110,14 +118,9 @@ class Comparison:
                 if len(run) == CHECKPOINT:
                     self._judge(self.through, run, self.through in stored)
                     run = []
-        except (Halt, StoreError) as error:
-            # The store did not answer, or its listing holds a key no reader can take.
+        except StoreError:
             self._judge(self._end_of(run), run, False)
-            if isinstance(error, StoreError):
-                raise
-            self.moved.append(Moved(self.through + 1, error.reason))
-            yield error
-            return
+            raise
         past = [last for last in ends if last > self.through]
         # A folder listed beside a writer can miss an entry its own key holds.
         if past and self._is_there(self.through + 1):
@@ -145,7 +148,7 @@ class Comparison:
             try:
                 data = self._journal.checkpoint(last)
             except StoreError:
-                self.uncovered -= len(run)
+                pass
             else:
                 held = [sha256_of(line) for line in data.split(b"\n")]
                 if held == run:
