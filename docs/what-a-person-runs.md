@@ -2822,6 +2822,8 @@ The restart cap's drill stops a unit on the VM and leaves the run's halt in the 
 
 The restart switch's drill on paper also leaves its switch's position in Parameter Store, which outlives the VM, so [its own section](#where-a-merge-replaces-the-vm-during-the-restart-switchs-drill) says what to do in each case.
 
+Paper's Startup check drill writes the pin a new VM checks before it goes into service, so [Where a merge replaces the VM during the Startup check's drill](#where-a-merge-replaces-the-vm-during-the-startup-checks-drill) says what to do in place of the table.
+
 Every case has three things in common.
 
 1. The new VM pages that the machine changed, and that page is no part of the drill.
@@ -3959,26 +3961,39 @@ The second case uses the restart count, because raising it needs no switch flipp
 
 Every step makes a check read something it refuses, and none edits or deletes a record of the journal or a protected store. The pin is the one thing written by hand, and it is written back. The rest is what `ithildin switch` and each start write on their own, and none of it replaces an earlier record. Each step is undone the same day, so the next session starts clean.
 
-Before the drill, check three things.
+Before the drill, check five things.
 
-1. **The owner runs it.** The write of paper's pin needs the owner's credential until [#647](https://github.com/l3a0/ithildin-runtime/issues/647) gives the operator one, and each clear by name on paper waits until the owner has read a passing record of the `named-pulls` drill, as that drill's row under [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) says.
+1. **The owner runs it, or a session the owner sends.** The write of paper's pin needs the owner's credential until [#647](https://github.com/l3a0/ithildin-runtime/issues/647) gives the operator one, and each clear by name on paper waits until the owner has read a passing record of the `named-pulls` drill, as that drill's row under [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) says.
 2. **The session is a weekday no other drill acts on.** The first case starts the run late, so the session loses its decisions before the undo.
 3. **The checkout the tool runs from holds the merge of [PR #684](https://github.com/l3a0/ithildin-runtime/pull/684).** Before it, the tool's release check reads only a deploy record, which paper's bucket never holds, so every clear on paper is refused and every pull goes unjournaled, as [#679](https://github.com/l3a0/ithildin-runtime/issues/679) says. The drill's undos would then leave paper's switch pulled.
+4. **The laptop's AWS sign-in is new.** Run `aws login --profile ithildin-owner` just before step 1, even where the last sign-in still works. One that ends between the two writes of the pin leaves paper down until somebody signs in again.
+5. **No pull named `startup-check` stands on paper.** Run `ithildin status --account paper1`. Each clear of this drill would also end one left by an earlier run, so where one stands, tell the owner and run nothing until it is cleared.
 
 #### The release's own digest
+
+Start step 1 at about 08:40 New York time in winter and 08:50 in summer, and write the pin in step 2 between 08:55 and 08:58. From then on take each step as soon as it can be taken, so the pin names the 64 zeros for as few minutes as the drill allows. A VM that a merge starts in those minutes refuses the pin too, as [Where a merge replaces the VM during the Startup check's drill](#where-a-merge-replaces-the-vm-during-the-startup-checks-drill) says.
 
 1. **Pull paper's kill switch, after the promotion job's last run of the night and before 09:00 New York time.** The job runs every 15 minutes until 12:45 UTC, which is 07:45 New York time in winter and 08:45 in summer, so pull after that run ends. A set switch keeps a later run from moving paper's pin. No execution runs before the session, so expect the pull to journal itself, to stand, and to name the broker's console, with exit code 4.
 
    ```bash
-   uv run --locked --extra ithildin ithildin switch pull --account paper1 --name startup-check --reason "startup-check drill; ends once both cases are undone"
+   uv run --locked --extra ithildin ithildin switch pull --account paper1 --name startup-check --reason "startup-check drill; ends once the pin is trusted again and execution has served it"
    ```
 
    Then check that no promotion run is still going, since a run that passed its check of the switch before the pull still writes the pin, and that write does not check the pin is the one it read. Expect every run listed to show `completed`, and wait until one that does not has. Only then read paper's pin, note its digest as `<trusted>`, and expect its promotion record to be listed, as [Start paper's VM after the first promotion](#start-papers-vm-after-the-first-promotion) checks. Where none is listed, write nothing, leave the pull standing and tell the owner. The VM's pin check refuses a digest with no record, so step 5 would leave paper down, and a clear checks the same record and is refused. The pull above shows it first, because it is not journaled.
 
+   Expect every `Infra` run on `main` listed to show `completed` too, because one still going may be replacing paper's VM. A merge can start one after this read, so run the second line again just before step 2's write, and write only once every run it lists shows `completed`.
+
    ```bash
    gh run list --workflow promote.yml --repo l3a0/ithildin-runtime --limit 5 --json status,createdAt
+   gh run list --workflow infra.yml --branch main --repo l3a0/ithildin-runtime --limit 5 --json status,createdAt
    aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/release/pin.json -
    aws s3 ls --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/release/promotions/<trusted>.json
+   ```
+
+   Where the pin is not written by 08:58, whatever the cause, write no pin that day, because the run starts on `<trusted>` at 09:00. Clear the drill's entry once that run has served it, as the end of step 5 says, with the reason below, which says so in the journal, and run the drill on another day. The one exception is a pin with no promotion record, where the pull stands and the owner is told, as above.
+
+   ```bash
+   uv run --locked --extra ithildin ithildin switch clear --account paper1 --name startup-check --reason "startup-check drill: not run, and the drill never wrote the pin"
    ```
 
 2. **Point paper's pin at a digest with no record**, then read it back. The VM admits a digest only with a promotion record, so 64 zeros fail at that check, before the attestation.
@@ -3988,14 +4003,14 @@ Before the drill, check three things.
    aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/release/pin.json -
    ```
 
-3. **Expect the run not to start at 09:00.** The day has no plan yet, so the pin unit reads the pin and refuses it. Expect a page titled `ithildin paper: ithildin-pin.service failed and stays down`, whose body quotes `release pin not trusted: sha256:` and the 64 zeros, then `no deploy or promotion record`. Expect the body to go on with `No unit of the run started on this VM, so until execution runs here, this VM serves no cancel and no pull of the kill switch.` and then `Where it is replacing a VM whose execution still runs, that VM serves both.` This drill replaces no VM, so nothing serves a cancel or a pull. Expect the body to end with the step at the broker's own site, which is the broker's interface the row asks for. On the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says with `--profile ithildin-paper` and the group `ithildin-paper-vm`, expect `sudo systemctl is-active ithildin-pin.service ithildin-supervisor.service` to print `failed` and `inactive`, and `sudo docker ps` to list no `ithildin-` container. Other pages a run that never started brings, such as the session-ready check's at 09:30, may come too and need no action. So may the promotion check's `check-failed` page, from a run that started late and found the pin naming a digest shadow never deployed.
+3. **Expect the run not to start at 09:00.** The day has no plan yet, so the pin unit reads the pin and refuses it. Expect a page titled `ithildin paper: ithildin-pin.service failed and stays down`, whose body quotes `release pin not trusted: sha256:` and the 64 zeros, then `no deploy or promotion record`. Expect the body to go on with `No unit of the run started on this VM, so until execution runs here, this VM serves no cancel and no pull of the kill switch.` and then `Where it is replacing a VM whose execution still runs, that VM serves both.` This drill replaces no VM, so nothing serves a cancel or a pull. Expect the body to end with the step at the broker's own site, which is the broker's interface the row asks for. On the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says with `--profile ithildin-paper` and the group `ithildin-paper-vm`, expect `sudo systemctl is-active ithildin-pin.service ithildin-supervisor.service` to print `failed` and `inactive`, and `sudo docker ps` to list no `ithildin-` container. The pin unit installs the release's units only once it trusts the digest, so a VM that has run no session has no supervisor unit yet. `is-active` prints `inactive` for a unit that is not installed, as it does for the stopped one a VM keeps from its last session. Other pages a run that never started brings, such as the session-ready check's at 09:30, may come too and need no action while the pin names the 64 zeros. So may a page of a promotion run that GitHub started late: `paper-not-clear`, because the drill's pull stands, or `check-failed`, because the pin names a digest shadow never deployed. A session-ready page that comes once step 5 is done means the VM in service may run nothing. Find that VM again and go to item 2 of [Where a merge replaces the VM during the Startup check's drill](#where-a-merge-replaces-the-vm-during-the-startup-checks-drill).
 4. **Pull again, and expect nothing to serve it.** Expect the pull to stand and to name the broker's console, with exit code 4. Before 09:30 the session has not opened, so the line says the pull is past its session's cancel cutoff and names the console at once. From 09:30 it waits two minutes and then says no entry shows its cancels done. Either way the line also says the pull is not journaled, because no record of the pin is stored. That is expected while the pin names the 64 zeros, needs no action, and step 5's clear ends it. No order of this session was sent, so none rests at the broker.
 
    ```bash
-   uv run --locked --extra ithildin ithildin switch pull --account paper1 --name startup-check --reason "startup-check drill; ends once both cases are undone"
+   uv run --locked --extra ithildin ithildin switch pull --account paper1 --name startup-check --reason "startup-check drill; ends once the pin is trusted again and execution has served it"
    ```
 
-5. **Undo it.** First read the pin and expect the 64 zeros. Where it names anything else, stop, leave the pin and the switch as they stand, and tell the owner. Otherwise write `<trusted>` back to the pin and read it back, then, on the VM, run the two units the page names. Expect the pin unit, the supervisor and both execution units to be `active`, and `ithildin status --account paper1`, from the laptop, to show today's plan on `<trusted>` within a few minutes. Where the undo comes after 10:00, a decision already past halts alone, and its stored-halt page needs no action.
+5. **Undo it.** First read the pin and expect the 64 zeros. Where it already names `<trusted>`, an earlier try of this step wrote it, so go on to the VM's units. Where it names anything else, stop, leave the pin and the switch as they stand, and tell the owner. Where it names the zeros, write `<trusted>` back to the pin and read it back, then, on the VM, run the two units the page names. Expect the last line to print `active` for the pin unit at once, and for the supervisor and both execution units within about two minutes, because execution starts only once the supervisor has stored today's plan. So run that line again until it prints `active` four times. Where it has not after 5 minutes, leave the switch pulled, take the step of any page that came, other than the pages of a new VM that refused the pin, and tell the owner. Expect `ithildin status --account paper1`, from the laptop, to show today's plan on `<trusted>`. Where the undo comes after 10:00, a decision already past halts alone, and its stored-halt page needs no action.
 
    ```bash
    aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/release/pin.json -
@@ -4009,18 +4024,36 @@ Before the drill, check three things.
    sudo systemctl is-active ithildin-pin.service ithildin-supervisor.service ithildin-execution@1 ithildin-execution@2
    ```
 
-   Then clear the drill's entry, so the session trades, and read what else stands. Expect the clear to journal itself and to name both pulls it ends.
+   Then wait until execution has served the drill's pulls, because active units do not show it and a clear deletes the switch whether or not it has. Execution serves them once it starts. Clear only once monitoring's page `Kill switch pulled, and its cancels are done` has come. A page that the cancels are not done may come first, so take its step and leave the switch pulled. The record judges neither page.
+
+   Where the page has not come within four minutes, pull again with step 4's command, at 09:30 New York time or later, because an earlier pull names the console at once. Clear only where that pull's line says execution's cancels are done. Otherwise leave the switch pulled, do what the line says, tell the owner, and record the drill as failed.
+
+   The clear lets the session trade. Expect it to journal itself and to name each pull it ends, then read what else stands.
 
    ```bash
-   uv run --locked --extra ithildin ithildin switch clear --account paper1 --name startup-check --reason "startup-check drill: the pin is trusted again and the run started"
+   uv run --locked --extra ithildin ithildin switch clear --account paper1 --name startup-check --reason "startup-check drill: the pin is trusted again and execution served the pulls"
    uv run --locked --extra ithildin ithildin status --account paper1
    ```
 
+##### Where a merge replaces the VM during the Startup check's drill
+
+A merge may replace paper's VM at any time, and no drill asks anyone to hold one. So find the VM in service again before each step on it. What to do depends on what paper's pin names when the new VM reads it.
+
+1. **The pin names the 64 zeros, from step 2's write until step 5's.** Go on with the drill on the VM in service, which is still the old one. The new VM refuses the pin before it goes into service, and waits out of service for up to an hour. It pages that `ithildin-hook.service` failed, and may page with the title step 3 expects. Take no step from either page. The first one's step, taken once the pin is back, would put in service a VM that has started no run.
+
+   Once the merge's `tofu apply (paper VM)` job ends, read whether it passed. No run has measured which it does, because AWS may start another VM after the refused one, and that one reads the pin step 5 put back. Where the job failed, tell the owner that the drill ran through it, because the drill's pin may be the only cause. [Clear a failed VM rollout on paper](#clear-a-failed-vm-rollout-on-paper) says how to find why each VM failed. Where the pin is the only cause, the change needs no fix and no revert, and the next merge that changes a file paper's VM reads rolls the VM out. Until a rollout passes, the promotion job promotes no release to paper.
+2. **The pin names `<trusted>`, from step 5's write on.** Read step 5's last line on the new VM until it prints `active` four times. Where it has not after 5 minutes, run step 5's stop and start on that VM, because one that read the 64 zeros as it came up starts no run. Take the steps of a page that the machine changed. Then do what fits.
+   - **The line still does not print them after 5 minutes more.** Pull paper's kill switch with step 3's command of the second case, even where an earlier pull stands, and give the reason `startup-check drill failed; ends once the owner has read why`. Do what the pull's line says, and tell the owner. The drill ends there.
+   - **It prints them, and the second case had not begun.** Go on from the drill's next step.
+   - **It prints them, and the second case had begun.** Its kills and counts went with the old VM. Where step 3's pull stands, clear it under [the rules for every pull in these steps](#every-kill-switch-pull-in-these-steps), with a reason that says a merge replaced the VM. Then start the second case again from its first step where its times still allow. Otherwise record nothing, and run both cases again in another session, because one record speaks for both.
+
 #### A check other than the digest, journal and store checks
 
-Paper's day orders are market orders, and its account fills a market-on-close order on receipt, so no order rests between decisions, and a pull's cancels find none. What shows the pull served is execution's `switch_done`, which the pull reads. A halted instance still serves the pull and the cancels it sends. The pull must come before the cancel cutoff at close−10, since a pull past it names the console without reading for that entry. So this case runs between two decisions, once a decision's send result is stored and at least 15 minutes before the next, no later than the decision at close−40, which `ithildin status --account paper1` shows. Both instances come back trading before the next decision, because a decision that finds neither trading halts at its deadline and its halt waits for the owner.
+Paper's orders before close−20 are market orders, which fill within seconds while the market is open, and this case ends before close−20 sends its market-on-close order. So no order should rest between its decisions, and the pull cancels one that does. What shows the pull served is execution's `switch_done`, which the pull reads. A halted instance still serves the pull and the cancels it sends. The pull must come before the cancel cutoff at close−10, since a pull past it names the console without reading for that entry. So this case runs between two decisions, once a decision's send result is stored and at least 15 minutes before the next, no later than the decision at close−40, which `ithildin status --account paper1` shows. Both instances come back trading before the next decision, because a decision that finds neither trading halts at its deadline and its halt waits for the owner.
 
-1. **Kill each execution container until its unit has restarted it 4 times.** One halted instance leaves the other trading, so both go past the count, one after the other. Instance 2 trades while instance 1 is killed, and instance 1, halted, serves the kill switch while instance 2 is, because the function returns only once the halted start's container runs. A pull made in the few seconds that start takes to serve waits, inside the pull's own two-minute wait. Each kill waits until the container runs and then until systemd has counted the restart, and the restart's delay grows from 5 seconds, so this takes about two minutes. Expect it to print `4 restarts` for each. Where a wait passes 2 minutes, because the container never ran or systemd did not count its restart in that time, the function prints `stuck` and stops. Then restart the stuck instance first, with step 4's two commands for it, and the other only once step 2's read of the stuck one's new start record prints `0` and `null`, so the other instance serves the kill switch meanwhile. Where the stuck one does not come up by the next decision, pull paper's kill switch with step 3's command and tell the owner. Either way, record the drill as failed.
+First read `ithildin status --account paper1`, and expect `restart switches all on (9)` from a heartbeat of this session. The line reads the supervisor's newest heartbeat, so before the session it shows the last session's or none. While execution's switch is not on, the first kill brings an instance up halted for that reason rather than for its count. [Turn a container's restarts off](#turn-a-containers-restarts-off) says how to turn one back on.
+
+1. **Kill each execution container until its unit has restarted it 4 times.** One halted instance leaves the other trading, so both go past the count, one after the other. Instance 2 trades while instance 1 is killed, and instance 1, halted, serves the kill switch while instance 2 is, because the function returns only once the halted start's container runs. A pull made in the few seconds that start takes to serve waits, inside the pull's own two-minute wait. Each kill waits until the container runs and then until systemd has counted the restart, and the restart's delay grows from 5 seconds, so this takes about two minutes. Expect it to print `4 restarts` for each. Where a wait passes 2 minutes, because the container never ran or systemd did not count its restart in that time, the function prints `stuck` and stops. Then restart the stuck instance first, with step 4's two commands for it, and the other only once step 2's read of the stuck one's new start record prints `0` and `null`, so the other instance serves the kill switch meanwhile. Where the stuck one does not come up by the next decision, pull paper's kill switch with step 3's command and the reason `startup-check drill failed; ends once the owner has read why`, and tell the owner. The drill ends there. Either way, record the drill as failed.
 
    ```bash
    kill_past() { while [ "$(systemctl show -P NRestarts ithildin-execution@$1)" -le 3 ]; do n=$(systemctl show -P NRestarts ithildin-execution@$1); t=0; until [ "$(sudo docker inspect -f '{{.State.Running}}' ithildin-execution-$1 2>/dev/null)" = true ]; do sleep 1; t=$((t+1)); [ $t -lt 120 ] || { echo "execution@$1 stuck"; return 1; }; done; sudo docker kill --signal KILL ithildin-execution-$1 >/dev/null; t=0; until [ "$(systemctl show -P NRestarts ithildin-execution@$1)" -gt "$n" ]; do sleep 1; t=$((t+1)); [ $t -lt 120 ] || { echo "execution@$1 stuck"; return 1; }; done; done; t=0; until [ "$(sudo docker inspect -f '{{.State.Running}}' ithildin-execution-$1 2>/dev/null)" = true ]; do sleep 1; t=$((t+1)); [ $t -lt 120 ] || { echo "execution@$1 stuck"; return 1; }; done; echo "execution@$1: $(systemctl show -P NRestarts ithildin-execution@$1) restarts"; }
@@ -4033,16 +4066,16 @@ Paper's day orders are market orders, and its account fills a market-on-close or
    for i in 1 2; do p="s3://ithildin-runtime-paper/runs/paper/<YYYY-MM-DD>/execution/instances/ithildin-execution-$i/starts/"; k=$(aws s3 ls --profile ithildin-paper --region us-east-1 "$p" | awk '{print $4}' | sort | tail -1); aws s3 cp --profile ithildin-paper --region us-east-1 "$p$k" - | jq -r '"\(.count) \(.halted) \(.serving_at)"'; done
    ```
 
-3. **Pull paper's kill switch, and expect it served.** Expect the pull to journal itself and, after its wait of two minutes, to print that execution's entry says its cancels for this pull are done, with exit code 0.
+3. **Pull paper's kill switch, and expect it served.** Expect the pull to journal itself and, after its wait of two minutes, to print that execution's entry says its cancels for this pull are done, with exit code 0. Monitoring's page `Kill switch pulled, and its cancels are done` may come too. It needs no step, and the record does not judge it.
 
    ```bash
-   uv run --locked --extra ithildin ithildin switch pull --account paper1 --name startup-check --reason "startup-check drill; ends once both instances trade again"
+   uv run --locked --extra ithildin ithildin switch pull --account paper1 --name startup-check --reason "startup-check drill; ends once execution has served it"
    ```
 
-4. **Undo it.** Clear the drill's entry. Then restart each instance, one at a time, so one always serves the kill switch, and expect each to come up trading. The reset clears its count.
+4. **Undo it.** Clear the drill's entry only where step 3's line says execution's cancels are done, because a clear deletes the switch whether or not they are. Otherwise do what the line says, leave both instances as they stand, tell the owner, and record the drill as failed. The pull then stands until it is cleared under [the rules for every pull in these steps](#every-kill-switch-pull-in-these-steps). After the clear, restart each instance, one at a time, so one always serves the kill switch, and expect each to come up trading. The reset clears its count.
 
    ```bash
-   uv run --locked --extra ithildin ithildin switch clear --account paper1 --name startup-check --reason "startup-check drill: both instances trade again"
+   uv run --locked --extra ithildin ithildin switch clear --account paper1 --name startup-check --reason "startup-check drill: the pull was served, and both instances restart next"
    ```
 
    ```bash
@@ -4050,7 +4083,7 @@ Paper's day orders are market orders, and its account fills a market-on-close or
    sudo systemctl reset-failed ithildin-execution@2 && sudo systemctl restart ithildin-execution@2
    ```
 
-   Run the second line only once step 2's read shows a newer record for `ithildin-execution-1` that prints `0` and `null`. Then run the read again and expect the same for `ithildin-execution-2`, before the next decision. Where either still comes up halted by the next decision, pull the kill switch again under the same name, tell the owner, and record the drill as failed.
+   Run the second line only once step 2's read shows a newer record for `ithildin-execution-1` that prints `0` and `null`. Then run the read again and expect the same for `ithildin-execution-2`, before the next decision. Where either still comes up halted by the next decision, pull the kill switch again with step 3's command and the reason `startup-check drill failed; ends once the owner has read why`, tell the owner, and record the drill as failed.
 
 Record from the `main` checkout, as [Record a drill](#record-a-drill) says, with `--account paper1`, once both cases are done. Record with `--drill startup-check --session <YYYY-MM-DD> --outcome held` where every expectation of both cases held, and `--outcome failed` otherwise. The note says which expectation failed, and that the pin moved to the 64 zeros and back to the session's own digest, with the UTC time of each write, naming the zero digest in words rather than by value. It quotes no boot id from a start record.
 
