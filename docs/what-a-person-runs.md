@@ -95,9 +95,9 @@ A hardware key guards the sign-in, not what the sign-in leaves behind. Three fac
 2. Its token sits in `~/.aws/sso/cache`, where any process of that user can read it.
 3. While it lasts, it mints credentials for every permission set the user holds.
 
-Agent sessions run as the owner's user on the owner's machine, so the owner's live-writing permission set is never signed in where agents run. It lives under a separate OS user or device, with a session short enough to need a fresh key touch. No drill tries it from an agent session.
+Agent sessions run as the owner's user on the owner's machine, so the owner's live-writing permission set is never signed in where agents run. It lives under a separate OS user or device, with a session short enough to need a fresh key touch. Before live is switched on, the owner tries a write to the owner's records with everything an agent session can reach, and sees it refused, as the Live row of [the charter's stages](team-charter.md#5-release) says.
 
-On test, shadow and paper, agent sessions use the owner's AWS login with the owner's permission. So AWS refuses a session there only what it refuses the owner's role, and the written rules alone limit the rest.
+Until the operator's credential below exists, agent sessions use the owner's AWS login on test, shadow and paper, with the owner's permission. So AWS refuses a session there only what it refuses the owner's role, and the written rules alone limit the rest. The rest includes routes to paper's broker key, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says.
 
 #### The operator's credential
 
@@ -2515,7 +2515,7 @@ While `protected-stores` is detached, the bucket's own policy still refuses thos
 
 ### Work on shadow's VM
 
-Some steps run on shadow's VM itself: the reads after a memory or CPU page, clearing a marker its reader rejects, reading a unit that failed, restarting an execution instance whose sync thread stopped, measuring the session timer's start, the drills that run from inside a container, the sync drill's count of its alarm lines, and the clock's drill, which changes the host's firewall, chrony and clock. Only the owner's role on shadow may open a session on the VM, through AWS Systems Manager's Session Manager, and every other principal is refused remote sessions and remote commands, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says. The same holds on paper's VM, for the owner's role on paper. Every AWS command here names the profile that assumes shadow's `OrganizationAccountAccessRole`, called `ithildin-shadow` on this page, which [Reach the shadow account](#reach-the-shadow-account) sets up.
+Some steps run on shadow's VM itself: the reads after a memory or CPU page, clearing a marker its reader rejects, reading a unit that failed, restarting an execution instance whose sync thread stopped, measuring the session timer's start, the drills that run from inside a container, the sync drill's count of its alarm lines, and the clock's drill, which changes the host's firewall, chrony and clock. Only the owner's role on shadow may open a session on the VM, through AWS Systems Manager's Session Manager, and every other principal is refused remote sessions and remote commands, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says. The same holds on paper's VM, for the owner's role on paper. To open a session there, use the profile `ithildin-paper`, which [Reach the paper account](#reach-the-paper-account) sets up, and the group `ithildin-paper-vm` in place of shadow's. Every AWS command here names the profile that assumes shadow's `OrganizationAccountAccessRole`, called `ithildin-shadow` on this page, which [Reach the shadow account](#reach-the-shadow-account) sets up.
 
 #### Open a session on shadow's VM
 
