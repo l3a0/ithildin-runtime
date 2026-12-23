@@ -49,6 +49,7 @@ __all__ = [
     "decision_part",
     "deploy_record_key",
     "drill_record_key",
+    "drill_records_prefix",
     "execution_instance_prefix",
     "execution_start_key",
     "explain_command",
@@ -784,5 +785,10 @@ def pin_change_key(at: datetime) -> str:
     return f"release/changes/{utc_time_part(at)}.json"
 
 
+def drill_records_prefix(drill: str) -> str:
+    """The folder of one drill's records, which a reader lists."""
+    return f"drills/{_name(drill, 'drill')}/"
+
+
 def drill_record_key(drill: str, at: datetime) -> str:
-    return f"drills/{_name(drill, 'drill')}/{utc_time_part(at)}.json"
+    return f"{drill_records_prefix(drill)}{utc_time_part(at)}.json"

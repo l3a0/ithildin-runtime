@@ -2030,6 +2030,8 @@ PROMOTION_ROWS = [
         obj(keys.output_key(DEPLOYMENT, SHADOW_RUN, AT, REPLAY_STAGE, REPLAY_OUTPUT)),
         True,
     ),
+    # Step 3: the records of the drills that halt a session.
+    ("3", "s3:GetObject", obj(keys.drill_record_key("stored-halt", AT)), True),
     # Step 1, while no registered sample is open on paper: shadow's pin.
     ("1", "s3:GetObject", obj(keys.release_pin_key()), True),
     # Steps 2, 4, 8 and 10: shadow's deploy records and block records.

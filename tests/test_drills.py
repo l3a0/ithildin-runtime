@@ -144,13 +144,27 @@ def test_the_tool_records_exactly_the_drills_the_runbook_gives_steps_for() -> No
     text = RUNBOOK.read_text()
     table = text.split("**Table:** Each drill's short name and the row it records", 1)[1]
     rows = re.findall(
-        r"^\| `([a-z-]+)` \| ([^|]+?) \| ([^|]+?) \| (Yes|No) \|$",
+        r"^\| `([a-z-]+)` \| ([^|]+?) \| ([^|]+?) \| (Yes|No) \| (Yes|No) \|$",
         table.split("\n\n", 2)[1],
         re.M,
     )
     # The gate is compared too, since a row such as "Dead-man" stands under two gates.
-    assert {name: (row, gate, push == "Yes") for name, row, gate, push in rows} == {
-        name: (drill.row, drill.gate, drill.push) for name, drill in DRILLS.items()
+    assert {
+        n: (row, gate, push == "Yes", halts == "Yes") for n, row, gate, push, halts in rows
+    } == {name: (drill.row, drill.gate, drill.push, drill.halts) for name, drill in DRILLS.items()}
+
+
+def test_the_drills_whose_session_counts_toward_no_health_are_the_ones_that_halt_it() -> None:
+    # `clock-near` halts nothing, and one run of the clock drill's steps records it with `clock`.
+    assert {name for name, drill in DRILLS.items() if drill.halts} == {
+        "claim-wait-long",
+        "clock",
+        "clock-near",
+        "outcome-window",
+        "restart-cap",
+        "restart-switch-crash",
+        "stored-halt",
+        "switch-cancel-late",
     }
 
 

@@ -39,6 +39,10 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
      inside the check's grace goes unseen.
    A decision counts toward `DECISIONS` when every result the run stored for it lists no
    halt and the comparison matched it.
+   A session that a halting drill's record names counts toward neither number, because a
+   halt the owner planted says nothing about the release. `drilled` reads those records from
+   shadow's bucket. The session is still judged like any other, so a record only takes
+   evidence away, and never lets a digest through.
    While a sample is open, a run whose plan holds ping-only entries and no decision is no
    session, such as a weekday market holiday's run, or an early close's whose decisions all
    fell at or after its close. It counts toward neither number, and keeps the digest waiting
@@ -56,8 +60,8 @@ each step that reads or writes a bucket, so the tests drive them over a folder s
 5. **Whether paper is clear**, which `runtime.ithildin.clearance.hold` reads, because it reads
    paper's journal, which the import rule keeps out of this package.
 6. **The promotion record**, created only where none exists, saying whether the run waited
-   for shadow's health. A re-run finds its own, reads it back, and goes on where it names the
-   same digest.
+   for shadow's health and which sessions a drill halted. A re-run finds its own, reads it
+   back, and goes on where it names the same digest.
 
 A digest not yet healthy is `NotYet`, which pages nothing, because it waits for its sessions.
 Every other refusal is `Refused` with a `Reason`, which the job reports as its metric's
@@ -75,12 +79,14 @@ from enum import StrEnum
 from typing import Protocol
 
 from ithildinruntime.core import (
+    DRILLS,
     REPLAY_OUTPUT,
     REPLAY_STAGE,
     BlobMissing,
     BlobStore,
     CodecError,
     DecisionResult,
+    DrillRecord,
     KeyExists,
     Plan,
     RunStop,
@@ -90,6 +96,7 @@ from ithildinruntime.core import (
     decode,
     decode_output,
     deploy_record_key,
+    drill_records_prefix,
     load_sessions,
     output_key,
     plan_key,
@@ -117,7 +124,9 @@ __all__ = [
     "check_name",
     "deploy_commit",
     "differences",
+    "drilled",
     "healthy",
+    "left_out_words",
     "newest_digest",
     "not_blocked",
     "not_paused",
@@ -198,17 +207,20 @@ class Health:
 
     `waited` is false where the run did not wait for shadow's health, because no registered
     sample was open on paper, and the counts are then empty.
+    `drilled` names each session a drill halted, which neither count holds, by its deployment
+    and its date, with the keys of the drill records that name it.
     """
 
     digest: str
     sessions: Mapping[str, tuple[str, ...]]
     decisions: Mapping[str, int]
     waited: bool
+    drilled: Mapping[str, Mapping[str, tuple[str, ...]]]
 
 
 def unwaited(digest: str) -> Health:
     """What the record holds where the run did not wait for shadow's health: no counts."""
-    return Health(digest, {}, {}, False)
+    return Health(digest, {}, {}, False, {})
 
 
 def check_name(environment: str, deployment: str) -> str:
@@ -373,9 +385,15 @@ def healthy(
     checks: Checks,
     now: datetime,
 ) -> Health:
-    """Every deployment's counts on `digest`, or `NotYet` naming what falls short."""
+    """Every deployment's counts on `digest`, or `NotYet` naming what falls short.
+
+    A session a halting drill's record names is judged like any other and then left out of
+    both counts.
+    """
+    records = drilled(shadow, digest, now)
     sessions: dict[str, tuple[str, ...]] = {}
     decisions: dict[str, int] = {}
+    left_out: dict[str, dict[str, tuple[str, ...]]] = {}
     for deployment in deployments:
         check = checks.find(check_name(environment, deployment))
         on = {
@@ -385,19 +403,68 @@ def healthy(
         }
         counted = 0
         ran = []
+        out: dict[str, tuple[str, ...]] = {}
         for run in sorted(on):
             decided = _session(shadow, deployment, run, digest, check, checks)
-            if decided is not None:
-                ran.append(run)
-                counted += decided
+            if decided is None:
+                continue
+            if (deployment, run) in records:
+                out[run] = records[deployment, run]
+                continue
+            ran.append(run)
+            counted += decided
         if len(ran) < SESSIONS or counted < DECISIONS:
+            besides = f", leaving out {left_out_words({deployment: out})}" if out else ""
             raise NotYet(
                 f"{deployment} has {len(ran)} finished sessions and {counted} counted decisions "
-                f"on the digest, short of {SESSIONS} and {DECISIONS}"
+                f"on the digest, short of {SESSIONS} and {DECISIONS}{besides}"
             )
         sessions[deployment] = tuple(ran)
         decisions[deployment] = counted
-    return Health(digest, sessions, decisions, True)
+        if out:
+            left_out[deployment] = out
+    return Health(digest, sessions, decisions, True, left_out)
+
+
+def drilled(
+    shadow: BlobStore, digest: str, now: datetime
+) -> dict[tuple[str, str], tuple[str, ...]]:
+    """Each deployment's session on `digest` that a halting drill's record names, with its keys.
+
+    It reads the records of each drill `DRILLS` marks as halting, whether the drill held or
+    failed, from the first day `healthy` reads. A record is written on or after its session's
+    date, so none of a session in the window is older. A record that cannot be read refuses,
+    rather than reading as no drill, and is named by its key alone, because its `by` names
+    the account and the job's log is public.
+    """
+    since = f"{(now - LOOK_BACK).date():%Y%m%d}"
+    found: dict[tuple[str, str], tuple[str, ...]] = {}
+    for drill in sorted(name for name, known in DRILLS.items() if known.halts):
+        prefix = drill_records_prefix(drill)
+        for key in _listed(shadow, prefix, f"{prefix}{since}", f"shadow's {drill} drill records"):
+            record = _decoded(shadow, key, DrillRecord, f"the drill record at {key}")
+            if record is None:
+                raise Refused(
+                    Reason.READ_FAILED, f"the drill record at {key} was listed and is gone"
+                )
+            if record.digest == digest:
+                session = (record.deployment, record.session)
+                found[session] = (*found.get(session, ()), key)
+    return found
+
+
+def left_out_words(drilled: Mapping[str, Mapping[str, tuple[str, ...]]]) -> str:
+    """The sessions a drill halted, in words, each with its deployment and its records' keys.
+
+    The job's log is public, so the words hold nothing else a record says.
+    """
+    named = [
+        f"{deployment}'s {run}, by {' and '.join(keys)}"
+        for deployment, runs in sorted(drilled.items())
+        for run, keys in sorted(runs.items())
+    ]
+    count = f"{len(named)} session{'' if len(named) == 1 else 's'}"
+    return f"{count} a drill halted: {', '.join(named)}"
 
 
 def differences(shadow: BlobStore, deployments: Iterable[str], digest: str) -> None:
@@ -658,6 +725,9 @@ def promotion_record(
         "commit": commit,
         "sessions": {d: list(runs) for d, runs in health.sessions.items()},
         "decisions": dict(health.decisions),
+        "drilled": {
+            d: {run: list(keys) for run, keys in runs.items()} for d, runs in health.drilled.items()
+        },
         "waited_for_shadow": health.waited,
         "run": run,
         "at": now.astimezone(UTC).isoformat().replace("+00:00", "Z"),
