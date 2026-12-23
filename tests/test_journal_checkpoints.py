@@ -275,6 +275,18 @@ def test_an_entry_missing_where_its_checkpoint_is_bad_is_a_gap(store: Memory) ->
         Journal(store, ACCOUNT).view()
 
 
+@pytest.mark.parametrize(("changed", "bad"), [(250, CHECKPOINT), (CHECKPOINT, None)])
+def test_a_changed_entry_read_from_its_own_key_halts_the_start(
+    store: Memory, changed: int, bad: int | None
+) -> None:
+    """The next entry's link shows the change, whether its checkpoint is bad or does not match."""
+    if bad is not None:
+        put(store, bad, b"{}")
+    store.blobs[key(changed)] = forged(store.blobs[key(changed)], 0)
+    with pytest.raises(Halt, match=f"entry {changed + 1}'s prev_hash"):
+        Journal(store, ACCOUNT).view()
+
+
 def test_an_older_entry_that_is_gone_halts_no_start_from_its_checkpoint(
     store: Memory, whole: dict[str, object]
 ) -> None:
