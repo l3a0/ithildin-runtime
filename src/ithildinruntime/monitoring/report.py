@@ -20,6 +20,14 @@ handler works in this order.
    an earlier attempt's where one stood, and its own halt, since monitoring's
    stage never reads this row's result. Only a store that refuses the write
    leaves no report.
+6. It reads on to the journal's newest entry where a figure stopped partway,
+   and pages what `journal.Comparison` found of the checkpoints. That read is
+   the only one that asks for every entry by its own key once a start folds
+   from checkpoints, so it runs whatever the figures and the report do, and it
+   costs neither anything. A wrong checkpoint, and an entry the journal lost or
+   changed, page once for good, since nobody can delete the one or bring back
+   the other. More than `UNCOVERED_LIMIT` entries in no good checkpoint page
+   each session but on a backtest, whose supervisor writes none.
 
 The five figures each show on the report and page nothing of their own.
 
@@ -83,6 +91,7 @@ from ithildinruntime.core import (
     STRESS_WINDOW,
     VALUATION_OUTPUT,
     AfterClose,
+    Alarm,
     BlobRef,
     BlobStore,
     Book,
@@ -111,6 +120,7 @@ from ithildinruntime.core import (
     fall_from_peak,
     held,
     hold_to_record,
+    journal_page_claim_key,
     load_sessions,
     mark,
     output_key,
@@ -126,10 +136,18 @@ from ithildinruntime.core import (
     worst_loss,
     worth,
 )
-from ithildinruntime.journal import Journal, View, lone_legs, planned_orders
+from ithildinruntime.core.switch import pull_step
+from ithildinruntime.journal import Comparison, Journal, View, lone_legs, planned_orders
 from ithildinruntime.journal.initial_risk import Position, positions, result_before_cost
 
-from .alarms import REPORT_FIGURE, REPORT_HALT
+from .alarms import (
+    CHECKPOINT_WRONG,
+    CHECKPOINTS_BEHIND,
+    JOURNAL_MOVED,
+    JOURNAL_MOVED_ENTRY,
+    REPORT_FIGURE,
+    REPORT_HALT,
+)
 from .pages import Pages
 from .stage import halt_digest
 
@@ -139,6 +157,7 @@ __all__ = [
     "LONE_LEGS",
     "PAST_WINDOW",
     "RECONCILIATION",
+    "UNCOVERED_LIMIT",
     "WORST_LOSS",
     "ClosedResult",
     "DailyReport",
@@ -162,6 +181,10 @@ FALL = "fall"
 PAST_WINDOW = "past-window"
 CLOSED = "closed-results"
 _JOURNAL_FIGURES = (LONE_LEGS, WORST_LOSS, FALL, PAST_WINDOW, CLOSED)
+# How many entries may sit in no good checkpoint before the report pages. A start reads each from
+# its own key, and by estimate reads 5,800 in the 30 seconds the host's watchdog allows, so past
+# this about 20 trading days are left. An ordinary day at ten times the load reaches 2,050.
+UNCOVERED_LIMIT = 2_500
 # The modes where a figure missing by construction pages nobody.
 _QUIET = frozenset({Mode.BACKTEST, Mode.SHADOW})
 
@@ -380,16 +403,25 @@ class ReportStage:
     def __call__(self, item: _Item, report: Progress) -> DecisionResult:
         at = item.decision_at
         decision = self._run.decision(at, report)
+        account = self._account
+        read = None if account is None else Comparison(Journal(self._store, account))
         try:
             sessions = load_sessions()
             session = sessions.opened_by(at)
             if any(d > at and sessions.opened_by(d) == session for d in self._decisions):
                 # The session's last decision writes the report, so this one writes nothing.
                 return decision.done()
-            # A report an earlier attempt stored stands, and its figures are the ones paged.
-            kept = decision.keep(
-                REPORT_OUTPUT, DailyReport, self._report(decision, sessions, session.day, at)
-            )
+            try:
+                # A report an earlier attempt stored stands, and its figures are the ones paged.
+                kept = decision.keep(
+                    REPORT_OUTPUT,
+                    DailyReport,
+                    self._report(decision, sessions, session.day, at, read),
+                )
+            finally:
+                # Whatever the report did, since no other check reads every entry.
+                if read is not None:
+                    self._page_journal(read, session.day)
             written, ref = kept.entry, kept.ref
         except Halt as halt:
             # Monitoring's stage never reads this row's result, so its halt pages here.
@@ -413,12 +445,59 @@ class ReportStage:
             self._pages.page(alarm, page_claim_key(self._deployment, self._plan_run, name))
         return decision.done(ref)
 
+    def _page_journal(self, read: Comparison, day: date) -> None:
+        """Read the rest of the journal, and page what its checkpoints or its entries showed."""
+        account = self._account
+        assert account is not None
+        read.finish()
+        for moved in read.moved:
+            alarm = JOURNAL_MOVED(
+                f"journal {account} lost or changed entry {moved.seq}, so the book may lack a "
+                f"fill or an order: {moved.why}. Pull the account's kill switch now with "
+                f"{pull_step(account, JOURNAL_MOVED_ENTRY)}, compare the account's positions and "
+                "orders with the broker's, and tell the owner. A start that folds an older entry "
+                "from its checkpoint does not halt on this",
+                scope=f"{account}:{moved.seq}",
+            )
+            self._page_once(alarm, f"entry-{moved.seq}")
+        for last in read.wrong:
+            alarm = CHECKPOINT_WRONG(
+                f"the checkpoint of journal {account} at entry {last} holds other bytes than its "
+                f"entries, and the journal's own read passed through entry {read.through}. No "
+                "start uses it, and each reads its entries from their own keys. Nobody can "
+                "delete it, so this pages once. Find what wrote it, since the supervisor stores "
+                "none that fails a start's check",
+                scope=f"{account}:{last}",
+            )
+            self._page_once(alarm, f"checkpoint-{last}")
+        behind = read.listed and read.uncovered > UNCOVERED_LIMIT
+        if behind and self._mode is not Mode.BACKTEST:
+            alarm = CHECKPOINTS_BEHIND(
+                f"{read.uncovered} entries of journal {account} sit in no checkpoint that holds "
+                f"exactly them, past the {UNCOVERED_LIMIT} allowed, so a start reads each from "
+                "its own key. Read the supervisor's lines after its stop in the host's log, "
+                "which name why it stored none",
+                scope=f"{account}:{day.isoformat()}",
+            )
+            name = f"checkpoints-behind-{day.isoformat()}"
+            self._pages.page(alarm, page_claim_key(self._deployment, self._plan_run, name))
+
+    def _page_once(self, alarm: Alarm, page: str) -> None:
+        """Page `alarm` under a claim that outlives every run, so no later session repeats it."""
+        assert self._account is not None
+        self._pages.page(alarm, journal_page_claim_key(self._deployment, self._account, page))
+
     def _report(
-        self, decision: StageDecision, sessions: SessionTable, day: date, at: datetime
+        self,
+        decision: StageDecision,
+        sessions: SessionTable,
+        day: date,
+        at: datetime,
+        read: Comparison | None,
     ) -> DailyReport:
         """The report of the session of `day`: the reconciliation, then the journal's figures."""
         close_halt, after_close, missing = self._reconciliation(decision, day, at)
-        figures = _Figures(self, decision, sessions, day, at)
+        figures = _Figures(self, decision, sessions, day, at, read)
         return DailyReport(
             session=day,
             account=self._account,
@@ -583,8 +662,10 @@ class _Figures:
         sessions: SessionTable,
         day: date,
         at: datetime,
+        read: Comparison | None,
     ) -> None:
         self._stage = stage
+        self._comparison = read
         self._decision = decision
         self._sessions = sessions
         self._day = day
@@ -746,8 +827,11 @@ class _Figures:
 
     def _positions(self, journal: Journal, view: View, through: int, previous: _Previous) -> None:
         """The positions past the window and the closed results, from one read of the positions."""
+        assert self._comparison is not None
         try:
-            found = [p for p in positions(journal) if p.opened <= through]
+            # The one full read a day, which the comparison of the checkpoints shares.
+            read = positions(journal, self._comparison.entries)
+            found = [p for p in read if p.opened <= through]
         except (Halt, StoreError) as error:
             why = _unread(view.account, error)
             self._gap(PAST_WINDOW, why, by_construction=False)

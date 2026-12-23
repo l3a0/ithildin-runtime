@@ -1,0 +1,233 @@
+"""What the daily report says of a journal's checkpoints, and of the entries they hold.
+
+A start folds from the checkpoints, so an older entry that is gone halts no
+start, and the report's read of every entry is the one check that finds it.
+`journal/comparison.py` says which of two faults a checkpoint shows, and
+tests/test_journal_checkpoints.py holds each of its findings. Here a session's
+report reads such a journal, and the test reads what it paged and stored.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import date
+from pathlib import Path
+
+import pytest
+
+from ithildinruntime.core import Mode, journal_entry_key, journal_page_claim_key
+from ithildinruntime.core.keys import checkpoint_key
+from ithildinruntime.core.switch import pull_step
+from ithildinruntime.journal import CHECKPOINT, Journal
+from ithildinruntime.monitoring import DailyReport
+from ithildinruntime.monitoring.alarms import (
+    CHECKPOINT_WRONG,
+    CHECKPOINTS_BEHIND,
+    JOURNAL_MOVED,
+    JOURNAL_MOVED_ENTRY,
+)
+from ithildinruntime.monitoring.report import CLOSED, PAST_WINDOW, UNCOVERED_LIMIT
+from tests.support.journals import ACCOUNT, WRITER, Memory, add, read
+from tests.support.long_journal import checkpoint_of, forged, long_journal, lose, put, write_out
+from tests.test_daily_report import DEPLOYMENT
+from tests.test_monitoring import World
+from tests.test_report_figures import MON, TUE, Session, at_open, missing
+
+LONG = 2 * CHECKPOINT + 30
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> World:
+    return World(tmp_path)
+
+
+def journal_of(entries: int = LONG, checkpoints: bool = True) -> Memory:
+    return long_journal(entries, at_open(MON), checkpoints)
+
+
+def reported(world: World, day: date = MON, mode: Mode = Mode.SHADOW) -> DailyReport:
+    return Session(world, day, mode).stored().report()
+
+
+def raised(world: World) -> list[str]:
+    """The cause of each page about the journal, with no figure's page."""
+    ours = (CHECKPOINT_WRONG, JOURNAL_MOVED, CHECKPOINTS_BEHIND)
+    causes = tuple(kind.cause for kind in ours)
+    return [a.cause for a in world.channel.alarms if a.cause.startswith(causes)]
+
+
+def moved(seq: int) -> str:
+    return f"{JOURNAL_MOVED.cause}:{ACCOUNT}:{seq}"
+
+
+def wrong(last: int) -> str:
+    return f"{CHECKPOINT_WRONG.cause}:{ACCOUNT}:{last}"
+
+
+def test_a_whole_journal_pages_nothing_and_shows_every_figure(world: World) -> None:
+    write_out(journal_of(), world.root)
+    assert missing(reported(world)) == {}
+    assert world.channel.alarms == []
+
+
+def test_a_wrong_checkpoint_pages_once_across_two_sessions(world: World) -> None:
+    store = journal_of()
+    put(store, CHECKPOINT, b"{}")
+    write_out(store, world.root)
+    report = reported(world)
+    # It costs the report no figure, because the journal's own entries are whole.
+    assert missing(report) == {}
+    (alarm,) = world.channel.alarms
+    assert alarm.cause == wrong(CHECKPOINT)
+    assert f"at entry {CHECKPOINT}" in alarm.reason
+    assert "the journal's own entries are whole" in (alarm.step or "")
+    # A page of a wrong checkpoint asks for no halt of the account.
+    assert "kill switch" not in alarm.reason + (alarm.step or "")
+    claim = journal_page_claim_key(DEPLOYMENT, ACCOUNT, f"checkpoint-{CHECKPOINT}")
+    assert (world.root / claim).exists()
+    reported(world, TUE)
+    assert raised(world) == [wrong(CHECKPOINT)]
+
+
+def test_an_older_entry_that_is_gone_pages_although_every_start_works(world: World) -> None:
+    store = journal_of()
+    lose(store, 7)
+    write_out(store, world.root)
+    assert Journal(world.store, ACCOUNT).view().through.seq == LONG
+    report = reported(world)
+    # The figures that read every entry go missing, as they do with no checkpoint.
+    assert missing(report) == {PAST_WINDOW: True, CLOSED: True}
+    assert raised(world) == [moved(7)]
+    (alarm,) = [a for a in world.channel.alarms if a.cause == moved(7)]
+    assert "entry 7 is missing" in alarm.reason
+    assert pull_step(ACCOUNT, JOURNAL_MOVED_ENTRY) in alarm.reason
+    assert "Pull the account's kill switch" in (alarm.step or "")
+    reported(world, TUE)
+    assert raised(world) == [moved(7)]
+
+
+def _lose_the_newest(store: Memory) -> None:
+    lose(store, 2 * CHECKPOINT)
+
+
+def _lose_it_and_write_on(store: Memory) -> None:
+    lose(store, 2 * CHECKPOINT)
+    add(Journal(store, ACCOUNT, WRITER), read(at_open(MON)), at_open(MON))
+
+
+@pytest.mark.parametrize("lost", [_lose_the_newest, _lose_it_and_write_on])
+def test_a_newest_entry_that_is_gone_pages_where_a_checkpoint_holds_it(
+    world: World, lost: Callable[[Memory], None]
+) -> None:
+    store = journal_of(2 * CHECKPOINT)
+    lost(store)
+    write_out(store, world.root)
+    # The entries left read as a whole journal, so no figure shows the loss.
+    assert missing(reported(world)) == {}
+    assert raised(world) == [moved(2 * CHECKPOINT)]
+
+
+def test_a_figure_that_halts_partway_leaves_every_checkpoint_compared(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.core import Halt
+    from ithildinruntime.monitoring import report as module
+
+    def halting(journal: Journal, entries: object) -> tuple:
+        for entry, _ in entries:  # type: ignore[attr-defined]
+            if entry.seq == 12:
+                raise Halt("entry 12 leaves a fill in dispute")
+        return ()
+
+    store = journal_of()
+    put(store, 2 * CHECKPOINT, b"{}")
+    write_out(store, world.root)
+    monkeypatch.setattr(module, "positions", halting)
+    assert missing(reported(world)) == {PAST_WINDOW: True, CLOSED: True}
+    assert raised(world) == [wrong(2 * CHECKPOINT)]
+
+
+def test_a_view_that_halts_leaves_every_checkpoint_compared(world: World) -> None:
+    # The view fails before the positions are read at all, so only the finish reads the entries.
+    store = journal_of()
+    put(store, CHECKPOINT, b"{}")
+    lose(store, LONG - 1)
+    write_out(store, world.root)
+    assert len(missing(reported(world))) == 5
+    assert sorted(raised(world)) == sorted([wrong(CHECKPOINT), moved(LONG - 1)])
+
+
+@pytest.mark.parametrize(
+    "key", [checkpoint_key(ACCOUNT, CHECKPOINT), journal_entry_key(ACCOUNT, 9)]
+)
+def test_a_read_the_store_did_not_answer_names_neither_fault_until_the_next_day(
+    world: World, key: str
+) -> None:
+    store = journal_of()
+    put(store, 2 * CHECKPOINT, forged(checkpoint_of(store, 2 * CHECKPOINT), 3))
+    if key == journal_entry_key(ACCOUNT, 9):
+        found: list[str] = []
+    else:
+        found = [moved(CHECKPOINT + 4)]
+    write_out(store, world.root)
+    world.store.unread = key
+    reported(world)
+    assert raised(world) == found
+    world.store.unread = None
+    reported(world, TUE)
+    assert raised(world) == [moved(CHECKPOINT + 4)]
+
+
+@pytest.mark.parametrize(
+    ("mode", "entries", "pages"),
+    [
+        (Mode.SHADOW, UNCOVERED_LIMIT, 0),
+        (Mode.SHADOW, UNCOVERED_LIMIT + 1, 1),
+        (Mode.PAPER, UNCOVERED_LIMIT + 1, 1),
+        (Mode.LIVE, UNCOVERED_LIMIT + 1, 1),
+        (Mode.BACKTEST, UNCOVERED_LIMIT + 1, 0),
+    ],
+)
+def test_more_than_2500_entries_in_no_good_checkpoint_page_but_on_a_backtest(
+    world: World, mode: Mode, entries: int, pages: int
+) -> None:
+    assert UNCOVERED_LIMIT == 2_500
+    write_out(journal_of(entries, checkpoints=False), world.root)
+    reported(world, mode=mode)
+    assert raised(world) == [f"{CHECKPOINTS_BEHIND.cause}:{ACCOUNT}:{MON.isoformat()}"] * pages
+
+
+def test_too_many_uncovered_entries_page_again_the_next_session(world: World) -> None:
+    write_out(journal_of(UNCOVERED_LIMIT + 1, checkpoints=False), world.root)
+    reported(world)
+    reported(world, TUE)
+    causes = [f"{CHECKPOINTS_BEHIND.cause}:{ACCOUNT}:{d.isoformat()}" for d in (MON, TUE)]
+    assert raised(world) == causes
+
+
+def test_a_backtest_still_pages_a_journal_that_lost_an_entry(world: World) -> None:
+    store = journal_of()
+    lose(store, 7)
+    write_out(store, world.root)
+    reported(world, mode=Mode.BACKTEST)
+    assert raised(world) == [moved(7)]
+
+
+def test_a_report_that_cannot_be_written_leaves_the_comparison_made(world: World) -> None:
+    store = journal_of()
+    put(store, CHECKPOINT, b"{}")
+    write_out(store, world.root)
+    session = Session(world, MON).stored()
+    world.store.refused = f"runs/{DEPLOYMENT}/{session.runs.run}/"
+    with pytest.raises(Exception, match="no answer"):
+        session.runs.report(session.at, session.stage())
+    assert raised(world) == [wrong(CHECKPOINT)]
+
+
+def test_the_two_faults_share_a_row_and_each_step_says_which_it_is() -> None:
+    from ithildinruntime.monitoring.alarms import STEPS
+
+    assert CHECKPOINT_WRONG.row == JOURNAL_MOVED.row
+    assert STEPS[CHECKPOINT_WRONG.cause] == CHECKPOINT_WRONG.step
+    assert STEPS[JOURNAL_MOVED.cause] == JOURNAL_MOVED.step
+    assert CHECKPOINT_WRONG.step != JOURNAL_MOVED.step

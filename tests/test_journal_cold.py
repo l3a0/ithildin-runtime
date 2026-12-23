@@ -3,6 +3,8 @@
 tests/test_journal.py holds each check of the reader on a short journal, which it
 reads one entry at a time. Each case here has a second fault later in the
 journal, so a reader that met its faults out of turn would report that one.
+No journal here fills a checkpoint, and tests/test_journal_checkpoints.py holds
+what a start does with those.
 """
 
 from __future__ import annotations
@@ -22,7 +24,6 @@ from ithildinruntime.core import (
     encode,
     journal_entry_key,
 )
-from ithildinruntime.core.keys import checkpoint_key
 from ithildinruntime.journal import JOURNAL_FORMAT, Journal, View
 from tests.support.journals import ACCOUNT, Memory, add, opening, read
 from tests.support.side_by_side import Failing, Holding, Meeting, MeetingStore, reads_ended
@@ -196,14 +197,6 @@ def test_entries_a_listing_left_out_are_found_by_their_own_keys(store: Memory) -
     short = Short(store, {})
     assert [e.seq for e in Journal(short, ACCOUNT).read()] == list(range(1, LONG + 1))
     assert sorted(short.asked) == [key(n) for n in range(1, LONG + 1)]
-
-
-def test_no_checkpoint_is_read(store: Memory) -> None:
-    for n in range(1, LONG, 2):
-        store.create(checkpoint_key(ACCOUNT, n), b"{}", "")
-    noted = Failing(store, {})
-    assert Journal(noted, ACCOUNT).view().through.seq == LONG
-    assert sorted(noted.asked) == [key(n) for n in range(1, LONG + 1)]
 
 
 def test_a_halt_stops_the_reads_behind_it(store: Memory) -> None:

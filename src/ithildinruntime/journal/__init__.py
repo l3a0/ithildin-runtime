@@ -11,6 +11,7 @@ rule` draws that, and tests/test_import_rule.py holds it.
 
 from .book import Dispute, Repeat, RowCancel, View
 from .chain import (
+    CHECKPOINT,
     FIRST_PREV_HASH,
     FIRST_SEQ,
     FORMATS,
@@ -18,6 +19,7 @@ from .chain import (
     Journal,
     NumberTaken,
 )
+from .comparison import Comparison, Moved
 from .entries import *  # noqa: F403
 from .entries import __all__ as _entries
 from .lone_legs import lone_legs, planned_orders
@@ -27,7 +29,9 @@ from .stop import Owed, orphan_firing, owed, read_stop, stop_blob, verdict_firin
 from .switch import CancelledBy, cancelled_by, cancels_done, done_read_at, standing_pulls
 
 __all__ = [
+    "CHECKPOINT",
     "CancelledBy",
+    "Comparison",
     "DOUBTFUL",
     "ENDED",
     "FIRST_PREV_HASH",
@@ -36,6 +40,7 @@ __all__ = [
     "JOURNAL_FORMAT",
     "Dispute",
     "Journal",
+    "Moved",
     "NOT_SENT",
     "NumberTaken",
     "OPEN",
