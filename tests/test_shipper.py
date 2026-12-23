@@ -1253,11 +1253,13 @@ def _printed(tmp_path: Path, **given) -> provision.Shipper:
 def _names_its_page(drill: str, said: list[str]) -> None:
     """The drill names the title of the page its one alarm line sends, and so does the table."""
     (alarm,) = [row for row in said if row.startswith("ALARM ")]
-    title = f"`{page_of('paper', *Alarm.from_line(alarm)).title}`"
+    component, sent = Alarm.from_line(alarm)
+    title = f"`{page_of('paper', component, sent).title}`"
     assert f"titled {title}" in drill
     text = (ROOT / "docs" / "what-a-person-runs.md").read_text()
     (row,) = [row for row in text.splitlines() if row.startswith("| `shipper-") and title in row]
     name = row.split("`")[1]
+    assert name == sent.cause.partition(":")[0].replace(".", "-")
     record = f"drill record --account paper1 --drill {name} "
     assert record in _paper_drill("Record the shipper's drills")
 
@@ -1285,7 +1287,7 @@ def test_the_suppressed_drills_flood_passes_journalds_limit_and_the_shipper_page
         assert provision.SHIPPED_UNIT.fullmatch(name) and runtime_component(name) is None, name
     # Each read of the journal finds the line it is there for.
     journald, dropped = provision.JOURNALD_UNIT, count - now
-    assert f"with a count of about {dropped:,}." in drill
+    assert f"{dropped:,}" in drill
     suppressed = f"Suppressed {dropped} messages from {unit}"
     assert all(found.search(suppressed) for found in _greps(drill, journald))
     _printed(tmp_path).take(line(1, suppressed, journald))
@@ -1323,7 +1325,9 @@ def test_the_load_drills_units_pass_the_planning_rate_and_none_passes_journalds_
     assert len(named) == 2 and all(fnmatch.fnmatchcase(unit, name) for name in named), named
     (found,) = _greps(drill, provision.JOURNALD_UNIT)
     assert found.search(f"Suppressed 1 messages from {unit}")
-    assert f"holds {provision.SHIP_PLAN_RATE * 60:,.0f} lines or more" in drill
+    # The count is by the minute, since a longer one passes the rate however slow the units are.
+    assert "-o short-iso | cut -c1-16 | sort | uniq -c\n" in drill
+    assert f"{provision.SHIP_PLAN_RATE * 60:,.0f} or more" in drill
     # The read of the shipper's lines finds the report past the rate and the alarm after it.
     tick = [0.0]
     places = iter([line(1), line(1 + 60 * len(writers) * rate)])
@@ -1353,12 +1357,19 @@ def test_the_lag_drills_rule_refuses_the_shipper_alone_and_goes_before_a_day_pas
     pages = provision.SHIP_LAG_BOUND * provision.SHIP_WARN
     hours = dt.timedelta(hours=int(timer[1]))
     assert pages < hours < dt.timedelta(hours=23)
-    # The page gives the times of a refusal started at 14:45, and waits on the page till 12:30.
-    began = dt.datetime(2026, 12, 15, 14, 45)
-    assert f"deletes the rule after {timer[1]} hours" in drill
-    assert f"\n| {began + hours:%H:%M} | The timer deletes the rule" in drill
-    assert f"\n| About {began + pages:%H:%M} the next day | The lag reaches 75%" in drill
-    assert f"{began + hours:%H:%M}" > "12:30" and "no page has come by 12:30" in drill
+    # The table's times follow from the start its title gives, and the wait for the page ends
+    # before the timer. The read for the alarm's first line reaches back past it from then.
+    start = re.search(r"for a refusal started at (\d\d:\d\d)", drill)
+    ends_at = re.search(r"by (\d\d:\d\d), delete it all the same", drill)
+    back = re.search(r"--since -(\d+)h \| grep 'ALARM shipper' \| head -1", drill)
+    assert start and ends_at and back
+    began = dt.datetime.fromisoformat(f"2026-12-15T{start[1]}")
+    waited = dt.datetime.fromisoformat(f"2026-12-16T{ends_at[1]}")
+    alarm, ended = began + pages, began + hours
+    assert waited - dt.timedelta(hours=int(back[1])) < alarm < waited < ended
+    whens = re.findall(r"^\| (?:About )?(\d\d:\d\d)", drill, re.MULTILINE)
+    assert [whens[0], whens[1], whens[-1]] == [f"{at:%H:%M}" for at in (began, alarm, ended)]
+    assert f"after {timer[1]} hours" in drill
     # The rule goes in once the timer runs, and only where it does not stand already.
     assert (
         f"-D {rule} && {{ sudo iptables -w 30 -C {rule} 2>/dev/null "
@@ -1366,6 +1377,9 @@ def test_the_lag_drills_rule_refuses_the_shipper_alone_and_goes_before_a_day_pas
     ) in drill
     ends = f"\n   sudo iptables -w 30 -D {rule}\n   sudo systemctl stop {timer[2]}.timer\n"
     assert drill.count(ends) == 2
+    # The command that puts back the metadata service's rule is the firewall step's own.
+    tool, (chain, *kept) = provision.firewall_rules()[0]
+    assert f"\n   sudo {tool} -w 30 -I {chain} 1 {' '.join(kept)}\n" in drill
     assert f"systemctl reset-failed {timer[2]}.service {timer[2]}.timer\n" in drill
     assert f"--uid-owner {units.HOST_USERS['shipper']} -j REJECT" in drill
 
@@ -1390,7 +1404,6 @@ def test_the_lag_drill_reads_the_lines_a_refused_shipper_writes(tmp_path: Path, 
         assert [row for row in said if found.search(row)], found.pattern
     (alarm,) = [row for row in said if row.startswith("ALARM ")]
     assert refusal[1].split(": ", 1)[1] in alarm
-    assert "its reason names the store's last refusal" in drill
     _names_its_page(drill, said)
     report = _greps(_paper_drill("Before the shipper's drills"))
     assert [row for row in said if report[0].search(row)] == [

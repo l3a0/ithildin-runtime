@@ -3949,7 +3949,7 @@ The log shipper copies each platform unit's lines from the VM's journal to the e
 
 A second attempt must not repeat a cause whose alarm was written within the last hour. The forwarder holds a repeat back, for 15 minutes in the cause's first hour and for an hour after that, so a held page would read as a missing one. After an hour with no alarm of that cause, the next one pages at once as a new cause. Each drill says below what its second attempt does.
 
-A merge may replace paper's VM at any time, and no drill asks anyone to hold one. The drill's units and its rule go with the old VM, so there is nothing to undo on the new one. Record nothing for that attempt, and run the drill again from its first step, as [When a merge replaces the VM during a drill](#when-a-merge-replaces-the-vm-during-a-drill) says.
+A merge may replace paper's VM at any time, and no drill asks anyone to hold one. The drill's units and its rule go with the old VM, so there is nothing to undo on the new one. Where the drill had already failed by then, record it as failed. Otherwise record nothing, and run it again from its first step, as [When a merge replaces the VM during a drill](#when-a-merge-replaces-the-vm-during-a-drill) says.
 
 #### Drill the suppressed-lines alarm
 
@@ -3993,20 +3993,17 @@ The shipper pages once the journal takes 1,000 lines a second, counted over the 
 
    Where the units have to stop early, run `sudo systemctl stop 'drill-load-*.service'`.
 
-3. **Expect the page on the phone** within 15 minutes of the `ALARM` line, titled `ithildin paper: shipper.load`.
-4. **Expect no suppressed line of these units.** This prints nothing.
+3. **Read the units' own lines 5 minutes after the start**, once the units have ended and before any wait for the page. The first line counts what they wrote in each minute. The units wrote fast enough where each minute between the first and the last, which are partial, holds 60,000 or more. The second line expects no suppressed line of these units, so it prints nothing.
 
    ```bash
+   sudo journalctl -u 'drill-load-*' --since -6min -o short-iso | cut -c1-16 | sort | uniq -c
    sudo journalctl -u systemd-journald.service --since -10min -o cat | grep 'from drill-load'
    ```
 
-5. **Record it**, as [Record the shipper's drills](#record-the-shippers-drills) says. Where no report reached 1,000, count the units' own lines by the minute, because the report is part of what the drill tests.
+   Where a minute between holds fewer and step 2 showed no alarm, the units wrote too slowly to test it, so record nothing and run the drill again.
 
-   ```bash
-   sudo journalctl -u 'drill-load-*' --since -15min -o short-iso | cut -c1-16 | sort | uniq -c
-   ```
-
-   Where every whole minute holds 60,000 lines or more, the units wrote fast enough and the shipper missed it, so record the drill as failed. Where one holds fewer, they wrote too slowly to test the alarm, so record nothing and run it again.
+4. **Expect the page on the phone** within 15 minutes of the `ALARM` line, titled `ithildin paper: shipper.load`.
+5. **Record it**, as [Record the shipper's drills](#record-the-shippers-drills) says.
 
 A second attempt waits an hour after the last `shipper.load` alarm in the shipper's lines, because every attempt shares that cause.
 
@@ -4083,7 +4080,7 @@ While the rule stands, `ithildin alarm explain` cannot read any alarm reason pap
    sudo journalctl -u ithildin-shipper.service --since -5min -o cat | grep ': fill ' | tail -1
    ```
 
-   Where the lag does not fall, the shipper's lines say why. Tell the owner at once, because the journal holds the unwritten lines for 7 days at most, and a merge that replaces the VM loses them sooner. A VM replaced before the lag reads 0% ends the attempt even where the page came, so record nothing.
+   Where the lag does not fall, the shipper's lines say why. Tell the owner at once, because the journal holds the unwritten lines for 7 days at most, and a merge that replaces the VM loses them sooner.
 
 8. **Record it against the session in which the page came or was due**, as [Record the shipper's drills](#record-the-shippers-drills) says.
 
@@ -4105,7 +4102,7 @@ uv run --locked --extra ithildin ithildin drill record --account paper1 --drill 
 uv run --locked --extra ithildin ithildin drill record --account paper1 --drill shipper-behind --session <the date the page came or was due> --outcome held --push arrived --note "<when the refusal began and ended, when the page came, and the lag after it>"
 ```
 
-Record `--outcome held` only where every expectation of the drill's steps held, and `--outcome failed` otherwise. Record `--push missing` where the owner says no page came within 15 minutes of the shipper's `ALARM` line, or for the lag drill by 12:30. Record it too where that line never came, though the drill caused what it reports. The note then says whether the line stands in the journal, which tells a page lost on its way to the phone from an alarm the shipper never wrote. The lag drill's `--session` is the date of the morning its page came or was due. Where the page is missing, tell the owner at once, because a real alarm of the shipper's would be missing too. Each record goes on [#762](https://github.com/l3a0/ithildin-runtime/issues/762) as a dated comment without its `by`, and the last passing one closes that issue by hand.
+Record `--outcome held` only where every expectation of the drill's steps held, and `--outcome failed` otherwise. Record `--push missing` where the owner says no page came within 15 minutes of the shipper's `ALARM` line, or for the lag drill by 12:30. Record it too where that line never came, though the drill caused what it reports. The note then says whether the drill's own read showed the line, which tells a page lost on its way to the phone from an alarm the shipper never wrote. The lag drill's `--session` is the date of the morning its page came or was due. Where the page is missing, tell the owner at once, because a real alarm of the shipper's would be missing too. Each record goes on [#762](https://github.com/l3a0/ithildin-runtime/issues/762) as a dated comment without its `by`, and the last passing one closes that issue by hand.
 
 ### Send paper's first order
 
