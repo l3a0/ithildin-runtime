@@ -1979,15 +1979,16 @@ def test_the_hung_supervisor_section_puts_each_command_under_its_own_state() -> 
         "pulls the kill switch under `supervisor-stale`, and wherever the owner cannot "
         "reach the VM, the pull is `ithildin switch pull --account <account> --name "
         'supervisor-stale --reason "no supervisor heartbeat is fresh, ends once ithildin '
-        'status shows one"`, which the operator may run too, as [Which duty each '
+        'status shows one, the cancels of this pull are done and no send still runs"`, '
+        "which the operator may run too, as [Which duty each "
         "credential holds](#which-duty-each-credential-holds) says. It stops every new "
         "order while nothing may be watching the run. Clear it, as [Resume "
         "trading](#resume-trading) says, once `ithildin status --account <account>` shows"
-        " a fresh `supervisor's last heartbeat` and the send of each decision already due "
-        "has ended, which the second rule of [Every kill switch pull in these "
-        "steps](#every-kill-switch-pull-in-these-steps) says how to read. Where the "
-        "supervisor stays down for the rest of the session, a fresh heartbeat comes only "
-        "after the next morning's start, so read it then. "
+        " a fresh `supervisor's last heartbeat`, execution's cancels for the pull are done, "
+        "and the send of each decision already due has ended. The second rule of [Every kill "
+        "switch pull in these steps](#every-kill-switch-pull-in-these-steps) says how to tell "
+        "the last two. Where the supervisor stays down for the rest of the session, a fresh "
+        "heartbeat comes only after the next morning's start, so read it then. "
         "The page is no sign of recovery, because once no heartbeat is left in its window"
         " it pages only once in the run. 1. **Read its unit and this run of its "
         "journal,** on the VM. The second command reads only the unit's current run, so a"
