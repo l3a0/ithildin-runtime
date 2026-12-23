@@ -42,10 +42,11 @@ def read_ahead(get: Callable[[str], bytes], keys: Iterable[str]) -> Iterator[tup
     of the few blobs added since the last starts no thread.
 
     `get` is called from several threads. Closing the iterator starts no further
-    read, and waits for none under way. A take of a blob whose read never began
-    then raises `CancelledError`. The threads are daemons, so a process
-    that ends waits for none of them either. An executor's would hold it until
-    each read ended, and would refuse a read begun once the main thread returned.
+    read, and waits for none under way. A take of a blob left to the threads,
+    whose read never began, then raises `CancelledError`. The threads are
+    daemons, so a process that ends waits for none of them either. An executor's
+    would hold it until each read ended, and would refuse a read begun once the
+    main thread returned.
     """
     waiting = deque(keys)
     if waiting:
