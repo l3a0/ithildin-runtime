@@ -903,14 +903,11 @@ class _Wire:
     """botocore's HTTP session, answering each call with the next of `answers`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, *answers: object) -> None:
-        import botocore.endpoint
         import botocore.httpsession
 
         self.calls: list[str] = []
         self._answers = list(answers)
         monkeypatch.setattr(botocore.httpsession.URLLib3Session, "send", self._send)
-        # The pause between two tries, up to a second.
-        monkeypatch.setattr(botocore.endpoint.time, "sleep", lambda _: None)
 
     def _send(self, request) -> object:
         from botocore.awsrequest import AWSResponse
@@ -933,18 +930,23 @@ def _dropped(kind: str) -> Exception:
 
 
 def _real_switches(tmp_path: Path, boot: Path, monkeypatch: pytest.MonkeyPatch):
-    """The read of the switches a supervisor is wired with, through boto3's own client."""
+    """A supervisor's read of the switches through boto3's own client, and the clients it took."""
     import threading
     from datetime import UTC, datetime
 
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "stand-in")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "stand-in")
-    clients = StandInClients()
-    clients.parameters = clients._real.parameters  # type: ignore[method-assign]
+
+    class Real(StandInClients):
+        def parameters(self, tries: int = 1):
+            self.made = self._real.parameters(tries=tries)
+            return self.made
+
+    clients = Real()
     timer = FixedTimer(datetime(2026, 11, 30, 14, 0, tzinfo=UTC))
     settings = _settings_of(tmp_path, boot)
     made = entry.supervisor_for(settings, threading.Event(), clients=clients, timer=timer)
-    return made._switches
+    return made._switches, clients
 
 
 @pytest.mark.parametrize("kind", ["ConnectionClosedError", "ConnectTimeoutError"])
@@ -954,9 +956,13 @@ def test_the_supervisors_read_of_the_switches_outlives_one_dropped_connection(
     """One drop is tried again and pages nobody, and a second in a row fails the read."""
     import json
 
+    from ithildinruntime.adapters.clients import SECRET_TIMEOUT
     from ithildinruntime.runtime.restart_switches import SwitchReadError
 
-    read = _real_switches(tmp_path, boot, monkeypatch)
+    read, clients = _real_switches(tmp_path, boot, monkeypatch)
+    # Its heartbeat waits on the read, so each part of a try waits two seconds at most.
+    config = clients.made.meta.config
+    assert config.connect_timeout == config.read_timeout == SECRET_TIMEOUT == 2
     names = [f"/ithildin/shadow/restart/{c}" for c in MOST]
     body = json.dumps({"Parameters": [{"Name": n, "Value": "on"} for n in names]}).encode()
     wire = _Wire(monkeypatch, _dropped(kind), (200, body))
@@ -974,7 +980,7 @@ def test_the_supervisors_denied_read_of_the_switches_is_not_tried_again(
 ) -> None:
     from ithildinruntime.runtime.restart_switches import SwitchReadError
 
-    read = _real_switches(tmp_path, boot, monkeypatch)
+    read, _ = _real_switches(tmp_path, boot, monkeypatch)
     wire = _Wire(monkeypatch, (400, b'{"__type": "AccessDeniedException"}'))
     with pytest.raises(SwitchReadError, match="^AccessDeniedException$"):
         read()
@@ -985,20 +991,21 @@ def test_the_restart_command_sends_its_write_of_a_switch_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Parameter Store keeps each write as a version, so a repeat would record one flip twice."""
-    import botocore.exceptions
-
     from ithildinruntime.adapters import AwsClients
     from ithildinruntime.core import ACCOUNTS
     from ithildinruntime.runtime import ithildin
+    from ithildinruntime.runtime.ithildin import restarts
+    from ithildinruntime.runtime.ithildin.release_check import Unreachable
 
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "stand-in")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "stand-in")
     monkeypatch.setattr(ithildin, "_session", lambda place, policy: AwsClients("us-east-1"))
     ssm = ithildin._parameters(ACCOUNTS["paper1"])
-    wire = _Wire(monkeypatch, _dropped("ConnectionClosedError"))
-    with pytest.raises(botocore.exceptions.ConnectionClosedError):
-        ssm.put_parameter(Name="/ithildin/paper/restart/data", Value="off", Overwrite=True)
-    assert wire.calls == ["PutParameter"]
+    # The read of the switch answers, and the write's connection drops.
+    wire = _Wire(monkeypatch, (200, b"{}"), _dropped("ConnectionClosedError"))
+    with pytest.raises(Unreachable, match="ConnectionClosedError"):
+        restarts.restart_off(ssm, ACCOUNTS["paper1"], "data", "why", lambda _: None)
+    assert wire.calls == ["GetParameter", "PutParameter"]
 
 
 def test_the_supervisor_on_a_vm_reads_its_launch_file(

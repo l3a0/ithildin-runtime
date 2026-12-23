@@ -254,8 +254,9 @@ class AwsClients:
 
         The supervisor reads every restart switch through a client of two tries once a
         minute, so one dropped connection pages nobody. Its heartbeat waits on the
-        read, so a store that sends nothing costs a beat about nine seconds, both tries
-        and the pause between them, rather than the full default timeouts.
+        read, so a store that takes the connection and sends nothing costs a beat about
+        four seconds, and one where connecting stalls too about eight, rather than the
+        full default timeouts.
         `ithildin restart` writes a switch through a client of one try, because Parameter
         Store keeps each write as a version of its own, and a write sent again after
         a lost answer would record one flip twice.
