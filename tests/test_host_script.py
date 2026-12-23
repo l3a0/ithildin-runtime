@@ -1371,7 +1371,7 @@ def test_both_docker_calls_fit_inside_every_stop_timeout_that_runs_the_stop_hand
     longest = 2 * (host.DOCKER_WAIT + host.DOCKER_KILL_AFTER)
     checked = 0
     texts = {str(unit): unit.read_text() for unit in (ROOT / "host").glob("*/systemd/*.service")}
-    # The release's units run the release's copy of the handler, which ci installs.
+    # The release's units run the release's copy of the handler, which ci and paper install.
     texts |= {name: text for name, text in release_files().items() if name.endswith(".service")}
     for unit, text in sorted(texts.items()):
         if not re.search(r"ithildin_(host|release)\.py stopped", text):
@@ -1380,9 +1380,9 @@ def test_both_docker_calls_fit_inside_every_stop_timeout_that_runs_the_stop_hand
         # Ten seconds are left for `systemctl show` and `journalctl`, which the record reads too.
         assert longest + 10 <= int(seconds), unit
         checked += 1
-    # Each of shadow, paper and the release's layer runs it from nine units, so a unit that
-    # spells the call another way drops out of the filter and fails here.
-    assert checked == 27
+    # Shadow and the release's layer each run it from nine units, so a unit that spells the
+    # call another way drops out of the filter and fails here.
+    assert checked == 18
 
 
 # An execution unit's page names the step at the broker where its start served no cancel.
