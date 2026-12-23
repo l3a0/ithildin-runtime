@@ -406,7 +406,7 @@ This form has four prices.
 1. Each call costs one read for the next number, and one more for each close it asks for, since it lets the log go to read one. On S3 a key that is not there reads as missing only to a role whose grant to list the bucket carries no prefix condition, since a read of one object carries no prefix, as `infra/test/bootstrap/roles.tf` says of the test role. To any other role it reads as access denied, and every call fails. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds each role's grant.
 2. Two instances halt on the clock where theirs differ by more than the time between their calls. One VM has one clock. Two VMs inside [the clock's bound](03-context-and-scope.md#what-halts-on-a-reading) can differ by up to twice it, so twice the bound has to stay below that time.
 3. Nothing here keeps two processes from acting at once. The account's lease does, which `execution/lease.py` holds.
-4. A process that starts reads the whole log, in turn, and reports nothing to the receive loop while it does. Two orders a decision leave three blobs, as `tests/test_simulated_log.py` counts over 100 decisions, so the 1,461 decisions of acceptance test 1 leave at most 4,384. The journal's cold read has the same shape and more entries, and [#154](https://github.com/l3a0/ithildin-runtime/issues/154) holds both.
+4. A process that starts reads the whole log, and reports nothing to the receive loop while it does. [How a log is read from its start](#how-a-log-is-read-from-its-start) says how. Two orders a decision leave three blobs, as `tests/test_simulated_log.py` counts over 100 decisions, so the 1,461 decisions of acceptance test 1 leave at most 4,384. The journal is read the same way and has more entries.
 
 #### Account controls
 
@@ -545,7 +545,7 @@ The price is that a value computed in floats that falls exactly on a rounding bo
 
 #### What an output file holds
 
-**Every output file has a header and a body.** Each output file is one object with two members, `header`, the `BlobHeader`, and `body`. The body holds two fields: `entries`, a list of the stage's own kind of record, and `trade_nothing`, the mark that means hold every position and send no order. Portfolio construction halts on an input that carries it, because a target portfolio has no form for that. A body that carries the mark holds no entries, and the codec refuses one that holds both. A reader halts on a body with no entries and no mark, as [An absent, stale or empty input halts](../design.md#rule-6-an-absent-stale-or-empty-input-halts) says. The header's `format` is a number per kind, raised when that kind's fields change. Of the types in `core`, a plan, a lease, a heartbeat, a restart record, a journal entry and the supervisor's five records, the run's stop, the run's halt, its start record, a strategy's halt and a match record, and the restart cap record the host's failure handler writes, are each stored at a key of their own rather than as a stage's output file, and each carries a `format` field of its own instead. A `HaltRecord` travels inside a `DecisionResult`, whose header names its format. Any other blob stored at a key of its own, such as a book snapshot, a halt held in a folder, an override or a release, gets a format from the issue that defines it, because the data engineer in [the charter](../team-charter.md#data-engineer) vetoes a recorded format with no schema identifier. [A rollback is a pin to an earlier digest](07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) requires that each release writes only formats the release before it can read. Each hash is lowercase hex SHA-256, and each writer sends it as the upload's SHA-256 checksum, so S3 checks it before it stores the blob.
+**Every output file has a header and a body.** Each output file is one object with two members, `header`, the `BlobHeader`, and `body`. The body holds two fields: `entries`, a list of the stage's own kind of record, and `trade_nothing`, the mark that means hold every position and send no order. Portfolio construction halts on an input that carries it, because a target portfolio has no form for that. A body that carries the mark holds no entries, and the codec refuses one that holds both. A reader halts on a body with no entries and no mark, as [An absent, stale or empty input halts](../design.md#rule-6-an-absent-stale-or-empty-input-halts) says. The header's `format` is a number per kind, raised when that kind's fields change. Of the types in `core`, a plan, a lease, a heartbeat, a restart record, a journal entry and the supervisor's five records, the run's stop, the run's halt, its start record, a strategy's halt and a match record, and the restart cap record the host's failure handler writes, are each stored at a key of their own rather than as a stage's output file, and each carries a `format` field of its own instead. A `HaltRecord` travels inside a `DecisionResult`, whose header names its format. Any other blob stored at a key of its own, such as a snapshot of the folded journal, a halt held in a folder, an override or a release, gets a format from the issue that defines it, because the data engineer in [the charter](../team-charter.md#data-engineer) vetoes a recorded format with no schema identifier. [A rollback is a pin to an earlier digest](07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) requires that each release writes only formats the release before it can read. Each hash is lowercase hex SHA-256, and each writer sends it as the upload's SHA-256 checksum, so S3 checks it before it stores the blob.
 
 #### The hard caps blob
 
@@ -664,9 +664,23 @@ A blob cannot hold its own hash, so `JournalEntry.hash()` computes it as the SHA
 2. That each key's number equals the `seq` inside it.
 3. That it knows the entry's `format`.
 
-Beside those three, the reader halts on a `prev_hash` that is not the hash of the entry before it and on a gap in the numbers, as [Rule 8](../design.md#rule-8-the-journal-is-the-one-numbered-log) says, on a key listed at or below the entry last read, and on any key under the journal's prefix that is not an entry's. A number a listing left out is a gap where its own key holds nothing, because a folder listed beside a writer can miss an entry. It skips `journal/<account>/checkpoints/`, where the checkpoints this doc proposes for [#154](https://github.com/l3a0/ithildin-runtime/issues/154) sit.
+Beside those three, the reader halts on a `prev_hash` that is not the hash of the entry before it and on a gap in the numbers, as [Rule 8](../design.md#rule-8-the-journal-is-the-one-numbered-log) says, on a key listed at or below the entry last read, and on any key under the journal's prefix that is not an entry's. A number a listing left out is a gap where its own key holds nothing, because a folder listed beside a writer can miss an entry. It skips `journal/<account>/checkpoints/`, where the checkpoints design.md proposes for [#842](https://github.com/l3a0/ithildin-runtime/issues/842) will sit.
 
-Every journal format ever written stays readable by every later release, because the book can always be replayed from the first entry, even when a rebuild starts from a book snapshot, and each format has a committed fixture entry and a test that replays it.
+#### How a log is read from its start
+
+A process that starts holds nothing of the account's journal, so its first view reads every entry. After the run's stop, that read has 30 seconds, because nothing beats once the receive loop has ended, and the host's watchdog ends a process whose last beat is older than that. About four fifths of the time is spent waiting for S3's answer to each read. So `core.read_ahead` has 16 reads under way at once and hands the blobs over in order. The journal and the simulated account's log are both read this way.
+
+1. **The checks do not change.** Each blob is still read, and checked in its turn, so a log with two faults halts on the earlier one. A read that fails raises when its turn comes, and the next view goes on from the last entry checked.
+2. **A short read stays one at a time.** The first blob is read alone, and so are the rest where no more than 16 follow. So once the journal has been read, a view of the few entries added since starts no thread, and neither does a read of one entry.
+3. **What is held is bounded.** At most 64 blobs are asked for and not yet handed over, whatever the log's length.
+
+On 2026-12-22 a read of shadow's 1,149 entries from a laptop took 65 seconds one at a time and 4 seconds this way.
+
+The price is up to 16 threads while the log is read, and up to 63 reads past the last blob a reader takes. The threads are daemons, so a process that ends does not wait for them.
+
+The read still grows with the log. At about 5 ms an entry on the VM, which is an estimate, it reaches those 30 seconds again at about 5,800 entries. Nothing measures it or warns before then until [#393](https://github.com/l3a0/ithildin-runtime/issues/393) is built. [#842](https://github.com/l3a0/ithildin-runtime/issues/842)'s checkpoint removes the read of each entry, and has to be in place by then.
+
+Every journal format ever written stays readable by every later release, because the book can always be replayed from the first entry, even when a rebuild starts from a snapshot of the folded journal, and each format has a committed fixture entry and a test that replays it.
 
 #### What a journal entry's body holds, and how a retry is recognised
 
@@ -820,7 +834,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | The halt an execution instance stored while it waited on another's claim on a send, which names each blob that process holds that S3 has not stored, such as a fired loss stop's, so the run's stop waits for each, as [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says. It is a decision result, written only where that instance's read of the day's loss halted while it held such a blob | `runs/<deployment>/<run>/<decision>/execution/send/wait-halt.json` |
 | A journal entry | `journal/<account>/<seq>.json`, with `seq` padded to twelve digits |
 | A journal checkpoint | `journal/<account>/checkpoints/<seq>.json`, with `seq` padded to twelve digits |
-| A book snapshot, derived | `accounts/<account>/books/<seq>.json`, with `seq` padded to twelve digits |
+| A snapshot of the folded journal, derived | `accounts/<account>/books/<seq>.json`, with `seq` padded to twelve digits |
 | The simulated account, one blob for each call that changed it, written before the call returns | `sim/<account>/<call>.json`, with the call padded to twelve digits |
 | The plan's lease, holding the run's status | `leases/plans/<deployment>/<run>.json` |
 | The account's lease | `leases/accounts/<account>.json` |
@@ -854,7 +868,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | `<timestamp>` | A halt firing's UTC second in the compact form `20261105T204100Z`, so a halt's key sorts in order |
 | `<UTC time>` | A UTC time to the microsecond, in the compact form `20261102T204001.123456Z`, so it sorts in order |
 | `<boot>` | The boot id of the VM that wrote the record, so a replacement VM whose restart count starts again never meets an earlier record's key |
-| `<seq>` | The journal entry's sequence number. Every key that carries it pads it to twelve digits, the journal entry's own key, a checkpoint's and a book snapshot's, so a listing sorts them in order. Twelve digits of sequence number cover a million million entries, which at thirty entries a minute around the clock last tens of thousands of years |
+| `<seq>` | The journal entry's sequence number. Every key that carries it pads it to twelve digits, the journal entry's own key, a checkpoint's and a snapshot's, so a listing sorts them in order. Twelve digits of sequence number cover a million million entries, which at thirty entries a minute around the clock last tens of thousands of years |
 
 `core`'s key builders refuse a part that would make two rows' keys the same, such as a `-` inside a halt key's component or cause, or an output named `result`, `claim`, `broker-read-<n>`, `lookup-<n>`, `clock-<order>-<n>` or like an attempt.
 

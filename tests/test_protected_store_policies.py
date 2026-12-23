@@ -26,7 +26,7 @@ under each prefix of the runtime's bucket" does not name for it, one class of ch
 4. `RefuseFirstStartRecordWrites`: writing a journal's entry 1, its `opening`, which only
    `ithildin account open` on the owner's laptop writes. A wildcard in an S3 resource
    matches across `/`, so this also refuses `journal/<account>/checkpoints/000000000001.json`,
-   a key nothing writes today and #154's checkpoints must not use.
+   a key nothing writes today and #842's checkpoints must not use.
 5. `RefuseCapsAndReleaseWrites`: writing the hard caps or a release blob.
 6. `RefuseOverrideWrites`: writing an override.
 7. `RefuseBucketSettingsChanges`: changing the bucket's lifecycle, policy, versioning,
@@ -485,7 +485,7 @@ def test_the_first_start_record_is_entry_1_as_the_journal_names_it() -> None:
 def test_the_entry_1_refusal_reaches_checkpoint_1_as_the_journal_names_it(environment: str) -> None:
     # A wildcard in an S3 resource matches across `/`, so the entry 1 pattern also matches a
     # checkpoint at entry 1. This fails when the journal's builder moves that key or the
-    # pattern stops reaching it. It does not see a writer choose entry 1: a comment on #154
+    # pattern stops reaching it. It does not see a writer choose entry 1: the body of #842
     # holds that rule for whoever builds checkpoints.
     from ithildinruntime.core.keys import checkpoint_key
 

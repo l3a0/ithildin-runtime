@@ -19,7 +19,8 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal
@@ -48,6 +49,7 @@ from ithildinruntime.core import (
     exact_product,
     exact_total,
     finite,
+    read_ahead,
     sha256_of,
     sim_account_key,
 )
@@ -345,18 +347,20 @@ class SimulatedAccount:
     def _read_whole(self) -> None:
         prefix = _key(self.account, _OPENING).rpartition("/")[0] + "/"
         newest = _key(self.account, self.number) if self.number else None
-        for key in self.store.list(prefix, newest):
-            # A folder listed while another process adds to it can show a call and miss the one
-            # before it, so the missing one is asked for by its own key before its gap halts.
-            while key != (wanted := _key(self.account, self.number + 1)):
-                data = _there(self.store, wanted)
-                if data is None:
-                    raise Halt(
-                        f"the simulated account {self.account}'s call {self.number + 1} is "
-                        f"missing, and the next key is {key}"
-                    )
-                self._keep(self._checked(self.number + 1, data))
-            self._keep(self._checked(self.number + 1, _get(self.store, key)))
+        with closing(read_ahead(self.store.get, self.store.list(prefix, newest))) as blobs:
+            for key, take in blobs:
+                # A folder listed while another process adds to it can show a call and miss the
+                # one before it, so the missing one is asked for by its own key before its gap
+                # halts.
+                while key != (wanted := _key(self.account, self.number + 1)):
+                    data = _there(self.store, wanted)
+                    if data is None:
+                        raise Halt(
+                            f"the simulated account {self.account}'s call {self.number + 1} is "
+                            f"missing, and the next key is {key}"
+                        )
+                    self._keep(self._checked(self.number + 1, data))
+                self._keep(self._checked(self.number + 1, _taken(key, take)))
         if not self.number:
             raise Halt(
                 f"the simulated account {self.account} has no call: it was never opened, or its "
@@ -556,7 +560,11 @@ def _encoded(call: SimCall) -> bytes:
 
 
 def _get(store: BlobStore, key: str) -> bytes:
+    return _taken(key, lambda: store.get(key))
+
+
+def _taken(key: str, take: Callable[[], bytes]) -> bytes:
     try:
-        return store.get(key)
+        return take()
     except BlobMissing:
         raise Halt(f"{key} was there and then missing") from None
