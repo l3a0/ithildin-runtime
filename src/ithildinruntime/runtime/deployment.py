@@ -308,6 +308,9 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
                 dict(_SHADOWS_SCHEDULES),
                 check_cron=_SHADOWS_CHECK_CRON,
             ),
+            # Paper takes the release's layer from the image, and before shadow does, as
+            # docs/design.md's decisions of 2026-12-14 allow while no registered sample is open.
+            layered=True,
         ),
         # CI's units check: the real unit files over a folder, named pipes and a lake folder,
         # with stand-in time servers on two documentation addresses the check gives the runner.
