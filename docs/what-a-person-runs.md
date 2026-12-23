@@ -4134,7 +4134,7 @@ The forwarder pages every alarm a runtime unit writes to the journal. While it i
 
 #### Execution's case
 
-Both instances are killed, because one left trading would serve the pull and the case would show nothing about a halted one. The kill waits until close−20's decision has stored its send result, so it catches no order halfway out and no decision is left to send. Alpaca's paper account rests that decision's market-on-close order until the close, as [a run that cancelled one](https://github.com/l3a0/ithildin-runtime/issues/513#issuecomment-7853488323) on [#513](https://github.com/l3a0/ithildin-runtime/issues/513) measured, so the pull has an order to cancel.
+Both instances are killed, because one left trading would serve the pull and the case would show nothing about a halted one. The kill waits until close−20's decision has stored its send result, so it catches no order halfway out and no decision is left to send. On a full day Alpaca's paper account keeps that decision's market-on-close order working until just before the close, as [How each mode fills a market-on-close order](architecture/09-decisions.md#how-each-mode-fills-a-market-on-close-order) says, so the pull has an order to cancel.
 
 Nothing serves the kill switch from the kill until a new instance does, which step 4 allows to take about 90 seconds. The case accepts that gap, because one share rests and no decision is due.
 
