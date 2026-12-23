@@ -80,6 +80,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [The stress move's record](08-crosscutting-concepts.md#the-stress-moves-record)
 - [The ranges of a broker's records](08-crosscutting-concepts.md#the-ranges-of-a-brokers-records)
 - [The simulated broker's account](08-crosscutting-concepts.md#the-simulated-brokers-account)
+- [How a log is read from its start](08-crosscutting-concepts.md#how-a-log-is-read-from-its-start)
 
 ## Prices in Quality requirements
 
