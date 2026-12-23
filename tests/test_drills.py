@@ -858,8 +858,10 @@ def test_the_startup_drill_expects_the_page_the_pin_check_sends() -> None:
     assert f"`{title}`" in section
     assert said in body
     assert body.endswith(f"{words['console']}.") and "at the broker's own site" in words["console"]
-    why = "o unit of the run started on this VM, so until execution runs here, this VM serves no"
-    assert why in body and why in section
+    # The runbook quotes each sentence the pin step adds before the step at the broker.
+    added = step.removesuffix(f"{words['console']}.").strip().split(". ")
+    assert len(added) == 2 and step in body
+    assert all(f"`{sentence.rstrip('.')}.`" in section for sentence in added)
     assert "with the step at the broker's own site" in section
     # The undo runs the two units the page names, in its order.
     stop, start = "systemctl start ithildin-stop.service", "systemctl start ithildin-start.service"
