@@ -27,6 +27,7 @@ import pytest
 
 from ithildinruntime.core import check_times, load_sessions
 from ithildinruntime.core.broker_step import CONSOLE_STEP, site_step
+from ithildinruntime.monitoring.watch import SUPERVISOR_LIMIT, WATCH_EVERY
 from ithildinruntime.runtime import settings, units
 from ithildinruntime.runtime.deployment import (
     ENVIRONMENTS,
@@ -820,6 +821,11 @@ def test_the_units_check_reads_the_release_tables_names() -> None:
     assert check.RUN == Path(units.RUN)
     # The supervisor's cap check 7a kills up to, copied from runtime/units.py.
     assert check.SUPERVISOR_CAP == units.RESTARTS["supervisor"]
+    # How long check 7b waits on monitoring's watch, copied from monitoring/watch.py.
+    assert (check.STALE_AFTER, check.WATCH_EVERY) == (
+        SUPERVISOR_LIMIT.total_seconds(),
+        WATCH_EVERY,
+    )
     # The restart numbers check 6 drills, copied from runtime/units.py.
     assert (check.HALTED_PAST, check.MAX_DELAY) == (
         units.EXECUTION_HALTED_PAST,

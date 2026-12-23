@@ -3,11 +3,12 @@
 `core.alarms` says what a `Kind` carries. Each names the opening words of its
 row in `docs/halts-and-drills.md`, which `tests/test_alarms.py` checks. A flag,
 the clock and a cut target name the rows their own sections already held, the
-kill switch's two are under `### Alarms on the order path`, and the rest are
+kill switch's three are under `### Alarms on the order path`, and the rest are
 under `### Alarms of monitoring`.
 
-Only the kill switch's two carry a fixed step, since a person at the phone may
-need to cancel at the broker's site at once. A claim stores no step, so
+Only two of the kill switch's carry a fixed step, since a person at the phone may
+need to cancel at the broker's site at once. The third says its cancels are
+done, so no cancel waits on a person. A claim stores no step, so
 `STEPS` gives it back by the alarm's cause when a claim is pushed again.
 """
 
@@ -39,6 +40,7 @@ __all__ = [
     "STEPS",
     "SUPERVISOR_STALE",
     "SWITCH_LATE",
+    "SWITCH_PULLED",
     "SWITCH_UNREAD",
     "WATCH_SILENT",
 ]
@@ -123,6 +125,16 @@ REPLAY_SLOW = Kind(
     "monitoring.replay-slow",
     _OPERATIONS,
     "The comparison with the replay passes half the time from the close to the stall",
+)
+# A pull whose cancels execution journaled done, so new orders are stopped and no cancel waits
+# on a person. One whose cancels are late pages `SWITCH_LATE`, and this too
+# once they are done, so the title says so and never reads as a second pull.
+SWITCH_PULLED = Kind(
+    "monitoring.switch-pulled",
+    _ORDERS,
+    "Kill switch pulled, and its cancels are done",
+    STATUS,
+    Clears.BY_MODE,
 )
 # Execution has not journaled a pull's cancels done by the pull's deadline, so it may have stopped
 # or may still be cancelling, and the step is the broker's site either way. On shadow, whose

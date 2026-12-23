@@ -141,7 +141,7 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
         "claim-wait-long": Drill(
             "The send stage waits more than 70 seconds on a live call's claim", "paper", push=True
         ),
-        "kill-switch": Drill("Kill switch pulled", "paper", push=True),
+        "kill-switch": Drill("Kill switch pulled, and its cancels are done", "paper", push=True),
         "dead-man": Drill("Dead-man", "paper", push=True),
         "restart-cap": Drill(
             "A component the order path depends on reaches its restart cap across its "
@@ -150,6 +150,12 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
             push=True,
         ),
         "startup-check": Drill("A release fails a Startup check", "paper", push=False),
+        "restart-switch-crash": Drill(
+            "Flip a restart switch, then crash the component", "paper", push=False
+        ),
+        "restart-switch-execution": Drill(
+            "Kill execution with its switch off", "paper", push=False
+        ),
         "shipper-behind": Drill(
             "The log buffer's fill or the shipping lag passes 75% of its bound", "paper", push=True
         ),
@@ -161,6 +167,9 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
         ),
         "shipper-suppressed": Drill(
             "The host's journal suppressed lines of a runtime unit", "paper", push=True
+        ),
+        "supervisor-stale": Drill(
+            "No supervisor instance's heartbeat is fresh", "paper", push=True
         ),
     }
 )
