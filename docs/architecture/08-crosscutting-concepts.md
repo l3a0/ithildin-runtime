@@ -705,9 +705,9 @@ The third row is how a lost newest entry shows once another entry sits at its nu
 
 1. A later loss right beside one already paged pages nothing, and neither does one a single entry past a changed entry, whose next entry no longer links to it.
 2. A loss is paged once more, under a later number, on a day S3 does not give the checkpoint that shows where it starts.
-3. Once a loss has been paged, a read S3 refuses past it, or a key past it that is no entry's, is not named on any page, because the figures halt on the loss first. That loss's page has already asked for a pull of the kill switch.
+3. Once a loss has been paged, a read S3 refuses past it, or a key past it that is no entry's, is not named on any page of the report's, because the figures halt on the loss first. That loss's page has already asked for a pull of the kill switch.
 
-A key in the journal's folder that is no entry's shows no loss, so the read goes on past it. It halts the report's figures, whose pages name it, and each start whose listing shows it. A start lists only what sorts past the last checkpoint it used. The read ends at a gap of more than 500 numbers, because it asks for each missing entry by itself.
+A key in the journal's folder that is no entry's shows no loss, so the read goes on past it. It halts the report's figures that read past it, whose pages name it, and each start whose listing shows it. A start lists only what sorts past the last entry its checkpoints gave it. The read ends at a gap of more than 500 numbers, because it asks for each missing entry by itself.
 
 The report also pages each session while more than 2,500 entries sit in no checkpoint that holds exactly them, except on a backtest, whose supervisor writes none. Entries whose checkpoint S3 did not give that day count too, because a start may read them one by one as well. So do the entries of a checkpoint whose own entries the journal has since lost or changed.
 
