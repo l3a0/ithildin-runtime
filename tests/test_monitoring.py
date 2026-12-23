@@ -1873,6 +1873,26 @@ def test_a_fresh_supervisor_heartbeat_after_a_stale_one_pages_nothing_more(world
     assert len(world.channel.alarms) == 2
 
 
+def test_a_beat_caught_half_stored_by_a_freeze_pages_once_more_when_it_lands(
+    world: World,
+) -> None:
+    from ithildinruntime.core.keys import utc_time_part
+
+    # The runbook's drill tells this second page by its folder, which names the freeze's time.
+    made, _ = watch(world)
+    beat(world, FIRST)
+    assert made.tick() == []
+    world.timer.move(1)
+    caught = world.timer.now()
+    world.timer.move(60)
+    assert made.tick() == [Paged.SENT]
+    world.timer.move(60)
+    beat(world, caught)
+    assert made.tick() == [Paged.SENT]
+    names = {key.split("/")[-2] for key in world.store.list("", "") if key.endswith("claim.json")}
+    assert names == {f"supervisor-stale-{utc_time_part(at)}" for at in (FIRST, caught)}
+
+
 def test_a_supervisor_quiet_past_the_watchs_window_pages_once_more(world: World) -> None:
     # The watch lists 5 minutes of heartbeats, so the last one leaves its list and the page is
     # claimed again under no heartbeat's name. The runbook's drill unfreezes before then.

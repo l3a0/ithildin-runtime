@@ -1031,7 +1031,7 @@ needed, the operator or the owner, or the owner alone.
 Everything the supervisor knows, it reads from storage, so a supervisor
 that crashes and is started again reads the plan, the results and the
 heartbeats, and carries on, while the workers keep running without it.
-Each supervisor instance writes a heartbeat of its own, and monitoring alarms when the newest of them is stale, meaning no supervisor is running or the one that runs is hung, and a handler on the host alarms when any unit, or the Docker daemon itself, reaches its restart limit or fails, so a supervisor
+Each supervisor instance writes a heartbeat of its own, and monitoring alarms when the newest of them is stale, meaning no supervisor is running, or the one that runs is hung or cannot store its heartbeat, and a handler on the host alarms when any unit, or the Docker daemon itself, reaches its restart limit or fails, so a supervisor
 that is gone does not leave the run unwatched in silence.
 Workers with no input between them
 run at the same time. Alpha and cost need only the snapshot, and risk needs

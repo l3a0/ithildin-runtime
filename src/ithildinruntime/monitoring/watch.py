@@ -15,10 +15,11 @@ seconds from its start through the session, and each tick does seven things.
      older than `NEAR_AGE`, half of `SYNC_BOUND`.
 2. **It reads the supervisor's newest heartbeat**, under the writer
    `supervisor`, and judges the time the blob holds. One older than
-   `SUPERVISOR_LIMIT` pages once for that newest beat, so a supervisor that
-   stays gone pages once. The watch stops judging once the run's stop or halt is
-   stored, so a run that ended raises no second alarm for the supervisors that
-   exited after it.
+   `SUPERVISOR_LIMIT` pages once for that newest beat, and once more when no
+   beat is left in the `_WINDOW` it lists, so a supervisor that stays gone pages
+   twice. The watch stops judging once the run's stop or halt is stored, so a
+   run that ended raises no second alarm for the supervisors that exited after
+   it.
 3. **It pages the load the release fixes**, once, at its first tick: the
    findings `runtime/deployment.py`'s `release_load` computes from the plan and
    the release's table, as `monitoring/load.py` says. A finding at the rewrite's

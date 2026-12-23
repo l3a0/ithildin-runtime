@@ -1261,6 +1261,13 @@ def test_the_stale_heartbeat_drill_names_the_page_and_the_keys_monitoring_writes
         # The listing passes when it prints nothing, so its pattern has to match each key.
         (pattern,) = re.findall(rf"{re.escape(bucket + run_)} \| grep -E '([^']+)'", section)
         assert re.search(pattern, key), key
+    # A second page is judged by its folder, as the watch's own tests name each.
+    assert "ends in a time no later than step 1's, to the second" in section
+    assert "A second folder named `supervisor-stale-none` means" in section
+    assert "Neither fails the drill, and the note names the folder. Any other second" in section
+    assert (
+        "A folder whose name ends in a time minutes before step 1's, or in `none`, is an" in section
+    )
     # The listing starts at the kill's second in the key's own form. A heartbeat made in that
     # second lists too, though it is from before the kill, so the command prints two keys.
     assert "--query 'Contents[:2].Key'" in section
@@ -1278,11 +1285,11 @@ def test_the_stale_heartbeat_drill_names_the_page_and_the_keys_monitoring_writes
 
 
 def test_the_stale_heartbeat_drill_kills_only_where_the_hosts_handler_stores_no_halt(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # The kill's two conditions are the handler's own: a restart under the cap and a switch
     # that lets it run. The handler, driven on the state each leaves, stores a halt past either.
-    from ithildinruntime.runtime.units import RESTARTS
+    from ithildinruntime.runtime.units import HOST_SCRIPT, RESTARTS
     from tests.test_restart_cap import KEPT, KILLED, WAITS, Host, Systemd, host
 
     unit, cap = "ithildin-supervisor.service", RESTARTS["supervisor"]
@@ -1302,8 +1309,13 @@ def test_the_stale_heartbeat_drill_kills_only_where_the_hosts_handler_stores_no_
     section = _stale_drill()
     assert f"-p NRestarts` on the VM prints {cap - 1} or less, and nobody has started" in section
     # The switch is read as the unit's restart reads it, by the host's own command.
-    read = f"sudo python3 /usr/lib/ithildin/ithildin_host.py restart-switch {unit}"
-    assert f"2. **The supervisor's restart switch reads on.** `{read}` on the VM" in section
+    monkeypatch.setattr(host, "restart_switch", lambda name: "on" if name == unit else "off")
+    capsys.readouterr()
+    assert host.main(["restart-switch", unit]) == 0
+    printed = capsys.readouterr().out.strip()
+    read = f"sudo python3 {HOST_SCRIPT} restart-switch {unit}"
+    said = f"2. **The supervisor's restart switch reads on.** `{read}` on the VM prints `{printed}`"
+    assert said in section
     assert "Where either fails, run steps 1 to 4 alone." in section
     # The restart's own page is the host's, in the words it titles a unit that restarts.
     state = dict(line.split("=", 1) for line in WAITS.format(n=0).split())
@@ -1339,6 +1351,13 @@ def test_the_stale_heartbeat_drill_judges_the_freeze_before_it_kills() -> None:
     back = RUNBOOK.read_text().split("#### Bring back a supervisor whose heartbeat stopped\n", 1)[1]
     assert "within 2 minutes of the kill" in back.split("\n#### ", 1)[0]
     assert "which the runbook expects within 2 minutes" in section
+    # A supervisor nobody can bring back leaves nothing watching the run, so the switch is pulled.
+    pull = "pull the kill switch under `supervisor-stale`"
+    assert f"Where no session opens, {pull}" in section
+    assert "Until the close the pull also cancels the order close−20 sent." in section
+    assert f"No heartbeat newer than the kill shows within 2 minutes.** {pull.capitalize()}" in (
+        section
+    )
 
 
 def test_the_stale_heartbeat_drill_runs_before_the_restart_caps_and_after_the_last_decision() -> (
@@ -1351,22 +1370,26 @@ def test_the_stale_heartbeat_drill_runs_before_the_restart_caps_and_after_the_la
     assert "once that decision's send result is stored" in section
     assert "this drill comes first" in section
     # A frozen supervisor halts nothing on an order in doubt, and stores no stop at the close.
-    assert "**No decision is left to send and no order is in doubt,**" in section
-    # What `status` prints for a send that settled and for one that left an order in doubt.
-    from tests.test_ithildin_reads import base, record, result, run
+    assert (
+        "**No decision is left to send, and no order is in doubt or cancel unsettled,**" in section
+    )
+    assert "prints `kill switch: not pulled`, and nobody has pulled the switch since" in section
+    # What `status` prints for a send that settled and for one whose result is a halt.
+    from ithildinruntime.core.keys import result_key
+    from ithildinruntime.core.names import SEND_STAGE
+    from tests.test_ithildin_reads import DECISION, base, record, result, run
     from tests.test_ithildin_reads import put as put_
 
-    key, lines = "runs/shadow/2026-12-01/20261201T194000Z/send/result.json", {}
+    key, lines = result_key("shadow", "2026-12-01", DECISION, SEND_STAGE), {}
     for name, halt in (("settled", None), ("in doubt", record("the order is InDoubt"))):
         store, _ = base()
-        put_(store, key, result("send", halt))
+        put_(store, key, result(SEND_STAGE, halt))
         _, out, _ = run(store, "status")
         assert any(line.endswith("kill switch: not pulled") for line in out)
-        (lines[name],) = [line for line in out if "stage send: decision" in line]
+        (lines[name],) = [line for line in out if f"stage {SEND_STAGE}: decision" in line]
     assert lines["settled"].endswith("succeeded")
     assert not lines["in doubt"].endswith("succeeded")
-    assert "ends that decision's `stage send` line with `succeeded`" in section
-    assert "prints `kill switch: not pulled`" in section
+    assert f"ends that decision's `stage {SEND_STAGE}` line with `succeeded`" in section
     assert "2. **The run holds no halt,**" in section
     assert "open a new session and unfreeze it before the close" in section
     listed = RUNBOOK.read_text().split("### Drill shadow before paper's gate", 1)[1]
