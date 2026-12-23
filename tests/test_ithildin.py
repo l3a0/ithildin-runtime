@@ -1672,11 +1672,15 @@ def test_an_sts_that_does_not_answer_is_named_by_its_type(
 def test_an_error_of_the_logins_own_refresh_is_no_refusal_of_the_role(
     aws_config, monkeypatch
 ) -> None:
-    """A login's refresh runs while `AssumeRole` is signed, and its errors are the login's."""
+    """A login's refresh runs while `AssumeRole` is signed, and its errors are the login's.
+
+    botocore raises a `ValidationException` of the refresh, and signs with the login it
+    holds after a throttled one.
+    """
     from botocore.exceptions import ClientError
 
     aws_config.write_text(SIGNED_IN)
-    refused = {"Error": {"Code": "ThrottlingException", "Message": "slow down"}}
+    refused = {"Error": {"Code": "ValidationException", "Message": "bad request"}}
     for error in (ClientError(refused, "CreateOAuth2Token"), RuntimeError("no session")):
         sts_answers(monkeypatch, error)
         assert unreached(STOP_CLEAR) == (

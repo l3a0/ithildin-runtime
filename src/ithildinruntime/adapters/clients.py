@@ -129,10 +129,11 @@ class NoLogin(Exception):
 class RoleNotOpened(Exception):
     """The role was not assumed, named by its error's code or type alone.
 
-    STS refused `AssumeRole`, or no answer came from STS or from the login's own
-    refresh, which botocore runs while it signs the request and which cannot be
-    told apart from STS by a connection error. The code alone is kept, because
-    STS's message names the role's ARN, and so the account.
+    STS refused `AssumeRole`, or no answer came from it. botocore refreshes the
+    login while it signs the request, and where the sign-in service is down or
+    throttles that refresh, it signs with the login it already holds. So an
+    expired login then shows here as STS's `ExpiredToken`. The code alone is kept,
+    because STS's message names the role's ARN, and so the account.
     """
 
     def __init__(self, code: str) -> None:
