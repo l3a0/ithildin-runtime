@@ -114,15 +114,24 @@ def test_a_stop_refused_at_the_last_read_writes_none(
 
 
 def test_a_second_run_after_the_stop_makes_up_a_missed_one_and_then_writes_nothing(
-    world: World,
+    world: World, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    def said() -> list[str]:
+        out, err = capsys.readouterr()
+        return [x for x in (out + err).splitlines() if "checkpoints" in x]
+
+    # The page of 2,500 entries sends a person to this line.
+    stored = "stored the journal's checkpoints at entries "
     world.results()
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    assert said() == [stored + ", ".join(map(str, ENDS))]
     (world.root / checkpoint_key(ACCOUNT, ENDS[0])).unlink()
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
     assert checkpoints(world) == ENDS
+    assert said() == [f"{stored}{ENDS[0]}"]
     world.store.created.clear()
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    assert said() == []
     assert [k for k in world.store.created if k.startswith("journal/")] == []
 
 

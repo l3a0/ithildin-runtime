@@ -23,6 +23,7 @@ from ithildinruntime.core import (
     StoreUnavailable,
     encode,
     journal_entry_key,
+    sha256_of,
 )
 from ithildinruntime.core.keys import checkpoint_key
 from ithildinruntime.journal import CHECKPOINT, Comparison, Journal, View, chain
@@ -301,6 +302,27 @@ def test_a_newest_entry_a_good_checkpoint_shows_is_gone_halts_the_start(count: i
     assert store.blobs == before
 
 
+def test_an_unanswered_look_for_a_lost_last_entry_stops_the_start_until_the_next_try() -> None:
+    whole_store = long_journal(ENDS[1])
+    lose(whole_store, ENDS[1])
+
+    class Unanswered(Memory):
+        asked = 0
+
+        def get(self, name: str) -> bytes:
+            self.asked += name == key(ENDS[1])
+            # The third read is the look for the last entry, once the fold has reached the loss.
+            if name == key(ENDS[1]) and self.asked == 3:
+                raise StoreUnavailable(name, "503 SlowDown")
+            return super().get(name)
+
+    journal = Journal(Unanswered(whole_store.blobs), ACCOUNT, WRITER)
+    with pytest.raises(StoreUnavailable):
+        journal.view()
+    with pytest.raises(Halt, match=f"entry {ENDS[1]} is gone"):
+        journal.view()
+
+
 @pytest.mark.parametrize("unread", [checkpoint_key(ACCOUNT, ENDS[1]), key(ENDS[1])])
 @pytest.mark.parametrize("failures", [1, 2, 3])
 def test_a_read_with_no_answer_never_lets_a_start_go_on_past_a_lost_entry(
@@ -326,10 +348,11 @@ def test_a_read_with_no_answer_never_lets_a_start_go_on_past_a_lost_entry(
         journal.view()
 
 
-def test_a_later_checkpoint_shows_a_loss_that_starts_in_a_bad_ones_entries() -> None:
+@pytest.mark.parametrize("bad", ENDS[:2])
+def test_any_good_checkpoint_past_a_lost_entry_halts_the_start(bad: int) -> None:
     store = long_journal(ENDS[1])
     lose(store, *range(ENDS[0] - 20, ENDS[1] + 1))
-    put(store, ENDS[0], b"{}")
+    put(store, bad, b"{}")
     with pytest.raises(Halt, match=f"entry {ENDS[0] - 20} is gone"):
         Journal(store, ACCOUNT).view()
 
@@ -608,13 +631,35 @@ def test_a_checkpoint_that_links_to_another_entry_shows_the_journal_moved(store:
     assert judged(store) == ([], [ENDS[0] + 1], LONG - ENDS[-1] + CHECKPOINT)
 
 
+def _why(store: Memory) -> list[str]:
+    found = Comparison(Journal(store, ACCOUNT))
+    found.finish()
+    return [one.why for one in found.moved]
+
+
 def test_a_newest_entry_that_is_gone_shows_where_a_checkpoint_holds_it() -> None:
+    end = 2 * CHECKPOINT
+    shows = f"as the checkpoint at entry {end} shows, whose entries pass every check"
     store = long_journal(2 * CHECKPOINT)
     lose(store, 2 * CHECKPOINT)
     assert judged(store) == ([], [2 * CHECKPOINT], CHECKPOINT - 1)
-    # The same after a writer took the number again, as the first settle of the next day does.
+    assert _why(store) == [f"entry {2 * CHECKPOINT} is gone, {shows}"]
+    # The same after another entry took the number.
     add(Journal(store, ACCOUNT, WRITER), read())
     assert judged(store) == ([], [2 * CHECKPOINT], CHECKPOINT)
+    assert _why(store) == [f"entry {2 * CHECKPOINT} is not the one it held, {shows}"]
+
+
+@pytest.mark.parametrize("seq", [7, CHECKPOINT, 2 * CHECKPOINT])
+def test_a_lost_entry_put_back_from_its_line_in_a_checkpoint_reads_as_whole(seq: int) -> None:
+    store = long_journal(2 * CHECKPOINT)
+    whole = held(Journal(store, ACCOUNT).view())
+    lose(store, seq)
+    end = seq + -seq % CHECKPOINT
+    line = store.blobs[checkpoint_key(ACCOUNT, end)].split(b"\n")[(seq - 1) % CHECKPOINT]
+    store.create(key(seq), line, sha256_of(line))
+    assert judged(store) == ([], [], 0)
+    assert held(Journal(store, ACCOUNT).view()) == whole
 
 
 def test_newest_entries_gone_past_a_whole_checkpoint_name_the_first_of_them_once() -> None:
@@ -680,7 +725,9 @@ def test_an_entry_changed_with_its_bytes_whole_is_named_and_not_the_one_after_it
 
 
 @pytest.mark.parametrize("name", ["stray.json", "000000000000.json", "000000000005.json.tmp"])
-def test_a_key_that_is_no_entrys_is_named_once_and_hides_nothing(store: Memory, name: str) -> None:
+def test_a_key_that_is_no_entrys_halts_the_figures_and_hides_no_loss(
+    store: Memory, name: str
+) -> None:
     store.create(f"journal/{ACCOUNT}/{name}", b"{}", "")
     store.create(f"journal/{ACCOUNT}/zz-another.json", b"{}", "")
     lose(store, CHECKPOINT + 3)
@@ -688,10 +735,16 @@ def test_a_key_that_is_no_entrys_is_named_once_and_hides_nothing(store: Memory, 
     with pytest.raises(Halt, match=name if name != "stray.json" else "entry 503"):
         list(found.entries)
     found.finish()
-    assert sorted(one.seq for one in found.moved) == [0, CHECKPOINT + 3]
-    assert found.through == LONG
-    # It takes no entry's number, so a loss at any number still pages.
-    assert name in next(one.why for one in found.moved if not one.seq)
+    assert [one.seq for one in found.moved] == [CHECKPOINT + 3] and found.through == LONG
+
+
+def test_a_key_that_is_no_entrys_leaves_the_next_entrys_link_checked(store: Memory) -> None:
+    store.blobs[key(5)] = forged(checkpoint_of(store, CHECKPOINT), 4).split(b"\n")[4]
+    _absent(store, CHECKPOINT)
+    changed = judged(store)
+    store.create(f"journal/{ACCOUNT}/000000000005.json.tmp", b"{}", "")
+    # Entry 6 is the one whose link shows it, and the key sorts between the two.
+    assert judged(store) == changed and changed[1] == [6]
 
 
 def test_a_far_number_in_the_listing_ends_the_read_and_is_not_asked_for_one_by_one(
@@ -705,6 +758,9 @@ def test_a_far_number_in_the_listing_ends_the_read_and_is_not_asked_for_one_by_o
     short = long_journal(ENDS[2])
     lose(short, *range(7, 7 + CHECKPOINT), ENDS[2] - 1)
     assert judged(short)[:2] == ([], [7, ENDS[2] - 1])
+    # One number more ends the read there.
+    lose(short, 7 + CHECKPOINT)
+    assert judged(short)[:2] == ([], [7])
 
 
 @pytest.mark.parametrize("seq", [1, 7, CHECKPOINT, CHECKPOINT + 1, LONG - 1])
@@ -758,8 +814,10 @@ def test_a_newest_entry_the_listing_missed_and_the_store_did_not_answer_for_is_n
 
 
 def test_a_loss_found_before_a_read_the_store_did_not_answer_still_shows(store: Memory) -> None:
-    lose(store, 7)
-    assert judged(_unread(store, key(CHECKPOINT + 3)))[:2] == ([], [7])
+    lose(store, 7, CHECKPOINT + 3)
+    assert judged(_unread(store, key(CHECKPOINT + 1)))[:2] == ([], [7])
+    # A loss among the same 500 entries as the unanswered one shows too.
+    assert judged(_unread(store, key(CHECKPOINT + 200)))[:2] == ([], [7, CHECKPOINT + 3])
 
 
 def test_a_listing_of_the_checkpoints_that_fails_leaves_the_entries_read(store: Memory) -> None:

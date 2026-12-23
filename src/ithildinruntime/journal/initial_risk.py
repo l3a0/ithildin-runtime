@@ -87,8 +87,9 @@ def positions(
 ) -> tuple[Position, ...]:
     """Every position the journal holds, in the order they opened, or a halt.
 
-    `entries` is one `Journal.read_hashed` of it from the first entry, for a
-    caller that shares the read, and a read of its own otherwise.
+    `entries` is one read of it from the first entry that halts as
+    `Journal.read_hashed` does, for a caller that shares the read, and a read of
+    its own otherwise.
 
     It reads the journal's entries, checked as `Journal.read` checks them, and
     the release test's answers the newest view holds. It halts where the fold

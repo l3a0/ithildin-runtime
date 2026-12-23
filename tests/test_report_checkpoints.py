@@ -10,7 +10,7 @@ report reads such a journal, and the test reads what it paged and stored.
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -33,7 +33,7 @@ from ithildinruntime.monitoring.alarms import (
     JOURNAL_MOVED_ENTRY,
 )
 from ithildinruntime.monitoring.report import CLOSED, PAST_WINDOW, UNCOVERED_LIMIT
-from tests.support.journals import ACCOUNT, WRITER, Memory, add, read
+from tests.support.journals import ACCOUNT, WRITER, Memory, read
 from tests.support.long_journal import checkpoint_of, forged, long_journal, lose, put, write_out
 from tests.test_daily_report import DEPLOYMENT
 from tests.test_monitoring import World
@@ -105,6 +105,45 @@ def test_a_wrong_checkpoint_past_the_newest_entry_says_where_the_journal_ends(
     assert raised(world) == [wrong(3 * CHECKPOINT)]
     reason = world.channel.alarms[0].reason
     assert f"The journal ends at entry {LONG}, before it, so compare" in reason
+
+
+def test_a_wrong_checkpoint_on_the_newest_entry_does_not_say_the_journal_ends_before_it(
+    world: World,
+) -> None:
+    store = journal_of(2 * CHECKPOINT)
+    put(store, 2 * CHECKPOINT, b"{}")
+    write_out(store, world.root)
+    reported(world)
+    assert raised(world) == [wrong(2 * CHECKPOINT)]
+    assert "The journal ends" not in world.channel.alarms[0].reason
+
+
+def test_a_journal_that_ends_before_a_wrong_checkpoint_already_paged_pages_again(
+    world: World,
+) -> None:
+    store = journal_of()
+    put(store, 2 * CHECKPOINT, b"{}")
+    write_out(store, world.root)
+    reported(world)
+    # No good checkpoint holds these, so this page is all that says they are gone.
+    for seq in range(CHECKPOINT + 200, LONG + 1):
+        (world.root / journal_entry_key(ACCOUNT, seq)).unlink()
+    for day in (TUE, TUE + timedelta(days=1)):
+        reported(world, day)
+    assert raised(world) == [wrong(2 * CHECKPOINT)] * 2
+    assert "The journal ends" not in world.channel.alarms[0].reason
+    assert f"The journal ends at entry {CHECKPOINT + 199}" in world.channel.alarms[-1].reason
+
+
+def test_a_key_that_is_no_entrys_pages_through_the_figures_it_halts(world: World) -> None:
+    store = journal_of()
+    store.create(f"journal/{ACCOUNT}/stray.json", b"{}", "")
+    write_out(store, world.root)
+    report = reported(world)
+    assert all(missing(report).values()) and missing(report)
+    # Nothing is lost, so no page asks for the kill switch, and each figure's names the key.
+    assert raised(world) == []
+    assert any("stray.json" in a.reason for a in world.channel.alarms)
 
 
 def test_a_second_loss_pages_the_day_after_the_first(world: World) -> None:
@@ -179,7 +218,9 @@ def _lose_the_newest(store: Memory) -> None:
 
 def _lose_it_and_write_on(store: Memory) -> None:
     lose(store, 2 * CHECKPOINT)
-    add(Journal(store, ACCOUNT, WRITER), read(at_open(MON)), at_open(MON))
+    # A start halts on it, so only a release that reads no checkpoint writes on.
+    journal = Journal(store, ACCOUNT, WRITER)
+    journal.record(journal.view(2 * CHECKPOINT - 1), read(at_open(MON)), at_open(MON))
 
 
 @pytest.mark.parametrize("lost", [_lose_the_newest, _lose_it_and_write_on])

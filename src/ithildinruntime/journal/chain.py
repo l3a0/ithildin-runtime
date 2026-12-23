@@ -88,8 +88,7 @@ FIRST_SEQ = 1
 FIRST_PREV_HASH = "0" * 64
 
 # How many entries a checkpoint holds. It is part of the stored form: a checkpoint's key names its
-# last entry, and one already written can be neither replaced nor deleted. So another size or
-# another container goes under a prefix of its own, and this one stays readable at 500.
+# last entry, and one already written can be neither replaced nor deleted.
 CHECKPOINT = 500
 
 _ENTRY_NAME = re.compile(r"[0-9]{12}\.json")
@@ -205,7 +204,8 @@ class Journal:
         A call with nothing new costs one listing. Until a call has once reached
         the newest entry, each folds from the checkpoints past what is folded
         first, so a start that a failed read cut off goes on from the next one.
-        It halts where a checkpoint shows the journal lost its newest entries.
+        It halts where a checkpoint shows the journal lost an entry whose own
+        key it had to read.
 
         `through` gives the reading at an earlier entry, folded from the first
         with nothing past it checked or folded, which at a verdict's `book` is

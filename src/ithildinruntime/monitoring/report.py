@@ -25,9 +25,10 @@ handler works in this order.
    the only one that asks for every entry by its own key once a start folds
    from checkpoints, so it runs whatever the figures and the report do, and it
    costs neither anything. A wrong checkpoint, and an entry the journal lost or
-   changed, page once for good, since nobody can delete the one or bring back
-   the other. More than `UNCOVERED_LIMIT` entries in no good checkpoint page
-   each session but on a backtest, whose supervisor writes none.
+   changed, page once for good, since nobody can delete the one and the other
+   stays lost unless the owner puts it back. More than `UNCOVERED_LIMIT`
+   entries in no good checkpoint page each session but on a backtest, whose
+   supervisor writes none.
 
 The five figures each show on the report and page nothing of their own.
 
@@ -461,10 +462,13 @@ class ReportStage:
             )
             self._page_once(alarm, f"entry-{moved.seq}")
         for last in read.wrong:
+            # A journal that ends before it may have lost its newest entries, and a page an earlier
+            # day sent while it did not says nothing of that. So each has a claim of its own.
+            past = last > read.through
             ends = (
                 f". The journal ends at entry {read.through}, before it, so compare the account's "
                 "positions and orders with the broker's"
-                if last > read.through
+                if past
                 else ""
             )
             alarm = CHECKPOINT_WRONG(
@@ -474,13 +478,13 @@ class ReportStage:
                 f"none that fails a start's check{ends}",
                 scope=f"{account}:{last}",
             )
-            self._page_once(alarm, f"checkpoint-{last}")
+            self._page_once(alarm, f"checkpoint-{last}{'-past-the-end' if past else ''}")
         behind = read.listed and read.uncovered > UNCOVERED_LIMIT
         if behind and self._mode is not Mode.BACKTEST:
             alarm = CHECKPOINTS_BEHIND(
                 f"{read.uncovered} entries of journal {account} sit in no checkpoint the report "
                 f"could read that holds exactly them, past the {UNCOVERED_LIMIT} allowed, so a "
-                "start reads each from its own key. The supervisor stores each after it has "
+                "start may read each from its own key. The supervisor stores each after it has "
                 "stored a run's stop, so read what it wrote at the last stop, as this page's row "
                 "says",
                 scope=f"{account}:{day.isoformat()}",

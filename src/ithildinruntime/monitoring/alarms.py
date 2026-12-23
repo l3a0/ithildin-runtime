@@ -133,8 +133,9 @@ CHECKPOINT_WRONG = Kind(
 # The kill switch entry the page below has a person pull under, so clearing it ends this cause's
 # pull and no other.
 JOURNAL_MOVED_ENTRY = "journal-moved"
-# The daily report's full read is the one check that sees this, since a start folds an older entry
-# from its checkpoint. No entry can be written again, so the owner decides how the account goes on.
+# The daily report's full read is the one check that sees an older entry's loss, since a start folds
+# it from its checkpoint. Only the owner can put an entry back, and only where nothing sits at its
+# number, so the owner decides how the account goes on.
 JOURNAL_MOVED = Kind(
     "monitoring.journal-moved",
     _STORAGE,

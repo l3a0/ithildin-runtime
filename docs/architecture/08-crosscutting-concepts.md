@@ -682,13 +682,15 @@ A checkpoint is one blob that holds the stored bytes of 500 entries in a row, on
 
 One case halts the start, and it shows in step 4. An entry's own key holds nothing, so the start looks at each checkpoint past that entry. Where one's last entry is gone from its own key too, and the checkpoint passes every check on its own entries, the journal once held those entries and lost them. The book may then lack a fill. A read S3 does not answer there stops the start until the next try, because going on without it could go on past a loss. A journal that lost nothing never gets there, since a checkpoint is stored only after every entry it holds.
 
-A start that a failed read cuts off keeps what it has folded, and goes on with the next checkpoint when it is tried again. Once a view has reached the newest entry, later views read on from there and ask for no checkpoint. Two reads never use one: `Journal.read`, which the daily report makes, and a view at an earlier entry.
+One loss passes a start. Where another entry already sits at the lost number, the start cannot tell a right checkpoint from a wrong one that passes every check, so it takes the checkpoint as bad and reads the journal's own entries. A start on this release halts before it can write that entry, so in practice it takes a rollback to a release that skips checkpoints. The compare of the book with the broker halts the account where the lost entry moved a position, an open order or cash, and the daily report pages the loss.
+
+A start that a failed read cuts off keeps what it has folded, and goes on with the next checkpoint when it is tried again. Once a view has reached the newest entry, later views read on from there and ask for no checkpoint. Three reads never use one: `Journal.read`, `Journal.survey`, which the daily report makes, and a view at an earlier entry.
 
 The supervisor writes the checkpoints after it has stored the run's stop, on shadow, paper and live. It writes each whole run of 500 entries that has none, so one missed on another day is made up. It reads the entries from their own keys, and stores the blob only where a start's own check of it passes. The same entries always give the same bytes, so two supervisors cannot disagree. A fault while it writes leaves the stop and the exit as they were, and one line in the host's log. The host takes the session as over once the supervisor exits, so until the write ends, which on most days is one listing or one blob, a worker that restarts too often still counts against its restart cap. No checkpoint sits at entry 1, whose key a policy refuses every runtime role.
 
 ##### How the daily report checks each checkpoint
 
-The daily report reads every entry from its own key once a session, and compares each checkpoint with what it read. Where one of its figures halts partway through the journal, or an entry is gone or fails a check, that read still goes on to the newest entry. Otherwise the first lost entry, which stays lost, would hide every later fault. It pages one of two faults, once for each, since nobody can delete a checkpoint or bring back an entry.
+The daily report reads every entry from its own key once a session, and compares each checkpoint with what it read. Where one of its figures halts partway through the journal, or an entry is gone or fails a check, that read still goes on to the newest entry. Otherwise the first lost entry, which stays lost, would hide every later fault. It pages one of two faults, once for each, since nobody can delete a checkpoint and a lost entry stays lost unless the owner puts it back. A wrong checkpoint pages once more where the journal comes to end before it, because the journal may then have lost its newest entries.
 
 **Table:** What the comparison finds, and what it means
 
@@ -699,11 +701,17 @@ The daily report reads every entry from its own key once a session, and compares
 | The checkpoint's own entries pass every check, and the journal holds another entry at one of its numbers, or none | The journal lost or changed an entry too. The supervisor stored that checkpoint only once it matched the journal, so the journal is what moved |
 | S3 did not answer the read of an entry or of the checkpoint | Neither. The next day's report compares again |
 
-The third row is how a lost newest entry shows once execution has written its next entry at the lost one's number, because the journal then reads as whole. The comparison leaves out one check that a start makes, the link from the entry before the checkpoint's first. A checkpoint that fails on that link alone was right when the supervisor stored it, so it too shows that the journal moved. Numbers in a row that are gone or changed are one loss, and the page names the first of them the read can show. The price is that a later loss right beside one already paged pages nothing, and that a loss is paged once more, under a later number, on a day S3 does not give the checkpoint that shows where it starts. A key in the journal's folder that is no entry's is paged once as entry 0, and the read goes on past it. The read ends at a gap of more than 500 numbers, because it asks for each missing entry by itself.
+The third row is how a lost newest entry shows once another entry sits at its number, because the journal then reads as whole. The comparison leaves out one check that a start makes, the link from the entry before the checkpoint's first. A checkpoint that fails on that link alone was right when the supervisor stored it, so it too shows that the journal moved. Numbers in a row that are gone or changed are one loss, and the page names the first of them the read can show. The price has three parts.
 
-The report also pages each session while more than 2,500 entries sit in no checkpoint that holds exactly them, except on a backtest, whose supervisor writes none. Entries whose checkpoint S3 did not give that day count too, because a start would read them one by one as well.
+1. A later loss right beside one already paged pages nothing, and neither does one a single entry past a changed entry, whose next entry no longer links to it.
+2. A loss is paged once more, under a later number, on a day S3 does not give the checkpoint that shows where it starts.
+3. Once a loss has been paged, a read S3 refuses past it is not named on any page, because the figures halt on the loss first. That loss's page has already asked for a pull of the kill switch.
 
-The price is in two parts. Each entry is stored twice, about 28 MB a year at today's load, and a start from a checkpoint no longer notices an older entry that is gone or changed, which waits for the daily report.
+A key in the journal's folder that is no entry's shows no loss, so the read goes on past it. It halts the report's figures and every start, and the figures' pages name it. The read ends at a gap of more than 500 numbers, because it asks for each missing entry by itself.
+
+The report also pages each session while more than 2,500 entries sit in no checkpoint that holds exactly them, except on a backtest, whose supervisor writes none. Entries whose checkpoint S3 did not give that day count too, because a start may read them one by one as well. So do the entries of a checkpoint whose own entries the journal has since lost or changed.
+
+The price is in two parts. Each entry is stored twice, about 28 MB a year at today's load, and a start from a checkpoint no longer notices an older entry that is gone or changed, other than a checkpoint's last, which waits for the daily report.
 
 ##### How many reads are under way at once
 

@@ -53,8 +53,7 @@ class Comparison:
     newest entry, and the findings are read after it.
 
     - `wrong` holds the last entry's number of each checkpoint that is wrong.
-    - `moved` holds the first entry of each loss or change, and 0 once where the
-      journal's listing holds a key that is no entry's.
+    - `moved` holds the first entry of each loss or change.
     - `through` is the newest number read.
     - `uncovered` is how many of the entries read sit in no checkpoint that was
       read and holds exactly them.
@@ -103,8 +102,7 @@ class Comparison:
         try:
             for one in self._journal.survey():
                 if isinstance(one, Fault) and not one.seq:
-                    if all(found.seq for found in self.moved):
-                        self.moved.append(Moved(0, one.halt.reason))
+                    # A key that is no entry's loses none. The figures halt on it, which pages.
                     yield one.halt
                     continue
                 if isinstance(one, Fault):
