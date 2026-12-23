@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -865,9 +866,17 @@ def test_the_startup_drill_expects_the_page_the_pin_check_sends() -> None:
         "NRestarts": "0",
         "ExecMainStatus": "1",
     }
-    title, body = host.alarm_text("ithildin-pin.service", "paper", state, said=said)
+    words = tomllib.loads((DOCS.parent / "host" / "paper" / "caps.toml").read_text())
+    step = host.pin_step(host.PIN_UNIT, said, words)
+    title, body = host.alarm_text("ithildin-pin.service", "paper", state, said=said, step=step)
     assert f"`{title}`" in section
     assert said in body
+    assert body.endswith(f"{words['console']}.") and "at the broker's own site" in words["console"]
+    # The runbook quotes each sentence the pin step adds before the step at the broker.
+    added = step.removesuffix(f"{words['console']}.").strip().split(". ")
+    assert len(added) == 2 and step in body
+    assert all(f"`{sentence.rstrip('.')}.`" in section for sentence in added)
+    assert "with the step at the broker's own site" in section
     # The undo runs the two units the page names, in its order.
     stop, start = "systemctl start ithildin-stop.service", "systemctl start ithildin-start.service"
     assert body.index(stop) < body.index(start)
