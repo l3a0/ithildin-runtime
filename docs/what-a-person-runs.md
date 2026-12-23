@@ -4028,6 +4028,8 @@ Start step 1 at about 08:40 New York time in winter and 08:50 in summer, and wri
 
    Where the page has not come within four minutes, pull again with step 4's command, at 09:30 New York time or later, because an earlier pull names the console at once. Clear only where that pull's line says execution's cancels are done. Otherwise leave the switch pulled, do what the line says, tell the owner, and record the drill as failed.
 
+   Where a decision has come due by then, clear only once its send has ended too, because a send still running goes on once the switch is clear. The second rule of [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps) says how to tell.
+
    The clear lets the session trade. Expect it to journal itself and to name each pull it ends, then read what else stands.
 
    ```bash
