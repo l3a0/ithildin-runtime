@@ -209,8 +209,10 @@ def test_an_older_entry_that_is_gone_pages_although_every_start_works(world: Wor
     assert raised(world) == [moved(7)]
     (alarm,) = [a for a in world.channel.alarms if a.cause == moved(7)]
     assert "entry 7 is missing" in alarm.reason
-    assert pull_step(ACCOUNT, JOURNAL_MOVED_ENTRY) in alarm.reason
-    assert pull_step("<account>", JOURNAL_MOVED_ENTRY) in (alarm.step or "")
+    # Older code reads no checkpoint, so a pull from it could take a lost entry's number.
+    checkout = " from a checkout of current main"
+    assert pull_step(ACCOUNT, JOURNAL_MOVED_ENTRY) + checkout in alarm.reason
+    assert pull_step("<account>", JOURNAL_MOVED_ENTRY) + checkout in (alarm.step or "")
     reported(world, TUE)
     assert raised(world) == [moved(7)]
 

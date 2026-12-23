@@ -141,10 +141,10 @@ class Journal:
     entry before, so a store that lost entries after this `Journal` checked
     them is not caught here, and neither is an older entry a checkpoint gave.
     The daily report's full read finds such a gap. A lost newest entry halts a
-    start where a checkpoint holds it. Any other is left to the bucket's
-    refusal of deletes, its Object Lock and its alarm on a delete, to the daily
-    report where a checkpoint holds it, and to the head comparison that is
-    #844's.
+    start where a checkpoint holds it and no other entry has taken its number.
+    Any other is left to the bucket's refusal of deletes, its Object Lock and
+    its alarm on a delete, to the daily report where a checkpoint holds it, and
+    to the head comparison that is #844's.
 
     One `Journal` may be shared between threads. Of two that record on the same
     view, one is acknowledged and the other gets `NumberTaken`, even where both
