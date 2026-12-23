@@ -222,7 +222,8 @@ EXIT_ASKED = 7
 # The check's alarm reads five-minute periods, so this puts several reports in each.
 READY_EVERY = 60.0
 # The least time between two reads of the restart switches, in seconds, so a beat each tick costs
-# one call a minute. Each beat between carries the last read's positions.
+# one read a minute, of at most two tries on AWS. Each beat between carries the last read's
+# positions.
 SWITCHES_EVERY = 60.0
 # The cause a strategy's halt names where it stands in for a run's halt that could not be stored.
 RUN_HALT_CAUSE = "run_halt"
