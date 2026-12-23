@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -1271,6 +1272,8 @@ def test_the_stale_heartbeat_drill_names_the_page_and_the_keys_monitoring_writes
     assert "Neither fails the drill, and the note names the folder. Any other second" in section
     assert "whose name ends in a time minutes before step 1's is an earlier page's" in section
     assert "so is a `supervisor-stale-none` the listing dates before step 1's time" in section
+    # Step 1 prints UTC, and the listing prints the laptop's zone unless told otherwise.
+    assert re.search(r"^   TZ=UTC aws s3 ls .+ grep supervisor-stale$", section, re.M)
     # The listing starts at the kill's second in the key's own form. A heartbeat made in that
     # second lists too, though it is from before the kill, so the command prints two keys.
     assert "--query 'Contents[:2].Key'" in section
@@ -1364,21 +1367,29 @@ def test_the_stale_heartbeat_drill_judges_the_freeze_before_it_kills() -> None:
     assert f"Where no session opens, {pull}" in section
     assert "Clear each hold that reads `<YYYY-MM-DD> ended uncleanly`" in section
     assert "Until the close the pull also cancels the order close−20 sent." in section
-    assert "From close−10 it exits with code 4, which here asks for no second pull." in section
+    late = f"From close−10 it exits with code {ithildin.UNSERVED}, which here asks for no second"
+    assert late in section
+    assert "The next session's start may then hold every strategy" in section
     assert f"No heartbeat newer than the kill shows within 2 minutes.** {pull.capitalize()}" in (
         section
     )
 
 
-@pytest.mark.skipif(shutil.which("jq") is None, reason="the runbook's read runs jq")
+@pytest.mark.skipif(
+    shutil.which("jq") is None and not os.environ.get("CI"),
+    reason="the runbook's read runs jq, as CI's runner does",
+)
 def test_the_stale_heartbeat_drills_read_counts_a_pull_that_was_cleared(tmp_path: Path) -> None:
     # Status shows no pull once it is cleared, so the drill counts the journal's own entries.
+    from ithildinruntime.core.keys import journal_entry_key
     from ithildinruntime.journal.entries import SwitchClearNamedEntry, SwitchPullNamedEntry
     from tests.test_ithildin_reads import NOW, base, run
 
-    (filtered,) = re.findall(
-        r"&&\n   jq -s --arg day \"\$\(date -u \+%F\)\" '([^']+)'", _stale_drill()
-    )
+    copied, counted = re.findall(r"^   (j=.+) &&\n   (find .+)$", _stale_drill(), re.M)[0]
+    folder = journal_entry_key("shadow1", 1).rsplit("/", 1)[0]
+    assert f" s3://ithildin-runtime-shadow/{folder}/ " in copied
+    today = '"$(date -u +%F)"'
+    assert counted.count(today) == 1
     store, journal = base()
 
     def read(day: str) -> subprocess.CompletedProcess[str]:
@@ -1387,12 +1398,13 @@ def test_the_stale_heartbeat_drills_read_counts_a_pull_that_was_cleared(tmp_path
         for key, data in store.blobs.items():
             if key.startswith("journal/shadow1/") and "checkpoints/" not in key:
                 (folder / key.rsplit("/", 1)[1]).write_bytes(data)
-        argv = ["jq", "-s", "--arg", "day", day, filtered, *map(str, folder.iterdir())]
-        return subprocess.run(argv, capture_output=True, text=True)
+        argv = ["bash", "-c", counted.replace(today, day)]
+        env = {**os.environ, "j": str(folder)}
+        return subprocess.run(argv, capture_output=True, text=True, env=env)
 
     day = f"{NOW:%Y-%m-%d}"
     assert read(day).stdout == "0\n"
-    wrong = read("2020-01-01")
+    wrong = read("2020-01-01")  # An empty copy reads the same way, as a day with no entry.
     assert wrong.returncode != 0 and wrong.stdout == ""
     pull = SwitchPullNamedEntry("e", NOW, "drill-a", "ab" * 16, True, "a drill", BY)
     journal.record(journal.view(), pull, NOW)
@@ -1416,6 +1428,7 @@ def test_the_stale_heartbeat_drill_runs_before_the_restart_caps_and_after_the_la
         "**No decision is left to send, and no order is in doubt or cancel unsettled,**" in section
     )
     assert "prints `kill switch: not pulled`, and the read below prints `0`" in section
+    assert "After any pull or clear that session, run the drill in another." in section
     # What `status` prints for a send that settled and for one whose result is a halt, which
     # `test_send.py` shows a send that leaves an order in doubt stores.
     from ithildinruntime.core.keys import result_key
@@ -1446,6 +1459,9 @@ def test_the_stale_heartbeat_drill_runs_before_the_restart_caps_and_after_the_la
     cap = numbers["drill-a-restart-cap-on-shadow"]
     assert cap == stale + 1
     assert f"It may share the session of drill {cap} where it runs first." in listed
+    assert (
+        "in a session with no pull or clear of the kill switch, whose run holds no halt" in listed
+    )
     assert f"no other drill acts on that decision or after it but drill {stale}," in listed
 
 
