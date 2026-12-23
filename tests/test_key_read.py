@@ -2417,8 +2417,8 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
         "shows with `aws s3 cp --profile ithildin-shadow --region us-east-1 "
         "s3://ithildin-runtime-shadow/drills/named-pulls/<UTC time>.json - | jq -r '.session, "
         ".digest, .held, .push'`.",
-        "A passing record prints `true` for `held`. Its `push` prints `null`, because the drill "
-        "sends no page.",
+        "A passing record prints `true` for `held`. Its `push` prints `null`, because the row's "
+        "gate needs no push.",
         'that pass halts with "the run\'s plan holds no decision" and pages until the switch '
         "clears.",
     ):
@@ -2541,7 +2541,7 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
 
 
 def test_no_page_runs_a_clear_of_every_entry_and_papers_gate_reads_the_drills_own_record() -> None:
-    """#554 carries the clear of every entry, and the `named-pulls` drill sends no page.
+    """#554 carries the clear of every entry, and the `named-pulls` drill's gate needs no push.
 
     Kills the mutant that puts a clear with `--all` back on any page outside the dated
     decisions, and the mutant that asks the drill's record for a push it never holds.
@@ -2565,10 +2565,10 @@ def test_no_page_runs_a_clear_of_every_entry_and_papers_gate_reads_the_drills_ow
     page = (root / "docs" / "what-a-person-runs.md").read_text()
     assert DRILLS["named-pulls"].push is False
     for said in (
-        "A passing record prints `true` for `held`. Its `push` prints `null`, because the drill "
-        "sends no page.",
-        "Its record passes on `held` alone, and its `push` prints `null`, because the drill sends "
-        "no page.",
+        "A passing record prints `true` for `held`. Its `push` prints `null`, because the row's "
+        "gate needs no push.",
+        "Its record passes on `held` alone, and its `push` prints `null`, because the row's gate "
+        "needs no push.",
     ):
         assert said in page, said
 
