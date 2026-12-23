@@ -3974,7 +3974,7 @@ A merge can replace paper's VM at any time, and nobody holds one for a drill. Th
 
 Then what to do depends on the case.
 
-- **The forwarder's or execution's.** Leave that case unrecorded and start it again from its first step on the new VM where its times still allow, or else in a later session. Where execution's step 7 is done, go on with its step 8 instead.
+- **The forwarder's or execution's.** Leave that case unrecorded and start it again from its first step on the new VM where its times still allow, or else in a later session. Where execution's step 7 is done, finish that case as its steps say instead.
 - **The order path's.** Where step 2 has not run, pull nothing and leave the case unrecorded. Otherwise take step 3's listing. Where it shows `halt.json` and every page of step 3 came, go on with step 4, and step 5 needs no start. Where it shows `halt.json` and a page is missing, leave the case unrecorded, and clear the holds at the next session all the same. Otherwise pull the kill switch with the command under [Where the order path's case fails](#where-the-order-paths-case-fails), clear it as that section says, and leave the case unrecorded.
 
 [When a merge replaces the VM during a drill](#when-a-merge-replaces-the-vm-during-a-drill) says what every drill has in common.
@@ -4055,7 +4055,7 @@ Nothing serves the kill switch from the kill until a new instance does, which st
    Expect each to print a start within 30 seconds of the kill, a time it served the kill switch from within a minute of that start, the count `1`, and a reason that opens `its restart switch is off and it restarted 1 times on this boot in this session`. An instance that restarted by itself earlier in the session shows a higher count in both places. Expect two pages titled `ithildin paper: command.execution-halted` too, one for each instance. Each body gives a pull named `halted-start`, for a leg left unhedged, and this case leaves none, so do not make that pull. The host's page that each unit failed and restarts needs no action.
 
    Where only one instance comes up, go on, and record the run as failed. Where neither has within 2 minutes, go to [Where no execution instance comes up](#where-no-execution-instance-comes-up).
-5. **Pull the kill switch at once, by close−15.** Where close−15 has passed, do not pull. Go on to step 7, and record nothing unless a step failed.
+5. **Pull the kill switch at once, by close−15.** Where close−15 has passed, do not pull. Take step 7, leave out step 8, and record the run only where step 4 or step 7 failed it.
 
    ```bash
    uv run --locked --extra ithildin ithildin switch pull --account paper1 --name restart-switch-drill --reason "restart switch drill, execution's case; ends once its cancels are done"
@@ -4091,7 +4091,7 @@ Nothing serves the kill switch from the kill until a new instance does, which st
    2. A `cancelled` of that order. Paper answers a cancel first with a `cancel_answer`, whose reason says it is pending, and the `cancelled` follows within seconds.
    3. At least one `switch_done` after the `cancelled`. The first one's read prints `[0]`, so no order was left open.
    4. No `sending` entry.
-   5. `ithildin status --account paper1` shows `execution/close` stored for the session's last decision. Where a merge replaced the VM, read it again after close+10.
+   5. `ithildin status --account paper1` shows `execution/close` stored for the session's last decision. Where a merge replaced the VM, that can take until a few minutes after close+10.
 
 #### Where no execution instance comes up
 

@@ -1457,7 +1457,10 @@ def test_the_restart_switch_drill_halts_the_run_only_once_no_decision_is_left() 
         # A pull an earlier case left has its own cause, which this case would run over.
         ("The order path's case", "the kill switch is not pulled"),
         ("Where a merge replaces the VM during the restart switch's drill", "Turn it back on"),
-        ("Before the restart switch's drill", "a passing record of the `named-pulls` drill"),
+        (
+            "Before the restart switch's drill",
+            "Each clear by name waits until the owner has read a passing record of the",
+        ),
     ],
 )
 def test_the_restart_switch_drill_keeps_each_step_that_guards_an_order(
@@ -1510,7 +1513,7 @@ def test_the_restart_switch_drill_ends_with_every_switch_on() -> None:
     assert "`kill switch: not pulled`" in last
 
 
-def test_the_restart_switch_drill_restarts_the_instance_that_is_down_first() -> None:
+def test_the_restart_switch_drill_prints_each_restarts_time_and_swaps_the_two() -> None:
     # The other instance alone serves the kill switch, so it waits for a start newer than the time.
     steps = _case("Execution's case")
     for instance in (1, 2):
