@@ -675,7 +675,7 @@ class StandInClients:
         # STS's answer, made up, because the stand-in sends nothing.
         return "arn:aws:sts::000000000000:assumed-role/stand-in/session"
 
-    def parameters(self) -> StandInParameters:
+    def parameters(self, tries: int = 1) -> StandInParameters:
         self.store = StandInParameters()
         return self.store
 
@@ -897,6 +897,117 @@ def test_the_supervisors_command_wires_its_environment(tmp_path: Path, boot: Pat
     read = made._switches()
     assert clients.store.asked == [[f"/ithildin/shadow/restart/{c}" for c in MOST]]
     assert read == dict.fromkeys(MOST, "off")
+
+
+class _Wire:
+    """botocore's HTTP session, answering each call with the next of `answers`."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *answers: object) -> None:
+        import botocore.httpsession
+
+        self.calls: list[str] = []
+        self._answers = list(answers)
+        monkeypatch.setattr(botocore.httpsession.URLLib3Session, "send", self._send)
+
+    def _send(self, request) -> object:
+        from botocore.awsrequest import AWSResponse
+
+        self.calls.append(request.headers["X-Amz-Target"].decode().split(".")[-1])
+        answer = self._answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        status, body = answer  # type: ignore[misc]
+        made = AWSResponse(request.url, status, {}, None)
+        made._content = body
+        return made
+
+
+def _dropped(kind: str) -> Exception:
+    """A connection AWS closed or that never opened, as on 2026-12-23, or that sent nothing."""
+    import botocore.exceptions
+
+    return getattr(botocore.exceptions, kind)(endpoint_url="https://ssm.example")
+
+
+def _real_switches(tmp_path: Path, boot: Path, monkeypatch: pytest.MonkeyPatch):
+    """A supervisor's read of the switches through boto3's own client, and the clients it took."""
+    import threading
+    from datetime import UTC, datetime
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "stand-in")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "stand-in")
+
+    class Real(StandInClients):
+        def parameters(self, tries: int = 1):
+            self.made = self._real.parameters(tries=tries)
+            return self.made
+
+    clients = Real()
+    timer = FixedTimer(datetime(2026, 11, 30, 14, 0, tzinfo=UTC))
+    settings = _settings_of(tmp_path, boot)
+    made = entry.supervisor_for(settings, threading.Event(), clients=clients, timer=timer)
+    return made._switches, clients
+
+
+@pytest.mark.parametrize(
+    "kind", ["ConnectionClosedError", "ConnectTimeoutError", "ReadTimeoutError"]
+)
+def test_the_supervisors_read_of_the_switches_outlives_one_dropped_connection(
+    tmp_path: Path, boot: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """One drop is tried again and pages nobody, and a second in a row fails the read."""
+    import json
+
+    from ithildinruntime.adapters.clients import SECRET_TIMEOUT
+    from ithildinruntime.runtime.restart_switches import SwitchReadError
+
+    read, clients = _real_switches(tmp_path, boot, monkeypatch)
+    # Its heartbeat waits on the read, so each part of a try waits two seconds at most.
+    config = clients.made.meta.config
+    assert config.connect_timeout == config.read_timeout == SECRET_TIMEOUT == 2
+    names = [f"/ithildin/shadow/restart/{c}" for c in MOST]
+    body = json.dumps({"Parameters": [{"Name": n, "Value": "on"} for n in names]}).encode()
+    wire = _Wire(monkeypatch, _dropped(kind), (200, body))
+    assert read() == dict.fromkeys(MOST, "on")
+    assert wire.calls == ["GetParameters"] * 2
+
+    wire = _Wire(monkeypatch, _dropped(kind), _dropped(kind))
+    with pytest.raises(SwitchReadError, match=f"^{kind}$"):
+        read()
+    assert wire.calls == ["GetParameters"] * 2
+
+
+def test_the_supervisors_denied_read_of_the_switches_is_not_tried_again(
+    tmp_path: Path, boot: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.runtime.restart_switches import SwitchReadError
+
+    read, _ = _real_switches(tmp_path, boot, monkeypatch)
+    wire = _Wire(monkeypatch, (400, b'{"__type": "AccessDeniedException"}'))
+    with pytest.raises(SwitchReadError, match="^AccessDeniedException$"):
+        read()
+    assert wire.calls == ["GetParameters"]
+
+
+def test_the_restart_command_sends_its_write_of_a_switch_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Parameter Store keeps each write as a version, so a repeat would record one flip twice."""
+    from ithildinruntime.adapters import AwsClients
+    from ithildinruntime.core import ACCOUNTS
+    from ithildinruntime.runtime import ithildin
+    from ithildinruntime.runtime.ithildin import restarts
+    from ithildinruntime.runtime.ithildin.release_check import Unreachable
+
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "stand-in")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "stand-in")
+    monkeypatch.setattr(ithildin, "_session", lambda place, policy: AwsClients("us-east-1"))
+    ssm = ithildin._parameters(ACCOUNTS["paper1"])
+    # The read of the switch answers, and the write's connection drops.
+    wire = _Wire(monkeypatch, (200, b"{}"), _dropped("ConnectionClosedError"))
+    with pytest.raises(Unreachable, match="ConnectionClosedError"):
+        restarts.restart_off(ssm, ACCOUNTS["paper1"], "data", "why", lambda _: None)
+    assert wire.calls == ["GetParameter", "PutParameter"]
 
 
 def test_the_supervisor_on_a_vm_reads_its_launch_file(

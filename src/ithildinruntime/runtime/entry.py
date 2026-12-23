@@ -1328,7 +1328,8 @@ def supervisor_for(
         switches = folder_switches(_path(settings.store, "store"))
     else:
         ready = CloudWatchReady(clients.cloudwatch(), place.deployment.name)
-        switches = parameter_switches(clients.parameters(), place.name)
+        # Two tries, so one dropped connection does not page.
+        switches = parameter_switches(clients.parameters(tries=2), place.name)
     storage = supervisor_storage(store, timer, alerts, place.mode)
     return Supervisor(
         mode=place.mode,
