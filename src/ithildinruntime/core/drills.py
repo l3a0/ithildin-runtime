@@ -150,6 +150,12 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
             push=True,
         ),
         "startup-check": Drill("A release fails a Startup check", "paper", push=False),
+        "restart-switch-crash": Drill(
+            "Flip a restart switch, then crash the component", "paper", push=False
+        ),
+        "restart-switch-execution": Drill(
+            "Kill execution with its switch off", "paper", push=False
+        ),
         "shipper-behind": Drill(
             "The log buffer's fill or the shipping lag passes 75% of its bound", "paper", push=True
         ),
