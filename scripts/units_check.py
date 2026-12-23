@@ -447,6 +447,19 @@ PIN_DROP_IN = Path("/run/systemd/system/ithildin-pin.service.d/zz-drill.conf")
 DRILL_UNIT = Path("/run/systemd/system/ithildin-drill-false.service")
 
 
+def _handlers_ended() -> None:
+    """Wait until every page of a failure so far has been sent."""
+    time.sleep(5)
+    wait(
+        "every run of the failure handler to end",
+        lambda: not sh(
+            "systemctl", "list-units", "--all", "--plain", "--no-legend",
+            "--state=activating,active", "ithildin-alarm@*",
+        ).stdout.strip(),
+        120,
+    )  # fmt: skip
+
+
 def _pin_drill(
     drop_in: str, push: PushServer, prints: list[str] | None = None, reset: bool = True
 ) -> list[dict[str, str]]:
@@ -466,15 +479,7 @@ def _pin_drill(
             raise CheckFailed("the start started the run though its pin step did not pass")
         if state("ithildin-start.service")["Result"] != "success":
             raise CheckFailed(f"the start failed: {state('ithildin-start.service')}")
-        time.sleep(5)
-        wait(
-            "every run of the failure handler to end",
-            lambda: not sh(
-                "systemctl", "list-units", "--all", "--plain", "--no-legend",
-                "--state=activating,active", "ithildin-alarm@*",
-            ).stdout.strip(),
-            120,
-        )  # fmt: skip
+        _handlers_ended()
         if prints is not None:
             read = ("systemctl", "is-active", "ithildin-pin.service", "ithildin-supervisor.service")
             printed = sh(*read, check=False).stdout.split()
@@ -1304,11 +1309,12 @@ def the_stop_leaves_nothing_and_the_next_morning_starts_again(push: PushServer) 
     # stayed down. The stop and the start, which its page names, then start the run.
     if state_of("ithildin-supervisor.service", "LoadState") != "loaded":
         raise CheckFailed("the stop left no supervisor unit from the last run's layer")
+    # The supervisor's page of the stop just before goes out first, so no page of this start
+    # can be taken for it.
+    _handlers_ended()
     refused = "[Service]\nExecStartPre=/bin/false\n"
     got = _pin_drill(refused, push, ["failed", "inactive"], reset=False)
-    # The supervisor's page of the stop just before may still be on its way.
-    paged = [p["title"] for p in got if "ithildin-supervisor" not in p["title"]]
-    if paged != ["ithildin ci: ithildin-pin.service failed and stays down"]:
+    if [p["title"] for p in got] != ["ithildin ci: ithildin-pin.service failed and stays down"]:
         raise CheckFailed(f"a morning whose pin step failed paged {got}")
     if any(active(u) for u in UNITS) or containers():
         raise CheckFailed(f"a morning whose pin step failed started something: {containers()}")

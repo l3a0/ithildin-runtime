@@ -916,8 +916,11 @@ def test_the_startup_drill_checks_what_could_leave_paper_down_before_it_writes_t
     section = _startup_drill()
     first = section.split("#### The release's own digest\n", 1)[0]
     listed = re.findall(r"^(\d)\. \*\*", first, re.M)
-    assert "Before the drill, check four things." in first and listed == list("1234")
+    assert "Before the drill, check five things." in first and listed == list("12345")
     assert "aws login --profile ithildin-owner" in first
+    # A clear by name ends every pull under it, so one left by an earlier run is read first.
+    assert "**No pull named `startup-check` stands on paper.**" in first
+    assert set(re.findall(r"--account paper1 --name (\S+)", section)) == {"startup-check"}
     # The runs that could move the pin or replace the VM are read before the pin is written.
     write = section.index("0000000000000000\"}' | aws s3 cp")
     # A pull request's `Infra` run touches no VM, and enough of them push main's off the list.
@@ -945,19 +948,22 @@ def test_the_startup_drill_reads_the_restart_switches_in_the_session() -> None:
     digest, second = _startup_drill().split("#### A check other than the digest", 1)
     assert reads._WINDOW == timedelta(days=1)
     words = f"`restart switches all on ({len(COMPONENTS)})` from a heartbeat of this session"
-    assert words in second and "restart switches" not in digest
+    assert words in second and words not in digest
     assert second.index(words) < second.index("**Kill each execution container")
 
 
 def test_the_startup_drill_expects_a_refused_new_vm_to_wait_out_of_service(
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     # A new VM's launch hook refuses the 64 zeros and completes nothing, so the VM waits out
     # of service for the hook's hour while the old one serves.
     from types import SimpleNamespace
 
-    from tests.test_provision import MACHINE, Commands, Fake, aws, provision
+    from tests.test_provision import HOST_RELEASE, MACHINE, Commands, Fake, aws, provision
 
+    release = tmp_path / "os-release"
+    release.write_text(f'VERSION_ID="{HOST_RELEASE}"\n')
+    monkeypatch.setattr(provision, "HOST_OS_RELEASE", release)
     fake, commands = Fake(), Commands()
     fake.objects["release/pin.json"] = (
         200,
@@ -972,10 +978,15 @@ def test_the_startup_drill_expects_a_refused_new_vm_to_wait_out_of_service(
     )
     monkeypatch.setattr(provision, "Aws", lambda *a, **k: client)
     assert provision.main(["hook"], runner=commands) == 1
-    assert completed == []
+    assert completed == [] and "no deploy or promotion record" in "".join(capsys.readouterr())
     vm = (DOCS.parent / "infra" / "modules" / "vm" / "vm.tf").read_text()
     assert re.search(r"hook_timeout\s*=\s*3600\b", vm)
-    assert "waits out of service for up to an hour" in _startup_drill()
+    section = _startup_drill()
+    assert "waits out of service for up to an hour" in section
+    # A new VM whose run does not start leaves paper with a pull, made where none stands.
+    assert (
+        "Pull paper's kill switch with step 3's command of the second case, even where" in section
+    )
 
 
 _STUBS = {
