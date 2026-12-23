@@ -1330,7 +1330,7 @@ def test_the_restart_switch_drill_pulls_on_each_page_that_lets_trading_go_on(
     assert "shows no `halt.json` 3 minutes after the kill" in fails
     for command in ("pull", "clear"):
         assert f"ithildin switch {command} --account paper1 --name restart-switch-halt" in fails
-    assert "restart-switch-drill" not in fails
+    assert set(re.findall(r"--name (\S+)", fails)) == {"restart-switch-halt"}
     assert "the pull's cancels are done" in fails
 
 
@@ -1350,7 +1350,7 @@ def test_the_restart_switch_drill_expects_the_halt_a_switched_off_restart_writes
     assert halt(switched(0, "on")) is None
     assert "with the count `0` and `null` as its reason" in steps
     # A renamed field prints null, so the read names the ones the record holds.
-    read = re.search(r"jq -r '\"([^']+)\"'", steps)
+    read = re.search(r"jq -r --arg i \"\$i\" '\"ithildin-execution-\\\(\$i\) ([^']+)\"'", steps)
     assert read
     fields = re.findall(r"\\\(\.([a-z_]+)\)", read.group(1))
     assert fields == ["started_at", "serving_at", "count", "halted"]
@@ -1422,12 +1422,35 @@ def test_the_restart_switch_drill_halts_the_run_only_once_no_decision_is_left() 
     [
         # A clear before the cancels are done lets trading resume over an order left open.
         ("Execution's case", "only once a pull's line has said that the cancels are done"),
-        ("Execution's case", "has passed, do not pull."),
         ("Execution's case", "do not make that pull"),
         ("Execution's case", "restart both instances before close+5"),
         ("Execution's case", "No `sending` entry."),
-        ("Execution's case", "or where close−17 has passed, kill nothing"),
-        # A run's halt and a pull the last case left would hide this one's.
+        ("Execution's case", "leave the switch pulled, tell the owner"),
+        # The owner's own cancel is the only one left once execution's were not done in time.
+        ("Execution's case", "The owner cancels step 2's order"),
+        ("Where no execution instance comes up", "The owner cancels the order close−20 sent"),
+        ("Where the order path's case fails", "the owner cancels each order still open"),
+        # A restart of the one serving instance leaves nothing to serve the kill switch.
+        ("Execution's case", "Where one is down, restart that one first."),
+        ("Execution's case", "leave the other serving until the close"),
+        # An open question about the run's halt ends in a pull.
+        ("Where the order path's case fails", "errors twice and the cap's page has not come"),
+        (
+            "Where a merge replaces the VM during the restart switch's drill",
+            "Where it is unclear when the old VM went, pull.",
+        ),
+        (
+            "Where a merge replaces the VM during the restart switch's drill",
+            "Clear it as the section whose step made it says.",
+        ),
+        (
+            "Where a merge replaces the VM during the restart switch's drill",
+            "Where step 2 has not run, pull nothing",
+        ),
+        ("Where the order path's case fails", "says when to pull again"),
+        # The down instance's morning start reads `0 null` too, so only its time tells them apart.
+        ("Execution's case", "shows a start newer than the time the command printed"),
+        # A pull an earlier case left has its own cause, which this case would run over.
         ("The order path's case", "the kill switch is not pulled"),
         ("Where a merge replaces the VM during the restart switch's drill", "Turn it back on"),
         ("Before the restart switch's drill", "a passing record of the `named-pulls` drill"),
@@ -1445,7 +1468,36 @@ def test_the_restart_switch_drill_leaves_time_to_pull_twice_before_the_cutoff() 
 
     by = re.search(r"Pull the kill switch at once, by close−(\d+)", _case("Execution's case"))
     assert by
-    assert timedelta(minutes=int(by.group(1)) - CANCEL_CUTOFF) >= 2 * CANCEL_LIMIT
+    steps, latest = _case("Execution's case"), int(by.group(1))
+    assert timedelta(minutes=latest - CANCEL_CUTOFF) >= 2 * CANCEL_LIMIT
+    assert f"Where close−{latest} has passed, do not pull." in steps
+    # The kill comes after close−20's decision and early enough to see both starts and pull.
+    kill = re.search(r"or where close−(\d+) has passed, kill nothing", steps)
+    assert kill and 20 > int(kill.group(1)) >= latest + 2
+    assert f"From close−{CANCEL_CUTOFF} on it always" in _case("Where the order path's case fails")
+
+
+@pytest.mark.parametrize(
+    ("case", "name"),
+    [
+        ("Where no execution instance comes up", "restart-switch-down"),
+        ("Where the order path's case fails", "restart-switch-halt"),
+    ],
+)
+def test_the_restart_switch_drill_clears_a_failures_pull_on_a_reason_and_its_cancels(
+    case: str, name: str
+) -> None:
+    # The two conditions stand in the entry itself, which the owner reads in the kill switch.
+    steps = _case(case)
+    pull = re.search(rf"switch pull --account paper1 --name {name} --reason \"([^\"]+)\"", steps)
+    assert pull and "ends once the owner has read why and its cancels are done" in pull.group(1)
+    assert f"switch clear --account paper1 --name {name} --reason" in steps
+    assert "clears the pull once two things hold" in steps and "cancels are done" in steps
+
+
+def test_the_restart_switch_drill_ends_with_every_switch_on() -> None:
+    last = _case("Record the restart switch's drill and clear its hold")
+    assert last.index("`restart switches all on (9)`") < last.index("ithildin drill record")
 
 
 def test_the_restart_switch_drill_finds_the_order_in_the_sends_own_outcome() -> None:
@@ -1497,9 +1549,10 @@ def test_the_restart_switch_drill_reads_the_watchdogs_own_words(
     runner = Runner({("systemctl", "is-active"): (0, "")})
     host.watchdog(tmp_path, STALE_AFTER, runner=runner, clock=lambda: next(times), ticks=2)
     before = _case("Before the restart switch's drill")
-    asked = re.search(r"--filter-pattern '\"([^\"]+)\"'", before)
+    # One pattern finds a kill and the other a start, so an empty answer means a missing log.
+    asked = re.search(r"--filter-pattern '\?\"([^\"]+)\" \?\"([^\"]+)\"'", before)
     said = capsys.readouterr()
-    assert asked and asked.group(1) in said.out + said.err
+    assert asked and all(words in said.out + said.err for words in asked.groups())
     assert f"no heartbeat for {STALE_AFTER} seconds" in before
 
 
