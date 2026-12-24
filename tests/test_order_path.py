@@ -251,7 +251,9 @@ def test_2_the_calls_of_one_send_are_the_ones_the_steps_name() -> None:
         for name in ("result.json", f"{file}.json")
     ]
     assert names == [
-        # The settle's view, and its look for a blob of the loss stop no entry names.
+        # The settle's view, which looks for checkpoints first, since no view has read to the
+        # newest entry yet, and its look for a blob of the loss stop no entry names.
+        ("list", "checkpoints"),
         ("list", ACCOUNT),
         *(("get", f"{n:012d}.json") for n in (1, 2, 3)),
         ("head", "stop.json"),
@@ -282,7 +284,7 @@ def test_2_the_calls_of_one_send_are_the_ones_the_steps_name() -> None:
         # The release.
         ("replace", f"{ACCOUNT}.json"),
     ]
-    assert CALLS == len(names) and CREATES == [11, 26, 27, CALLS - 1]
+    assert CALLS == len(names) and CREATES == [12, 27, 28, CALLS - 1]
 
 
 @pytest.mark.parametrize("after", [False, True], ids=["before", "after"])

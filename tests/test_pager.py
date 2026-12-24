@@ -354,6 +354,8 @@ STEPPED = {
     "execution.taken-over",
     "loop.halt-dropped",
     "loop.holding",
+    "monitoring.checkpoint-wrong",
+    "monitoring.journal-moved",
     "monitoring.switch-late",
     "monitoring.switch-unread",
     "supervisor.cancel-unsettled",
@@ -451,6 +453,7 @@ def test_a_step_names_the_fixed_entry_a_reason_s3_may_not_have_stored_asks_to_pu
     # `ithildin halt explain` cannot print them, and the step carries the entry itself.
     from ithildinruntime.execution.alarms import HELD, NOTHING_SENT, PROCESS_ENDING, PROCESS_ENDS
     from ithildinruntime.execution.holds import LOST_ENTRY
+    from ithildinruntime.monitoring.alarms import JOURNAL_MOVED
     from ithildinruntime.runtime.execution_worker import LOSS_ENTRY
     from ithildinruntime.runtime.loop.alarms import HALT_DROPPED, HOLDING
     from ithildinruntime.runtime.supervisor.alarms import HOLD_UNFINISHED
@@ -460,6 +463,8 @@ def test_a_step_names_the_fixed_entry_a_reason_s3_may_not_have_stored_asks_to_pu
         LOST_ENTRY: (HELD, NOTHING_SENT),
         LOSS_ENTRY: (PROCESS_ENDING, PROCESS_ENDS, HOLDING),
         HOLD_ENTRY: (HOLD_UNFINISHED,),
+        # Its reason is stored. The name is written out, because the runbook's row gives it too.
+        "journal-moved": (JOURNAL_MOVED,),
     }
     for entry, kinds in named.items():
         for kind in kinds:

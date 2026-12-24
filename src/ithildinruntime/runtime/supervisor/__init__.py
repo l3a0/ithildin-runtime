@@ -67,6 +67,13 @@ One start runs in this order.
    first looks for one naming its run, and stores the run's halt from it and
    ends with 3, and halts the run where those halts cannot be read. The stop
    reads them again, and stores no stop and ends with 1 where it cannot.
+   Once the stop is stored, and outside a backtest, it stores each checkpoint of
+   the journal that `CHECKPOINT` entries fill and that is not there, as
+   `Journal.write_checkpoints` says, so one missed on another day is made up.
+   No worker waits for it then. The host takes the session as over once this
+   process exits, so its restart cap still counts until the write ends. A fault
+   while it writes leaves the stop and the exit as they were, and one line of
+   standard error names it.
 9. A result still missing `STALL_AFTER_CLOSE` past the close, a blob a stored
    halt names that is still not stored or a result that cannot be read that
    long past the close, an outcome match
@@ -738,7 +745,10 @@ class Supervisor:
                 owed = marks.waits(stored)
                 ready = not owed
             if ready:
-                return self._stop(plan, stages, decisions)
+                ended = self._stop(plan, stages, decisions)
+                if self._trading and ended.code == EXIT_STOPPED:
+                    self._write_checkpoints(journal)
+                return ended
             # Each counts from its own time: a missing result from the close, and a ping-only
             # entry monitoring has not recorded from that entry.
             stalled = close is not None and now >= close + STALL_AFTER_CLOSE
@@ -1308,6 +1318,25 @@ class Supervisor:
         )
         self._storage.keep(run_stop_key(self._deployment, plan.run), encode(record))
         return Outcome(EXIT_STOPPED, f"{plan.run} stopped cleanly")
+
+    def _write_checkpoints(self, journal: Journal) -> None:
+        """Store the checkpoints the journal's entries fill, once the run's stop is stored.
+
+        Any error is dropped, because the stop stands and no worker waits for this.
+        The next stop makes up what this one missed, and the daily report pages
+        once too many entries sit in no good checkpoint.
+        """
+        try:
+            made = journal.write_checkpoints()
+        except Exception as error:
+            print(
+                f"ithildin-supervisor: the journal's checkpoints were not all written: "
+                f"{_said(error)}",
+                file=sys.stderr,
+            )
+            return
+        if made:
+            self._say(f"stored the journal's checkpoints at entries {', '.join(map(str, made))}")
 
 
 def _close(plan: Plan, sessions: SessionTable) -> datetime | None:

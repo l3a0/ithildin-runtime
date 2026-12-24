@@ -29,11 +29,12 @@ comes from the journal alone` says how this module reads it. In short:
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import NamedTuple
 
-from ithildinruntime.core import SUITE, Halt, exact_product, exact_total
+from ithildinruntime.core import SUITE, Halt, JournalEntry, exact_product, exact_total
 
 from .book import View, after
 from .chain import Journal
@@ -81,8 +82,14 @@ class Position:
         return max(figures)
 
 
-def positions(journal: Journal) -> tuple[Position, ...]:
+def positions(
+    journal: Journal, entries: Iterable[tuple[JournalEntry, str]] | None = None
+) -> tuple[Position, ...]:
     """Every position the journal holds, in the order they opened, or a halt.
+
+    `entries` is one read of it from the first entry that halts as
+    `Journal.read_hashed` does, for a caller that shares the read, and a read of
+    its own otherwise.
 
     It reads the journal's entries, checked as `Journal.read` checks them, and
     the release test's answers the newest view holds. It halts where the fold
@@ -100,8 +107,8 @@ def positions(journal: Journal) -> tuple[Position, ...]:
     figures: dict[str, Decimal] = {}
     held: dict[str, Position] = {}
     found: list[Position] = []
-    for entry in journal.read():
-        view = after(view, entry).keep(entry.hash())
+    for entry, digest in journal.read_hashed() if entries is None else entries:
+        view = after(view, entry).keep(digest)
         record = record_of(entry)
         if isinstance(record, VerdictEntry) and record.verdict.approved:
             # An approval always names a strategy, so it always carries a finite worst loss.

@@ -2666,8 +2666,9 @@ def calls_of(world: RecoverWorld) -> int:
 
 
 # A process that has just started, which reads its journal and its simulator's log whole.
-CALLS = 48  # 42 with the list of the halts folder, then the lookup: its find and put, a view,
-# its `read` and a view, then the settings: their find and put, with the caps read once for both
+CALLS = 49  # 43 with the lists of the halts folder and of the checkpoints, then the lookup:
+# its find and put, a view, its `read` and a view, then the settings: their find and put, with the
+# caps read once for both
 
 
 def test_7_the_calls_of_one_recover_are_counted() -> None:
@@ -3233,9 +3234,9 @@ def unfound_calls(world: RecoverWorld) -> int:
     return len(world.store.calls)
 
 
-# A process that has just started: 37 calls with the list of the halts folder, then the lookup's
-# find and put, a view, its `read`, a view, and the `cancel_answer`.
-UNFOUND_CALLS = 43
+# A process that has just started: 38 calls with the lists of the halts folder and of the
+# checkpoints, then the lookup's find and put, a view, its `read`, a view, and the `cancel_answer`.
+UNFOUND_CALLS = 44
 
 
 def test_7_the_calls_of_a_cancels_lookup_that_halts_are_counted() -> None:

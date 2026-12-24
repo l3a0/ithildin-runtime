@@ -406,7 +406,7 @@ This form has four prices.
 1. Each call costs one read for the next number, and one more for each close it asks for, since it lets the log go to read one. On S3 a key that is not there reads as missing only to a role whose grant to list the bucket carries no prefix condition, since a read of one object carries no prefix, as `infra/test/bootstrap/roles.tf` says of the test role. To any other role it reads as access denied, and every call fails. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds each role's grant.
 2. Two instances halt on the clock where theirs differ by more than the time between their calls. One VM has one clock. Two VMs inside [the clock's bound](03-context-and-scope.md#what-halts-on-a-reading) can differ by up to twice it, so twice the bound has to stay below that time.
 3. Nothing here keeps two processes from acting at once. The account's lease does, which `execution/lease.py` holds.
-4. A process that starts reads the whole log, and reports nothing to the receive loop while it does. [How a log is read from its start](#how-a-log-is-read-from-its-start) says how. Two orders a decision leave three blobs, as `tests/test_simulated_log.py` counts over 100 decisions, so the 1,461 decisions of acceptance test 1 leave at most 4,384. The journal is read the same way and has more entries.
+4. A process that starts reads the whole log, and reports nothing to the receive loop while it does. [How a log is read from its start](#how-a-log-is-read-from-its-start) says how. Two orders a decision leave three blobs, as `tests/test_simulated_log.py` counts over 100 decisions, so the 1,461 decisions of acceptance test 1 leave at most 4,384. The journal has more entries, and a start takes the older ones from checkpoints.
 
 #### Account controls
 
@@ -664,11 +664,58 @@ A blob cannot hold its own hash, so `JournalEntry.hash()` computes it as the SHA
 2. That each key's number equals the `seq` inside it.
 3. That it knows the entry's `format`.
 
-Beside those three, the reader halts on a `prev_hash` that is not the hash of the entry before it and on a gap in the numbers, as [Rule 8](../design.md#rule-8-the-journal-is-the-one-numbered-log) says, on a key listed at or below the entry last read, and on any key under the journal's prefix that is not an entry's. A number a listing left out is a gap where its own key holds nothing, because a folder listed beside a writer can miss an entry. It skips `journal/<account>/checkpoints/`, where the checkpoints design.md proposes for [#842](https://github.com/l3a0/ithildin-runtime/issues/842) will sit.
+Beside those three, the reader halts on a `prev_hash` that is not the hash of the entry before it and on a gap in the numbers, as [Rule 8](../design.md#rule-8-the-journal-is-the-one-numbered-log) says, on a key listed at or below the entry last read, and on any key under the journal's prefix that is not an entry's. A number a listing left out is a gap where its own key holds nothing, because a folder listed beside a writer can miss an entry. It skips `journal/<account>/checkpoints/`, where the journal's checkpoints sit, because it reads each entry from its own key. [How a log is read from its start](#how-a-log-is-read-from-its-start) says what a start does with them.
 
 #### How a log is read from its start
 
-A process that starts holds nothing of the account's journal, so its first view reads every entry. After the run's stop, that read has 30 seconds, because nothing beats once the receive loop has ended, and the host's watchdog ends a process whose last beat is older than that. About four fifths of the time is spent waiting for S3's answer to each read. So `core.read_ahead` has 16 reads under way at once and hands the blobs over in order. The journal and the simulated account's log are both read this way.
+A process that starts holds nothing of the account's journal, so its first view has to take in every entry. After the run's stop, that read has 30 seconds, because nothing beats once the receive loop has ended, and the host's watchdog ends a process whose last beat is older than that. Two things keep it inside them. A start takes the older entries from checkpoints, and it reads the rest 16 at a time.
+
+##### What a start reads from the journal's checkpoints
+
+A checkpoint is one blob that holds the stored bytes of 500 entries in a row, one entry a line. The first holds entries 1 to 500, the next 501 to 1,000, and so on, each at a key named for its last entry. A start takes five steps.
+
+1. It lists the checkpoints past the last entry it has folded.
+2. It reads the next one, and checks each of its entries as it checks any entry, the link from the entry before the first included.
+3. It reads the checkpoint's last entry from its own key and compares the two hashes. Each entry's hash covers the one before it, so equal hashes mean the checkpoint holds the journal's own bytes throughout. Only then does it fold any of them.
+4. Where the checkpoint is missing, cannot be read, is in a format this release does not know, or fails a check, it reads that checkpoint's 500 entries from their own keys. Then it goes on with the next checkpoint.
+5. After the last checkpoint it lists the entries past it, and reads each from its own key.
+
+One case halts the start, and it shows in step 4. An entry's own key holds nothing, so the start looks at each checkpoint past that entry. Where one's last entry is gone from its own key too, and the checkpoint passes every check on its own entries, the journal once held those entries and lost them. The book may then lack a fill. A read S3 does not answer there stops the start until the next try, because going on without it could go on past a loss. A journal that lost nothing never gets there, since a checkpoint is stored only after every entry it holds.
+
+A start also goes on past lost entries once other entries have taken all their numbers. It cannot tell a right checkpoint from a wrong one that passes every check, so it takes the checkpoint as bad and reads the journal's own entries. A start on this release halts before it can write that entry, so in practice it takes a rollback to a release that skips checkpoints, or a command run from a checkout of one. The compare of the book with the broker halts the account where the lost entry moved a position, an open order or cash, and the daily report pages the loss.
+
+A start that a failed read cuts off keeps what it has folded, and goes on with the next checkpoint when it is tried again. Once a view has reached the newest entry, later views read on from there and ask for no checkpoint. Three reads never use one: `Journal.read`, `Journal.survey`, which the daily report makes, and a view at an earlier entry.
+
+The supervisor writes the checkpoints after it has stored the run's stop, on shadow, paper and live. It writes each whole run of 500 entries that has none, so one missed on another day is made up. It reads the entries from their own keys, and stores the blob only where a start's own check of it passes. The same entries always give the same bytes, so two supervisors cannot disagree. A fault while it writes leaves the stop and the exit as they were, and one line in the host's log. The host takes the session as over once the supervisor exits, so until the write ends, which on most days is one listing or one blob, a worker that restarts too often still counts against its restart cap. No checkpoint sits at entry 1, whose key a policy refuses every runtime role.
+
+##### How the daily report checks each checkpoint
+
+The daily report reads every entry from its own key once a session, and compares each checkpoint with what it read. Where one of its figures halts partway through the journal, or an entry is gone or fails a check, that read still goes on to the newest entry. Otherwise the first lost entry, which stays lost, would hide every later fault. It pages one of two faults. A lost or changed entry pages once, because it stays that way. A wrong checkpoint, which nobody can delete, pages at most twice, once while the journal reaches it and once while the journal ends before it, because a journal that comes to end before it may have lost its newest entries.
+
+**Table:** What the comparison finds, and what it means
+
+| What it finds | What it means |
+| --- | --- |
+| The checkpoint's own entries fail a reader's check | The checkpoint is wrong. No start uses it, and it says nothing about the journal |
+| An entry's own key holds nothing, or holds bytes that fail a reader's check | The journal lost or changed that entry. The book may lack a fill |
+| The checkpoint's own entries pass every check, and the journal holds another entry at one of its numbers, or none | The journal lost or changed an entry too. The supervisor stored that checkpoint only once it matched the journal, so the journal is what moved |
+| S3 did not answer the read of an entry or of the checkpoint | Neither. The next day's report compares again |
+
+The third row is how a lost newest entry shows once another entry sits at its number, because the journal then reads as whole. The comparison leaves out one check that a start makes, the link from the entry before the checkpoint's first. A checkpoint that fails on that link alone was right when the supervisor stored it, so it too shows that the journal moved. Numbers in a row that are gone or changed are one loss, and the page names the first of them the read can show. The price has three parts.
+
+1. A later loss right beside one already paged pages nothing, and neither does one a single entry past a changed entry, whose next entry no longer links to it.
+2. A loss is paged once more, under a later number, on a day S3 does not give the checkpoint that shows where it starts.
+3. Once a loss has been paged, a read S3 refuses past it may be named on no page, because a figure that halts on the loss does not reach it. That loss's page has already asked for a pull of the kill switch.
+
+A key in the journal's folder that is no entry's shows no loss, so the read goes on past it. It halts the report's figures that read past it, whose pages name it, and each start whose listing shows it. A start lists only what sorts past the last entry its checkpoints cover, a bad one included. The read ends at a gap of more than 500 numbers, because it asks for each missing entry by itself.
+
+The report also pages each session while more than 2,500 entries sit in no checkpoint that holds exactly them, except on a backtest, whose supervisor writes none. Entries whose checkpoint S3 did not give that day count too, because a start may read them one by one as well. So do the entries of a checkpoint whose own entries the journal has since lost or changed.
+
+The price is in two parts. Each entry is stored twice, about 28 MB a year at today's load, and a start from a checkpoint no longer notices an older entry that is gone or changed, other than a checkpoint's last, which waits for the daily report.
+
+##### How many reads are under way at once
+
+About four fifths of the time of reading entries one by one is spent waiting for S3's answer to each read. So `core.read_ahead` has 16 reads under way at once and hands the blobs over in order. The journal and the simulated account's log are both read this way. That log has no checkpoint, because it gains about 17 blobs a day.
 
 1. **The checks do not change.** Each blob is still read, and checked in its turn, so a log with two faults halts on the earlier one. A read that fails raises when its turn comes, and the next view goes on from the last entry checked.
 2. **A short read stays one at a time.** The first blob is read alone, and so are the rest where no more than 16 follow. So once the journal has been read, a view of the few entries added since starts no thread, and neither does a read of one entry.
@@ -678,7 +725,7 @@ On 2026-12-22 a read of shadow's 1,149 entries from a laptop took 65 seconds one
 
 The price is up to 16 threads while the log is read, and up to 63 reads past the last blob a reader takes. The threads are daemons, so a process that ends does not wait for them.
 
-The read still grows with the log. At about 5 ms an entry on the VM, which is an estimate, it reaches those 30 seconds again at about 5,800 entries. Nothing measures it or warns before then until [#393](https://github.com/l3a0/ithildin-runtime/issues/393) is built. [#842](https://github.com/l3a0/ithildin-runtime/issues/842)'s checkpoint removes the read of each entry, and has to be in place by then.
+What still grows with the journal is the fold of each entry into the view, which a checkpoint does not remove. [#843](https://github.com/l3a0/ithildin-runtime/issues/843) says how it is measured on the VM, and what date it sets. The daily report's own full read grows too, and [#393](https://github.com/l3a0/ithildin-runtime/issues/393) holds its limit.
 
 Every journal format ever written stays readable by every later release, because the book can always be replayed from the first entry, even when a rebuild starts from a snapshot of the folded journal, and each format has a committed fixture entry and a test that replays it.
 
@@ -833,7 +880,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | A send stage's claim, naming its process's writer, a token of the call that wrote it, and the runner that call ran in: its VM, boot, container, systemd invocation and restart count, all empty unless the process knew every one of them | `runs/<deployment>/<run>/<decision>/execution/send/claim.json` |
 | The halt an execution instance stored while it waited on another's claim on a send, which names each blob that process holds that S3 has not stored, such as a fired loss stop's, so the run's stop waits for each, as [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says. It is a decision result, written only where that instance's read of the day's loss halted while it held such a blob | `runs/<deployment>/<run>/<decision>/execution/send/wait-halt.json` |
 | A journal entry | `journal/<account>/<seq>.json`, with `seq` padded to twelve digits |
-| A journal checkpoint | `journal/<account>/checkpoints/<seq>.json`, with `seq` padded to twelve digits |
+| A journal checkpoint: the stored bytes of 500 journal entries in a row, one entry a line, ending with entry `<seq>`, which is a multiple of 500 | `journal/<account>/checkpoints/<seq>.json`, with `seq` padded to twelve digits |
 | A snapshot of the folded journal, derived | `accounts/<account>/books/<seq>.json`, with `seq` padded to twelve digits |
 | The simulated account, one blob for each call that changed it, written before the call returns | `sim/<account>/<call>.json`, with the call padded to twelve digits |
 | The plan's lease, holding the run's status | `leases/plans/<deployment>/<run>.json` |
@@ -849,6 +896,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | An owner's record confirming a broker's trade, under a prefix [#11](https://github.com/l3a0/ithildin-runtime/issues/11) names | [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds the key |
 | A load page's claim and its sent record, which outlive every run and release, one for each load parameter and level in the environment, such as `load/portfolios-8/` at the rewrite's planning level and `load/vm_group_deployments-2/` for a VM group's second deployment | `load/<parameter>-<level>/claim.json`, `load/<parameter>-<level>/sent.json` |
 | Monitoring's claim on a flag's page and its sent record, which outlive every run | `flags/<deployment>/<instrument>/<session>-<field>-<rule>/claim.json`, `.../sent.json` |
+| Monitoring's claim on the page of a wrong journal checkpoint, `checkpoint-<seq>`, of one the journal ends before, `checkpoint-<seq>-past-the-end`, or of an entry the journal lost or changed, `entry-<seq>`, and its sent record, which outlive every run, so each pages once | `flags/<deployment>/journal.<account>/<page>/claim.json`, `.../sent.json` |
 | Monitoring's claim on each other page of a run and its sent record | `runs/<deployment>/<run>/monitoring/pages/<page>/claim.json`, `.../sent.json` |
 | Monitoring's record of a ping-only entry of the plan, which the run's stop waits for | `runs/<deployment>/<run>/monitoring/pings/<decision>.json`, with the entry's time in the decision's form |
 | Monitoring's record of each ping it sent or withheld, and the supervisor's heartbeat | `heartbeats/<deployment>/monitoring/<UTC time>.json`, `heartbeats/<deployment>/supervisor/<UTC time>.json` |

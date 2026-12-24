@@ -1424,7 +1424,8 @@ def test_7_a_view_reads_one_more_blob_after_another_writers_one_more_entry() -> 
         _, at_end = writer.record(at_end, read(AT + n * DAY), AT)
     store.gets = store.lists = 0
     first = journal.view()
-    assert (store.gets, store.lists) == (2000, 1)
+    # The first view also lists the checkpoints, and no later one does.
+    assert (store.gets, store.lists) == (2000, 2)
     store.gets = store.lists = 0
     assert journal.view() is first
     assert (store.gets, store.lists) == (0, 1)
@@ -1516,13 +1517,16 @@ def test_7_two_readers_see_prefixes_while_a_third_thread_records(tmp_path: Path)
 class Torn(Memory):
     """A store whose listings miss entries, as a folder read beside a writer can.
 
-    `missed` holds the numbers each listing in turn leaves out, and a listing
-    past its end leaves out none.
+    `missed` holds the numbers each listing of the entries in turn leaves out,
+    and a listing past its end leaves out none. A start's listing of the
+    checkpoints misses nothing.
     """
 
     missed: list[tuple[int, ...]] = []
 
     def list(self, prefix: str, after: str | None) -> list[str]:
+        if prefix.endswith("/checkpoints/"):
+            return super().list(prefix, after)
         gone = [journal_entry_key(ACCOUNT, n) for n in (self.missed.pop(0) if self.missed else ())]
         return [key for key in super().list(prefix, after) if key not in gone]
 
@@ -1534,7 +1538,8 @@ def test_7_an_entry_a_listing_missed_is_read_by_its_own_key() -> None:
         store = Torn(made._store.blobs)
         store.missed = [missed]
         assert shown(Journal(store, ACCOUNT).view()) == good
-        assert (store.lists, store.gets) == (1, 7)
+        # One listing of the checkpoints and one of the entries.
+        assert (store.lists, store.gets) == (2, 7)
     # One missed at the end is read by the next view, which lists it.
     store.missed = [(7,)]
     journal = Journal(store, ACCOUNT)
