@@ -12,7 +12,7 @@ from concurrent.futures import CancelledError
 import pytest
 
 from ithildinruntime.core import AT_ONCE, read_ahead
-from tests.support.side_by_side import Meeting, reads_ended
+from tests.support.side_by_side import Meeting, readers, readers_left
 
 LONG = 20 * AT_ONCE
 
@@ -39,9 +39,23 @@ def _taken(take: Callable[[], bytes]) -> bytes | BaseException:
 
 
 @pytest.fixture(autouse=True)
-def no_thread_left() -> Iterator[None]:
-    yield
-    assert reads_ended()
+def before() -> Iterator[frozenset[threading.Thread]]:
+    """The readers alive before the test, which has to leave no other."""
+    found = readers()
+    yield found
+    assert readers_left(found) == []
+
+
+def test_only_a_reader_started_since_counts_as_left_and_it_is_named(
+    before: frozenset[threading.Thread],
+) -> None:
+    ahead = read_ahead(lambda _: b"", _keys(LONG))
+    next(ahead)
+    next(ahead)
+    assert readers_left(before, wait=0.05) == sorted(f"read-ahead-{n}" for n in range(AT_ONCE))
+    # As a reader another test left running is.
+    assert readers_left(readers()) == []
+    ahead.close()
 
 
 def test_each_blob_comes_in_its_keys_order_however_the_reads_end() -> None:
@@ -142,7 +156,9 @@ def test_a_slow_blob_bounds_what_is_asked_for_ahead_of_it() -> None:
     ahead.close()
 
 
-def test_closing_it_starts_no_further_read_and_waits_for_none() -> None:
+def test_closing_it_starts_no_further_read_and_waits_for_none(
+    before: frozenset[threading.Thread],
+) -> None:
     go, asked = threading.Event(), []
 
     def get(key: str) -> bytes:
@@ -161,7 +177,7 @@ def test_closing_it_starts_no_further_read_and_waits_for_none() -> None:
     ahead.close()
     assert time.monotonic() - started < 5
     go.set()
-    assert reads_ended()
+    assert readers_left(before) == []
     assert len(asked) == 1 + AT_ONCE
 
 
@@ -197,7 +213,9 @@ def test_whatever_a_read_raises_reaches_its_take(error: type[BaseException]) -> 
         assert isinstance(found, error) if key == "k0020" else found == b""
 
 
-def test_a_thread_that_cannot_start_raises_and_leaves_none(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_thread_that_cannot_start_raises_and_leaves_none(
+    monkeypatch: pytest.MonkeyPatch, before: frozenset[threading.Thread]
+) -> None:
     start, started = threading.Thread.start, []
 
     def sixth_refused(thread: threading.Thread) -> None:
@@ -212,7 +230,7 @@ def test_a_thread_that_cannot_start_raises_and_leaves_none(monkeypatch: pytest.M
     with pytest.raises(RuntimeError, match="can't start new thread"):
         next(ahead)
     assert len(started) == 5
-    assert reads_ended()
+    assert readers_left(before) == []
 
 
 ENDING = """

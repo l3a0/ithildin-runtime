@@ -1,4 +1,4 @@
-"""A meeting point for reads: one leaves only once as many as it asks for are under way."""
+"""What tests of reads side by side share: stores that hold or fail them, and a check they end."""
 
 from __future__ import annotations
 
@@ -8,21 +8,26 @@ from collections.abc import Mapping
 
 from ithildinruntime.core import BlobStore
 
-__all__ = ["Failing", "Holding", "Meeting", "MeetingStore", "reads_ended"]
+__all__ = ["Failing", "Holding", "Meeting", "MeetingStore", "readers", "readers_left"]
 
 
-def reads_ended() -> bool:
-    """Whether every thread of `core.read_ahead` ends within ten seconds.
+def readers() -> frozenset[threading.Thread]:
+    """Each thread of `core.read_ahead` alive now, whichever test started it."""
+    return frozenset(t for t in threading.enumerate() if t.name.startswith("read-ahead"))
 
-    A reader that closes waits for none, so one of them may still have a read to
-    note after it.
+
+def readers_left(before: frozenset[threading.Thread], wait: float = 10.0) -> list[str]:
+    """The names of the threads of `core.read_ahead` not in `before` that outlast `wait` seconds.
+
+    A test takes `before` from `readers` ahead of its own read, because a reader
+    an earlier test dropped partway can run on until Python's garbage collector
+    reaches it. A reader that closes waits for none of its threads, so one of
+    them may still have a read to note after it.
     """
-    end = time.monotonic() + 10
-    while any(t.name.startswith("read-ahead") for t in threading.enumerate()):
-        if time.monotonic() > end:
-            return False
+    end = time.monotonic() + wait
+    while (left := readers() - before) and time.monotonic() < end:
         time.sleep(0.005)
-    return True
+    return sorted(t.name for t in left)
 
 
 class Meeting:

@@ -26,7 +26,14 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import JOURNAL_FORMAT, Journal, View
 from tests.support.journals import ACCOUNT, Memory, add, opening, read
-from tests.support.side_by_side import Failing, Holding, Meeting, MeetingStore, reads_ended
+from tests.support.side_by_side import (
+    Failing,
+    Holding,
+    Meeting,
+    MeetingStore,
+    readers,
+    readers_left,
+)
 
 AT = datetime(2026, 12, 22, 15, 0, tzinfo=UTC)
 LONG = 6 * AT_ONCE
@@ -171,9 +178,10 @@ def test_a_store_that_fails_partway_raises_then_and_the_next_view_goes_on_from_t
 ) -> None:
     down = Failing(store, {key(FAULT): StoreUnavailable(key(FAULT), "503 SlowDown")})
     journal = Journal(down, ACCOUNT)
+    before = readers()
     with pytest.raises(StoreUnavailable, match=key(FAULT)):
         journal.view()
-    assert reads_ended()
+    assert readers_left(before) == []
     down.down = {}
     down.asked.clear()
     assert held(journal.view()) == held(Journal(store, ACCOUNT).view())
@@ -202,10 +210,11 @@ def test_entries_a_listing_left_out_are_found_by_their_own_keys(store: Memory) -
 def test_a_halt_stops_the_reads_behind_it(store: Memory) -> None:
     _not_canonical(store, 2)
     held = Holding(store, frozenset({key(1), key(2)}))
+    before = readers()
     with pytest.raises(Halt) as raised:
         Journal(held, ACCOUNT).view()
     held.go.set()
-    assert reads_ended()
+    assert readers_left(before) == []
     # Entry 1, the 16 under way at the halt, and one more its thread may have begun by then. The
     # halt is still held here, so nothing but the reader's own close can have stopped the rest.
     assert len(held.asked) <= 2 + AT_ONCE

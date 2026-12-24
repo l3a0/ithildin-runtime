@@ -745,6 +745,7 @@ def test_the_comparison_goes_on_past_a_lost_entry(store: Memory) -> None:
     found = Comparison(Journal(store, ACCOUNT))
     with pytest.raises(Halt, match="entry 7 is missing"):
         list(found.entries)
+    found.finish()
 
 
 def test_entries_past_a_lost_one_still_count_as_in_no_checkpoint() -> None:
