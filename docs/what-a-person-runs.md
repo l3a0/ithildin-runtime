@@ -3934,7 +3934,7 @@ The order close−20 sent rests until the close as usual, because the run's halt
 A VM replaced after step 1 takes the stopped unit with it, and the new VM starts a supervisor of its own and pages that the machine changed. What to do then depends on step 3's listing, because the halt sits in the bucket and outlives the VM.
 
 1. **It shows `halt.json`.** Go on with the next step. Step 5 needs no start, and a second stop would show nothing, because the run already holds its halt. Where a page of step 2 never came, leave the drill unrecorded and run it again in a later session. Clear the holds at the next session either way.
-2. **It shows no `halt.json`.** Pull the kill switch as [Where the restart cap's drill fails](#where-the-restart-caps-drill-fails) says, with one exception. Where the terminal's connection to the old VM ended within 3 minutes of the stop and no page about the cap came, the old VM went before its handler could finish. Then leave the drill unrecorded and start again from step 1 on the new VM, once `ithildin status` shows its supervisor's heartbeat less than a minute old and while the close is still ahead, or else in a later session. Where it is unclear when the old VM went, pull.
+2. **It shows no `halt.json`.** Pull the kill switch as [Where the restart cap's drill fails](#where-the-restart-caps-drill-fails) says, with one exception. Where the terminal's connection to the old VM ended within 3 minutes of the stop and no page about the cap came, the old VM went before its handler could finish. Then leave the drill unrecorded and start again from step 1 on the new VM, once `ithildin status` shows its supervisor's heartbeat less than a minute old and while the close is still ahead, or else in a later session. A connection a person closed, such as with `exit`, does not count. Where it is unclear when the old VM went, pull.
 
 [When a merge replaces the VM during a drill](#when-a-merge-replaces-the-vm-during-a-drill) says what every drill has in common.
 
@@ -3945,6 +3945,8 @@ A VM replaced after step 1 takes the stopped unit with it, and the new VM starts
    ```bash
    sudo systemctl stop ithildin-supervisor.service
    ```
+
+   Note the time, since step 3 allows 3 minutes from this stop, and keep the session open until step 5.
 
 2. **Expect three pages on the phone,** in no set order. The host's handler sends the first two, and the forwarder sends the third.
    1. The cap's page, titled `ithildin shadow: supervisor reached its restart cap, and trading halts`.
@@ -3959,7 +3961,7 @@ A VM replaced after step 1 takes the stopped unit with it, and the new VM starts
 
    A listing that prints an error shows neither that the halt is there nor that it is missing. Sign in again where the error names the login, and read once more.
 
-4. **Expect the tool to name the cap.** `uv run --locked --extra ithildin ithildin halt explain --account shadow1` prints the run's halt and, on the line after it, the supervisor's restart cap. Where it prints that its `restart cap record supervisor.json is not one this checkout reads`, update the checkout and run it again. The step holds only once the cap's line prints, so a record the handler wrote badly still fails it. The drill tries no clear, because a run's halt has no id for `ithildin halt clear` to take. `tests/test_ithildin.py` holds that a clear of an account's halt refuses while the run holds the record.
+4. **Expect the tool to name the cap.** `uv run --locked --extra ithildin ithildin halt explain --account shadow1` prints the run's halt and, on the line after it, the supervisor's restart cap. Where it prints that its `restart cap record supervisor.json is not one this checkout reads`, update the checkout and run it again. The step holds only once the cap's line prints, so a record the handler wrote badly still fails it. The update can wait until after step 5, because the handler never overwrites the record, so a later read shows the same one. The drill tries no clear, because a run's halt has no id for `ithildin halt clear` to take. `tests/test_ithildin.py` holds that a clear of an account's halt refuses while the run holds the record.
 5. **Start the supervisor again** on the VM, whatever steps 2 to 4 showed, since nothing watches the rest of the session until it runs.
 
    ```bash
@@ -3982,7 +3984,7 @@ Pull `shadow1`'s kill switch at once, as [Read a component that reached its rest
 uv run --locked --extra ithildin ithildin switch pull --account shadow1 --name restart-cap-drill --reason "restart cap drill: nothing showed the run's halt stored; ends once the owner has read why"
 ```
 
-Before close−10 the pull also cancels the order close−20 sent. From close−10 that order rests until the close, and the pull exits with code 4, which here asks for no second pull.
+Until the close the pull also cancels the order close−20 sent. From close−10 it exits with code 4, which here asks for no second pull.
 
 Then start the supervisor as step 5 says. Where the run holds no halt, the supervisor stores a clean stop after the close, so the next start holds no strategy and the kill switch alone stops `shadow1`. Where a later listing shows `halt.json`, the halt was stored after all, and the next start holds every strategy. After the close, and once the owner has read why the halt was not stored, or why nothing showed it, clear the pull, then read `ithildin status --account shadow1` for what else stands.
 
@@ -3994,11 +3996,11 @@ A halt the handler could not create is the fault this drill exists to catch.
 
 ##### Record the restart cap's drill and clear its hold
 
-Record with `--drill restart-cap --session <YYYY-MM-DD> --outcome held --push arrived` where steps 2 to 4 held. `--push` speaks for the cap's page. Record with `--outcome failed` in every other case, apart from the two that [Where a merge replaces the VM during the restart cap's drill](#where-a-merge-replaces-the-vm-during-the-restart-caps-drill) leaves unrecorded, with `--push arrived` where the cap's page came and `--push missing` where it did not. The note names each page that came and what step 3 listed, and names no boot id.
+Record with `--drill restart-cap --session <YYYY-MM-DD> --outcome held --push arrived` where steps 2 to 4 held. `--push` speaks for the cap's page. Record with `--outcome failed` in every other case, apart from the two that [Where a merge replaces the VM during the restart cap's drill](#where-a-merge-replaces-the-vm-during-the-restart-caps-drill) leaves unrecorded, with `--push arrived` where the cap's page came and `--push missing` where it did not. The note names each page that came and what step 3 listed, and names no boot id. Where step 4 alone failed, it also gives the line `halt explain` printed in place of the cap's.
 
 Where the run's halt was stored, the next session's start holds every strategy, since the drill's run stored no clean stop. That start pages soon after 09:00 New York time, under the row `The hold after a stop with no clean-shutdown record` in [Alarms on the order path](halts-and-drills.md#alarms-on-the-order-path), and the page is this drill's.
 
-Clear the holds once the next start has run. The order close−20 sent fills on shadow that evening, once marketlake's sweep stored the close, as [After the sweep, on shadow](architecture/06-runtime.md#after-the-sweep-on-shadow) says, and no hold clears before the outcome match has judged the order, as [Clearing a hold waits for the match](architecture/06-runtime.md#clearing-a-hold-waits-for-the-match) says. The evening step can leave the order working, as after a halt at its last try, or on a VM refreshed after the run's stop, where every try skips for want of a pin and pages nothing. Then clear after the next session's first decision, at 10:00 New York time, has stored its send result, since that decision's recover fills it. A clear tried sooner is refused and changes nothing, so run it again a few minutes later. Until the clear, the strategies send no new order.
+Clear the holds once the next start has run. Unless a pull cancelled it, the order close−20 sent fills on shadow that evening, once marketlake's sweep stored the close, as [After the sweep, on shadow](architecture/06-runtime.md#after-the-sweep-on-shadow) says, and no hold clears before the outcome match has judged the order, as [Clearing a hold waits for the match](architecture/06-runtime.md#clearing-a-hold-waits-for-the-match) says. The evening step can leave the order working, as after a halt at its last try, or on a VM refreshed after the run's stop, where every try skips for want of a pin and pages nothing. Then clear after the next session's first decision, at 10:00 New York time, has stored its send result, since that decision's recover fills it. A clear tried sooner is refused and changes nothing, so run it again a few minutes later. Until the clear, the strategies send no new order.
 
 List the holds with `uv run --locked --extra ithildin ithildin halt explain --account shadow1`, and clear each whose reason reads `<YYYY-MM-DD> ended uncleanly`, with the drill session's date, with [`ithildin halt clear --account <a> <haltid> --reason <why>`](#ithildin-halt-clear---account-a-haltid---reason-why). Any other halt it lists has a cause of its own, so follow that halt's page. The drill's own halt stands for its session and needs no clear.
 
