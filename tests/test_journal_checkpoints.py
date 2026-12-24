@@ -20,6 +20,7 @@ from ithildinruntime.core import (
     BlobMissing,
     Halt,
     JournalEntry,
+    OrderState,
     StoreUnavailable,
     decode,
     encode,
@@ -27,7 +28,17 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.core.keys import checkpoint_key
 from ithildinruntime.journal import CHECKPOINT, JOURNAL_FORMAT, Comparison, Journal, View, chain
-from tests.support.journals import ACCOUNT, AT, WRITER, Memory, add, read
+from tests.support.journals import (
+    ACCOUNT,
+    AT,
+    WRITER,
+    Memory,
+    add,
+    planned,
+    read,
+    route,
+    started,
+)
 from tests.support.long_journal import (
     WRONG,
     checkpoint_of,
@@ -98,6 +109,25 @@ def test_a_start_from_checkpoints_gives_the_view_of_every_entry(
     assert sorted(noted.asked) == sorted(ends + entries_of(ENDS[-1] + 1, LONG))
     # One listing of the checkpoints, and one of the entries.
     assert store.lists == 2
+
+
+def test_a_start_from_a_checkpoint_holds_a_day_order_given_up_as_lost() -> None:
+    order = planned(1, 4)
+    journal = started(order)
+    name = order.client_order_id
+    for record in route("Lost", order):
+        add(journal, record)
+    while (seq := add(journal, read())) < CHECKPOINT:
+        pass
+    assert seq == CHECKPOINT
+    entries = held(Journal(Memory(journal._store.blobs), ACCOUNT).view())
+    Journal(journal._store, ACCOUNT).write_checkpoints()
+    noted = Failing(journal._store, {})
+    view = Journal(noted, ACCOUNT).view()
+    # The one entry read by its own key is the checkpoint's last, so the `lost` came from it.
+    assert sorted(noted.asked) == sorted([checkpoint_key(ACCOUNT, CHECKPOINT), key(CHECKPOINT)])
+    assert held(view) == entries
+    assert view.orders[name].state is OrderState.LOST and view.live == {}
 
 
 class Listing(Memory):

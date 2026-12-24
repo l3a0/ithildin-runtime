@@ -77,22 +77,23 @@ that this process holds and the journal has not taken is stored first.
    `sending` less `OVERLAP`, and that answer is stored and named by a `read`
    entry before it is judged. A list that failed or did not come whole settles
    nothing. A whole list that omits a closing-auction order, asked for once its
-   session closed, journals it `lost`, and one that omits an order of any other
-   kind keeps it in doubt. One row that `copy_differs` finds no difference in is
-   looked up by the broker's id, and that answer is stored and named the same
-   way. A match journals the `ack`, unless a takeover named the order late
-   under an older lease, whose `ack` the fold refuses, so it halts. A match
-   whose copy shows the order rejected with nothing filled journals the `ack`
-   and then `rejected`, from the same answer's bytes and time, since the
-   broker took the order and then rejected it. One that shows it rejected with
-   a fill keeps it in doubt and halts, and so does a rejected copy whose row
-   shows a fill, or a state other than working, pending a cancel or rejected,
-   since a fill never shrinks, an end never changes and a state the adapter
-   does not map may hold a fill. Any other row, more than one, or a
-   lookup that disagrees is journaled as an `unmatched_order`, which pulls the
-   account's kill switch as `outside_pull` says, and halts. Each
-   outcome that leaves the order in doubt and that a later lookup may settle
-   raises `StillInDoubt`, which the send stage tries again on.
+   session closed, journals it `lost`. One that omits an order of any other
+   kind, or an order the journal shows a list held, keeps it in doubt. One row
+   that `copy_differs` finds no difference in is looked up by the broker's id,
+   and that answer is stored and named the same way. A match journals the
+   `ack`, unless a takeover named the order late under an older lease, whose
+   `ack` the fold refuses, so it halts. A match whose copy shows the order
+   rejected with nothing filled journals the `ack` and then `rejected`, from
+   the same answer's bytes and time, since the broker took the order and then
+   rejected it. One that shows it rejected with a fill keeps it in doubt and
+   halts, and so does a rejected copy whose row shows a fill, or a state other
+   than working, pending a cancel or rejected, since a fill never shrinks, an
+   end never changes and a state the adapter does not map may hold a fill. Any
+   other row, more than one, or a lookup that disagrees is journaled as an
+   `unmatched_order`, which pulls the account's kill switch as `outside_pull`
+   says, and halts. Each outcome that leaves the order in doubt and that a
+   later lookup may settle raises `StillInDoubt`, which the send stage tries
+   again on.
 
 **What a person reads holds none of a broker's text.** A reason, an alarm and a
 halt name the order, the step and an error's type or a store's code. Two things
@@ -169,6 +170,7 @@ from ithildinruntime.core import (
     Storage,
     StoreError,
     StrategyConfig,
+    TimeInForce,
     Verdict,
     account_halt_key,
     broker_clock_fault,
@@ -228,7 +230,6 @@ from ithildinruntime.journal import (
     View,
     kind_of,
     lost_from,
-    may_be_lost,
     record_of,
 )
 
@@ -1494,13 +1495,11 @@ class OrderPath:
         rows = tuple(found.rows)
         if found.answer is Outcome.NOT_FOUND and not rows:
             if not may_be_lost(order.intent):
-                # A day order a broker takes after its close may wait for the next open.
                 raise StillInDoubt(
                     f"the order {name} is in no row of the broker's whole order list, as "
-                    f"{ref.key}, and only a closing-auction order is given up as lost until a "
-                    "broker's contract test shows what a late order of another kind does"
+                    f"{ref.key}, and only a closing-auction order is given up as lost"
                 )
-            after = lost_from(name)
+            after = lost_from(order.intent)
             if asked < after:
                 raise StillInDoubt(
                     f"the order {name} is in no row of the broker's whole order list, as "
@@ -1510,7 +1509,20 @@ class OrderPath:
                 f"the broker's whole order list, asked for at {asked.isoformat()} once its time "
                 f"in force ran out, omits it, as {ref.key}"
             )
-            self._journaled(name, lambda v: LostEntry(name, seq, reason))
+
+            def given_up(now: View) -> LostEntry:
+                # Read on each view the entry is built on, since another instance can journal
+                # what shows the broker had the order after this list was asked for.
+                if (listed := now.listed_by(name)) is not None:
+                    raise StillInDoubt(
+                        f"the order {name} is in no row of the broker's whole order list, as "
+                        f"{ref.key}, and {listed}, so the broker had it and it stays in doubt. "
+                        "While the list omits it, the account stays halted and the owner rules on "
+                        "it"
+                    )
+                return LostEntry(name, seq, reason)
+
+            self._journaled(name, given_up)
             return (
                 OrderState.LOST,
                 f"the order {name} is lost: {reason}. Whether it was sent is unproved",
@@ -3586,14 +3598,30 @@ class OrderPath:
         return _fired(self._shared, reading, where, reason, self._report)
 
 
+def may_be_lost(intent: OrderIntent) -> bool:
+    """Whether settle gives up an order in doubt of this kind once a whole list omits it.
+
+    The journal's fold takes a `lost` of an order for the day too, and settle
+    writes none yet. An older release halts on one, so #211's second pull
+    request lifts this check once paper runs a release that reads it.
+    """
+    return intent.time_in_force is TimeInForce.CLS
+
+
 class StillInDoubt(Halt):
     """A lookup that leaves its order in doubt, which a later lookup may still settle.
 
-    `OrderPath.settle` raises it for the seven outcomes the send stage tries
-    again on: a list that failed, did not come whole or holds no row while the
-    order may still arrive, a lookup by the broker's id that failed or answered
-    without accepting the order, and a copy that shows the order rejected with a
-    fill. Every other halt of a lookup is a plain `Halt`.
+    `OrderPath.settle` raises it for the outcomes the send stage tries again on.
+
+    1. A list that failed or did not come whole.
+    2. A whole list that holds no row of the order, while settle does not give
+       the order up: it is for the day, it may still arrive, or
+       `View.listed_by` shows that a list held it before.
+    3. A lookup by the broker's id that failed or answered without accepting the
+       order.
+    4. A copy that shows the order rejected with a fill.
+
+    Every other halt of a lookup is a plain `Halt`.
     """
 
 

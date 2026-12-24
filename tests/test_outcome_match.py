@@ -78,6 +78,7 @@ from tests.support.journals import (
     Memory,
     add,
     expired,
+    lost,
     opening,
     planned,
     read,
@@ -547,6 +548,23 @@ def test_an_order_in_doubt_stays_pending_under_its_own_deadline(case: Case) -> N
     match.run()
     assert case.halts() == [] and case.raised == []
     assert match.through == DECIDED - 1
+
+
+def test_a_day_order_in_doubt_holds_its_decision_until_a_lost_ends_it(case: Case) -> None:
+    """The match passes the decision with no halt, so a person's clear of the run is not refused."""
+    order = planned(1, 5)
+    case.decide(order, ref=case.publish())
+    case.route("InDoubt", order)
+    asked = AT + timedelta(days=1)
+    case.at = asked
+    match = case.match()
+    match.run()
+    assert match.through == DECIDED - 1
+    seq = add(case.journal, read(asked), asked)
+    add(case.journal, lost(order.client_order_id, seq), asked)
+    match.run()
+    assert match.through == case.journal.head().seq
+    assert case.halts() == [] and case.raised == []
 
 
 # What matches

@@ -248,7 +248,7 @@ def test_1_each_kind_there_and_back(record: Record) -> None:
 
 
 def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
-    # The second is a closing-auction order, the one kind a whole list can give up as lost.
+    # The second is a closing-auction order, the one kind settle gives up as lost.
     on_close = {"type": OrderType.MARKET_ON_CLOSE, "time_in_force": TimeInForce.CLS}
     one, three, four = planned(1, 4), planned(3, 1), planned(4, 2, USO)
     two = dataclasses.replace(planned(2, -3, USO, OTHER), **on_close)

@@ -8,7 +8,7 @@ import threading
 import time
 import tracemalloc
 from collections.abc import Callable
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -27,6 +27,7 @@ from ithildinruntime.core import (
     TimeInForce,
     encode,
     journal_entry_key,
+    load_sessions,
 )
 from ithildinruntime.journal import (
     FIRST_PREV_HASH,
@@ -37,11 +38,13 @@ from ithildinruntime.journal import (
     NumberTaken,
     ReadEntry,
     Record,
+    RowCancelAnswerEntry,
     RowCancelEntry,
     SendingEntry,
     body_of,
     kind_of,
 )
+from ithildinruntime.journal import orders as order_moves
 from ithildinruntime.journal.book import after
 from ithildinruntime.journal.orders import DOUBTFUL, ENDED, MOVES, NOT_SENT, OPEN, Move
 from tests.support.journals import (
@@ -66,6 +69,7 @@ from tests.support.journals import (
     expired,
     fill,
     filled,
+    foreign,
     in_doubt,
     lost,
     opening,
@@ -76,6 +80,7 @@ from tests.support.journals import (
     route,
     shown,
     started,
+    unmatched_order,
     verdict,
 )
 
@@ -121,7 +126,7 @@ def accepts(journal: Journal, record: Record):
 def at(state: str, qty: object = 4, closing: bool | None = None) -> tuple[Journal, str]:
     """A journal holding one order brought to `state`, a closing-auction one where `closing`.
 
-    Only a closing-auction order can be given up as lost, so a `Lost` route takes one.
+    A `Lost` route takes one unless told otherwise, the kind settle gives up today.
     """
     order = planned(1, qty)
     if state == "Lost" if closing is None else closing:
@@ -1823,11 +1828,113 @@ def test_a_lost_names_a_list_asked_for_once_the_time_in_force_ran_out(
         )
 
 
-def test_a_day_order_is_never_given_up_as_lost() -> None:
-    """A broker may hold a day order that came after its close for the next session's open."""
-    journal, name = at("InDoubt")
-    seq = add(journal, read(AT + DAY))
-    refuses(journal, lost(name, seq), "which is no closing-auction order")
+def _doubted(decided: datetime, closing: bool = False) -> tuple[Journal, str]:
+    """A journal holding one order planned at `decided` and in doubt, for the day or `closing`."""
+    order = planned(1, 4, at=decided)
+    if closing:
+        order = dataclasses.replace(
+            order, type=OrderType.MARKET_ON_CLOSE, time_in_force=TimeInForce.CLS
+        )
+    journal = Journal(Memory(), ACCOUNT, WRITER)
+    for record in (opening(), read(decided), decision(order, at=decided), *route("InDoubt", order)):
+        add(journal, record)
+    return journal, order.client_order_id
+
+
+# Each session's decision and midnight in New York at the end of its day, both written by hand.
+MIDNIGHTS = {
+    "a Thursday": (datetime(2026, 10, 1, 19, 40), datetime(2026, 10, 2, 4)),
+    "a Friday": (datetime(2026, 10, 2, 19, 40), datetime(2026, 10, 3, 4)),
+    "the eve of Thanksgiving": (datetime(2026, 11, 25, 20, 40), datetime(2026, 11, 26, 5)),
+    "a half day": (datetime(2026, 11, 27, 17, 40), datetime(2026, 11, 28, 5)),
+    # The clocks go back on Sunday 2026-11-01 and forward on Sunday 2027-03-14.
+    "the Friday the clocks go back after": (
+        datetime(2026, 10, 30, 19, 40),
+        datetime(2026, 10, 31, 4),
+    ),
+    "the Friday the clocks go forward after": (
+        datetime(2027, 3, 12, 20, 40),
+        datetime(2027, 3, 13, 5),
+    ),
+}
+
+
+@pytest.mark.parametrize("day", MIDNIGHTS)
+def test_a_lost_of_a_day_order_names_a_list_asked_for_from_midnight_after_its_session(
+    day: str,
+) -> None:
+    decided, midnight = (one.replace(tzinfo=UTC) for one in MIDNIGHTS[day])
+    journal, name = _doubted(decided)
+    seq = add(journal, read(midnight - timedelta(seconds=1)))
+    refuses(journal, lost(name, seq), f"before {midnight.isoformat()[:19]}.+, when the order could")
+    journal, name = _doubted(decided)
+    seq = add(journal, read(midnight))
+    assert accepts(journal, lost(name, seq)).orders[name].state is OrderState.LOST
+
+
+def test_a_stored_lost_of_a_day_order_reads_the_same_once_the_calendar_drops_the_next_session(
+    monkeypatch,
+) -> None:
+    """An unplanned closure takes a session out of the table after the entry is journaled."""
+    journal, name = _doubted(AT)
+    seq = add(journal, read(datetime(2026, 10, 2, 4, tzinfo=UTC)))
+    before = accepts(journal, lost(name, seq))
+    table = load_sessions()
+    friday = (AT + DAY).date()
+    left = {day: session for day, session in table.sessions.items() if day != friday}
+    assert len(left) == len(table.sessions) - 1
+    fewer = dataclasses.replace(table, sessions=left)
+    monkeypatch.setattr(order_moves, "load_sessions", lambda: fewer)
+    assert shown(Journal(journal._store, ACCOUNT).view()) == shown(before)
+
+
+def test_no_rule_gives_up_an_order_of_a_kind_the_platform_does_not_send() -> None:
+    order = dataclasses.replace(planned(1, 4), time_in_force="gtc")  # type: ignore[arg-type]
+    with pytest.raises(Halt, match="no rule says when an order that stands for 'gtc' is given up"):
+        order_moves.lost_from(order)
+
+
+@pytest.mark.parametrize("closing", [True, False], ids=["closing-auction", "for the day"])
+def test_a_lost_never_names_an_order_a_row_cancel_names(closing: bool) -> None:
+    """A list returned a row of the order, so the broker had it, whatever a later list omits."""
+    journal, name = _doubted(AT, closing)
+    row = add(journal, RowCancelEntry("x1", name, 2, 1, 2))
+    # An answer that settles the cancel changes nothing, since the broker still had the order, and
+    # neither does a later entry of the order or a cancel of another row of it.
+    add(journal, RowCancelAnswerEntry(row, "settled", "cancelled", b"{}", False, AT))
+    add(journal, RowCancelEntry("x2", name, 2, 1, 2))
+    add(journal, in_doubt(name, b"late"))
+    seq = add(journal, read(LATE))
+    refuses(
+        journal,
+        lost(name, seq),
+        f"gives up on {name}, and entry {row} cancels a row of it that the broker listed",
+    )
+
+
+@pytest.mark.parametrize("closing", [True, False], ids=["closing-auction", "for the day"])
+def test_a_lost_never_names_an_order_an_unmatched_row_names(closing: bool) -> None:
+    """The broker's row carries the order's own id, so it had the order, though the row differs."""
+    journal, name = _doubted(AT, closing)
+    row = add(journal, unmatched_order(foreign(client_order_id=name)))
+    # A clear that releases the entry changes nothing, since the broker still had the order.
+    assert journal.view().releasing({row: None}).listed_by(name) == journal.view().listed_by(name)
+    seq = add(journal, read(LATE))
+    refuses(
+        journal,
+        lost(name, seq),
+        f"gives up on {name}, and entry {row} keeps a row of the broker's that names it, so the "
+        "broker had it",
+    )
+
+
+def test_a_row_of_another_order_leaves_an_order_free_to_be_given_up() -> None:
+    journal, name = _doubted(AT)
+    add(journal, RowCancelEntry("x1", None, 2, 1, 2))
+    for broker, other in (("x2", None), ("x3", planned(2, 4).client_order_id)):
+        add(journal, unmatched_order(foreign(broker, client_order_id=other)))
+    seq = add(journal, read(LATE))
+    assert accepts(journal, lost(name, seq)).orders[name].state is OrderState.LOST
 
 
 def test_a_lost_names_a_read_before_it() -> None:
