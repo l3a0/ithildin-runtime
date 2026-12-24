@@ -59,6 +59,7 @@ __all__ = [
     "heartbeat_key",
     "heartbeats_prefix",
     "journal_entry_key",
+    "journal_page_claim_key",
     "kill_switch_key",
     "load_claim_key",
     "load_prefix",
@@ -725,6 +726,16 @@ def flag_claim_key(deployment: str, instrument: str, flag: str) -> str:
 
 def flag_sent_key(deployment: str, instrument: str, flag: str) -> str:
     return f"{_flag_folder(deployment, instrument, flag)}/sent.json"
+
+
+def journal_page_claim_key(deployment: str, account: str, page: str) -> str:
+    """Monitoring's claim on a page about an account's journal that must page once for good.
+
+    It sits among the flags' claims, which outlive every run, in a folder no
+    instrument's name takes, since `journal.` starts it and an instrument is a ticker.
+    """
+    folder = f"journal.{_name(account, 'account')}"
+    return f"{flags_prefix(deployment)}{folder}/{_name(page, 'page')}/claim.json"
 
 
 def heartbeats_prefix(deployment: str, writer: str) -> str:

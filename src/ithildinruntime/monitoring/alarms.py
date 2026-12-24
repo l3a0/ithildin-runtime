@@ -3,28 +3,36 @@
 `core.alarms` says what a `Kind` carries. Each names the opening words of its
 row in `docs/halts-and-drills.md`, which `tests/test_alarms.py` checks. A flag,
 the clock and a cut target name the rows their own sections already held, the
-kill switch's three are under `### Alarms on the order path`, and the rest are
-under `### Alarms of monitoring`.
+kill switch's three are under `### Alarms on the order path`, the three on the
+journal's checkpoints are under `### Alarms on storage and backups`, and the
+rest name their section in the code below.
 
-Only two of the kill switch's carry a fixed step, since a person at the phone may
+Two of the kill switch's carry a fixed step, since a person at the phone may
 need to cancel at the broker's site at once. The third says its cancels are
-done, so no cancel waits on a person. A claim stores no step, so
-`STEPS` gives it back by the alarm's cause when a claim is pushed again.
+done, so no cancel waits on a person. The two faults a checkpoint can show share
+one row and ask for different things, so each carries a step that says which it
+is. A claim stores no step, so `STEPS` gives it back by the alarm's cause when a
+claim is pushed again.
 """
 
 from __future__ import annotations
 
 from ithildinruntime.core import EXPLAIN, STATUS, Clears, Kind
 from ithildinruntime.core.broker_step import CONSOLE_STEP, ON_SHADOW
+from ithildinruntime.core.switch import pull_step
 
 __all__ = [
     "BELOW_LOW_FLAG",
+    "CHECKPOINTS_BEHIND",
+    "CHECKPOINT_WRONG",
     "CLAIM_UNREAD",
     "CLOCK_FAULT",
     "CLOCK_NEAR",
     "CUT_TARGET",
     "HALT_STORED",
     "JOB_UNREAD",
+    "JOURNAL_MOVED",
+    "JOURNAL_MOVED_ENTRY",
     "LOAD_NEAR",
     "LOAD_PLANNING",
     "MATCH_LATE",
@@ -51,6 +59,7 @@ _OPERATIONS = "Alarms on operations"
 _SAMPLES = "Alarms on strategy samples"
 _FILLS = "Alarms on a fill and a quote"
 _ORDERS = "Alarms on the order path"
+_STORAGE = "Alarms on storage and backups"
 
 HALT_STORED = Kind(
     "monitoring.halt",
@@ -108,6 +117,41 @@ MATCH_LATE = Kind(
     "A retiring check, an outcome match, or the check of orders back to their causes has stopped",
 )
 JOB_UNREAD = Kind("monitoring.job-unread", _MONITORING, "Monitoring cannot tell whether a job ran")
+_CHECKPOINT_ROW = "A checkpoint of the journal does not match the journal's own entry at its number"
+# A start reads a wrong checkpoint's entries from their own keys, so nothing waits on this one.
+# An entry the journal lost beside it pages on its own.
+CHECKPOINT_WRONG = Kind(
+    "monitoring.checkpoint-wrong",
+    _STORAGE,
+    _CHECKPOINT_ROW,
+    STATUS,
+    step=(
+        "The checkpoint's own bytes fail a reader's check, so no start uses it. Read this alarm's "
+        "reason, which says whether the journal ends before it, and find what wrote it"
+    ),
+)
+# The kill switch entry the page below has a person pull under, so clearing it ends this cause's
+# pull and no other.
+JOURNAL_MOVED_ENTRY = "journal-moved"
+# The daily report's full read is the one check that sees an older entry's loss, since a start folds
+# it from its checkpoint. No command puts an entry back, so the owner decides how the account goes
+# on.
+JOURNAL_MOVED = Kind(
+    "monitoring.journal-moved",
+    _STORAGE,
+    _CHECKPOINT_ROW,
+    STATUS,
+    Clears.OWNER,
+    "The journal lost or changed an entry, so the book may lack a fill: pull at once with "
+    f"{pull_step('<account>', JOURNAL_MOVED_ENTRY)} from a checkout of current main, and tell the "
+    "owner",
+)
+CHECKPOINTS_BEHIND = Kind(
+    "monitoring.checkpoints-behind",
+    _STORAGE,
+    "More than 2,500 entries of the journal sit in no good checkpoint",
+    STATUS,
+)
 # Nothing waits on the comparison's halt, so it needs no clear. Paper's promotion holds the
 # digest of a session that stopped with its comparison missing.
 REPLAY_HALT = Kind(
@@ -168,4 +212,8 @@ SWITCH_UNREAD = Kind(
 )
 
 # The fixed step of each kind monitoring raises that has one, by its cause.
-STEPS = {kind.cause: kind.step for kind in (SWITCH_LATE, SWITCH_UNREAD) if kind.step}
+STEPS = {
+    kind.cause: kind.step
+    for kind in (SWITCH_LATE, SWITCH_UNREAD, CHECKPOINT_WRONG, JOURNAL_MOVED)
+    if kind.step
+}

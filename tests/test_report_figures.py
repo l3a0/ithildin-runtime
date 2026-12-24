@@ -690,7 +690,7 @@ def test_a_closure_is_listed_again_after_a_report_whose_closed_results_were_miss
     Session(world, MON).stored().report()
     account.traded(TUE, -10, "150")
 
-    def broken(journal: Journal) -> tuple:
+    def broken(journal: Journal, entries: object) -> tuple:
         raise Halt("the positions could not be read")
 
     # Tuesday's report reads the journal through the closure, and its closed results go missing.
@@ -794,7 +794,7 @@ def test_each_figure_goes_missing_alone(world: World, monkeypatch: pytest.Monkey
     # A position whose opening order the view does not hold leaves the window missing alone.
     stray = Position(ACCOUNT, CHAN, 1, None, (Counted("no-such-order", 1, D(RISK)),))
     with monkeypatch.context() as patched:
-        patched.setattr(module, "positions", lambda journal: (stray,))
+        patched.setattr(module, "positions", lambda journal, entries: (stray,))
         report = Session(world, TUE).stored().report()
     assert missing(report) == {PAST_WINDOW: True}
     assert "no-such-order" in report.missing[0].why
@@ -884,7 +884,7 @@ def test_a_read_of_the_positions_the_store_does_not_answer_still_writes_the_repo
 
     Account.in_world(world)
 
-    def down(journal: Journal) -> tuple:
+    def down(journal: Journal, entries: object) -> tuple:
         raise StoreUnavailable(f"journal/{ACCOUNT}/000000000001.json", "503 SlowDown: try later")
 
     monkeypatch.setattr(module, "positions", down)

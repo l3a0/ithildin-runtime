@@ -421,8 +421,13 @@ def test_a_claim_pushed_again_keeps_the_kinds_step() -> None:
     scoped = SWITCH_LATE("the reason", scope="an-account")
     assert replace(claim, cause=scoped.cause).alarm() == scoped
     assert monitoring_alarms.STEPS == {
-        SWITCH_LATE.cause: SWITCH_LATE.step,
-        SWITCH_UNREAD.cause: SWITCH_UNREAD.step,
+        kind.cause: kind.step
+        for kind in (
+            SWITCH_LATE,
+            SWITCH_UNREAD,
+            monitoring_alarms.CHECKPOINT_WRONG,
+            monitoring_alarms.JOURNAL_MOVED,
+        )
     }
 
 

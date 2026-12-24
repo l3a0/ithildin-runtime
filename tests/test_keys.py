@@ -97,6 +97,10 @@ ROWS = [
     ),
     (core.journal_entry_key("paper1", 42), "journal/paper1/000000000042.json"),
     (core.checkpoint_key("paper1", 42), "journal/paper1/checkpoints/000000000042.json"),
+    (
+        core.journal_page_claim_key("paper", "paper1", "entry-42"),
+        "flags/paper/journal.paper1/entry-42/claim.json",
+    ),
     (core.book_snapshot_key("paper1", 42), "accounts/paper1/books/000000000042.json"),
     (core.sim_account_key("sim1", 3), "sim/sim1/000000000003.json"),
     (core.plan_lease_key("paper", RUN), "leases/plans/paper/2026-11-02.json"),
