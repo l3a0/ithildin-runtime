@@ -384,7 +384,7 @@ def test_explain_still_names_the_confirmation_of_a_fill_someone_cleared_first() 
     add(journal, ClearEntry(str(kept), None, "looked at", BY))
     _, out, _ = run(store, "halt", "explain", "--account", NAME, str(kept))
     assert out[-2].startswith("released: yes, by the clear at entry")
-    assert out[-1].startswith("a clear moves no book, so recover halts while the broker shows")
+    assert out[-1].startswith("a clear moves no book. Where recover then halts on a difference")
     assert f"`ithildin fill confirm --account {NAME} --entries {kept} " in out[-1]
 
 

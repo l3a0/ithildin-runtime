@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -22,12 +22,15 @@ from ithildinruntime.core import (
     Conflict,
     Halt,
     Mode,
+    OrderType,
     StoreUnavailable,
     SwitchEntry,
     SwitchPull,
+    TimeInForce,
     account_halt_key,
     body_bytes,
     clear_step,
+    journal_entry_key,
     kill_switch_key,
     off_switch_key,
     release_key,
@@ -158,10 +161,14 @@ def pulled(store: Memory, *names: str) -> None:
     put(store, SWITCH, body_bytes(NAME, {name: SwitchEntry((pull,)) for name in names}))
 
 
-WAIT = (
-    "before any clear of the kill switch, wait for the next decision, and read with "
-    f"`ithildin status --account {NAME}` that its recover holds no halt"
-)
+def waits(store: Memory, seq: int) -> str:
+    """The step between the holds and the kill switch, once entry `seq` is journaled."""
+    at = store.head(journal_entry_key(NAME, seq)).stored_at
+    return (
+        f"before any clear of the kill switch, see in `ithildin status --account {NAME}` that the "
+        f"recover of a decision later than {at:%Y-%m-%dT%H:%M:%SZ}, when entry {seq} was "
+        "journaled, holds no halt"
+    )
 
 
 def owes(seq: int) -> str:
@@ -199,10 +206,12 @@ def test_it_switches_the_strategy_off_stores_the_record_and_moves_the_book() -> 
         f"broker's own, by {WHO}"
     ) in out.splitlines()
     assert (
-        f"{DRILL} is off, by entry {off}. Switch it on last, once nothing else stops the account, "
-        f"with `ithildin strategy on --account {NAME} --strategy {DRILL} --reason <why>`"
+        f"{DRILL} is off, by entry {off}, for the reason 'bought by hand'. Switch it on last, once "
+        "nothing else stops the account and, where that reason is not this trade, once it has "
+        "ended too, with "
+        f"`ithildin strategy on --account {NAME} --strategy {DRILL} --reason <why>`"
     ) in out.splitlines()
-    assert steps(out) == [WAIT, owes(seq)]
+    assert steps(out) == [waits(store, max(outside(store))), owes(seq)]
     assert "again after the next decision" in out.splitlines()[-1]
 
 
@@ -382,14 +391,17 @@ def test_a_fill_a_fill_entrys_bounds_refuse_is_refused(made, said: str) -> None:
     refused(store, said, kept(journal, made))
 
 
-def test_a_fill_of_an_order_another_strategy_sent_is_refused() -> None:
+@pytest.mark.parametrize("by", ["the broker's id", "the client order id"])
+def test_a_fill_of_an_order_another_strategy_sent_is_refused(by: str) -> None:
     """The journal says whose it is, even where that strategy holds nothing any more."""
     order = planned(1, 4, GLD, CHAN)
     store, journal = world(order)
-    for made in route("Cancelled", order):
+    named = by == "the broker's id"
+    for made in route("Cancelled" if named else "Rejected", order):
         add(journal, made)
     assert Journal(store, NAME).view().holders(GLD) == ()
-    seq = kept(journal, fill("x::1", "b1", 1, "45", GLD))
+    late = fill("x::1", "b1" if named else "x-1", 1, "45", GLD)
+    seq = kept(journal, late if named else replace(late, client_order_id=order.client_order_id))
     said = f"a fill of the order {order.client_order_id}, which {CHAN} sent, so it is not {DRILL}'s"
     refused(store, said, seq)
 
@@ -469,6 +481,74 @@ def test_an_sts_that_does_not_answer_stops_the_run_before_it_writes() -> None:
         raise OSError("no answer")
 
     refused(store, "no answer", seq, code=ithildin.UNREACHABLE, caller=silent)
+
+
+def _sent(journal: Journal, state: str, strategy: str = CHAN) -> str:
+    """An order for 4 GLD at the closing auction, brought to `state` with no broker's id."""
+    order = closing(strategy)
+    for made in route(state, order):
+        add(journal, made)
+    return order.client_order_id
+
+
+def closing(strategy: str, at: datetime = AT):
+    return replace(
+        planned(1, 4, GLD, strategy, at),
+        type=OrderType.MARKET_ON_CLOSE,
+        time_in_force=TimeInForce.CLS,
+    )
+
+
+def test_a_fill_that_may_be_of_another_strategys_lost_order_is_refused() -> None:
+    """The broker's fill names no order of the platform's, so nothing says it is not this one's."""
+    store, journal = world(closing(CHAN))
+    order = _sent(journal, "Lost")
+    seq = kept(journal)
+    refused(store, f"entry {seq} may be a fill of the order {order}, which {CHAN} sent and", seq)
+
+
+def test_a_fill_journaled_before_another_strategys_order_was_sent_is_not_that_orders() -> None:
+    store, journal = world()
+    seq = kept(journal)
+    add(journal, ClearEntry(str(seq), None, "looked at", BY))
+    later = AT + timedelta(minutes=5)
+    order = closing(CHAN, later)
+    planned_at = add(journal, decision(order, at=later))
+    for made in route("Lost", order, decided=planned_at):
+        add(journal, made)
+    code, _, err = confirm(store, seq)
+    assert code == ithildin.DONE, err
+
+
+@pytest.mark.parametrize(
+    ("sender", "changes"),
+    [
+        (DRILL, {}),
+        (CHAN, {"qty": D(-1)}),
+        (CHAN, {"instrument": USO}),
+        (CHAN, {"at": AT + timedelta(days=1)}),
+    ],
+    ids=["its own", "other side", "other instrument", "other day"],
+)
+def test_a_fill_no_other_strategys_lost_order_can_have_made_is_taken(
+    sender: str, changes: dict
+) -> None:
+    store, journal = world(closing(sender))
+    _sent(journal, "Lost", sender)
+    seq = kept(journal, replace(BOUGHT, **changes))
+    code, _, err = confirm(store, seq)
+    assert code == ithildin.DONE, err
+
+
+def test_a_fill_of_an_order_a_brokers_id_names_is_no_other_orders() -> None:
+    """Another strategy's lost order says nothing of a fill whose own order the journal knows."""
+    lost, mine = closing(CHAN), planned(2, 4, GLD, DRILL)
+    store, journal = world(lost, mine)
+    for made in (*route("Lost", lost), *route("Expired unfilled", mine)):
+        add(journal, made)
+    seq = kept(journal, fill("x::1", "b1", 1, "45", GLD))
+    code, _, err = confirm(store, seq)
+    assert code == ithildin.DONE, err
 
 
 def test_a_fill_in_an_instrument_the_strategy_itself_holds_is_taken() -> None:
@@ -608,6 +688,102 @@ def test_a_store_that_refuses_the_login_says_so_and_leaves_the_strategy_off(at: 
     assert (after in err) is (at == "releases/")
 
 
+def test_a_store_that_does_not_answer_the_entry_says_the_strategy_was_switched_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, journal = world()
+    seq = kept(journal)
+    real = Journal.record
+
+    def silent(self: Journal, view, entry, now):
+        if isinstance(entry, OutsideFillEntry):
+            raise StoreUnavailable("k", "no answer")
+        return real(self, view, entry, now)
+
+    monkeypatch.setattr(Journal, "record", silent)
+    code, _, err = confirm(store, seq)
+    assert code == ithildin.UNREACHABLE and "may not have been journaled, after its record" in err
+    assert f"was stored and {DRILL} was switched off" in err
+
+
+def test_a_fill_of_the_same_trade_a_clear_released_is_still_listed() -> None:
+    """The clear moved no book, so the decision the list waits for would halt on that fill."""
+    store, journal = world()
+    first, second = kept(journal), kept(journal, fill("x::2", "x-1", 1, "45", GLD))
+    apart = kept(journal, fill("x::3", "x-3", 1, "45", GLD))
+    none = kept(journal, fill("x::4", "x-1", 0, "45", GLD))
+    for cleared in (second, apart, none):
+        add(journal, ClearEntry(str(cleared), None, "looked at", BY))
+    listed = steps(confirm(store, first)[1])
+    assert listed[0].startswith(
+        f"the fill at entry {second} of the same trade, which a clear released and no book holds: "
+        f"`ithildin fill confirm --account {NAME} --entries {second} "
+    )
+    # One of another trade may be settled for good, so nobody is sent back to it.
+    assert not any(f"fill at entry {n}" in step for step in listed for n in (apart, none))
+    assert confirm(store, second)[0] == ithildin.DONE
+    assert not any("which a clear released" in step for step in steps(confirm(store, first)[1]))
+
+
+def test_the_wait_counts_from_the_newest_confirmation_of_the_list() -> None:
+    store, journal = world()
+    first, second = kept(journal), kept(journal, fill("x::2", "x-2", 1, "45", GLD))
+    assert confirm(store, first)[0] == confirm(store, second)[0] == ithildin.DONE
+    assert waits(store, max(outside(store))) in steps(confirm(store, first, second)[1])
+
+
+def test_a_strategy_off_for_a_reason_of_its_own_is_not_to_be_switched_on_for_this_fill() -> None:
+    store, journal = world()
+    seq = kept(journal)
+    command = ("strategy", "off", "--account", NAME, "--strategy", DRILL)
+    assert run(store, *command, "--reason", "its alpha is broken")[0] == ithildin.DONE
+    out = confirm(store, seq)[1]
+    assert "for the reason 'its alpha is broken'. Switch it on last" in out
+    assert "where that reason is not this trade, once it has ended too" in out
+
+
+@pytest.mark.parametrize("at", ["journal", "off.json"])
+@pytest.mark.parametrize("record", [False, True], ids=["before the record", "after the record"])
+def test_a_read_that_ends_a_later_pass_says_what_the_run_left(
+    at: str, record: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store, journal = world()
+    seq = kept(journal)
+    name = "_view" if at == "journal" else "_standing_off"
+    real, off = getattr(fills, name), fills.strategy_off
+    dead = []
+
+    def read_once_more(*given):
+        if dead:
+            raise fills.Unreachable("no answer")
+        return real(*given)
+
+    def switches(*given) -> None:
+        off(*given)
+        if not record:
+            dead.append(1)
+
+    def taken(self: Journal, *given):
+        dead.append(1)
+        raise Conflict("k", "409 ConditionalRequestConflict")
+
+    monkeypatch.setattr(fills, name, read_once_more)
+    monkeypatch.setattr(fills, "strategy_off", switches)
+    if record:
+        real_record = Journal.record
+
+        def record_(self: Journal, view, entry, now):
+            if isinstance(entry, OutsideFillEntry):
+                return taken(self)
+            return real_record(self, view, entry, now)
+
+        monkeypatch.setattr(Journal, "record", record_)
+    code, _, err = confirm(store, seq)
+    assert code == ithildin.UNREACHABLE
+    assert f"no answer. This run moved no book. It switched {DRILL} off, which stays" in err
+    assert ("The owner's record" in err) is record
+
+
 def test_a_trade_in_two_fills_names_the_order_and_the_pulls_of_both() -> None:
     store, journal = world()
     first, second = kept(journal), kept(journal, fill("x::2", "x-2", 1, "45", GLD))
@@ -695,7 +871,7 @@ def test_a_switch_off_another_run_replaced_is_written_again(
     assert code == ithildin.DONE, err
     ((_, entry),) = outside(store).items()
     assert len(offs(store)) == 2 and entry.off == offs(store)[-1]
-    assert f"{DRILL} is off, by entry {entry.off}." in out
+    assert f"{DRILL} is off, by entry {entry.off}, for the reason 'bought by hand'." in out
 
 
 def test_a_confirmation_another_run_journaled_first_is_found_and_none_is_added() -> None:
@@ -759,7 +935,7 @@ def test_a_run_other_writers_always_beat_ends_in_a_rerun_and_says_what_it_left()
     code, _, err = confirm(store, seq)
     store.armed = False
     assert code == ithildin.UNREACHABLE and not outside(store)
-    assert "so no fill was confirmed. This run moved no book. The owner's record" in err
+    assert "because other writers came first. This run moved no book. The owner's record" in err
 
 
 @pytest.mark.parametrize(
@@ -772,6 +948,7 @@ def test_a_switch_off_that_failed_says_no_fill_was_confirmed(answer: str, code: 
     dies.named, dies.answer = "journal/", answer
     ended, _, err = confirm(store, seq)
     assert ended == code and not outside(store)
+    assert answer in err and f"{DRILL} is off and stays off" in err
     assert "No fill was confirmed and no book moved" in err
     assert confirm(store, seq)[0] == ithildin.DONE and len(outside(store)) == 1
 
@@ -886,17 +1063,15 @@ def test_it_lists_what_still_stops_the_account_in_the_order_to_clear_it() -> Non
     assert steps(out) == [
         f"the unmatched order at entry {mine} of the same trade, {done}: "
         f"`{clear} {mine} --reason <why>`",
-        f"the unmatched fill at entry {part} of the same trade, which this command confirms: "
-        + fill_step.format(part),
+        f"the unmatched fill at entry {part} of the same trade: " + fill_step.format(part),
         f"the halt {differs}: `{clear} {differs} --reason <why>`",
         *(f"the halt {name}, {judged}: `{clear} {name} --reason <why>`" for name in lost),
         f"the halt {other}: `{clear} {other} --reason <why>`",
         f"the halt {firing}: `{clear} {firing} --reason <why>`",
         f"the unmatched record at entry {record}: `{clear} {record} --reason <why>`",
         f"the unmatched order at entry {stray}, {done}: `{clear} {stray} --reason <why>`",
-        f"the unmatched fill at entry {late}, which this command confirms: "
-        + fill_step.format(late),
-        WAIT,
+        f"the unmatched fill at entry {late}: " + fill_step.format(late),
+        waits(store, max(outside(store))),
         *(
             f"the kill switch's entry {name}: {clear_step(NAME, name)}"
             for name in (
@@ -910,7 +1085,12 @@ def test_it_lists_what_still_stops_the_account_in_the_order_to_clear_it() -> Non
         *(owes(seq) for seq in (late, part)),
     ]
     assert f"what still stops {NAME}, to clear in this order" in out
-    assert "clear the kill switch only as docs/what-a-person-runs.md's" in out
+    assert f"why each entry of the kill switch does with `ithildin status --account {NAME}`" in out
+    assert "Clear one this trade did not cause only once its own cause has ended" in out
+    heading = "#### When an order or fill the platform did not send pulls the switch"
+    assert f"clear the kill switch only as docs/what-a-person-runs.md's `{heading}` says" in out
+    page = Path(__file__).parents[1] / "docs/what-a-person-runs.md"
+    assert f"\n{heading}\n" in page.read_text(encoding="utf-8")
     # A second run lists the same, since each still stands.
     assert steps(confirm(store, seq)[1]) == steps(out)
 
@@ -919,16 +1099,16 @@ def test_what_a_person_cleared_is_listed_no_more() -> None:
     store, journal = world()
     seq = kept(journal)
     differs = halt(store, BOOK_DIFFERS)
-    assert steps(confirm(store, seq)[1])[1:] == [WAIT, owes(seq)]
+    assert steps(confirm(store, seq)[1])[1:] == [waits(store, max(outside(store))), owes(seq)]
     command = ("halt", "clear", "--account", NAME, differs, "--reason", "the book took the fill")
     assert run(store, *command)[0] == ithildin.DONE
-    assert steps(confirm(store, seq)[1]) == [WAIT, owes(seq)]
+    assert steps(confirm(store, seq)[1]) == [waits(store, max(outside(store))), owes(seq)]
     # Once a person has pulled and cleared the fill's own name, execution owes none.
     name = f"outside-{seq}"
     pull = ("switch", "pull", "--account", NAME, "--name", name, "--reason", "r")
     run(store, *pull)
     assert steps(confirm(store, seq)[1]) == [
-        WAIT,
+        waits(store, max(outside(store))),
         f"the kill switch's entry {name}: {clear_step(NAME, name)}",
     ]
     clear = ("switch", "clear", "--account", NAME, "--name", name, "--reason", "r")
@@ -936,6 +1116,37 @@ def test_what_a_person_cleared_is_listed_no_more() -> None:
     code, out, _ = confirm(store, seq)
     assert steps(out) == []
     assert f"no hold and no entry of the kill switch still stops {NAME}" in out
+
+
+def test_a_hold_with_no_pull_left_asks_for_no_wait() -> None:
+    """The wait keeps the kill switch until the book agrees, and no entry of it stands here."""
+    store, journal = world()
+    seq = kept(journal)
+    halt(store, BOOK_DIFFERS)
+    for act in ("pull", "clear"):
+        run(store, "switch", act, "--account", NAME, "--name", f"outside-{seq}", "--reason", "r")
+    (step,) = steps(confirm(store, seq)[1])
+    assert "`ithildin halt clear " in step
+
+
+def test_a_run_that_switches_off_twice_names_the_record_it_stored() -> None:
+    racing = Meanwhile()
+    store, journal = world(store=racing)
+    seq = kept(journal)
+    other = Journal(store, NAME)
+
+    def twin_lands() -> None:
+        add(other, unmatched_fill(replace(BOUGHT, price=D(46))))
+
+    def someone_switches_on() -> None:
+        command = ("strategy", "on", "--account", NAME, "--strategy", DRILL, "--reason", "r")
+        assert run(store, *command)[0] == ithildin.DONE
+        racing.act, racing.named = twin_lands, OFF
+
+    racing.act, racing.named = someone_switches_on, "releases/"
+    code, _, err = confirm(store, seq)
+    assert code == ithildin.REFUSED and not outside(store) and len(offs(store)) == 2, err
+    assert f"It switched {DRILL} off, which stays. The owner's record" in err
 
 
 def test_a_fill_for_zero_shares_is_listed_with_its_clear() -> None:
@@ -983,7 +1194,7 @@ def test_a_switch_whose_entries_cannot_be_read_is_said_and_names_no_clear() -> N
     put(store, SWITCH, b'{"entries":3}')
     code, out, _ = confirm(store, seq)
     wait, step = steps(out)
-    assert (code, wait) == (ithildin.DONE, WAIT)
+    assert (code, wait) == (ithildin.DONE, waits(store, max(outside(store))))
     assert step.startswith("the kill switch, whose entries cannot be read (")
     assert "ithildin switch clear" not in step and "Tell the owner" in step
 

@@ -121,7 +121,7 @@ from ithildinruntime.journal import (
 )
 from ithildinruntime.journal.stop import Latched
 
-from .clears import _who, confirm_step
+from .clears import _who, confirm_step, moves_none
 from .release_check import Refused, is_run
 
 __all__ = ["halt_explain", "status"]
@@ -1476,10 +1476,7 @@ def _released(
     by = f", by the clear at entry {named[-1][0]}, by {_who(named[-1][1].by)}" if named else ""
     read.say(f"released: yes{by}")
     if fill:
-        read.say(
-            "a clear moves no book, so recover halts while the broker shows this fill. Bring it "
-            f"into a book with {confirm_step(account.name, firing)}"
-        )
+        read.say(moves_none(account.name, firing))
 
 
 # Small readers and words.

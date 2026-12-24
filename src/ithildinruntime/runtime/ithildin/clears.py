@@ -26,6 +26,7 @@ from ithildinruntime.core import (
     BlobStore,
     CapReached,
     CodecError,
+    Fill,
     Halt,
     KeyExists,
     ReleaseTest,
@@ -183,6 +184,11 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
             ) from None
         say(f"entry {ack.seq} journals the clear of {firing}, by {_who(by)}")
         _after(tools, account, journal, firing, say)
+        if any(
+            str(one.seq) == firing and isinstance(one.held, Fill) and one.held.qty != 0
+            for one in view.unmatched
+        ):
+            say(moves_none(account.name, firing))
         return
     raise Unreachable(f"other writers took the clear's number {_VIEWS} times in a row")
 
@@ -660,6 +666,14 @@ def _caller(tools: Tools) -> str:
         return tools.caller()
     except Exception as error:
         raise Unreachable(str(error) or type(error).__name__) from None
+
+
+def moves_none(account: str, number: str) -> str:
+    """What a clear of the unmatched fill at entry `number` leaves to do."""
+    return (
+        "a clear moves no book. Where recover then halts on a difference this fill explains, bring "
+        f"it into a book with {confirm_step(account, number)}"
+    )
 
 
 def confirm_step(account: str, number: str) -> str:

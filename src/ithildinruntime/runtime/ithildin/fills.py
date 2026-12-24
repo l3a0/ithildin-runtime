@@ -11,8 +11,9 @@ docs/what-a-person-runs.md's `### The commands` says when to run it.
 2. It refuses, before it writes anything, each fill the book cannot take.
    `journal.taken_in` holds the fold's own refusals, and `_refuse` adds the
    ones no fold can make: a second entry that carries the same fill id with
-   other content, an instrument the strategy does not trade, and one that
-   another strategy or a contract-suite run holds.
+   other content, another strategy's `Lost` order that the fill may be of,
+   an instrument the strategy does not trade, and one that another strategy or
+   a contract-suite run holds.
 3. It then switches the strategy off, stores the owner's record and journals
    the entry, in that order. So a crash between two of them leaves a strategy
    that is off, and a rerun finds what stands and does the rest. The record
@@ -28,6 +29,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
+from contextlib import contextmanager
 
 from ithildinruntime.core import (
     BOOK_DIFFERS,
@@ -41,8 +43,11 @@ from ithildinruntime.core import (
     Fill,
     Halt,
     KeyExists,
+    OrderRecord,
+    OrderState,
     StoreError,
     clear_step,
+    journal_entry_key,
     kill_switch_key,
     load_strategies,
     off_switch_key,
@@ -104,7 +109,8 @@ def fill_confirm(
     checked, stored, switched = False, False, False
     wrote = _wrote(account, strategy, None, switched)
     for _ in range(_VIEWS):
-        view = _view(journal)
+        with _leaving(wrote):
+            view = _view(journal)
         try:
             if held := _held(view, entries, strategy, source, say):
                 _left(tools, account, held, say)
@@ -112,7 +118,8 @@ def fill_confirm(
             _refuse(view, entries, strategy)
         except _Kept as error:
             raise Refused(f"{error}. {wrote}") from None
-        off = _standing_off(tools, account, strategy, view)
+        with _leaving(wrote):
+            off = _standing_off(tools, account, strategy, view)
         if not checked:
             # A stand-in for the switch-off's number, which no step before this one can know.
             _bounds(OutsideFillEntry(entries, strategy, source, off or 1, sha, reason, by))
@@ -151,10 +158,13 @@ def fill_confirm(
         except Halt as halt:
             raise Refused(f"the journal refuses the confirmation: {halt.reason}. {wrote}") from None
         except StoreError as error:
+            before = f"after its record {sha} was stored"
+            if switched:
+                before += f" and {strategy} was switched off"
             raise _store_said(
                 error,
-                f"the confirmation may not have been journaled, after its record {sha} was stored",
-                f"the confirmation was not journaled, after its record {sha} was stored",
+                f"the confirmation may not have been journaled, {before}",
+                f"the confirmation was not journaled, {before}",
             ) from None
         say(
             f"entry {ack.seq} brings the {_fills(entries)} into {strategy}'s book as "
@@ -163,9 +173,42 @@ def fill_confirm(
         _left(tools, account, (ack.seq,), say)
         return
     raise Unreachable(
-        f"other writers came first on each of {_VIEWS} tries, so no fill was confirmed. {wrote}. "
+        f"none of {_VIEWS} tries confirmed a fill, because other writers came first. {wrote}. "
         "Run the same command again"
     )
+
+
+def _lost_order(view: View, number: int, fill: Fill, strategy: str) -> OrderRecord | None:
+    """A `Lost` order of another strategy that may have made the fill entry `number` keeps.
+
+    `taken_in` finds a fill's order by the broker's id its `ack` gave, and an
+    order given up as `Lost` has none. So nothing ties such an order to a fill
+    of its instrument and side on the day it was sent, a closing-auction order's
+    only day. One sent after the fill was journaled cannot have made it. An
+    order still in doubt needs no look, because execution keeps no fill as
+    unmatched while one stands.
+    """
+    if view.acknowledged(fill.broker_order_id) or (fill.client_order_id or "") in view.orders:
+        return None
+    for order in view.orders.values():
+        intent, sent = order.intent, order.sent_at
+        if order.state is not OrderState.LOST or intent.strategy == strategy or sent is None:
+            continue
+        if intent.instrument != fill.instrument or (intent.qty > 0) != (fill.qty > 0):
+            continue
+        before = any(one.kind == "sending" and one.seq < number for one in order.entries)
+        if before and sent.date() == fill.at.date():
+            return order
+    return None
+
+
+@contextmanager
+def _leaving(wrote: str) -> Iterator[None]:
+    """Add what the run has written so far to a read that ends it."""
+    try:
+        yield
+    except (Refused, Unreachable) as error:
+        raise type(error)(f"{error}. {wrote}") from None
 
 
 def _wrote(account: Account, strategy: str, sha: str | None, switched: bool) -> str:
@@ -254,6 +297,11 @@ def _refuse(view: View, entries: tuple[int, ...], strategy: str) -> None:
     except Halt as halt:
         raise _Kept(halt.reason) from None
     for number, fill in zip(entries, fills, strict=True):
+        if (order := _lost_order(view, number, fill, strategy)) is not None:
+            raise _Kept(
+                f"entry {number} may be a fill of the order {order.intent.client_order_id}, which "
+                f"{order.intent.strategy} sent and the platform gave up as Lost with no broker's id"
+            )
         if fill.instrument not in trades:
             raise _Kept(
                 f"entry {number} is a fill in {fill.instrument}, which {strategy} does not trade. "
@@ -321,6 +369,8 @@ def _left(tools: Tools, account: Account, found: tuple[int, ...], say: Say) -> N
             _switch_off(tools, account, view, one, say)
         holds = list(_holds(tools, account, view, mine))
         pulls = list(_pulls(tools, account, view, mine))
+        newest = found[-1]
+        journaled = tools.store.head(journal_entry_key(account.name, newest)).stored_at
     except (Refused, Unreachable, StoreError) as error:
         said = (
             _store_said(error, "the store did not answer")
@@ -335,15 +385,17 @@ def _left(tools: Tools, account: Account, found: tuple[int, ...], say: Say) -> N
     status = f"`ithildin status --account {account.name}`"
     # The comparison with the broker comes while the switch still stops every order.
     wait = (
-        "before any clear of the kill switch, wait for the next decision, and read with "
-        f"{status} that its recover holds no halt"
+        f"before any clear of the kill switch, see in {status} that the recover of a decision "
+        f"later than {journaled:%Y-%m-%dT%H:%M:%SZ}, when entry {newest} was journaled, holds no "
+        "halt"
     )
     steps = [*holds, wait, *pulls] if pulls else holds
     if steps:
         say(
-            f"what still stops {account.name}, to clear in this order. Read why each stands with "
-            f"`ithildin halt explain --account {account.name}` first, and clear the kill switch "
-            f"only as {_STEPS} says"
+            f"what still stops {account.name}, to clear in this order. Read why each hold stands "
+            f"with `ithildin halt explain --account {account.name}`, and why each entry of the "
+            f"kill switch does with {status}. Clear one this trade did not cause only once its own "
+            f"cause has ended, and clear the kill switch only as {_STEPS} says"
         )
         for place, step in enumerate(steps, 1):
             say(f"{place}. {step}")
@@ -366,9 +418,10 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
         return
     if (stands.etag, stands.stored_at) == (named.off, named.stored_at):
         say(
-            f"{strategy} is off, by entry {one.entry.off}. Switch it on last, once nothing else "
-            f"stops the account, with `ithildin strategy on --account {account.name} --strategy "
-            f"{strategy} --reason <why>`"
+            f"{strategy} is off, by entry {one.entry.off}, for the reason {named.reason!r}. Switch "
+            "it on last, once nothing else stops the account and, where that reason is not this "
+            "trade, once it has ended too, with "
+            f"`ithildin strategy on --account {account.name} --strategy {strategy} --reason <why>`"
         )
         return
     # #152's close of what the broker left reads the standing version, so it would not start.
@@ -396,13 +449,33 @@ def _holds(tools: Tools, account: Account, view: View, mine: list[OutsideFill]) 
     no stage could read, then the rest. Two carry a condition of their own: an
     order the broker still lists as open would halt recover again, and only the
     owner judges a loss no stage could read.
+
+    A fill of the same trade that a clear released holds nothing, yet no book
+    has it, so recover would halt on it. It is listed with that trade's others.
     """
     clear = f"ithildin halt clear --account {account.name}"
     ours = {str(one.seq) for one in mine}
     orders = _orders(mine)
     kept = {str(one.seq): one for one in view.unmatched}
     ranked: list[tuple[int, str]] = []
-    for firing in _open(tools, account, view):
+    found = _open(tools, account, view)
+    holding = {firing.firing for firing in found}
+    for number, one in kept.items():
+        if (
+            isinstance(one.held, Fill)
+            and one.held.qty != 0
+            and one.held.broker_order_id in orders
+            and one.seq not in view.brought_in
+            and number not in holding
+        ):
+            ranked.append(
+                (
+                    1,
+                    f"the fill at entry {number} of the same trade, which a clear released and "
+                    f"no book holds: {confirm_step(account.name, number)}",
+                )
+            )
+    for firing in found:
         name = firing.firing
         if firing.confirms:
             rank = 0 if name in ours else 3
@@ -419,8 +492,7 @@ def _holds(tools: Tools, account: Account, view: View, mine: list[OutsideFill]) 
             ranked.append(
                 (
                     1 if same else 3,
-                    f"the unmatched fill at entry {name}{same}, which this command confirms: "
-                    f"{confirm_step(account.name, name)}",
+                    f"the unmatched fill at entry {name}{same}: {confirm_step(account.name, name)}",
                 )
             )
         else:
