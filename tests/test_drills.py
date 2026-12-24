@@ -1226,6 +1226,7 @@ def test_the_restart_cap_drill_pulls_the_switch_on_each_page_that_lets_trading_g
     # The handler's three pages that leave trading going on each send the reader to the kill
     # switch. Each is raised here as shadow's host raises it, and the runbook names it in the
     # words its title carries. The drill records them as a failed run, never as one that held.
+    from ithildinruntime.core.runs import CANCEL_CUTOFF
     from ithildinruntime.runtime.supervisor import EXIT_ASKED
     from tests.test_restart_cap import KEPT, Host, Refusing, Systemd
 
@@ -1253,11 +1254,11 @@ def test_the_restart_cap_drill_pulls_the_switch_on_each_page_that_lets_trading_g
     assert "within 3 minutes of the stop" in section
     assert "shows no `halt.json` 3 minutes after the stop" in section
     assert "listing errors twice and the cap's page has not come" in section
-    # The simulated broker takes a cancel until the close. Past the cancel cutoff the tool's line
-    # asks for another pull, which the drill needs none of.
+    # The simulated broker takes a cancel until the close, as tests/test_broker_cases.py holds.
+    # Past the cancel cutoff the tool's line asks for another pull, which the drill needs none of.
     assert "Until the close the pull also cancels the order close−20 sent." in section
-    late = f"From close−10 it exits with code {ithildin.UNSERVED}, which here asks for no second"
-    assert late in section
+    late = f"From close−{CANCEL_CUTOFF} it exits with code {ithildin.UNSERVED}, "
+    assert late + "which here asks for no second pull." in section
     assert "Pull `shadow1`'s kill switch at once" in section
     assert "Then start the supervisor as step 5 says" in section
     # A listing that errors is neither answer, so it neither passes nor fails the drill.
@@ -1268,6 +1269,7 @@ def test_the_restart_cap_drill_pulls_the_switch_on_each_page_that_lets_trading_g
         f"ithildin switch clear {entry}"
     )
     assert "Record with `--outcome failed` in every other case" in section
+    assert "Where step 4 alone failed, it also gives the line `halt explain` printed" in section
     assert "--drill restart-cap --session <YYYY-MM-DD> --outcome held --push arrived" in section
 
 
@@ -1290,7 +1292,7 @@ def test_the_restart_cap_drill_runs_once_no_decision_is_left_to_send() -> None:
     # On shadow an order on the close is in flight until the evening step after marketlake's
     # sweep fills it, or the next session's first recover where that step's last try found no
     # close, and `ithildin halt clear` refuses a hold the match has not judged past.
-    words = "The order close−20 sent fills on shadow that evening"
+    words = "Unless a pull cancelled it, the order close−20 sent fills on shadow that evening"
     assert words in section and "A clear tried sooner is refused and changes nothing" in section
     assert "clear after the next session's first decision, at 10:00 New York time" in section
     # The hold the next start stores is released by its own id, and the run's halt has none.
@@ -1376,6 +1378,9 @@ def test_the_restart_cap_drill_says_what_a_replaced_vm_leaves_to_do() -> None:
         "still ahead" in section
     )
     assert "Where it is unclear when the old VM went, pull." in section
+    # Only a connection that ended on its own dates the old VM's end, against the stop's time.
+    assert "A connection a person closed, such as with `exit`, does not count." in section
+    assert "since step 3 allows 3 minutes from this stop, and keep the session open" in section
     # The failing path and the record name the exception too, so neither contradicts it.
     fails = section.split("##### Where the restart cap's drill fails\n", 1)[1]
     assert fails.count("(#where-a-merge-replaces-the-vm-during-the-restart-caps-drill)") == 2

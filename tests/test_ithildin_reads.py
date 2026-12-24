@@ -968,7 +968,8 @@ def test_the_restart_cap_drill_names_both_cap_lines_halt_explain_prints() -> Non
     (unread,) = re.findall(
         r"prints that its `(restart cap record supervisor\.json [^`]+)`, "
         r"update the checkout and run it again\. The step holds only once the cap's line prints, "
-        r"so a record the handler wrote badly still fails it\.",
+        r"so a record the handler wrote badly still fails it\. "
+        r"The update can wait until after step 5",
         drill,
     )
     store, _ = base()
@@ -983,6 +984,8 @@ def test_the_restart_cap_drill_names_both_cap_lines_halt_explain_prints() -> Non
     put(store, run_cap_key("shadow", RUN, "supervisor"), b"not a record")
     _, out, _ = run(store, "halt", "explain", "--account", NAME)
     assert any(f"{NAME} run {RUN}'s {unread}: " in line for line in out), out
+    # A record that cannot be read prints no cap's line, so the step does not hold.
+    assert not any("restart cap: supervisor" in line for line in out), out
 
 
 @pytest.mark.parametrize("key", [release_key, caps_key])
