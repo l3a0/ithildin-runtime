@@ -632,6 +632,45 @@ def test_a_closing_auction_order_the_whole_list_omits_is_given_up_as_lost_and_pa
     assert f"ithildin-execution: the order {name} is lost: " in capfd.readouterr().err
 
 
+def test_a_contract_suite_order_the_whole_list_omits_is_given_up_as_lost_and_pages(
+    world: World,
+) -> None:
+    add(world.journal, opening())
+    decided = add(world.journal, decision(ONE, read=add(world.journal, read())))
+    started = AT + timedelta(seconds=4)
+    run = SuiteEntry(DEPLOYMENT, YESTERDAY.isoformat(), started, decided, (SUITE_ORDER,), CHAN)
+    world.route("InDoubt", SUITE_ORDER, add(world.journal, run))
+    world.planted = world.journal.head().seq
+    name = SUITE_ORDER.client_order_id
+    world.broker.missing = {name}
+    with world.serving(world.worker()):
+        assert wait_for(lambda: world.states()[name] == "Lost"), world.states()
+        assert wait_for(start_ended)
+    assert world.broker.sent() == []
+    (page,) = [a for a in world.alarms.alarms if a.cause.startswith(NOT_SETTLED.cause)]
+    assert f"the order {name} is lost: " in page.reason
+
+
+def test_a_closing_auction_order_a_row_cancel_names_stays_in_doubt_and_pages_nothing(
+    world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
+    # The supervisor's page at the bound names it, as it names any order the start leaves unsettled.
+    closing = replace(IN_DOUBT, type=OrderType.MARKET_ON_CLOSE, time_in_force=TimeInForce.CLS)
+    name = closing.client_order_id
+    add(world.journal, opening())
+    got = add(world.journal, read())
+    world.route("InDoubt", closing, add(world.journal, decision(closing, read=got)))
+    row = add(world.journal, RowCancelEntry(ROW, name, got, 1, got))
+    world.planted = world.journal.head().seq
+    world.broker.missing = {name}
+    with world.serving(world.worker()):
+        assert wait_for(start_ended)
+    assert world.states()[name] == "InDoubt"
+    assert world.broker.sent() == []
+    assert world.alarms.alarms == []
+    assert f"and entry {row} cancels a row of it that the broker listed" in capfd.readouterr().err
+
+
 # The start's page opens and ends with these words, so the owner reads its cause and their step.
 PAGE_OPENS = (
     f"account {ACCOUNT}: execution's start did not finish looking up what an earlier session "
