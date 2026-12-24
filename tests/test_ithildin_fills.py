@@ -53,6 +53,7 @@ from ithildinruntime.journal import (
     Journal,
     OutsideFillEntry,
     ReadEntry,
+    RowCancelAnswerEntry,
     RowCancelEntry,
     StrategyOffEntry,
     StrategyOnEntry,
@@ -76,6 +77,7 @@ from tests.support.journals import (
     broker_record,
     confirmation,
     decision,
+    disputed,
     fill,
     filled,
     foreign,
@@ -473,7 +475,7 @@ def _holding(journal: Journal, strategy: str, qty: int = 4) -> None:
 def test_a_fill_in_an_instrument_another_strategy_holds_is_refused() -> None:
     store, journal = world(planned(1, 4, GLD, CHAN))
     _holding(journal, CHAN)
-    seq = kept(journal)
+    seq = kept(journal, replace(BOUGHT, at=AT + timedelta(hours=20)))
     refused(store, f"a fill in GLD, which {CHAN} holds, so {DRILL}'s book may not be", seq)
     # One in the instrument it does not hold is taken.
     other = kept(journal, fill("x::2", "x-2", 1, "70", USO))
@@ -514,15 +516,34 @@ def closing(strategy: str, place: int = 1):
     )
 
 
-def test_a_fill_that_may_be_of_another_strategys_lost_order_is_refused() -> None:
-    """The broker's fill names no order of the platform's, so nothing says it is not this one's."""
-    store, journal = world(closing(CHAN))
-    order = _sent(journal, "Lost")
+@pytest.mark.parametrize("state", ["Lost", "Rejected", "Abandoned late", "Filled"])
+def test_a_fill_no_record_ties_to_an_order_is_refused_beside_another_strategys(state: str) -> None:
+    """Whatever became of the other order, nothing says the fill is not one of its own."""
+    order = closing(CHAN)
+    store, journal = world(order)
+    for made in route(state, order):
+        add(journal, made)
     seq = kept(journal)
-    refused(store, f"entry {seq} may be a fill of the order {order}, which {CHAN} sent and", seq)
+    said = f"entry {seq} may be a fill of the order {order.client_order_id}, which {CHAN} sent in"
+    refused(store, f"{said} GLD on 2026-10-01, since no record says", seq)
 
 
-def test_every_fill_of_a_list_is_checked_against_a_lost_order() -> None:
+@pytest.mark.parametrize(("state", "taken"), [("InDoubt", False), ("Rejected", True)])
+def test_another_strategys_earlier_order_holds_a_fill_back_until_it_ends(
+    state: str, taken: bool
+) -> None:
+    """The broker can hold a day order it never answered for until the next session's open."""
+    store, journal = world(order := planned(1, 4, GLD, CHAN))
+    for made in route(state, order):
+        add(journal, made)
+    seq = kept(journal, replace(BOUGHT, at=AT + timedelta(hours=20)))
+    if taken:
+        assert confirm(store, seq)[0] == ithildin.DONE
+    else:
+        refused(store, f"entry {seq} may be a fill of the order {order.client_order_id}", seq)
+
+
+def test_every_fill_of_a_list_is_checked_against_another_strategys_order() -> None:
     store, journal = world(closing(CHAN))
     _sent(journal, "Lost")
     apart = kept(journal, fill("x::2", "x-2", 1, "70", USO))
@@ -530,32 +551,17 @@ def test_every_fill_of_a_list_is_checked_against_a_lost_order() -> None:
     refused(store, f"entry {seq} may be a fill of the order", apart, seq)
 
 
-@pytest.mark.parametrize("state", ["Rejected", "Abandoned late"])
-def test_an_order_the_broker_answered_never_worked_holds_no_fill_back(state: str) -> None:
-    """Its sending is settled, so a trade like it is not its own."""
-    store, journal = world(closing(CHAN))
-    _sent(journal, state)
-    code, _, err = confirm(store, kept(journal))
-    assert code == ithildin.DONE, err
-
-
-def test_a_sale_that_may_be_of_another_strategys_lost_sale_is_refused() -> None:
-    order = replace(closing(CHAN), qty=D(-4))
-    store, journal = world(order)
-    for made in route("Lost", order):
-        add(journal, made)
-    refused(store, "may be a fill of the order", kept(journal, replace(BOUGHT, qty=D(-1))))
-
-
-@pytest.mark.parametrize("changes", [{"qty": D(4)}, {"at": AT - timedelta(seconds=2)}])
-def test_a_fill_at_the_edge_of_what_a_lost_order_can_have_made_is_refused(changes: dict) -> None:
-    """The whole order, and one the broker's clock dates just before the platform's sending."""
+@pytest.mark.parametrize(
+    "changes", [{"qty": D(-1)}, {"qty": D(5)}, {"at": AT - timedelta(hours=3)}]
+)
+def test_what_another_strategys_order_asked_for_settles_nothing(changes: dict) -> None:
+    """The other side, more shares and an earlier hour are still a fill nobody can place."""
     store, journal = world(closing(CHAN))
     _sent(journal, "Lost")
     refused(store, "may be a fill of the order", kept(journal, replace(BOUGHT, **changes)))
 
 
-def test_a_fill_that_may_be_of_a_suites_lost_order_names_the_suite() -> None:
+def test_a_fill_that_may_be_of_a_suites_order_names_the_suite() -> None:
     store, journal = world()
     at = AT + timedelta(seconds=4)
     order = replace(
@@ -566,18 +572,8 @@ def test_a_fill_that_may_be_of_a_suites_lost_order_names_the_suite() -> None:
     suite = add(journal, SuiteEntry("paper", "2026-10-01", at, 3, (order,), DRILL))
     for made in route("Lost", order, decided=suite):
         add(journal, made)
-    said = f"may be a fill of the order {order.client_order_id}, which a contract-suite run sent"
+    said = f"may be a fill of the order {order.client_order_id}, which a contract-suite run sent in"
     refused(store, said, kept(journal, replace(BOUGHT, at=at)))
-
-
-def test_each_lost_order_is_tried_until_one_can_have_made_the_fill() -> None:
-    small, big = replace(closing(CHAN), qty=D(1)), closing(CHAN, 2)
-    store, journal = world(small, big)
-    for made in (*route("Lost", small), *route("Lost", big)[:-2]):
-        add(journal, made)
-    add(journal, lost(big.client_order_id, add(journal, read(LATE))))
-    seq = kept(journal, replace(BOUGHT, qty=D(3)))
-    refused(store, f"may be a fill of the order {big.client_order_id}", seq)
 
 
 def test_an_order_a_clear_released_still_says_whose_its_fill_is() -> None:
@@ -600,7 +596,7 @@ def test_every_id_the_journal_holds_for_an_order_has_to_be_the_strategys(own: bo
     refused(store, f"a fill of the order {others}, which {CHAN} sent, so", seq)
 
 
-def passed(store: Memory, journal: Journal, name: str | None) -> None:
+def passed(store: Memory, journal: Journal, name: str | None, attempt: int = 1) -> None:
     """The kill switch's pass cancelled the row `x-1`, listed under `name`, its entry silent."""
     rows = (foreign("x-7", 4, client_order_id=closing(CHAN).client_order_id),)
     listed = OrdersRead(
@@ -608,10 +604,10 @@ def passed(store: Memory, journal: Journal, name: str | None) -> None:
     )
     top = header("execution/switch", AT, {})
     data = encode_output(OrdersRead, OutputFile(top, (listed,), False))
-    ref = BlobRef("runs/switch-read.json", sha256_of(data))
+    ref = BlobRef(f"runs/switch-read{'-2' * (attempt - 1)}.json", sha256_of(data))
     store.create(ref.key, data, ref.sha256)
     seq = add(journal, ReadEntry("execution/switch", AT, ref, AT))
-    add(journal, RowCancelEntry("x-1", None, seq, 1, seq))
+    add(journal, RowCancelEntry("x-1", None, seq, attempt, seq))
 
 
 @pytest.mark.parametrize("state", ["Rejected", "Abandoned late"])
@@ -668,7 +664,9 @@ def test_the_read_the_real_kill_switch_stores_says_whose_the_fill_is(
 def test_a_fill_of_a_suites_order_the_switch_cancelled_names_the_suite() -> None:
     store, journal = world()
     passed(store, journal, closing(SUITE).client_order_id)
-    refused(store, "which a contract-suite run sent, so it is not", kept(journal))
+    refused(
+        store, "a fill of a contract-suite order, whose shares are no strategy's", kept(journal)
+    )
 
 
 @pytest.mark.parametrize("name", [None, "by-hand", closing(DRILL).client_order_id])
@@ -677,6 +675,79 @@ def test_a_fill_of_an_order_the_switch_cancelled_that_no_other_sent_is_taken(nam
     passed(store, journal, name)
     code, _, err = confirm(store, kept(journal))
     assert code == ithildin.DONE, err
+
+
+def test_what_the_journal_alone_refuses_is_said_before_a_stored_read_is_asked_for() -> None:
+    store, journal = world()
+    passed(store, journal, None)
+    del store.blobs["runs/switch-read.json"]
+    refused(store, "is for zero shares", kept(journal, replace(BOUGHT, qty=D(0))))
+
+
+def test_every_fill_of_a_list_is_checked_against_a_stored_read() -> None:
+    store, journal = world()
+    passed(store, journal, closing(CHAN).client_order_id)
+    apart = kept(journal, fill("x::2", "x-2", 1, "70", USO))
+    seq = kept(journal)
+    refused(store, f"entry {seq}, a fill of the order", apart, seq)
+
+
+@pytest.mark.parametrize("names", [(None, CHAN), (CHAN, None)], ids=["second", "first"])
+def test_each_read_behind_a_row_the_switch_cancelled_twice_is_asked(
+    names: tuple[str | None, str | None],
+) -> None:
+    store, journal = world()
+    for attempt, name in enumerate(names, 1):
+        if attempt == 2:
+            last = journal.view().through.seq
+            add(journal, RowCancelAnswerEntry(last, "settled", "done", b"{}", False, AT))
+        listed = None if name is None else closing(name).client_order_id
+        passed(store, journal, listed, attempt)
+    refused(store, f"which {CHAN} sent, so it is not {DRILL}'s", kept(journal))
+
+
+def test_a_stored_read_that_names_the_strategy_settles_a_lost_order_beside_it() -> None:
+    store, journal = world(closing(CHAN))
+    _sent(journal, "Lost")
+    passed(store, journal, closing(DRILL).client_order_id)
+    code, _, err = confirm(store, kept(journal))
+    assert code == ithildin.DONE, err
+
+
+def test_a_fill_already_brought_in_settles_a_lost_order_beside_the_next() -> None:
+    """Two fills of one order placed by hand under the strategy's own id, the second naming none."""
+    store, journal = world(closing(CHAN))
+    _sent(journal, "Lost")
+    first = kept(journal, replace(BOUGHT, client_order_id=closing(DRILL).client_order_id))
+    code, _, err = confirm(store, first)
+    assert code == ithildin.DONE, err
+    later = Journal(store, NAME, WRITER)
+    code, _, err = confirm(store, kept(later, replace(BOUGHT, fill_id="x::9")))
+    assert code == ithildin.DONE, err
+
+
+def test_a_stored_read_that_names_an_order_still_working_is_refused() -> None:
+    order = closing(DRILL)
+    store, journal = world(order)
+    for made in route("Acknowledged", order, broker="b9"):
+        add(journal, made)
+    passed(store, journal, order.client_order_id)
+    refused(
+        store, f"a fill of the order {order.client_order_id}, which has not ended", kept(journal)
+    )
+
+
+def test_a_fill_in_dispute_says_whose_its_order_is() -> None:
+    """The broker repeats a booked fill under another order, then sends that order's next fill."""
+    order = planned(1, 4, USO, CHAN)
+    store, journal = world(order)
+    for made in route("Filled", order, broker="b9"):
+        add(journal, made)
+    first = next(iter(journal.view().fills.values()))
+    moved = replace(first, broker_order_id="x-1", client_order_id=order.client_order_id)
+    add(journal, disputed(moved))
+    said = f"a fill of the order {order.client_order_id}, which {CHAN} sent, so it is not {DRILL}'s"
+    refused(store, said, kept(journal))
 
 
 @pytest.mark.parametrize("fault", ["gone", "other bytes", "no read", "not listed", "no answer"])
@@ -708,8 +779,8 @@ def test_a_fill_whose_order_the_stored_read_cannot_say_is_refused(fault: str) ->
 
         store.get = get
     code, _, err = confirm(store, seq)
-    late = fault in ("gone", "no answer")
-    assert code == (ithildin.UNREACHABLE if late else ithildin.REFUSED), err
+    assert code == (ithildin.UNREACHABLE if fault == "no answer" else ithildin.REFUSED), err
+    assert ("once the store answers" in err) is (fault == "no answer")
     assert "could not be read" in err and "This run wrote nothing" in err
     assert not outside(store) and not offs(store)
 
@@ -768,21 +839,22 @@ def test_a_fill_of_the_strategys_own_order_the_broker_listed_is_taken() -> None:
     assert code == ithildin.DONE, err
 
 
+def test_an_order_that_never_left_the_platform_holds_no_fill_back() -> None:
+    store, journal = world(closing(CHAN))
+    code, _, err = confirm(store, kept(journal))
+    assert code == ithildin.DONE, err
+
+
 @pytest.mark.parametrize(
     ("sender", "changes"),
     [
         (DRILL, {}),
-        (CHAN, {"qty": D(-1)}),
         (CHAN, {"instrument": USO}),
         (CHAN, {"at": AT + timedelta(hours=20)}),
-        (CHAN, {"at": AT - timedelta(seconds=3)}),
-        (CHAN, {"qty": D(5)}),
     ],
-    ids=["its own", "other side", "other instrument", "other day", "before it", "more shares"],
+    ids=["its own", "other instrument", "other day"],
 )
-def test_a_fill_no_other_strategys_lost_order_can_have_made_is_taken(
-    sender: str, changes: dict
-) -> None:
+def test_a_fill_no_other_strategys_order_can_have_made_is_taken(sender: str, changes: dict) -> None:
     store, journal = world(closing(sender))
     _sent(journal, "Lost", sender)
     seq = kept(journal, replace(BOUGHT, **changes))
@@ -816,7 +888,8 @@ def test_a_fill_in_an_instrument_a_contract_suite_run_holds_is_refused() -> None
     suite = add(journal, SuiteEntry("paper", "2026-10-01", at, 3, (order,), DRILL))
     for made in route("Filled", order, decided=suite, broker="b9"):
         add(journal, made)
-    refused(store, "a fill in GLD, which a contract-suite run holds", kept(journal))
+    seq = kept(journal, replace(BOUGHT, at=AT + timedelta(hours=20)))
+    refused(store, "a fill in GLD, which a contract-suite run holds", seq)
 
 
 def test_an_entry_that_keeps_no_unmatched_fill_is_refused() -> None:

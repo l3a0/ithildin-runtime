@@ -9,12 +9,12 @@ docs/what-a-person-runs.md's `### The commands` says when to run it.
 1. It reads the journal first. Where every fill is in a book already, it writes
    nothing and names the entry that brought each in.
 2. It refuses, before it writes anything, each fill the book cannot take.
-   `journal.taken_in` holds the fold's own refusals, and `_refuse` adds the
+   `journal.taken_in` holds the fold's own refusals, which the command also
+   asks of what a stored broker read says, and `_refuse` adds the
    ones no fold can make: a second entry that carries the same fill id with
-   other content, an order the kill switch cancelled that the stored read says
-   another strategy sent, another strategy's `Lost` order that the fill may be of,
-   an instrument the strategy does not trade, and one that another strategy or
-   a contract-suite run holds.
+   other content, a fill that no record ties to an order while another
+   sender's order may have made it, an instrument the strategy does not trade,
+   and one that another strategy or a contract-suite run holds.
 3. It then switches the strategy off, stores the owner's record and journals
    the entry, in that order. So a crash between two of them leaves a strategy
    that is off, and a rerun finds what stands and does the rest. The record
@@ -34,12 +34,12 @@ from contextlib import contextmanager
 
 from ithildinruntime.core import (
     BOOK_DIFFERS,
-    CLOCK_BOUND,
     LOSS_UNREAD,
     NO_CLEAR,
     STRATEGIES,
     SUITE,
     Account,
+    BlobMissing,
     CodecError,
     Confirmation,
     Conflict,
@@ -48,7 +48,6 @@ from ithildinruntime.core import (
     KeyExists,
     OrderRecord,
     OrdersRead,
-    OrderState,
     StoreError,
     clear_step,
     decode_output,
@@ -56,7 +55,6 @@ from ithildinruntime.core import (
     load_strategies,
     off_switch_key,
     pull_name,
-    read_order_id,
     release_key,
     sha256_of,
     timestamp_part,
@@ -69,6 +67,7 @@ from ithildinruntime.journal import (
     StrategyOffEntry,
     StrategyOnEntry,
     View,
+    stamped,
     taken_in,
 )
 
@@ -199,25 +198,21 @@ def _sender(strategy: str) -> str:
     return "a contract-suite run" if strategy == SUITE else strategy
 
 
-def _lost_order(view: View, fill: Fill, strategy: str) -> OrderRecord | None:
-    """A `Lost` order another sender's run sent that may have made `fill`, or `None`.
+def _other_order(view: View, fill: Fill, strategy: str) -> OrderRecord | None:
+    """An order in `fill`'s instrument that another sender sent on its day or that has not ended.
 
-    `View.senders` names a fill's order where the journal holds anything that
-    does. An order given up as `Lost` may have left nothing, so a fill no order
-    is named for is matched to one by what the two say: the instrument, the
-    side, no more shares than it asked for, and the day it was sent, not before
-    it. Each of the two clocks can be off by `CLOCK_BOUND`.
+    It is asked of a fill that no record ties to an order, whose sender the
+    platform therefore cannot tell. The platform sends orders for the day or its
+    closing auction alone, so one from an earlier day that has ended made no
+    fill since. Any other may have made this one, whatever its state, side or
+    size, so the command refuses rather than weigh how likely it is.
     """
-    if view.senders(fill.broker_order_id):
-        return None
-    for order in view.orders.values():
-        intent, sent = order.intent, order.sent_at
-        if order.state is not OrderState.LOST or intent.strategy == strategy or sent is None:
+    for name, order in view.orders.items():
+        sent = order.sent_at
+        if sent is None or order.intent.strategy == strategy:
             continue
-        if intent.instrument != fill.instrument or (intent.qty > 0) != (fill.qty > 0):
-            continue
-        after = fill.at >= sent - 2 * CLOCK_BOUND
-        if after and sent.date() == fill.at.date() and abs(fill.qty) <= abs(intent.qty):
+        may = sent.date() == fill.at.date() or name in view.live
+        if may and order.intent.instrument == fill.instrument:
             return order
     return None
 
@@ -301,23 +296,26 @@ def _held(
     return found
 
 
-def _listed_as(tools: Tools, view: View, broker_order_id: str) -> Iterator[tuple[str, str]]:
+def _listed_as(tools: Tools, view: View, broker_order_id: str) -> dict[str, str]:
     """Each of the platform's client order ids that the reads behind the order's `row_cancel`
     entries list it under, with the strategy the id names.
 
     The kill switch cancels a row by the broker's id where the journal holds its
     order ended or not at all, and that entry carries no client order id. Only
-    the stored read it names does. So no fold can check this.
+    the stored read it names does. So no fold can check this. A row the broker
+    lists under no id says nothing of who sent it, so the owner's check at the
+    broker decides, as it does for a fill that no entry ties to an order.
     """
-    refs = [
-        view.reads[row.entry.read].ref
-        for row in view.row_cancels.values()
-        if row.entry.broker_order_id == broker_order_id and row.entry.client_order_id is None
-    ]
-    for ref in refs:
+    names: list[str | None] = []
+    for row in view.row_cancels.values():
+        if row.entry.broker_order_id != broker_order_id or row.entry.client_order_id is not None:
+            continue
+        ref = view.reads[row.entry.read].ref
         what = f"the broker read {ref.key}, which says who sent the order {broker_order_id}, could"
         try:
             data = tools.store.get(ref.key)
+        except BlobMissing:
+            raise Refused(f"{what} not be read: the store holds nothing there") from None
         except StoreError as error:
             raise _store_said(error, f"{what} not be read") from None
         try:
@@ -325,16 +323,13 @@ def _listed_as(tools: Tools, view: View, broker_order_id: str) -> Iterator[tuple
                 raise CodecError("its bytes are not the ones the journal names")
             reads = decode_output(data, OrdersRead).entries
             rows = [order for read in reads for order in read.orders]
-            names = [row.client_order_id for row in rows if row.broker_order_id == broker_order_id]
-            if not names:
+            mine = [one.client_order_id for one in rows if one.broker_order_id == broker_order_id]
+            if not mine:
                 raise CodecError("it does not list the order")
         except CodecError as error:
             raise Refused(f"{what} not be read: {error}") from None
-        for name in names:
-            try:
-                yield name or "", read_order_id(name or "")[0]
-            except Halt:
-                continue  # A person's own order carries an id the platform never writes.
+        names += mine
+    return stamped(names)
 
 
 def _refuse(tools: Tools, view: View, entries: tuple[int, ...], strategy: str) -> None:
@@ -348,22 +343,21 @@ def _refuse(tools: Tools, view: View, entries: tuple[int, ...], strategy: str) -
                 "so which one the broker made is not known"
             )
     try:
+        # What the journal alone refuses comes first, so no store answer hides it.
         _, _, fills = taken_in(view, strategy, entries, "this confirmation")
+        orders = {fill.broker_order_id for fill in fills}
+        listed = {order: _listed_as(tools, view, order) for order in orders}
+        taken_in(view, strategy, entries, "this confirmation", listed)
         trades = load_strategies(STRATEGIES, [strategy])[0].instruments
     except Halt as halt:
         raise _Kept(halt.reason) from None
     for number, fill in zip(entries, fills, strict=True):
-        for name, sender in _listed_as(tools, view, fill.broker_order_id):
-            if sender != strategy:
-                raise _Kept(
-                    f"entry {number} is a fill of the order {name}, which {_sender(sender)} sent, "
-                    f"so it is not {strategy}'s"
-                )
-        if (order := _lost_order(view, fill, strategy)) is not None:
+        named = view.senders(fill.broker_order_id) or listed[fill.broker_order_id]
+        if not named and (order := _other_order(view, fill, strategy)) is not None:
             raise _Kept(
                 f"entry {number} may be a fill of the order {order.intent.client_order_id}, which "
-                f"{_sender(order.intent.strategy)} sent and the platform gave up as Lost with no "
-                "broker's id"
+                f"{_sender(order.intent.strategy)} sent in {fill.instrument} on "
+                f"{order.sent_at:%Y-%m-%d}, since no record says which order made it"
             )
         if fill.instrument not in trades:
             raise _Kept(

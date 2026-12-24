@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import threading
 from bisect import bisect_right
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
@@ -106,7 +106,17 @@ from .entries import (
 from .orders import DOUBTFUL, ENDED, MOVES, OPEN, Move, lost_from, may_be_lost, moved
 from .stop import Latched, is_latch_entry, latched, refusal
 
-__all__ = ["Dispute", "OutsideFill", "Repeat", "Unmatched", "View", "after", "empty", "taken_in"]
+__all__ = [
+    "Dispute",
+    "OutsideFill",
+    "Repeat",
+    "Unmatched",
+    "View",
+    "after",
+    "empty",
+    "stamped",
+    "taken_in",
+]
 
 _ZERO = Decimal(0)
 # The states a takeover finds an order late in: a `sending` with no answer.
@@ -656,31 +666,24 @@ class View:
         """Each of the platform's client order ids the journal holds for the broker's order, with
         the strategy the id names.
 
-        The `ack` of the order gives one, and so does each unmatched fill of it,
-        each `unmatched_order` entry that listed it and each `row_cancel` of it
-        that carries one. An id names its strategy whether or not the journal
-        holds the order. The broker gives an order one id, so more than one here
-        says its answers disagree on whose the order is.
+        It reads every entry kind that ties the two: the `ack`, each
+        `disputed_fill` and `unmatched_fill` of the order, each
+        `unmatched_order` that listed it and each `row_cancel` of it. A `cancel`
+        or a `fill` only follows the `ack`. The broker gives an order one id, so
+        more than one here says its answers disagree on whose the order is.
         """
         acked = self.acknowledged(broker_order_id)
-        named = [None if acked is None else acked.intent.client_order_id]
-        for one in self.unmatched:
-            if isinstance(one.held, Fill | BrokerOrder) and (
-                one.held.broker_order_id == broker_order_id
-            ):
-                named.append(one.held.client_order_id)
-        for row in self.row_cancels.values():
-            if row.entry.broker_order_id == broker_order_id:
-                named.append(row.entry.client_order_id)
-        found: dict[str, str] = {}
-        for name in named:
-            try:
-                strategy, _, _ = read_order_id(name or "")
-            except Halt:
-                continue
-            assert name is not None
-            found[name] = strategy
-        return found
+        held = [
+            *(dispute.fill for dispute in self.disputes),
+            *(one.held for one in self.unmatched if isinstance(one.held, Fill | BrokerOrder)),
+            *(row.entry for row in self.row_cancels.values()),
+        ]
+        return stamped(
+            [
+                None if acked is None else acked.intent.client_order_id,
+                *(one.client_order_id for one in held if one.broker_order_id == broker_order_id),
+            ]
+        )
 
     def holders(self, instrument: InstrumentId) -> tuple[str, ...]:
         """Each strategy whose fills leave it a position in `instrument`, sorted by name.
@@ -1501,20 +1504,43 @@ def _outside_fill(step: Step, record: OutsideFillEntry) -> None:
     step.add(view._shared.outside_fills, seq, OutsideFill(seq, record, fills))
 
 
+def stamped(names: Iterable[str | None]) -> dict[str, str]:
+    """Each of `names` that is a client order id the platform writes, with the strategy it names.
+
+    An id names its strategy whether or not the journal holds the order. A
+    person's own order carries an id of another form, or none.
+    """
+    found: dict[str, str] = {}
+    for name in names:
+        try:
+            strategy, _, _ = read_order_id(name or "")
+        except Halt:
+            continue
+        assert name is not None
+        found[name] = strategy
+    return found
+
+
 def taken_in(
-    view: View, strategy: str, entries: tuple[int, ...], what: str
+    view: View,
+    strategy: str,
+    entries: tuple[int, ...],
+    what: str,
+    listed: Mapping[str, Mapping[str, str]] | None = None,
 ) -> tuple[Decimal, dict[InstrumentId, Decimal], tuple[Fill, ...]]:
     """The cash, `strategy`'s positions and the fills once the fills at `entries` are in its book.
 
     It halts on a fill no book takes, with `what` naming what brings the fills
     in. The fold asks it of an `outside_fill`, and `ithildin fill confirm` asks
-    it before it writes one, so the two refuse the same fills.
+    it before it writes one, so the two refuse the same fills. `listed` is what
+    the command alone can add, which `ithildin fill confirm` reads from the
+    store: by the broker's id, the ids `View.senders` cannot find.
 
     1. An entry that keeps no unmatched fill.
     2. A fill already in a book, by its id.
     3. A fill of a contract-suite order, whose shares are no strategy's.
-    4. A fill of an order that any id `View.senders` finds says another strategy
-       sent, whose fill it is.
+    4. A fill of an order that any id in `View.senders` or `listed` says another
+       strategy sent, whose fill it is.
     5. A fill of an order that has not ended, since nothing would then end it.
     6. A fill past a `fill` entry's own bounds, since it moves a book the same way.
     """
@@ -1532,7 +1558,8 @@ def taken_in(
                 f"{what} brings in the fill {fill.fill_id} at entry {number}, which a book "
                 "already holds"
             )
-        for name, sender in view.senders(fill.broker_order_id).items():
+        more = (listed or {}).get(fill.broker_order_id, {})
+        for name, sender in {**view.senders(fill.broker_order_id), **more}.items():
             if sender == SUITE:
                 raise Halt(
                     f"{what} brings in entry {number}, a fill of a contract-suite order, whose "

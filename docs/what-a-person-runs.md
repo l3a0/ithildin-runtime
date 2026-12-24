@@ -383,7 +383,7 @@ A person says four things.
 - `--source` is `broker` for a trade the broker made on its own, such as a forced sale, and `other` for any other.
 - `--reason` says why.
 
-**Check the strategy and the source before running it, because no command takes a confirmation back.** Deleting the owner's record halts the account instead.
+**Check the strategy and the source before running it, because no command takes a confirmation back.** Deleting the owner's record halts the account instead. So first look up the fill's order at the broker's console. A client order id that starts `ith-<strategy>-` says that strategy sent it. The command cannot tell that of an order the platform's records do not hold, or hold as ended on an earlier day.
 
 It works in this order.
 
@@ -414,13 +414,13 @@ A run that stops at step 3 or 4 moved no book. One that stops at step 5 with no 
 | For zero shares | It moves neither shares nor cash | Follow step 2 of [When an order or fill the platform did not send pulls the switch](#when-an-order-or-fill-the-platform-did-not-send-pulls-the-switch), which clears it by hand |
 | Of one of the platform's own orders that has not ended | Nothing would then end that order | Run this again once the order has ended |
 | Of an order the platform sent for another strategy | It is that strategy's fill | Name that strategy, where the account still trades it. Otherwise wait for `ithildin override` |
-| That may be of an order another strategy sent earlier that day, for the same instrument and side and at least as many shares, which the platform gave up as `Lost` | The order never got a broker's id to tell by | Look up the fill's order at the broker's console. Where it carries the client order id the refusal names, the fill is that strategy's, so name that strategy where the account still trades it. Otherwise wait for `ithildin override` |
+| That no record ties to an order, where another strategy sent an order in the same instrument on the same UTC day, or has one there that has not ended | It may be that strategy's fill | Look up the fill's order at the broker's console. Where it carries a client order id that names that strategy, name it in the command, where the account still trades it. Otherwise wait for `ithildin override` |
 | Of an order the kill switch cancelled, where the stored broker read that says who sent it could not be read | Whose fill it is is not known | Run it again once the store answers. Where the read is gone or damaged, wait for `ithildin override` |
 | In an instrument the strategy does not trade | It belongs to another book | Name the strategy that trades it, where the account has one. Otherwise wait for `ithildin override` |
 | In an instrument another strategy holds | It may belong to that strategy's book | Name that strategy, where the fill is its own. Otherwise wait for `ithildin override` |
 | Whose fill id another unmatched entry carries with different content | Which one the broker made is not known | Wait for `ithildin override` |
 | At a price not above zero, or carrying a correction's id | An ordinary fill could not enter a book this way either. [#227](https://github.com/l3a0/ithildin-runtime/issues/227) covers corrections | Wait for `ithildin override` |
-| Of a contract-suite order, or that may be of one the platform gave up as `Lost` | Its shares belong to no strategy | Wait for `ithildin override` |
+| Of a contract-suite order, or that no record ties to an order, where a contract-suite run sent one in the same instrument on the same UTC day, or has one there that has not ended | Its shares belong to no strategy | Wait for `ithildin override` |
 | In an instrument a contract-suite run holds | The shares may be that run's | Wait for `ithildin override` |
 
 `ithildin override` is not built yet, so a fill that waits for it keeps the account held. The command also refuses while a release still running, or the pin the next session takes, cannot read `outside_fill`, as [How to run the tool](#how-to-run-the-tool) says. [How a confirmed fill enters the book](architecture/05-building-blocks.md#how-a-confirmed-fill-enters-the-book) says what the platform does with the entry.
