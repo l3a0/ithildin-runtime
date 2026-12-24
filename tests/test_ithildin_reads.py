@@ -967,7 +967,8 @@ def test_the_restart_cap_drill_names_both_cap_lines_halt_explain_prints() -> Non
     drill = doc.split("#### Drill a restart cap on shadow\n", 1)[1].split("\n#### ", 1)[0]
     (unread,) = re.findall(
         r"prints that its `(restart cap record supervisor\.json [^`]+)`, "
-        r"update the checkout and run it again\. The step holds only once the cap's line prints",
+        r"update the checkout and run it again\. The step holds only once the cap's line prints, "
+        r"so a record the handler wrote badly still fails it\.",
         drill,
     )
     store, _ = base()
@@ -977,6 +978,7 @@ def test_the_restart_cap_drill_names_both_cap_lines_halt_explain_prints() -> Non
     _, out, _ = run(store, "halt", "explain", "--account", NAME)
     halt = next(i for i, line in enumerate(out) if run_halt_key("shadow", RUN) in line)
     # The cap's line comes right after the run's halt, as the step says.
+    assert "prints the run's halt and, on the line after it, the supervisor's restart cap" in drill
     assert out[halt + 1].startswith(f"{NAME} run {RUN} restart cap: supervisor ran 1 restarts")
     put(store, run_cap_key("shadow", RUN, "supervisor"), b"not a record")
     _, out, _ = run(store, "halt", "explain", "--account", NAME)

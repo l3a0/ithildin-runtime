@@ -1253,8 +1253,11 @@ def test_the_restart_cap_drill_pulls_the_switch_on_each_page_that_lets_trading_g
     assert "within 3 minutes of the stop" in section
     assert "shows no `halt.json` 3 minutes after the stop" in section
     assert "listing errors twice and the cap's page has not come" in section
-    # Past the cancel cutoff the tool's line asks for another pull, which the drill needs none of.
-    assert "the pull exits with code 4, which here asks for no second pull" in section
+    # The simulated broker takes a cancel until the close. Past the cancel cutoff the tool's line
+    # asks for another pull, which the drill needs none of.
+    assert "Until the close the pull also cancels the order close−20 sent." in section
+    late = f"From close−10 it exits with code {ithildin.UNSERVED}, which here asks for no second"
+    assert late in section
     assert "Pull `shadow1`'s kill switch at once" in section
     assert "Then start the supervisor as step 5 says" in section
     # A listing that errors is neither answer, so it neither passes nor fails the drill.

@@ -3920,7 +3920,7 @@ Pull `shadow1`'s kill switch at once, as [Read a component that reached its rest
 uv run --locked --extra ithildin ithildin switch pull --account shadow1 --name restart-cap-drill --reason "restart cap drill: nothing showed the run's halt stored; ends once the owner has read why"
 ```
 
-Before close−10 the pull also cancels the order close−20 sent. From close−10 that order rests until the close, and the pull exits with code 4, which here asks for no second pull.
+Until the close the pull also cancels the order close−20 sent. From close−10 it exits with code 4, which here asks for no second pull.
 
 Then start the supervisor as step 5 says. Where the run holds no halt, the supervisor stores a clean stop after the close, so the next start holds no strategy and the kill switch alone stops `shadow1`. Where a later listing shows `halt.json`, the halt was stored after all, and the next start holds every strategy. After the close, and once the owner has read why the halt was not stored, or why nothing showed it, clear the pull, then read `ithildin status --account shadow1` for what else stands.
 
