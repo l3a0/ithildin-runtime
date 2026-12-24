@@ -1247,7 +1247,8 @@ rerun from doubling anything. The first three follow, and the last two each have
    sync nor its own order loop wrote, lies past the entry its sync names.
    A person's override that lands after the sync halts the decision the
    same way before its next send, and applies from the next decision's
-   sync.
+   sync. An `outside_fill` that lands after the sync halts it before its
+   next send too.
 
 ### Rule 9, fourth item: what is checked right before a broker call
 

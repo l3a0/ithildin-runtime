@@ -57,8 +57,8 @@ class OpenFiring:
     - `firing` is its id, as a `clear` names it, or `None` for a blob whose
       name is no firing's id, which no `clear` can name.
     - `key` is the blob's key, or `None` for an unmatched entry, which has none.
-    - `why` says why it holds, in words that name a key, a SHA-256 or an
-      error's type and never a blob's text.
+    - `why` says why it holds, in words that name a key, a SHA-256, or an
+      error's type and the store's code, and never a blob's text.
     - `confirms` is true for an `outside_fill`, whose number `firing` then is.
       No `clear` ends it, since it holds until the owner's blob confirms it.
     """

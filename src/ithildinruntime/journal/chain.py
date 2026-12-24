@@ -266,7 +266,9 @@ class Journal:
         answers = {int(firing): test.why_held(firing) for firing in named}
         for seq, said in confirmations.items():
             answers[seq] = unconfirmed(find, self._account, said)
-        return view.releasing(answers, unread)
+        # A refusal that left no entry held, such as of one of two clears' blobs, holds no book.
+        held = any(why is not None for why in answers.values())
+        return view.releasing(answers, unread if held else None)
 
     def replay(self) -> Book:
         """The book through the newest entry."""

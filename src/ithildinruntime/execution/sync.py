@@ -475,7 +475,7 @@ def journal_read(
         # The book below reads an owner's blob the store did not give, so it is asked again. That
         # comes after the pull, which waits on no blob.
         guard(WRITE_LIMIT)
-        view = account.view(report, book=True)
+        view = account.booked(view, report)
     # A fill in dispute, and anything kept as unmatched, halts here, ahead of any lookup.
     try:
         _ = view.book

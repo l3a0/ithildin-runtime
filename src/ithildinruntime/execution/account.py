@@ -331,6 +331,10 @@ class Account:
         except StoreError as error:
             raise shared.outage(f"the journal could not be read: {code_of(error)}") from None
 
+    def booked(self, view: View, report: Callable[[], None]) -> View:
+        """`view`, or a new one where the store left an owner's blob its book waits on unread."""
+        return view if view.unread is None else self.view(report, book=True)
+
     def record(self, view: View, record: StageRecord, report: Callable[[], None]) -> View:
         """Add one record on `view`, and return the view after it.
 

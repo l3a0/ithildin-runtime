@@ -144,8 +144,8 @@ class ReleaseTest:
     def why_held(self, firing: str) -> str | None:
         """`None` where the firing is released, and otherwise why it still holds.
 
-        A reason names a key, a SHA-256 or an error's type, and never a blob's
-        text or a store's answer.
+        A reason names a key, a SHA-256, or an error's type and the store's
+        code, and never a blob's text or a store's answer.
         """
         return self._answer(firing)[1]
 

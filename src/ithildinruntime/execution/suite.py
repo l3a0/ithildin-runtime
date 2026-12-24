@@ -697,6 +697,13 @@ class Suite:
             # A run journaled since holds no end or an order working until the close, since
             # every run's order goes out before close−16, so what the run holds is unchanged.
             self._may_start(view)
+            # The path would halt the run's one order, and leave the run open for the owner.
+            read = view.decisions[entry.decision].read
+            if moved := [seq for seq in view.outside_fills if seq > read]:
+                raise _Refused(
+                    f"entry {moved[0]}, an outside_fill, moved the book after the decision's read "
+                    f"of the broker at entry {read}, so a run starts after the next decision"
+                )
             return entry
 
         view = recorded(self._account, self._view(), decide, _quiet)

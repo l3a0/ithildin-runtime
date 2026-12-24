@@ -434,6 +434,8 @@ class SendStage:
 
         # Step 7
         if names:
+            # A `decision` another writer's entry took the number of was recorded on a later view.
+            view = account.booked(view, report)
             self._lasting(path, ready.snapshot, view, plan.orders, report)
             self._asked(path, names, report)
 
@@ -1347,7 +1349,8 @@ class SendStage:
 
         The lookups can age a quote past its maximum, so a quote that would not
         last ends the plan through `_failed`, which keeps each pair whole, and
-        holds the account where `_lasting`'s rule holds it.
+        holds the account where `_lasting`'s rule holds it. So does a book that
+        cannot be read, which holds nothing more.
         """
         rest = orders[place + 1 :]
         if not rest:
@@ -1357,7 +1360,11 @@ class SendStage:
         if view is None:
             why = Halt(". ".join(said))
             self._failed(path, orders, place + 1, why, sent, report, pair, unsent=True)
-        aged = self._aged(snapshot, view, rest)
+        try:
+            aged = self._aged(snapshot, self._account.booked(view, report), rest)
+        except Halt as halt:
+            # A book that cannot be read ends the plan as a quote does, since a leg is out.
+            self._failed(path, orders, place + 1, halt, sent, report, pair, unsent=True)
         if aged is None:
             return
         why, holds = aged

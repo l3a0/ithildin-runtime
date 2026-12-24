@@ -322,9 +322,9 @@ class View:
       `releasing`. A view `Journal.record` returns carries the answers of the
       view it was built on, read before the entry it adds.
     - `unread` is the store's refusal of the last read behind those answers
-      that it did not answer, or `None` where it answered each one. The view
-      stands all the same, since a cancel needs no answer, and a reader of the
-      book can ask again.
+      that it did not answer, or `None` where it answered each one or no
+      entry holds. The view stands all the same, since a cancel needs no
+      answer, and a reader of the book can ask again.
     - `opened_at` is the `opening` entry's `built_at`, and `sent_at` the newest
       `sending` entry's, or `None` where there is none. Recover reads `sent_at` to
       halt where an order went out after the prior session's close and no

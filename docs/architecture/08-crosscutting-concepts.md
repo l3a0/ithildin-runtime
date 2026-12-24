@@ -894,7 +894,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | The hard caps, as the owner writes them | `accounts/<account>/caps.json` |
 | An override | `accounts/<account>/overrides/<sha256>.json` |
 | A live release | `accounts/<account>/releases/<sha256>.json` |
-| An owner's record confirming a fill the platform did not send, on every account. It holds `account`, `entries`, `strategy` and `source`, and a release's blob holds `account` and `firing`, so neither passes as the other | `accounts/<account>/releases/<sha256>.json` |
+| An owner's record confirming a fill the platform did not send, on every account. It holds `account`, `entries`, `strategy` and `source`, and a release's blob holds `account` and `firing`, so neither passes as the other unless the owner writes one that holds the members of both | `accounts/<account>/releases/<sha256>.json` |
 | A load page's claim and its sent record, which outlive every run and release, one for each load parameter and level in the environment, such as `load/portfolios-8/` at the rewrite's planning level and `load/vm_group_deployments-2/` for a VM group's second deployment | `load/<parameter>-<level>/claim.json`, `load/<parameter>-<level>/sent.json` |
 | Monitoring's claim on a flag's page and its sent record, which outlive every run | `flags/<deployment>/<instrument>/<session>-<field>-<rule>/claim.json`, `.../sent.json` |
 | Monitoring's claim on the page of a wrong journal checkpoint, `checkpoint-<seq>`, of one the journal ends before, `checkpoint-<seq>-past-the-end`, or of an entry the journal lost or changed, `entry-<seq>`, and its sent record, which outlive every run, so each pages once | `flags/<deployment>/journal.<account>/<page>/claim.json`, `.../sent.json` |

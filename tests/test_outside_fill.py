@@ -8,6 +8,7 @@ by hand. Every figure is made up.
 
 from __future__ import annotations
 
+import io
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -26,6 +27,7 @@ from ithildinruntime.core import (
     OrderIntent,
     OrderState,
     StopState,
+    StoreError,
     StoreUnavailable,
     account_halt_key,
     caps_key,
@@ -43,6 +45,7 @@ from ithildinruntime.execution.brokers.faults import EditCash, EditPosition, Fau
 from ithildinruntime.execution.outside_pull import owed
 from ithildinruntime.execution.patience import Patience
 from ithildinruntime.execution.recover import _at_close
+from ithildinruntime.execution.suite import UNRUN
 from ithildinruntime.journal import (
     CHECKPOINT,
     ClearEntry,
@@ -57,6 +60,8 @@ from ithildinruntime.journal import (
 from ithildinruntime.journal.initial_risk import positions, result_before_cost
 from ithildinruntime.journal.lone_legs import _exposure
 from ithildinruntime.risk import Gate
+from tests import test_suite_run as suites
+from tests import test_sync_thread as syncs
 from tests.support import gates
 from tests.support.journals import (
     ACCOUNT,
@@ -102,6 +107,8 @@ from tests.test_patience import RETRY
 from tests.test_recover import DAYS, doctored, flat_prices
 from tests.test_report_figures import MON, TUE, Account, broker
 from tests.test_send import CLOSES, FULL, PAIR
+from tests.test_send_retry import Late
+from tests.test_sync_thread import NEAR, PASS_LIMIT, TICK
 
 D = Decimal
 CASH = D(100_000)
@@ -542,6 +549,10 @@ def _failing(journal: Journal, times: int) -> tuple[Journal, list[str]]:
 def test_3_a_blob_the_store_does_not_give_at_once_is_asked_for_again() -> None:
     journal = holding()
     bring_in(journal, SOLD)
+    # An entry a clear released beside it holds nothing, and hides nothing.
+    journal._store.blobs[caps_key(ACCOUNT)] = caps(False)  # type: ignore[attr-defined]
+    kept = add(journal, unmatched_fill(fill("x::9", "x-9", 1, "45")))
+    add(journal, ClearEntry(str(kept), None, "looked at", BY))
     clock, counted = Clock(AT), []
     tries = Patience(clock, RETRY, clock.wait, counted.append).tries(lambda: None)
     again, asked = _failing(journal, 2)
@@ -597,6 +608,34 @@ def test_3_a_clears_blob_the_store_does_not_give_at_once_is_asked_for_again() ->
     tries = Patience(clock, RETRY, clock.wait).tries(lambda: None)
     assert tries.view(again.view).book.cash == CASH - 5000
     assert clock.waits == [1.0]
+
+
+def test_3_a_blob_that_holds_nothing_is_not_asked_for_again() -> None:
+    """One clear's blob releases the entry, so the book reads whatever the other's says."""
+    journal = holding()
+    kept = add(journal, unmatched_fill(SOLD))
+    store = journal._store.blobs  # type: ignore[attr-defined]
+    store[caps_key(ACCOUNT)] = caps(True)
+    keys = []
+    for reason in ("first", "second"):
+        blob = encode({"account": ACCOUNT, "firing": str(kept), "reason": reason})
+        keys.append(release_key(ACCOUNT, sha256_of(blob)))
+        store[keys[-1]] = blob
+        add(journal, ClearEntry(str(kept), sha256_of(blob), reason, BY))
+    for down in keys:
+        clock, counted = Clock(AT), []
+        real = journal._store.get
+
+        def get(key: str, down=down, real=real) -> bytes:
+            if key == down:
+                raise StoreUnavailable(key, "503 SlowDown")
+            return real(key)
+
+        one = Memory(store)
+        one.get = get  # type: ignore[method-assign]
+        tries = Patience(clock, RETRY, clock.wait, counted.append).tries(lambda: None)
+        assert tries.view(Journal(one, ACCOUNT).view).book.cash == CASH - 5000
+        assert clock.waits == [] and counted == [None]
 
 
 # Rule 4: it ends the own halt of each entry it brings in.
@@ -887,12 +926,13 @@ def _traded_once(faults: Faults | None = None) -> SendWorld:
     return made
 
 
-@pytest.mark.parametrize("after_kind", ["read", "decision", "ack"])
+@pytest.mark.parametrize("after_kind", ["read", "decision", "intent", "sending", "ack"])
 def test_6_one_that_lands_later_stops_every_order_not_yet_sent(after_kind: str) -> None:
     """The plan was made on the book before it, so the gate would judge a book no plan saw.
 
-    `after_kind` is the entry of the send stage it lands behind. The order already at the broker
-    behind an `ack` stays there.
+    `after_kind` is the entry of the send stage it lands behind. The last check before the broker's
+    call is what meets one behind an `intent` or a `sending`. The order already at the broker behind
+    an `ack` stays there.
     """
     made = _traded_once()
     put, record = _netting(made)
@@ -913,17 +953,161 @@ def test_6_one_that_lands_later_stops_every_order_not_yet_sent(after_kind: str) 
     assert len(made.submits()) - len(before) == (1 if after_kind == "ack" else 0)
 
 
-def test_3_one_read_the_store_does_not_answer_halts_no_decision() -> None:
+def test_6_a_suite_run_does_not_start_on_a_decision_made_before_it() -> None:
+    """Its one order would be halted, and the run left open until the owner released it."""
+    made = suites.world()
+    suites.decided(made)
+    put, record = _netting(made)
+    seq = put(record)
+    made.store.blobs.pop(kill_switch_key(SIM_ACCOUNT), None)
+    made.clock.at, before, out = suites.START, len(made.submits()), io.StringIO()
+    assert suites.suite(made, out=out).order("buy") == UNRUN
+    assert f"entry {seq}, an outside_fill, moved the book after" in out.getvalue()
+    assert "so a run starts after the next decision" in out.getvalue()
+    assert not made.view().suites and len(made.submits()) == before
+
+
+def test_3_one_read_the_store_does_not_answer_refuses_no_suite_run() -> None:
+    made, later = suites.world(), after(FULL)
+    suites.decided(made)
+    put, record = _netting(made)
+    put(record)
+    suites.decided(made, later)
+    made.store.blobs.pop(kill_switch_key(SIM_ACCOUNT), None)
+    made.clock.at = close_of(later) - timedelta(minutes=20, seconds=4)
+    asked = _miss(made.store, "/releases/")
+    suites.suite(made).order("buy")
+    assert len(asked) > 1 and len(made.view().suites) == 1
+
+
+def test_3_one_read_of_the_caps_a_clear_waits_on_is_tried_again() -> None:
+    """A later read that the store answers does not hide the one it did not."""
+    journal = holding()
+    kept = add(journal, unmatched_fill(fill("x::9", "x-9", 1)))
+    add(journal, ClearEntry(str(kept), None, "looked at", BY))
+    journal._store.blobs[caps_key(ACCOUNT)] = caps(False)  # type: ignore[attr-defined]
+    bring_in(journal, SOLD)
+    store, clock = Memory(journal._store.blobs), Clock(AT)  # type: ignore[attr-defined]
+    asked = _miss(store, caps_key(ACCOUNT))
+    tries = Patience(clock, RETRY, clock.wait).tries(lambda: None)
+    assert tries.view(Journal(store, ACCOUNT).view).book.cash == CASH - 500
+    assert len(asked) == 2
+
+
+def _miss(store: Memory, named: str) -> list[str]:
+    """Fail the first read of a key that holds `named`, and return the keys asked for."""
+    real, asked = store.get, []
+
+    def get(key: str) -> bytes:
+        if named in key:
+            asked.append(key)
+            if len(asked) == 1:
+                raise StoreUnavailable(key, "503 SlowDown")
+        return real(key)
+
+    store.get = get  # type: ignore[method-assign]
+    return asked
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["written", "a write fails"])
+def test_3_the_sync_threads_pull_waits_on_no_blob(fails: bool) -> None:
+    """A stranger's fill pulls the kill switch at once, and only then is the blob waited for."""
+    made = syncs.world()
+    put, record = _netting(made)
+    put(record)
+    base = syncs.strangers(made, 2)
+    switch_key = kill_switch_key(SIM_ACCOUNT)
+    made.store.blobs.pop(switch_key)
+    _unanswered(made)
+    made.clock.at += timedelta(seconds=60)
+    create, pulled, kept, start = made.store.create, [], [], made.clock.elapsed
+
+    def created(key: str, data: bytes, *rest: object) -> object:
+        if key == switch_key:
+            pulled.append(made.clock.elapsed)
+        if b'"kind":"unmatched_fill"' in data:
+            kept.append(key)
+            if fails and len(kept) == 2:
+                raise StoreError(key, "400 Bad")
+        return create(key, data, *rest)
+
+    made.store.create = created  # type: ignore[method-assign]
+    try:
+        syncs.sync(made, brokers=base)()
+    except Halt:
+        pass
+    assert pulled == [start] and len(kept) == 2
+
+
+@pytest.mark.parametrize("left", [NEAR - TICK, NEAR + TICK], ids=["late", "in time"])
+def test_3_the_sync_thread_waits_on_a_blob_only_where_the_wait_ends_before_the_decision(
+    left: timedelta,
+) -> None:
+    made = syncs.world()
+    put, record = _netting(made)
+    put(record)
+    made.caller = lambda: syncs.PULLER
+    made.restart()
+    # The pulls the fills owe are made first, so the wait on the blob is what is timed.
+    for _ in range(2):
+        made.account.pull_owed(made.view(), lambda: None)
+        made.store.blobs.pop(kill_switch_key(SIM_ACCOUNT))
+    assert not owed(made.view())
+    late = syncs.DECIDED + timedelta(minutes=6)
+    made.clock.at = late - PASS_LIMIT
+    seen = []
+
+    def landed(number: int, op: str, key: str) -> None:
+        if op == "create" and b'"kind":"fill"' in made.store.blobs.get(key, b""):
+            seen.append(key)
+            if len(seen) == 2:
+                made.clock.at = late - left
+
+    made.store.after = landed
+    _unanswered(made)
+    start = made.clock.elapsed
+    try:
+        syncs.sync(made, (syncs.DECIDED, late))()
+    except Halt:
+        pass
+    assert len(seen) == 2
+    assert (made.clock.elapsed > start) == (left > NEAR)
+
+
+def test_5_a_short_bought_back_after_the_close_is_short_in_v() -> None:
+    short = planned(1, -5, GLD)
+    journal = started(short)
+    for move in route("Acknowledged", short):
+        add(journal, move)
+    add(journal, filled(fill("f1", "b1", -5, "50")))
+    bring_in(journal, fill("x::1", "x-1", 5, "60", GLD, at=LATE))
+    view = journal.view()
+    held = _at_close(view.book, view, AT)
+    assert (held.positions_by_strategy, held.cash) == ({CHAN: {GLD: D(-5)}}, CASH + 250)
+
+
+@pytest.mark.parametrize("meets", ["nothing else", "a first leg looked up", "a taken number"])
+def test_3_one_read_the_store_does_not_answer_halts_no_decision(meets: str) -> None:
     """Whichever read of the owner's blob it is, from recover's first to the last order's."""
     # Twenty minutes before the close, so each read has time to be tried again.
     at = close_of(after(FULL)) - timedelta(minutes=20)
     nth = 0
     while True:
         nth += 1
-        made = _traded_once()
+        late = {order_id(gates.CHAN, at, 1): Late(1)} if meets == "a first leg looked up" else {}
+        made = _traded_once(Faults(orders=late))
         put, record = _netting(made)
         put(record)
-        real, asked = made.store.get, []
+        real, asked, create, taken = made.store.get, [], made.store.create, []
+
+        def created(key: str, data: bytes, *rest: object, create=create, put=put, taken=taken):
+            # A person's entry takes the number of the plan's own.
+            if meets == "a taken number" and not taken and b'"kind":"decision"' in data:
+                taken.append(0)
+                put(StrategyOffEntry("other", '"off-2"', AT, "a trade", BY))
+            return create(key, data, *rest)
+
+        made.store.create = created  # type: ignore[method-assign]
 
         def get(key: str, real=real, asked=asked, nth=nth) -> bytes:
             asked.extend([key] if "/releases/" in key else [])
@@ -934,12 +1118,51 @@ def test_3_one_read_the_store_does_not_answer_halts_no_decision() -> None:
         made.store.get = get  # type: ignore[method-assign]
         made.ready(at, {gates.CHAN: {GLD: 5, USO: -7}})
         before = len(made.submits())
+        taken.clear()
         result = made.send_stage()
         assert result.halt is None, (nth, result.halt.reason)
+        assert bool(taken) == (meets == "a taken number")
         assert len(made.submits()) == before + 2
         if len(asked) < nth:
             break
     assert nth > 5
+
+
+def test_3_a_first_leg_looked_up_under_an_outage_of_the_blob_is_cancelled_and_paged() -> None:
+    """The leg is at the broker and its partner cannot go, so neither is left alone unsaid."""
+    at = close_of(after(FULL)) - timedelta(minutes=20)
+    first, second = order_id(gates.CHAN, at, 1), order_id(gates.CHAN, at, 2)
+    made = _traded_once(Faults(orders={first: Late(1)}))
+    put, record = _netting(made)
+    put(record)
+    made.ready(at, {gates.CHAN: {GLD: 5, USO: -7}})
+    create = made.store.create
+
+    def created(key: str, data: bytes, *rest: object) -> object:
+        stored = create(key, data, *rest)
+        if b'"kind":"in_doubt"' in data:
+            _unanswered(made)
+        return stored
+
+    made.store.create = created  # type: ignore[method-assign]
+    result = made.send_stage()
+    assert result.halt is not None
+    assert "could not be read (StoreUnavailable 503 SlowDown)" in result.halt.reason
+    orders = made.view().orders
+    assert [orders[name].state for name in (first, second)] == [
+        OrderState.CANCELLED,
+        OrderState.ABANDONED,
+    ]
+    pages = [alarm.cause for alarm in made.alarms.alarms]
+    assert [page.split(":")[:2] for page in pages] == [["execution.legs-stand", first]]
+
+
+def test_3_a_view_whose_blobs_were_all_read_is_not_taken_again() -> None:
+    made = _traded_once()
+    put, record = _netting(made)
+    put(record)
+    view = made.account.view(lambda: None)
+    assert view.unread is None and made.account.booked(view, lambda: None) is view
 
 
 def test_3_a_cancel_waits_on_no_blob(monkeypatch: pytest.MonkeyPatch) -> None:
