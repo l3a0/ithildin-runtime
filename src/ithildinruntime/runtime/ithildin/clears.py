@@ -668,6 +668,10 @@ def _caller(tools: Tools) -> str:
         raise Unreachable(str(error) or type(error).__name__) from None
 
 
+# What a clear of an unmatched order waits for, since recover halts again on one the broker lists.
+ORDER_DONE = ", once the broker no longer lists it as open"
+
+
 def moves_none(account: str, number: str) -> str:
     """What a clear of the unmatched fill at entry `number` leaves to do."""
     return (

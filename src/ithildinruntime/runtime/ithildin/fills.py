@@ -11,7 +11,8 @@ docs/what-a-person-runs.md's `### The commands` says when to run it.
 2. It refuses, before it writes anything, each fill the book cannot take.
    `journal.taken_in` holds the fold's own refusals, and `_refuse` adds the
    ones no fold can make: a second entry that carries the same fill id with
-   other content, another strategy's `Lost` order that the fill may be of,
+   other content, an order the kill switch cancelled that the stored read says
+   another strategy sent, another strategy's `Lost` order that the fill may be of,
    an instrument the strategy does not trade, and one that another strategy or
    a contract-suite run holds.
 3. It then switches the strategy off, stores the owner's record and journals
@@ -39,19 +40,23 @@ from ithildinruntime.core import (
     STRATEGIES,
     SUITE,
     Account,
+    CodecError,
     Confirmation,
     Conflict,
     Fill,
     Halt,
     KeyExists,
     OrderRecord,
+    OrdersRead,
     OrderState,
     StoreError,
     clear_step,
+    decode_output,
     kill_switch_key,
     load_strategies,
     off_switch_key,
     pull_name,
+    read_order_id,
     release_key,
     sha256_of,
     timestamp_part,
@@ -68,6 +73,7 @@ from ithildinruntime.journal import (
 )
 
 from .clears import (
+    ORDER_DONE,
     Say,
     Tools,
     _bounds,
@@ -77,7 +83,6 @@ from .clears import (
     _view,
     _who,
     confirm_step,
-    moves_none,
 )
 from .release_check import Refused, Unreachable, check
 from .switches import _named, _read, _stored, strategy_off
@@ -92,7 +97,6 @@ _STEPS = (
 )
 # What each of two holds waits for before its clear.
 _LOSS_JUDGED = ", once the owner judges that day's loss inside its stop"
-_ORDER_DONE = ", once the broker no longer lists it as open"
 
 
 class _Kept(Exception):
@@ -127,7 +131,8 @@ def fill_confirm(
             if held := _held(view, entries, strategy, source, say):
                 _left(tools, account, held, say)
                 return
-            _refuse(view, entries, strategy)
+            with _leaving(wrote):
+                _refuse(tools, view, entries, strategy)
         except _Kept as error:
             raise Refused(f"{error}. {wrote}") from None
         with _leaving(wrote):
@@ -197,13 +202,13 @@ def _sender(strategy: str) -> str:
 def _lost_order(view: View, fill: Fill, strategy: str) -> OrderRecord | None:
     """A `Lost` order another sender's run sent that may have made `fill`, or `None`.
 
-    `View.sent_by` names a fill's order where the journal holds anything that
+    `View.senders` names a fill's order where the journal holds anything that
     does. An order given up as `Lost` may have left nothing, so a fill no order
     is named for is matched to one by what the two say: the instrument, the
     side, no more shares than it asked for, and the day it was sent, not before
     it. Each of the two clocks can be off by `CLOCK_BOUND`.
     """
-    if view.sent_by(fill) is not None:
+    if view.senders(fill.broker_order_id):
         return None
     for order in view.orders.values():
         intent, sent = order.intent, order.sent_at
@@ -296,7 +301,43 @@ def _held(
     return found
 
 
-def _refuse(view: View, entries: tuple[int, ...], strategy: str) -> None:
+def _listed_as(tools: Tools, view: View, broker_order_id: str) -> Iterator[tuple[str, str]]:
+    """Each of the platform's client order ids that the reads behind the order's `row_cancel`
+    entries list it under, with the strategy the id names.
+
+    The kill switch cancels a row by the broker's id where the journal holds its
+    order ended or not at all, and that entry carries no client order id. Only
+    the stored read it names does. So no fold can check this.
+    """
+    refs = [
+        view.reads[row.entry.read].ref
+        for row in view.row_cancels.values()
+        if row.entry.broker_order_id == broker_order_id and row.entry.client_order_id is None
+    ]
+    for ref in refs:
+        what = f"the broker read {ref.key}, which says who sent the order {broker_order_id}, could"
+        try:
+            data = tools.store.get(ref.key)
+        except StoreError as error:
+            raise _store_said(error, f"{what} not be read") from None
+        try:
+            if sha256_of(data) != ref.sha256:
+                raise CodecError("its bytes are not the ones the journal names")
+            reads = decode_output(data, OrdersRead).entries
+            rows = [order for read in reads for order in read.orders]
+            names = [row.client_order_id for row in rows if row.broker_order_id == broker_order_id]
+            if not names:
+                raise CodecError("it does not list the order")
+        except CodecError as error:
+            raise Refused(f"{what} not be read: {error}") from None
+        for name in names:
+            try:
+                yield name or "", read_order_id(name or "")[0]
+            except Halt:
+                continue  # A person's own order carries an id the platform never writes.
+
+
+def _refuse(tools: Tools, view: View, entries: tuple[int, ...], strategy: str) -> None:
     """Refuse a fill the strategy's book cannot take, naming its entry and why."""
     kept = {one.seq: one.name for one in view.unmatched if one.kind == "fill"}
     for number in entries:
@@ -312,6 +353,12 @@ def _refuse(view: View, entries: tuple[int, ...], strategy: str) -> None:
     except Halt as halt:
         raise _Kept(halt.reason) from None
     for number, fill in zip(entries, fills, strict=True):
+        for name, sender in _listed_as(tools, view, fill.broker_order_id):
+            if sender != strategy:
+                raise _Kept(
+                    f"entry {number} is a fill of the order {name}, which {_sender(sender)} sent, "
+                    f"so it is not {strategy}'s"
+                )
         if (order := _lost_order(view, fill, strategy)) is not None:
             raise _Kept(
                 f"entry {number} may be a fill of the order {order.intent.client_order_id}, which "
@@ -443,8 +490,9 @@ def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, sa
     if (stands.etag, stands.stored_at) == (named.off, named.stored_at):
         say(
             f"{strategy} is off, by entry {one.entry.off}, for the reason {named.reason!r}. Switch "
-            "it on last, once nothing else stops the account and that reason no longer holds, with "
-            f"`ithildin strategy on --account {account.name} --strategy {strategy} --reason <why>`"
+            f"it on last with `ithildin strategy on --account {account.name} --strategy {strategy} "
+            "--reason <why>`, once nothing else stops the account, and where it was off for "
+            "another cause before this confirmation, once that cause has ended too"
         )
         return
     # #152's close of what the broker left reads the standing version, so it would not start.
@@ -494,8 +542,9 @@ def _holds(tools: Tools, account: Account, view: View, mine: list[OutsideFill]) 
             ranked.append(
                 (
                     1,
-                    f"the fill at entry {number} of the same trade, which a clear released: "
-                    f"{moves_none(account.name, number)}",
+                    f"the fill at entry {number} of the same trade, which a clear released and no "
+                    "book holds. Where the broker's position counts it, bring it into a book with "
+                    f"{confirm_step(account.name, number)}",
                 )
             )
     for firing in found:
@@ -521,7 +570,7 @@ def _holds(tools: Tools, account: Account, view: View, mine: list[OutsideFill]) 
         else:
             order = one.held.broker_order_id if isinstance(one.held, Fill) else one.name
             same = " of the same trade" if one.kind != "record" and order in orders else ""
-            when = _ORDER_DONE if one.kind == "order" else ""
+            when = ORDER_DONE if one.kind == "order" else ""
             ranked.append(
                 (
                     1 if same else 3,

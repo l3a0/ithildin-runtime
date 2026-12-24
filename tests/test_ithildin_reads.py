@@ -368,10 +368,10 @@ def test_explain_names_the_confirmation_of_an_unmatched_fill_and_the_clear_of_an
         "or other> --reason <why>`, which only the owner runs. A clear moves no book, so the next "
         "decision would halt on the difference from the broker"
     )
-    for other in (order, cash):
+    for other, when in ((order, ", once the broker no longer lists it as open"), (cash, "")):
         _, out, _ = run(store, "halt", "explain", "--account", NAME, str(other))
         assert out[-1].endswith(
-            f"Clear it with `ithildin halt clear --account {NAME} {other} --reason <why>`"
+            f"Clear it with `ithildin halt clear --account {NAME} {other} --reason <why>`{when}"
         )
 
 
