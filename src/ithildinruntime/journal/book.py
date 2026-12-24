@@ -42,6 +42,7 @@ from ithildinruntime.core import (
     OrderIntent,
     OrderRecord,
     OrderState,
+    StoreUnavailable,
     broker_id_shown,
     exact_product,
     exact_total,
@@ -320,6 +321,10 @@ class View:
       answer is read from the store, and `Journal.view` fills it with
       `releasing`. A view `Journal.record` returns carries the answers of the
       view it was built on, read before the entry it adds.
+    - `unread` is the store's refusal of the last read behind those answers
+      that it did not answer, or `None` where it answered each one. The view
+      stands all the same, since a cancel needs no answer, and a reader of the
+      book can ask again.
     - `opened_at` is the `opening` entry's `built_at`, and `sent_at` the newest
       `sending` entry's, or `None` where there is none. Recover reads `sent_at` to
       halt where an order went out after the prior session's close and no
@@ -347,6 +352,7 @@ class View:
     disputes: tuple[Dispute, ...]
     unmatched: tuple[Unmatched, ...]
     releases: Mapping[int, str | None]
+    unread: StoreUnavailable | None = field(repr=False, compare=False)
     # The `Journal` that gave this view, so no other one builds an entry on it.
     _owner: object = field(repr=False)
     _cash: Decimal = field(repr=False)
@@ -505,12 +511,14 @@ class View:
                 found[firing] = (*found.get(firing, ()), sha)
         return MappingProxyType(found)
 
-    def releasing(self, releases: Mapping[int, str | None]) -> View:
-        """This view with the answers `releases` holds, by each entry's number.
+    def releasing(
+        self, releases: Mapping[int, str | None], unread: StoreUnavailable | None = None
+    ) -> View:
+        """This view with the answers `releases` holds, by each entry's number, and `unread`.
 
         Only `None` releases an entry. One the mapping leaves out still holds.
         """
-        return replace(self, releases=MappingProxyType(dict(releases)))
+        return replace(self, releases=MappingProxyType(dict(releases)), unread=unread)
 
     @property
     def pauses(self) -> Mapping[int, PauseEntry]:
@@ -742,6 +750,7 @@ def empty(account: str, owner: object, entry_hash: str) -> View:
         disputes=(),
         unmatched=(),
         releases=MappingProxyType({}),
+        unread=None,
         _owner=owner,
         _cash=_ZERO,
         _positions=MappingProxyType({}),
@@ -1404,7 +1413,11 @@ def _outside_fill(step: Step, record: OutsideFillEntry) -> None:
     A fill already in a book is refused by its id, so an entry copied from an
     earlier one, or a second person's of the same fills, is stored by no writer
     and halts every reader. A fill's own bounds are a `fill` entry's, since it
-    moves a book the same way.
+    moves a book the same way. One of an order that has not ended is refused,
+    since nothing would then end that order, and so is one of a contract-suite
+    order, whose shares are no strategy's. The switch-off is one no later
+    `strategy_on` ended, so the strategy stays off until a person switches it
+    on.
     """
     seq, view = step.seq, step.view
     off = view.persons.get(record.off)
@@ -1412,6 +1425,17 @@ def _outside_fill(step: Step, record: OutsideFillEntry) -> None:
         raise Halt(
             f"entry {seq} names entry {record.off} as the switch-off of {record.strategy}, which "
             "is no strategy_off of it before this entry"
+        )
+    if on := [
+        n
+        for n, one in view.persons.items()
+        if n > record.off
+        and isinstance(one, StrategyOnEntry)
+        and (one.strategy, one.off, one.stored_at) == (off.strategy, off.off, off.stored_at)
+    ]:
+        raise Halt(
+            f"entry {seq} names the switch-off of {record.strategy} at entry {record.off}, which "
+            f"entry {on[0]} ended"
         )
     kept = {one.seq: one for one in view.unmatched if one.kind == "fill"}
     cash, held = view._cash, dict(view._positions.get(record.strategy, {}))
@@ -1428,6 +1452,19 @@ def _outside_fill(step: Step, record: OutsideFillEntry) -> None:
             raise Halt(
                 f"entry {seq} brings in the fill {fill.fill_id} at entry {number}, which a book "
                 "already holds"
+            )
+        order = view.acknowledged(fill.broker_order_id) or view.orders.get(
+            fill.client_order_id or ""
+        )
+        if order is not None and order.intent.strategy == SUITE:
+            raise Halt(
+                f"entry {seq} brings in entry {number}, a fill of a contract-suite order, whose "
+                "shares are no strategy's"
+            )
+        if order is not None and order.intent.client_order_id in view.live:
+            raise Halt(
+                f"entry {seq} brings in entry {number}, a fill of the order "
+                f"{order.intent.client_order_id}, which has not ended"
             )
         # The read stands in for the entry's own, which its fold already checked.
         for past in past_bounds(FillEntry(fill, 1)):

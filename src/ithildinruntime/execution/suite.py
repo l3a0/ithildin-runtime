@@ -199,7 +199,7 @@ class Suite:
         records = self._records(self._deployment, self._run, started)
         try:
             session = self._session(now)
-            view = self._account.view(_quiet)
+            view = self._account.view(_quiet, book=True)
             self._may_start(view)
             qty = self._qty(view, side)
             stress = self._stress()

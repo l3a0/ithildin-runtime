@@ -18,6 +18,7 @@ import pytest
 from ithildinruntime.core import (
     BOOK_OUTPUT,
     LOSS_UNREAD,
+    SUITE,
     VALUATION_OUTPUT,
     Fill,
     Halt,
@@ -25,16 +26,22 @@ from ithildinruntime.core import (
     OrderIntent,
     OrderState,
     StopState,
+    StoreUnavailable,
     account_halt_key,
     caps_key,
     encode,
     journal_entry_key,
+    kill_switch_key,
     open_firings,
+    order_id,
     release_key,
     sha256_of,
 )
 from ithildinruntime.core.keys import checkpoint_key
-from ithildinruntime.execution.brokers.faults import EditCash, EditPosition
+from ithildinruntime.execution.breaker import Breaker
+from ithildinruntime.execution.brokers.faults import EditCash, EditPosition, Faults, OrderFault
+from ithildinruntime.execution.outside_pull import owed
+from ithildinruntime.execution.patience import Patience
 from ithildinruntime.execution.recover import _at_close
 from ithildinruntime.journal import (
     CHECKPOINT,
@@ -44,7 +51,8 @@ from ithildinruntime.journal import (
     Repeat,
     StrategyOffEntry,
     StrategyOnEntry,
-    standing_pulls,
+    SuiteEntry,
+    View,
 )
 from ithildinruntime.journal.initial_risk import positions, result_before_cost
 from ithildinruntime.journal.lone_legs import _exposure
@@ -80,14 +88,18 @@ from tests.support.journals import (
 )
 from tests.support.journals import broker_record as record
 from tests.support.journals import foreign as order
-from tests.support.order_world import SHADOW_TOP
+from tests.support.order_world import SHADOW_TOP, Clock
 from tests.support.recover_world import RecoverWorld
 from tests.support.send_world import SendWorld
 from tests.support.sim_world import ACCOUNT as SIM_ACCOUNT
 from tests.support.sim_world import CASH as SIM_CASH
 from tests.support.sim_world import after, close_of
+from tests.support.watched_broker import watch_cancels
+from tests.test_broker_records import _fills
 from tests.test_journal_book import accepts, refuses
-from tests.test_recover import DAYS, flat_prices
+from tests.test_kill_switch import pull, resting, switch
+from tests.test_patience import RETRY
+from tests.test_recover import DAYS, doctored, flat_prices
 from tests.test_report_figures import MON, TUE, Account, broker
 from tests.test_send import CLOSES, FULL, PAIR
 
@@ -108,8 +120,19 @@ def holding(qty: int = 100, price: str = "50", strategy: str = CHAN) -> Journal:
     return journal
 
 
+def caps(needs_blob: bool) -> bytes:
+    """A hard caps blob the release test can read, which says whether a clear needs a blob."""
+    top = {"format": 1, "account": ACCOUNT, "limits": {}, "release_needs_blob": needs_blob}
+    return encode(top)
+
+
 def off(journal: Journal, strategy: str = CHAN) -> int:
     return add(journal, StrategyOffEntry(strategy, '"off-1"', AT, "a trade at the broker", BY))
+
+
+def _copy(journal: Journal) -> Journal:
+    """The same entries on a store of their own, for an entry that is to be refused."""
+    return Journal(Memory(journal._store.blobs), ACCOUNT, WRITER)  # type: ignore[attr-defined]
 
 
 def stopped(journal: Journal, record: OutsideFillEntry, match: str) -> None:
@@ -184,8 +207,8 @@ def test_1_an_entry_names_an_unmatched_fill_and_a_switch_off_before_it() -> None
     kept_order = add(journal, unmatched_order(order("x-1")))
     kept = add(journal, unmatched_fill(SOLD))
     theirs = off(journal, OTHER)
-    switched = off(journal)
     on = add(journal, StrategyOnEntry(CHAN, '"off-1"', AT, "back on", BY))
+    switched = off(journal)
     for number in (kept_record, kept_order, switched, 1, 99):
         refuses(
             Journal(Memory(journal._store.blobs), ACCOUNT, WRITER),
@@ -216,6 +239,68 @@ def test_1_a_fill_no_book_can_take_is_refused(made: object, said: str) -> None:
     journal = holding()
     kept = add(journal, unmatched_fill(made))  # type: ignore[arg-type]
     refuses(journal, outside_fill(kept, off=off(journal)), f"brings in entry {kept}, .*{said}")
+
+
+def test_1_a_switch_off_a_later_switch_on_ended_is_refused() -> None:
+    """The strategy would trade again on a book a person is still changing."""
+    journal = holding()
+    kept = add(journal, unmatched_fill(SOLD))
+    ended = off(journal)
+    on = add(journal, StrategyOnEntry(CHAN, '"off-1"', AT, "back on", BY))
+    said = f"names the switch-off of {CHAN} at entry {ended}, which entry {on} ended"
+    refuses(_copy(journal), outside_fill(kept, off=ended), said)
+    # The switch-off after it stands, though its blob carries the same tag.
+    again = off(journal)
+    confirm(journal, (kept,))
+    # A switch-on of another strategy, or of another switch-off, ends nothing of this one.
+    add(journal, StrategyOnEntry(OTHER, '"off-1"', AT, "back on", BY))
+    add(journal, StrategyOnEntry(CHAN, '"off-9"', AT, "back on", BY))
+    add(journal, StrategyOnEntry(CHAN, '"off-1"', AT + timedelta(seconds=1), "back on", BY))
+    add(journal, outside_fill(kept, off=again))
+    assert journal.view().book.cash == CASH - 500
+
+
+def test_1_a_fill_of_an_order_that_has_not_ended_is_refused() -> None:
+    """The order would stay open for good, because no `fill` entry would end it."""
+    one = planned(1, 4)
+    journal = started(one)
+    for made in route("Acknowledged", one):
+        add(journal, made)
+    kept = add(journal, unmatched_fill(fill("x::1", "b1", 4, "11")))
+    record = outside_fill(kept, off=off(journal))
+    said = f"a fill of the order {one.client_order_id}, which has not ended"
+    refuses(_copy(journal), record, said)
+    # One with no broker id of the order's, which names it by the platform's own, is refused too.
+    named = replace(fill("x::2", "x-2", 4, "11"), client_order_id=one.client_order_id)
+    kept = add(journal, unmatched_fill(named))
+    record = outside_fill(kept, off=off(journal))
+    refuses(_copy(journal), record, said)
+
+
+def test_1_a_fill_of_an_order_filled_in_part_is_refused() -> None:
+    one = planned(1, 4)
+    journal = started(one)
+    for made in route("PartlyFilled", one):
+        add(journal, made)
+    assert journal.view().orders[one.client_order_id].filled
+    kept = add(journal, unmatched_fill(fill("x::1", "b1", 1, "11")))
+    refuses(journal, outside_fill(kept, off=off(journal)), "which has not ended")
+
+
+def test_1_a_contract_suites_fill_is_refused() -> None:
+    journal = started()
+    at = AT + timedelta(seconds=4)
+    order = planned(1, 2, GLD, SUITE, at=at)
+    run = add(journal, SuiteEntry("paper", "2026-10-01", at, 3, (order,), CHAN))
+    for made in route("Expired", order, decided=run, broker="b9"):
+        add(journal, made)
+    said = "a fill of a contract-suite order, whose shares are no strategy's"
+    named = replace(fill("x::2", "b9", 1, "11"), client_order_id=order.client_order_id)
+    kept = add(journal, unmatched_fill(named))
+    record = outside_fill(kept, off=off(journal))
+    refuses(_copy(journal), record, said)
+    kept = add(journal, unmatched_fill(fill("x::1", "b9", 1, "11")))
+    refuses(journal, outside_fill(kept, off=off(journal)), said)
 
 
 # Rule 2: one broker fill enters a book once, by its id.
@@ -263,7 +348,7 @@ def test_2_the_unmatched_entry_stays_for_the_kill_switchs_pull_it_owes() -> None
     seq = bring_in(journal, SOLD)
     view = journal.view()
     assert [(one.seq, one.kind) for one in view.unmatched] == [(seq - 2, "fill")]
-    assert not standing_pulls(view.persons.items())
+    assert owed(view) == [(seq - 2, f"outside-{seq - 2}")]
 
 
 # Rule 3: it counts only while the owner's blob reads back and names the same values.
@@ -333,6 +418,20 @@ def test_3_a_blob_that_names_other_values_confirms_nothing(
         _ = journal.view().book
 
 
+@pytest.mark.parametrize("named", [(0,), (1,), (0, 2), (0, 1, 2)])
+def test_3_a_blob_that_names_some_of_the_fills_or_more_confirms_none(
+    named: tuple[int, ...],
+) -> None:
+    journal = holding()
+    kept = [add(journal, unmatched_fill(fill(f"x::{n}", f"x-{n}", -1, "45"))) for n in range(3)]
+    body = confirmation(tuple(kept[n] for n in named))
+    record = sha256_of(body)
+    journal._store.blobs[release_key(ACCOUNT, record)] = body  # type: ignore[attr-defined]
+    add(journal, outside_fill(kept[0], kept[1], off=off(journal), record=record))
+    with pytest.raises(Halt, match="names other entries"):
+        _ = journal.view().book
+
+
 def test_3_an_entrys_number_written_as_another_json_type_confirms_nothing() -> None:
     """`true` and `1.0` both equal 1 in Python, and neither is an entry's number."""
     journal = Journal(Memory(), ACCOUNT, WRITER)
@@ -383,9 +482,13 @@ def test_3_a_blob_whose_bytes_changed_confirms_nothing() -> None:
 def test_3_caps_that_need_no_blob_relax_nothing() -> None:
     """Shadow and paper can let a `clear` count with no blob, which reaches no `outside_fill`."""
     journal = holding()
-    seq = bring_in(journal, SOLD, stored=False)
     store = journal._store
-    store.blobs[caps_key(ACCOUNT)] = encode({"release_needs_blob": False})  # type: ignore[attr-defined]
+    store.blobs[caps_key(ACCOUNT)] = caps(False)  # type: ignore[attr-defined]
+    # These caps let a clear alone release an unmatched entry that no `outside_fill` names.
+    other = add(journal, unmatched_fill(fill("x::9", "x-9", 1)))
+    add(journal, ClearEntry(str(other), None, "looked at", BY))
+    assert journal.view().book.cash == CASH - 5_000
+    seq = bring_in(journal, SOLD, stored=False)
     for named in (seq, seq - 2):
         add(journal, ClearEntry(str(named), None, "a clear of it", BY))
     with pytest.raises(Halt, match=f"entry {seq} brings .* is not stored"):
@@ -410,7 +513,7 @@ def test_3_a_clears_blob_confirms_no_fill_and_a_confirmation_releases_no_halt() 
     store = journal._store
     store.blobs[release_key(ACCOUNT, sha256_of(release))] = release  # type: ignore[attr-defined]
     confirmed = confirm(journal, (kept,))
-    store.blobs[caps_key(ACCOUNT)] = encode({"release_needs_blob": True})  # type: ignore[attr-defined]
+    store.blobs[caps_key(ACCOUNT)] = caps(True)  # type: ignore[attr-defined]
     record = sha256_of(store.blobs[confirmed])  # type: ignore[attr-defined]
     add(journal, ClearEntry(str(kept), record, "a clear", BY))
     with pytest.raises(Halt, match="its clear released nothing: .* names another firing"):
@@ -418,6 +521,82 @@ def test_3_a_clears_blob_confirms_no_fill_and_a_confirmation_releases_no_halt() 
     add(journal, outside_fill(kept, off=off(journal), record=sha256_of(release)))
     with pytest.raises(Halt, match="names other entries"):
         _ = journal.view().book
+
+
+def _failing(journal: Journal, times: int) -> tuple[Journal, list[str]]:
+    """The journal on a store whose next `times` reads of an owner's blob give no answer."""
+    store = Memory(journal._store.blobs)  # type: ignore[attr-defined]
+    real, asked = store.get, []
+
+    def get(key: str) -> bytes:
+        if "/releases/" in key:
+            asked.append(key)
+            if len(asked) <= times:
+                raise StoreUnavailable(key, "503 SlowDown: the store's own words")
+        return real(key)
+
+    store.get = get  # type: ignore[method-assign]
+    return Journal(store, ACCOUNT), asked
+
+
+def test_3_a_blob_the_store_does_not_give_at_once_is_asked_for_again() -> None:
+    journal = holding()
+    bring_in(journal, SOLD)
+    clock, counted = Clock(AT), []
+    tries = Patience(clock, RETRY, clock.wait, counted.append).tries(lambda: None)
+    again, asked = _failing(journal, 2)
+    assert tries.view(again.view).book.cash == CASH - 500
+    assert len(asked) == 3 and clock.waits == [1.0, 2.0]
+    # The call was answered in the end, so the breaker hears of no failure.
+    assert counted == [None]
+
+
+def test_3_a_blob_that_stays_unread_counts_on_the_breaker_and_still_gives_a_view() -> None:
+    journal = holding()
+    bring_in(journal, SOLD)
+    clock, opened = Clock(AT), []
+    breaker = Breaker("store", clock, opened.append)
+    patience = Patience(clock, RETRY, clock.wait, breaker.record)
+    down, _ = _failing(journal, 10_000)
+    for _ in range(3):
+        assert not breaker.open
+        view = patience.tries(lambda: None).view(down.view)
+        with pytest.raises(Halt, match=r"could not be read \(StoreUnavailable 503 SlowDown\)"):
+            _ = view.book
+        assert view.orders
+    assert breaker.open and len(opened) == 1
+
+
+def test_3_a_journal_that_stops_answering_between_two_tries_gives_no_older_view() -> None:
+    journal = holding()
+    bring_in(journal, SOLD)
+    down, _ = _failing(journal, 10_000)
+    seen: list[View] = []
+
+    def read() -> View:
+        if seen:
+            raise StoreUnavailable("journal/", "503 SlowDown")
+        seen.append(down.view())
+        return seen[0]
+
+    clock = Clock(AT)
+    with pytest.raises(StoreUnavailable, match="journal/"):
+        Patience(clock, RETRY, clock.wait).tries(lambda: None).view(read)
+
+
+def test_3_a_clears_blob_the_store_does_not_give_at_once_is_asked_for_again() -> None:
+    """The caps blob, or the owner's blob a `clear` names, holds the book the same way."""
+    journal = holding()
+    kept = add(journal, unmatched_fill(SOLD))
+    blob = encode({"account": ACCOUNT, "firing": str(kept)})
+    journal._store.blobs[caps_key(ACCOUNT)] = caps(True)  # type: ignore[attr-defined]
+    journal._store.blobs[release_key(ACCOUNT, sha256_of(blob))] = blob  # type: ignore[attr-defined]
+    add(journal, ClearEntry(str(kept), sha256_of(blob), "looked at", BY))
+    clock = Clock(AT)
+    again, _ = _failing(journal, 1)
+    tries = Patience(clock, RETRY, clock.wait).tries(lambda: None)
+    assert tries.view(again.view).book.cash == CASH - 5000
+    assert clock.waits == [1.0]
 
 
 # Rule 4: it ends the own halt of each entry it brings in.
@@ -615,10 +794,34 @@ def test_5_a_stored_book_undoes_only_the_fills_it_was_built_through() -> None:
     assert (back.positions_by_strategy[CHAN], back.cash) == ({GLD: D(100)}, CASH - 5_000)
     whole = _at_close(view.book, view, AT)
     assert (whole.replayed_through, whole.cash) == (seq, CASH - 5_000)
-    assert whole.positions_by_strategy[CHAN][GLD] == 100
+    # The purchase of USO is left out as the sale of GLD is.
+    assert view.book.positions_by_strategy[CHAN] == {USO: D(3)}
+    assert whole.positions_by_strategy[CHAN] == {GLD: D(100)}
     # A fill dated at or before the close is in the book it closed on.
     book = view.book
     assert _at_close(book, view, LATE) is book
+
+
+@pytest.mark.parametrize("source", ["broker", "other"])
+def test_5_v_leaves_out_every_late_fill_of_an_entry_whoever_made_it(source: str) -> None:
+    journal = holding()
+    halves = (fill(f"x::{n}", f"x-{n}", -50, "45", GLD, at=LATE) for n in (1, 2))
+    bring_in(journal, *halves, source=source)
+    # One more, which opened a position for a strategy that held nothing at the close.
+    bring_in(journal, fill("x::3", "x-3", 4, "20", USO, at=LATE), strategy=OTHER, source=source)
+    back = _at_close(journal.view().book, journal.view(), AT)
+    assert (back.positions_by_strategy, back.cash) == ({CHAN: {GLD: D(100)}}, CASH - 5_000)
+
+
+def test_2_a_broker_that_still_lists_the_fill_adds_nothing_and_a_changed_one_halts() -> None:
+    for price, halts in ((D(0), False), (D(1), True)):
+        world, sold, seq = _sold(close_of(DAYS[2]) + timedelta(hours=16))
+        listed = replace(sold, price=sold.price + price)
+        brokers = doctored(world, fills=lambda _, listed=listed: _fills(listed))
+        result = world.attempt(world.stage(brokers=brokers))
+        kinds = world.kinds(seq)
+        assert ("disputed_fill" in kinds) is halts and "unmatched_fill" not in kinds
+        assert (result.halt is not None) is halts, result.halt
 
 
 # Rule 6: one that lands between recover's book and the send's read halts that decision.
@@ -652,6 +855,168 @@ def test_6_an_entry_that_lands_after_recovers_book_halts_the_send_and_holds_the_
     assert made.submits() == sent
     held = [key for key in made.store.blobs if "/halts/" in key]
     assert held == [account_halt_key(SIM_ACCOUNT, "execution", LOSS_UNREAD, made.at, 1)]
+
+
+def _netting(made: SendWorld) -> tuple[Callable[[object], int], OutsideFillEntry]:
+    """What writes an entry as a person does, and an `outside_fill` whose two fills net to nothing.
+
+    So the book and the broker agree whenever it lands. Each fill's own hold is cleared first.
+    """
+    writer = Journal(made.store, SIM_ACCOUNT, "c" * 32)
+
+    def put(entry: object) -> int:
+        ack, _ = writer.record(writer.view(), entry, made.clock.now())  # type: ignore[arg-type]
+        return ack.seq
+
+    reading = max(writer.view().reads)
+    kept = [put(unmatched_fill(fill(f"x::{n}", f"x-{n}", n, "20", USO), reading)) for n in (1, -1)]
+    for number in kept:
+        put(ClearEntry(str(number), None, "looked at", BY))
+    switched = put(StrategyOffEntry("idle", '"off-1"', AT, "a trade", BY))
+    body = confirmation(tuple(kept), "idle", account=SIM_ACCOUNT)
+    made.store.put(release_key(SIM_ACCOUNT, sha256_of(body)), body)
+    return put, outside_fill(*kept, off=switched, strategy="idle", record=sha256_of(body))
+
+
+def _traded_once(faults: Faults | None = None) -> SendWorld:
+    """A first day whose pair was sent and filled."""
+    made = SendWorld(CLOSES, caps_top=SHADOW_TOP, **({} if faults is None else {"faults": faults}))
+    made.ready(close_of(FULL), PAIR)
+    first = made.send_stage()
+    assert first.halt is None, first.halt.reason
+    return made
+
+
+@pytest.mark.parametrize("after_kind", ["read", "decision", "ack"])
+def test_6_one_that_lands_later_stops_every_order_not_yet_sent(after_kind: str) -> None:
+    """The plan was made on the book before it, so the gate would judge a book no plan saw.
+
+    `after_kind` is the entry of the send stage it lands behind. The order already at the broker
+    behind an `ack` stays there.
+    """
+    made = _traded_once()
+    put, record = _netting(made)
+    made.ready(close_of(after(FULL)), {gates.CHAN: {GLD: 5, USO: 7}})
+    real, landed, before = made.store.create, [], made.submits()
+
+    def create(key: str, data: bytes, *rest: object) -> object:
+        stored = real(key, data, *rest)
+        if not landed and "/journal/" in f"/{key}" and f'"kind":"{after_kind}"'.encode() in data:
+            landed.append(0)
+            landed[0] = put(record)
+        return stored
+
+    made.store.create = create  # type: ignore[method-assign]
+    result = made.send_stage()
+    assert result.halt is not None and landed and landed[0]
+    assert f"entry {landed[0]}, an outside_fill, moved the book after" in result.halt.reason
+    assert len(made.submits()) - len(before) == (1 if after_kind == "ack" else 0)
+
+
+def test_3_one_read_the_store_does_not_answer_halts_no_decision() -> None:
+    """Whichever read of the owner's blob it is, from recover's first to the last order's."""
+    # Twenty minutes before the close, so each read has time to be tried again.
+    at = close_of(after(FULL)) - timedelta(minutes=20)
+    nth = 0
+    while True:
+        nth += 1
+        made = _traded_once()
+        put, record = _netting(made)
+        put(record)
+        real, asked = made.store.get, []
+
+        def get(key: str, real=real, asked=asked, nth=nth) -> bytes:
+            asked.extend([key] if "/releases/" in key else [])
+            if "/releases/" in key and len(asked) == nth:
+                raise StoreUnavailable(key, "503 SlowDown")
+            return real(key)
+
+        made.store.get = get  # type: ignore[method-assign]
+        made.ready(at, {gates.CHAN: {GLD: 5, USO: -7}})
+        before = len(made.submits())
+        result = made.send_stage()
+        assert result.halt is None, (nth, result.halt.reason)
+        assert len(made.submits()) == before + 2
+        if len(asked) < nth:
+            break
+    assert nth > 5
+
+
+def test_3_a_cancel_waits_on_no_blob(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A leg left alone is cancelled at once, though the store gives no owner's blob."""
+    second = order_id(gates.CHAN, close_of(after(FULL)), 2)
+    made = _traded_once(Faults(orders={second: OrderFault.REJECT}))
+    put, record = _netting(made)
+    put(record)
+    made.ready(close_of(after(FULL)), {gates.CHAN: {GLD: 5, USO: -7}})
+    create, get, down = made.store.create, made.store.get, []
+
+    def created(key: str, data: bytes, *rest: object) -> object:
+        stored = create(key, data, *rest)
+        if b'"kind":"rejected"' in data:
+            down.append(made.clock.elapsed)
+        return stored
+
+    def got(key: str) -> bytes:
+        if down and "/releases/" in key:
+            raise StoreUnavailable(key, "503 SlowDown")
+        return get(key)
+
+    made.store.create, made.store.get = created, got  # type: ignore[method-assign]
+    asked: list[float] = []
+    calls = watch_cancels(monkeypatch, lambda _: asked.append(made.clock.elapsed))
+    result = made.send_attempt()
+    assert result.halt is not None and len(calls) == 1
+    assert asked == down
+
+
+def _unanswered(made: SendWorld) -> None:
+    """The store gives no owner's blob from here on."""
+    get = made.store.get
+
+    def got(key: str) -> bytes:
+        if "/releases/" in key:
+            raise StoreUnavailable(key, "503 SlowDown")
+        return get(key)
+
+    made.store.get = got  # type: ignore[method-assign]
+
+
+def test_3_the_kill_switchs_pass_waits_on_no_blob(monkeypatch: pytest.MonkeyPatch) -> None:
+    made = resting()
+    put, record = _netting(made)
+    put(record)
+    pull(made)
+    _unanswered(made)
+    started, asked = made.clock.elapsed, []
+    watch_cancels(monkeypatch, lambda _: asked.append(made.clock.elapsed))
+    assert switch(made)(lambda: None) is True
+    assert asked == [started, started] and made.clock.elapsed == started
+
+
+def test_3_a_pull_recover_owes_waits_on_no_blob() -> None:
+    """An unmatched entry a crash left owes a pull, which recover makes first."""
+    made = _traded_once()
+    put, record = _netting(made)
+    put(record)
+    reading = max(made.view().reads)
+    kept = put(unmatched_fill(fill("y::1", "y-1", 1, "20", USO), reading))
+    # The pull names the role it is made under, which only a real store's login gives.
+    made.caller = lambda: "arn:aws:sts::000000000000:assumed-role/runner/i-0"
+    made.account = made.fresh_account()
+    made.prepare(close_of(after(FULL)))
+    _unanswered(made)
+    create, pulled = made.store.create, []
+
+    def created(key: str, data: bytes, *rest: object) -> object:
+        pulled.extend([made.clock.elapsed] if key == kill_switch_key(SIM_ACCOUNT) else [])
+        return create(key, data, *rest)
+
+    made.store.create = created  # type: ignore[method-assign]
+    started = made.clock.elapsed
+    result = made.recover()
+    assert result.halt is not None and f"entry {kept} keeps" in result.halt.reason
+    assert pulled == [started]
 
 
 # Rule 7: initial risk and results count it.

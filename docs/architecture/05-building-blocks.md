@@ -1565,7 +1565,7 @@ A broker moves cash on its own, and an order or a fill can reach the account tha
 1. `outside_record` holds a fee, debit interest or a dividend inside its range, which moves the book's cash by its amount. `View.records` holds each by the broker's record id, and an identical repeat is skipped.
 2. `unmatched_record`, `unmatched_fill` and `unmatched_order` each hold what no rule lets reach a book, kept as it came, with the platform's own words for why. `View.unmatched` holds each, and the book halts while any stands, naming each one.
 
-A repeat of a held id with other content is kept beside the first as unmatched. The fold refuses a fill or a record kept as unmatched that is later applied, an applied fill later kept as unmatched, an applied record later kept as unmatched with its own content, and an order kept as unmatched that a later `ack` maps, and the reverse.
+A repeat of a held id with other content is kept beside the first as unmatched. The fold refuses a `fill` or `outside_record` entry that applies a fill or a record kept as unmatched, an applied fill later kept as unmatched, an applied record later kept as unmatched with its own content, and an order kept as unmatched that a later `ack` maps, and the reverse. An unmatched fill enters a book only through an `outside_fill` entry, as the next section says.
 
 Like a dispute, an unmatched entry holds up no answer, abandonment or cancel, because every other entry can still be journaled beside it. The kill switch cancels every resting order, an order kept as unmatched included, as design.md's `## Decisions` records for [2026-10-31](../design.md#2026-10-31), and the pass cancels its row by the broker's id, so no hold stops a cancel, and that cancel ends no hold the entry keeps. `execution/outside.py` is the one place an `outside_record` is built, because the fold reads no range, so an old entry replays the same after a range moves. A test fails any other call to `OutsideRecordEntry` under `src`, by name, through a module or under a renamed import.
 
@@ -1574,28 +1574,48 @@ Like a dispute, an unmatched entry holds up no answer, abandonment or cancel, be
 An unmatched fill holds the account, and a `clear` of it moves nothing, so the book stays apart from the broker and no later decision trades. An `outside_fill` entry closes that gap. By it a person says which strategy's book the fills enter and whether the broker made the trade itself. No command writes one yet, and [#874](https://github.com/l3a0/ithildin-runtime/issues/874)'s second pull request builds it. The fold and every other reader hold to six rules.
 
 1. **The fills come from the broker's record.** The entry names the numbers of the `unmatched_fill` entries, and the fold moves the strategy's position and cash by each one's quantity and price. The person supplies neither figure.
-2. **One fill enters a book once.** The fold refuses an entry that names a fill already in any book, by the broker's fill id, so `Journal.record` stores none. It also refuses an entry that names anything but an unmatched fill, a fill that an ordinary `fill` entry's bounds would refuse, and a switch-off that is not a `strategy_off` of the same strategy.
-3. **It counts only while the owner's record confirms it.** The entry's `record` field is the SHA-256 of a blob at `accounts/<account>/releases/<sha256>.json`, a JSON object whose `account`, `entries`, `strategy` and `source` match the entry's own. Only the owner's role can write there. `core/release.py`'s `unconfirmed` reads the blob at every view, and `release_needs_blob` does not relax it. Where the blob is missing, cannot be read or says anything else, the book halts and names the blob's key.
+2. **One fill enters a book once.** The fold refuses an entry that names a fill already in any book, by the broker's fill id, so `Journal.record` stores none. It also refuses an entry that names any of these.
+   - An entry that is no unmatched fill.
+   - A fill that an ordinary `fill` entry's bounds would refuse.
+   - A fill of one of the platform's own orders that has not ended, because nothing would then end that order.
+   - A fill of a contract-suite order, whose shares are no strategy's.
+   - A switch-off that is no `strategy_off` of the same strategy, or that a later `strategy_on` ended.
+3. **It counts only while the owner's record confirms it.** The entry's `record` field is the SHA-256 of a blob at `accounts/<account>/releases/<sha256>.json`, a JSON object whose `account`, `entries`, `strategy` and `source` match the entry's own. Only the owner's role can write there. `core/release.py`'s `unconfirmed` reads the blob at every view, and `release_needs_blob` does not relax it. Where the blob is missing, cannot be read or says anything else, the book halts and names the blob's key. A read the store does not answer is tried again until the call's deadline, and counts on the store's breaker, wherever execution reads the book. Only the sync thread's check of whether a read changes anything asks once, and its next pass asks again. A cancel, the kill switch's pass and a pull of the switch still owed read no book, so each asks for the blob once and goes on without it.
 4. **It ends the hold of each fill it brings in.** `View.unmatched` still lists the entry, and `View.brought_in` says which `outside_fill` took it, so the fill needs no `clear` of its own.
-5. **A repeat from the broker is skipped**, as a repeat of any held fill is. A pull of the kill switch that the unmatched entry still owes is still made.
+5. **A repeat from the broker is skipped** where it says the same. One that differs is kept as a `disputed_fill`, which halts the book, as a differing repeat of any fill is. A pull of the kill switch that the unmatched entry still owes is still made.
 6. **The rest of the platform reads the entry too.** The table below says what each reader does.
+
+The figure below is a C4 code diagram of what holds the account, from the unmatched fill on.
+
+```mermaid
+stateDiagram-v2
+    state "The unmatched fill holds the account" as held
+    state "The outside_fill entry holds the account" as waits
+    state "The fill is in the strategy's book and holds nothing" as counts
+    [*] --> held: execution keeps a fill it cannot match
+    held --> waits: an outside_fill entry names the fill
+    waits --> counts: the owner's record reads back and agrees
+    counts --> waits: the owner's record is deleted or cannot be read
+```
 
 **Table:** What each reader does with a confirmed fill
 
 | Reader | What it does |
 | --- | --- |
 | Recover's valuation | Leaves the fill out of V where the broker dates it after V's session closed, as [When the session's valuation is built](06-runtime.md#when-the-sessions-valuation-is-built) says |
-| The send stage | Halts where the entry landed after recover's book, as it does on any entry that moves a book |
+| The send stage | Halts where the entry landed between recover's book and its own read, as it does on any entry that moves a book |
+| The risk gate's caller, before each order | Halts where the entry landed after the read the plan was made on, so no order goes out on a book the plan never saw |
 | `journal/initial_risk.py` | Counts the fill in the position's result, and gives a position it opened no initial risk |
 | The daily report | Counts how long a position it opened has been held from the earliest fill's own time |
 | `ithildin status`, `ithildin halt explain` and the dashboard | Show an entry the record does not confirm as an open halt, with the key it waits on |
 | `ithildin halt clear` | Refuses the entry's number and the number of a fill it brought in, because no `clear` ends either |
 | Monitoring's replay | Copies the owner's record with the clears' release blobs, and names the entry where it explains a difference |
 
-The price is two things.
+The price is three things.
 
 1. A fill confirmed under the wrong strategy or source cannot be taken back. Deleting the owner's record halts the account.
 2. An outage of that one record halts the whole book.
+3. On test, shadow and paper the owner's login is what guards the record, and the agent sessions on the owner's laptop can use that login. So there the record shows that the owner's role wrote it, and not that the owner did. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) settles who can write one on live.
 
 ##### What each call returns, and what is journaled first
 

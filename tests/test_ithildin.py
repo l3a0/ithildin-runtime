@@ -74,7 +74,9 @@ from ithildinruntime.runtime.deployment import ENVIRONMENTS
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.release_check import GhCli, Refused, Unreachable, check
 from tests.support.journals import (
+    AT,
     BY,
+    CHAN,
     Memory,
     add,
     bring_in,
@@ -82,8 +84,10 @@ from tests.support.journals import (
     decision,
     fill,
     opening,
+    outside_fill,
     planned,
     read,
+    unmatched_fill,
     unmatched_record,
     verdict,
 )
@@ -876,6 +880,20 @@ def test_no_clear_ends_an_outside_fill_or_a_fill_it_brought_in(stored: bool) -> 
         assert code == ithildin.REFUSED and out == ""
         assert err.startswith(f"ithildin: refused: {said}") and err.rstrip().endswith(why)
     assert store.blobs == before
+
+
+def test_a_clear_before_an_outside_fill_does_not_read_as_the_fill_released() -> None:
+    """The fill was cleared first, and the account still holds until the owner's blob is read."""
+    store = store_with_halt()
+    journal = Journal(store, NAME, WRITER)
+    add(journal, read())
+    kept = add(journal, unmatched_fill(fill("x::1", "x-1", 1)))
+    add(journal, ClearEntry(str(kept), None, "looked at", BY))
+    switched = add(journal, StrategyOffEntry(CHAN, '"off-1"', AT, "a trade", BY))
+    add(journal, outside_fill(kept, off=switched, account=NAME))
+    code, out, err = run(store, "halt", "clear", "--account", NAME, str(kept), "--reason", "again")
+    assert code == ithildin.REFUSED and out == ""
+    assert "is not stored. No clear ends that" in err
 
 
 @pytest.mark.parametrize(

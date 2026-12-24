@@ -378,7 +378,7 @@ def test_a_quote_halt_whose_journal_cannot_be_read_abandons_nothing_and_promises
 
     def none_sent(self, *args, **kwargs):
         if cause == "fold":
-            monkeypatch.setattr(Account, "view", lambda *a: (_ for _ in ()).throw(Halt(said)))
+            monkeypatch.setattr(Account, "view", lambda *a, **_: (_ for _ in ()).throw(Halt(said)))
         else:
             made.store.refuse(("*", "journal/"))
         return real(self, *args, **kwargs)

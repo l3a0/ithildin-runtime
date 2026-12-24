@@ -651,8 +651,10 @@ def _at_close(book: Book, view: View, close: datetime) -> Book:
         was = held.get(fill.instrument, Decimal(0))
         held[fill.instrument] = exact_total(where, (was, fill.qty.copy_negate()))
         cash.append(exact_product(f"the cost of the fill {fill.fill_id}", fill.qty, fill.price))
+    # A book names no position of zero shares, so one the fills opened leaves it whole.
+    positions = {name: {i: q for i, q in held.items() if q} for name, held in positions.items()}
     return replace(
         book,
-        positions_by_strategy=positions,
+        positions_by_strategy={name: held for name, held in positions.items() if held},
         cash=exact_total("the cash at the last close", cash),
     )

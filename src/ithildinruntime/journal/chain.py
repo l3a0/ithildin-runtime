@@ -54,6 +54,7 @@ from ithildinruntime.core import (
     KeyExists,
     OrderRecord,
     ReleaseTest,
+    StoreUnavailable,
     decode,
     encode,
     find_in,
@@ -236,7 +237,8 @@ class Journal:
         A released entry stays in `unmatched` and an `outside_fill` stays for
         good, so that count grows with the entries ever released or confirmed.
         The answers are read afresh at each view, because the owner's caps and
-        blobs can change with no entry.
+        blobs can change with no entry. The view keeps the refusal of a read
+        the store did not answer, so a caller can try again and count it.
         """
         # Only a clear journaled after the entry counts, so one written before it, such as with
         # a mistyped number, releases nothing. Each entry's number is its own firing, so one
@@ -249,12 +251,22 @@ class Journal:
         confirmations = view.confirmations
         if not named and not confirmations:
             return view
-        find = find_in(self._store.get)
+        read = find_in(self._store.get)
+        unread: StoreUnavailable | None = None
+
+        def find(key: str) -> bytes | None:
+            nonlocal unread
+            try:
+                return read(key)
+            except StoreUnavailable as error:
+                unread = error
+                raise
+
         test = ReleaseTest(find, self._account, named)
         answers = {int(firing): test.why_held(firing) for firing in named}
         for seq, said in confirmations.items():
             answers[seq] = unconfirmed(find, self._account, said)
-        return view.releasing(answers)
+        return view.releasing(answers, unread)
 
     def replay(self) -> Book:
         """The book through the newest entry."""

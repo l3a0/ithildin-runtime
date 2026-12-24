@@ -26,6 +26,7 @@ from ithildinruntime.core import (
     StoreUnavailable,
     code_of,
 )
+from ithildinruntime.journal import View
 
 __all__ = ["Patience", "Tries", "code_of"]
 
@@ -113,3 +114,28 @@ class Tries:
             self.waited = True
             self._pause(min(pause, left))
             pause = min(pause * 2, self._retry.longest_pause)
+
+    def view(self, read: Callable[[], View]) -> View:
+        """The view `read` gives, tried again while the store leaves its owner's blobs unread.
+
+        A view keeps such a refusal rather than raising it, so the kill
+        switch's pass and a cancel still get one at once. A reader of the book
+        halts on it, so its view is tried again as any read of the journal is.
+        Where the tries give up, the refusal counts, and the last view is the
+        answer, whose book halts and names the blob.
+        """
+        view: View | None = None
+
+        def answered() -> View:
+            nonlocal view
+            view = read()
+            if view.unread is not None:
+                raise view.unread
+            return view
+
+        try:
+            return self(answered)
+        except StoreUnavailable as error:
+            if view is not None and error is view.unread:
+                return view
+            raise

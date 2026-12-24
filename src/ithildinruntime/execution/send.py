@@ -492,7 +492,7 @@ class SendStage:
             keep=keeper(decision, self._deployment, self._run.run, self._run.stage, at),
             report=report,
         )
-        view = account.view(report)
+        view = account.view(report, book=True)
         try:
             _synced(view, recovered, seq, capture.ref, made)
         except _Differs as differs:

@@ -385,18 +385,20 @@ def test_a_position_an_outside_fill_opened_counts_its_window_from_the_fill(world
     account.put(read(when), when)
     # Two fills, the later one listed first, and both confirmed the day after the first.
     late, early = (
-        fill(f"x::{n}", f"x-{n}", 1, "200", GLD, at=at, received_at=at)
+        fill(f"x::{n}", f"x-{n}", 1, "200", GLD, at=at, received_at=at_open(TUE))
         for n, at in enumerate((at_open(TUE), when), start=1)
     )
     bring_in(account.journal, late, early, at=at_open(TUE))
     assert Session(world, WED).stored().report().past_window == ()
+    # An order that adds to it later moves neither when it opened nor its window.
+    account.traded(THU, 1, "200")
     (past,) = Session(world, THU).stored().report().past_window or ()
     assert (past.strategy, past.opened, past.closes) == (CHAN, MON, 3)
     # A close of it has no risk to be measured against, so its R shows as missing.
-    account.traded(FRI, -2, "150")
+    account.traded(FRI, -3, "150")
     report = Session(world, FRI).stored().report()
     (closed,) = report.closed_results or ()
-    assert (closed.strategy, closed.result, closed.r) == (CHAN, D("-100.0000"), None)
+    assert (closed.strategy, closed.result, closed.r) == (CHAN, D("-150.0000"), None)
 
 
 def test_a_closed_result_below_minus_one_r_is_named_once(world: World) -> None:

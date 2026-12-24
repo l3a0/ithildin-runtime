@@ -7,8 +7,8 @@ its id and, where the account's hard caps blob sets `release_needs_blob`, that
 whose body names the same account and the same id. A field that is absent or
 not the JSON boolean `false` reads as set. Nothing but the owner ends a halt on
 an account that sets it where the bucket refuses every other principal's write
-to the caps blob and to `releases/`, as `infra/modules/bucket` does on test's
-and shadow's buckets, and on live's once #11 builds it from that module.
+to the caps blob and to `releases/`, as `infra/modules/bucket` does on test's,
+shadow's and paper's buckets, and on live's once #11 builds it from that module.
 
 Every reader of a halt calls this one test, and every answer it cannot read
 releases nothing.
@@ -41,8 +41,8 @@ The release blob's body is a JSON object holding at least `account` and
 an `outside_fill` entry names. Its body is a JSON object holding at least
 `account`, `entries`, `strategy` and `source`. The entry counts only while the
 blob reads back and holds the entry's own values, on every account, so
-`release_needs_blob` is not asked. Neither blob passes as the other, because
-each lacks the members the other's check needs.
+`release_needs_blob` is not asked. Neither blob passes as the other, unless the
+owner writes one that holds the members both checks need.
 """
 
 from __future__ import annotations
@@ -52,11 +52,10 @@ import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
-from .broker import error_name
 from .keys import caps_key, halt_firing_of, is_halt_firing, release_key
 from .limits import parse_release_needs_blob
 from .names import is_sha256
-from .storage import BlobMissing, sha256_of
+from .storage import BlobMissing, code_of, sha256_of
 
 __all__ = ["Confirmation", "ReleaseTest", "find_in", "firing_of", "is_firing", "unconfirmed"]
 
@@ -177,7 +176,7 @@ class ReleaseTest:
             try:
                 data = self._find(key)
             except Exception as error:
-                self._needs = (None, f"{key} could not be read ({error_name(error)})")
+                self._needs = (None, f"{key} could not be read ({code_of(error)})")
             else:
                 if data is None:
                     self._needs = (None, f"{key} is missing")
@@ -217,7 +216,8 @@ def unconfirmed(
 
     A blob the store could not read is said apart from one that is not stored,
     so the owner knows whether to wait or to look. The words name the blob's
-    key and an error's type, and never the blob's text or a store's answer.
+    key and an error's type, with the store's code, which tells a denied grant
+    from an outage. They hold no word of the blob's text or a store's answer.
     """
     what = f"the owner's confirmation {release_key(account, said.record)}"
     body, _, why = _owners(find, account, said.record)
@@ -250,7 +250,7 @@ def _owners(
     try:
         data = find(release_key(account, sha))
     except Exception as error:
-        return None, False, f"could not be read ({error_name(error)})"
+        return None, False, f"could not be read ({code_of(error)})"
     if data is None:
         return None, True, "is not stored"
     if not isinstance(data, bytes) or len(data) > _MAX_BYTES or sha256_of(data) != sha:

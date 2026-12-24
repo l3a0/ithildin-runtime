@@ -604,7 +604,7 @@ A file of another release, format or configuration halts, because this release d
 
 ##### When the session's valuation is built
 
-V is the book at the official closes of the session before, worked out by `core.value_book`. A fill a person's `outside_fill` brought in can carry a time after that close, and V leaves such a fill out, so what the trade made or lost is in the day's loss. With made-up numbers, 100 shares closed at 50 and the broker sold them at 45. V without the fill is 5,000 and the day's loss is 500. With it V would be 4,500, and the loss would read as 0. The session's earliest recover that stores V builds it. Each later decision's recover copies it under its own decision. So a fee or a broker's correction journaled between two decisions reaches the day's loss and the gate's check on the book, which halts on a correction after V, and is never folded into a V built again. Recover finds the source in four steps.
+V is the book at the official closes of the session before, worked out by `core.value_book`. The session's earliest recover that stores V builds it. Each later decision's recover copies it under its own decision. So a fee or a broker's correction journaled between two decisions reaches the day's loss and the gate's check on the book, which halts on a correction after V, and is never folded into a V built again. Recover finds the source in four steps.
 
 1. **It lists the session's earlier decisions.** Each recover journals its `read` entry before it stores V, so the journal's recover `read` entries name every earlier decision of the session whose recover got that far. `journal.earlier_in_session` lists them, oldest first. A decision belongs to the latest session whose open is at or before it.
 2. **It reads their recover results, oldest first.** The first that holds no halt is the source, and it must list its `valuation.json` exactly once, or the recover halts. A halted result is read and passed over. A result or a file that cannot be read halts, naming its key, and so does the source's data result or snapshot.
@@ -612,6 +612,13 @@ V is the book at the official closes of the session before, worked out by `core.
 4. **It copies or builds.** With a source, `valuation.json` holds the source's V, and its header names the source's result and file. With none, the recover builds V from its own book and snapshot, unless the journal's newest `sending` was stamped strictly after the prior session's close. That order was checked against a V no decision of the session stored, so the recover halts rather than build another. An order sent at the close itself belongs to the session that closed.
 
 Each halt in steps 2 to 4 stops every later decision of the session the same way, because each later decision reads the same earlier results and the same journal. No clear applies, since a recover's halt ends with its decision. The next session's first recover builds a new V, and no decision reads the day's loss until then, as [When the stop is tested](#when-the-stop-is-tested) says.
+
+V leaves out a fill an `outside_fill` brought in where the broker dates it after the close V is built at, so what the trade made or lost is in the day's loss. With made-up numbers, 100 shares closed at 50 and the broker sold them at 45. V without the fill is 5,000 and the day's loss is 500. With it V would be 4,500, and the loss would read as 0.
+
+The price is two things.
+
+1. A fee for that trade that the journal holds when V is built stays in V, because V takes the cash as the journal holds it. So the day's loss is short by that fee.
+2. A fill dated in one session and confirmed after that session's close is judged against no loss stop. Any decision of its own session after the fill was read halted on the unmatched entry, and the next session's V already holds it.
 
 The daily report reads the same source, so the V it shows is the one the gate checked against.
 

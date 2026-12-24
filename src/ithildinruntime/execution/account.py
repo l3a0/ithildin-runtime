@@ -316,11 +316,18 @@ class Account:
             return judged(self._clock, self._measured)
         return self._shared.judged()
 
-    def view(self, report: Callable[[], None]) -> View:
-        """One consistent reading of the journal, which halts and alarms on a store that is down."""
+    def view(self, report: Callable[[], None], *, book: bool = False) -> View:
+        """One consistent reading of the journal, which halts and alarms on a store that is down.
+
+        A caller about to read the book passes `book`, and its view is tried
+        again while the store leaves an owner's blob unread. No other caller
+        waits on that blob, so a cancel, or a pull of the kill switch still
+        owed, goes out at once.
+        """
         shared = self._held()
+        tries = shared.patience.tries(quietly(report))
         try:
-            return shared.patience.tries(quietly(report))(shared.journal.view)
+            return tries.view(shared.journal.view) if book else tries(shared.journal.view)
         except StoreError as error:
             raise shared.outage(f"the journal could not be read: {code_of(error)}") from None
 

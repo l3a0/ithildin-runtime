@@ -309,9 +309,10 @@ def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
         RowCancelEntry("x1", None, 2, 1, 2),
         RowCancelAnswerEntry(row, "settled", "found it cancelled", b"{}", False, AT),
     ]
-    # The unmatched fill "f9", brought into a strategy's book by a person after its switch-off.
+    # The unmatched fill "f9", brought into a strategy's book after a switch-off that stands.
     (kept_at,) = (n for n, one in enumerate(given, 1) if isinstance(one, UnmatchedFillEntry))
-    (off_at,) = (n for n, one in enumerate(given, 1) if isinstance(one, StrategyOffEntry))
+    given += [StrategyOffEntry(CHAN, '"off-2"', AT, "a trade at the broker", BY)]
+    off_at = len(given)
     given += [OutsideFillEntry((kept_at,), CHAN, "other", off_at, "0f" * 32, "a trade", BY)]
     view = journal.view()
     kept = []
