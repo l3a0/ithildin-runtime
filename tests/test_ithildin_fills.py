@@ -564,6 +564,14 @@ def test_an_order_in_another_instrument_does_not_hide_one_in_the_fills() -> None
     refused(store, f"may be a fill of the order {second.client_order_id}", kept(journal))
 
 
+def test_the_strategys_own_order_does_not_hide_another_senders() -> None:
+    mine, other = closing(DRILL), closing(CHAN, 2)
+    store, journal = world(mine, other)
+    for made in (*route("Rejected", mine), *route("Rejected", other)):
+        add(journal, made)
+    refused(store, f"may be a fill of the order {other.client_order_id}", kept(journal))
+
+
 @pytest.mark.parametrize("name", [None, "by-hand"])
 def test_a_stored_read_that_names_no_sender_settles_nothing(name: str | None) -> None:
     store, journal = world(closing(CHAN))
