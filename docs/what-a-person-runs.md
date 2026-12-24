@@ -4541,7 +4541,7 @@ Paper's first orders measure what Alpaca does with an order the platform sends, 
 
 The command runs inside execution's container on paper's VM, because only that container's user can read the broker key. It sends each order through `OrderPath`, so the risk gate checks it, the journal holds it before it is sent, and the account's lease covers each send and cancel. Its orders belong to no strategy, so they stay out of every strategy's book, and reconciliation still counts them.
 
-The command runs inside paper's session, on a day every paper strategy is off. It refuses to start on any account but paper's, while any paper strategy is on, while an earlier run has no record of its end, where a person's confirmed fill landed after the decision it takes read the broker, before the open, and once close−16 has passed. It reads each strategy's switch again just before its order goes out.
+The command runs inside paper's session, on a day every paper strategy is off. It refuses to start on any account but paper's, while any paper strategy is on, while an earlier run has no record of its end, where a person's confirmed fill landed after the decision it takes read the broker, before the open, and once close−16 has passed. After the refusal on a confirmed fill, run it again in the next session, because close−20's decision is the only one a run can take. It reads each strategy's switch again just before its order goes out.
 
 #### Send the first order with the drill strategy
 

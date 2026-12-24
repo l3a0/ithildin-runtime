@@ -45,6 +45,7 @@ from ithildinruntime.execution.brokers.faults import EditCash, EditPosition, Fau
 from ithildinruntime.execution.outside_pull import owed
 from ithildinruntime.execution.patience import Patience
 from ithildinruntime.execution.recover import _at_close
+from ithildinruntime.execution.send import SendStage
 from ithildinruntime.execution.suite import UNRUN
 from ithildinruntime.journal import (
     CHECKPOINT,
@@ -953,17 +954,37 @@ def test_6_one_that_lands_later_stops_every_order_not_yet_sent(after_kind: str) 
     assert len(made.submits()) - len(before) == (1 if after_kind == "ack" else 0)
 
 
-def test_6_a_suite_run_does_not_start_on_a_decision_made_before_it() -> None:
-    """Its one order would be halted, and the run left open until the owner released it."""
-    made = suites.world()
+@pytest.mark.parametrize("takes", ["decision", "a number after it", "suite"])
+def test_6_a_suite_run_does_not_start_on_a_decision_whose_book_it_moved(takes: str) -> None:
+    """Its one order would be halted, and the run left open until the owner released it.
+
+    `takes` is the entry whose number the `outside_fill` takes: the decision's own, which comes
+    after its read, or the run's own, which it took after the run's checks.
+    """
+    made, later = suites.world(caps_top=SHADOW_TOP), after(FULL)
     suites.decided(made)
     put, record = _netting(made)
-    seq = put(record)
+    real, landed = made.store.create, []
+
+    def create(key: str, data: bytes, *rest: object) -> object:
+        if not landed and f'"kind":"{takes}"'.encode() in data:
+            landed.append(0)
+            landed[0] = put(record)
+        return real(key, data, *rest)
+
+    made.store.create = create  # type: ignore[method-assign]
+    suites.decided(made, later)
+    if takes == "a number after it":
+        landed.append(put(record))
+        # A read since then is not the decision's.
+        latest = made.view().reads
+        put(latest[max(latest)])
     made.store.blobs.pop(kill_switch_key(SIM_ACCOUNT), None)
-    made.clock.at, before, out = suites.START, len(made.submits()), io.StringIO()
+    made.clock.at = close_of(later) - timedelta(minutes=20, seconds=4)
+    before, out = len(made.submits()), io.StringIO()
     assert suites.suite(made, out=out).order("buy") == UNRUN
-    assert f"entry {seq}, an outside_fill, moved the book after" in out.getvalue()
-    assert "so a run starts after the next decision" in out.getvalue()
+    assert f"entry {landed[0]}, an outside_fill, moved the book after" in out.getvalue()
+    assert "so run it again in the next session" in out.getvalue()
     assert not made.view().suites and len(made.submits()) == before
 
 
@@ -1032,10 +1053,11 @@ def test_3_the_sync_threads_pull_waits_on_no_blob(fails: bool) -> None:
         return create(key, data, *rest)
 
     made.store.create = created  # type: ignore[method-assign]
-    try:
-        syncs.sync(made, brokers=base)()
-    except Halt:
-        pass
+    if fails:
+        with pytest.raises(Halt):
+            syncs.sync(made, brokers=base)()
+    else:
+        assert "could not be read (StoreUnavailable" in syncs.sync(made, brokers=base)()
     assert pulled == [start] and len(kept) == 2
 
 
@@ -1066,11 +1088,10 @@ def test_3_the_sync_thread_waits_on_a_blob_only_where_the_wait_ends_before_the_d
     made.store.after = landed
     _unanswered(made)
     start = made.clock.elapsed
-    try:
-        syncs.sync(made, (syncs.DECIDED, late))()
-    except Halt:
-        pass
+    told = syncs.sync(made, (syncs.DECIDED, late))()
     assert len(seen) == 2
+    assert told.startswith("stopped: ") == (left < NEAR)
+    assert ("could not be read (StoreUnavailable" in told) == (left > NEAR)
     assert (made.clock.elapsed > start) == (left > NEAR)
 
 
@@ -1155,6 +1176,52 @@ def test_3_a_first_leg_looked_up_under_an_outage_of_the_blob_is_cancelled_and_pa
     ]
     pages = [alarm.cause for alarm in made.alarms.alarms]
     assert [page.split(":")[:2] for page in pages] == [["execution.legs-stand", first]]
+
+
+@pytest.mark.parametrize("lasts", [10.5, 1e9], ids=["back", "for good"])
+def test_3_a_first_leg_is_told_of_where_the_whole_store_goes_down_at_the_blob(
+    monkeypatch: pytest.MonkeyPatch, lasts: float
+) -> None:
+    """Back just after the read gives up, the leg is cancelled. For good, the page names it."""
+    at = close_of(after(FULL)) - timedelta(minutes=20)
+    first, second = order_id(gates.CHAN, at, 1), order_id(gates.CHAN, at, 2)
+    made = _traded_once(Faults(orders={first: Late(1)}))
+    put, record = _netting(made)
+    put(record)
+    made.ready(at, {gates.CHAN: {GLD: 5, USO: -7}})
+    checks, down = SendStage._still_lasting, []
+
+    def checked(self: SendStage, *args: object) -> None:
+        for name in ("get", "head", "list", "create"):
+            monkeypatch.setattr(made.store, name, failing(getattr(made.store, name)))
+        checks(self, *args)  # type: ignore[arg-type]
+
+    def failing(real: Callable[..., object]) -> Callable[..., object]:
+        def called(key: str, *rest: object, **named: object) -> object:
+            if not down and "/releases/" in key:
+                down.append(made.clock.elapsed)
+            if "/releases/" in key or (down and made.clock.elapsed - down[0] < lasts):
+                raise StoreUnavailable(key, "503 SlowDown")
+            return real(key, *rest, **named)
+
+        return called
+
+    monkeypatch.setattr(SendStage, "_still_lasting", checked)
+    halt = made.send_stage().halt
+    assert halt is not None and down
+    monkeypatch.undo()
+    assert ["execution.legs-stand", first] in [
+        alarm.cause.split(":")[:2] for alarm in made.alarms.alarms
+    ]
+    orders = made.view().orders
+    if lasts > 100:
+        assert orders[first].state is OrderState.ACKNOWLEDGED and second not in orders
+        assert f"{first} acknowledged" in halt.reason
+        return
+    assert [orders[name].state for name in (first, second)] == [
+        OrderState.CANCELLED,
+        OrderState.ABANDONED,
+    ]
 
 
 def test_3_a_view_whose_blobs_were_all_read_is_not_taken_again() -> None:

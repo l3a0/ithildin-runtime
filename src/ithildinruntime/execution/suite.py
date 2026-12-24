@@ -702,7 +702,7 @@ class Suite:
             if moved := [seq for seq in view.outside_fills if seq > read]:
                 raise _Refused(
                     f"entry {moved[0]}, an outside_fill, moved the book after the decision's read "
-                    f"of the broker at entry {read}, so a run starts after the next decision"
+                    f"of the broker at entry {read}, so run it again in the next session"
                 )
             return entry
 
