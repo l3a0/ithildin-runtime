@@ -48,7 +48,7 @@ from tests.support.long_journal import (
     put,
     relinked,
 )
-from tests.support.side_by_side import Failing
+from tests.support.side_by_side import Failing, readers, readers_left
 
 LONG = 3 * CHECKPOINT + 40
 ENDS = [CHECKPOINT, 2 * CHECKPOINT, 3 * CHECKPOINT]
@@ -742,10 +742,12 @@ def test_the_comparison_goes_on_past_a_lost_entry(store: Memory) -> None:
     put(store, ENDS[2], b"{}")
     assert judged(store)[:2] == ([ENDS[2]], [7, 20, CHECKPOINT + 3])
     # The figures' own read still halts at the first, as `Journal.read` does.
+    before = readers()
     found = Comparison(Journal(store, ACCOUNT))
     with pytest.raises(Halt, match="entry 7 is missing"):
         list(found.entries)
     found.finish()
+    assert readers_left(before) == []
 
 
 def test_entries_past_a_lost_one_still_count_as_in_no_checkpoint() -> None:

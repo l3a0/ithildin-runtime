@@ -50,9 +50,9 @@ class Comparison:
 
     `entries` is that read for the figures, once, and it raises what
     `Journal.read` raises, at the first fault. `finish` then reads on to the
-    newest entry, and the findings are read after it. Every caller has to reach
-    `finish`, because a comparison dropped partway keeps the threads that read
-    ahead for it until Python's garbage collector runs.
+    newest entry, and the findings are read after it. A caller that stops partway
+    has to call `finish`, because a comparison dropped there keeps the threads
+    that read ahead for it until Python's garbage collector runs.
 
     - `wrong` holds the last entry's number of each checkpoint that is wrong.
     - `moved` holds the first entry of each loss or change.
