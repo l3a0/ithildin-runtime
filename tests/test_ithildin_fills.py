@@ -528,19 +528,38 @@ def test_a_fill_no_record_ties_to_an_order_is_refused_beside_another_strategys(s
     refused(store, f"{said} GLD on 2026-10-01, since no record says", seq)
 
 
-@pytest.mark.parametrize(("state", "taken"), [("InDoubt", False), ("Rejected", True)])
+@pytest.mark.parametrize(
+    ("state", "taken"),
+    [("Acknowledged", False), ("PartlyFilled", False), ("CancelSent", False), ("Cancelled", True)],
+)
 def test_another_strategys_earlier_order_holds_a_fill_back_until_it_ends(
     state: str, taken: bool
 ) -> None:
-    """The broker can hold a day order it never answered for until the next session's open."""
+    """The states an order can stand in while execution keeps a fill as unmatched."""
     store, journal = world(order := planned(1, 4, GLD, CHAN))
-    for made in route(state, order):
+    for made in route(state, order, broker="b9"):
         add(journal, made)
     seq = kept(journal, replace(BOUGHT, at=AT + timedelta(hours=20)))
     if taken:
         assert confirm(store, seq)[0] == ithildin.DONE
     else:
         refused(store, f"entry {seq} may be a fill of the order {order.client_order_id}", seq)
+
+
+def test_an_order_in_another_instrument_does_not_hide_one_in_the_fills() -> None:
+    first, second = planned(1, 4, USO, CHAN), closing(CHAN, 2)
+    store, journal = world(first, second)
+    for made in (*route("Rejected", first), *route("Rejected", second)):
+        add(journal, made)
+    refused(store, f"may be a fill of the order {second.client_order_id}", kept(journal))
+
+
+@pytest.mark.parametrize("name", [None, "by-hand"])
+def test_a_stored_read_that_names_no_sender_settles_nothing(name: str | None) -> None:
+    store, journal = world(closing(CHAN))
+    order = _sent(journal, "Lost")
+    passed(store, journal, name)
+    refused(store, f"may be a fill of the order {order}", kept(journal))
 
 
 def test_every_fill_of_a_list_is_checked_against_another_strategys_order() -> None:

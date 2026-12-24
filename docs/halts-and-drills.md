@@ -351,7 +351,7 @@ Recover's tests hold the first half of step 1 today: `tests/test_broker_records.
 3. On paper, once, with `drill_rest`, whose cap is one share of GLD. The owner makes the trade at the broker. It needs shadow's passing `named-pulls` record first, because clearing the kill switch on paper waits for it. Start early in the session, because the steps take at least three decisions 20 minutes apart. Record the run on [#874](https://github.com/l3a0/ithildin-runtime/issues/874).
    1. Buy one share of GLD on Alpaca's site while the account is flat, or sell the one it holds. Any other trade leaves a gap that the cap refuses. Expect the page, the pull of the kill switch under `outside-<n>` and the halt at each decision.
    2. The owner follows [When an order or fill the platform did not send pulls the switch](what-a-person-runs.md#when-an-order-or-fill-the-platform-did-not-send-pulls-the-switch) from its step 1, and confirms the fill as `other` there.
-   3. Switch the strategy on with `ithildin strategy on`, and expect the next decision to agree with the broker. The first decision whose target differs from the share held sends its order.
+   3. Once those steps have switched the strategy on, expect the next decision to agree with the broker. The first decision whose target differs from the share held sends its order.
 
 #### Drill for a strategy switched off
 

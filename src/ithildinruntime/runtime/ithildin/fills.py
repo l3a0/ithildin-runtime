@@ -303,8 +303,7 @@ def _listed_as(tools: Tools, view: View, broker_order_id: str) -> dict[str, str]
     The kill switch cancels a row by the broker's id where the journal holds its
     order ended or not at all, and that entry carries no client order id. Only
     the stored read it names does. So no fold can check this. A row the broker
-    lists under no id says nothing of who sent it, so the owner's check at the
-    broker decides, as it does for a fill that no entry ties to an order.
+    lists under no id says nothing of who sent it.
     """
     names: list[str | None] = []
     for row in view.row_cancels.values():
@@ -357,7 +356,8 @@ def _refuse(tools: Tools, view: View, entries: tuple[int, ...], strategy: str) -
             raise _Kept(
                 f"entry {number} may be a fill of the order {order.intent.client_order_id}, which "
                 f"{_sender(order.intent.strategy)} sent in {fill.instrument} on "
-                f"{order.sent_at:%Y-%m-%d}, since no record says which order made it"
+                f"{order.sent_at:%Y-%m-%d}, since no record says which order made it. Look "
+                "the fill's order up at the broker's console before naming another strategy"
             )
         if fill.instrument not in trades:
             raise _Kept(

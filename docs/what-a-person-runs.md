@@ -383,7 +383,7 @@ A person says four things.
 - `--source` is `broker` for a trade the broker made on its own, such as a forced sale, and `other` for any other.
 - `--reason` says why.
 
-**Check the strategy and the source before running it, because no command takes a confirmation back.** Deleting the owner's record halts the account instead. So first look up the fill's order at the broker's console. A client order id that starts `ith-<strategy>-` says that strategy sent it. The command cannot tell that of an order the platform's records do not hold, or hold as ended on an earlier day.
+**Check the strategy and the source before running it, because no command takes a confirmation back.** Deleting the owner's record halts the account instead. So first look up the fill's order at the broker's console. A client order id that starts `ith-<strategy>-` says that strategy sent it, so name that strategy, where the account still trades it. One that starts `ith-suite-` is a contract-suite run's, whose shares belong to no strategy. For that one, or for a strategy the account no longer trades, do not run this command, and wait for `ithildin override`. The command cannot always tell whose order made a fill.
 
 It works in this order.
 
