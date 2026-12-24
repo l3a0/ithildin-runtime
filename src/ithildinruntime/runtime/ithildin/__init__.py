@@ -16,6 +16,8 @@
         [--reason <why>]
     uv run --locked --extra ithildin ithildin strategy on --account <a> --strategy <s> \
         --reason <why>
+    uv run --locked --extra ithildin ithildin fill confirm --account <a> \
+        --entries <n,...> --strategy <s> --source broker|other --reason <why>
     uv run --locked --extra ithildin ithildin account open --account <a> --cash <c>
     uv run --locked --extra ithildin ithildin drill record --account <a> --drill <d> \
         --session <YYYY-MM-DD> --outcome held|failed [--push arrived|missing] \
@@ -32,7 +34,8 @@ and who may run it. This package holds the tool, its two reading commands in
 `reads.py`, the alarm lines `ithildin alarm explain` reads from the host's log
 group in `alarms.py`, the page `ithildin dashboard` serves in `dashboard.py` from what
 `health.py` reads, its two clears in `clears.py`, its four switch commands in
-`switches.py`, the flip of a container's restart switch in `restarts.py`, which assumes
+`switches.py`, the owner's confirmation of a fill the platform did not send in
+`fills.py`, the flip of a container's restart switch in `restarts.py`, which assumes
 the account's role under its own `restarts.policy`, the opening of a shadow or paper
 account in `accounts.py`, a drill's
 record in `drills.py` and the pause on promotion to paper in `pauses.py`, and the
@@ -67,7 +70,7 @@ waits on no caller lookup, GitHub or the journal.
    It reads the account's bucket and region from `core.ACCOUNTS`, and refuses
    an account that table does not name. The table names no live account, so no command reaches live.
 2. **Each entry names who wrote it.** Every entry of a kind only a person
-   writes, `journal.PERSON_KINDS`, carries `by`, the ARN AWS's STS gives the
+   writes, `journal.PERSON_KINDS` and `outside_fill`, carries `by`, the ARN AWS's STS gives the
    login, read before any write but the two stops' blobs, which name no caller
    and are written first. The `stop_fired` and `stop_stored` that
    complete a firing carry none, as the latch's do not.
@@ -112,6 +115,7 @@ from ithildinruntime.adapters import (
     profile_source,
 )
 from ithildinruntime.core import ACCOUNTS, Account, StoreError, account
+from ithildinruntime.journal import SOURCES
 
 from .accounts import account_open
 from .alarms import Lines, alarm_explain, since_of, unread
@@ -120,6 +124,7 @@ from .alarms import policy as _logs_policy
 from .clears import Tools, halt_clear, stop_clear
 from .dashboard import Board, Unservable, serve
 from .drills import drill_record
+from .fills import fill_confirm
 from .pauses import paper_account, promotion_pause, promotion_resume
 from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
@@ -206,6 +211,13 @@ def _parser() -> argparse.ArgumentParser:
         else:
             # A clear removes one entry, by its name.
             command.add_argument("--name", required=True)
+    fill = groups.add_parser("fill").add_subparsers(dest="command", required=True)
+    confirmed = fill.add_parser("confirm", allow_abbrev=False)
+    confirmed.add_argument("--account", required=True)
+    confirmed.add_argument("--entries", required=True, type=_entries)
+    confirmed.add_argument("--strategy", required=True)
+    confirmed.add_argument("--source", required=True, choices=SOURCES)
+    _reason(confirmed, True)
     opening = groups.add_parser("account").add_subparsers(dest="command", required=True)
     opened = opening.add_parser("open", allow_abbrev=False)
     opened.add_argument("--account", required=True)
@@ -269,6 +281,14 @@ def _entry(text: str) -> int:
     if not text.isdigit() or int(text) < 1:
         raise argparse.ArgumentTypeError(f"{text!r} is no entry's number")
     return int(text)
+
+
+def _entries(text: str) -> tuple[int, ...]:
+    """The numbers of the entries a confirmation brings in, as `--entries 51,52`, each once."""
+    found = [_entry(one.strip()) for one in text.split(",")]
+    if len(set(found)) != len(found):
+        raise argparse.ArgumentTypeError(f"{text!r} names an entry twice")
+    return tuple(sorted(found))
 
 
 def _policy(bucket: str) -> str:
@@ -545,6 +565,8 @@ def main(
                 switch_pull(made, place, given.name.strip(), reason, say)
             case "switch", _:
                 switch_clear(made, place, given.name.strip(), reason, say)
+            case "fill", _:
+                fill_confirm(made, place, given.entries, given.strategy, given.source, reason, say)
             case "strategy", "off":
                 strategy_off(made, place, given.strategy, reason, say)
             case _:

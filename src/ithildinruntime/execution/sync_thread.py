@@ -142,7 +142,6 @@ from ithildinruntime.journal import DOUBTFUL, View
 from .account import Account, broker_at, joined
 from .alarms import SYNC_LATE
 from .breaker import Refused
-from .outside_pull import owed
 from .recover import fills_since
 from .sync import (
     LOOKUP_LIMIT,
@@ -335,7 +334,7 @@ class SyncPass:
             # every pass that reads the broker until the journal names it, before the pass skips
             # or halts, as `outside_pull` says, and gives the words of one that did not land.
             # With none owed it makes no call. A stop at the pass's own limit names the pull.
-            if not owed(view):
+            if not view.owed_pulls:
                 return ""
             naming(PULL_LIMIT)
             return account.pull_owed(view, report)
@@ -346,7 +345,7 @@ class SyncPass:
             try:
                 guard(limit)
             except Halt as halt:
-                names = ", ".join(name for _, name in owed(view))
+                names = ", ".join(name for _, name in view.owed_pulls)
                 if type(halt) is not Halt or not names:
                     raise
                 raise Halt(

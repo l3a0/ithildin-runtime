@@ -84,12 +84,14 @@ from tests.support.journals import (
     disputed,
     fill,
     filled,
+    foreign,
     opening,
     outside_fill,
     planned,
     read,
     route,
     unmatched_fill,
+    unmatched_order,
     unmatched_record,
     verdict,
 )
@@ -170,6 +172,12 @@ def base() -> tuple[Memory, Journal]:
     journal = Journal(store, NAME, WRITER)
     journal.record(journal.view(), opening(account=NAME), NOW)
     return store, journal
+
+
+def no_blob_needed() -> bytes:
+    """Caps under which a clear counts with no blob of the owner's."""
+    caps = {"format": 1, "account": NAME, "limits": {}, "release_needs_blob": False}
+    return json.dumps(caps).encode()
 
 
 def record(reason: str, cause: BlobRef | None = None, unstored: tuple = ()) -> HaltRecord:
@@ -344,6 +352,56 @@ def test_a_clear_journaled_before_the_entry_it_names_released_nothing() -> None:
     assert lines_of(out, "open halt 4: ")
     _, out, _ = run(store, "halt", "explain", "--account", NAME, "4")
     assert out[-1].startswith("released: no, it holds because no clear names it")
+
+
+def test_explain_names_the_confirmation_of_an_unmatched_fill_and_the_clear_of_any_other() -> None:
+    """A clear of a fill moves no book, so recover would halt at the next decision."""
+    store, journal = base()
+    add(journal, read())
+    kept = add(journal, unmatched_fill(fill("x::1", "x-1", 1)))
+    order = add(journal, unmatched_order(foreign("x-1")))
+    cash = add(journal, unmatched_record(broker_record("r1", "5000")))
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, str(kept))
+    assert out[-1] == (
+        "released: no, it holds because no clear names it. Bring it into a book with `ithildin "
+        f"fill confirm --account {NAME} --entries {kept} --strategy <strategy> --source <broker "
+        "or other> --reason <why>`, which only the owner runs. A clear moves no book, so the next "
+        "decision would halt on the difference from the broker"
+    )
+    for other, when in ((order, ", once the broker no longer lists it as open"), (cash, "")):
+        _, out, _ = run(store, "halt", "explain", "--account", NAME, str(other))
+        assert out[-1].endswith(
+            f"Clear it with `ithildin halt clear --account {NAME} {other} --reason <why>`{when}"
+        )
+
+
+def test_explain_still_names_the_confirmation_of_a_fill_someone_cleared_first() -> None:
+    """The clear ends its hold and moves no book, so recover halts on the broker's side of it."""
+    store, journal = base()
+    add(journal, read())
+    put(store, caps_key(NAME), no_blob_needed())
+    kept = add(journal, unmatched_fill(fill("x::1", "x-1", 1)))
+    add(journal, ClearEntry(str(kept), None, "looked at", BY))
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, str(kept))
+    assert out[-2].startswith("released: yes, by the clear at entry")
+    assert out[-1].startswith("a clear moves no book. Where recover then halts on a difference")
+    assert f"`ithildin fill confirm --account {NAME} --entries {kept} " in out[-1]
+
+
+def test_explain_names_the_clear_of_a_fill_for_zero_shares() -> None:
+    """It moves neither shares nor cash, so no book takes it and a clear ends all it holds."""
+    store, journal = base()
+    add(journal, read())
+    put(store, caps_key(NAME), no_blob_needed())
+    kept = add(journal, unmatched_fill(fill("x::1", "x-1", 0)))
+    command = ("halt", "explain", "--account", NAME, str(kept))
+    _, out, _ = run(store, *command)
+    assert out[-1].endswith(
+        f"Clear it with `ithildin halt clear --account {NAME} {kept} --reason <why>`"
+    )
+    add(journal, ClearEntry(str(kept), None, "looked at", BY))
+    _, out, _ = run(store, *command)
+    assert out[-1].startswith("released: yes, by the clear at entry")
 
 
 def test_a_clear_of_a_fill_brought_in_since_names_the_entry_that_stands_in_its_place() -> None:
@@ -1155,6 +1213,8 @@ def test_halt_explain_shows_a_fill_in_dispute() -> None:
     assert out[1] == "a fill in dispute: a repeat of a fill whose content differs from the first"
     assert "field qty: 2" in out
     assert out[-1].startswith("released: no, it holds because no clear names it")
+    # Only an unmatched fill can be confirmed, so the line names no confirmation.
+    assert "fill confirm" not in out[-1]
 
 
 def test_halt_explain_of_a_result_that_succeeded_and_of_a_halt_with_the_journal_unread() -> None:

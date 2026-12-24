@@ -2,8 +2,8 @@
 
 The broker can trade in the account on its own, and the journal keeps the fill as unmatched. An
 `outside_fill` entry then brings it into one strategy's book. docs/design.md's `### Orders the
-platform did not send` gives the rules. Nothing writes the kind yet, so each entry here is built
-by hand. Every figure is made up.
+platform did not send` gives the rules. `ithildin fill confirm` writes the kind, which
+tests/test_ithildin_fills.py holds, and each entry here is built by hand. Every figure is made up.
 """
 
 from __future__ import annotations
@@ -42,7 +42,6 @@ from ithildinruntime.core import (
 from ithildinruntime.core.keys import checkpoint_key
 from ithildinruntime.execution.breaker import Breaker
 from ithildinruntime.execution.brokers.faults import EditCash, EditPosition, Faults, OrderFault
-from ithildinruntime.execution.outside_pull import owed
 from ithildinruntime.execution.patience import Patience
 from ithildinruntime.execution.recover import _at_close
 from ithildinruntime.execution.send import SendStage
@@ -356,7 +355,10 @@ def test_2_the_unmatched_entry_stays_for_the_kill_switchs_pull_it_owes() -> None
     seq = bring_in(journal, SOLD)
     view = journal.view()
     assert [(one.seq, one.kind) for one in view.unmatched] == [(seq - 2, "fill")]
-    assert owed(view) == [(seq - 2, f"outside-{seq - 2}")]
+    assert view.owed_pulls == ((seq - 2, f"outside-{seq - 2}"),)
+    # A cash record holds the account and owes no pull of the kill switch.
+    add(journal, unmatched_record(record("r1", "5000")))
+    assert journal.view().owed_pulls == view.owed_pulls
 
 
 # Rule 3: it counts only while the owner's blob reads back and names the same values.
@@ -1074,7 +1076,7 @@ def test_3_the_sync_thread_waits_on_a_blob_only_where_the_wait_ends_before_the_d
     for _ in range(2):
         made.account.pull_owed(made.view(), lambda: None)
         made.store.blobs.pop(kill_switch_key(SIM_ACCOUNT))
-    assert not owed(made.view())
+    assert not made.view().owed_pulls
     late = syncs.DECIDED + timedelta(minutes=6)
     made.clock.at = late - PASS_LIMIT
     seen = []

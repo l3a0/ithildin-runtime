@@ -83,11 +83,13 @@ from tests.support.journals import (
     broker_record,
     decision,
     fill,
+    foreign,
     opening,
     outside_fill,
     planned,
     read,
     unmatched_fill,
+    unmatched_order,
     unmatched_record,
     verdict,
 )
@@ -880,6 +882,28 @@ def test_no_clear_ends_an_outside_fill_or_a_fill_it_brought_in(stored: bool) -> 
         assert code == ithildin.REFUSED and out == ""
         assert err.startswith(f"ithildin: refused: {said}") and err.rstrip().endswith(why)
     assert store.blobs == before
+
+
+@pytest.mark.parametrize(
+    ("made", "moves"),
+    [
+        (unmatched_fill(fill("x::1", "x-1", 1)), True),
+        (unmatched_fill(fill("x::1", "x-1", 0)), False),
+        (unmatched_order(foreign("x-1", 1)), False),
+    ],
+    ids=["a fill", "for zero shares", "an order"],
+)
+def test_a_clear_of_an_unmatched_fill_says_it_moves_no_book(made: object, moves: bool) -> None:
+    store = store_with_halt()
+    journal = Journal(store, NAME, WRITER)
+    add(journal, read())
+    kept = add(journal, made)
+    # Another entry that keeps a fill says nothing of this one.
+    add(journal, unmatched_fill(fill("x::9", "x-9", 1)))
+    code, out, err = run(store, "halt", "clear", "--account", NAME, str(kept), "--reason", "r")
+    assert code == ithildin.DONE, err
+    assert ("a clear moves no book" in out) is moves
+    assert (f"`ithildin fill confirm --account {NAME} --entries {kept} " in out) is moves
 
 
 def test_a_clear_before_an_outside_fill_does_not_read_as_the_fill_released() -> None:

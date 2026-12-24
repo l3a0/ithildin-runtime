@@ -88,7 +88,6 @@ from ithildinruntime.journal import (
 from .account import Account, StageRecord
 from .order_path import OrderPath, copy_differs, ended_entry
 from .outside import fill_entry, load_ranges, order_entry, record_entry
-from .outside_pull import owed
 
 __all__ = [
     "AT_THE_BROKER",
@@ -450,7 +449,7 @@ def journal_read(
     # Each order or fill kept as unmatched owes a pull of the kill switch, made here at once,
     # as `outside_pull` says, and its words join the halt the book raises below.
     pulled = ""
-    if owed(view):
+    if view.owed_pulls:
         # The pull starts only where its limit remains, as a quiet pass's does. Where the guard
         # stops it, the pass stops, and the next pass or recover pulls. A stop at the pass's own
         # limit says so, since the entries it read are journaled and only the pull is not.
@@ -459,7 +458,7 @@ def journal_read(
         except Halt as halt:
             if type(halt) is not Halt:
                 raise
-            names = ", ".join(name for _, name in owed(view))
+            names = ", ".join(name for _, name in view.owed_pulls)
             raise Halt(
                 f"{halt.reason}. The entries it read are journaled, and the kill switch pull "
                 f"they owe under {names} is not made, so the next pass or recover makes it"
