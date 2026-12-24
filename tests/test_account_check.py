@@ -39,6 +39,7 @@ from ithildinruntime.core import (
     parse_account_pins,
     parse_caps,
     parse_whitelist_read,
+    pull_name,
     read_body,
     result_key,
     setting_text,
@@ -49,7 +50,7 @@ from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.account_check import settings_differences
 from ithildinruntime.execution.alarms import OUTSIDE_LOST, OUTSIDE_PULL
 from ithildinruntime.execution.brokers.faults import Faults, ForeignOrder, OrderFault
-from ithildinruntime.execution.outside_pull import OutsidePulls, pull_name
+from ithildinruntime.execution.outside_pull import OutsidePulls
 from ithildinruntime.journal import Journal, SwitchClearNamedEntry
 from ithildinruntime.runtime.loop import Item
 from tests.support import gates

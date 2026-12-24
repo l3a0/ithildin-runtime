@@ -83,7 +83,6 @@ from ithildinruntime.core import (
 from ithildinruntime.journal import (
     NumberTaken,
     Record,
-    SwitchClearNamedEntry,
     SwitchPullNamedEntry,
     View,
     kind_of,
@@ -91,26 +90,10 @@ from ithildinruntime.journal import (
 
 from .alarms import OUTSIDE_LOST, OUTSIDE_PULL
 
-__all__ = ["OutsidePulls", "owed", "pull_name"]
+__all__ = ["OutsidePulls"]
 
-# The kinds of unmatched entry that owe a pull: an order or a fill, never a cash record.
-_KINDS = ("order", "fill")
 # How many views one entry is tried on, since another writer can take each number.
 _VIEWS = 4
-
-
-def owed(view: View) -> list[tuple[int, str]]:
-    """Each unmatched order or fill whose pull the journal names neither pulled nor cleared."""
-    named = {
-        record.name
-        for record in view.persons.values()
-        if isinstance(record, SwitchPullNamedEntry | SwitchClearNamedEntry)
-    }
-    return [
-        (one.seq, pull_name(one.seq))
-        for one in view.unmatched
-        if one.kind in _KINDS and pull_name(one.seq) not in named
-    ]
 
 
 class OutsidePulls:
@@ -157,7 +140,7 @@ class OutsidePulls:
         failure, for the caller to raise once every pull was tried.
         """
         journaled, said, failed = False, "", None
-        for seq, name in owed(view):
+        for seq, name in view.owed_pulls:
             try:
                 done, words = self._pulled(seq, name, view_of, append)
             except StoreError as error:
@@ -183,7 +166,7 @@ class OutsidePulls:
         took the number.
         """
         kind = kind_of(record)
-        if kind not in {f"unmatched_{one}" for one in _KINDS}:
+        if kind not in ("unmatched_order", "unmatched_fill"):
             return ""
         seq = view.through.seq + 1
         name = pull_name(seq)
@@ -222,7 +205,7 @@ class OutsidePulls:
             # A person's clear journals before it deletes the blob, so a pull this read of the
             # journal still owes was not cleared by the time the head found no switch.
             try:
-                still = name in {n for _, n in owed(view_of())}
+                still = name in {n for _, n in view_of().owed_pulls}
             except (StoreError, Halt):
                 # A journal that cannot be read shows no clear, so the pull is made, as the
                 # module says.
@@ -301,7 +284,7 @@ class OutsidePulls:
         )
         view = view_of()
         for _ in range(_VIEWS):
-            if name not in {n for _, n in owed(view)}:
+            if name not in {n for _, n in view.owed_pulls}:
                 return False, ""
             try:
                 append(view, record)

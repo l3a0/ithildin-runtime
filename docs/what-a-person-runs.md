@@ -168,9 +168,9 @@ The tool has exit codes of its own, apart from the workers' in [What each exit c
 | Code | Meaning | What a person does |
 | --- | --- | --- |
 | 0 | Done, or nothing to do, with the entry that already did it named. `ithildin alarm explain` also ends with 0 where it stopped at its bound, and its last line before the closing one names the `--since` to go on from | Nothing, apart from the rerun a cut listing names |
-| 1 | Refused, with what the tool found and what it wrote before it stopped. A command that reads ends with 1 where the store gave an answer a rerun will not change, such as a refusal or a session token it rejects, or holds a blob this checkout cannot read, after printing everything else | Read the line, fix what it names, and run the command again. A rerun of `switch pull` or `strategy off` that was written but not journaled writes and journals a stop of its own. A pull refused over a body that cannot be read wrote nothing over a switch that stands, and a rerun changes nothing, so tell the owner. A refusal over a deploy or promotion record also says to tell the owner, and to write no record by hand. A refusal over the pin at `release/pin.json` also means telling the owner. A pull refused past a cap also wrote nothing, and its line says to clear an entry whose cause has ended, or to pull under another name, which past 32 entries must be a name that stands |
+| 1 | Refused, with what the tool found and what it wrote before it stopped. A command that reads ends with 1 where the store gave an answer a rerun will not change, such as a refusal or a session token it rejects, or holds a blob this checkout cannot read, after printing everything else | Read the line, fix what it names, and run the command again. A rerun of `switch pull` or `strategy off` that was written but not journaled writes and journals a stop of its own, and so does a rerun of `fill confirm` whose switch-off was. A pull refused over a body that cannot be read wrote nothing over a switch that stands, and a rerun changes nothing, so tell the owner. A refusal over a deploy or promotion record also says to tell the owner, and to write no record by hand. A refusal over the pin at `release/pin.json` also means telling the owner. A pull refused past a cap also wrote nothing, and its line says to clear an entry whose cause has ended, or to pull under another name, which past 32 entries must be a name that stands |
 | 2 | The arguments are wrong | Run the command with the arguments the line names |
-| 3 | A store, CloudWatch Logs, STS or GitHub did not answer, with what the tool wrote before it stopped. A command that reads ends with 3 where a read went unanswered or the store answered with a 5xx error, after printing everything else. A login or a profile the laptop cannot find, refresh or narrow, and a role STS does not open, send no read at all, so they end with 3 too, and each line names the profile to sign in to, to add or to set up | Sign in again with `aws login --profile <the profile the line names>` where the line says so, or add or set up the profile the line names, or check that the profile the line names may assume the role. Run the command again once it answers. A rerun goes on from what the first run wrote, and journals each entry once, apart from `switch pull` and `strategy off`, whose rerun writes and journals a stop of its own |
+| 3 | A store, CloudWatch Logs, STS or GitHub did not answer, with what the tool wrote before it stopped. A command that reads ends with 3 where a read went unanswered or the store answered with a 5xx error, after printing everything else. A login or a profile the laptop cannot find, refresh or narrow, and a role STS does not open, send no read at all, so they end with 3 too, and each line names the profile to sign in to, to add or to set up | Sign in again with `aws login --profile <the profile the line names>` where the line says so, or add or set up the profile the line names, or check that the profile the line names may assume the role. Run the command again once it answers. A rerun goes on from what the first run wrote, and journals each entry once, apart from `switch pull` and `strategy off`, whose rerun writes and journals a stop of its own, and `fill confirm`, whose rerun does so where its switch-off was not journaled |
 | 4 | The kill switch is pulled, and no entry says execution's cancels for the pull are done. The line also names any failure to journal the pull | Cancel each order still open at the broker's own console, or on shadow, whose simulated broker has no console, pull the switch again and tell the owner if that fails the same way. Then fix what else the line names |
 
 #### The commands that read
@@ -374,11 +374,11 @@ An override brings a held cash record into the book, as the case list in design.
 
 ###### `ithildin fill confirm --account <a> --entries <n,...> --strategy <s> --source broker|other --reason <why>`
 
-This brings fills the platform did not send into one strategy's book, so the book agrees with the broker again. An example is a sale the broker made on its own, or a share bought by hand on the broker's site. The journal keeps each such fill as unmatched, which holds the account, and a `clear` of it moves no book, so recover would halt at the next decision. The quantity and the price come from the broker's own record, so the person types neither. It never sends an order.
+Only the owner runs this, on every account. It brings fills the platform did not send into one strategy's book, so the book agrees with the broker again. An example is a sale the broker made on its own, or a share bought by hand on the broker's site. The journal keeps each such fill as unmatched, which holds the account, and a `clear` of it moves no book, so recover would halt at the next decision. The quantity and the price come from the broker's own record, so the person types neither. It never sends an order.
 
 A person says four things.
 
-- `--entries` names the journal entry of each fill, such as `51` or `51,52`. `ithildin halt explain --account <a>` lists them.
+- `--entries` names the journal entry of each fill, such as `51` or `51,52`. `ithildin halt explain --account <a>` lists each one that still holds the account.
 - `--strategy` is the strategy whose book takes them.
 - `--source` is `broker` for a trade the broker made on its own, such as a forced sale, and `other` for any other.
 - `--reason` says why.
@@ -390,31 +390,36 @@ It works in this order.
 1. It looks for the fills in the journal. Where they are all in a book already, it writes nothing, names the entry, its strategy and its source, and goes on to step 6. So a second run never switches a strategy off again. It refuses a list that mixes fills already in with new ones, and a run that names another strategy or source than the entry does.
 2. It refuses each fill the book cannot take, before it writes anything, as the table below lists.
 3. It switches the strategy off as [`ithildin strategy off`](#ithildin-strategy-off---account-a---strategy-s) does, unless a switch-off that a journal entry names already stands.
-4. It stores the owner's record at `accounts/<account>/releases/<sha256>.json`, which names the account, the entries, the strategy and the source. Only the owner's role can write there on a bucket built from `infra/modules/bucket`, so an operator's run stops at this step with the strategy switched off.
+4. It stores the owner's record at `accounts/<account>/releases/<sha256>.json`, which names the account, the entries, the strategy and the source. Only the owner's role can write there. Shadow and paper have no operator's role yet, and agent sessions there use the owner's login, so AWS does not stop one until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) separates the logins. Until then, the rule that only the owner runs this command is what stops it.
 5. It journals an `outside_fill` entry, which moves the strategy's position and cash. The fills' own holds end there, with no `clear`.
 6. It prints what still stops the account, numbered in the order to clear it, each with its command.
-   1. Each unmatched order or fill of the same trade.
-   2. Each `book_differs` hold, which a comparison with the broker left, and each `loss_unread` hold, which a decision that could not read the day's loss left. Each halted decision leaves a `loss_unread` hold of its own, and a full day has 18 decisions, so the list can be long.
+   1. Each unmatched order or fill of the same trade. An order is cleared only once the broker no longer lists it as open.
+   2. Each `book_differs` hold, which a comparison with the broker left, and each `loss_unread` hold, which a decision that could not read the day's loss left. Each halted decision leaves a `loss_unread` hold of its own, and a full day has 18 decisions, so the list can be long. A `loss_unread` hold is cleared only once the owner judges that day's loss inside its stop, as [What to do about a hold on a day's loss that could not be read](#what-to-do-about-a-hold-on-a-days-loss-that-could-not-be-read) says.
    3. Every other hold.
-   4. The kill switch's entries, this trade's first.
+   4. The wait for the next decision, whose recover compares the book with the broker while the kill switch still stops every order.
+   5. The kill switch's entries, this trade's first. Then each pull that execution still owes for an unmatched order or fill, which it makes once no switch stands. So a trade in several fills brings one pull after another.
 
    It also says whether the switch-off the entry names still stands. The loss stop is not on the list, so read `ithildin status` for it, and again after the next decision, which compares the book with the broker.
 
-A run that stops after step 3 leaves the strategy off and no book moved. Run the same command again, and it goes on from what is stored.
+A run that stops at step 3 or 4 moved no book. One that stops at step 5 with no answer may have moved it, and one that stops at step 6 has. Where step 3 switched the strategy off, it stays off. Run the same command again, which goes on from what is stored and never brings a fill in twice.
 
-**Table:** The fills `ithildin fill confirm` refuses, and why
+**Table:** The fills `ithildin fill confirm` refuses, why, and what to do
 
-| The fill | Why |
-| --- | --- |
-| An entry that keeps no unmatched fill | It names nothing to bring in |
-| For zero shares, at a price not above zero, or carrying a correction's id | An ordinary fill could not enter a book this way either. [#227](https://github.com/l3a0/ithildin-runtime/issues/227) covers corrections |
-| Of one of the platform's own orders that has not ended | Nothing would then end that order |
-| Of a contract-suite order, or in an instrument a contract-suite run holds | The shares belong to no strategy |
-| Whose fill id another unmatched entry carries with different content | Which one the broker made is not known |
-| In an instrument the strategy does not trade | It belongs to another book |
-| In an instrument another strategy holds | It may belong to that strategy's book |
+| The fill | Why | What to do |
+| --- | --- | --- |
+| An entry that keeps no unmatched fill | It names nothing to bring in | Name the fill's own entry |
+| For zero shares | It moves neither shares nor cash | Clear it with `ithildin halt clear` |
+| Of one of the platform's own orders that has not ended | Nothing would then end that order | Run this again once the order has ended |
+| Of an order the platform sent for another strategy | It is that strategy's fill | Name that strategy, where the account still trades it. Otherwise wait for `ithildin override` |
+| In an instrument the strategy does not trade | It belongs to another book | Name the strategy that trades it, where the account has one. Otherwise wait for `ithildin override` |
+| In an instrument another strategy holds | It may belong to that strategy's book | Name that strategy, where the fill is its own. Otherwise wait for `ithildin override` |
+| Whose fill id is already in a book under another entry | One broker fill enters a book once | Wait for `ithildin override` |
+| Whose fill id another unmatched entry carries with different content | Which one the broker made is not known | Wait for `ithildin override` |
+| At a price not above zero, or carrying a correction's id | An ordinary fill could not enter a book this way either. [#227](https://github.com/l3a0/ithildin-runtime/issues/227) covers corrections | Wait for `ithildin override` |
+| Of a contract-suite order | Its shares belong to no strategy | Wait for `ithildin override` |
+| In an instrument a contract-suite run holds | The shares may be that run's | Wait for `ithildin override` |
 
-A fill it refuses keeps the account held until `ithildin override`, which is not built yet. The command also refuses while a release still running, or the pin the next session takes, cannot read `outside_fill`, as [How to run the tool](#how-to-run-the-tool) says. [How a confirmed fill enters the book](architecture/05-building-blocks.md#how-a-confirmed-fill-enters-the-book) says what the platform does with the entry.
+`ithildin override` is not built yet, so a fill that waits for it keeps the account held. The command also refuses while a release still running, or the pin the next session takes, cannot read `outside_fill`, as [How to run the tool](#how-to-run-the-tool) says. [How a confirmed fill enters the book](architecture/05-building-blocks.md#how-a-confirmed-fill-enters-the-book) says what the platform does with the entry.
 
 ##### Resume trading
 
@@ -891,7 +896,10 @@ Write the field at any time, a session included. A release from before the field
 Each order or fill the journal keeps as unmatched also pulls the account's kill switch, under the name `outside-<n>`, where `n` is the entry's number. Execution creates `switch.json` only where none stands, and never writes over one, so a person's own pull is never dropped. Its pass then cancels what rests at the broker before the auction, as [`ithildin switch pull`](#ithildin-switch-pull---account-a---name-n) describes for a person's pull.
 
 1. Read the entry with `ithildin halt explain`, and the broker's order or fill at its console.
-2. For a fill, bring it into a strategy's book before any clear, with [`ithildin fill confirm`](#ithildin-fill-confirm---account-a---entries-n---strategy-s---source-brokerother---reason-why). Never run `ithildin halt clear` on a fill first. That clear moves no book, so the next decision finds a book without the fill, halts and leaves one more hold. Then clear what the command lists, in its order, up to the kill switch's entries. The next decision compares the book with the broker while the switch still stands, so wait for it, and read with `ithildin status --account <a>` that its recover holds no halt. For an order that has not filled, go on to step 3.
+2. For a fill, bring it into a strategy's book before any clear, with [`ithildin fill confirm`](#ithildin-fill-confirm---account-a---entries-n---strategy-s---source-brokerother---reason-why). Never run `ithildin halt clear` on a fill first, unless it is for zero shares. That clear moves no book, so the next decision finds a book without the fill, halts and leaves one more hold. A fill someone has cleared already is still brought in with the same command. For an order that has not filled, go on to step 3. Then work down what the command lists.
+   1. Clear this trade's holds in the order given. Clear an unmatched order only once the broker no longer lists it as open, and a `loss_unread` hold only once the owner judges that day's loss inside its stop, as [What to do about a hold on a day's loss that could not be read](#what-to-do-about-a-hold-on-a-days-loss-that-could-not-be-read) says.
+   2. Clear any other hold only once `ithildin halt explain` shows its cause and that cause is dealt with.
+   3. Wait for the next decision, which compares the book with the broker while the switch still stands. Read with `ithildin status --account <a>` that its recover holds no halt.
 3. Once the four things below hold, and not before, clear the switch's entry with `ithildin switch clear --account <a> --name outside-<n> --reason <why>`. For an order, then clear the entry's own hold with `ithildin halt clear`. The four things are these.
    1. The cause is understood.
    2. The account matches the book.
@@ -899,6 +907,8 @@ Each order or fill the journal keeps as unmatched also pulls the account's kill 
    4. For a pull made during a session, the send of each decision already due has ended. A send is the step that submits a decision's orders to the broker, and one still running goes on once both are clear, so it can submit a pair's second leg alone.
 
    The second rule of [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps) says how to tell that the last two hold, and what to do where they do not. Where execution made the pull, no command printed a line about its cancels. So pull again with `ithildin switch pull --account <a> --name outside-<n>` in a session that is open and not yet at its [cancel cutoff](architecture/06-runtime.md#the-cancel-cutoff), and go by that pull's line. Once a person clears the pull, execution never makes it again.
+
+   A trade kept as several entries owes a pull for each, and execution makes the next one only once no switch stands. So repeat this step for each `outside-<n>` that follows. For a fill, then switch the strategy on with [`ithildin strategy on`](#ithildin-strategy-on---account-a---strategy-s---reason-why), last of all, because the confirmation leaves it off.
 4. Where a switch already stood when the entry was kept, the pull stays owed, and the first read after that switch is cleared creates it. Execution that came up halted, or whose strategy files do not load, reads only once at its start, so there step 5 applies once the other switch is cleared. So clear the other cause first only where the outside order is understood too and the last two of step 3's conditions hold for the other cause's pull.
 5. Run `ithildin status --account <a>`. Where no `kill switch entry outside-<n>` line stands, the pull did not land, so pull it by hand with `ithildin switch pull --account <a> --name outside-<n>`. The alarm's reason gives the same command, and a halt that `status` prints may give it too. Where `status` says the journal could not be read, so no entry's number shows, pull it by hand under `outside-unread` with `ithildin switch pull --account <a> --name outside-unread`. Once the journal reads, run that same command again, which journals the pull, then pull each `outside-<n>` that `status` lists by hand, as above, before clearing `outside-unread`, because no read of execution's makes those pulls while a switch stands. That clear waits for the last two of step 3's conditions too.
 6. Where the reason says an unmatched order or fill may have landed as entry `<n>` with its answer lost, it pages under `outside-<n>`, beside the store's own outage. Read entry `<n>` with `ithildin halt explain` once the journal answers, and run `ithildin status`. Where entry `<n>` is an unmatched order or fill of any writer and `ithildin status` prints no `kill switch entry outside-<n>` line, pull it by hand with the command the reason gives. Where the journal still does not answer, pull it anyway, since a needless pull stops the account and cancels its resting orders and harms nothing else, and clear it once entry `<n>` shows otherwise and the last two of step 3's conditions hold. A pull made while the journal is down leaves its own entry unwritten, so run the same `ithildin switch pull` command again once the journal answers, which journals it. Execution does not pull a name that already stands.

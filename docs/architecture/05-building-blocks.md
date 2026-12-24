@@ -1577,6 +1577,7 @@ An unmatched fill holds the account, and a `clear` of it moves nothing, so the b
 2. **One fill enters a book once.** The fold refuses an entry that names a fill already in any book, by the broker's fill id, so `Journal.record` stores none. It also refuses an entry that names any of these.
    - An entry that is no unmatched fill.
    - A fill that an ordinary `fill` entry's bounds would refuse.
+   - A fill of an order the platform sent for another strategy, because it is that strategy's fill.
    - A fill of one of the platform's own orders that has not ended, because nothing would then end that order.
    - A fill of a contract-suite order, whose shares are no strategy's.
    - A switch-off that is no `strategy_off` of the same strategy, or that a later `strategy_on` ended.

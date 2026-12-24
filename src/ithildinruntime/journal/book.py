@@ -48,6 +48,7 @@ from ithildinruntime.core import (
     exact_total,
     from_received,
     load_sessions,
+    pull_name,
     read_order_id,
     shows_instrument,
 )
@@ -659,6 +660,24 @@ class View:
         """
         held = [name for name, book in self._positions.items() if instrument in book]
         return tuple(sorted([*held, *([SUITE] if instrument in self._suite else [])]))
+
+    @property
+    def owed_pulls(self) -> tuple[tuple[int, str], ...]:
+        """Each unmatched order or fill whose pull the journal names neither pulled nor cleared.
+
+        Each comes with the name its pull of the kill switch goes under. A cash
+        record owes none, and a fill an `outside_fill` brought in still owes its own.
+        """
+        named = {
+            entry.name
+            for entry in self.persons.values()
+            if isinstance(entry, SwitchPullNamedEntry | SwitchClearNamedEntry)
+        }
+        return tuple(
+            (one.seq, pull_name(one.seq))
+            for one in self.unmatched
+            if one.kind in ("order", "fill") and pull_name(one.seq) not in named
+        )
 
     @property
     def book(self) -> Book:
@@ -1464,8 +1483,9 @@ def taken_in(
     1. An entry that keeps no unmatched fill.
     2. A fill already in a book, by its id.
     3. A fill of a contract-suite order, whose shares are no strategy's.
-    4. A fill of an order that has not ended, since nothing would then end it.
-    5. A fill past a `fill` entry's own bounds, since it moves a book the same way.
+    4. A fill of an order the platform sent for another strategy, whose fill it is.
+    5. A fill of an order that has not ended, since nothing would then end it.
+    6. A fill past a `fill` entry's own bounds, since it moves a book the same way.
     """
     kept = {one.seq: one for one in view.unmatched if one.kind == "fill"}
     cash, held = view._cash, dict(view._positions.get(strategy, {}))
@@ -1488,6 +1508,12 @@ def taken_in(
             raise Halt(
                 f"{what} brings in entry {number}, a fill of a contract-suite order, whose "
                 "shares are no strategy's"
+            )
+        if order is not None and order.intent.strategy != strategy:
+            raise Halt(
+                f"{what} brings in entry {number}, a fill of the order "
+                f"{order.intent.client_order_id}, which {order.intent.strategy} sent, so it is not "
+                f"{strategy}'s"
             )
         if order is not None and order.intent.client_order_id in view.live:
             raise Halt(

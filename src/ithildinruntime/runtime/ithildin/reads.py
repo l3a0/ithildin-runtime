@@ -64,6 +64,7 @@ from ithildinruntime.core import (
     CapReached,
     CodecError,
     DecisionResult,
+    Fill,
     Halt,
     Heartbeat,
     Lease,
@@ -1368,8 +1369,13 @@ def _entry(read: _Reader, account: Account, view: View | None, seq: int, now: da
             f"holds the account because {why}"
         )
         return
+    # A fill for zero shares moves no book, so a clear ends all it holds.
     _released(
-        read, account, view, str(seq), fill=unmatched is not None and unmatched.kind == "fill"
+        read,
+        account,
+        view,
+        str(seq),
+        fill=unmatched is not None and isinstance(held, Fill) and held.qty != 0,
     )
 
 
@@ -1440,9 +1446,9 @@ def _released(
 ) -> None:
     """Say whether `firing` is released, or which command ends its hold.
 
-    `fill` says it is an unmatched fill. A clear of one leaves the book apart
-    from the broker, so recover halts at the next decision, and the
-    confirmation is named instead.
+    `fill` says it is an unmatched fill of shares no book holds yet. A clear of
+    one leaves the book apart from the broker, so recover halts at the next
+    decision, and the confirmation is named, after a clear too.
     """
     if view is None:
         read.say("released: unknown, since the journal could not be read")
@@ -1469,6 +1475,11 @@ def _released(
     ]
     by = f", by the clear at entry {named[-1][0]}, by {_who(named[-1][1].by)}" if named else ""
     read.say(f"released: yes{by}")
+    if fill:
+        read.say(
+            "a clear moves no book, so recover halts while the broker shows this fill. Bring it "
+            f"into a book with {confirm_step(account.name, firing)}"
+        )
 
 
 # Small readers and words.

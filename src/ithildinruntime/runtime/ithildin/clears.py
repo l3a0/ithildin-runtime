@@ -663,10 +663,10 @@ def _caller(tools: Tools) -> str:
 
 
 def confirm_step(account: str, number: str) -> str:
-    """The command that brings the unmatched fill at entry `number` into a book."""
+    """The command that brings the unmatched fill at entry `number` into a book, and who runs it."""
     return (
         f"`ithildin fill confirm --account {account} --entries {number} --strategy <strategy> "
-        "--source <broker or other> --reason <why>`"
+        "--source <broker or other> --reason <why>`, which only the owner runs"
     )
 
 
