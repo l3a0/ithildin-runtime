@@ -77,22 +77,23 @@ that this process holds and the journal has not taken is stored first.
    `sending` less `OVERLAP`, and that answer is stored and named by a `read`
    entry before it is judged. A list that failed or did not come whole settles
    nothing. A whole list that omits a closing-auction order, asked for once its
-   session closed, journals it `lost`, and one that omits an order of any other
-   kind keeps it in doubt. One row that `copy_differs` finds no difference in is
-   looked up by the broker's id, and that answer is stored and named the same
-   way. A match journals the `ack`, unless a takeover named the order late
-   under an older lease, whose `ack` the fold refuses, so it halts. A match
-   whose copy shows the order rejected with nothing filled journals the `ack`
-   and then `rejected`, from the same answer's bytes and time, since the
-   broker took the order and then rejected it. One that shows it rejected with
-   a fill keeps it in doubt and halts, and so does a rejected copy whose row
-   shows a fill, or a state other than working, pending a cancel or rejected,
-   since a fill never shrinks, an end never changes and a state the adapter
-   does not map may hold a fill. Any other row, more than one, or a
-   lookup that disagrees is journaled as an `unmatched_order`, which pulls the
-   account's kill switch as `outside_pull` says, and halts. Each
-   outcome that leaves the order in doubt and that a later lookup may settle
-   raises `StillInDoubt`, which the send stage tries again on.
+   session closed, journals it `lost`. One that omits an order of any other
+   kind, or an order a `row_cancel` names, keeps it in doubt. One row that
+   `copy_differs` finds no difference in is looked up by the broker's id, and
+   that answer is stored and named the same way. A match journals the `ack`,
+   unless a takeover named the order late under an older lease, whose `ack` the
+   fold refuses, so it halts. A match whose copy shows the order rejected with
+   nothing filled journals the `ack` and then `rejected`, from the same
+   answer's bytes and time, since the broker took the order and then rejected
+   it. One that shows it rejected with a fill keeps it in doubt and halts, and
+   so does a rejected copy whose row shows a fill, or a state other than
+   working, pending a cancel or rejected, since a fill never shrinks, an end
+   never changes and a state the adapter does not map may hold a fill. Any
+   other row, more than one, or a lookup that disagrees is journaled as an
+   `unmatched_order`, which pulls the account's kill switch as `outside_pull`
+   says, and halts. Each outcome that leaves the order in doubt and that a
+   later lookup may settle raises `StillInDoubt`, which the send stage tries
+   again on.
 
 **What a person reads holds none of a broker's text.** A reason, an alarm and a
 halt name the order, the step and an error's type or a store's code. Two things

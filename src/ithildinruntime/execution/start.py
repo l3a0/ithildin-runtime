@@ -43,7 +43,8 @@ One start runs in seven steps.
    left it unsettled goes to standard error, which reaches the host's journal.
    A closing-auction order that the broker's whole list omits once its time
    in force has run out is given up as `Lost`, which settles it, so no
-   supervisor page names it. That pages under `NOT_SETTLED`, as recover's
+   supervisor page names it. One a `row_cancel` names stays in doubt, because
+   the broker had it. That pages under `NOT_SETTLED`, as recover's
    lookup of a lost order does, and its reason goes to standard error too.
 5. **It returns each fault it met**, an `Outage`, a journal it cannot read, a
    broker it cannot build, or any error that is not a halt of one order's
