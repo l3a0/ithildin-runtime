@@ -9,7 +9,7 @@ runs in production` asks.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime, time, timedelta
 from enum import StrEnum
 from types import MappingProxyType
 
@@ -31,7 +31,6 @@ __all__ = [
     "OPEN",
     "Move",
     "lost_from",
-    "may_be_lost",
     "moved",
 ]
 
@@ -118,26 +117,28 @@ def moved(seq: int, name: str, move: Move, state: OrderState | None) -> OrderSta
     return end
 
 
-def lost_from(client_order_id: str) -> datetime:
-    """The earliest time a whole order list asked for can show a closing-auction order `Lost`.
+def lost_from(intent: OrderIntent) -> datetime:
+    """The earliest time a whole order list asked for can show an order in doubt `Lost`.
 
-    It is the close of the session the order was planned in, which ends a
-    closing-auction order, plus twice the clock's bound, since the broker's
-    clock and the platform's can each be off by the bound. A list asked for
-    earlier may yet be followed by the order, since a request sent just before
-    a crash can still arrive. An order of any other kind is never given up,
-    because a broker may hold a day order that came after its close for the
-    next session's open.
+    The fold gives up no order on a list asked for before it, because a request
+    sent just before a crash can still arrive. It reads the session the order
+    was planned in and no later one, so a session the calendar drops after an
+    entry was journaled never moves the bound under it.
+
+    - A closing-auction order is over at its session's close. Its bound is that
+      close plus twice the clock's bound, since the broker's clock and the
+      platform's can each be off by the bound.
+    - An order for the day has midnight in New York at the end of its session's
+      day. Its session's offset from UTC still holds then, because New York
+      changes its clocks on a Sunday and every session is on a weekday.
     """
-    _, decided, _ = read_order_id(client_order_id)
-    return load_sessions().opened_by(decided).close + 2 * CLOCK_BOUND
-
-
-def may_be_lost(intent: OrderIntent) -> bool:
-    """Whether an order in doubt is of a kind a whole list can ever give up, which settle and the
-    fold both read.
-
-    Only a closing-auction order is, because a broker may hold a day order that
-    came after its close for the next session's open.
-    """
-    return intent.time_in_force is TimeInForce.CLS
+    _, decided, _ = read_order_id(intent.client_order_id)
+    session = load_sessions().opened_by(decided)
+    match intent.time_in_force:
+        case TimeInForce.CLS:
+            return session.close + 2 * CLOCK_BOUND
+        case TimeInForce.DAY:
+            midnight = datetime.combine(session.day + timedelta(days=1), time(), UTC)
+            return midnight - session.utc_offset
+        case other:
+            raise Halt(f"no rule says when an order that stands for {other!r} is given up as lost")

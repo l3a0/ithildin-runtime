@@ -496,6 +496,7 @@ LIVES: tuple[tuple[str, ...], ...] = (
     ("intent", "approved", "sending", "in_doubt"),
     ("intent", "approved", "sending", "in_doubt", "ack", "whole"),
     ("intent", "approved", "sending", "in_doubt", "in_doubt", "ack", "whole"),
+    ("intent", "approved", "sending", "in_doubt", "lost"),
     ("intent", "approved", "sending", "ack"),
     ("intent", "approved", "sending", "ack", "rejected"),
     ("intent", "approved", "sending", "ack", "expired"),
@@ -528,7 +529,7 @@ SNAPSHOT = gates.quoted(
     {name: (mark - gates.CENT, mark + gates.CENT) for name, mark in MARKS.items()}, max_age=3600
 )
 SNAPSHOT_BYTES = encode(SNAPSHOT)
-_ENDS = {"abandoned", "refused", "rejected", "whole", "repeat", "expired", "cancelled"}
+_ENDS = {"abandoned", "refused", "rejected", "whole", "repeat", "expired", "cancelled", "lost"}
 _STEP = Decimal("1E-9")
 
 
@@ -621,6 +622,12 @@ class Seeded:
                     yield rejected(name)
                 case "in_doubt":
                     yield in_doubt(name, self.rng.choice((None, b"?")))
+                case "lost":
+                    # A list asked for days after the order's session, whose `read` is an entry
+                    # of its own. Another order's life may add entries between the two.
+                    asked = gates.DECISION + timedelta(days=7)
+                    yield read(asked)
+                    yield lost(name, max(n for n, r in self._view.reads.items() if r.at == asked))
                 case "part" | "whole":
                     qty = left
                     if step == "part":

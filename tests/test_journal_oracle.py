@@ -40,7 +40,7 @@ from tests.support.journals import (
 
 SEEDS = 200
 
-ENDS = ("Refused", "Abandoned", "Filled", "Rejected", "Expired", "Cancelled")
+ENDS = ("Refused", "Abandoned", "Filled", "Rejected", "Expired", "Cancelled", "Lost")
 MOVES = (
     "intent from none",
     "approved from Intended",
@@ -55,6 +55,7 @@ MOVES = (
     "rejected from Acknowledged",
     "in_doubt from Sending",
     "in_doubt from InDoubt",
+    "lost from InDoubt",
     "fill to PartlyFilled from Acknowledged",
     "fill to PartlyFilled from PartlyFilled",
     "fill to Filled from Acknowledged",

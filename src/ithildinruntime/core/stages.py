@@ -408,7 +408,7 @@ class StageDecision:
         own bytes do not hang on which captures came before it in this attempt.
         In the send stage a second attempt waits or halts at its claim, so of a capture
         made once each attempt, such as the broker's read, only a takeover
-        that resumes the plan (#211) reaches a number above 1. The takeover of a
+        that resumes the plan (#877) reaches a number above 1. The takeover of a
         dead runner's stage (#571) reads no broker's account, only its lookups.
         A capture made many times in one attempt, such as each lookup the send
         stage makes of an order it just sent, reaches higher numbers, so `start`

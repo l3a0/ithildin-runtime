@@ -128,7 +128,7 @@ class Written:
 
 
 def closing(order: OrderIntent, auction: bool) -> OrderIntent:
-    """The order as a closing-auction order where `auction`, the one kind a list can give up."""
+    """The order as a closing-auction order where `auction`."""
     if not auction:
         return order
     return replace(order, type=OrderType.MARKET_ON_CLOSE, time_in_force=TimeInForce.CLS)
