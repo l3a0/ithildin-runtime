@@ -17,7 +17,6 @@ from ithildinruntime.core import (
     CLOCK_BOUND,
     Halt,
     OrderIntent,
-    OrderRecord,
     OrderState,
     TimeInForce,
     load_sessions,
@@ -33,7 +32,6 @@ __all__ = [
     "Move",
     "lost_from",
     "moved",
-    "row_cancelled",
 ]
 
 
@@ -144,13 +142,3 @@ def lost_from(intent: OrderIntent) -> datetime:
             return midnight - session.utc_offset
         case other:
             raise Halt(f"no rule says when an order that stands for {other!r} is given up as lost")
-
-
-def row_cancelled(order: OrderRecord) -> int | None:
-    """The number of the first `row_cancel` that names an order in doubt, or `None` with none.
-
-    The kill switch's pass journals one for a row of the order that a broker's
-    list returned. So the broker had the order, and no later list that leaves it
-    out gives it up. The fold and settle both read this.
-    """
-    return next((entry.seq for entry in order.entries if entry.kind == "row_cancel"), None)

@@ -69,6 +69,7 @@ from tests.support.journals import (
     expired,
     fill,
     filled,
+    foreign,
     in_doubt,
     lost,
     opening,
@@ -79,6 +80,7 @@ from tests.support.journals import (
     route,
     shown,
     started,
+    unmatched_order,
     verdict,
 )
 
@@ -1897,8 +1899,11 @@ def test_a_lost_never_names_an_order_a_row_cancel_names(closing: bool) -> None:
     """A list returned a row of the order, so the broker had it, whatever a later list omits."""
     journal, name = _doubted(AT, closing)
     row = add(journal, RowCancelEntry("x1", name, 2, 1, 2))
-    # An answer that settles the cancel changes nothing, since the broker still had the order.
+    # An answer that settles the cancel changes nothing, since the broker still had the order, and
+    # neither does a later entry of the order or a cancel of another row of it.
     add(journal, RowCancelAnswerEntry(row, "settled", "cancelled", b"{}", False, AT))
+    add(journal, RowCancelEntry("x2", name, 2, 1, 2))
+    add(journal, in_doubt(name, b"late"))
     seq = add(journal, read(LATE))
     refuses(
         journal,
@@ -1907,9 +1912,27 @@ def test_a_lost_never_names_an_order_a_row_cancel_names(closing: bool) -> None:
     )
 
 
-def test_a_row_cancel_of_another_order_leaves_an_order_free_to_be_given_up() -> None:
+@pytest.mark.parametrize("closing", [True, False], ids=["closing-auction", "for the day"])
+def test_a_lost_never_names_an_order_an_unmatched_row_names(closing: bool) -> None:
+    """The broker's row carries the order's own id, so it had the order, though the row differs."""
+    journal, name = _doubted(AT, closing)
+    row = add(journal, unmatched_order(foreign(client_order_id=name)))
+    # A clear that releases the entry changes nothing, since the broker still had the order.
+    assert journal.view().releasing({row: None}).listed_by(name) == journal.view().listed_by(name)
+    seq = add(journal, read(LATE))
+    refuses(
+        journal,
+        lost(name, seq),
+        f"gives up on {name}, and entry {row} keeps a row of the broker's that names it, so the "
+        "broker had it",
+    )
+
+
+def test_a_row_of_another_order_leaves_an_order_free_to_be_given_up() -> None:
     journal, name = _doubted(AT)
     add(journal, RowCancelEntry("x1", None, 2, 1, 2))
+    for broker, other in (("x2", None), ("x3", planned(2, 4).client_order_id)):
+        add(journal, unmatched_order(foreign(broker, client_order_id=other)))
     seq = add(journal, read(LATE))
     assert accepts(journal, lost(name, seq)).orders[name].state is OrderState.LOST
 

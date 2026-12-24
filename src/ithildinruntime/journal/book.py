@@ -102,7 +102,7 @@ from .entries import (
     past_bounds,
     record_of,
 )
-from .orders import DOUBTFUL, ENDED, MOVES, OPEN, Move, lost_from, moved, row_cancelled
+from .orders import DOUBTFUL, ENDED, MOVES, OPEN, Move, lost_from, moved
 from .stop import Latched, is_latch_entry, latched, refusal
 
 __all__ = ["Dispute", "OutsideFill", "Repeat", "Unmatched", "View", "after", "empty"]
@@ -645,6 +645,29 @@ class View:
         if _same(fill, first) or any(_same(fill, dispute.fill) for dispute in self.disputes):
             return Repeat.HELD
         return Repeat.DIFFERS
+
+    def listed_by(self, name: str) -> str | None:
+        """What shows that a broker's list held an order in doubt, or `None` with nothing.
+
+        Two entries show it, and the first of them is named.
+
+        - A `row_cancel` that names the order cancels a row a list returned.
+        - An `unmatched_order` keeps a broker's row that carries the order's
+          client order id and differs from its `sending`. A clear of that entry
+          releases the account, and the row still shows the broker had the order.
+
+        Such an order is never given up as lost, whatever a later list omits.
+        The fold and settle both read this.
+        """
+        found = {
+            entry.seq: "cancels a row of it that the broker listed"
+            for entry in self.orders[name].entries
+            if entry.kind == "row_cancel"
+        }
+        for one in self.unmatched:
+            if isinstance(one.held, BrokerOrder) and one.held.client_order_id == name:
+                found[one.seq] = "keeps a row of the broker's that names it"
+        return f"entry {min(found)} {found[min(found)]}" if found else None
 
     def acknowledged(self, broker_order_id: str) -> OrderRecord | None:
         """The order acknowledged under a broker's id, or `None` where there is none."""
@@ -1331,10 +1354,10 @@ def _lost(step: Step, record: LostEntry) -> None:
     """
     order, state = _next(step, record.client_order_id, Move.LOST)
     _require_read(step, record.read)
-    if (row := row_cancelled(order)) is not None:
+    if (listed := step.view.listed_by(record.client_order_id)) is not None:
         raise Halt(
-            f"entry {step.seq} gives up on {record.client_order_id}, and entry {row} cancels a "
-            "row of it that the broker listed, so the broker had it"
+            f"entry {step.seq} gives up on {record.client_order_id}, and {listed}, so the broker "
+            "had it"
         )
     asked, after = step.view.reads[record.read].at, lost_from(order.intent)
     if asked < after:

@@ -350,15 +350,37 @@ def test_a_list_never_gives_up_an_order_a_row_cancel_names(when: str) -> None:
         cancelled()
     result = world.attempt(world.stage(brokers=doctored(world, find_order=find_order)))
     assert result.halt is not None
-    said = f"and entry {row[0]} cancels a row of it that the broker listed before"
+    said = f"and entry {row[0]} cancels a row of it that the broker listed, so the broker had it"
     assert said in result.halt.reason, result.halt.reason
+    assert "the account stays halted and the owner rules on it" in result.halt.reason
     assert "lost" not in world.kinds()
     assert states(world, name) == [_S.IN_DOUBT]
     # A later lookup can still find the order, so the halt is the one a caller tries again on.
     path = world.path()
     ref = BlobRef("runs/a/lookup-9.json", "a" * 64)
-    with pytest.raises(StillInDoubt, match="so it stays in doubt"):
+    with pytest.raises(StillInDoubt, match="it stays in doubt"):
         path.settle(name, lambda found: ref, "execution/recover", D2)
+
+
+def test_a_list_never_gives_up_an_order_whose_row_was_kept_as_unmatched() -> None:
+    """A row under the order's own id differs in shares, and the next whole list omits it."""
+    world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_ANSWER}))
+    row = replace(_row(world, name), qty=D("11"))
+    assert row.client_order_id == name
+    lists = [
+        FoundOrder(Outcome.ACCEPTED, (row,), True, b"[]"),
+        FoundOrder(Outcome.NOT_FOUND, (), True, b"[]"),
+    ]
+    brokers = doctored(world, find_order=lambda *asked: lists.pop(0))
+    world.attempt(world.stage(brokers=brokers))
+    kept = world.view().through.seq
+    assert world.kinds()[-1] == "unmatched_order"
+    with pytest.raises(StillInDoubt, match=f"entry {kept} keeps a row of the broker's that names"):
+        world.path(brokers(D2)).settle(
+            name, lambda found: BlobRef("runs/a/lookup-9.json", "a" * 64), "execution/recover", D2
+        )
+    assert "lost" not in world.kinds()
+    assert states(world, name) == [_S.IN_DOUBT]
 
 
 def test_the_list_is_read_from_a_minute_before_the_sending() -> None:

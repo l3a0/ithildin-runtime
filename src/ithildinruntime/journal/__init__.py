@@ -23,7 +23,7 @@ from .comparison import Comparison
 from .entries import *  # noqa: F403
 from .entries import __all__ as _entries
 from .lone_legs import lone_legs, planned_orders
-from .orders import DOUBTFUL, ENDED, NOT_SENT, OPEN, lost_from, row_cancelled
+from .orders import DOUBTFUL, ENDED, NOT_SENT, OPEN, lost_from
 from .sessions import earlier_in_session
 from .stop import Owed, orphan_firing, owed, read_stop, stop_blob, verdict_firing
 from .switch import CancelledBy, cancelled_by, cancels_done, done_read_at, standing_pulls
@@ -58,7 +58,6 @@ __all__ = [
     "owed",
     "planned_orders",
     "read_stop",
-    "row_cancelled",
     "standing_pulls",
     "stop_blob",
     "verdict_firing",
