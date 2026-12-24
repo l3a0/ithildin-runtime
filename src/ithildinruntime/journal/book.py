@@ -652,6 +652,38 @@ class View:
         name = _Upto(self._shared.brokers, self.through.seq).get(broker_order_id)
         return None if name is None else self.orders[name]
 
+    def sent_by(self, fill: Fill) -> tuple[str, str] | None:
+        """The client order id and the strategy of the order `fill` is of, where anything says.
+
+        Three things can say, in this order: the `ack` of the broker's order,
+        the client order id the fill carries, and the one the broker listed that
+        order under, which an `unmatched_order` or a `row_cancel` entry keeps. A
+        client order id names its strategy whether or not the journal holds the
+        order. A broker whose fills carry none, as Alpaca's do not, leaves an
+        order that never got an `ack` to the last.
+        """
+        acked = self.acknowledged(fill.broker_order_id)
+        if acked is not None:
+            return acked.intent.client_order_id, acked.intent.strategy
+        listed = [
+            one.held.client_order_id
+            for one in self.unmatched
+            if isinstance(one.held, BrokerOrder) and one.name == fill.broker_order_id
+        ]
+        cancelled = [
+            row.entry.client_order_id
+            for row in self.row_cancels.values()
+            if row.entry.broker_order_id == fill.broker_order_id
+        ]
+        for name in (fill.client_order_id, *listed, *cancelled):
+            try:
+                strategy, _, _ = read_order_id(name or "")
+            except Halt:
+                continue
+            assert name is not None
+            return name, strategy
+        return None
+
     def holders(self, instrument: InstrumentId) -> tuple[str, ...]:
         """Each strategy whose fills leave it a position in `instrument`, sorted by name.
 
@@ -1483,7 +1515,8 @@ def taken_in(
     1. An entry that keeps no unmatched fill.
     2. A fill already in a book, by its id.
     3. A fill of a contract-suite order, whose shares are no strategy's.
-    4. A fill of an order the platform sent for another strategy, whose fill it is.
+    4. A fill of an order the platform sent for another strategy, whose fill it
+       is, as `View.sent_by` finds it.
     5. A fill of an order that has not ended, since nothing would then end it.
     6. A fill past a `fill` entry's own bounds, since it moves a book the same way.
     """
@@ -1501,24 +1534,20 @@ def taken_in(
                 f"{what} brings in the fill {fill.fill_id} at entry {number}, which a book "
                 "already holds"
             )
-        order = view.acknowledged(fill.broker_order_id) or view.orders.get(
-            fill.client_order_id or ""
-        )
-        if order is not None and order.intent.strategy == SUITE:
+        name, sender = view.sent_by(fill) or (None, strategy)
+        if sender == SUITE:
             raise Halt(
                 f"{what} brings in entry {number}, a fill of a contract-suite order, whose "
                 "shares are no strategy's"
             )
-        if order is not None and order.intent.strategy != strategy:
+        if sender != strategy:
             raise Halt(
-                f"{what} brings in entry {number}, a fill of the order "
-                f"{order.intent.client_order_id}, which {order.intent.strategy} sent, so it is not "
-                f"{strategy}'s"
+                f"{what} brings in entry {number}, a fill of the order {name}, which {sender} "
+                f"sent, so it is not {strategy}'s"
             )
-        if order is not None and order.intent.client_order_id in view.live:
+        if name in view.live:
             raise Halt(
-                f"{what} brings in entry {number}, a fill of the order "
-                f"{order.intent.client_order_id}, which has not ended"
+                f"{what} brings in entry {number}, a fill of the order {name}, which has not ended"
             )
         # The read stands in for the entry's own, which its fold already checked.
         for past in past_bounds(FillEntry(fill, 1)):

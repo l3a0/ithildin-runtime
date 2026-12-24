@@ -393,11 +393,11 @@ It works in this order.
 4. It stores the owner's record at `accounts/<account>/releases/<sha256>.json`, which names the account, the entries, the strategy and the source. Only the owner's role can write there. Shadow and paper have no operator's role yet, and agent sessions there use the owner's login, so AWS does not stop one until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) separates the logins. Until then, the rule that only the owner runs this command is what stops it.
 5. It journals an `outside_fill` entry, which moves the strategy's position and cash. The fills' own holds end there, with no `clear`.
 6. It prints what still stops the account, numbered in the order to clear it, each with its command.
-   1. An `outside_fill` entry whose record is not stored, which no `clear` ends.
-   2. Each unmatched order or fill of the same trade. An order is cleared only once the broker no longer lists it as open. A fill someone cleared before it was confirmed is listed too, because no book holds it yet.
+   1. The entry of this confirmation, where its record is not stored. No `clear` ends that.
+   2. Each unmatched order or fill of the same trade. An order is cleared only once the broker no longer lists it as open. A fill someone cleared before it was confirmed is listed too, because no book holds it and recover can halt on it.
    3. Each `book_differs` hold, which a comparison with the broker left, and each `loss_unread` hold, which a decision that could not read the day's loss left. Each halted decision leaves a `loss_unread` hold of its own, and a full day has 18 decisions, so the list can be long. A `loss_unread` hold is cleared only once the owner judges that day's loss inside its stop, as [What to do about a hold on a day's loss that could not be read](#what-to-do-about-a-hold-on-a-days-loss-that-could-not-be-read) says.
    4. Every other hold.
-   5. The comparison with the broker, while the kill switch still stops every order. It is done once `ithildin status` shows a decision, later than the time the step names, whose recover holds no halt.
+   5. The comparison with the broker, while the kill switch still stops every order. It is done once the `stage execution/recover` line of `ithildin status` names a decision later than the time the step gives and says `succeeded`.
    6. The kill switch's entries, this trade's first. Then each pull that execution still owes for an unmatched order or fill, which it makes once no switch stands. So a trade in several fills brings one pull after another.
 
    A hold or a pull this trade did not cause is cleared only once its own cause has ended. `ithildin halt explain` says why a hold stands, and `ithildin status` says why a pull does.
@@ -414,12 +414,12 @@ A run that stops at step 3 or 4 moved no book. One that stops at step 5 with no 
 | For zero shares | It moves neither shares nor cash | Clear it with `ithildin halt clear` |
 | Of one of the platform's own orders that has not ended | Nothing would then end that order | Run this again once the order has ended |
 | Of an order the platform sent for another strategy | It is that strategy's fill | Name that strategy, where the account still trades it. Otherwise wait for `ithildin override` |
-| In the instrument and side of an order another strategy sent that day, which the platform gave up as `Lost` | The order never got a broker's id to tell by, so the fill may be that strategy's | Name that strategy, where the fill is its own and the account still trades it. Otherwise wait for `ithildin override` |
+| That may be of an order another strategy sent earlier that day, for the same instrument and side and at least as many shares, which the platform gave up as `Lost` | The order never got a broker's id to tell by | Look up the fill's order at the broker's console. Where it carries the client order id the refusal names, the fill is that strategy's, so name that strategy where the account still trades it. Otherwise wait for `ithildin override` |
 | In an instrument the strategy does not trade | It belongs to another book | Name the strategy that trades it, where the account has one. Otherwise wait for `ithildin override` |
 | In an instrument another strategy holds | It may belong to that strategy's book | Name that strategy, where the fill is its own. Otherwise wait for `ithildin override` |
 | Whose fill id another unmatched entry carries with different content | Which one the broker made is not known | Wait for `ithildin override` |
 | At a price not above zero, or carrying a correction's id | An ordinary fill could not enter a book this way either. [#227](https://github.com/l3a0/ithildin-runtime/issues/227) covers corrections | Wait for `ithildin override` |
-| Of a contract-suite order | Its shares belong to no strategy | Wait for `ithildin override` |
+| Of a contract-suite order, or that may be of one the platform gave up as `Lost` | Its shares belong to no strategy | Wait for `ithildin override` |
 | In an instrument a contract-suite run holds | The shares may be that run's | Wait for `ithildin override` |
 
 `ithildin override` is not built yet, so a fill that waits for it keeps the account held. The command also refuses while a release still running, or the pin the next session takes, cannot read `outside_fill`, as [How to run the tool](#how-to-run-the-tool) says. [How a confirmed fill enters the book](architecture/05-building-blocks.md#how-a-confirmed-fill-enters-the-book) says what the platform does with the entry.
@@ -899,8 +899,14 @@ Write the field at any time, a session included. A release from before the field
 Each order or fill the journal keeps as unmatched also pulls the account's kill switch, under the name `outside-<n>`, where `n` is the entry's number. Execution creates `switch.json` only where none stands, and never writes over one, so a person's own pull is never dropped. Its pass then cancels what rests at the broker before the auction, as [`ithildin switch pull`](#ithildin-switch-pull---account-a---name-n) describes for a person's pull.
 
 1. Read the entry with `ithildin halt explain`, and the broker's order or fill at its console.
-2. For a fill, bring it into a strategy's book before any clear, with [`ithildin fill confirm`](#ithildin-fill-confirm---account-a---entries-n---strategy-s---source-brokerother---reason-why). Never run `ithildin halt clear` on a fill first, unless it is for zero shares. That clear moves no book, so the next decision finds a book without the fill, halts and leaves one more hold. A fill someone has cleared already is still brought in with the same command. Then work down what the command lists, in its order and under the conditions it prints, up to the kill switch's entries. For an order that has not filled, or a fill for zero shares, go on to step 3.
-3. Once the four things below hold, and not before, clear the switch's entry with `ithildin switch clear --account <a> --name outside-<n> --reason <why>`. For a fill for zero shares, or an order once the broker no longer lists it as open, then clear the entry's own hold with `ithildin halt clear`. The four things are these.
+2. For a fill, bring it into a strategy's book before any clear, with [`ithildin fill confirm`](#ithildin-fill-confirm---account-a---entries-n---strategy-s---source-brokerother---reason-why). Never run `ithildin halt clear` on a fill first, unless it is for zero shares. That clear moves no book, so the next decision finds a book without the fill, halts and leaves one more hold. A fill someone has cleared already is still brought in with the same command. Then work down what the command lists, in its order and under the conditions it prints, up to the kill switch's entries.
+
+   The command takes no order that has not filled and no fill for zero shares. For one of these, do the same by hand, in this order.
+   1. See in `ithildin status --account <a>` that an entry of the kill switch stands, and where none does, make the pull by hand as step 5 says. Until the switch stands, the entry's own hold is all that stops an order.
+   2. Clear that hold with `ithildin halt clear`, an order's only once the broker no longer lists it as open.
+   3. Clear each hold that `ithildin halt explain` lists from a decision that halted since, a `loss_unread` hold only as [What to do about a hold on a day's loss that could not be read](#what-to-do-about-a-hold-on-a-days-loss-that-could-not-be-read) says. Clear a hold with another cause only once that cause has ended.
+   4. See that the `stage execution/recover` line of `ithildin status` names a decision later than those clears and says `succeeded`.
+3. Once the four things below hold, and not before, clear the switch's entry with `ithildin switch clear --account <a> --name outside-<n> --reason <why>`. The four things are these.
    1. The cause is understood.
    2. The account matches the book.
    3. Execution's cancels for the pull are done, because once the switch is deleted execution cancels nothing more, and what still rests stays working.
