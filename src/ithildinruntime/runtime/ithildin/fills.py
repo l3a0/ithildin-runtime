@@ -48,7 +48,9 @@ from ithildinruntime.core import (
     KeyExists,
     OrderRecord,
     OrdersRead,
+    OrderState,
     StoreError,
+    TimeInForce,
     clear_step,
     decode_output,
     kill_switch_key,
@@ -199,19 +201,22 @@ def _sender(strategy: str) -> str:
 
 
 def _other_order(view: View, fill: Fill, strategy: str) -> OrderRecord | None:
-    """An order in `fill`'s instrument that another sender sent on its day or that has not ended.
+    """An order of another sender in `fill`'s instrument that may have made it.
 
     It is asked of a fill that no record ties to an order, whose sender the
     platform therefore cannot tell. The platform sends orders for the day or its
     closing auction alone, so one from an earlier day that has ended made no
-    fill since. Any other may have made this one, whatever its state, side or
-    size, so the command refuses rather than weigh how likely it is.
+    fill since. An order for the day given up as `Lost` is the exception, since a
+    broker may hold one for the next open and only a list that omitted it says it
+    did not. Any other may have made this one, whatever its side or size, so the
+    command refuses rather than weigh how likely it is.
     """
     for name, order in view.orders.items():
         sent = order.sent_at
         if sent is None or order.intent.strategy == strategy:
             continue
-        may = sent.date() == fill.at.date() or name in view.live
+        unproved = order.state is OrderState.LOST and order.intent.time_in_force is TimeInForce.DAY
+        may = sent.date() == fill.at.date() or name in view.live or unproved
         if may and order.intent.instrument == fill.instrument:
             return order
     return None

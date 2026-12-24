@@ -68,20 +68,20 @@ from tests.support.journals import (
     BY,
     CHAN,
     GLD,
-    LATE,
     OTHER,
     USO,
     Memory,
+    ack,
     add,
     bring_in,
     broker_record,
     confirmation,
     decision,
     disputed,
+    expired,
     fill,
     filled,
     foreign,
-    lost,
     opening,
     planned,
     read,
@@ -530,12 +530,22 @@ def test_a_fill_no_record_ties_to_an_order_is_refused_beside_another_strategys(s
 
 @pytest.mark.parametrize(
     ("state", "taken"),
-    [("Acknowledged", False), ("PartlyFilled", False), ("CancelSent", False), ("Cancelled", True)],
+    [
+        ("Acknowledged", False),
+        ("PartlyFilled", False),
+        ("CancelSent", False),
+        ("Lost", False),
+        ("Cancelled", True),
+    ],
 )
 def test_another_strategys_earlier_order_holds_a_fill_back_until_it_ends(
     state: str, taken: bool
 ) -> None:
-    """The states an order can stand in while execution keeps a fill as unmatched."""
+    """The states an order can stand in while execution keeps a fill as unmatched.
+
+    A broker may hold an order for the day for the next open, so one given up as
+    lost may still have made the fill.
+    """
     store, journal = world(order := planned(1, 4, GLD, CHAN))
     for made in route(state, order, broker="b9"):
         add(journal, made)
@@ -831,13 +841,13 @@ def test_a_fill_of_an_order_the_broker_listed_under_another_strategys_id_is_refu
 
 
 def test_a_fill_of_a_row_cancelled_under_another_strategys_id_is_refused() -> None:
-    """A cancel by the broker's id alone names the order in doubt that the row lists."""
+    """The broker's lookup then acknowledged the order under another id than the row's."""
     order = closing(CHAN)
     store, journal = world(order)
     name = order.client_order_id
-    for made in (*route("InDoubt", order), RowCancelEntry("x-1", name, 2, 1, 2)):
+    cancelled = RowCancelEntry("x-1", name, 2, 1, 2)
+    for made in (*route("InDoubt", order), cancelled, ack(name, "b9"), expired(name, 0)):
         add(journal, made)
-    add(journal, lost(name, add(journal, read(LATE))))
     seq = kept(journal, replace(BOUGHT, at=AT + timedelta(days=1)))
     refused(store, f"a fill of the order {name}, which {CHAN} sent, so", seq)
     # It says nothing of another row's order.
