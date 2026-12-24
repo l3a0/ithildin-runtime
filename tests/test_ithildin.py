@@ -77,8 +77,10 @@ from tests.support.journals import (
     BY,
     Memory,
     add,
+    bring_in,
     broker_record,
     decision,
+    fill,
     opening,
     planned,
     read,
@@ -853,6 +855,27 @@ def test_an_unmatched_entrys_clear_counts_from_after_it() -> None:
     code, out, _ = run(store, "halt", "clear", "--account", NAME, "3", "--reason", "a deposit")
     assert code == ithildin.DONE
     assert out.splitlines()[-1] == "the release test releases it"
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_no_clear_ends_an_outside_fill_or_a_fill_it_brought_in(stored: bool) -> None:
+    """Only the owner's blob does, so the command says so and journals nothing."""
+    store = store_with_halt()
+    journal = Journal(store, NAME, WRITER)
+    add(journal, read())
+    seq = bring_in(journal, fill("x::1", "x-1", 1), account=NAME, stored=stored)
+    before = dict(store.blobs)
+    why = "so there is nothing to clear" if stored else "is not stored. No clear ends that"
+    for number, said in (
+        (seq, f"entry {seq} is an outside_fill"),
+        (seq - 2, f"entry {seq}, an outside_fill, brought the fill at entry {seq - 2} into"),
+    ):
+        code, out, err = run(
+            store, "halt", "clear", "--account", NAME, str(number), "--reason", "looked at"
+        )
+        assert code == ithildin.REFUSED and out == ""
+        assert err.startswith(f"ithildin: refused: {said}") and err.rstrip().endswith(why)
+    assert store.blobs == before
 
 
 @pytest.mark.parametrize(

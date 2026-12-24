@@ -2425,7 +2425,8 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
     unmatched entry or a dispute, and recover's book halts while either stands,
     and the send reads the kill switch and each strategy's off switch before
     each order. So a strategy switched off in this window leaves the other
-    strategies sending.
+    strategies sending. A person's `outside_fill` is none of those kinds, because
+    it moves the book, so one that lands here halts, and the account holds.
     """
     latch, persons, ended = view.stop.entries, view.persons, set(view.suite_ends.values())
     released = view.breaker_releases

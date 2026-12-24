@@ -272,7 +272,11 @@ def _halts(read: _Reader, account: Account, view: View | None) -> Json:
         shown.append(
             {
                 "id": firing.firing or firing.key,
-                "kind": "unmatched entry" if firing.key is None else _kind(firing.key, account),
+                "kind": "outside fill"
+                if firing.confirms
+                else "unmatched entry"
+                if firing.key is None
+                else _kind(firing.key, account),
                 "reason": reason,
                 "at": None if at is None else iso(at),
                 "holds": firing.why,

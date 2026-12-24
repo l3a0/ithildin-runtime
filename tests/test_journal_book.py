@@ -262,6 +262,8 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
     # A suite run plans orders as a decision does, and moves none, and its end moves none.
     # tests/test_suite_run.py folds both.
     # A breaker's release moves none, and tests/test_journal_entries.py folds it.
+    # A person's confirmation of outside fills moves the book and no order, and
+    # tests/test_outside_fill.py folds it.
     assert {names.get(act, act) for act in ACTS} == set(KINDS) - {
         "opening",
         "read",
@@ -281,6 +283,7 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
         "suite",
         "suite_end",
         "breaker_release",
+        "outside_fill",
         *unowned,
         *stop,
     }

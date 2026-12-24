@@ -80,8 +80,9 @@ carries. These explain one.
 3. A strategy switched off before the decision and not back on explains a
    difference where shadow stopped in that strategy's orders or verdicts
    alone.
-4. A takeover, or a broker's own trade or order the journal keeps unmatched,
-   journaled from the decision on, explains a difference in the orders or
+4. A takeover, a broker's own trade or order the journal keeps unmatched, or an
+   `outside_fill` that brings one into a book, journaled from the decision on,
+   explains a difference in the orders or
    the verdicts where the replay did not stop, and a halt shadow stored alone.
 5. A quote's age explains the difference where shadow stopped in the order it
    abandoned for it, unsent, and shadow's send halt on it explains that halt.
@@ -158,6 +159,7 @@ from ithildinruntime.journal import (
     GateAnswer,
     HoldEntry,
     Journal,
+    OutsideFillEntry,
     ReadEntry,
     Record,
     SendingEntry,
@@ -343,8 +345,8 @@ class ReplayInputs:
       or was abandoned on a read that failed or was not stored, is not
       replayed, rather than passing.
     - `caps_sha256` holds the caps blob's SHA-256 each of the decision's
-      `verdict` entries names, `releases` each release blob a `clear` in
-      `journal` names, and `off` each strategy the `decision` entry names as
+      `verdict` entries names, `releases` each blob under `releases/` a `clear`
+      or an `outside_fill` in `journal` names, and `off` each strategy the `decision` entry names as
       off.
     - `snapshot` is the snapshot the `decision` entry names, or `None` where
       shadow wrote no `decision` entry.
@@ -693,7 +695,10 @@ class _Comparing:
                     clocks = _clocks(found, records, at)
         planned = _decided(records, at)
         verdicts = _verdicts(records, at)
-        clears = [r for r in records[: len(prefix)] if isinstance(r, ClearEntry)]
+        before = records[: len(prefix)]
+        # The owner's blobs: a clear's release, and the confirmation an `outside_fill` counts by.
+        owners = [r.release for r in before if isinstance(r, ClearEntry)]
+        owners += [r.record for r in before if isinstance(r, OutsideFillEntry)]
         return ReplayInputs(
             decision_at=at,
             journal=tuple(prefix),
@@ -701,10 +706,10 @@ class _Comparing:
             lookups=tuple(dict.fromkeys(lookups)),
             clocks=clocks,
             caps_sha256=frozenset(v.caps_sha256 for v in verdicts),
-            releases=tuple(dict.fromkeys(c.release for c in clears if c.release is not None)),
+            releases=tuple(dict.fromkeys(sha for sha in owners if sha is not None)),
             off=planned.off if planned is not None else (),
             snapshot=planned.inputs.get("snapshot") if planned is not None else None,
-            earlier=earlier_in_session(records[: len(prefix)], RECOVER_STAGE, at),
+            earlier=earlier_in_session(before, RECOVER_STAGE, at),
             settings=settings,
             predates=predates,
         )
@@ -978,6 +983,8 @@ def _explaining(
                 fired.pop(record.fired, None)
             case TakeoverEntry() if entry.seq > through:
                 found.append(_Explaining(f"the takeover at entry {entry.seq}", not_replay))
+            case OutsideFillEntry() if entry.seq > through:
+                found.append(_Explaining(f"the outside fill at entry {entry.seq}", not_replay))
             case _ if isinstance(record, _OUTSIDE) and entry.seq > through:
                 said = f"the broker's own record at entry {entry.seq}"
                 found.append(_Explaining(said, not_replay))

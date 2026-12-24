@@ -34,6 +34,9 @@ _TOOL = 363
 # #535's pull request reads the kill switch's two named kinds one release before #533's tool
 # writes them.
 _NAMED = 538
+# #874's first pull request reads a person's confirmation of an outside fill one release before the
+# tool's command writes it.
+_OUTSIDE = 876
 
 READERS: Mapping[str, int] = MappingProxyType(
     {
@@ -45,5 +48,6 @@ READERS: Mapping[str, int] = MappingProxyType(
         "strategy_on": _TOOL,
         "switch_pull_named": _NAMED,
         "switch_clear_named": _NAMED,
+        "outside_fill": _OUTSIDE,
     }
 )

@@ -65,9 +65,10 @@ handed faults stores. Any other cause pages, and the halt behind each of the
 two already pages through monitoring's halt route.
 
 Reading the journal reads the release test's blobs where a `clear` names an
-unmatched entry. On shadow monitoring's role reads them, for the replay of each
-decision. Where a role reads none of them, such a journal leaves the journal's
-figures missing, which pages.
+unmatched entry, and the owner's confirmation of each `outside_fill`.
+Monitoring's role reads them on shadow, for the replay of each decision, and
+on paper, for this report. Where a role reads none of them, such a journal
+leaves the journal's figures missing, which pages.
 """
 
 from __future__ import annotations
@@ -888,14 +889,22 @@ class _Figures:
         self.fields["closed_results"] = tuple(listed)
 
     def _past(self, view: View, held_open: Position) -> PastWindow | None:
-        """The position where more session closes than the window have passed since it opened."""
-        name = held_open.counted[0].client_order_id
-        order = view.orders.get(name)
-        if order is None or order.sent_at is None:
-            raise Halt(
-                f"the order {name} that opened a position of {held_open.strategy} has no sending"
-            )
-        opened = self._sessions.opened_by(order.sent_at).day
+        """The position where more session closes than the window have passed since it opened.
+
+        One a person's `outside_fill` opened counts from its earliest fill's own time.
+        """
+        if held_open.opened_outside:
+            began = min(fill.at for fill in view.outside_fills[held_open.opened].fills)
+        else:
+            name = held_open.counted[0].client_order_id
+            order = view.orders.get(name)
+            if order is None or order.sent_at is None:
+                raise Halt(
+                    f"the order {name} that opened a position of {held_open.strategy} has no "
+                    "sending"
+                )
+            began = order.sent_at
+        opened = self._sessions.opened_by(began).day
         closes = len(self._sessions.between(opened, self._day)) - 1
         if closes <= STRESS_WINDOW:
             return None

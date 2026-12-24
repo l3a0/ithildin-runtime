@@ -49,6 +49,7 @@ from ithildinruntime.journal import (
     ClearEntry,
     GateAnswer,
     HoldEntry,
+    OutsideFillEntry,
     Record,
     StopClearedEntry,
     StopFiredEntry,
@@ -161,6 +162,7 @@ PULLED = AT - timedelta(hours=2)
 STOP = StopFiredEntry("stop-1", None, None, None, None, "the loss passed its limit")
 TAKEOVER = TakeoverEntry("t", 2, None, None, AT, BlobRef("orders.json", "0" * 64), ())
 OUTSIDE = UnmatchedOrderEntry(None, 3, "an order no ack mapped")  # type: ignore[arg-type]
+CONFIRMED = OutsideFillEntry((3,), "chan_bollinger", "broker", 4, "0" * 64, "a trade", BY)
 
 
 # 1. Which record explains which difference
@@ -238,7 +240,11 @@ def test_a_strategy_off_from_the_decision_on_explains_where_shadow_stopped_as_a_
     )
 
 
-@pytest.mark.parametrize("record", [TAKEOVER, OUTSIDE], ids=["takeover", "broker's own order"])
+@pytest.mark.parametrize(
+    "record",
+    [TAKEOVER, OUTSIDE, CONFIRMED],
+    ids=["takeover", "broker's own order", "outside fill confirmed"],
+)
 def test_a_takeover_or_broker_record_from_the_decision_on_explains_all_but_a_replay_stop(
     record: Record,
 ) -> None:
@@ -259,6 +265,10 @@ def test_a_takeover_or_broker_record_from_the_decision_on_explains_all_but_a_rep
     assert raised is not None
     assert explained(shadow((DURING, record)), raised) == []
     assert explained(shadow((DURING, record)), REPLAY_SEND_HALTED) == []
+
+
+def test_a_confirmed_outside_fill_is_named_by_its_entry() -> None:
+    assert explained(shadow((DURING, CONFIRMED)), SHADOW_HALTED) == ["the outside fill at entry 1"]
 
 
 def test_a_halt_both_send_stages_stored_explains_a_verdict_one_side_never_gave() -> None:

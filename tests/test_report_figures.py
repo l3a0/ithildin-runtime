@@ -70,6 +70,7 @@ from tests.support.journals import (
     USO,
     WRITER,
     ack,
+    bring_in,
     decision,
     fill,
     filled,
@@ -375,6 +376,27 @@ def test_a_position_held_past_the_window_and_one_inside_it(world: World) -> None
     (past,) = Session(world, THU).stored().report().past_window or ()
     assert (past.strategy, past.opened, past.closes) == (CHAN, MON, 3)
     assert world.channel.alarms == []
+
+
+def test_a_position_an_outside_fill_opened_counts_its_window_from_the_fill(world: World) -> None:
+    """No order opened it, so the report reads the time the broker gave the fill."""
+    account = Account.in_world(world)
+    when = at_open(MON)
+    account.put(read(when), when)
+    # Two fills, the later one listed first, and both confirmed the day after the first.
+    late, early = (
+        fill(f"x::{n}", f"x-{n}", 1, "200", GLD, at=at, received_at=at)
+        for n, at in enumerate((at_open(TUE), when), start=1)
+    )
+    bring_in(account.journal, late, early, at=at_open(TUE))
+    assert Session(world, WED).stored().report().past_window == ()
+    (past,) = Session(world, THU).stored().report().past_window or ()
+    assert (past.strategy, past.opened, past.closes) == (CHAN, MON, 3)
+    # A close of it has no risk to be measured against, so its R shows as missing.
+    account.traded(FRI, -2, "150")
+    report = Session(world, FRI).stored().report()
+    (closed,) = report.closed_results or ()
+    assert (closed.strategy, closed.result, closed.r) == (CHAN, D("-100.0000"), None)
 
 
 def test_a_closed_result_below_minus_one_r_is_named_once(world: World) -> None:

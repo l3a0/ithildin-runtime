@@ -532,6 +532,17 @@ def _apply_failed(world: World) -> None:
     world.jobs = [{"name": "tofu apply (paper)", "status": "completed", "conclusion": "failure"}]
 
 
+def _outside_fill(world: World) -> None:
+    # Paper's book holds a fill whose confirmation the owner's blob does not give.
+    from ithildinruntime.journal import Journal
+    from tests.support.journals import bring_in, fill, opening, read
+
+    journal = Journal(world.paper, "paper1", "f" * 32)
+    _, view = journal.record(journal.view(), opening(account="paper1"), AT)
+    journal.record(view, read(AT), AT)
+    bring_in(journal, fill("x::1", "x-1", 1), account="paper1", stored=False, at=AT)
+
+
 def _checks_fail(world: World) -> None:
     world.checks.fails = True
 
@@ -541,6 +552,7 @@ REFUSALS = [
     (_override, Reason.NOT_CLEAR, "an override not yet applied"),
     (_lost_lease, Reason.NOT_CLEAR, "held past its expiry"),
     (_halt, Reason.NOT_CLEAR, "open halts"),
+    (_outside_fill, Reason.NOT_CLEAR, "paper holds 1 open halts"),
     (_loss_stop, Reason.NOT_CLEAR, "paper's loss stop has fired"),
     (_block_shadow, Reason.BLOCKED, "ithildin-runtime-shadow's bucket"),
     (_block_paper, Reason.BLOCKED, "ithildin-runtime-paper's bucket"),
@@ -1660,7 +1672,7 @@ def _cleared_halt(world: World) -> None:
 @pytest.mark.parametrize("sample", [True, False], ids=["sample-open", "no-sample"])
 @pytest.mark.parametrize(
     "setup",
-    [None, _strategy_halt, _halt, _cleared_halt, _block_paper, _drilled_before],
+    [None, _strategy_halt, _halt, _cleared_halt, _outside_fill, _block_paper, _drilled_before],
 )
 def test_every_call_a_promotion_makes_is_one_the_role_and_shadows_bucket_grant(
     world: World, setup, sample: bool

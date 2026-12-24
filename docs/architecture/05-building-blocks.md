@@ -1318,6 +1318,7 @@ classDiagram
         +list disputes
         +dict records
         +list unmatched
+        +dict outside_fills
         +Book book
         +repeats(Fill) Repeat
         +record_repeats(BrokerRecord) Repeat
@@ -1567,6 +1568,34 @@ A broker moves cash on its own, and an order or a fill can reach the account tha
 A repeat of a held id with other content is kept beside the first as unmatched. The fold refuses a fill or a record kept as unmatched that is later applied, an applied fill later kept as unmatched, an applied record later kept as unmatched with its own content, and an order kept as unmatched that a later `ack` maps, and the reverse.
 
 Like a dispute, an unmatched entry holds up no answer, abandonment or cancel, because every other entry can still be journaled beside it. The kill switch cancels every resting order, an order kept as unmatched included, as design.md's `## Decisions` records for [2026-10-31](../design.md#2026-10-31), and the pass cancels its row by the broker's id, so no hold stops a cancel, and that cancel ends no hold the entry keeps. `execution/outside.py` is the one place an `outside_record` is built, because the fold reads no range, so an old entry replays the same after a range moves. A test fails any other call to `OutsideRecordEntry` under `src`, by name, through a module or under a renamed import.
+
+##### How a confirmed fill enters the book
+
+An unmatched fill holds the account, and a `clear` of it moves nothing, so the book stays apart from the broker and no later decision trades. An `outside_fill` entry closes that gap. By it a person says which strategy's book the fills enter and whether the broker made the trade itself. No command writes one yet, and [#874](https://github.com/l3a0/ithildin-runtime/issues/874)'s second pull request builds it. The fold and every other reader hold to six rules.
+
+1. **The fills come from the broker's record.** The entry names the numbers of the `unmatched_fill` entries, and the fold moves the strategy's position and cash by each one's quantity and price. The person supplies neither figure.
+2. **One fill enters a book once.** The fold refuses an entry that names a fill already in any book, by the broker's fill id, so `Journal.record` stores none. It also refuses an entry that names anything but an unmatched fill, a fill that an ordinary `fill` entry's bounds would refuse, and a switch-off that is not a `strategy_off` of the same strategy.
+3. **It counts only while the owner's record confirms it.** The entry's `record` field is the SHA-256 of a blob at `accounts/<account>/releases/<sha256>.json`, a JSON object whose `account`, `entries`, `strategy` and `source` match the entry's own. Only the owner's role can write there. `core/release.py`'s `unconfirmed` reads the blob at every view, and `release_needs_blob` does not relax it. Where the blob is missing, cannot be read or says anything else, the book halts and names the blob's key.
+4. **It ends the hold of each fill it brings in.** `View.unmatched` still lists the entry, and `View.brought_in` says which `outside_fill` took it, so the fill needs no `clear` of its own.
+5. **A repeat from the broker is skipped**, as a repeat of any held fill is. A pull of the kill switch that the unmatched entry still owes is still made.
+6. **The rest of the platform reads the entry too.** The table below says what each reader does.
+
+**Table:** What each reader does with a confirmed fill
+
+| Reader | What it does |
+| --- | --- |
+| Recover's valuation | Leaves the fill out of V where the broker dates it after V's session closed, as [When the session's valuation is built](06-runtime.md#when-the-sessions-valuation-is-built) says |
+| The send stage | Halts where the entry landed after recover's book, as it does on any entry that moves a book |
+| `journal/initial_risk.py` | Counts the fill in the position's result, and gives a position it opened no initial risk |
+| The daily report | Counts how long a position it opened has been held from the earliest fill's own time |
+| `ithildin status`, `ithildin halt explain` and the dashboard | Show an entry the record does not confirm as an open halt, with the key it waits on |
+| `ithildin halt clear` | Refuses the entry's number and the number of a fill it brought in, because no `clear` ends either |
+| Monitoring's replay | Copies the owner's record with the clears' release blobs, and names the entry where it explains a difference |
+
+The price is two things.
+
+1. A fill confirmed under the wrong strategy or source cannot be taken back. Deleting the owner's record halts the account.
+2. An outage of that one record halts the whole book.
 
 ##### What each call returns, and what is journaled first
 
@@ -2132,9 +2161,9 @@ Here a strategy is flat when the book holds no share of it and it has no order `
 
 1. It folds the entries from the first with the journal's own fold, and reads each strategy's legs from the book each view gives, as the gate does. An entry the fold refuses halts the read with the fold's reason.
 2. It keeps each approving verdict's worst loss under its order's client order id.
-3. A `sending` entry of an order of a flat strategy opens a position, and every `sending` entry inside a position counts that order with its verdict's worst loss. An order counts whatever came after its sending, so one the broker rejected, one abandoned by the writer of its sending, one that expired unfilled, one still in doubt and one given up as `Lost` all count, and one refused or abandoned before its sending never does. Only a fill moves a strategy's shares, and a fill follows a `sending`, so no position opens any other way.
+3. A `sending` entry of an order of a flat strategy opens a position, and every `sending` entry inside a position counts that order with its verdict's worst loss. An order counts whatever came after its sending, so one the broker rejected, one abandoned by the writer of its sending, one that expired unfilled, one still in doubt and one given up as `Lost` all count, and one refused or abandoned before its sending never does. Only a fill moves a strategy's shares, and a fill follows a `sending`, so an order opens a position no other way. An `outside_fill` of a flat strategy opens one too, with no order counted at its start, as [How a confirmed fill enters the book](#how-a-confirmed-fill-enters-the-book) says.
 4. After each entry, a position whose strategy is flat closes at that entry. One still open at the journal's end has no closing entry.
-5. At the end it reads the newest view's book, which halts on a journal with no entry, a fill in dispute or anything kept as unmatched. The read halts there rather than give a position that could close where the record does not say it did.
+5. At the end it reads the newest view's book, which halts on a journal with no entry, a fill in dispute or anything kept as unmatched that nothing has released or brought in, and on an `outside_fill` the owner's record does not confirm. The read halts there rather than give a position that could close where the record does not say it did.
 
 Two things bear on that last halt.
 
@@ -2143,7 +2172,7 @@ Two things bear on that last halt.
 
 While a strategy with a position open holds no share, the read looks at its orders that have not ended, and one in a state outside the two unsent and four sent ones above halts it. The sent states are the order table's open states less its unsent ones, so a state a release adds to either set is read as that set is. What catches a new state is a test that writes out the unsent, sent and ended states and checks that together they are every state, so a state a release adds anywhere fails it until this read is told what the state is.
 
-Initial risk is the largest figure a position counted, and missing where any one is not finite and positive. `core.Verdict` refuses an approval with no finite worst loss and an adding approval at or below zero, so only an approval that reduces can carry such a figure. A verdict entry written by hand with either figure `core.Verdict` refuses halts the read, because the fold cannot read it as a verdict. The figure below is a C4 code diagram of what the read gives.
+Initial risk is the largest figure a position counted, and missing where any one is not finite and positive, or where an `outside_fill` opened the position, because no gate judged a worst loss for it. An `outside_fill` inside an open position changes no figure counted. Either way the fill's cash is in the position's result. `core.Verdict` refuses an approval with no finite worst loss and an adding approval at or below zero, so only an approval that reduces can carry such a figure. A verdict entry written by hand with either figure `core.Verdict` refuses halts the read, because the fold cannot read it as a verdict. The figure below is a C4 code diagram of what the read gives.
 
 ```mermaid
 classDiagram
@@ -2155,6 +2184,7 @@ classDiagram
         +int opened
         +int or None closed
         +tuple~Counted~ counted
+        +bool opened_outside
         +Decimal or None initial_risk
     }
     class Counted {
@@ -2162,10 +2192,10 @@ classDiagram
         +int sent
         +Decimal worst_loss
     }
-    Position "1" o-- "1..*" Counted
+    Position "1" o-- "0..*" Counted
 ```
 
-`opened` is the number of the `sending` entry that opened the position, and `closed` that of the entry after which it was flat, or `None` while it is open. `counted` holds each order in the order it was sent, so a report can name the order behind a missing figure. `initial_risk` is a property, which is `None` where the figure is missing.
+`opened` is the number of the `sending` or `outside_fill` entry that opened the position, `opened_outside` says which of the two, and `closed` that of the entry after which it was flat, or `None` while it is open. `counted` holds each order in the order it was sent, so a report can name the order behind a missing figure. `initial_risk` is a property, which is `None` where the figure is missing.
 
 #### The cost model writes a schedule rather than answering calls
 

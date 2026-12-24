@@ -376,7 +376,7 @@ These run from the narrowest reach to the widest in the usual case: one halt, on
 
 ###### `ithildin halt clear --account <a> <haltid> --reason <why>`
 
-This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual. It refuses six things, each with a line naming what it found.
+This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual. It refuses seven things, each with a line naming what it found.
 
 1. A firing that no list of the account's open firings shows, such as a mistyped name or one nothing has raised yet, because a `clear` of a name written early would release the halt that takes the name later.
 2. A halt whose record names a capture that no key holds yet.
@@ -384,10 +384,11 @@ This records that a person has looked at a halt and why it may be left behind. I
 4. A `clear` that a release still running cannot read, as [How to run the tool](#how-to-run-the-tool) says.
 5. The hold after a stop with no clean-shutdown record, until the outcome match's newest record ran at or after the time the hold's blob says it was written, and has judged past every decision made by then and the hold's own `pause` entry, where one names it. The start that wrote the hold runs the match first, so this waits while a request of the stopped run is still in flight, such as an order in doubt, a cancel not settled, a day order whose decision has an acknowledged order and no stored send result, or an order on the close before thirty minutes after the close, or after the next session's close for one the broker still holds working, or while the match cannot run, whose own alarm names why. On shadow, the evening step after marketlake's sweep fills each such order, or the next decision's recover does where the close was still missing at the step's last try. A hold that a hold check that could not finish wrote waits the same way. The line names what the clear waits for and how far the match has judged. [The outcome match and the retiring check](architecture/06-runtime.md#the-outcome-match-and-the-retiring-check) says why.
 6. Any clear while the newest run from yesterday on, in UTC, up to today holds a restart cap record, which names each component, until the next session's start has run, as [Read a component that reached its restart cap](#read-a-component-that-reached-its-restart-cap) says.
+7. The number of an `outside_fill` entry, and the number of a fill one brought into the book, because only the owner's record confirms such an entry. The line names the record it waits on, or says there is nothing to clear, as [How a confirmed fill enters the book](architecture/05-building-blocks.md#how-a-confirmed-fill-enters-the-book) says.
 
 A firing already released journals nothing, and the line names the `clear` that released it and who wrote it.
 
-A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. A `clear` of that entry's number, journaled after it, that passes the release test ends the entry's own hold and moves nothing into the book, so the next recover's comparison with the broker still halts on the cash, position or open order the entry stands for while the broker still shows it, until the book takes it in: a cash record through the clear's bringing it in, which [#333](https://github.com/l3a0/ithildin-runtime/issues/333) builds and defers, since none has been held on shadow or paper, and any entry through `ithildin override`, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
+A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. A `clear` of that entry's number, journaled after it, that passes the release test ends the entry's own hold and moves nothing into the book, so the next recover's comparison with the broker still halts on the cash, position or open order the entry stands for while the broker still shows it, until the book takes it in: a cash record through the clear's bringing it in, which [#333](https://github.com/l3a0/ithildin-runtime/issues/333) builds and defers, since none has been held on shadow or paper, a fill through an `outside_fill` entry, which no command writes until [#874](https://github.com/l3a0/ithildin-runtime/issues/874)'s second pull request builds one, and any entry through `ithildin override`, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
 
 A halt raised because S3 would not store a capture refuses the clear until the condition in [Rule 1: a write S3 refuses or does not answer](design.md#rule-1-a-write-s3-refuses-or-does-not-answer) holds. After a store outage, the store outage row of [Alarms on storage and backups](halts-and-drills.md#alarms-on-storage-and-backups) says what to read before the clear and after it, and what a clear made too early costs.
 
@@ -4773,6 +4774,12 @@ The same holds for [PR #667](https://github.com/l3a0/ithildin-runtime/pull/667),
 
 ```bash
 grep -rl '"kind":"breaker_release"' ./journal-<a>/
+```
+
+The same holds for [PR #876](https://github.com/l3a0/ithildin-runtime/pull/876), which first reads `outside_fill`, the entry by which a person brings a fill the platform did not send into a strategy's book. No command writes it before [#874](https://github.com/l3a0/ithildin-runtime/issues/874)'s second pull request. Once an account's journal holds one, never pick a digest whose commit comes before that merge, and never revert that pull request by route 1. List them with the sync above and this `grep`, before every pin back past that merge.
+
+```bash
+grep -rl '"kind":"outside_fill"' ./journal-<a>/
 ```
 
 Before a pin back to a digest whose commit comes before the merge of [PR #845](https://github.com/l3a0/ithildin-runtime/pull/845), or a revert of that pull request, count the entries in each account's journal, with this command after the sync above.

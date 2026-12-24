@@ -28,12 +28,11 @@
 # 6. Where another environment promotes into this one, the promotion job's role and the
 #    route of the promotion check, which promotion.tf holds.
 #
-# Four inputs set how an environment differs. apply_changes_vm makes the apply role the VM
-# change credential, as on shadow, rather than a role of its own, simulated_broker grants
-# execution the simulated broker's log, as shadow builds it, and replay_reads grants
-# monitoring the caps and release blobs the replay of each decision copies, as shadow
-# compares. Paper sets none of those three. broker_key_read grants execution alone the read
-# of the environment's broker key, which paper sets and shadow does not.
+# Three inputs set how an environment differs. apply_changes_vm makes the apply role the VM
+# change credential, as on shadow, rather than a role of its own, and simulated_broker grants
+# execution the simulated broker's log, as shadow builds it. Paper sets neither of those two.
+# broker_key_read grants execution alone the read of the environment's broker key, which paper
+# sets and shadow does not.
 
 locals {
   # The repository's subject template includes repo, context and job_workflow_ref, as
@@ -515,7 +514,7 @@ locals {
         ]
       },
     ])
-    monitoring = concat([
+    monitoring = [
       local.list_the_bucket,
       local.reads_runs,
       {
@@ -552,10 +551,11 @@ locals {
         Action   = ["s3:GetObject"]
         Resource = ["${local.bucket}/journal/${local.account}/*"]
       },
-      ], var.replay_reads ? [
       {
-        # The owner's caps and the release blobs a clear names, which the replay of each
-        # decision copies into its own folder and never writes back.
+        # The owner's caps, and the owner's blobs under releases/: what a clear names, and what
+        # confirms an outside fill. Reading the journal's book needs them wherever one stands,
+        # so without them the daily report's figures go missing. On shadow the replay of each
+        # decision copies them into its own folder too. Monitoring writes none of them.
         Sid    = "ReadTheCapsAndReleases"
         Effect = "Allow"
         Action = ["s3:GetObject"]
@@ -564,7 +564,7 @@ locals {
           "${local.bucket}/accounts/${local.account}/releases/*",
         ]
       },
-    ] : [])
+    ]
   })
 }
 

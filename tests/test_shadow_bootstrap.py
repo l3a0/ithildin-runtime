@@ -339,7 +339,8 @@ ROWS = [
         for role in ("execution", "supervisor", "monitoring")
         for key in (keys.caps_key(ACCOUNT), keys.release_key(ACCOUNT, SHA))
     ],
-    # The replay reads this account's caps and releases, and no other account's (#390).
+    # Monitoring reads this account's caps and releases, for the book and shadow's replay, and no
+    # other account's (#390, #874).
     ("monitoring", "s3:GetObject", obj(keys.caps_key(OTHER_ACCOUNT)), False),
     ("monitoring", "s3:GetObject", obj(keys.release_key(OTHER_ACCOUNT, SHA)), False),
     ("monitoring", "s3:GetObject", obj(keys.kill_switch_key(ACCOUNT)), False),
@@ -840,19 +841,15 @@ def _inline_alone(role: str, action: str, resource: str) -> bool:
 def _on_paper(role: str, action: str, resource: str) -> str | None:
     """Which of the module's inputs refuses paper a call shadow's row allows, or None.
 
-    Paper's root sets `apply_changes_vm`, `simulated_broker` and `replay_reads` false, as
-    `BOOTSTRAPS` holds, so its apply role holds none of the VM's managed grants, which its
-    VM change role holds instead, its execution role keeps no simulated broker's log, and
-    its monitoring role reads no caps or release blob, since only shadow replays.
+    Paper's root sets `apply_changes_vm` and `simulated_broker` false, as `BOOTSTRAPS`
+    holds, so its apply role holds none of the VM's managed grants, which its VM change role
+    holds instead, and its execution role keeps no simulated broker's log.
     `_paper_grants` names the one call paper allows that shadow refuses.
     """
     if role == "apply" and not _inline_alone(role, action, resource):
         return "apply_changes_vm"
     if role == "execution" and "/sim/" in resource:
         return "simulated_broker"
-    caps = obj(keys.caps_key(ACCOUNT))
-    if role == "monitoring" and (resource == caps or "/releases/" in resource):
-        return "replay_reads"
     return None
 
 
@@ -940,13 +937,13 @@ def test_papers_execution_reads_its_broker_key_and_nothing_else(action, name, ex
 
 
 def test_each_input_that_refuses_paper_a_call_refuses_one_a_row_names() -> None:
-    """Each of the three is held by a row, so none of the exceptions above is idle."""
+    """Each of the two is held by a row, so none of the exceptions above is idle."""
     found = {
         _on_paper(role, action, resource)
         for role, action, resource, expected in ROWS
         if expected and role in PAPER_ROLES
     }
-    assert found == {None, "apply_changes_vm", "simulated_broker", "replay_reads"}
+    assert found == {None, "apply_changes_vm", "simulated_broker"}
 
 
 @pytest.mark.parametrize(("role", "action", "resource", "expected"), _paper_rows())
@@ -1343,7 +1340,6 @@ BOOTSTRAPS = {
             "push_destination_arn": "var.push_destination_arn",
             "apply_changes_vm": "true",
             "simulated_broker": "true",
-            "replay_reads": "true",
             "broker_key_read": "false",
             **_PASSED_ON,
         },
@@ -1362,7 +1358,6 @@ BOOTSTRAPS = {
             "account": PAPER.deployment.account,
             "apply_changes_vm": "false",
             "simulated_broker": "false",
-            "replay_reads": "false",
             "broker_key_read": "true",
             "promote_from": SHADOW.name,
             "promotion_workflow": "promote.yml",
@@ -1671,11 +1666,6 @@ def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
             "NotResource": [key],
         },
     ]
-    # Paper's monitoring role reads no caps or release blob, since only shadow replays.
-    monitoring = expected["monitoring"]["Statement"]
-    reads = [s for s in monitoring if s["Sid"] == "ReadTheCapsAndReleases"]
-    assert len(reads) == 1
-    monitoring.remove(reads[0])
     assert paper == expected
 
 

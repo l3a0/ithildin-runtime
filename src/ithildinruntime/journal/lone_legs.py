@@ -99,11 +99,15 @@ def _shown(leg: OrderIntent, order: OrderRecord | None) -> str:
 
 
 def _exposure(view: View, orders: list[OrderRecord]) -> Decimal:
-    """The sum of each fill of `orders` at its price, a buy above zero."""
+    """The sum of each fill the journal gave `orders`, at its price, a buy above zero.
+
+    A fill an `outside_fill` brought in is left out, as each order's own count
+    of its fills leaves it out.
+    """
     brokers = {o.broker_order_id for o in orders if o.broker_order_id is not None}
     moves = [
         exact_product("a fill's worth", f.qty, f.price)
-        for f in view.fills.values()
+        for f in view.order_fills
         if f.broker_order_id in brokers
     ]
     return exact_total("the net exposure", (_ZERO, *moves))

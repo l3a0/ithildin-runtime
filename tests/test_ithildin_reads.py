@@ -74,17 +74,22 @@ from ithildinruntime.runtime.ithildin import reads
 from ithildinruntime.runtime.ithildin.clears import Tools
 from tests.support.journals import (
     BY,
+    CHAN,
     Memory,
     add,
+    bring_in,
     broker_record,
+    confirm,
     decision,
     disputed,
     fill,
     filled,
     opening,
+    outside_fill,
     planned,
     read,
     route,
+    unmatched_fill,
     unmatched_record,
     verdict,
 )
@@ -341,6 +346,63 @@ def test_a_clear_journaled_before_the_entry_it_names_released_nothing() -> None:
     assert out[-1].startswith("released: no, it holds because no clear names it")
 
 
+def test_a_clear_of_a_fill_brought_in_since_names_the_entry_that_stands_in_its_place() -> None:
+    store, journal = base()
+    add(journal, read())
+    kept = add(journal, unmatched_fill(fill("x::1", "x-1", 1)))
+    cleared = add(journal, ClearEntry(str(kept), None, "looked at", BY))
+    off = add(journal, StrategyOffEntry(CHAN, '"off-1"', STORED, "a trade", BY))
+    confirm(journal, (kept,), account=NAME)
+    seq = add(journal, outside_fill(kept, off=off, account=NAME))
+    _, out, _ = run(store, "status")
+    (said,) = lines_of(out, f"clear at entry {cleared}")
+    assert said.endswith(f"Today the outside_fill at entry {seq} stands in its place")
+    assert lines_of(out, "open halts: ") == [f"{NAME} open halts: none"]
+
+
+def test_status_and_explain_show_an_outside_fill_whose_confirmation_is_not_read() -> None:
+    store, journal = base()
+    add(journal, read())
+    seq = bring_in(journal, fill("x::1", "x-1", 1), account=NAME, stored=False)
+    kept, key = seq - 2, release_key(NAME, journal.view().outside_fills[seq].entry.record)
+    why = f"the owner's confirmation {key} is not stored"
+    code, out, _ = run(store, "status")
+    assert code == ithildin.DONE
+    # One halt, the entry's own, and none for the fill it brought in.
+    (halt,) = lines_of(out, "open halt ")
+    assert halt.startswith(
+        f"{NAME} open halt {seq}: an outside_fill that brings the fills at {kept} into {CHAN}'s "
+        f"book as the broker's own trade. Journaled {AGO}. It holds because {why}."
+    )
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, str(seq))
+    assert out[0] == f"entry {seq}: journaled {AGO}"
+    assert out[1].endswith(
+        f"as the broker's own trade, by {WHO}: read at the broker as its own trade"
+    )
+    assert out[2] == f"its strategy was switched off by the strategy_off at entry {seq - 1}"
+    assert out[-1] == f"confirmed: no, it holds the account because {why}. No clear ends that"
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, str(kept))
+    assert out[-1] == (
+        f"released: no, the outside_fill at entry {seq} brings it into the book, and holds the "
+        f"account because {why}"
+    )
+
+
+def test_status_and_explain_show_a_confirmed_fill_in_the_book() -> None:
+    store, journal = base()
+    add(journal, read())
+    seq = bring_in(journal, fill("x::1", "x-1", 1), source="other", account=NAME)
+    code, out, _ = run(store, "status")
+    assert code == ithildin.DONE and lines_of(out, "open halt ") == []
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, str(seq))
+    assert "as a trade not the broker's own, by" in out[1]
+    assert out[-1] == "confirmed: yes, the owner's blob names what the entry does"
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, str(seq - 2))
+    assert out[-1] == (
+        f"released: yes, by the outside_fill at entry {seq}, which brought it into {CHAN}'s book"
+    )
+
+
 def test_status_shows_each_recent_run_its_digests_and_each_stages_latest_result() -> None:
     store, _ = base()
     start = SupervisorStart(1, "shadow", RUN, "boot1", 1, DIGEST, NOW)
@@ -428,7 +490,7 @@ def test_a_journal_that_cannot_be_read_lists_every_halt_as_standing() -> None:
     assert lines_of(out, "journal could not be read:")
     assert (
         f"{NAME} open halts: the journal could not be read, so no clear is counted and every "
-        "halt stored is listed as standing. Each unmatched entry is unknown"
+        "halt stored is listed as standing. Each unmatched entry and each outside_fill is unknown"
     ) in out
     assert lines_of(out, f"open halt {HALT}:")[0].endswith(
         "It holds because the journal could not be read, so no clear of it is known. Read it "
@@ -742,7 +804,7 @@ def test_halt_explain_shows_an_unmatched_entrys_content() -> None:
     [
         ("not an id", "'not an id' is no halt's id"),
         (HALT.replace("-1", "-2"), "no halt is stored at"),
-        ("9", "entry 9 is no unmatched entry or fill in dispute"),
+        ("9", "entry 9 is no unmatched entry, fill in dispute or outside_fill"),
         (f"paper/{RUN}/20261201T194000Z/data", "names the deployment paper, not shadow"),
         (f"shadow/{RUN}/20261201T194000Z/data", "no result is stored at"),
         (
@@ -1420,7 +1482,7 @@ def test_an_id_that_is_none_is_refused_with_a_whole_example() -> None:
     assert err == (
         f"ithildin: {NAME}: refused: 'not an id' is no halt's id: a decision's result key, such "
         "as shadow/2026-12-01/20261201T194000Z/data, an account halt's name, <strategy>/<name> "
-        "for a strategy halt, or an unmatched entry's number\n"
+        "for a strategy halt, or the number of an unmatched entry or an outside_fill\n"
     )
 
 

@@ -60,6 +60,7 @@ from ithildinruntime.core import (
     journal_entry_key,
     read_ahead,
     sha256_of,
+    unconfirmed,
 )
 from ithildinruntime.core.keys import checkpoint_key
 
@@ -196,7 +197,8 @@ class Journal:
         """One consistent reading of the journal, through its newest entry.
 
         Each unmatched entry a `clear` names carries the release test's answer,
-        read afresh, which the view's `book` reads.
+        and each `outside_fill` whether the owner's blob confirms it, both read
+        afresh, which the view's `book` reads.
 
         It reads forward from what this `Journal` has folded, to the end,
         before it returns, so nothing is acted on ahead of a later entry's
@@ -226,26 +228,33 @@ class Journal:
     def _released(self, view: View) -> View:
         """`view` with the release test's answer for each unmatched entry a later `clear` names.
 
-        The test reads the store only where such an entry stands, so a journal
-        with none costs nothing more. Where one does, each view reads the caps
-        once and each release blob a later clear names, once for each entry that
-        names it, and a released entry stays in `unmatched`, so that count grows
-        with the entries ever released. The answers are read afresh at each
-        view, because the owner's caps and release blobs can change with no
-        entry.
+        It also carries, for each `outside_fill`, whether the owner's blob
+        confirms it, which the hard caps never relax. The store is read only
+        where such an entry stands, so a journal with none costs nothing more.
+        Where one does, each view reads the caps once, each release blob a later
+        clear names, once for each entry that names it, and each confirmation.
+        A released entry stays in `unmatched` and an `outside_fill` stays for
+        good, so that count grows with the entries ever released or confirmed.
+        The answers are read afresh at each view, because the owner's caps and
+        blobs can change with no entry.
         """
         # Only a clear journaled after the entry counts, so one written before it, such as with
         # a mistyped number, releases nothing. Each entry's number is its own firing, so one
         # test, and one read of the caps, serves every entry.
         named: dict[str, tuple[str | None, ...]] = {}
-        for one in view.unmatched:
-            later = view.clears_after(one.seq).get(str(one.seq))
+        for seq, clears in view.unmatched_clears.items():
+            later = clears.get(str(seq))
             if later is not None:
-                named[str(one.seq)] = later
-        if not named:
+                named[str(seq)] = later
+        confirmations = view.confirmations
+        if not named and not confirmations:
             return view
-        test = ReleaseTest(find_in(self._store.get), self._account, named)
-        return view.releasing({int(firing): test.why_held(firing) for firing in named})
+        find = find_in(self._store.get)
+        test = ReleaseTest(find, self._account, named)
+        answers = {int(firing): test.why_held(firing) for firing in named}
+        for seq, said in confirmations.items():
+            answers[seq] = unconfirmed(find, self._account, said)
+        return view.releasing(answers)
 
     def replay(self) -> Book:
         """The book through the newest entry."""

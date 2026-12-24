@@ -1,0 +1,746 @@
+"""A person's confirmation of a fill the platform did not send, and the book it moves (#874).
+
+The broker can trade in the account on its own, and the journal keeps the fill as unmatched. An
+`outside_fill` entry then brings it into one strategy's book. docs/design.md's `### Orders the
+platform did not send` gives the rules. Nothing writes the kind yet, so each entry here is built
+by hand. Every figure is made up.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import replace
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+import pytest
+
+from ithildinruntime.core import (
+    BOOK_OUTPUT,
+    LOSS_UNREAD,
+    VALUATION_OUTPUT,
+    Fill,
+    Halt,
+    InstrumentId,
+    OrderIntent,
+    OrderState,
+    StopState,
+    account_halt_key,
+    caps_key,
+    encode,
+    journal_entry_key,
+    open_firings,
+    release_key,
+    sha256_of,
+)
+from ithildinruntime.core.keys import checkpoint_key
+from ithildinruntime.execution.brokers.faults import EditCash, EditPosition
+from ithildinruntime.execution.recover import _at_close
+from ithildinruntime.journal import (
+    CHECKPOINT,
+    ClearEntry,
+    Journal,
+    OutsideFillEntry,
+    Repeat,
+    StrategyOffEntry,
+    StrategyOnEntry,
+    standing_pulls,
+)
+from ithildinruntime.journal.initial_risk import positions, result_before_cost
+from ithildinruntime.journal.lone_legs import _exposure
+from ithildinruntime.risk import Gate
+from tests.support import gates
+from tests.support.journals import (
+    ACCOUNT,
+    AT,
+    BY,
+    CHAN,
+    GLD,
+    LATE,
+    OTHER,
+    USO,
+    WRITER,
+    Memory,
+    add,
+    bring_in,
+    confirm,
+    confirmation,
+    fill,
+    filled,
+    opening,
+    outside_fill,
+    planned,
+    read,
+    route,
+    shown,
+    started,
+    unmatched_fill,
+    unmatched_order,
+    unmatched_record,
+)
+from tests.support.journals import broker_record as record
+from tests.support.journals import foreign as order
+from tests.support.order_world import SHADOW_TOP
+from tests.support.recover_world import RecoverWorld
+from tests.support.send_world import SendWorld
+from tests.support.sim_world import ACCOUNT as SIM_ACCOUNT
+from tests.support.sim_world import CASH as SIM_CASH
+from tests.support.sim_world import after, close_of
+from tests.test_journal_book import accepts, refuses
+from tests.test_recover import DAYS, flat_prices
+from tests.test_report_figures import MON, TUE, Account, broker
+from tests.test_send import CLOSES, FULL, PAIR
+
+D = Decimal
+CASH = D(100_000)
+ONE = planned(1, 4)
+# The broker's own sale of a holding of 100 GLD at 45, under an order the platform never sent.
+SOLD = fill("x::1", "x-1", -100, "45", GLD)
+
+
+def holding(qty: int = 100, price: str = "50", strategy: str = CHAN) -> Journal:
+    """A journal whose strategy bought `qty` GLD at `price` under an order that filled."""
+    bought = planned(1, qty, GLD, strategy)
+    journal = started(bought)
+    for made in route("Acknowledged", bought):
+        add(journal, made)
+    add(journal, filled(fill("f1", "b1", qty, price)))
+    return journal
+
+
+def off(journal: Journal, strategy: str = CHAN) -> int:
+    return add(journal, StrategyOffEntry(strategy, '"off-1"', AT, "a trade at the broker", BY))
+
+
+def stopped(journal: Journal, record: OutsideFillEntry, match: str) -> None:
+    """`record` stores nothing and halts, and a reader halts the same way on one written past it.
+
+    It is `refuses` for a journal that already holds an `outside_fill`, whose blob each view
+    reads again.
+    """
+    journal = Journal(Memory(journal._store.blobs), ACCOUNT, WRITER)  # type: ignore[attr-defined]
+    before = dict(journal._store.blobs)  # type: ignore[attr-defined]
+    with pytest.raises(Halt, match=match) as at_record:
+        journal.record(journal.view(), record, AT)
+    assert journal._store.blobs == before  # type: ignore[attr-defined]
+    add(journal, record)
+    with pytest.raises(Halt) as at_replay:
+        Journal(journal._store, ACCOUNT).view()
+    assert at_replay.value.reason == at_record.value.reason
+
+
+# Rule 1: it moves the strategy's positions and cash by each fill, at the broker's own figures.
+
+
+def test_1_a_fill_moves_the_strategys_position_and_the_cash_at_the_brokers_price() -> None:
+    journal = holding()
+    kept = add(journal, unmatched_fill(SOLD))
+    switched = off(journal)
+    confirm(journal, (kept,))
+    before = journal.view()
+    view = accepts(journal, outside_fill(kept, off=switched))
+    # 100,000 less 100 at 50, and then 100 at 45 back.
+    assert before._cash == CASH - 5_000
+    book = journal.view().book
+    assert book.cash == CASH - 5_000 + 4_500
+    # A strategy that holds no share any more is out of the book, as after its own sale.
+    assert book.positions_by_strategy == {}
+    assert view.outside_fills[view.through.seq].fills == (SOLD,)
+    # It is no correction, and no order of the platform's moved.
+    assert book.corrections == ()
+    assert dict(view.orders) == dict(before.orders)
+
+
+def test_1_every_fill_of_one_entry_moves_the_one_strategy_it_names() -> None:
+    journal = holding()
+    part = replace(SOLD, qty=D(-60))
+    bought = fill("x::2", "x-2", 7, "20.5", USO)
+    seq = bring_in(journal, part, bought, strategy=OTHER, source="other")
+    book = journal.view().book
+    assert book.cash == CASH - 5_000 + 60 * 45 - 7 * D("20.5")
+    # The broker's sale is the strategy's the person named, whoever holds the shares.
+    assert book.positions_by_strategy == {
+        CHAN: {GLD: D(100)},
+        OTHER: {GLD: D(-60), USO: D(7)},
+    }
+    assert book.replayed_through == seq
+    entry = journal.view().outside_fills[seq].entry
+    assert (entry.strategy, entry.source, entry.off) == (OTHER, "other", seq - 1)
+
+
+def test_1_an_earlier_view_shows_no_fill_brought_in_after_it() -> None:
+    journal = holding()
+    before = journal.view()
+    seq = bring_in(journal, SOLD)
+    after = journal.view()
+    assert (dict(before.outside_fills), dict(before.brought_in)) == ({}, {})
+    assert "x::1" not in before.fills and before.book.cash == CASH - 5_000
+    assert dict(after.brought_in) == {seq - 2: seq} and "x::1" in after.fills
+
+
+def test_1_an_entry_names_an_unmatched_fill_and_a_switch_off_before_it() -> None:
+    journal = holding()
+    kept_record = add(journal, unmatched_record(record()))
+    kept_order = add(journal, unmatched_order(order("x-1")))
+    kept = add(journal, unmatched_fill(SOLD))
+    theirs = off(journal, OTHER)
+    switched = off(journal)
+    on = add(journal, StrategyOnEntry(CHAN, '"off-1"', AT, "back on", BY))
+    for number in (kept_record, kept_order, switched, 1, 99):
+        refuses(
+            Journal(Memory(journal._store.blobs), ACCOUNT, WRITER),
+            outside_fill(*sorted({kept, number}), off=switched),
+            f"brings in entry {number}, which keeps no unmatched fill before it",
+        )
+    for number in (theirs, on, kept, 99):
+        refuses(
+            Journal(Memory(journal._store.blobs), ACCOUNT, WRITER),
+            outside_fill(kept, off=number),
+            f"names entry {number} as the switch-off of {CHAN}, which is no strategy_off",
+        )
+
+
+@pytest.mark.parametrize(
+    ("made", "said"),
+    [
+        (replace(SOLD, qty=D(0)), "is for zero shares"),
+        (replace(SOLD, price=D(0)), "has a price of 0, not above zero"),
+        (replace(SOLD, correction_id="c-1"), "carries a correction's id"),
+        (replace(SOLD, instrument=InstrumentId("a b")), "in "),
+    ],
+    ids=["no-shares", "no-price", "correction", "no-instrument"],
+)
+def test_1_a_fill_no_book_can_take_is_refused(made: object, said: str) -> None:
+    """An unmatched entry keeps what came, so the entry that moves a book holds it to a fill's
+    bounds."""
+    journal = holding()
+    kept = add(journal, unmatched_fill(made))  # type: ignore[arg-type]
+    refuses(journal, outside_fill(kept, off=off(journal)), f"brings in entry {kept}, .*{said}")
+
+
+# Rule 2: one broker fill enters a book once, by its id.
+
+
+def test_2_a_fill_already_brought_in_is_refused_and_a_copied_entry_halts() -> None:
+    journal = holding()
+    seq = bring_in(journal, SOLD)
+    kept, switched = seq - 2, seq - 1
+    for source in ("broker", "other"):
+        stopped(
+            journal,
+            outside_fill(kept, off=switched, source=source),
+            f"brings in the fill x::1 at entry {kept}, which a book already holds",
+        )
+
+
+def test_2_one_fill_kept_twice_under_one_id_enters_once() -> None:
+    """The broker listed the fill again with another price, so the journal keeps both."""
+    journal = holding()
+    first = add(journal, unmatched_fill(SOLD))
+    again = add(journal, unmatched_fill(replace(SOLD, price=D(46))))
+    switched = off(journal)
+    said = f"brings in the fill x::1 at entry {again}, which a book already holds"
+    both = Journal(Memory(journal._store.blobs), ACCOUNT, WRITER)
+    refuses(both, outside_fill(first, again, off=switched), said)
+    confirm(journal, (first,))
+    add(journal, outside_fill(first, off=switched))
+    stopped(journal, outside_fill(again, off=switched), said)
+
+
+def test_2_a_repeat_of_a_fill_brought_in_is_read_as_one_held() -> None:
+    journal = holding()
+    bring_in(journal, SOLD)
+    view = journal.view()
+    assert view.repeats(replace(SOLD, received_at=AT + timedelta(days=1))) is (Repeat.HELD)
+    assert view.repeats(replace(SOLD, price=D(46))) is Repeat.DIFFERS
+    # A second copy of it under any kind moves nothing.
+    add(journal, filled(SOLD))
+    assert journal.view().book.cash == view.book.cash == CASH - 500
+
+
+def test_2_the_unmatched_entry_stays_for_the_kill_switchs_pull_it_owes() -> None:
+    journal = holding()
+    seq = bring_in(journal, SOLD)
+    view = journal.view()
+    assert [(one.seq, one.kind) for one in view.unmatched] == [(seq - 2, "fill")]
+    assert not standing_pulls(view.persons.items())
+
+
+# Rule 3: it counts only while the owner's blob reads back and names the same values.
+
+
+def test_3_a_blob_that_is_not_stored_holds_the_book_and_is_named() -> None:
+    journal = holding()
+    seq = bring_in(journal, SOLD, stored=False)
+    entry = journal.view().outside_fills[seq].entry
+    with pytest.raises(Halt) as halted:
+        _ = journal.view().book
+    assert (
+        f"entry {seq} brings the fills at {seq - 2} into {CHAN}'s book, and holds the account "
+        "until the owner's confirmation of it is read: the owner's confirmation "
+        f"{release_key(ACCOUNT, entry.record)} is not stored"
+    ) in halted.value.reason
+    # The fill's own entry holds nothing any more, so the owner is told of one thing.
+    assert "keeps an unmatched fill" not in halted.value.reason
+    confirm(journal, entry.entries)
+    assert journal.view().book.positions_by_strategy == {}
+
+
+def test_3_a_blob_the_store_cannot_read_holds_the_book_and_says_the_read_failed() -> None:
+    """An outage of the confirmation alone halts the whole book, and the next view reads again."""
+    journal = holding()
+    bring_in(journal, SOLD)
+    store = journal._store
+    real, down = store.get, [True]
+
+    def get(key: str) -> bytes:
+        if down[0] and "/releases/" in key:
+            raise TimeoutError("words of the store's own")
+        return real(key)
+
+    store.get = get  # type: ignore[method-assign]
+    with pytest.raises(Halt) as halted:
+        _ = journal.view().book
+    assert "could not be read (TimeoutError)" in halted.value.reason
+    assert "the store's own" not in halted.value.reason
+    down[0] = False
+    assert journal.view().book.cash == CASH - 500
+
+
+@pytest.mark.parametrize(
+    ("changes", "said"),
+    [
+        ({"account": "paper-2"}, "does not name the account paper-1"),
+        ({"entries": [6]}, "names other entries"),
+        ({"entries": []}, "names other entries"),
+        ({"entries": "8"}, "names other entries"),
+        ({"entries": [True]}, "names other entries"),
+        ({"strategy": OTHER}, "names another strategy"),
+        ({"source": "other"}, "names another source"),
+        ({"source": None}, "names another source"),
+    ],
+)
+def test_3_a_blob_that_names_other_values_confirms_nothing(
+    changes: Mapping[str, object], said: str
+) -> None:
+    journal = holding()
+    kept = add(journal, unmatched_fill(SOLD))
+    body = confirmation((kept,), changes=changes)
+    record = sha256_of(body)
+    journal._store.blobs[release_key(ACCOUNT, record)] = body  # type: ignore[attr-defined]
+    add(journal, outside_fill(kept, off=off(journal), record=record))
+    with pytest.raises(Halt, match=said):
+        _ = journal.view().book
+
+
+def test_3_an_entrys_number_written_as_another_json_type_confirms_nothing() -> None:
+    """`true` and `1.0` both equal 1 in Python, and neither is an entry's number."""
+    journal = Journal(Memory(), ACCOUNT, WRITER)
+    add(journal, opening())
+    add(journal, read())
+    kept = add(journal, unmatched_fill(fill("x::1", "x-1", 1, "45")))
+    switched = off(journal)
+    for written, passes in ((b"3", True), (b"3.0", False), (b'"3"', False), (b"4", False)):
+        body = (
+            b'{"account":"paper-1","entries":[' + written + b'],"source":"broker",'
+            b'"strategy":"chan_bollinger"}'
+        )
+        made = Journal(Memory(journal._store.blobs), ACCOUNT, WRITER)
+        made._store.blobs[release_key(ACCOUNT, sha256_of(body))] = body  # type: ignore[attr-defined]
+        add(made, outside_fill(kept, off=switched, record=sha256_of(body)))
+        answers = list(made.view().releases.values())
+        assert (answers == [None]) is passes, written
+
+
+@pytest.mark.parametrize(
+    ("body", "said"),
+    [
+        (b"[]", "is not a JSON object"),
+        (b"{", "is not JSON"),
+        (b"\xff", "is not JSON"),
+        (b"{" + b" " * 4096 + b"}", "does not hold the bytes of its SHA-256"),
+    ],
+)
+def test_3_a_blob_that_is_no_record_confirms_nothing(body: bytes, said: str) -> None:
+    journal = holding()
+    kept = add(journal, unmatched_fill(SOLD))
+    record = sha256_of(body)
+    journal._store.blobs[release_key(ACCOUNT, record)] = body  # type: ignore[attr-defined]
+    add(journal, outside_fill(kept, off=off(journal), record=record))
+    with pytest.raises(Halt, match=said):
+        _ = journal.view().book
+
+
+def test_3_a_blob_whose_bytes_changed_confirms_nothing() -> None:
+    journal = holding()
+    seq = bring_in(journal, SOLD)
+    key = release_key(ACCOUNT, journal.view().outside_fills[seq].entry.record)
+    journal._store.blobs[key] += b" "  # type: ignore[attr-defined]
+    with pytest.raises(Halt, match="does not hold the bytes of its SHA-256"):
+        _ = journal.view().book
+
+
+def test_3_caps_that_need_no_blob_relax_nothing() -> None:
+    """Shadow and paper can let a `clear` count with no blob, which reaches no `outside_fill`."""
+    journal = holding()
+    seq = bring_in(journal, SOLD, stored=False)
+    store = journal._store
+    store.blobs[caps_key(ACCOUNT)] = encode({"release_needs_blob": False})  # type: ignore[attr-defined]
+    for named in (seq, seq - 2):
+        add(journal, ClearEntry(str(named), None, "a clear of it", BY))
+    with pytest.raises(Halt, match=f"entry {seq} brings .* is not stored"):
+        _ = journal.view().book
+
+
+def test_3_a_view_record_gives_holds_until_the_blob_is_read() -> None:
+    journal = holding()
+    kept = add(journal, unmatched_fill(SOLD))
+    switched = off(journal)
+    confirm(journal, (kept,))
+    _, view = journal.record(journal.view(), outside_fill(kept, off=switched), AT)
+    with pytest.raises(Halt, match="it has not been read since the entry was stored"):
+        _ = view.book
+    assert journal.view().book.cash == CASH - 500
+
+
+def test_3_a_clears_blob_confirms_no_fill_and_a_confirmation_releases_no_halt() -> None:
+    journal = holding()
+    kept = add(journal, unmatched_fill(SOLD))
+    release = encode({"account": ACCOUNT, "firing": str(kept)})
+    store = journal._store
+    store.blobs[release_key(ACCOUNT, sha256_of(release))] = release  # type: ignore[attr-defined]
+    confirmed = confirm(journal, (kept,))
+    store.blobs[caps_key(ACCOUNT)] = encode({"release_needs_blob": True})  # type: ignore[attr-defined]
+    record = sha256_of(store.blobs[confirmed])  # type: ignore[attr-defined]
+    add(journal, ClearEntry(str(kept), record, "a clear", BY))
+    with pytest.raises(Halt, match="its clear released nothing: .* names another firing"):
+        _ = journal.view().book
+    add(journal, outside_fill(kept, off=off(journal), record=sha256_of(release)))
+    with pytest.raises(Halt, match="names other entries"):
+        _ = journal.view().book
+
+
+# Rule 4: it ends the own halt of each entry it brings in.
+
+
+def test_4_it_ends_the_halt_of_each_entry_it_brings_in_and_of_no_other() -> None:
+    journal = holding()
+    left = add(journal, unmatched_fill(fill("x::9", "x-9", 1, "45")))
+    bring_in(journal, SOLD)
+    view = journal.view()
+    with pytest.raises(Halt) as halted:
+        _ = view.book
+    assert halted.value.reason.count("entry ") == 1
+    assert f"entry {left} keeps an unmatched fill" in halted.value.reason
+    assert list(view.unmatched_clears) == [left]
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_4_the_open_firings_list_the_entry_only_while_its_blob_is_not_read(stored: bool) -> None:
+    journal = holding()
+    seq = bring_in(journal, SOLD, stored=stored)
+    view = journal.view()
+    found = open_firings(
+        lambda prefix: [],
+        journal._store.blobs.get,  # type: ignore[attr-defined]
+        ACCOUNT,
+        view.clears,
+        view.unmatched_clears,
+        view.confirmations,
+    )
+    assert [(one.firing, one.key, one.confirms) for one in found] == (
+        [] if stored else [(str(seq), None, True)]
+    )
+
+
+# What reads an order's own fills leaves it out.
+
+
+def test_a_late_fill_of_the_platforms_own_order_counts_in_no_orders_fills() -> None:
+    """A fill that came after its order ended is unmatched, and names that order at the broker."""
+    journal = started(ONE)
+    for made in route("Expired", ONE):
+        add(journal, made)
+    late = fill("late", "b1", 1, "11")
+    bring_in(journal, late)
+    view = journal.view()
+    ended = view.orders[ONE.client_order_id]
+    assert (ended.state, ended.filled) == (OrderState.EXPIRED, D(2))
+    assert [one.fill_id for one in view.order_fills] == ["b1-f1"]
+    assert set(view.fills) == {"b1-f1", "late"}
+    assert view.book.positions_by_strategy == {CHAN: {GLD: D(3)}}
+
+
+# A checkpoint folds it as its entries do.
+
+
+def _padded(entries: int, checkpoints: bool) -> Journal:
+    """A journal whose `outside_fill` sits deep inside its first checkpoint, then reads."""
+    journal = holding()
+    seq = bring_in(journal, SOLD)
+    assert seq < CHECKPOINT
+    while journal.head().seq < entries:  # type: ignore[union-attr]
+        add(journal, read())
+    store = Memory(journal._store.blobs)  # type: ignore[attr-defined]
+    if checkpoints:
+        Journal(store, ACCOUNT).write_checkpoints()
+    return Journal(store, ACCOUNT)
+
+
+def test_a_checkpoint_that_holds_the_entry_folds_to_the_view_its_entries_give() -> None:
+    """A start reads 500 entries as one blob, and the book it reaches is the same."""
+    entries = CHECKPOINT + 3
+    plain, packed = _padded(entries, False), _padded(entries, True)
+    store = packed._store
+    assert checkpoint_key(ACCOUNT, CHECKPOINT) in store.blobs  # type: ignore[attr-defined]
+    keys: list[str] = []
+    real: Callable[[str], bytes] = store.get
+    store.get = lambda key: keys.append(key) or real(key)  # type: ignore[method-assign]
+    view = packed.view()
+    # The entry came from the checkpoint and not from its own key.
+    (seq,) = view.outside_fills
+    assert checkpoint_key(ACCOUNT, CHECKPOINT) in keys
+    assert journal_entry_key(ACCOUNT, seq) not in keys
+    one = plain.view()
+    assert shown(view) == shown(one)
+    for name in ("outside_fills", "brought_in", "releases", "confirmations", "persons"):
+        assert dict(getattr(view, name)) == dict(getattr(one, name)), name
+    assert view.book.cash == CASH - 500 and view.book.positions_by_strategy == {}
+
+
+def test_the_entry_carries_what_the_close_reads() -> None:
+    """#152 reads a close from the strategy, the source and the switch-off's number."""
+    journal = holding()
+    seq = bring_in(journal, SOLD)
+    entry = journal.view().outside_fills[seq].entry
+    assert isinstance(entry, OutsideFillEntry)
+    assert (entry.strategy, entry.source) == (CHAN, "broker")
+    assert isinstance(journal.view().persons[entry.off], StrategyOffEntry)
+    # It moves the book, so it is not among the person's entries a send lets through.
+    assert seq not in journal.view().persons
+
+
+# Rule 5: V leaves out a fill the broker dates after V's session closed.
+
+HELD, SOLD_AT = D(100), D(45)
+
+
+def _sold(
+    when: datetime, sold: Decimal = HELD, late: bool = False
+) -> tuple[RecoverWorld, Fill, int]:
+    """100 USO bought and held at 50, sold by the broker at 45 at `when`, and confirmed.
+
+    The next decision is made ready and not run, with the sale at the broker too.
+    """
+    world = RecoverWorld(flat_prices())
+    world.day(DAYS[1], [(HELD, USO)])
+    world.day(DAYS[2], [])
+    world.prepare(close_of(DAYS[3]))
+    made = fill("x::1", "x-1", -sold, SOLD_AT, USO, at=when, received_at=when)
+    kept = world._record(unmatched_fill(made))
+    switched = world._record(StrategyOffEntry(gates.CHAN, '"off-1"', AT, "a trade", BY))
+    body = confirmation((kept,), gates.CHAN, account=SIM_ACCOUNT)
+    world.store.put(release_key(SIM_ACCOUNT, sha256_of(body)), body)
+    seq = world._record(
+        outside_fill(kept, off=switched, strategy=gates.CHAN, record=sha256_of(body))
+    )
+    calls = world.log.calls
+    edits = {calls + 1: EditPosition(USO, -sold), calls + 2: EditCash(sold * SOLD_AT)}
+    world.faults = replace(world.faults, events=edits)
+    return world, made, seq
+
+
+def _the_days_loss(world: RecoverWorld) -> Decimal:
+    book, value = world.entry(BOOK_OUTPUT), world.entry(VALUATION_OUTPUT)
+    snapshot = world.snapshot(world.at)
+    reading = Gate({}).loss_against(book, snapshot, D(1), value, StopState.ABSENT, world.at)
+    return reading.loss
+
+
+def test_5_v_leaves_out_a_fill_dated_after_its_close_and_the_loss_is_in_the_day() -> None:
+    world, _, _ = _sold(close_of(DAYS[2]) + timedelta(hours=16))
+    result = world.recover()
+    assert result.halt is None, result.halt.reason
+    book, value = world.entry(BOOK_OUTPUT), world.entry(VALUATION_OUTPUT)
+    # The book is flat, 5,000 paid and 4,500 taken.
+    assert book.positions_by_strategy == {} and book.cash == SIM_CASH - 500
+    # V holds the shares at 50 and the cash before the sale.
+    assert (value.positions, value.cash, value.value) == ({USO: HELD}, SIM_CASH - 5_000, SIM_CASH)
+    assert value.session == DAYS[2]
+    # With the sale in V, V would read 500 lower and the loss 0.
+    assert _the_days_loss(world) == 500
+
+
+@pytest.mark.parametrize(
+    ("after", "left_out"), [(timedelta(0), False), (timedelta(microseconds=1), True)]
+)
+def test_5_a_fill_dated_at_the_close_belongs_to_the_session_that_closed(
+    after: timedelta, left_out: bool
+) -> None:
+    world, _, _ = _sold(close_of(DAYS[2]) + after)
+    assert world.recover().halt is None
+    assert world.entry(VALUATION_OUTPUT).value == SIM_CASH - (0 if left_out else 500)
+    assert _the_days_loss(world) == (500 if left_out else 0)
+
+
+def test_5_a_part_of_a_holding_sold_leaves_the_rest_in_v() -> None:
+    world, _, _ = _sold(close_of(DAYS[2]) + timedelta(hours=16), D(40))
+    assert world.recover().halt is None
+    assert world.entry(BOOK_OUTPUT).positions_by_strategy == {gates.CHAN: {USO: D(60)}}
+    value = world.entry(VALUATION_OUTPUT)
+    assert (value.positions, value.value) == ({USO: HELD}, SIM_CASH)
+    assert _the_days_loss(world) == 40 * 5
+
+
+def test_5_a_second_attempt_that_values_the_stored_book_gives_the_same_v() -> None:
+    world, _, _ = _sold(close_of(DAYS[2]) + timedelta(hours=16))
+    first = world.attempt()
+    assert first.halt is None, first.halt.reason
+    # The journal grows past the stored book, so the second attempt values the stored one.
+    world.restart()
+    world._record(ClearEntry("99", None, "a firing nothing raised", BY))
+    second = world.attempt()
+    assert second.halt is None, second.halt.reason
+    assert second.outputs == first.outputs
+    assert world.entry(BOOK_OUTPUT).replayed_through < world.view().through.seq
+
+
+def test_5_a_stored_book_undoes_only_the_fills_it_was_built_through() -> None:
+    journal = holding()
+    bring_in(journal, fill("x::1", "x-1", -100, "45", GLD, at=LATE))
+    book = journal.view().book
+    seq = bring_in(journal, fill("x::2", "x-2", 3, "20", USO, at=LATE))
+    view = journal.view()
+    back = _at_close(book, view, AT)
+    assert (back.positions_by_strategy[CHAN], back.cash) == ({GLD: D(100)}, CASH - 5_000)
+    whole = _at_close(view.book, view, AT)
+    assert (whole.replayed_through, whole.cash) == (seq, CASH - 5_000)
+    assert whole.positions_by_strategy[CHAN][GLD] == 100
+    # A fill dated at or before the close is in the book it closed on.
+    book = view.book
+    assert _at_close(book, view, LATE) is book
+
+
+# Rule 6: one that lands between recover's book and the send's read halts that decision.
+
+
+def test_6_an_entry_that_lands_after_recovers_book_halts_the_send_and_holds_the_account() -> None:
+    # The first day's orders are sent and filled, so the account has something to lose.
+    made = SendWorld(CLOSES, caps_top=SHADOW_TOP)
+    made.ready(close_of(FULL), PAIR)
+    first = made.send_stage()
+    assert first.halt is None, first.halt.reason
+    writer = Journal(made.store, SIM_ACCOUNT, "c" * 32)
+
+    def put(entry: object) -> int:
+        ack, _ = writer.record(writer.view(), entry, made.clock.now())  # type: ignore[arg-type]
+        return ack.seq
+
+    # A person released the fill's own hold, so recover's book is built, and then confirms it.
+    reading = max(writer.view().reads)
+    kept = put(unmatched_fill(fill("x::1", "x-1", 1, "45", GLD), reading))
+    put(ClearEntry(str(kept), None, "looked at", BY))
+    switched = put(StrategyOffEntry("idle", '"off-1"', AT, "a trade", BY))
+    made.ready(close_of(after(FULL)), PAIR)
+    sent = made.submits()
+    body = confirmation((kept,), "idle", account=SIM_ACCOUNT)
+    made.store.put(release_key(SIM_ACCOUNT, sha256_of(body)), body)
+    seq = put(outside_fill(kept, off=switched, strategy="idle", record=sha256_of(body)))
+    result = made.send_stage()
+    assert result.halt is not None and "another writer moved the book" in result.halt.reason
+    assert f"entries {seq} came after the book recover stored" in result.halt.reason
+    assert made.submits() == sent
+    held = [key for key in made.store.blobs if "/halts/" in key]
+    assert held == [account_halt_key(SIM_ACCOUNT, "execution", LOSS_UNREAD, made.at, 1)]
+
+
+# Rule 7: initial risk and results count it.
+
+
+def _traded(sold: Fill | None = None) -> tuple[Account, OrderIntent]:
+    """10 GLD bought at 200 on a worst loss of 400."""
+    account = Account.in_memory()
+    (buy,) = account.decide(MON, (GLD, 10))
+    account.send(MON, buy)
+    account.fill(MON, buy, 10, "200")
+    return account, buy
+
+
+def test_7_a_fill_that_closes_a_position_is_in_its_result_against_its_risk() -> None:
+    account, _ = _traded()
+    seq = bring_in(account.journal, fill("x::1", "x-1", -10, "150", GLD))
+    (closed,) = positions(account.journal)
+    assert closed.closed == seq and closed.initial_risk == D(400)
+    # Bought 10 at 200 and the broker sold them at 150.
+    assert result_before_cost(account.journal.view(), closed) == -500
+
+
+def test_7_a_fill_on_a_flat_strategy_opens_a_position_with_no_initial_risk() -> None:
+    account = Account.in_memory()
+    add(account.journal, read())
+    seq = bring_in(account.journal, fill("x::1", "x-1", 10, "200", GLD))
+    (opened,) = positions(account.journal)
+    assert (opened.opened, opened.closed, opened.counted) == (seq, None, ())
+    assert opened.opened_outside and opened.initial_risk is None
+    # An order that then closes it has a verdict, and the opening still has none.
+    (sale,) = account.decide(TUE, (GLD, -10), adding=False)
+    account.send(TUE, sale)
+    account.fill(TUE, sale, -10, "190")
+    (closed,) = positions(account.journal)
+    assert closed.closed is not None and len(closed.counted) == 1
+    assert closed.initial_risk is None
+    assert result_before_cost(account.journal.view(), closed) == -100
+
+
+def test_7_fills_that_net_to_flat_open_and_close_a_position_whose_result_counts() -> None:
+    account = Account.in_memory()
+    add(account.journal, read())
+    seq = bring_in(
+        account.journal,
+        fill("x::1", "x-1", 10, "200", GLD),
+        fill("x::2", "x-2", -10, "190", GLD),
+    )
+    (closed,) = positions(account.journal)
+    assert (closed.opened, closed.closed) == (seq, seq)
+    assert result_before_cost(account.journal.view(), closed) == -100
+
+
+def test_7_a_result_counts_only_its_own_strategys_fills_inside_its_own_span() -> None:
+    account, buy = _traded()
+    bring_in(account.journal, fill("x::1", "x-1", 5, "10", USO), strategy=OTHER)
+    bring_in(account.journal, fill("x::2", "x-2", -10, "150", GLD))
+    # A later position of the same strategy, and a late fill that names the first one's order.
+    bring_in(account.journal, fill("x::3", broker(buy), 3, "7", GLD))
+    first, theirs, second = sorted(positions(account.journal), key=lambda p: p.opened)
+    view = account.journal.view()
+    assert (first.strategy, theirs.strategy, second.strategy) == (CHAN, OTHER, CHAN)
+    assert result_before_cost(view, first) == -500
+    assert result_before_cost(view, theirs) == -50
+    assert result_before_cost(view, second) == -21
+
+
+def test_7_the_read_halts_where_the_blob_does_not_confirm_the_fill() -> None:
+    """An unmatched entry stops halting the views before its `outside_fill` only for good."""
+    account, _ = _traded()
+    seq = bring_in(account.journal, fill("x::1", "x-1", -10, "150", GLD), stored=False)
+    with pytest.raises(Halt, match=f"entry {seq} brings .* is not stored"):
+        positions(account.journal)
+
+
+def test_7_the_read_halts_between_the_fill_and_an_entry_past_a_shared_read() -> None:
+    """The report shares one read of the entries, and the confirmation can land after it."""
+    account, _ = _traded()
+    seq = bring_in(account.journal, fill("x::1", "x-1", -10, "150", GLD))
+    shared = tuple(account.journal.read_hashed())
+    (closed,) = positions(account.journal, shared)
+    assert closed.closed == seq
+    with pytest.raises(Halt, match=f"entry {seq - 2} keeps an unmatched fill"):
+        positions(account.journal, shared[:-1])
+
+
+def test_7_a_lone_leg_reads_its_orders_own_fills() -> None:
+    """A late fill the broker sent under a decision's own order is not in that decision's net."""
+    account, buy = _traded()
+    bring_in(account.journal, fill("late", broker(buy), 5, "200", GLD))
+    view = account.journal.view()
+    assert _exposure(view, [view.orders[buy.client_order_id]]) == 2_000

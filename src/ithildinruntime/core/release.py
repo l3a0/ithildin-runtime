@@ -36,6 +36,13 @@ A firing's id takes one of three forms, which `is_firing` reads.
 
 The release blob's body is a JSON object holding at least `account` and
 `firing`, both strings. Its other members are the owner's and are not read.
+
+`unconfirmed` reads the owner's other blob under `releases/`, the confirmation
+an `outside_fill` entry names. Its body is a JSON object holding at least
+`account`, `entries`, `strategy` and `source`. The entry counts only while the
+blob reads back and holds the entry's own values, on every account, so
+`release_needs_blob` is not asked. Neither blob passes as the other, because
+each lacks the members the other's check needs.
 """
 
 from __future__ import annotations
@@ -43,6 +50,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 
 from .broker import error_name
 from .keys import caps_key, halt_firing_of, is_halt_firing, release_key
@@ -50,7 +58,7 @@ from .limits import parse_release_needs_blob
 from .names import is_sha256
 from .storage import BlobMissing, sha256_of
 
-__all__ = ["ReleaseTest", "find_in", "firing_of", "is_firing"]
+__all__ = ["Confirmation", "ReleaseTest", "find_in", "firing_of", "is_firing", "unconfirmed"]
 
 # An unmatched entry's number.
 _ENTRY = re.compile(r"[1-9][0-9]*")
@@ -180,26 +188,82 @@ class ReleaseTest:
     def _release_says(self, firing: str, sha: str) -> tuple[bool | None, str | None]:
         if not is_sha256(sha):
             return False, "its clear names no release blob's SHA-256"
-        key = release_key(self._account, sha)
-        try:
-            data = self._find(key)
-        except Exception as error:
-            return None, f"its release blob {key} could not be read ({error_name(error)})"
-        if data is None:
-            return False, f"its release blob {key} is not stored"
-        if not isinstance(data, bytes) or len(data) > _MAX_BYTES or sha256_of(data) != sha:
-            return False, f"its release blob {key} does not hold the bytes of its SHA-256"
-        try:
-            body = json.loads(data.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError, RecursionError):
-            return False, f"its release blob {key} is not JSON"
-        if not isinstance(body, dict):
-            return False, f"its release blob {key} is not a JSON object"
-        if body.get("account") != self._account:
-            return False, f"its release blob {key} does not name the account {self._account}"
+        said = f"its release blob {release_key(self._account, sha)}"
+        body, proved, why = _owners(self._find, self._account, sha)
+        if body is None:
+            return (False if proved else None), f"{said} {why}"
         if body.get("firing") != firing:
-            return False, f"its release blob {key} names another firing"
+            return False, f"{said} names another firing"
         return True, None
+
+
+@dataclass(frozen=True)
+class Confirmation:
+    """What an `outside_fill` entry says the owner confirmed, which the owner's blob must hold.
+
+    `record` is the blob's SHA-256, and the rest are the entry's own fields.
+    """
+
+    record: str
+    entries: tuple[int, ...]
+    strategy: str
+    source: str
+
+
+def unconfirmed(
+    find: Callable[[str], bytes | None], account: str, said: Confirmation
+) -> str | None:
+    """`None` where the owner's blob confirms `said`, and otherwise why it does not.
+
+    A blob the store could not read is said apart from one that is not stored,
+    so the owner knows whether to wait or to look. The words name the blob's
+    key and an error's type, and never the blob's text or a store's answer.
+    """
+    what = f"the owner's confirmation {release_key(account, said.record)}"
+    body, _, why = _owners(find, account, said.record)
+    if body is None:
+        return f"{what} {why}"
+    entries = body.get("entries")
+    # JSON's `true` and `1.0` both equal 1 in Python, and neither is an entry's number.
+    if (
+        not isinstance(entries, list)
+        or any(type(one) is not int for one in entries)
+        or tuple(entries) != said.entries
+    ):
+        return f"{what} names other entries"
+    if body.get("strategy") != said.strategy:
+        return f"{what} names another strategy"
+    if body.get("source") != said.source:
+        return f"{what} names another source"
+    return None
+
+
+def _owners(
+    find: Callable[[str], bytes | None], account: str, sha: str
+) -> tuple[dict[str, object] | None, bool, str]:
+    """The JSON object the owner stored under `releases/` as `sha`, where it names `account`.
+
+    Where it gives none, the second value says whether a read proved the blob
+    says no such thing, which a store that could not answer does not, and the
+    third says why, in words that follow the blob's key.
+    """
+    try:
+        data = find(release_key(account, sha))
+    except Exception as error:
+        return None, False, f"could not be read ({error_name(error)})"
+    if data is None:
+        return None, True, "is not stored"
+    if not isinstance(data, bytes) or len(data) > _MAX_BYTES or sha256_of(data) != sha:
+        return None, True, "does not hold the bytes of its SHA-256"
+    try:
+        body = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None, True, "is not JSON"
+    if not isinstance(body, dict):
+        return None, True, "is not a JSON object"
+    if body.get("account") != account:
+        return None, True, f"does not name the account {account}"
+    return body, True, ""
 
 
 def find_in(get: Callable[[str], bytes]) -> Callable[[str], bytes | None]:

@@ -1,6 +1,6 @@
 {
   "through": 48,
-  "dispute": "journal fixture-1: the fill f9 is in dispute: entry 35 holds 8 of 'USO' at 70.123456 on the order o-9, filled 2026-10-01T19:40:34+00:00, and entry 49 holds 8 of 'USO' at 70.124 on the order o-9, filled 2026-10-01T19:40:34+00:00; entry 51 keeps an unmatched record, which holds the account until a person releases it: the record 20261001::d3c4, 5000 as a deposit, is no fee, debit interest or dividend, and its clear released nothing: a clear names it, and the hard caps could not be read: accounts/fixture-1/caps.json is missing; entry 52 keeps an unmatched fill, which holds the account until a person releases it: the fill f::x is of the broker's order x-1, which no order was acknowledged under; entry 53 keeps an unmatched order, which holds the account until a person releases it: the broker lists its order x-1 open, 3 of SPY under no client order id, which no ack mapped",
+  "dispute": "journal fixture-1: the fill f9 is in dispute: entry 35 holds 8 of 'USO' at 70.123456 on the order o-9, filled 2026-10-01T19:40:34+00:00, and entry 49 holds 8 of 'USO' at 70.124 on the order o-9, filled 2026-10-01T19:40:34+00:00; entry 51 keeps an unmatched record, which holds the account until a person releases it: the record 20261001::d3c4, 5000 as a deposit, is no fee, debit interest or dividend, and its clear released nothing: a clear names it, and the hard caps could not be read: accounts/fixture-1/caps.json is missing; entry 53 keeps an unmatched order, which holds the account until a person releases it: the broker lists its order x-1 open, 3 of SPY under no client order id, which no ack mapped; entry 87 brings the fills at 52 into chan_bollinger's book, and holds the account until the owner's confirmation of it is read: the owner's confirmation accounts/fixture-1/releases/ffa1cdb834be5118071aa2a39b64d7b16c40c57e267d6bd46720e22a2d58cfc3.json is not stored",
   "cash": "97440.887352",
   "positions": {
     "chan_bollinger": {"GLD": "10", "USO": "6.5"}
@@ -97,7 +97,7 @@
   "newest_sent_at": "2026-10-01T19:40:42+00:00",
   "stop_alone": [45],
   "afterwards": {
-    "through": 85,
+    "through": 87,
     "rows": [[75, "x-1", 76]],
     "clears": {
       "51": [null],
@@ -108,7 +108,9 @@
     "breaker_releases": [[85, "store", 1]],
     "switched": [["\"5f1c0e9a2b7d4c3e8a6f0b1d2c3e4f5a\"", "2026-10-01T19:40:41+00:00", 71]],
     "stop": {"standing": null, "alone": [], "covered": ["\"5d41402abc4b2a76b9719d911017c592\""]},
-    "cash": "97440.859552",
+    "outside_fills": [[87, "chan_bollinger", ["f::x"]]],
+    "positions": {"chan_bollinger": {"GLD": "10", "SPY": "3", "USO": "6.5"}},
+    "cash": "97379.359552",
     "records": ["20261001::f1e2"],
     "unmatched": [[51, "record", "20261001::d3c4"], [52, "fill", "f::x"], [53, "order", "x-1"]],
     "lost": {

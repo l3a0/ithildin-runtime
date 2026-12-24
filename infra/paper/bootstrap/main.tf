@@ -18,9 +18,7 @@
 #    paper's VM boots.
 # 3. Execution holds no grant on the simulated broker's log, since paper trades through a
 #    broker's paper account rather than the simulated broker shadow builds.
-# 4. Monitoring reads no caps or release blob, since only shadow compares its decisions with
-#    a replay.
-# 5. Execution reads paper's broker key, /ithildin/paper/broker/key, by GetParameter on that
+# 4. Execution reads paper's broker key, /ithildin/paper/broker/key, by GetParameter on that
 #    one ARN, and every other role refuses every read of the broker path, as shadow's do.
 
 terraform {
@@ -61,7 +59,6 @@ module "bootstrap" {
   budget_limit     = var.budget_limit
   apply_changes_vm = false
   simulated_broker = false
-  replay_reads     = false
   broker_key_read  = true
   lake_bucket      = var.lake_bucket
   lake_prefix      = var.lake_prefix

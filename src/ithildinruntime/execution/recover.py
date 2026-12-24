@@ -70,6 +70,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta
+from decimal import Decimal
 from typing import Protocol
 
 from ithildinruntime.core import (
@@ -99,6 +100,8 @@ from ithildinruntime.core import (
     Storage,
     Valuation,
     caps_key,
+    exact_product,
+    exact_total,
     held,
     load_sessions,
     names_quote_fault,
@@ -546,14 +549,14 @@ class RecoverStage:
         it, and otherwise worked out from the stored book.
         """
         # Worked out ahead of the book's own file, so a book nothing can value is not stored.
-        made = _value(book, snapshot, at) if copied is None else copied
+        made = _value(book, view, snapshot, at) if copied is None else copied
         kept = decision.keep(BOOK_OUTPUT, Book, book)
         if kept.entry != book:
             # An earlier attempt's, which the journal may have grown past and nothing else.
             if replace(kept.entry, replayed_through=book.replayed_through) != book:
                 raise Halt(f"{kept.ref.key} holds another book than the journal's")
             if copied is None:
-                made = _value(kept.entry, snapshot, at)
+                made = _value(kept.entry, view, snapshot, at)
         value = decision.keep(VALUATION_OUTPUT, Valuation, made)
         if value.entry != made:
             raise Halt(f"{value.ref.key} holds another valuation than this attempt built or copied")
@@ -609,12 +612,47 @@ def _stands(name: str, order: OrderRecord | None) -> str:
     return f"the order {name} is {order.state}, its sending stored {when}"
 
 
-def _value(book: Book, snapshot: Snapshot, at: datetime) -> Valuation:
+def _value(book: Book, view: View, snapshot: Snapshot, at: datetime) -> Valuation:
     """V at the close of the session before the decision's, built where no earlier one stored it.
 
     `_session_value` halts first where an order was sent strictly after that
     close and no earlier decision stored V. One sent at the close itself belongs
     to the session that closed.
+
+    A fill an `outside_fill` brought in can be dated after that close too. V
+    leaves it out, so what the trade made or lost is in the day's loss.
     """
     table = load_sessions()
-    return value_book(book, snapshot, table.before(table.opened_by(at).day).day)
+    before = table.before(table.opened_by(at).day)
+    return value_book(_at_close(book, view, before.close), snapshot, before.day)
+
+
+def _at_close(book: Book, view: View, close: datetime) -> Book:
+    """`book` without each fill an `outside_fill` brought in that the broker dates past `close`.
+
+    `book` can be one an earlier attempt stored, so only the entries it was
+    built through are undone. A fill dated at the close belongs to the session
+    that closed.
+    """
+    late = [
+        (one.entry.strategy, fill)
+        for seq, one in view.outside_fills.items()
+        if seq <= book.replayed_through
+        for fill in one.fills
+        if fill.at > close
+    ]
+    if not late:
+        return book
+    positions = {name: dict(held) for name, held in book.positions_by_strategy.items()}
+    cash = [book.cash]
+    for strategy, fill in late:
+        held = positions.setdefault(strategy, {})
+        where = f"the position in {fill.instrument} at the last close"
+        was = held.get(fill.instrument, Decimal(0))
+        held[fill.instrument] = exact_total(where, (was, fill.qty.copy_negate()))
+        cash.append(exact_product(f"the cost of the fill {fill.fill_id}", fill.qty, fill.price))
+    return replace(
+        book,
+        positions_by_strategy=positions,
+        cash=exact_total("the cash at the last close", cash),
+    )
