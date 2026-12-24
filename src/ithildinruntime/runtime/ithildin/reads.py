@@ -64,6 +64,7 @@ from ithildinruntime.core import (
     CapReached,
     CodecError,
     DecisionResult,
+    Fill,
     Halt,
     Heartbeat,
     Lease,
@@ -120,7 +121,7 @@ from ithildinruntime.journal import (
 )
 from ithildinruntime.journal.stop import Latched
 
-from .clears import _who
+from .clears import ORDER_DONE, _who, confirm_step, moves_none
 from .release_check import Refused, is_run
 
 __all__ = ["halt_explain", "status"]
@@ -1368,7 +1369,15 @@ def _entry(read: _Reader, account: Account, view: View | None, seq: int, now: da
             f"holds the account because {why}"
         )
         return
-    _released(read, account, view, str(seq))
+    # A fill for zero shares moves no book, so a clear ends all it holds.
+    _released(
+        read,
+        account,
+        view,
+        str(seq),
+        fill=unmatched is not None and isinstance(held, Fill) and held.qty != 0,
+        when=ORDER_DONE if unmatched is not None and unmatched.kind == "order" else "",
+    )
 
 
 def _outside(read: _Reader, account: Account, outside: OutsideFill, now: datetime) -> None:
@@ -1433,16 +1442,37 @@ def _halt_record(read: _Reader, halt: Mapping[str, object]) -> None:
             )
 
 
-def _released(read: _Reader, account: Account, view: View | None, firing: str) -> None:
+def _released(
+    read: _Reader,
+    account: Account,
+    view: View | None,
+    firing: str,
+    fill: bool = False,
+    when: str = "",
+) -> None:
+    """Say whether `firing` is released, or which command ends its hold.
+
+    `fill` says it is an unmatched fill of shares no book holds yet. A clear of
+    one leaves the book apart from the broker, so recover halts at the next
+    decision, and the confirmation is named, after a clear too. `when` says what
+    a clear waits for.
+    """
     if view is None:
         read.say("released: unknown, since the journal could not be read")
         return
     clears = view.clears_after(int(firing)) if firing.isdigit() else view.clears
     why = ReleaseTest(read.find, account.name, clears).why_held(firing)
+    if why is not None and fill:
+        read.say(
+            f"released: no, it holds because {why}. Bring it into a book with "
+            f"{confirm_step(account.name, firing)}. A clear moves no book, so the next decision "
+            "would halt on the difference from the broker"
+        )
+        return
     if why is not None:
         read.say(
             f"released: no, it holds because {why}. Clear it with `ithildin halt clear --account "
-            f"{account.name} {firing} --reason <why>`"
+            f"{account.name} {firing} --reason <why>`{when}"
         )
         return
     named = [
@@ -1452,6 +1482,8 @@ def _released(read: _Reader, account: Account, view: View | None, firing: str) -
     ]
     by = f", by the clear at entry {named[-1][0]}, by {_who(named[-1][1].by)}" if named else ""
     read.say(f"released: yes{by}")
+    if fill:
+        read.say(moves_none(account.name, firing))
 
 
 # Small readers and words.

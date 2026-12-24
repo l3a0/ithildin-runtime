@@ -1722,10 +1722,11 @@ moves the book, `outside_fill`. By it a person confirms one or more unmatched
 fills, as the broker's own trade or as another's, and names the strategy whose
 book they enter. It counts only while an owner's record says the same, on
 shadow and paper as on live. [How a confirmed fill enters the book](architecture/05-building-blocks.md#how-a-confirmed-fill-enters-the-book)
-says what each reader does with one. No command writes the kind yet.
-[#874](https://github.com/l3a0/ithildin-runtime/issues/874)'s second
-pull request builds it, because a release reads a kind one release before
-anything writes it.
+says what each reader does with one. `ithildin fill confirm` writes the
+entry, under the login of the owner, whose role alone can store that record.
+It refuses a fill the book cannot take before it writes anything, and
+switches the strategy off first, so the strategy opens nothing on the
+corrected book until a person switches it on.
 
 **What reconciling and the gate count.** Monitoring checks each stamped
 order's filled quantity at the broker against the journal's, and the
