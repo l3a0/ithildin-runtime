@@ -294,11 +294,11 @@ def failing(key: str) -> bytes | None:
     [
         (stored({}), None, "the journal could not be read"),
         (stored({}), {HALT: (None,)}, "accounts/paper-1/caps.json is missing"),
-        (failing, {HALT: (None,)}, "could not be read (StoreUnavailable)"),
+        (failing, {HALT: (None,)}, "could not be read (StoreUnavailable 503 SlowDown)"),
         (
             lambda key: caps() if key == caps_key(ACCOUNT) else failing(key),
             {HALT: ("a" * 64,)},
-            "could not be read (StoreUnavailable)",
+            "could not be read (StoreUnavailable 503 SlowDown)",
         ),
     ],
 )
@@ -310,7 +310,7 @@ def test_an_answer_that_cannot_be_read_releases_nothing_and_proves_nothing(
     found = ReleaseTest(find, ACCOUNT, clears)
     assert not found.released(HALT) and not found.proves_held(HALT)
     why = found.why_held(HALT) or ""
-    assert said in why and "SlowDown" not in why and "own text" not in why
+    assert said in why and "own text" not in why
 
 
 def test_the_caps_are_read_once_for_a_test_and_only_once_a_clear_names_a_firing() -> None:
@@ -547,7 +547,7 @@ def test_a_halt_whose_release_cannot_be_read_still_stops_the_order(unread: str) 
     assert stops.reason.startswith(
         f"account halt stands: {HALT}.json, whose clear released nothing"
     )
-    assert "could not be read (StoreUnavailable)" in stops.reason
+    assert "could not be read (StoreUnavailable 503)" in stops.reason
 
 
 def test_a_folder_that_holds_nothing_reads_no_journal_and_no_caps() -> None:

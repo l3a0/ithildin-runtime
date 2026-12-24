@@ -92,8 +92,8 @@ MOC = (OrderType.MARKET_ON_CLOSE, TimeInForce.CLS)
 LOOKUP = ReadFault.FAILS
 
 
-def world(faults: Faults | None = None) -> SendWorld:
-    made = SendWorld(CLOSES, faults=faults or Faults(), mode=Mode.PAPER)
+def world(faults: Faults | None = None, **others: object) -> SendWorld:
+    made = SendWorld(CLOSES, faults=faults or Faults(), mode=Mode.PAPER, **others)
     made.store.put(off_switch_key(ACCOUNT, CHAN), b"off")
     return made
 

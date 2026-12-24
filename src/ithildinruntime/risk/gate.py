@@ -351,8 +351,10 @@ def _names(value: object) -> bool:
 
 
 def _check_book(book: Book, valuation: Valuation, prior: Session) -> None:
-    """Halt on a book that cannot be read, or that moved since V by anything but its own fills.
+    """Halt on a book that cannot be read, or that a correction moved since V.
 
+    Its fills, those a person confirmed among them, and the broker's listed
+    records move it at the broker's own prices and amounts, which hide no loss.
     A deposit, or the restatement a split brings, would otherwise hide a loss.
     The price is no trading for the rest of that session.
     """

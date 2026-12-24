@@ -13,9 +13,11 @@ can all import.
 2. **`open_firings`** lists every firing that holds an account: each blob in
    the account's halts folder and in every strategy's halts folder, and each
    entry the journal keeps as unmatched, that the release test does not
-   release. `ithildin halt clear` refuses a firing this list does not show,
-   so a `clear` written for a name nothing raised yet never releases the halt
-   that later takes the name. `ithildin status` and `ithildin halt explain` show the same list.
+   release, and each `outside_fill` the owner's blob does not confirm.
+   `ithildin halt clear` refuses a firing this list does not show, so a
+   `clear` written for a name nothing raised yet never releases the halt that
+   later takes the name, and it refuses an `outside_fill`, which no `clear`
+   ends. `ithildin status` and `ithildin halt explain` show the same list.
 
 A firing whose blob name is no firing's id stands for ever, since no `clear`
 can name it, so the list shows it with no id and says so.
@@ -29,7 +31,7 @@ from datetime import datetime
 
 from .keys import account_halts_prefix, strategies_prefix
 from .records import LossReading
-from .release import ReleaseTest, firing_of
+from .release import Confirmation, ReleaseTest, firing_of, unconfirmed
 
 __all__ = ["OpenFiring", "StopBlob", "open_firings"]
 
@@ -55,13 +57,16 @@ class OpenFiring:
     - `firing` is its id, as a `clear` names it, or `None` for a blob whose
       name is no firing's id, which no `clear` can name.
     - `key` is the blob's key, or `None` for an unmatched entry, which has none.
-    - `why` says why it holds, in words that name a key, a SHA-256 or an
-      error's type and never a blob's text.
+    - `why` says why it holds, in words that name a key, a SHA-256, or an
+      error's type and the store's code, and never a blob's text.
+    - `confirms` is true for an `outside_fill`, whose number `firing` then is.
+      No `clear` ends it, since it holds until the owner's blob confirms it.
     """
 
     firing: str | None
     key: str | None
     why: str
+    confirms: bool = False
 
 
 def open_firings(
@@ -70,6 +75,7 @@ def open_firings(
     account: str,
     clears: Mapping[str, tuple[str | None, ...]] | None,
     unmatched: Mapping[int, Mapping[str, tuple[str | None, ...]]],
+    confirmations: Mapping[int, Confirmation],
 ) -> tuple[OpenFiring, ...]:
     """Every firing that holds `account`, in the order a person reads them.
 
@@ -78,10 +84,13 @@ def open_firings(
     - `clears` is the journal's clears, as `View.clears` gives them, or `None`
       where the journal could not be read, which releases nothing.
     - `unmatched` maps each unmatched entry's number to the clears journaled
-      after it, as `View.clears_after` gives them, since only those count.
+      after it, as `View.unmatched_clears` gives them, since only those count.
+    - `confirmations` maps each `outside_fill`'s number to what the owner's
+      blob must hold, as `OutsideFill.confirmation` gives it.
 
     The account's own halts come first, then each strategy's in the order the
-    store lists them, then the unmatched entries by number.
+    store lists them, then the unmatched entries by number, then the
+    `outside_fill` entries by number.
     """
     found: list[OpenFiring] = []
     test = ReleaseTest(find, account, clears)
@@ -104,4 +113,8 @@ def open_firings(
         why = ReleaseTest(find, account, named).why_held(firing)
         if why is not None:
             found.append(OpenFiring(firing, None, why))
+    for seq in sorted(confirmations):
+        why = unconfirmed(find, account, confirmations[seq])
+        if why is not None:
+            found.append(OpenFiring(str(seq), None, why, confirms=True))
     return tuple(found)

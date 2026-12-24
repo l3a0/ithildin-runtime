@@ -32,6 +32,7 @@ from ithildinruntime.core import (
     BrokerOrder,
     BrokerRecord,
     CodecError,
+    Confirmation,
     Fill,
     Halt,
     InstrumentId,
@@ -41,12 +42,14 @@ from ithildinruntime.core import (
     OrderIntent,
     OrderRecord,
     OrderState,
+    StoreUnavailable,
     broker_id_shown,
     exact_product,
     exact_total,
     from_received,
     load_sessions,
     read_order_id,
+    shows_instrument,
 )
 
 from .entries import (
@@ -68,6 +71,7 @@ from .entries import (
     IntentEntry,
     LostEntry,
     OpeningEntry,
+    OutsideFillEntry,
     OutsideRecordEntry,
     PauseEntry,
     ReadEntry,
@@ -95,12 +99,13 @@ from .entries import (
     VerdictEntry,
     kind_of,
     named,
+    past_bounds,
     record_of,
 )
 from .orders import DOUBTFUL, ENDED, MOVES, OPEN, Move, lost_from, may_be_lost, moved
 from .stop import Latched, is_latch_entry, latched, refusal
 
-__all__ = ["Dispute", "Repeat", "Unmatched", "View", "after", "empty"]
+__all__ = ["Dispute", "OutsideFill", "Repeat", "Unmatched", "View", "after", "empty"]
 
 _ZERO = Decimal(0)
 # The states a takeover finds an order late in: a `sending` with no answer.
@@ -150,6 +155,23 @@ class Unmatched(NamedTuple):
     name: str
     held: BrokerRecord | Fill | BrokerOrder
     reason: str
+
+
+class OutsideFill(NamedTuple):
+    """An `outside_fill` entry, under its own number, with the fills it brought into the book.
+
+    `fills` are the broker's fills its entries keep, in the entries' order.
+    """
+
+    seq: int
+    entry: OutsideFillEntry
+    fills: tuple[Fill, ...]
+
+    @property
+    def confirmation(self) -> Confirmation:
+        """What the owner's blob must hold for the entry to count, as `core.unconfirmed` reads."""
+        entry = self.entry
+        return Confirmation(entry.record, entry.entries, entry.strategy, entry.source)
 
 
 class RowCancel(NamedTuple):
@@ -232,6 +254,9 @@ class _Shared:
         self.decided: _Kept[datetime, int] = _Kept()
         self.reads: _Kept[int, ReadEntry] = _Kept()
         self.fills: _Kept[str, Fill] = _Kept()
+        # Each `outside_fill` entry, by its number. Its fills are in `fills` too, so one id can
+        # enter a book once, whichever kind brings it.
+        self.outside_fills: _Kept[int, OutsideFill] = _Kept()
         self.records: _Kept[str, BrokerRecord] = _Kept()
         self.brokers: _Kept[str, str] = _Kept()
         # Each entry the loss stop's state is worked out from, by its number.
@@ -282,16 +307,24 @@ class View:
       number by the decision time. `reads` holds each `read` entry by its number.
     - `fills` holds each fill as first applied, by its id, and `disputes` each
       repeat whose content differs. `records` holds each broker's record that
-      moved the cash, by its id.
-    - `unmatched` holds each record, fill and order the journal keeps and gives
-      to no book, which holds the account until the release test releases its
-      entry number.
-    - `releases` holds the release test's answer for each unmatched entry a
-      `clear` names, by its number: `None` where it is released, and otherwise
-      why it still holds. The fold leaves it empty, because the test reads the
-      store, and `Journal.view` fills it with `releasing`. A view `Journal.record`
-      returns carries the answers of the view it was built on, read before the
-      entry it adds.
+      moved the cash, by its id. `outside_fills` holds each `outside_fill`
+      entry by its number, whose fills `fills` holds as well.
+    - `unmatched` holds each record, fill and order the journal kept and gave
+      to no book when it came. One holds the account until the release test
+      releases its entry number, or an `outside_fill` brings it in, which
+      `brought_in` says. A fill brought in stays here, because the pull of the
+      kill switch it owes is read from here.
+    - `releases` holds, by an entry's number, the release test's answer for
+      each unmatched entry a `clear` names, and for each `outside_fill` whether
+      the owner's blob confirms it: `None` where it is released or confirmed,
+      and otherwise why it still holds. The fold leaves it empty, because each
+      answer is read from the store, and `Journal.view` fills it with
+      `releasing`. A view `Journal.record` returns carries the answers of the
+      view it was built on, read before the entry it adds.
+    - `unread` is the store's refusal of the last read behind those answers
+      that it did not answer, or `None` where it answered each one or no
+      entry holds. The view stands all the same, since a cancel needs no
+      answer, and a reader of the book can ask again.
     - `opened_at` is the `opening` entry's `built_at`, and `sent_at` the newest
       `sending` entry's, or `None` where there is none. Recover reads `sent_at` to
       halt where an order went out after the prior session's close and no
@@ -319,6 +352,7 @@ class View:
     disputes: tuple[Dispute, ...]
     unmatched: tuple[Unmatched, ...]
     releases: Mapping[int, str | None]
+    unread: StoreUnavailable | None = field(repr=False, compare=False)
     # The `Journal` that gave this view, so no other one builds an entry on it.
     _owner: object = field(repr=False)
     _cash: Decimal = field(repr=False)
@@ -454,7 +488,8 @@ class View:
 
         Those are `clear`, `stop_cleared`, `switch_pull`, `switch_clear`,
         `strategy_off`, `strategy_on`, `switch_pull_named` and
-        `switch_clear_named`. None moves a book recover stored.
+        `switch_clear_named`. None moves a book recover stored, so an
+        `outside_fill`, which a person writes and which moves it, is not here.
         """
         return _Upto(self._shared.persons, self.through.seq)
 
@@ -476,12 +511,14 @@ class View:
                 found[firing] = (*found.get(firing, ()), sha)
         return MappingProxyType(found)
 
-    def releasing(self, releases: Mapping[int, str | None]) -> View:
-        """This view with the release test's answers for its unmatched entries.
+    def releasing(
+        self, releases: Mapping[int, str | None], unread: StoreUnavailable | None = None
+    ) -> View:
+        """This view with the answers `releases` holds, by each entry's number, and `unread`.
 
         Only `None` releases an entry. One the mapping leaves out still holds.
         """
-        return replace(self, releases=MappingProxyType(dict(releases)))
+        return replace(self, releases=MappingProxyType(dict(releases)), unread=unread)
 
     @property
     def pauses(self) -> Mapping[int, PauseEntry]:
@@ -490,7 +527,52 @@ class View:
 
     @property
     def fills(self) -> Mapping[str, Fill]:
+        """Each fill a book took, by its id, those an `outside_fill` brought in among them."""
         return _Upto(self._shared.fills, self.through.seq)
+
+    @property
+    def outside_fills(self) -> Mapping[int, OutsideFill]:
+        """Each `outside_fill` entry with its fills, by its number."""
+        return _Upto(self._shared.outside_fills, self.through.seq)
+
+    @property
+    def confirmations(self) -> Mapping[int, Confirmation]:
+        """What the owner's blob must hold for each `outside_fill` to count, by its number."""
+        return MappingProxyType({seq: one.confirmation for seq, one in self.outside_fills.items()})
+
+    @property
+    def order_fills(self) -> tuple[Fill, ...]:
+        """Each fill of an order the platform sent, which none an `outside_fill` brought in is.
+
+        A fill brought in can name an order of the platform's, such as one that
+        came after the order ended, and that order's own count leaves it out.
+        """
+        brought = {fill.fill_id for one in self.outside_fills.values() for fill in one.fills}
+        return tuple(fill for name, fill in self.fills.items() if name not in brought)
+
+    @property
+    def brought_in(self) -> Mapping[int, int]:
+        """The `outside_fill` that brought in each unmatched fill, by the fill's entry number."""
+        return MappingProxyType(
+            {n: seq for seq, one in self.outside_fills.items() for n in one.entry.entries}
+        )
+
+    @property
+    def unmatched_clears(self) -> Mapping[int, Mapping[str, tuple[str | None, ...]]]:
+        """Each unmatched entry's clears, by its number, less those an `outside_fill` brought in.
+
+        Only the clears journaled after an entry count for it. A fill brought in
+        has no halt of its own left, since its `outside_fill` holds the account
+        instead wherever the owner's blob does not confirm it.
+        """
+        brought = self.brought_in
+        return MappingProxyType(
+            {
+                one.seq: self.clears_after(one.seq)
+                for one in self.unmatched
+                if one.seq not in brought
+            }
+        )
 
     @property
     def records(self) -> Mapping[str, BrokerRecord]:
@@ -575,8 +657,10 @@ class View:
 
         An empty journal reads the same as a wrong account or a lost store, so
         it never reads as a flat book. An unmatched entry holds the account
-        until `releases` says the release test released it. A contract-suite
-        run's orders, fills and cash are left out, as `account_book` says.
+        until `releases` says the release test released it or an `outside_fill`
+        brings it in, and that entry holds it until `releases` says the owner's
+        blob confirms it. A contract-suite run's orders, fills and cash are left
+        out, as `account_book` says.
         """
         return self._booked(suite=False)
 
@@ -588,11 +672,19 @@ class View:
                 "first entry is its opening, which on shadow a person writes with `ithildin "
                 f"account open --account {self.account} --cash <cash>`"
             )
-        held = [one for one in self.unmatched if self.releases.get(one.seq, "") is not None]
-        if self.disputes or held:
+        brought = self.brought_in
+        held = [
+            one
+            for one in self.unmatched
+            if one.seq not in brought and self.releases.get(one.seq, "") is not None
+        ]
+        # Nothing but the owner's blob ends this one, whatever a `clear` or the hard caps say.
+        waiting = [seq for seq in self.outside_fills if self.releases.get(seq, "") is not None]
+        if self.disputes or held or waiting:
             said = [
                 *map(self._disputed, self.disputes),
                 *(_held(one, self.releases.get(one.seq)) for one in held),
+                *(_waiting(self.outside_fills[seq], self.releases.get(seq)) for seq in waiting),
             ]
             raise Halt(f"journal {self.account}: {'; '.join(said)}")
 
@@ -658,6 +750,7 @@ def empty(account: str, owner: object, entry_hash: str) -> View:
         disputes=(),
         unmatched=(),
         releases=MappingProxyType({}),
+        unread=None,
         _owner=owner,
         _cash=_ZERO,
         _positions=MappingProxyType({}),
@@ -855,6 +948,8 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             )
         case UnmatchedFillEntry():
             _unmatched(step, record.read, "fill", record.fill.fill_id, record.fill, record.reason)
+        case OutsideFillEntry():
+            _outside_fill(step, record)
         case UnmatchedOrderEntry():
             order = record.order
             _unmatched(step, record.read, "order", order.broker_order_id, order, record.reason)
@@ -1268,37 +1363,120 @@ def _fill(step: Step, record: FillEntry) -> None:
     filled = exact_total(f"the shares filled of {name}", (order.filled, fill.qty))
     move = Move.LAST_FILL if filled == intent.qty else Move.PART_FILL
     state = moved(seq, name, move, order.state)
-    paid = exact_product(f"the cost of the fill {fill.fill_id}", fill.qty, fill.price)
     suite = intent.strategy == SUITE
     # A suite order's fill moves the suite's own cash and position, which no strategy's book holds.
     was = view._suite_cash if suite else view._cash
-    cash = exact_total("the cash", (was, paid.copy_negate()))
     held = dict(view._suite if suite else view._positions.get(intent.strategy, {}))
-    shares = exact_total(
-        f"the position in {intent.instrument}", (held.get(intent.instrument, _ZERO), fill.qty)
-    )
-    for what, value in (
-        ("the cash", cash),
-        (f"the position in {intent.instrument}", shares),
-        (f"what is left of {name}", _left(intent, filled)),
-    ):
-        try:
-            from_received(value)
-        except CodecError as error:
-            raise Halt(f"entry {seq} leaves {what} where no record holds it: {error}") from None
-    if shares == 0:
-        held.pop(intent.instrument, None)
-    else:
-        held[intent.instrument] = shares
+    cash = _taken(seq, fill, was, held)
+    _storable(seq, f"what is left of {name}", _left(intent, filled))
     if suite:
         step.change(_suite_cash=cash, _suite=MappingProxyType(held))
     else:
-        positions = {**view._positions, intent.strategy: MappingProxyType(held)}
-        if not held:
-            del positions[intent.strategy]
-        step.change(_cash=cash, _positions=MappingProxyType(positions))
+        _booked(step, intent.strategy, cash, held)
     step.add(view._shared.fills, fill.fill_id, fill)
     step.order("fill", order, state, filled=filled)
+
+
+def _taken(seq: int, fill: Fill, cash: Decimal, held: dict[InstrumentId, Decimal]) -> Decimal:
+    """The cash after a fill at its own quantity and price, with its shares moved in `held`."""
+    paid = exact_product(f"the cost of the fill {fill.fill_id}", fill.qty, fill.price)
+    left = exact_total("the cash", (cash, paid.copy_negate()))
+    where = f"the position in {fill.instrument}"
+    shares = exact_total(where, (held.get(fill.instrument, _ZERO), fill.qty))
+    _storable(seq, "the cash", left)
+    _storable(seq, where, shares)
+    if shares == 0:
+        held.pop(fill.instrument, None)
+    else:
+        held[fill.instrument] = shares
+    return left
+
+
+def _storable(seq: int, what: str, value: Decimal) -> None:
+    try:
+        from_received(value)
+    except CodecError as error:
+        raise Halt(f"entry {seq} leaves {what} where no record holds it: {error}") from None
+
+
+def _booked(step: Step, strategy: str, cash: Decimal, held: dict[InstrumentId, Decimal]) -> None:
+    """Leave the book with `cash`, and with one strategy's positions as `held`."""
+    positions = {**step.view._positions, strategy: MappingProxyType(held)}
+    if not held:
+        del positions[strategy]
+    step.change(_cash=cash, _positions=MappingProxyType(positions))
+
+
+def _outside_fill(step: Step, record: OutsideFillEntry) -> None:
+    """Move one strategy's book by fills a person confirmed, each at what the broker gave.
+
+    A fill already in a book is refused by its id, so an entry copied from an
+    earlier one, or a second person's of the same fills, is stored by no writer
+    and halts every reader. A fill's own bounds are a `fill` entry's, since it
+    moves a book the same way. One of an order that has not ended is refused,
+    since nothing would then end that order, and so is one of a contract-suite
+    order, whose shares are no strategy's. The switch-off is one no later
+    `strategy_on` ended, so the strategy stays off until a person switches it
+    on.
+    """
+    seq, view = step.seq, step.view
+    off = view.persons.get(record.off)
+    if not isinstance(off, StrategyOffEntry) or off.strategy != record.strategy:
+        raise Halt(
+            f"entry {seq} names entry {record.off} as the switch-off of {record.strategy}, which "
+            "is no strategy_off of it before this entry"
+        )
+    if on := [
+        n
+        for n, one in view.persons.items()
+        if n > record.off
+        and isinstance(one, StrategyOnEntry)
+        and (one.strategy, one.off, one.stored_at) == (off.strategy, off.off, off.stored_at)
+    ]:
+        raise Halt(
+            f"entry {seq} names the switch-off of {record.strategy} at entry {record.off}, which "
+            f"entry {on[0]} ended"
+        )
+    kept = {one.seq: one for one in view.unmatched if one.kind == "fill"}
+    cash, held = view._cash, dict(view._positions.get(record.strategy, {}))
+    fills: list[Fill] = []
+    for number in record.entries:
+        one = kept.get(number)
+        if one is None:
+            raise Halt(
+                f"entry {seq} brings in entry {number}, which keeps no unmatched fill before it"
+            )
+        fill = one.held
+        assert isinstance(fill, Fill)
+        if fill.fill_id in view.fills or any(fill.fill_id == f.fill_id for f in fills):
+            raise Halt(
+                f"entry {seq} brings in the fill {fill.fill_id} at entry {number}, which a book "
+                "already holds"
+            )
+        order = view.acknowledged(fill.broker_order_id) or view.orders.get(
+            fill.client_order_id or ""
+        )
+        if order is not None and order.intent.strategy == SUITE:
+            raise Halt(
+                f"entry {seq} brings in entry {number}, a fill of a contract-suite order, whose "
+                "shares are no strategy's"
+            )
+        if order is not None and order.intent.client_order_id in view.live:
+            raise Halt(
+                f"entry {seq} brings in entry {number}, a fill of the order "
+                f"{order.intent.client_order_id}, which has not ended"
+            )
+        # The read stands in for the entry's own, which its fold already checked.
+        for past in past_bounds(FillEntry(fill, 1)):
+            raise Halt(f"entry {seq} brings in entry {number}, which no book takes: {past}")
+        if not shows_instrument(fill.instrument):
+            raise Halt(f"entry {seq} brings in entry {number}, in {named(fill.instrument)}")
+        cash = _taken(seq, fill, cash, held)
+        fills.append(fill)
+    _booked(step, record.strategy, cash, held)
+    for fill in fills:
+        step.add(view._shared.fills, fill.fill_id, fill)
+    step.add(view._shared.outside_fills, seq, OutsideFill(seq, record, tuple(fills)))
 
 
 def _disputed_fill(step: Step, record: DisputedFillEntry) -> None:
@@ -1403,6 +1581,15 @@ def _held(one: Unmatched, why: str | None) -> str:
     return (
         f"entry {one.seq} keeps an unmatched {one.kind}, which holds the account until a person "
         f"releases it: {one.reason}{said}"
+    )
+
+
+def _waiting(one: OutsideFill, why: str | None) -> str:
+    numbers = ", ".join(map(str, one.entry.entries))
+    return (
+        f"entry {one.seq} brings the fills at {numbers} into {one.entry.strategy}'s book, and "
+        f"holds the account until the owner's confirmation of it is read: "
+        f"{why or 'it has not been read since the entry was stored'}"
     )
 
 

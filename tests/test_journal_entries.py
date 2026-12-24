@@ -61,6 +61,7 @@ from ithildinruntime.journal import (
     Journal,
     LostEntry,
     OpeningEntry,
+    OutsideFillEntry,
     OutsideRecordEntry,
     PauseEntry,
     ReadEntry,
@@ -214,17 +215,19 @@ SAMPLES: tuple[Record, ...] = (
     SwitchClearNamedEntry('"switch-3"', AT, "drill-a", "0f" * 16, "the drill is done", BY),
     BreakerReleaseEntry("broker", "paper", "2026-10-01", 1, AT, None, "three lists timed out"),
     BreakerReleaseEntry("store", "paper", "2026-10-01", 3, AT, 9, "a person cleared the hold"),
+    OutsideFillEntry((3, 5), CHAN, "broker", 6, "0f" * 32, "a trade at the broker", BY),
     SuiteEntry("paper", "2026-10-01", AT, 3, (planned(1, 1, GLD, SUITE, at=AT),), CHAN),
     SuiteEndEntry(4, True, "every order of the run ended, read at the broker"),
 )
 
 TAKEOVER = next(record for record in SAMPLES if isinstance(record, TakeoverEntry))
 SUITE_RUN, SUITE_END = SAMPLES[-2], SAMPLES[-1]
+OUTSIDE_FILL = next(record for record in SAMPLES if isinstance(record, OutsideFillEntry))
 
 
 def test_every_kind_has_a_sample() -> None:
     assert {kind_of(record) for record in SAMPLES} == set(KINDS)
-    assert len(KINDS) == 41
+    assert len(KINDS) == 42
 
 
 # Acceptance 1: each kind there and back.
@@ -306,6 +309,11 @@ def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
         RowCancelEntry("x1", None, 2, 1, 2),
         RowCancelAnswerEntry(row, "settled", "found it cancelled", b"{}", False, AT),
     ]
+    # The unmatched fill "f9", brought into a strategy's book after a switch-off that stands.
+    (kept_at,) = (n for n, one in enumerate(given, 1) if isinstance(one, UnmatchedFillEntry))
+    given += [StrategyOffEntry(CHAN, '"off-2"', AT, "a trade at the broker", BY)]
+    off_at = len(given)
+    given += [OutsideFillEntry((kept_at,), CHAN, "other", off_at, "0f" * 32, "a trade", BY)]
     view = journal.view()
     kept = []
     for record in given:
@@ -764,6 +772,29 @@ BIG = b"x" * RAW_LIMIT
                 ({"orders": (planned(1, "-0.0", GLD, SUITE, at=AT),)}, "is for zero shares"),
             )
         ),
+        # A person's confirmation of outside fills: the entries sorted and each named once, a
+        # strategy's own name, one of two sources, the switch-off's number and the blob's SHA-256.
+        *(
+            (dataclasses.replace(OUTSIDE_FILL, **changes), past)
+            for changes, past in (
+                ({"entries": (1,)}, None),
+                ({"entries": ()}, "it brings in no fill"),
+                ({"entries": (0, 1)}, "are not sorted numbers of entries, each named once"),
+                ({"entries": (5, 3)}, "are not sorted numbers of entries, each named once"),
+                ({"entries": (3, 3)}, "are not sorted numbers of entries, each named once"),
+                ({"strategy": OTHER}, None),
+                ({"strategy": SUITE}, "it names no strategy whose book takes the fills"),
+                ({"strategy": "a b"}, "it names no strategy whose book takes the fills"),
+                ({"source": "other"}, None),
+                ({"source": "owner"}, "its source is neither broker nor other"),
+                ({"off": 1}, None),
+                ({"off": 0}, "it names entry 0, which no journal holds"),
+                ({"record": "0" * 63}, "it names no SHA-256 of the owner's record"),
+                ({"record": "A" * 64}, "it names no SHA-256 of the owner's record"),
+                ({"reason": ""}, "it gives no reason"),
+                ({"by": "me"}, "it names no caller's ARN"),
+            )
+        ),
         # A suite run's end: a run no journal holds, no reason, and a reason one character past
         # the limit, each beside the value one step inside.
         *(
@@ -1179,6 +1210,26 @@ def _committed() -> list[tuple[Record, datetime]]:
             "3 calls in a row failed, the last a lease read past its deadline; a journal read "
             "answered",
         ),
+        # A person's confirmation of the fill entry 52 keeps as unmatched, after the switch-off
+        # of the strategy whose book takes it, appended after entry 85 so no earlier entry is
+        # written again. #874's command writes it, and this release reads it first. It is the one
+        # entry after the dispute but the fee that moves the book.
+        StrategyOffEntry(
+            CHAN,
+            '"1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c"',
+            t(86) - timedelta(seconds=1),
+            "a trade at the broker, confirmed at the next entry",
+            BY,
+        ),
+        OutsideFillEntry(
+            (52,),
+            CHAN,
+            "broker",
+            86,
+            sha256_of(b"the owner's confirmation"),
+            "read at the broker as its own trade",
+            BY,
+        ),
     ]
     return [(record, t(n)) for n, record in enumerate(records, start=1)]
 
@@ -1268,8 +1319,10 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
     # broker's id of the unmatched order at entry 53 comes next, settled by its answer, and
     # ends no hold. A person's pull and clear of the kill switch, a strategy switched off and on,
     # a person's pull and clear of the switch by name, a suite run that sends nothing and its
-    # end, and the store's breaker's first release of the session come last, and leave no pull
-    # standing and move nothing.
+    # end, and the store's breaker's first release of the session come next, and leave no pull
+    # standing and move nothing. A second switch-off and a person's confirmation of the unmatched
+    # fill at entry 52 come last, which moves the cash and one position. The fixture holds no
+    # blob of the owner's, so the book halts on that entry in place of entry 52.
     # The clear of the unmatched record at entry 51 releases nothing, because the fixture holds
     # no hard caps, so the book still halts on it and says why.
     late, stood = afterwards["lost"]["order"], afterwards["cancelled"]["order"]
@@ -1286,6 +1339,14 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
         "breaker_releases": [
             [seq, one.breaker, one.count] for seq, one in whole.breaker_releases.items()
         ],
+        "outside_fills": [
+            [seq, one.entry.strategy, [fill.fill_id for fill in one.fills]]
+            for seq, one in whole.outside_fills.items()
+        ],
+        "positions": {
+            strategy: {i: format(qty, "f") for i, qty in sorted(held.items())}
+            for strategy, held in sorted(whole._positions.items())
+        },
         "cash": format(whole._cash, "f"),
         "records": list(whole.records),
         "unmatched": [[one.seq, one.kind, one.name] for one in whole.unmatched],
@@ -1359,14 +1420,19 @@ def test_2_the_first_65_committed_entries_never_change() -> None:
 def test_2_only_a_persons_kinds_are_kept_as_a_persons_and_the_readers_name_them(
     tmp_path: Path,
 ) -> None:
-    """The send's check for another writer lets through exactly what `View.persons` holds."""
+    """The send's check for another writer lets through exactly what `View.persons` holds.
+
+    `outside_fill` is a person's too, and moves the book, so `READERS` names it and that check
+    halts on it.
+    """
     shutil.copytree(ORDERS / "journal", tmp_path / "journal")
     journal = Journal(FolderStore(tmp_path), FIXED)
     expected = [e.seq for e in journal.read() if isinstance(record_of(e), PERSON_KINDS)]
     assert list(journal.view().persons) == expected
+    assert OutsideFillEntry not in PERSON_KINDS
     assert {kind_of(record) for record in SAMPLES if isinstance(record, PERSON_KINDS)} == set(
         READERS
-    )
+    ) - {"outside_fill"}
     assert set(READERS) == {
         "clear",
         "stop_cleared",
@@ -1376,6 +1442,7 @@ def test_2_only_a_persons_kinds_are_kept_as_a_persons_and_the_readers_name_them(
         "strategy_on",
         "switch_pull_named",
         "switch_clear_named",
+        "outside_fill",
     }
     # PR #538 is the pull request whose merge first reads both named kinds, so #533's writer
     # waits until every running release and the pin hold it.
@@ -1389,7 +1456,10 @@ def test_2_a_reading_taken_before_a_release_holds_no_release(tmp_path: Path) -> 
     earlier reading counts only what that reading saw.
     """
     shutil.copytree(ORDERS / "journal", tmp_path / "journal")
-    last = tmp_path / "journal" / FIXED / "000000000085.json"
+    folder = tmp_path / "journal" / FIXED
+    for later in (86, 87):
+        (folder / f"{later:012d}.json").unlink()
+    last = folder / "000000000085.json"
     body = last.read_bytes()
     last.unlink()
     journal = Journal(FolderStore(tmp_path), FIXED)

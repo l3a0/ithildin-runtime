@@ -1569,7 +1569,7 @@ def test_a_refused_plan_whose_journal_cannot_be_read_still_pages_that_nothing_is
     stage = made.sender()
     path = made.path()
     monkeypatch.setattr(
-        Account, "view", lambda *a: (_ for _ in ()).throw(Halt("entry 9 is refused"))
+        Account, "view", lambda *a, **_: (_ for _ in ()).throw(Halt("entry 9 is refused"))
     )
     alarms = len(made.alarms.sent)
     with pytest.raises(Halt) as halted:
@@ -1591,7 +1591,7 @@ def test_a_journal_whose_fold_refuses_an_entry_names_its_cause_and_every_leg_in_
 
     def send(self, name, **kwargs):
         monkeypatch.setattr(
-            Account, "view", lambda *a: (_ for _ in ()).throw(Halt("entry 9 is refused"))
+            Account, "view", lambda *a, **_: (_ for _ in ()).throw(Halt("entry 9 is refused"))
         )
         raise RuntimeError("the path broke")
 

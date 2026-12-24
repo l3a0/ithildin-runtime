@@ -21,6 +21,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 ## Prices in Building blocks
 
 - [What fills, and when](05-building-blocks.md#what-fills-and-when)
+- [How a confirmed fill enters the book](05-building-blocks.md#how-a-confirmed-fill-enters-the-book)
 - [What each call returns, and what is journaled first](05-building-blocks.md#what-each-call-returns-and-what-is-journaled-first)
 - [Package layout and the import rule](05-building-blocks.md#package-layout-and-the-import-rule)
 - [How the shares are split](05-building-blocks.md#how-the-shares-are-split)
@@ -42,6 +43,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [What a missing daily report pages](06-runtime.md#what-a-missing-daily-report-pages)
 - [The comparison with a replay of the same day](06-runtime.md#the-comparison-with-a-replay-of-the-same-day)
 - [When a request leaves flight](06-runtime.md#when-a-request-leaves-flight)
+- [When the session's valuation is built](06-runtime.md#when-the-sessions-valuation-is-built)
 - [When the match cannot run](06-runtime.md#when-the-match-cannot-run)
 - [How the day's loss is measured](06-runtime.md#how-the-days-loss-is-measured)
 - [How a firing is written](06-runtime.md#how-a-firing-is-written)

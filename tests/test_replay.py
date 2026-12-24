@@ -20,7 +20,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -32,6 +32,7 @@ from ithildinruntime.core import (
     STRATEGIES,
     VALUATION_OUTPUT,
     BlobRef,
+    DecisionResult,
     Halt,
     InstrumentId,
     KeyExists,
@@ -41,11 +42,13 @@ from ithildinruntime.core import (
     TimeInForce,
     Valuation,
     caps_key,
+    decode,
     decode_output,
     encode,
     output_key,
     parse_strategy,
     release_key,
+    result_key,
     sha256_of,
 )
 from ithildinruntime.journal import (
@@ -53,6 +56,7 @@ from ithildinruntime.journal import (
     HoldEntry,
     Journal,
     Record,
+    StrategyOffEntry,
     SwitchClearEntry,
     SwitchClearNamedEntry,
     SwitchPullEntry,
@@ -70,10 +74,10 @@ from ithildinruntime.monitoring import (
     ReplayResult,
 )
 from ithildinruntime.monitoring.replay import _orders_differ
-from tests.support.journals import BY
+from tests.support.journals import BY, confirmation, fill, outside_fill, read, unmatched_fill
 from tests.support.order_world import caps_blob
 from tests.support.replaying import Replaying
-from tests.support.trading import ACCOUNT, STRATEGY, caps_on
+from tests.support.trading import ACCOUNT, DEPLOYMENT, RUN, STRATEGY, caps_on
 from tests.support.trading import TABLE as TEST_1_TABLE
 
 NAME = STRATEGY.name
@@ -1169,6 +1173,31 @@ def test_6_each_release_blob_a_clear_names_is_copied(made: Replaying) -> None:
 
     made.compare(at, Changed(made.replayer, with_clear, look))
     assert copied == [body]
+
+
+def test_6_the_confirmation_an_outside_fill_names_is_copied(made: Replaying) -> None:
+    """Without the owner's blob the replay's book would halt where shadow's went on."""
+    store = made.made.store
+    at = made.made.days[made.made.first]
+    now = datetime(at.year, at.month, at.day, 9, tzinfo=UTC)
+    reading = journaled(made, read(now), now)
+    # A fill bought and sold back at one price, so the broker's account needs no change.
+    kept = tuple(
+        journaled(made, unmatched_fill(fill(name, name, qty, "45", at=now), reading), now)
+        for name, qty in (("x-1", 1), ("x-2", -1))
+    )
+    off = journaled(made, StrategyOffEntry(NAME, '"off-1"', now, "a trade", BY), now)
+    body = confirmation(kept, NAME, account=ACCOUNT)
+    sha = sha256_of(body)
+    store.create(release_key(ACCOUNT, sha), body, sha)
+    journaled(made, outside_fill(*kept, off=off, strategy=NAME, account=ACCOUNT), now)
+    spy = Changed(made.replayer)
+    when = made.decide(0)
+    recovered = decode(store.get(result_key(DEPLOYMENT, RUN, when, RECOVER_STAGE)), DecisionResult)
+    assert recovered.halt is None
+    one = only(made.compare(when, spy))
+    assert spy.seen[0].releases == (sha,)
+    assert one.end is Compared.MATCHED
 
 
 def test_6_a_decision_after_shadows_first_send_takes_the_free_lease_and_sends(

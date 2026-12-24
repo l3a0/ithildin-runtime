@@ -335,7 +335,7 @@ def checked_read(
         keep=keeper(decision, deployment, run, stage, at),
         report=report,
     )
-    view = account.view(report)
+    view = account.view(report, book=True)
     # The account's book, a contract-suite run's orders and fills with it, as the broker holds them.
     if found := reconcile(view.account_book, view.live.values(), read, view.late):
         said = "; ".join(str(difference) for difference in found)
@@ -471,6 +471,11 @@ def journal_read(
             raise
         except Halt as halt:
             pulled = f". {halt.reason}"
+    if view.unread is not None and not pulled:
+        # The book below reads an owner's blob the store did not give, so it is asked again. That
+        # comes after the pull, which waits on no blob.
+        guard(WRITE_LIMIT)
+        view = account.booked(view, report)
     # A fill in dispute, and anything kept as unmatched, halts here, ahead of any lookup.
     try:
         _ = view.book

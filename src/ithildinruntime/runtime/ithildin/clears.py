@@ -16,7 +16,7 @@ import json
 import re
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -124,9 +124,10 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
     view = _view(journal)
     find = find_in(tools.store.get)
     found = _open(tools, account, view)
-    standing = {f.firing: f for f in found if f.firing is not None}
+    standing = {f.firing: f for f in found if f.firing is not None and not f.confirms}
     strays = [f.key for f in found if f.firing is None]
     if firing not in standing:
+        _confirmed(view, firing, {f.firing: f.why for f in found if f.confirms})
         done = _cleared(view, firing)
         if done is not None:
             seq, entry = done
@@ -405,8 +406,39 @@ def _open(tools: Tools, account: Account, view: View):
         except StoreError as error:
             raise Unreachable(f"{prefix} could not be listed: {error.answer}") from None
 
-    unmatched = {u.seq: view.clears_after(u.seq) for u in view.unmatched}
-    return open_firings(keys, find_in(tools.store.get), account.name, view.clears, unmatched)
+    return open_firings(
+        keys,
+        find_in(tools.store.get),
+        account.name,
+        view.clears,
+        view.unmatched_clears,
+        view.confirmations,
+    )
+
+
+def _confirmed(view: View, firing: str, waiting: Mapping[str | None, str]) -> None:
+    """Refuse a clear of an `outside_fill`, or of a fill one brought in, which no clear ends.
+
+    `waiting` holds why each `outside_fill` the owner's blob does not confirm
+    still holds the account, by its number.
+    """
+    if not firing.isdigit():
+        return
+    seq = int(firing)
+    entry = view.brought_in.get(seq, seq)
+    if entry not in view.outside_fills:
+        return
+    said = (
+        f"entry {seq} is an outside_fill"
+        if entry == seq
+        else f"entry {entry}, an outside_fill, brought the fill at entry {seq} into the book"
+    )
+    why = waiting.get(str(entry))
+    raise Refused(
+        f"{said}, so there is nothing to clear"
+        if why is None
+        else f"{said}, and it holds the account because {why}. No clear ends that"
+    )
 
 
 def _cleared(

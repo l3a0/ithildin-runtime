@@ -74,14 +74,20 @@ from ithildinruntime.runtime.deployment import ENVIRONMENTS
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.release_check import GhCli, Refused, Unreachable, check
 from tests.support.journals import (
+    AT,
     BY,
+    CHAN,
     Memory,
     add,
+    bring_in,
     broker_record,
     decision,
+    fill,
     opening,
+    outside_fill,
     planned,
     read,
+    unmatched_fill,
     unmatched_record,
     verdict,
 )
@@ -853,6 +859,41 @@ def test_an_unmatched_entrys_clear_counts_from_after_it() -> None:
     code, out, _ = run(store, "halt", "clear", "--account", NAME, "3", "--reason", "a deposit")
     assert code == ithildin.DONE
     assert out.splitlines()[-1] == "the release test releases it"
+
+
+@pytest.mark.parametrize("stored", [True, False])
+def test_no_clear_ends_an_outside_fill_or_a_fill_it_brought_in(stored: bool) -> None:
+    """Only the owner's blob does, so the command says so and journals nothing."""
+    store = store_with_halt()
+    journal = Journal(store, NAME, WRITER)
+    add(journal, read())
+    seq = bring_in(journal, fill("x::1", "x-1", 1), account=NAME, stored=stored)
+    before = dict(store.blobs)
+    why = "so there is nothing to clear" if stored else "is not stored. No clear ends that"
+    for number, said in (
+        (seq, f"entry {seq} is an outside_fill"),
+        (seq - 2, f"entry {seq}, an outside_fill, brought the fill at entry {seq - 2} into"),
+    ):
+        code, out, err = run(
+            store, "halt", "clear", "--account", NAME, str(number), "--reason", "looked at"
+        )
+        assert code == ithildin.REFUSED and out == ""
+        assert err.startswith(f"ithildin: refused: {said}") and err.rstrip().endswith(why)
+    assert store.blobs == before
+
+
+def test_a_clear_before_an_outside_fill_does_not_read_as_the_fill_released() -> None:
+    """The fill was cleared first, and the account still holds until the owner's blob is read."""
+    store = store_with_halt()
+    journal = Journal(store, NAME, WRITER)
+    add(journal, read())
+    kept = add(journal, unmatched_fill(fill("x::1", "x-1", 1)))
+    add(journal, ClearEntry(str(kept), None, "looked at", BY))
+    switched = add(journal, StrategyOffEntry(CHAN, '"off-1"', AT, "a trade", BY))
+    add(journal, outside_fill(kept, off=switched, account=NAME))
+    code, out, err = run(store, "halt", "clear", "--account", NAME, str(kept), "--reason", "again")
+    assert code == ithildin.REFUSED and out == ""
+    assert "is not stored. No clear ends that" in err
 
 
 @pytest.mark.parametrize(

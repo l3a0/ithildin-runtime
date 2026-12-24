@@ -1318,6 +1318,7 @@ classDiagram
         +list disputes
         +dict records
         +list unmatched
+        +dict outside_fills
         +Book book
         +repeats(Fill) Repeat
         +record_repeats(BrokerRecord) Repeat
@@ -1539,7 +1540,7 @@ Five rules hold whatever a step does.
 
 1. **One call sends an order.** Only the call whose `intent` the journal took goes further. An order that already has an entry is not sent again. Its state is the answer, apart from one left `Intended` or `Approved`, which halts, and the next decision's recover journals it `Abandoned`, as [How recover settles an unfinished plan](06-runtime.md#how-recover-settles-an-unfinished-plan) says.
 2. **One acknowledgement sends one order.** The account holds the acknowledgement of each `sending` entry its own journal gave, and the private submit takes it out before it does anything else. So one that was used, belongs to another order or was made up from the journal's bytes sends nothing. The journal could not tell a second use apart, because an order whose answer was not stored is still `Sending`.
-3. **No approval and no `sending` is recorded on a book that moved.** Each is the entry right after the one it was decided on. A number another writer took ends the order `abandoned` and halts the decision. After the `sending`, an entry stops the order where it moves this order, halts the book or is a newer `decision`. Any other does not, because the gate counted every open order at its worst case.
+3. **No approval and no `sending` is recorded on a book that moved.** Each is the entry right after the one it was decided on. A number another writer took ends the order `abandoned` and halts the decision. After the `sending`, an entry stops the order where it moves this order, halts the book, is a newer `decision` or is an `outside_fill`, which moves the book the plan was made on. Any other does not, because the gate counted every open order at its worst case.
 4. **An answer is kept until the journal takes it.** After the submit the account keeps the entry that says what became of the order, alarms where the store refuses it, and tries it again before any later send and at `Account.settle`, which recover and [#146](https://github.com/l3a0/ithildin-runtime/issues/146)'s stage call before their first view, and the worker once more as its loop ends. Nothing is sent while it still fails. An alarm about a kept entry that could not be sent is tried again at each of those too, until it goes out or the process ends, and one that fails again halts nothing. An alarm a stage or the worker sends through `Account.alarm` is kept and tried again the same way, and the worker's last error names one still owed. Any other alarm of the path is tried once, and its own halt says where it could not be sent. Where the journal has come to show something else of the order, such as another writer's rejection of one this process saw accepted, or the other way round, the entry stays kept until the process ends, and what the halt says of it is written down before a restart. One exception is an answer the journal refused and whose `in_doubt` landed in its place, with its bytes, before the journal moved on. It is done, with an alarm that says both. An order that may have a `sending` stored and was stopped before the call is kept the same way, because only that process knows nothing left. An alert channel that raises anything at all changes none of this, and neither does a clock read after the call. An error the path does not expect, such as `SystemExit` from the store, may be left to replay: an answer already given stays kept, an order not yet called is left in the state its last stored entry gives it, and the worker's own alarm says the error and names no order. Three answers are let go with no entry of their own bytes, each where another writer has since said what became of the order: an accepted order whose `ack` is already journaled under the same id, a rejection of an order already `Rejected`, and one read as a doubt that is already settled, whose alarm names both. Recover's settling of an order in doubt now writes such entries, and where those bytes go is [#211](https://github.com/l3a0/ithildin-runtime/issues/211)'s.
 5. **Every call halts unless the broker's `alias` names the journal's account.** Nothing raises while an account is built, because a worker that fails to start is restarted by the host and read by no person.
 
@@ -1564,9 +1565,58 @@ A broker moves cash on its own, and an order or a fill can reach the account tha
 1. `outside_record` holds a fee, debit interest or a dividend inside its range, which moves the book's cash by its amount. `View.records` holds each by the broker's record id, and an identical repeat is skipped.
 2. `unmatched_record`, `unmatched_fill` and `unmatched_order` each hold what no rule lets reach a book, kept as it came, with the platform's own words for why. `View.unmatched` holds each, and the book halts while any stands, naming each one.
 
-A repeat of a held id with other content is kept beside the first as unmatched. The fold refuses a fill or a record kept as unmatched that is later applied, an applied fill later kept as unmatched, an applied record later kept as unmatched with its own content, and an order kept as unmatched that a later `ack` maps, and the reverse.
+A repeat of a held id with other content is kept beside the first as unmatched. The fold refuses a `fill` or `outside_record` entry that applies a fill or a record kept as unmatched, an applied fill later kept as unmatched, an applied record later kept as unmatched with its own content, and an order kept as unmatched that a later `ack` maps, and the reverse. An unmatched fill enters a book only through an `outside_fill` entry, as the next section says.
 
 Like a dispute, an unmatched entry holds up no answer, abandonment or cancel, because every other entry can still be journaled beside it. The kill switch cancels every resting order, an order kept as unmatched included, as design.md's `## Decisions` records for [2026-10-31](../design.md#2026-10-31), and the pass cancels its row by the broker's id, so no hold stops a cancel, and that cancel ends no hold the entry keeps. `execution/outside.py` is the one place an `outside_record` is built, because the fold reads no range, so an old entry replays the same after a range moves. A test fails any other call to `OutsideRecordEntry` under `src`, by name, through a module or under a renamed import.
+
+##### How a confirmed fill enters the book
+
+An unmatched fill holds the account, and a `clear` of it moves nothing, so the book stays apart from the broker and no later decision trades. An `outside_fill` entry closes that gap. By it a person says which strategy's book the fills enter and whether the broker made the trade itself. No command writes one yet, and [#874](https://github.com/l3a0/ithildin-runtime/issues/874)'s second pull request builds it. The fold and every other reader hold to six rules.
+
+1. **The fills come from the broker's record.** The entry names the numbers of the `unmatched_fill` entries, and the fold moves the strategy's position and cash by each one's quantity and price. The person supplies neither figure.
+2. **One fill enters a book once.** The fold refuses an entry that names a fill already in any book, by the broker's fill id, so `Journal.record` stores none. It also refuses an entry that names any of these.
+   - An entry that is no unmatched fill.
+   - A fill that an ordinary `fill` entry's bounds would refuse.
+   - A fill of one of the platform's own orders that has not ended, because nothing would then end that order.
+   - A fill of a contract-suite order, whose shares are no strategy's.
+   - A switch-off that is no `strategy_off` of the same strategy, or that a later `strategy_on` ended.
+3. **It counts only while the owner's record confirms it.** The entry's `record` field is the SHA-256 of a blob at `accounts/<account>/releases/<sha256>.json`, a JSON object whose `account`, `entries`, `strategy` and `source` match the entry's own. Only the owner's role can write there. `core/release.py`'s `unconfirmed` reads the blob at every view, and `release_needs_blob` does not relax it. Where the blob is missing, cannot be read or says anything else, the book halts and names the blob's key. A read the store does not answer is tried again until the call's deadline, and counts on the store's breaker, wherever execution reads the book. Only the sync thread's own two checks ask once, of whether a read changes anything and of whether a halt is only a hold, and its next pass asks again. A cancel, the kill switch's pass and a pull of the switch still owed read no book, so each asks for the blob once and goes on without it. A cancel or the kill switch's pass can still wait for the account's lease while a send that holds it asks again, up to one deadline at each of the send's two reads of the book.
+4. **It ends the hold of each fill it brings in.** `View.unmatched` still lists the entry, and `View.brought_in` says which `outside_fill` took it, so the fill needs no `clear` of its own.
+5. **A repeat from the broker is skipped** where it says the same. One that differs is kept as a `disputed_fill`, which halts the book, as a differing repeat of any fill is. A pull of the kill switch that the unmatched entry still owes is still made.
+6. **The rest of the platform reads the entry too.** The table below says what each reader does.
+
+The figure below is a C4 code diagram of what holds the account, from the unmatched fill on.
+
+```mermaid
+stateDiagram-v2
+    state "The unmatched fill holds the account" as held
+    state "The outside_fill entry holds the account" as waits
+    state "The fill is in the strategy's book and holds nothing" as counts
+    [*] --> held: execution keeps a fill it cannot match
+    held --> waits: an outside_fill entry names the fill
+    waits --> counts: the owner's record reads back and agrees
+    counts --> waits: the owner's record is deleted or cannot be read
+```
+
+**Table:** What each reader does with a confirmed fill
+
+| Reader | What it does |
+| --- | --- |
+| Recover's valuation | Leaves the fill out of V where the broker dates it after V's session closed, as [When the session's valuation is built](06-runtime.md#when-the-sessions-valuation-is-built) says |
+| The send stage | Halts where the entry landed between recover's book and its own read, as it does on any entry that moves a book |
+| The risk gate's caller, before each order | Halts where the entry landed after the read the plan was made on, so no order goes out on a book the plan never saw |
+| A contract-suite run | Refuses to start where the entry landed after the read of the decision it takes, and journals nothing |
+| `journal/initial_risk.py` | Counts the fill in the position's result, and gives a position it opened no initial risk |
+| The daily report | Counts how long a position it opened has been held from the earliest fill's own time |
+| `ithildin status`, `ithildin halt explain` and the dashboard | Show an entry the record does not confirm as an open halt, with the key it waits on |
+| `ithildin halt clear` | Refuses the entry's number and the number of a fill it brought in, because no `clear` ends either |
+| Monitoring's replay | Copies the owner's record with the clears' release blobs, and names the entry where it explains a difference |
+
+The price is three things.
+
+1. A fill confirmed under the wrong strategy or source cannot be taken back. Deleting the owner's record halts the account.
+2. An outage of that one record halts the whole book.
+3. On test, shadow and paper the owner's login is what guards the record, and the agent sessions on the owner's laptop can use that login. So there the record shows that the owner's role wrote it, and not that the owner did. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) settles who can write one on live.
 
 ##### What each call returns, and what is journaled first
 
@@ -2132,9 +2182,9 @@ Here a strategy is flat when the book holds no share of it and it has no order `
 
 1. It folds the entries from the first with the journal's own fold, and reads each strategy's legs from the book each view gives, as the gate does. An entry the fold refuses halts the read with the fold's reason.
 2. It keeps each approving verdict's worst loss under its order's client order id.
-3. A `sending` entry of an order of a flat strategy opens a position, and every `sending` entry inside a position counts that order with its verdict's worst loss. An order counts whatever came after its sending, so one the broker rejected, one abandoned by the writer of its sending, one that expired unfilled, one still in doubt and one given up as `Lost` all count, and one refused or abandoned before its sending never does. Only a fill moves a strategy's shares, and a fill follows a `sending`, so no position opens any other way.
+3. A `sending` entry of an order of a flat strategy opens a position, and every `sending` entry inside a position counts that order with its verdict's worst loss. An order counts whatever came after its sending, so one the broker rejected, one abandoned by the writer of its sending, one that expired unfilled, one still in doubt and one given up as `Lost` all count, and one refused or abandoned before its sending never does. Only a fill moves a strategy's shares, and a fill follows a `sending`, so an order opens a position no other way. An `outside_fill` of a flat strategy opens one too, with no order counted at its start, as [How a confirmed fill enters the book](#how-a-confirmed-fill-enters-the-book) says.
 4. After each entry, a position whose strategy is flat closes at that entry. One still open at the journal's end has no closing entry.
-5. At the end it reads the newest view's book, which halts on a journal with no entry, a fill in dispute or anything kept as unmatched. The read halts there rather than give a position that could close where the record does not say it did.
+5. At the end it reads the newest view's book, which halts on a journal with no entry, a fill in dispute or anything kept as unmatched that nothing has released or brought in, and on an `outside_fill` the owner's record does not confirm. The read halts there rather than give a position that could close where the record does not say it did.
 
 Two things bear on that last halt.
 
@@ -2143,7 +2193,7 @@ Two things bear on that last halt.
 
 While a strategy with a position open holds no share, the read looks at its orders that have not ended, and one in a state outside the two unsent and four sent ones above halts it. The sent states are the order table's open states less its unsent ones, so a state a release adds to either set is read as that set is. What catches a new state is a test that writes out the unsent, sent and ended states and checks that together they are every state, so a state a release adds anywhere fails it until this read is told what the state is.
 
-Initial risk is the largest figure a position counted, and missing where any one is not finite and positive. `core.Verdict` refuses an approval with no finite worst loss and an adding approval at or below zero, so only an approval that reduces can carry such a figure. A verdict entry written by hand with either figure `core.Verdict` refuses halts the read, because the fold cannot read it as a verdict. The figure below is a C4 code diagram of what the read gives.
+Initial risk is the largest figure a position counted, and missing where any one is not finite and positive, or where an `outside_fill` opened the position, because no gate judged a worst loss for it. An `outside_fill` inside an open position changes no figure counted. Either way the fill's cash is in the position's result. `core.Verdict` refuses an approval with no finite worst loss and an adding approval at or below zero, so only an approval that reduces can carry such a figure. A verdict entry written by hand with either figure `core.Verdict` refuses halts the read, because the fold cannot read it as a verdict. The figure below is a C4 code diagram of what the read gives.
 
 ```mermaid
 classDiagram
@@ -2155,6 +2205,7 @@ classDiagram
         +int opened
         +int or None closed
         +tuple~Counted~ counted
+        +bool opened_outside
         +Decimal or None initial_risk
     }
     class Counted {
@@ -2162,10 +2213,10 @@ classDiagram
         +int sent
         +Decimal worst_loss
     }
-    Position "1" o-- "1..*" Counted
+    Position "1" o-- "0..*" Counted
 ```
 
-`opened` is the number of the `sending` entry that opened the position, and `closed` that of the entry after which it was flat, or `None` while it is open. `counted` holds each order in the order it was sent, so a report can name the order behind a missing figure. `initial_risk` is a property, which is `None` where the figure is missing.
+`opened` is the number of the `sending` or `outside_fill` entry that opened the position, `opened_outside` says which of the two, and `closed` that of the entry after which it was flat, or `None` while it is open. `counted` holds each order in the order it was sent, so a report can name the order behind a missing figure. `initial_risk` is a property, which is `None` where the figure is missing.
 
 #### The cost model writes a schedule rather than answering calls
 

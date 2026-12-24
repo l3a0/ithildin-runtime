@@ -37,6 +37,7 @@ from ithildinruntime.core import (
     Verdict,
     encode,
     order_id,
+    release_key,
     sha256_of,
 )
 from ithildinruntime.journal import (
@@ -55,11 +56,13 @@ from ithildinruntime.journal import (
     Journal,
     LostEntry,
     OpeningEntry,
+    OutsideFillEntry,
     OutsideRecordEntry,
     ReadEntry,
     Record,
     RejectedEntry,
     SendingEntry,
+    StrategyOffEntry,
     UnmatchedFillEntry,
     UnmatchedOrderEntry,
     UnmatchedRecordEntry,
@@ -343,6 +346,68 @@ def unmatched_fill(made: Fill, read: int = 2) -> UnmatchedFillEntry:
 
 def unmatched_order(made: BrokerOrder, read: int = 2) -> UnmatchedOrderEntry:
     return UnmatchedOrderEntry(made, read, f"the order {made.broker_order_id} is no ack's")
+
+
+def confirmation(
+    entries: tuple[int, ...],
+    strategy: str = CHAN,
+    source: str = "broker",
+    account: str = ACCOUNT,
+    changes: Mapping[str, object] | None = None,
+) -> bytes:
+    """The owner's blob that confirms an `outside_fill`, with any member changed or added."""
+    body = {"account": account, "entries": list(entries), "strategy": strategy, "source": source}
+    return encode(body | dict(changes or {}))
+
+
+def outside_fill(
+    *entries: int,
+    off: int,
+    strategy: str = CHAN,
+    source: str = "broker",
+    record: str | None = None,
+    account: str = ACCOUNT,
+) -> OutsideFillEntry:
+    """A person's entry of the fills at `entries`, naming the blob `confirmation` makes."""
+    sha = record or sha256_of(confirmation(entries, strategy, source, account))
+    said = "read at the broker as its own trade"
+    return OutsideFillEntry(entries, strategy, source, off, sha, said, BY)
+
+
+def bring_in(
+    journal: Journal,
+    *fills: Fill,
+    strategy: str = CHAN,
+    source: str = "broker",
+    stored: bool = True,
+    account: str = ACCOUNT,
+    at: datetime = AT,
+    read: int = 2,
+) -> int:
+    """Keep each fill unmatched, switch the strategy off and bring the fills in, as a person does.
+
+    The owner's blob is stored only where `stored`. It returns the `outside_fill`'s number.
+    """
+    kept = tuple(add(journal, unmatched_fill(made, read), at) for made in fills)
+    off = add(journal, StrategyOffEntry(strategy, f'"off-{kept[0]}"', at, "a trade", BY), at)
+    if stored:
+        confirm(journal, kept, strategy, source, account)
+    made = outside_fill(*kept, off=off, strategy=strategy, source=source, account=account)
+    return add(journal, made, at)
+
+
+def confirm(
+    journal: Journal,
+    entries: tuple[int, ...],
+    strategy: str = CHAN,
+    source: str = "broker",
+    account: str = ACCOUNT,
+) -> str:
+    """Store the owner's blob that confirms `entries`, and return its key."""
+    body = confirmation(entries, strategy, source, account)
+    key = release_key(account, sha256_of(body))
+    journal._store.create(key, body, sha256_of(body))
+    return key
 
 
 def started(*orders: OrderIntent, cash: object = 100_000, writer: str | None = WRITER) -> Journal:

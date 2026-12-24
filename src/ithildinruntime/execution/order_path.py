@@ -1335,7 +1335,7 @@ class OrderPath:
         self._one_account()
         shared = self._shared
         shared.settle(self._report)
-        view = self._view()
+        view = self._book_view()
         book = view.account_book
         caps, caps_sha256 = self._caps()
         answers: list[Asked] = []
@@ -2896,7 +2896,7 @@ class OrderPath:
             inputs = self._inputs(planned, caps, caps_sha256)
             limits = inputs.limits(order.strategy)
             last = _last(planned, tighten(limits, caps, inputs.valuation).moc_cutoff)
-            view = self._view(last.at)
+            view = self._book_view(last.at)
             state, error = shared.latch.state(view, shared.patience.tries(self._report, last.at))
             handed = GateInputs(
                 caps=caps,
@@ -2987,12 +2987,23 @@ class OrderPath:
 
         A suite run's order is of the decision whose files it reads, so a later
         decision leaves its quote and V another decision's.
+
+        It halts too where a person's `outside_fill` moved the book after the
+        broker's read the plan was made on. No other entry a person writes moves
+        the book, and each of the platform's own fills is of an order the gate
+        judged. The next decision plans on the book the entry left.
         """
         at = planned.decided_at
         if later := [other for other in view.decided if other > at]:
             raise Halt(
                 f"the order {planned.order.client_order_id} is of the decision at "
                 f"{at.isoformat()}, and the journal holds a later one at {max(later).isoformat()}"
+            )
+        if moved := [seq for seq in view.outside_fills if seq > planned.decision.read]:
+            raise Halt(
+                f"entry {moved[0]}, an outside_fill, moved the book after the broker's read at "
+                f"entry {planned.decision.read}, which the decision at "
+                f"{planned.decided_at.isoformat()} was planned on"
             )
 
     def _inputs(self, planned: _Planned, caps: HardCaps, caps_sha256: str) -> Inputs:
@@ -3222,7 +3233,7 @@ class OrderPath:
                 # Read with the count, since a firing leaves memory only once the journal holds it,
                 # so one counted before this pass is in memory here or in the view below.
                 fired, holding = shared.latch.count(), shared.latch.holding()
-            view = self._view(tries=tries)
+            view = self._book_view(tries=tries)
             if holding:
                 raise Halt(shared.latch.said(view, StopState.FIRED, ""))
             if shared.latch.held() or view.stop.fired:
@@ -3483,8 +3494,14 @@ class OrderPath:
         if not same:
             raise Halt(f"the broker trades another account than {account!r}")
 
-    def _view(self, until: datetime | None = None, tries: Tries | None = None) -> View:
-        return _viewed(self._shared, tries or self._shared.patience.tries(self._report, until))
+    def _view(self, tries: Tries | None = None) -> View:
+        """A view for a caller that reads no book, such as a cancel, which waits on no blob."""
+        return _viewed(self._shared, tries or self._shared.patience.tries(self._report))
+
+    def _book_view(self, until: datetime | None = None, tries: Tries | None = None) -> View:
+        """A view for a caller that reads the book, tried again as `Tries.view` says."""
+        tries = tries or self._shared.patience.tries(self._report, until)
+        return _viewed(self._shared, tries, book=True)
 
     def _record(
         self, view: View, record: Record, until: datetime | None = None
@@ -3739,7 +3756,7 @@ def read_loss(
     # Whether the journal holds a sent order, once it is read.
     sent: bool | None = None
     try:
-        view = _viewed(shared, shared.patience.tries(report))
+        view = _viewed(shared, shared.patience.tries(report), book=True)
         sent = view.sent_at is not None
         # The strategies' book, which V values and the gate's check measures the loss on, so
         # the two agree. A contract suite's cash and holdings stay out of the day's loss.
@@ -3837,9 +3854,9 @@ def unhedged_legs(
     return found
 
 
-def _viewed(shared: Shared, tries: Tries) -> View:
+def _viewed(shared: Shared, tries: Tries, *, book: bool = False) -> View:
     try:
-        return tries(shared.journal.view)
+        return tries.view(shared.journal.view) if book else tries(shared.journal.view)
     except StoreError as error:
         raise shared.outage(f"the journal could not be read: {code_of(error)}") from None
 

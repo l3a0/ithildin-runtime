@@ -78,7 +78,17 @@ from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.dashboard import Board
 from ithildinruntime.runtime.ithildin.health import account_health, iso
 from ithildinruntime.runtime.ithildin.release_check import Unreachable
-from tests.support.journals import Memory, add, decision, planned, read, route
+from tests.support.journals import (
+    Memory,
+    add,
+    bring_in,
+    confirm,
+    decision,
+    fill,
+    planned,
+    read,
+    route,
+)
 from tests.test_ithildin_reads import (
     DECISION,
     DIGEST,
@@ -789,6 +799,17 @@ def test_the_halts_name_their_kind() -> None:
         f"ithildin halt explain --account {NAME} {STRATEGY_HALT}"
     )
     assert sorted(h["kind"] for h in halts.values()) == ["account halt", "strategy halt"]
+
+
+def test_an_outside_fill_the_owners_blob_does_not_confirm_is_an_open_halt() -> None:
+    store, journal = base()
+    add(journal, read())
+    seq = bring_in(journal, fill("x::1", "x-1", 1), account=NAME, stored=False)
+    (halt,) = shown(store)["halts"]["open"]
+    assert (halt["id"], halt["kind"]) == (str(seq), "outside fill")
+    assert halt["command"] == f"ithildin halt explain --account {NAME} {seq}"
+    confirm(journal, (seq - 2,), account=NAME)
+    assert shown(store)["halts"]["open"] == []
 
 
 def test_the_lease_shows_its_holder() -> None:

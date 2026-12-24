@@ -622,7 +622,7 @@ def test_a_strategy_with_one_order_has_no_pair() -> None:
     # Filled in part, which a leg of a pair would be alone at.
     leg = view.orders[planned[0].client_order_id]
     held = SimpleNamespace(
-        orders={leg.intent.client_order_id: replace(leg, filled=Decimal(2))}, fills={}
+        orders={leg.intent.client_order_id: replace(leg, filled=Decimal(2))}, order_fills=()
     )
     assert lone_legs(held, [(entry, planned[0])], DAYS[1]) == []  # type: ignore[arg-type]
 
@@ -633,7 +633,7 @@ def test_a_leg_the_journal_holds_no_entry_of_is_named_so() -> None:
     (entry,) = view.decisions.values()
     gld = view.orders[planned[0].client_order_id]
     held = SimpleNamespace(
-        orders={gld.intent.client_order_id: replace(gld, filled=Decimal(5))}, fills={}
+        orders={gld.intent.client_order_id: replace(gld, filled=Decimal(5))}, order_fills=()
     )
     ((scope, reason),) = lone_legs(held, [(entry, o) for o in planned], DAYS[1])  # type: ignore[arg-type]
     assert scope == planned[0].client_order_id
@@ -650,7 +650,7 @@ def test_two_decisions_of_one_strategy_are_no_pair() -> None:
         gld.intent.client_order_id: replace(gld, filled=Decimal(5)),
         uso.intent.client_order_id: uso,
     }
-    held = SimpleNamespace(orders=orders, fills={})
+    held = SimpleNamespace(orders=orders, order_fills=())
     found = lone_legs(held, [(entry, planned[0]), (later, planned[1])], DAYS[1])  # type: ignore[arg-type]
     assert found == []
 
@@ -661,7 +661,7 @@ def test_the_net_exposure_counts_the_pairs_fills_alone() -> None:
     view = world.view()
     (fill,) = view.fills.values()
     stranger = replace(fill, fill_id="other-1", broker_order_id="other-order")
-    held = SimpleNamespace(orders=view.orders, fills={**view.fills, "other-1": stranger})
+    held = SimpleNamespace(orders=view.orders, order_fills=(*view.order_fills, stranger))
     (entry,) = view.decisions.values()
     ((_, reason),) = lone_legs(held, [(entry, o) for o in planned], DAYS[1])  # type: ignore[arg-type]
     assert f"a net exposure of {5 * fill.price} at its fill prices" in reason
@@ -693,6 +693,6 @@ def test_a_pair_is_lone_only_where_its_legs_filled_different_shares(
         gld.intent.client_order_id: replace(gld, filled=first),
         uso.intent.client_order_id: replace(uso, filled=second),
     }
-    held = SimpleNamespace(orders=orders, fills=view.fills)
+    held = SimpleNamespace(orders=orders, order_fills=view.order_fills)
     found = lone_legs(held, [(entry, o) for o in planned], DAYS[1])  # type: ignore[arg-type]
     assert [scope for scope, _ in found] == ([planned[0].client_order_id] if lone else [])

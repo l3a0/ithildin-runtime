@@ -248,11 +248,11 @@ def unread_after_last_try(monkeypatch, made_by: int = TRIES) -> None:
         made["tries"] += 1
         return settle(self, *args, **kwargs)
 
-    def read(self, report):
+    def read(self, report, **asked):
         if made["tries"] == made_by and not made["failed"]:
             made["failed"] = True
             raise Halt("the journal could not be read")
-        return view(self, report)
+        return view(self, report, **asked)
 
     monkeypatch.setattr(OrderPath, "settle", counted)
     monkeypatch.setattr(Account, "view", read)
@@ -457,13 +457,13 @@ def test_a_read_that_fails_before_a_leg_was_tried_leaves_it_its_one_settle(monke
         made_sends["sends"] += 1
         return send(self, *args, **kwargs)
 
-    def read(self, report):
+    def read(self, report, **asked):
         # The second read after the second send is the stage's first read of its lookups.
         made_sends["reads"] += made_sends["sends"] == 2
         if made_sends["reads"] == 2 and not made_sends["failed"]:
             made_sends["failed"] = True
             raise Halt("the journal could not be read")
-        return view(self, report)
+        return view(self, report, **asked)
 
     monkeypatch.setattr(OrderPath, "send", counted)
     monkeypatch.setattr(Account, "view", read)
@@ -1778,10 +1778,10 @@ def claim_wait(tmp_path, at: datetime, views, start: datetime, polled: int) -> S
     given = list(views)
     real = made.account.view
 
-    def view(report):
+    def view(report, **asked):
         # Only the hold reads the journal once the wait has begun.
         if made.clock.elapsed == 0:
-            return real(report)
+            return real(report, **asked)
         found = given.pop(0) if len(given) > 1 else given[0]
         if isinstance(found, Halt):
             raise found

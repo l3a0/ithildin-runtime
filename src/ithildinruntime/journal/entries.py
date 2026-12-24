@@ -62,6 +62,7 @@ __all__ = [
     "RAW_LIMIT",
     "REASON_LIMIT",
     "ROW_OUTCOMES",
+    "SOURCES",
     "AbandonedEntry",
     "AckEntry",
     "BreakerReleaseEntry",
@@ -81,6 +82,7 @@ __all__ = [
     "LostEntry",
     "OpeningEntry",
     "PauseEntry",
+    "OutsideFillEntry",
     "OutsideRecordEntry",
     "ReadEntry",
     "Record",
@@ -132,6 +134,9 @@ ROW_OUTCOMES = ("settled", "refused", "open")
 # The dependencies of the order path that each have a breaker: the broker, and the store that holds
 # the lease and the journal. The order path reads its market data only through the store.
 BREAKERS = ("broker", "store")
+# Who a person says made the trade of the fills an `outside_fill` brings in. Only the broker's own
+# trade starts a close.
+SOURCES = ("broker", "other")
 # The kinds of a broker's own record that move the book's cash with no halt: the closed list.
 # A kind may join it in a later release and never leave it, since every old entry still reads.
 EXPLAINING = frozenset({RecordKind.FEE, RecordKind.INTEREST, RecordKind.DIVIDEND})
@@ -457,6 +462,41 @@ class UnmatchedFillEntry:
     fill: Fill
     read: int
     reason: str
+
+
+@dataclass(frozen=True)
+class OutsideFillEntry:
+    """A person confirmed fills the platform did not send, and one strategy's book takes them in.
+
+    #874 plans the command that writes it, and this release reads it first. It
+    moves the strategy's positions and cash by each fill, at the quantity and
+    price the broker gave, so the person supplies neither. That is why it is no
+    `core.Correction`, and why `PERSON_KINDS` leaves it out though a person
+    writes it.
+
+    - `entries` are the numbers of the `unmatched_fill` entries it brings in,
+      sorted.
+    - `strategy` is the strategy whose book takes them.
+    - `source` is one of `SOURCES`: `broker` for the broker's own trade, and
+      `other` for any other.
+    - `off` is the number of the `strategy_off` entry of the switch-off that
+      stands, because a trade at the broker leaves its strategy off until a
+      person switches it on.
+    - `record` is the SHA-256 of the owner's blob, at
+      `accounts/<account>/releases/<sha256>.json`. The entry counts only while
+      that blob names the same account, entries, strategy and source, which
+      `core.unconfirmed` reads.
+    - `reason` is the person's account of why, and `by` the ARN STS gave for
+      the login that ran the command.
+    """
+
+    entries: tuple[int, ...]
+    strategy: str
+    source: str
+    off: int
+    record: str
+    reason: str
+    by: str
 
 
 @dataclass(frozen=True)
@@ -882,6 +922,7 @@ Record = (
     | UnmatchedRecordEntry
     | UnmatchedFillEntry
     | UnmatchedOrderEntry
+    | OutsideFillEntry
     | StopFiredEntry
     | StopStoredEntry
     | StopClearedEntry
@@ -950,11 +991,13 @@ KINDS: Mapping[str, type] = MappingProxyType(
         "suite": SuiteEntry,
         "suite_end": SuiteEndEntry,
         "breaker_release": BreakerReleaseEntry,
+        "outside_fill": OutsideFillEntry,
     }
 )
-# The kinds only a person writes, through `runtime.ithildin`, and the one list of them. None moves
-# a book recover stored, so the fold keeps each in `View.persons`, which the send's check for
-# another writer lets through, and each carries `by`. `core.READERS` names the same kinds.
+# The kinds only a person writes that move no book recover stored, and the one list of them. The
+# fold keeps each in `View.persons`, which the send's check for another writer lets through, and
+# each carries `by`. `outside_fill` is a person's too, and it moves the book, so it is not here and
+# that check halts on it. `core.READERS` names these kinds and that one.
 PERSON_KINDS: tuple[type, ...] = (
     ClearEntry,
     StopClearedEntry,
@@ -1070,6 +1113,20 @@ def _past_bounds(record: Record) -> Iterator[str]:
         case UnmatchedFillEntry(fill):
             # It moves nothing, so it keeps what came, as a dispute does.
             yield from _fill_ids(fill)
+        case OutsideFillEntry():
+            if not record.entries:
+                yield "it brings in no fill"
+            elif record.entries[0] < 1 or list(record.entries) != sorted(set(record.entries)):
+                yield "the entries it brings in are not sorted numbers of entries, each named once"
+            if not is_name(record.strategy) or record.strategy == SUITE:
+                yield "it names no strategy whose book takes the fills"
+            if record.source not in SOURCES:
+                yield "its source is neither broker nor other"
+            if record.off < 1:
+                yield f"it names entry {record.off}, which no journal holds"
+            if not is_sha256(record.record):
+                yield "it names no SHA-256 of the owner's record"
+            yield from _person(record.reason, record.by)
         case UnmatchedOrderEntry(order):
             yield from _broker_ids(("the broker's order id", order.broker_order_id))
         case ReadEntry():

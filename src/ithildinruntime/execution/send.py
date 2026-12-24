@@ -434,6 +434,8 @@ class SendStage:
 
         # Step 7
         if names:
+            # A `decision` another writer's entry took the number of was recorded on a later view.
+            view = account.booked(view, report)
             self._lasting(path, ready.snapshot, view, plan.orders, report)
             self._asked(path, names, report)
 
@@ -492,7 +494,7 @@ class SendStage:
             keep=keeper(decision, self._deployment, self._run.run, self._run.stage, at),
             report=report,
         )
-        view = account.view(report)
+        view = account.view(report, book=True)
         try:
             _synced(view, recovered, seq, capture.ref, made)
         except _Differs as differs:
@@ -1347,17 +1349,22 @@ class SendStage:
 
         The lookups can age a quote past its maximum, so a quote that would not
         last ends the plan through `_failed`, which keeps each pair whole, and
-        holds the account where `_lasting`'s rule holds it.
+        holds the account where `_lasting`'s rule holds it. A book that
+        cannot be read ends the plan the same way, and writes no hold.
         """
         rest = orders[place + 1 :]
         if not rest:
             return
         said: list[str] = []
-        view = self._read(said, report)
+        view = self._read(said, report, book=True)
         if view is None:
             why = Halt(". ".join(said))
             self._failed(path, orders, place + 1, why, sent, report, pair, unsent=True)
-        aged = self._aged(snapshot, view, rest)
+        try:
+            aged = self._aged(snapshot, view, rest)
+        except Halt as halt:
+            # A book that cannot be read ends the plan as a quote does, since a leg is out.
+            self._failed(path, orders, place + 1, halt, sent, report, pair, unsent=True)
         if aged is None:
             return
         why, holds = aged
@@ -1622,10 +1629,15 @@ class SendStage:
         read = self._read(said, report)
         return (read, True, []) if read is not None else (view, False, tried)
 
-    def _read(self, said: list[str], report: Callable[[], None]) -> View | None:
-        """A view of the journal, or `None` with the reason it could not be read added to `said`."""
+    def _read(
+        self, said: list[str], report: Callable[[], None], *, book: bool = False
+    ) -> View | None:
+        """A view of the journal, or `None` with the reason it could not be read added to `said`.
+
+        `book` waits for an owner's blob too, as `Account.view` says.
+        """
         try:
-            return self._account.view(report)
+            return self._account.view(report, book=book)
         except Halt as halt:
             said.append(halt.reason)
             return None
@@ -2425,7 +2437,8 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
     unmatched entry or a dispute, and recover's book halts while either stands,
     and the send reads the kill switch and each strategy's off switch before
     each order. So a strategy switched off in this window leaves the other
-    strategies sending.
+    strategies sending. A person's `outside_fill` is none of those kinds, because
+    it moves the book, so one that lands here halts, and the account holds.
     """
     latch, persons, ended = view.stop.entries, view.persons, set(view.suite_ends.values())
     released = view.breaker_releases

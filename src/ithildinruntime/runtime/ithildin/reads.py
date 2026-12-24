@@ -25,8 +25,9 @@ incident, when the store itself may be failing. Five rules follow.
    fails there.
 4. **Each control is read the way execution reads it.** The kill switch goes
    through `core.read_kill_switch`, the loss stop through `journal.read_stop`,
-   the halts folders and unmatched entries through `core.open_firings`, and a
-   strategy's off switch with a `get`, as `execution.controls` reads it.
+   the halts folders, unmatched entries and `outside_fill` entries through
+   `core.open_firings`, and a strategy's off switch with a `get`, as
+   `execution.controls` reads it.
 5. **Every line names its account where several may print.** `status`, and
    `halt explain` with no id, read every account the table names unless
    `--account` names one, so each line starts with the account's name. An
@@ -101,12 +102,14 @@ from ithildinruntime.core import (
     sha256_of,
     starts_prefix,
     strategy_halts_prefix,
+    unconfirmed,
     wait_halt_key,
 )
 from ithildinruntime.journal import (
     DOUBTFUL,
     ClearEntry,
     Journal,
+    OutsideFill,
     StopClearedEntry,
     StrategyOffEntry,
     SwitchPullEntry,
@@ -325,7 +328,8 @@ def halt_explain(
         raise Refused(
             f"{halt!r} is no halt's id: a decision's result key, such as "
             f"{account.deployment}/2026-12-01/20261201T194000Z/data, an account halt's name, "
-            "<strategy>/<name> for a strategy halt, or an unmatched entry's number"
+            "<strategy>/<name> for a strategy halt, or the number of an unmatched entry or an "
+            "outside_fill"
         )
     elif halt.isdigit():
         _entry(read, account, view, int(halt), now)
@@ -570,7 +574,7 @@ def _firings(
     if view is None:
         read.say(
             "open halts: the journal could not be read, so no clear is counted and every halt "
-            "stored is listed as standing. Each unmatched entry is unknown"
+            "stored is listed as standing. Each unmatched entry and each outside_fill is unknown"
         )
     found, missed = _open_firings(read, account, view)
     if not found:
@@ -605,14 +609,13 @@ def _open_firings(
             return []
         return found
 
-    if view is None:
-        clears, unmatched = None, {}
-    else:
-        clears = view.clears
-        unmatched = {u.seq: view.clears_after(u.seq) for u in view.unmatched}
+    clears = None if view is None else view.clears
+    unmatched = {} if view is None else view.unmatched_clears
+    confirmations = {} if view is None else view.confirmations
     # `keys` says each folder it cannot list, and the release test words each read it cannot
     # make, so the list raises on neither.
-    return open_firings(keys, read.find, account.name, clears, unmatched), missed
+    found = open_firings(keys, read.find, account.name, clears, unmatched, confirmations)
+    return found, missed
 
 
 def _firing_facts(
@@ -624,6 +627,8 @@ def _firing_facts(
     """
     if firing.key is None:
         seq = int(str(firing.firing))
+        if firing.confirms and view is not None:
+            return _confirms(view.outside_fills[seq]), _entry_built(read, account, seq)
         held = next((u for u in (view.unmatched if view else ()) if u.seq == seq), None)
         reason = f"an unmatched {held.kind} {held.name}: {held.reason}" if held else "unmatched"
         return reason, _entry_built(read, account, seq)
@@ -668,8 +673,12 @@ def _clears_that_released_nothing(read: _Reader, account: Account, view: View | 
             continue
         number = int(entry.firing) if entry.firing.isdigit() else None
         clears = view.clears if number is None else view.clears_after(number)
-        now = ReleaseTest(read.find, account.name, clears).why_held(entry.firing)
-        since = "it still holds" if now is not None else "a later clear released it"
+        if number in view.brought_in:
+            since = f"the outside_fill at entry {view.brought_in[number]} stands in its place"
+        elif ReleaseTest(read.find, account.name, clears).why_held(entry.firing) is not None:
+            since = "it still holds"
+        else:
+            since = "a later clear released it"
         verb = "could not be checked" if "could not be read" in why else "released nothing"
         read.say(
             f"clear at entry {seq} of {entry.firing}, by {_who(entry.by)}, {verb}: {why}. "
@@ -1281,7 +1290,8 @@ def _book(read: _Reader, view: View | None) -> None:
     try:
         book = view.account_book
     except Halt as halt:
-        # An unmatched entry or a fill in dispute, which the lines above list as a halt, so the
+        # An unmatched entry, a fill in dispute or an `outside_fill` the owner's blob does not
+        # confirm, which the lines above list as a halt, so the
         # exit code stays what the reads made it.
         read.say(
             f"book: cannot be built from the journal: {halt.reason}. Confirm each position and "
@@ -1329,9 +1339,14 @@ def _entry(read: _Reader, account: Account, view: View | None, seq: int, now: da
         return
     unmatched = next((u for u in view.unmatched if u.seq == seq), None)
     dispute = next((d for d in view.disputes if d.seq == seq), None)
+    outside = view.outside_fills.get(seq)
+    if outside is not None:
+        _outside(read, account, outside, now)
+        return
     if unmatched is None and dispute is None:
         raise Refused(
-            f"entry {seq} is no unmatched entry or fill in dispute in {account.name}'s journal. "
+            f"entry {seq} is no unmatched entry, fill in dispute or outside_fill in "
+            f"{account.name}'s journal. "
             f"`ithildin halt explain --account {account.name}` lists each halt that stands"
         )
     read.say(f"entry {seq}: journaled {_entry_time(read, account, seq, now)}")
@@ -1343,7 +1358,44 @@ def _entry(read: _Reader, account: Account, view: View | None, seq: int, now: da
         held = dispute.fill
     for name, value in json.loads(encode(held)).items():
         read.say(f"field {name}: {_plain(value)}")
+    if (entry := view.brought_in.get(seq)) is not None:
+        why = unconfirmed(read.find, account.name, view.confirmations[entry])
+        read.say(
+            f"released: yes, by the outside_fill at entry {entry}, which brought it into "
+            f"{view.outside_fills[entry].entry.strategy}'s book"
+            if why is None
+            else f"released: no, the outside_fill at entry {entry} brings it into the book, and "
+            f"holds the account because {why}"
+        )
+        return
     _released(read, account, view, str(seq))
+
+
+def _outside(read: _Reader, account: Account, outside: OutsideFill, now: datetime) -> None:
+    """Say what an `outside_fill` brought into which book, and whether the owner's blob confirms it.
+
+    Each fill's own fields are shown by `halt explain` with its unmatched entry's
+    number, which this names.
+    """
+    entry = outside.entry
+    read.say(f"entry {outside.seq}: journaled {_entry_time(read, account, outside.seq, now)}")
+    read.say(f"{_confirms(outside)}, by {_who(entry.by)}: {entry.reason}")
+    read.say(f"its strategy was switched off by the strategy_off at entry {entry.off}")
+    why = unconfirmed(read.find, account.name, outside.confirmation)
+    read.say(
+        "confirmed: yes, the owner's blob names what the entry does"
+        if why is None
+        else f"confirmed: no, it holds the account because {why}. No clear ends that"
+    )
+
+
+def _confirms(outside: OutsideFill) -> str:
+    entry = outside.entry
+    numbers = ", ".join(map(str, entry.entries))
+    what = "the broker's own trade" if entry.source == "broker" else "a trade not the broker's own"
+    return (
+        f"an outside_fill that brings the fills at {numbers} into {entry.strategy}'s book as {what}"
+    )
 
 
 def _halt_record(read: _Reader, halt: Mapping[str, object]) -> None:

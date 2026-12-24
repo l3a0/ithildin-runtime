@@ -8,21 +8,25 @@ comes from the journal alone` says how this module reads it. In short:
 - The entries are folded with the journal's own fold, and a position's legs
   are read from the book each view gives, as the gate reads them. So an entry
   the fold refuses halts this read with the fold's reason, and so does what
-  halts the book: a journal with no entry, a fill in dispute and an entry
-  kept as unmatched that the release test has not released. While a strategy
+  halts the book: a journal with no entry, a fill in dispute, an entry kept
+  as unmatched that the release test has not released and an `outside_fill`
+  the owner's blob does not confirm. While a strategy
   with a position open holds no share, an order of it that has not ended, in a
   state outside `NOT_SENT` and `WORKING`, halts it too.
 - A strategy is flat when it holds no share and has no order working or in
   doubt. A position opens at the `sending` entry of an order of a flat
-  strategy, and closes at the first entry after which the strategy is flat.
+  strategy, or at the `outside_fill` that brings a fill into one, and closes
+  at the first entry after which the strategy is flat.
 - Every order whose `sending` falls inside a position counts, with the worst
   loss its verdict journaled, whatever came after its sending. Initial risk is
   the largest of those figures, and missing where any one is not finite and
-  positive.
+  positive. It is missing too where an `outside_fill` opened the position,
+  because no verdict judged what it took on.
 - A contract-suite run's orders belong to no strategy, so none opens or
   counts in a position.
-- A position's result before cost is the cash its counted orders' fills moved,
-  each fill's shares at its price, a sale adding. Fees are left out, since the
+- A position's result before cost is the cash its counted orders' fills and
+  the fills an `outside_fill` brought into it moved, each fill's shares at its
+  price, a sale adding. Fees are left out, since the
   journal carries no fee on a fill, and the daily report reads the result over
   initial risk as its R multiple.
 """
@@ -38,7 +42,7 @@ from ithildinruntime.core import SUITE, Halt, JournalEntry, exact_product, exact
 
 from .book import View, after
 from .chain import Journal
-from .entries import SendingEntry, VerdictEntry, record_of
+from .entries import OutsideFillEntry, SendingEntry, VerdictEntry, record_of
 from .orders import NOT_SENT, OPEN
 
 __all__ = ["WORKING", "Counted", "Position", "positions", "result_before_cost"]
@@ -61,10 +65,11 @@ class Counted(NamedTuple):
 class Position:
     """One strategy's position in one account, from flat to flat.
 
-    - `opened` is the number of the `sending` entry that took the strategy off
-      flat, and `closed` that of the entry after which it was flat again, or
-      `None` while it is still open.
+    - `opened` is the number of the `sending` or `outside_fill` entry that took
+      the strategy off flat, and `closed` that of the entry after which it was
+      flat again, or `None` while it is still open.
     - `counted` holds each order sent inside it, in the order they were sent.
+      It can be empty where an `outside_fill` opened the position.
     """
 
     account: str
@@ -74,8 +79,19 @@ class Position:
     counted: tuple[Counted, ...]
 
     @property
+    def opened_outside(self) -> bool:
+        """Whether an `outside_fill` took the strategy off flat, rather than its first order."""
+        return not self.counted or self.counted[0].sent != self.opened
+
+    @property
     def initial_risk(self) -> Decimal | None:
-        """The largest worst loss counted, or `None` where any one is not finite and positive."""
+        """The largest worst loss counted, or `None` where any one is not finite and positive.
+
+        It is `None` too where an `outside_fill` opened the position, whatever
+        orders followed, because no verdict judged that fill's worst loss.
+        """
+        if self.opened_outside:
+            return None
         figures = [one.worst_loss for one in self.counted]
         if any(not figure.is_finite() or figure <= 0 for figure in figures):
             return None
@@ -94,16 +110,21 @@ def positions(
     It reads the journal's entries, checked as `Journal.read` checks them, and
     the release test's answers the newest view holds. It halts where the fold
     halts and where the book of the newest view halts, which an empty journal,
-    a fill in dispute and an unmatched entry the test has not released do,
+    a fill in dispute, an unmatched entry the test has not released and an
+    `outside_fill` the owner's blob does not confirm do,
     since a position read past them could close where the record does not say
     it did. While a strategy with a position open holds no share, an order of
     it that has not ended, in a state outside `NOT_SENT` and `WORKING`, halts
     it too.
     """
     # The reading through no entry, which every reading of this journal folds from, with the
-    # release test's answers the newest view holds, so an unmatched entry a person released
-    # stops halting each view after it.
-    view = journal.view(through=0).releasing(journal.view().releases)
+    # answers the newest view holds, so an unmatched entry a person released stops halting each
+    # view after it. A fill an `outside_fill` brings in later stops halting the views between the
+    # two as well. That entry's own answer still halts each view from it on, and the last book
+    # below reads without this, so a read that ends between the two halts there.
+    newest = journal.view()
+    between = dict.fromkeys(newest.brought_in)
+    view = journal.view(through=0).releasing({**newest.releases, **between})
     figures: dict[str, Decimal] = {}
     held: dict[str, Position] = {}
     found: list[Position] = []
@@ -127,6 +148,9 @@ def positions(
                 held[strategy] = Position(
                     was.account, strategy, was.opened, None, (*was.counted, one)
                 )
+        elif isinstance(record, OutsideFillEntry) and record.strategy not in held:
+            # It opens a position even where its own fills net to flat, so their result is counted.
+            held[record.strategy] = Position(view.account, record.strategy, entry.seq, None, ())
         for strategy, position in list(held.items()):
             if _flat(view, strategy, entry.seq):
                 del held[strategy]
@@ -135,18 +159,21 @@ def positions(
                         position.account, strategy, position.opened, entry.seq, position.counted
                     )
                 )
-    # The newest view's book halts on each dispute and each unmatched entry the release test did
-    # not release that the read passed, and on a journal that holds no entry.
-    view.book  # noqa: B018
+    # The newest view's book halts on each dispute, each unmatched entry the release test did not
+    # release and each confirmation it could not read that the read passed, and on a journal that
+    # holds no entry.
+    view.releasing(newest.releases).book  # noqa: B018
     found.extend(held.values())
     return tuple(sorted(found, key=lambda position: position.opened))
 
 
 def result_before_cost(view: View, position: Position) -> Decimal:
-    """The cash the fills of a position's counted orders moved, a sale adding and fees left out.
+    """The cash a position's fills moved, a sale adding and fees left out.
 
-    `view` is a view of the journal through the position's close or later, so it
-    holds every fill of those orders. An order with no broker's id has no fill.
+    They are the fills of its counted orders, and those each `outside_fill` of
+    its strategy brought in from its opening to its close. `view` is a view of
+    the journal through the position's close or later, so it holds every one.
+    An order with no broker's id has no fill.
     """
     names = {one.client_order_id for one in position.counted}
     ids = {
@@ -154,11 +181,12 @@ def result_before_cost(view: View, position: Position) -> Decimal:
         for name, order in view.orders.items()
         if name in names and order.broker_order_id is not None
     }
-    moves = [
-        exact_product("a fill's cash", -fill.qty, fill.price)
-        for fill in view.fills.values()
-        if fill.broker_order_id in ids
-    ]
+    last = view.through.seq if position.closed is None else position.closed
+    fills = [fill for fill in view.order_fills if fill.broker_order_id in ids]
+    for seq, one in view.outside_fills.items():
+        if one.entry.strategy == position.strategy and position.opened <= seq <= last:
+            fills += one.fills
+    moves = [exact_product("a fill's cash", -fill.qty, fill.price) for fill in fills]
     return exact_total("the result before cost", (Decimal(0), *moves))
 
 

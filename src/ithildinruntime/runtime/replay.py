@@ -24,10 +24,11 @@ in a folder of its own. It works in this order.
 3. **The account's own blobs.** The owner's caps blob, read from shadow's
    bucket and checked against the SHA-256 each of the decision's `verdict`
    entries names, so a blob rewritten since leaves the decision not compared.
-   Each release blob a `clear` in the journal copy names, by its key, which
-   names its SHA-256, checked against it. A release blob that is not stored is
-   skipped, since it releases nothing on shadow either, and one that cannot be
-   read leaves the decision not compared. An off switch for each strategy the `decision` entry
+   Each release blob a `clear` in the journal copy names, and each confirmation
+   an `outside_fill` names, by its key, which names its SHA-256, checked against
+   it. One that is not stored is skipped, since it releases or confirms nothing
+   on shadow either, and one that cannot be read leaves the decision not
+   compared. An off switch for each strategy the `decision` entry
    names as off. A free account lease, with no holder and no takeover owed, so
    an order after shadow's first send meets a lease it can take, where an
    absent one would halt it.
@@ -256,7 +257,8 @@ class Replayer:
             try:
                 data = self._source.get(key)
             except BlobMissing:
-                # A clear naming a release blob that is not stored releases nothing on shadow too.
+                # A clear or an `outside_fill` naming a blob that is not stored counts for nothing
+                # on shadow too.
                 continue
             except StoreError as error:
                 raise ReplayUnreadable(f"{key} could not be read: {type(error).__name__}") from None
