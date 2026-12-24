@@ -1,0 +1,418 @@
+"""`ithildin fill confirm`: the owner brings a fill the platform did not send into a book.
+
+The broker can trade in the account on its own. The journal then keeps the fill
+as unmatched, which holds the account, and a `clear` of it moves nothing, so
+recover halts at every later decision. This command writes the `outside_fill`
+entry that moves one strategy's book by the fill, as the broker gave it.
+docs/what-a-person-runs.md's `### The commands` says when to run it.
+
+1. It reads the journal first. Where every fill is in a book already, it writes
+   nothing and names the entry that brought each in.
+2. It refuses, before it writes anything, each fill the book cannot take.
+   `journal.taken_in` holds the fold's own refusals, and `_refuse` adds the
+   ones no fold can make: a second entry that carries the same fill id with
+   other content, an instrument the strategy does not trade, and one that
+   another strategy or a contract-suite run holds.
+3. It then switches the strategy off, stores the owner's record and journals
+   the entry, in that order. So a crash between two of them leaves a strategy
+   that is off, and a rerun finds what stands and does the rest. The record
+   goes before the entry, because an entry whose record is not stored halts the
+   book. Only the owner's role can store it.
+4. It ends by naming what still stops the account, in the order to clear it,
+   with the command for each.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+
+from ithildinruntime.core import (
+    BOOK_DIFFERS,
+    LOSS_UNREAD,
+    NO_CLEAR,
+    STRATEGIES,
+    SUITE,
+    Account,
+    Confirmation,
+    Conflict,
+    Fill,
+    Halt,
+    KeyExists,
+    StoreError,
+    clear_step,
+    kill_switch_key,
+    load_strategies,
+    off_switch_key,
+    pull_name,
+    release_key,
+    sha256_of,
+    unconfirmed,
+)
+from ithildinruntime.journal import (
+    NumberTaken,
+    OutsideFill,
+    OutsideFillEntry,
+    StrategyOffEntry,
+    StrategyOnEntry,
+    View,
+    taken_in,
+)
+
+from .clears import Say, Tools, _bounds, _caller, _open, _store_said, _view, _who, confirm_step
+from .release_check import Refused, Unreachable, check
+from .switches import _named, _read, _stored, strategy_off
+
+__all__ = ["fill_confirm"]
+
+# How many views the entry is tried on, since another writer can take each number.
+_VIEWS = 8
+# How many switch-offs of its own one run writes, since another run's can replace each.
+_OFFS = 2
+_STEPS = (
+    "docs/what-a-person-runs.md's `#### When an order or fill the platform did not send pulls the "
+    "switch`"
+)
+
+
+class _Kept(Exception):
+    """Why this run brings no fill in, before what it wrote so far is said."""
+
+
+def fill_confirm(
+    tools: Tools,
+    account: Account,
+    entries: tuple[int, ...],
+    strategy: str,
+    source: str,
+    reason: str,
+    say: Say,
+) -> None:
+    """Bring the unmatched fills at `entries` into `strategy`'s book, as the owner confirms them.
+
+    `entries` is sorted and names each once. `source` is `broker` for the
+    broker's own trade and `other` for any other.
+    """
+    _named(account, strategy, stopping=False)
+    by = _caller(tools)
+    journal = tools.journal(account)
+    data = _record(account, entries, strategy, source)
+    sha = sha256_of(data)
+    checked, stored, offs, own = False, False, 0, None
+    for _ in range(_VIEWS):
+        view = _view(journal)
+        # What a refusal on this pass leaves behind.
+        wrote = (
+            f"This run switched {strategy} off, which stays, and moved no book"
+            if offs
+            else "This run wrote nothing"
+        )
+        try:
+            if held := _held(view, entries, strategy, source, say):
+                _left(tools, account, held, say)
+                return
+            _refuse(view, entries, strategy)
+        except _Kept as error:
+            raise Refused(f"{error}. {wrote}") from None
+        off = own if own is not None else _standing_off(tools, account, strategy, view)
+        if not checked:
+            # A stand-in for the switch-off's number, which no step before this one can know.
+            _bounds(OutsideFillEntry(entries, strategy, source, off or 1, sha, reason, by))
+            why = unconfirmed(
+                lambda _: data, account.name, Confirmation(sha, entries, strategy, source)
+            )
+            if why is not None:
+                raise Refused(
+                    f"no reader would take the record this run would store: {why}. Name fewer "
+                    f"entries. {wrote}"
+                )
+            check(tools.store, account, ["outside_fill"], tools.github, tools.now())
+            checked = True
+        if off is None:
+            if offs == _OFFS:
+                raise Unreachable(
+                    f"another run replaced each of the {_OFFS} switch-offs of {strategy} this run "
+                    f"wrote before it read them back. {wrote}. Run the command again"
+                )
+            offs += 1
+            own = strategy_off(tools, account, strategy, reason, say)
+            continue
+        if not stored:
+            _store(tools, account, sha, data, say)
+            stored = True
+        entry = OutsideFillEntry(entries, strategy, source, off, sha, reason, by)
+        try:
+            ack, _ = journal.record(view, entry, tools.now())
+        except (NumberTaken, Conflict):
+            # S3's 409 means nothing landed, as another writer's number does.
+            continue
+        except Halt as halt:
+            raise Refused(
+                f"the journal refuses the confirmation: {halt.reason}. No fill entered a book"
+            ) from None
+        except StoreError as error:
+            raise _store_said(
+                error,
+                f"the confirmation may not have been journaled, after its record {sha} was stored",
+                f"the confirmation was not journaled, after its record {sha} was stored",
+            ) from None
+        say(
+            f"entry {ack.seq} brings the {_fills(entries)} into {strategy}'s book as "
+            f"{_whose(source)}, by {_who(by)}"
+        )
+        _left(tools, account, (ack.seq,), say)
+        return
+    raise Unreachable(f"other writers took the confirmation's number {_VIEWS} times in a row")
+
+
+def _record(account: Account, entries: tuple[int, ...], strategy: str, source: str) -> bytes:
+    """The owner's record, which `core.unconfirmed` reads: the entry's own values, as JSON."""
+    said = {
+        "account": account.name,
+        "entries": list(entries),
+        "strategy": strategy,
+        "source": source,
+    }
+    return json.dumps(said, sort_keys=True, separators=(",", ":")).encode()
+
+
+def _fills(entries: tuple[int, ...]) -> str:
+    noun = "fill at entry" if len(entries) == 1 else "fills at entries"
+    return f"{noun} {', '.join(map(str, entries))}"
+
+
+def _whose(source: str) -> str:
+    return "the broker's own trade" if source == "broker" else "a trade not the broker's own"
+
+
+def _held(
+    view: View, entries: tuple[int, ...], strategy: str, source: str, say: Say
+) -> tuple[int, ...]:
+    """The `outside_fill` entries that brought in every fill of `entries`, or none where none is in.
+
+    It refuses a list that mixes fills already in with new ones, and one whose
+    fills are in under another strategy or source, since no command moves them.
+    """
+    brought = view.brought_in
+    inside = tuple(n for n in entries if n in brought)
+    if not inside:
+        return ()
+    if len(inside) < len(entries):
+        raise _Kept(
+            f"the {_fills(inside)} already entered a book, by "
+            f"{', '.join(f'entry {n}' for n in sorted({brought[n] for n in inside}))}. Name only "
+            "the ones that have not"
+        )
+    found = tuple(sorted({brought[n] for n in entries}))
+    for seq in found:
+        entry = view.outside_fills[seq].entry
+        say(
+            f"nothing to do: entry {seq} brought the {_fills(entry.entries)} into "
+            f"{entry.strategy}'s book as {_whose(entry.source)}, by {_who(entry.by)}"
+        )
+    other = [
+        n
+        for n in found
+        if (one := view.outside_fills[n].entry).strategy != strategy or one.source != source
+    ]
+    if other:
+        raise _Kept(
+            f"this run asked for {strategy} and the source {source}, which "
+            f"{', '.join(f'entry {n}' for n in other)} does not say. A confirmed fill cannot be "
+            "moved, and deleting its record halts the account"
+        )
+    return found
+
+
+def _refuse(view: View, entries: tuple[int, ...], strategy: str) -> None:
+    """Refuse a fill the strategy's book cannot take, naming its entry and why."""
+    try:
+        _, _, fills = taken_in(view, strategy, entries, "this confirmation")
+        trades = load_strategies(STRATEGIES, [strategy])[0].instruments
+    except Halt as halt:
+        raise _Kept(halt.reason) from None
+    kept = [one for one in view.unmatched if one.kind == "fill"]
+    for number, fill in zip(entries, fills, strict=True):
+        if twin := [one.seq for one in kept if one.name == fill.fill_id and one.seq != number]:
+            raise _Kept(
+                f"entry {number} and entry {twin[0]} carry one fill id with different content, so "
+                "which one the broker made is not known"
+            )
+        if fill.instrument not in trades:
+            raise _Kept(
+                f"entry {number} is a fill in {fill.instrument}, which {strategy} does not trade. "
+                f"It trades {', '.join(trades)}"
+            )
+        if others := [name for name in view.holders(fill.instrument) if name != strategy]:
+            named = ["a contract-suite run" if name == SUITE else name for name in others]
+            raise _Kept(
+                f"entry {number} is a fill in {fill.instrument}, which {', '.join(named)} holds, "
+                f"so {strategy}'s book may not be the one it belongs to"
+            )
+
+
+def _standing_off(tools: Tools, account: Account, strategy: str, view: View) -> int | None:
+    """The `strategy_off` entry of the version of `off.json` that stands, or `None`.
+
+    `None` where none stands, where no entry names it, such as after a run that
+    died before it journaled, and where a `strategy_on` names it, whose delete
+    is still to land.
+    """
+    stands = _stored(tools.store, off_switch_key(account.name, strategy))
+    if stands is None:
+        return None
+    version = (strategy, stands.etag, stands.stored_at)
+    found = None
+    for seq, entry in view.persons.items():
+        if (
+            isinstance(entry, StrategyOffEntry | StrategyOnEntry)
+            and (entry.strategy, entry.off, entry.stored_at) == version
+        ):
+            found = seq if isinstance(entry, StrategyOffEntry) else None
+    return found
+
+
+def _store(tools: Tools, account: Account, sha: str, data: bytes, say: Say) -> None:
+    """Store the owner's record, or find the same one there, since its key is its SHA-256."""
+    key = release_key(account.name, sha)
+    try:
+        tools.store.create(key, data, sha)
+    except KeyExists:
+        return
+    except StoreError as error:
+        after = "The strategy stays off, and the confirmation was not journaled"
+        raise _store_said(
+            error,
+            f"the owner's record {key} may not have been stored. {after}",
+            f"the owner's record {key} was not stored. {after}",
+        ) from None
+    say(f"stored the owner's record {key}")
+
+
+def _left(tools: Tools, account: Account, found: tuple[int, ...], say: Say) -> None:
+    """Say whether each entry of `found` counts, and what still stops the account, in order."""
+    try:
+        view = _view(tools.journal(account))
+        mine = [view.outside_fills[seq] for seq in found]
+        for one in mine:
+            _switch_off(tools, account, view, one, say)
+        steps = [*_holds(tools, account, view, mine), *_pulls(tools, account, view, mine)]
+    except (Refused, Unreachable, StoreError) as error:
+        said = (
+            _store_said(error, "the store did not answer")
+            if isinstance(error, StoreError)
+            else error
+        )
+        raise type(said)(
+            f"{', '.join(f'entry {n}' for n in found)} is journaled, but what still stops the "
+            f"account could not be read: {said}. Run the same command again, which writes nothing "
+            "more and lists it"
+        ) from None
+    status = f"`ithildin status --account {account.name}`"
+    if steps:
+        say(
+            f"what still stops {account.name}, to clear in this order. Read why each stands with "
+            f"`ithildin halt explain --account {account.name}` first, and clear the kill switch "
+            f"only as {_STEPS} says"
+        )
+        for place, step in enumerate(steps, 1):
+            say(f"{place}. {step}")
+    else:
+        say(f"no hold and no entry of the kill switch still stops {account.name}")
+    say(
+        f"run {status} for anything else that stops the account, such as the loss stop, and again "
+        "after the next decision, which compares the book with the broker"
+    )
+
+
+def _switch_off(tools: Tools, account: Account, view: View, one: OutsideFill, say: Say) -> None:
+    """Say whether the switch-off the entry names is still the one that stands."""
+    strategy = one.entry.strategy
+    named = view.persons[one.entry.off]
+    assert isinstance(named, StrategyOffEntry)
+    stands = _stored(tools.store, off_switch_key(account.name, strategy))
+    if stands is None:
+        say(f"{strategy} is not off: the switch-off entry {one.seq} names no longer stands")
+        return
+    if (stands.etag, stands.stored_at) == (named.off, named.stored_at):
+        say(
+            f"{strategy} is off, by entry {one.entry.off}, until `ithildin strategy on --account "
+            f"{account.name} --strategy {strategy} --reason <why>`"
+        )
+        return
+    # #152's close of what the broker left reads the standing version, so it would not start.
+    declined = (
+        ". A close of what the broker left reads that as declined, so none starts from this entry"
+        if one.entry.source == "broker"
+        else ""
+    )
+    say(
+        f"{strategy} is off by another switch-off than the one entry {one.seq} names, entry "
+        f"{one.entry.off}{declined}"
+    )
+
+
+def _orders(mine: list[OutsideFill]) -> set[str]:
+    """The broker's id of each order whose fills `mine` brought in, which names their trade."""
+    return {fill.broker_order_id for one in mine for fill in one.fills}
+
+
+def _holds(tools: Tools, account: Account, view: View, mine: list[OutsideFill]) -> Iterator[str]:
+    """Each hold that stands, in the order to clear it, with its command.
+
+    First an entry of `mine` its record does not confirm, then each unmatched
+    order of the same trade, then each hold of a book that differs or of a loss
+    no stage could read, then the rest.
+    """
+    clear = f"ithildin halt clear --account {account.name}"
+    ours = {str(one.seq) for one in mine}
+    orders = _orders(mine)
+    kept = {str(one.seq): one for one in view.unmatched}
+    ranked: list[tuple[int, str]] = []
+    for firing in _open(tools, account, view):
+        name = firing.firing
+        if firing.confirms:
+            rank = 0 if name in ours else 3
+            ranked.append((rank, f"entry {name}, because {firing.why}. No clear ends that"))
+        elif name is None:
+            ranked.append((3, f"{firing.key}, a blob no clear can name, which the owner reads"))
+        elif (one := kept.get(name)) is None:
+            cause = name.split("-")[1] if "/" not in name else ""
+            rank = 2 if cause in (BOOK_DIFFERS, LOSS_UNREAD) else 3
+            ranked.append((rank, f"the halt {name}: `{clear} {name} --reason <why>`"))
+        elif one.kind == "fill":
+            assert isinstance(one.held, Fill)
+            same = " of the same trade" if one.held.broker_order_id in orders else ""
+            ranked.append(
+                (
+                    1 if same else 3,
+                    f"the unmatched fill at entry {name}{same}, which this command confirms: "
+                    f"{confirm_step(account.name, name)}",
+                )
+            )
+        else:
+            same = " of the same trade" if one.kind == "order" and one.name in orders else ""
+            ranked.append(
+                (
+                    1 if same else 3,
+                    f"the unmatched {one.kind} at entry {name}{same}: "
+                    f"`{clear} {name} --reason <why>`",
+                )
+            )
+    # `sorted` keeps the store's order within a rank, which is the order the halts were stored.
+    yield from (step for _, step in sorted(ranked, key=lambda pair: pair[0]))
+
+
+def _pulls(tools: Tools, account: Account, view: View, mine: list[OutsideFill]) -> Iterator[str]:
+    """Each entry of the kill switch, the ones this trade pulled first, with its command."""
+    found = _read(tools.store, kill_switch_key(account.name), account)
+    if found is None:
+        return
+    if found.entries is None:
+        yield f"the kill switch, whose entries cannot be read ({found.why}). {NO_CLEAR}"
+        return
+    orders = _orders(mine)
+    ours = {pull_name(n) for one in mine for n in one.entry.entries}
+    ours |= {pull_name(n.seq) for n in view.unmatched if n.kind == "order" and n.name in orders}
+    for name in sorted(found.entries, key=lambda n: (n not in ours, n)):
+        yield f"the kill switch's entry {name}: {clear_step(account.name, name)}"

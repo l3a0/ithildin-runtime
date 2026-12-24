@@ -662,6 +662,14 @@ def _caller(tools: Tools) -> str:
         raise Unreachable(str(error) or type(error).__name__) from None
 
 
+def confirm_step(account: str, number: str) -> str:
+    """The command that brings the unmatched fill at entry `number` into a book."""
+    return (
+        f"`ithildin fill confirm --account {account} --entries {number} --strategy <strategy> "
+        "--source <broker or other> --reason <why>`"
+    )
+
+
 def _bounds(record: Record) -> None:
     if past := past_bounds(record):
         raise Refused(f"the entry would be past a bound of its kind: {'; '.join(past)}")

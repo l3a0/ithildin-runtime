@@ -59,6 +59,7 @@ __all__ = [
     "body_bytes",
     "is_nonce",
     "is_switch_name",
+    "pull_name",
     "pull_part",
     "pull_step",
     "NO_CLEAR",
@@ -168,6 +169,11 @@ def is_switch_name(value: object) -> bool:
     The first is a letter or a digit.
     """
     return isinstance(value, str) and _SWITCH_NAME.fullmatch(value) is not None
+
+
+def pull_name(seq: int) -> str:
+    """The switch's entry that a pull for the unmatched order or fill at entry `seq` takes."""
+    return f"outside-{seq}"
 
 
 def pull_step(account: str, name: str) -> str:

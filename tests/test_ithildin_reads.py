@@ -84,12 +84,14 @@ from tests.support.journals import (
     disputed,
     fill,
     filled,
+    foreign,
     opening,
     outside_fill,
     planned,
     read,
     route,
     unmatched_fill,
+    unmatched_order,
     unmatched_record,
     verdict,
 )
@@ -344,6 +346,25 @@ def test_a_clear_journaled_before_the_entry_it_names_released_nothing() -> None:
     assert lines_of(out, "open halt 4: ")
     _, out, _ = run(store, "halt", "explain", "--account", NAME, "4")
     assert out[-1].startswith("released: no, it holds because no clear names it")
+
+
+def test_explain_names_the_confirmation_of_an_unmatched_fill_and_the_clear_of_any_other() -> None:
+    """A clear of a fill moves no book, so recover would halt at the next decision."""
+    store, journal = base()
+    add(journal, read())
+    kept = add(journal, unmatched_fill(fill("x::1", "x-1", 1)))
+    order = add(journal, unmatched_order(foreign("x-1")))
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, str(kept))
+    assert out[-1] == (
+        "released: no, it holds because no clear names it. Bring it into a book with `ithildin "
+        f"fill confirm --account {NAME} --entries {kept} --strategy <strategy> --source <broker "
+        "or other> --reason <why>`. A clear moves no book, so the next decision would halt on "
+        "the difference from the broker"
+    )
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, str(order))
+    assert out[-1].endswith(
+        f"Clear it with `ithildin halt clear --account {NAME} {order} --reason <why>`"
+    )
 
 
 def test_a_clear_of_a_fill_brought_in_since_names_the_entry_that_stands_in_its_place() -> None:

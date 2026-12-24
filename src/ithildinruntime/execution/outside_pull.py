@@ -75,6 +75,7 @@ from ithildinruntime.core import (
     body_bytes,
     code_of,
     kill_switch_key,
+    pull_name,
     pull_step,
     read_body,
     sha256_of,
@@ -90,19 +91,12 @@ from ithildinruntime.journal import (
 
 from .alarms import OUTSIDE_LOST, OUTSIDE_PULL
 
-__all__ = ["OUTSIDE", "OutsidePulls", "owed", "pull_name"]
+__all__ = ["OutsidePulls", "owed", "pull_name"]
 
-# The first word of each pull's name, which its entry's number follows.
-OUTSIDE = "outside"
 # The kinds of unmatched entry that owe a pull: an order or a fill, never a cash record.
 _KINDS = ("order", "fill")
 # How many views one entry is tried on, since another writer can take each number.
 _VIEWS = 4
-
-
-def pull_name(seq: int) -> str:
-    """The name the pull of the unmatched entry `seq` stands under."""
-    return f"{OUTSIDE}-{seq}"
 
 
 def owed(view: View) -> list[tuple[int, str]]:

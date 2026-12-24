@@ -468,8 +468,8 @@ class UnmatchedFillEntry:
 class OutsideFillEntry:
     """A person confirmed fills the platform did not send, and one strategy's book takes them in.
 
-    #874 plans the command that writes it, and this release reads it first. It
-    moves the strategy's positions and cash by each fill, at the quantity and
+    `ithildin fill confirm` writes it, in a release after the one that first
+    read it. It moves the strategy's positions and cash by each fill, at the quantity and
     price the broker gave, so the person supplies neither. That is why it is no
     `core.Correction`, and why `PERSON_KINDS` leaves it out though a person
     writes it.

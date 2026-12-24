@@ -1212,7 +1212,7 @@ def _committed() -> list[tuple[Record, datetime]]:
         ),
         # A person's confirmation of the fill entry 52 keeps as unmatched, after the switch-off
         # of the strategy whose book takes it, appended after entry 85 so no earlier entry is
-        # written again. #874's command writes it, and this release reads it first. It is the one
+        # written again. `ithildin fill confirm` writes it. It is the one
         # entry after the dispute but the fee that moves the book.
         StrategyOffEntry(
             CHAN,

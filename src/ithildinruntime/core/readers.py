@@ -35,7 +35,7 @@ _TOOL = 363
 # writes them.
 _NAMED = 538
 # #874's first pull request reads a person's confirmation of an outside fill one release before the
-# tool's command writes it.
+# tool's `fill confirm` writes it.
 _OUTSIDE = 876
 
 READERS: Mapping[str, int] = MappingProxyType(

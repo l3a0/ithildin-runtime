@@ -1,0 +1,818 @@
+"""`ithildin fill confirm`, against a store in memory and the simulated broker (#874).
+
+The command's order is the point of most tests: it reads the journal, refuses, and only then
+switches the strategy off, stores the owner's record and journals the entry. Every figure is made
+up. tests/test_outside_fill.py holds what the entry does once it is journaled.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from ithildinruntime.core import (
+    BOOK_DIFFERS,
+    LOSS_UNREAD,
+    SUITE,
+    Conflict,
+    Mode,
+    StoreUnavailable,
+    SwitchEntry,
+    SwitchPull,
+    account_halt_key,
+    body_bytes,
+    clear_step,
+    kill_switch_key,
+    off_switch_key,
+    release_key,
+    sha256_of,
+    strategy_halt_key,
+    unconfirmed,
+)
+from ithildinruntime.core.accounts import Account
+from ithildinruntime.execution.brokers.faults import EditCash, EditPosition
+from ithildinruntime.journal import (
+    Journal,
+    OutsideFillEntry,
+    StrategyOffEntry,
+    StrategyOnEntry,
+    SuiteEntry,
+)
+from ithildinruntime.runtime import ithildin
+from ithildinruntime.runtime.ithildin import fills
+from ithildinruntime.runtime.ithildin.clears import Tools
+from tests.support import gates
+from tests.support.journals import (
+    AT,
+    BY,
+    CHAN,
+    GLD,
+    OTHER,
+    USO,
+    Memory,
+    add,
+    bring_in,
+    broker_record,
+    confirmation,
+    decision,
+    fill,
+    filled,
+    foreign,
+    opening,
+    planned,
+    read,
+    route,
+    unmatched_fill,
+    unmatched_order,
+    unmatched_record,
+)
+from tests.support.recover_world import RecoverWorld
+from tests.support.sim_world import ACCOUNT as SIM_ACCOUNT
+from tests.support.sim_world import CASH as SIM_CASH
+from tests.support.sim_world import close_of
+from tests.test_broker_records import _fills
+from tests.test_ithildin import NAME, NOW, WHO, WRITER, Hub, caps, put, released, run
+from tests.test_recover import DAYS, doctored, flat_prices
+
+D = Decimal
+DRILL = "drill_rest"
+OFF = off_switch_key(NAME, DRILL)
+SWITCH = kill_switch_key(NAME)
+ONE = planned(1, 4, GLD, DRILL)
+BOUGHT = fill("x::1", "x-1", 1, "45", GLD)
+
+
+def world(*orders, store: Memory | None = None) -> tuple[Memory, Journal]:
+    """Shadow1's store, whose releases read every kind, and its journal with one decision."""
+    store = store or Memory()
+    released(store)
+    put(store, f"accounts/{NAME}/caps.json", caps())
+    journal = Journal(store, NAME, WRITER)
+    add(journal, opening(account=NAME))
+    add(journal, read())
+    add(journal, decision(*orders))
+    return store, journal
+
+
+def kept(journal: Journal, made=BOUGHT) -> int:
+    return add(journal, unmatched_fill(made))
+
+
+def confirm(
+    store: Memory,
+    *entries: int,
+    strategy: str = DRILL,
+    source: str = "other",
+    reason: str = "bought by hand",
+    **given,
+):
+    return run(
+        store,
+        *("fill", "confirm", "--account", NAME, "--entries", ",".join(map(str, entries))),
+        *("--strategy", strategy, "--source", source, "--reason", reason),
+        **given,
+    )
+
+
+def outside(store: Memory) -> dict[int, OutsideFillEntry]:
+    return {seq: one.entry for seq, one in Journal(store, NAME).view().outside_fills.items()}
+
+
+def offs(store: Memory) -> list[int]:
+    persons = Journal(store, NAME).view().persons
+    return [seq for seq, one in persons.items() if isinstance(one, StrategyOffEntry)]
+
+
+def refused(store: Memory, said: str, *entries: int, code: int = ithildin.REFUSED, **given) -> str:
+    """The command ends with `said` and leaves the store as it was."""
+    before = dict(store.blobs)
+    ended, _, err = confirm(store, *entries, **given)
+    assert ended == code and said in err, err
+    assert store.blobs == before
+    return err
+
+
+def steps(out: str) -> list[str]:
+    """The numbered lines of what still stops the account, without their numbers."""
+    found = [line.split(". ", 1) for line in out.splitlines() if line[:1].isdigit()]
+    assert [n for n, _ in found] == [str(n) for n in range(1, len(found) + 1)]
+    return [step for _, step in found]
+
+
+def halt(store: Memory, cause: str, seconds: int = 0) -> str:
+    """An account halt of `cause` as execution's hold names one, and its firing's id."""
+    key = account_halt_key(NAME, "execution", cause, NOW + timedelta(seconds=seconds), 1)
+    put(store, key, b'{"halt":{"unstored":[]}}')
+    return key.rsplit("/", 1)[1].removesuffix(".json")
+
+
+def pulled(store: Memory, *names: str) -> None:
+    pull = SwitchPull("r", NOW, "ab" * 16)
+    put(store, SWITCH, body_bytes(NAME, {name: SwitchEntry((pull,)) for name in names}))
+
+
+# What it writes
+
+
+def test_it_switches_the_strategy_off_stores_the_record_and_moves_the_book() -> None:
+    store, journal = world()
+    seq = kept(journal)
+    code, out, err = confirm(store, seq)
+    assert (code, err) == (ithildin.DONE, "")
+    ((made, entry),) = outside(store).items()
+    (off,) = offs(store)
+    assert off == seq + 1 and made == seq + 2
+    assert (entry.entries, entry.strategy, entry.source) == ((seq,), DRILL, "other")
+    assert (entry.off, entry.reason, entry.by) == (off, "bought by hand", BY)
+    # The switch-off the entry names is the version that stands.
+    named = journal.view().persons[off]
+    assert isinstance(named, StrategyOffEntry)
+    assert named.off == store.head(OFF).etag
+    # The record reads back as the owner's word for this entry, so the book takes the fill.
+    view = Journal(store, NAME).view()
+    assert unconfirmed(store.blobs.get, NAME, view.confirmations[made]) is None
+    assert view.book.positions_by_strategy == {DRILL: {GLD: D(1)}}
+    assert view.book.cash == D(100_000) - 45
+    assert (
+        f"entry {made} brings the fill at entry {seq} into {DRILL}'s book as a trade not the "
+        f"broker's own, by {WHO}"
+    ) in out.splitlines()
+    assert f"{DRILL} is off, by entry {off}, until `ithildin strategy on" in out
+    assert f"no hold and no entry of the kill switch still stops {NAME}" in out.splitlines()
+    assert "again after the next decision" in out.splitlines()[-1]
+
+
+def test_the_strategy_is_off_before_the_record_and_the_record_before_the_entry() -> None:
+    """A crash between two leaves a strategy that is off, and no entry without its record."""
+
+    class Ordered(Memory):
+        made: list[str] = []
+
+        def create(self, key: str, data: bytes, sha256: str) -> str:
+            self.made.append(key)
+            return super().create(key, data, sha256)
+
+    store, journal = world(store=Ordered())
+    seq = kept(journal)
+    store.made.clear()  # type: ignore[attr-defined]
+    assert confirm(store, seq)[0] == ithildin.DONE
+    folders = [key.split("/")[-2] for key in store.made]  # type: ignore[attr-defined]
+    assert folders == [DRILL, NAME, "releases", NAME]
+
+
+def test_every_fill_of_a_list_enters_by_one_entry_whatever_order_it_names_them_in() -> None:
+    store, journal = world()
+    first = kept(journal)
+    second = kept(journal, fill("x::2", "x-1", 2, "46", GLD))
+    code, _, err = confirm(store, second, first, source="broker")
+    assert code == ithildin.DONE, err
+    ((_, entry),) = outside(store).items()
+    assert (entry.entries, entry.source) == ((first, second), "broker")
+    assert Journal(store, NAME).view().book.positions_by_strategy == {DRILL: {GLD: D(3)}}
+
+
+def test_a_switch_off_that_stands_and_is_journaled_is_named_and_none_is_added() -> None:
+    store, journal = world()
+    seq = kept(journal)
+    command = ("strategy", "off", "--account", NAME, "--strategy", DRILL)
+    assert run(store, *command, "--reason", "looked at first")[0] == ithildin.DONE
+    before, (off,) = store.blobs[OFF], offs(store)
+    assert confirm(store, seq)[0] == ithildin.DONE
+    ((_, entry),) = outside(store).items()
+    assert entry.off == off and offs(store) == [off] and store.blobs[OFF] == before
+
+
+@pytest.mark.parametrize("named", ["by none", "by one ended", "at another time", "of another"])
+def test_a_switch_off_no_standing_entry_names_is_replaced_by_a_new_one(named: str) -> None:
+    store, journal = world()
+    seq = kept(journal)
+    put(store, OFF, b'{"reason":"a run that died"}')
+    stands = store.head(OFF)
+    if named == "at another time":
+        # The same bytes were stored before, since a tag is only a hash of them.
+        before = stands.stored_at - timedelta(days=1)
+        add(journal, StrategyOffEntry(DRILL, stands.etag, before, "first", BY))
+    elif named == "of another":
+        add(journal, StrategyOffEntry(CHAN, stands.etag, stands.stored_at, "first", BY))
+    elif named == "by one ended":
+        # Its delete never landed, so the blob still stands under an entry a switch-on ended.
+        version = (DRILL, stands.etag, stands.stored_at)
+        add(journal, StrategyOffEntry(*version, "first", BY))
+        add(journal, StrategyOnEntry(*version, "mended", BY))
+    code, _, err = confirm(store, seq)
+    assert code == ithildin.DONE, err
+    assert store.head(OFF).etag != stands.etag
+    ((_, entry),) = outside(store).items()
+    assert entry.off == offs(store)[-1]
+    switched = Journal(store, NAME).view().persons[entry.off]
+    assert isinstance(switched, StrategyOffEntry) and switched.off == store.head(OFF).etag
+
+
+# A second run
+
+
+def test_a_second_run_writes_nothing_and_names_the_entry_its_strategy_and_its_source() -> None:
+    store, journal = world()
+    seq = kept(journal)
+    assert confirm(store, seq)[0] == ithildin.DONE
+    (made,) = outside(store)
+    before = dict(store.blobs)
+    # It asks no release check, since it writes nothing.
+    hub = Hub(merged=False)
+    code, out, err = confirm(store, seq, reason="again", hub=hub)
+    assert (code, err, hub.asked) == (ithildin.DONE, "", [])
+    assert store.blobs == before
+    assert out.startswith(
+        f"nothing to do: entry {made} brought the fill at entry {seq} into {DRILL}'s book as a "
+        f"trade not the broker's own, by {WHO}\n"
+    )
+
+
+def test_a_second_run_after_a_switch_on_leaves_the_strategy_on() -> None:
+    store, journal = world()
+    seq = kept(journal)
+    assert confirm(store, seq)[0] == ithildin.DONE
+    command = ("strategy", "on", "--account", NAME, "--strategy", DRILL)
+    assert run(store, *command, "--reason", "done")[0] == ithildin.DONE
+    code, out, _ = confirm(store, seq)
+    assert code == ithildin.DONE and OFF not in store.blobs
+    (made,) = outside(store)
+    assert f"{DRILL} is not off: the switch-off entry {made} names no longer stands" in out
+
+
+@pytest.mark.parametrize(
+    "asked", [{"source": "broker"}, {"strategy": CHAN}], ids=["source", "strategy"]
+)
+def test_a_second_run_that_asks_for_another_book_or_source_is_refused(
+    asked: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(fills, "_named", lambda *_, **__: None)
+    store, journal = world()
+    seq = kept(journal)
+    assert confirm(store, seq)[0] == ithildin.DONE
+    (made,) = outside(store)
+    err = refused(store, f"which entry {made} does not say", seq, **asked)
+    assert "A confirmed fill cannot be moved" in err and "This run wrote nothing" in err
+
+
+def test_a_list_that_mixes_fills_already_in_with_new_ones_is_refused_naming_those_in() -> None:
+    store, journal = world()
+    first, second = kept(journal), kept(journal, fill("x::2", "x-2", 1, "46", GLD))
+    assert confirm(store, first)[0] == ithildin.DONE
+    (made,) = outside(store)
+    said = f"the fill at entry {first} already entered a book, by entry {made}"
+    assert "This run wrote nothing" in refused(store, said, first, second)
+
+
+# What it refuses, before it writes anything
+
+
+@pytest.mark.parametrize(
+    ("made", "said"),
+    [
+        (replace(BOUGHT, qty=D(0)), "is for zero shares"),
+        (replace(BOUGHT, price=D(0)), "not above zero"),
+        (replace(BOUGHT, correction_id="c-1"), "carries a correction's id"),
+    ],
+    ids=["no shares", "no price", "a correction"],
+)
+def test_a_fill_a_fill_entrys_bounds_refuse_is_refused(made, said: str) -> None:
+    store, journal = world()
+    refused(store, said, kept(journal, made))
+
+
+def test_a_fill_whose_order_the_journal_holds_open_is_refused() -> None:
+    store, journal = world(ONE)
+    for made in route("Acknowledged", ONE):
+        add(journal, made)
+    seq = kept(journal, fill("x::1", "b1", 1, "45", GLD))
+    refused(store, f"a fill of the order {ONE.client_order_id}, which has not ended", seq)
+
+
+@pytest.mark.parametrize("asked", ["first", "second", "both"])
+def test_two_entries_that_carry_one_fill_id_with_other_content_are_each_refused(asked: str) -> None:
+    store, journal = world()
+    first, second = kept(journal), kept(journal, replace(BOUGHT, price=D(46)))
+    entries = {"first": (first,), "second": (second,), "both": (first, second)}[asked]
+    said = (
+        "which a book already holds"
+        if asked == "both"
+        else f"entry {first} and entry {second} carry one fill id with different content"
+        if asked == "first"
+        else f"entry {second} and entry {first} carry one fill id with different content"
+    )
+    refused(store, said, *entries)
+
+
+def test_a_fill_in_an_instrument_the_strategy_does_not_trade_is_refused() -> None:
+    store, journal = world()
+    seq = kept(journal, replace(BOUGHT, instrument=OTHER))
+    refused(store, f"a fill in {OTHER}, which {DRILL} does not trade. It trades GLD, USO", seq)
+
+
+def _holding(journal: Journal, strategy: str, qty: int = 4) -> None:
+    """`strategy` bought `qty` GLD under an order that filled."""
+    order = planned(1, qty, GLD, strategy)
+    for made in route("Acknowledged", order):
+        add(journal, made)
+    add(journal, filled(fill("f1", "b1", qty, "50", GLD)))
+
+
+def test_a_fill_in_an_instrument_another_strategy_holds_is_refused() -> None:
+    store, journal = world(planned(1, 4, GLD, CHAN))
+    _holding(journal, CHAN)
+    seq = kept(journal)
+    refused(store, f"a fill in GLD, which {CHAN} holds, so {DRILL}'s book may not be", seq)
+    # One in the instrument it does not hold is taken.
+    other = kept(journal, fill("x::2", "x-2", 1, "70", USO))
+    assert confirm(store, other)[0] == ithildin.DONE
+
+
+def test_a_fill_in_an_instrument_the_strategy_itself_holds_is_taken() -> None:
+    store, journal = world(ONE)
+    _holding(journal, DRILL)
+    seq = kept(journal, fill("x::1", "x-1", -4, "45", GLD))
+    assert confirm(store, seq, source="broker")[0] == ithildin.DONE
+    assert Journal(store, NAME).view().book.positions_by_strategy == {}
+
+
+def test_a_fill_in_an_instrument_a_contract_suite_run_holds_is_refused() -> None:
+    store, journal = world()
+    at = AT + timedelta(seconds=4)
+    order = planned(1, 2, GLD, SUITE, at=at)
+    suite = add(journal, SuiteEntry("paper", "2026-10-01", at, 3, (order,), DRILL))
+    for made in route("Filled", order, decided=suite, broker="b9"):
+        add(journal, made)
+    refused(store, "a fill in GLD, which a contract-suite run holds", kept(journal))
+
+
+def test_an_entry_that_keeps_no_unmatched_fill_is_refused() -> None:
+    store, journal = world()
+    record = add(journal, unmatched_record(broker_record("r1", "5000")))
+    for seq in (record, 2, 99):
+        refused(store, f"brings in entry {seq}, which keeps no unmatched fill", seq)
+
+
+def test_a_strategy_the_account_does_not_run_is_refused() -> None:
+    store, journal = world()
+    refused(store, f"names no strategy '{CHAN}' on {NAME}", kept(journal), strategy=CHAN)
+
+
+def test_a_release_that_does_not_read_the_kind_is_refused_before_the_strategy_is_off() -> None:
+    store, journal = world()
+    seq = kept(journal)
+    said = "pull request #876, which first reads outside_fill, has not merged"
+
+    class Unread(Hub):
+        def merge_commit(self, pull_request: int) -> str | None:
+            return None if pull_request == 876 else super().merge_commit(pull_request)
+
+    refused(store, said, seq, hub=Unread())
+
+
+def test_a_reason_past_the_entrys_bound_is_refused_before_the_strategy_is_off() -> None:
+    store, journal = world()
+    refused(store, "more than 1000", kept(journal), reason="x" * 1_001)
+
+
+def test_a_list_whose_record_no_reader_would_take_is_refused() -> None:
+    """The record holds each number, and a reader refuses one past 4,096 bytes, so the book would
+    halt for good on an entry it confirms."""
+    store, journal = world()
+    seqs = [kept(journal, fill(f"x::{n}", "x-1", 1, "45", GLD)) for n in range(1_100)]
+    said = "no reader would take the record this run would store"
+    assert "Name fewer entries" in refused(store, said, *seqs)
+
+
+@pytest.mark.parametrize("given", ["", "x", "0", "4,4", "4,,5", "-1"])
+def test_a_list_that_is_no_list_of_entries_is_wrong_usage(given: str) -> None:
+    store, _ = world()
+    before = dict(store.blobs)
+    code, _, err = run(
+        store,
+        *("fill", "confirm", "--account", NAME, f"--entries={given}", "--strategy", DRILL),
+        *("--source", "other", "--reason", "r"),
+    )
+    assert code == ithildin.USAGE and err and store.blobs == before
+
+
+@pytest.mark.parametrize("left", ["--source", "--reason", "--strategy", "--entries"])
+def test_each_argument_is_needed_and_a_source_is_one_of_two(left: str) -> None:
+    store, journal = world()
+    given = {"--entries": str(kept(journal)), "--strategy": DRILL, "--source": "other"}
+    given["--reason"] = "r"
+    del given[left]
+    before = dict(store.blobs)
+    argv = [word for pair in given.items() for word in pair]
+    assert run(store, "fill", "confirm", "--account", NAME, *argv)[0] == ithildin.USAGE
+    given[left] = "someone" if left == "--source" else " "
+    argv = [word for pair in given.items() for word in pair]
+    code = run(store, "fill", "confirm", "--account", NAME, *argv)[0]
+    assert code == (ithildin.REFUSED if left == "--strategy" else ithildin.USAGE)
+    assert store.blobs == before
+
+
+# A rerun after a run that died, or whose store did not answer
+
+
+class Dies(Memory):
+    """A store whose `create` of a key holding `named` answers `answer`, once it is armed."""
+
+    named, answer, lands = "", "", False
+
+    def create(self, key: str, data: bytes, sha256: str) -> str:
+        if self.named and self.named in key and (not self.lands or key not in self.blobs):
+            if self.lands:
+                super().create(key, data, sha256)
+            self.named, answer = "", self.answer
+            raise StoreUnavailable(key, answer)
+        return super().create(key, data, sha256)
+
+
+@pytest.mark.parametrize("lands", [False, True], ids=["lost", "landed"])
+@pytest.mark.parametrize("at", ["releases/", "journal/"])
+def test_a_rerun_after_a_store_that_did_not_answer_finishes_the_rest(at: str, lands: bool) -> None:
+    dies = Dies()
+    store, journal = world(store=dies)
+    seq = kept(journal)
+    # The switch-off is journaled already, so the next entry the run writes is its own.
+    command = ("strategy", "off", "--account", NAME, "--strategy", DRILL)
+    assert run(store, *command, "--reason", "r")[0] == ithildin.DONE
+    dies.named, dies.answer, dies.lands = at, "no answer", lands
+    code, _, err = confirm(store, seq)
+    assert code == ithildin.UNREACHABLE and "may not have been" in err, err
+    code, out, err = confirm(store, seq)
+    assert code == ithildin.DONE, err
+    assert len(outside(store)) == 1 and len(offs(store)) == 1
+    assert (f"nothing to do: entry {seq + 2}" in out) is (at == "journal/" and lands)
+    assert Journal(store, NAME).view().book.positions_by_strategy == {DRILL: {GLD: D(1)}}
+
+
+@pytest.mark.parametrize("at", ["releases/", "journal/"])
+def test_a_store_that_refuses_the_login_says_so_and_leaves_the_strategy_off(at: str) -> None:
+    """Only the owner's role can store the record, so an operator's run stops there."""
+    dies = Dies()
+    store, journal = world(store=dies)
+    seq = kept(journal)
+    command = ("strategy", "off", "--account", NAME, "--strategy", DRILL)
+    assert run(store, *command, "--reason", "r")[0] == ithildin.DONE
+    dies.named, dies.answer = at, "403 AccessDenied"
+    code, _, err = confirm(store, seq)
+    assert code == ithildin.REFUSED and "the store refused this login (403 AccessDenied)" in err
+    assert ("was not stored" if at == "releases/" else "was not journaled") in err
+    assert OFF in store.blobs and not outside(store)
+
+
+# Two people at once
+
+
+class Meanwhile(Memory):
+    """A store on which `act` runs once, just before the create of a key holding `named`."""
+
+    named = ""
+    act = staticmethod(lambda: None)
+
+    def create(self, key: str, data: bytes, sha256: str) -> str:
+        if self.named and self.named in key:
+            self.named = ""
+            self.act()
+        return super().create(key, data, sha256)
+
+
+def _off_first(store: Memory) -> None:
+    command = ("strategy", "off", "--account", NAME, "--strategy", DRILL)
+    assert run(store, *command, "--reason", "r")[0] == ithildin.DONE
+
+
+def test_an_entry_whose_number_another_writer_took_is_journaled_at_the_next() -> None:
+    racing = Meanwhile()
+    store, journal = world(store=racing)
+    seq = kept(journal)
+    _off_first(store)
+    racing.act = lambda: add(Journal(store, NAME), read())
+    racing.named = "journal/"
+    assert confirm(store, seq)[0] == ithildin.DONE
+    assert list(outside(store)) == [seq + 3]
+
+
+def test_an_entry_that_met_another_write_of_its_number_is_journaled_again() -> None:
+    """S3's 409 says nothing landed, so the number is read again rather than reported lost."""
+
+    class Conflicts(Dies):
+        def create(self, key: str, data: bytes, sha256: str) -> str:
+            if self.named and self.named in key:
+                self.named = ""
+                raise Conflict(key, "409 ConditionalRequestConflict")
+            return super().create(key, data, sha256)
+
+    store = Conflicts()
+    _, journal = world(store=store)
+    seq = kept(journal)
+    _off_first(store)
+    store.named = "journal/"
+    code, _, err = confirm(store, seq)
+    assert code == ithildin.DONE, err
+    assert len(outside(store)) == 1
+
+
+def test_a_run_names_its_own_switch_off_even_where_another_replaced_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two runs that each waited for their own to stand would replace each other's for good."""
+    store, journal = world()
+    seq = kept(journal)
+    real = fills.strategy_off
+
+    def replaced(*given) -> int | None:
+        made = real(*given)
+        put(store, OFF, b'{"reason":"the other run"}')
+        return made
+
+    monkeypatch.setattr(fills, "strategy_off", replaced)
+    code, _, err = confirm(store, seq)
+    assert code == ithildin.DONE, err
+    ((_, entry),) = outside(store).items()
+    assert [entry.off] == offs(store)
+
+
+def test_a_confirmation_another_run_journaled_first_is_found_and_none_is_added() -> None:
+    racing = Meanwhile()
+    store, journal = world(store=racing)
+    seq = kept(journal)
+    _off_first(store)
+    racing.act = lambda: confirm(store, seq, reason="the other person")
+    racing.named = "journal/"
+    code, out, _ = confirm(store, seq)
+    assert code == ithildin.DONE and "nothing to do: entry" in out
+    ((_, entry),) = outside(store).items()
+    assert entry.reason == "the other person"
+
+
+def test_another_source_journaled_first_is_refused_and_says_the_run_moved_no_book() -> None:
+    racing = Meanwhile()
+    store, journal = world(store=racing)
+    seq = kept(journal)
+    racing.act = lambda: confirm(store, seq, source="broker")
+    racing.named = "releases/"
+    code, _, err = confirm(store, seq)
+    assert code == ithildin.REFUSED
+    assert f"This run switched {DRILL} off, which stays, and moved no book" in err
+    ((_, entry),) = outside(store).items()
+    assert entry.source == "broker"
+
+
+@pytest.mark.parametrize("source", ["broker", "other"])
+def test_a_newer_switch_off_than_the_one_the_entry_names_is_said(source: str) -> None:
+    """Two confirmations at once can leave one, and a close then reads the entry as declined."""
+    racing = Meanwhile()
+    store, journal = world(store=racing)
+    seq = kept(journal)
+    _off_first(store)
+    # The other run has written its switch-off and not journaled it yet.
+    racing.act = lambda: put(store, OFF, b'{"reason":"the other run"}')
+    racing.named = "releases/"
+    code, out, err = confirm(store, seq, source=source)
+    assert code == ithildin.DONE, err
+    ((made, entry),) = outside(store).items()
+    (first,) = offs(store)
+    assert entry.off == first
+    said = f"{DRILL} is off by another switch-off than the one entry {made} names, entry {first}"
+    (line,) = [line for line in out.splitlines() if line.startswith(said)]
+    assert ("reads that as declined" in line) is (source == "broker")
+
+
+def test_a_strategy_switched_on_while_it_runs_moves_no_book() -> None:
+    racing = Meanwhile()
+    store, journal = world(store=racing)
+    seq = kept(journal)
+    _off_first(store)
+    command = ("strategy", "on", "--account", NAME, "--strategy", DRILL, "--reason", "r")
+    racing.act = lambda: run(store, *command)
+    racing.named = "releases/"
+    code, _, err = confirm(store, seq)
+    # The switch-on took the entry's number, so the next pass switches it off again and goes on.
+    assert code == ithildin.DONE, err
+    ((_, entry),) = outside(store).items()
+    assert entry.off == offs(store)[-1] and len(offs(store)) == 2 and OFF in store.blobs
+
+
+def test_switch_offs_another_run_keeps_replacing_end_in_a_rerun(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, journal = world()
+    seq = kept(journal)
+    made: list[int] = []
+
+    def replaced(*_args) -> None:
+        made.append(1)
+        put(store, OFF, f'{{"n":{len(made)}}}'.encode())
+
+    monkeypatch.setattr(fills, "strategy_off", replaced)
+    code, _, err = confirm(store, seq)
+    assert code == ithildin.UNREACHABLE and len(made) == 2 and not outside(store)
+    assert "another run replaced each of the 2 switch-offs" in err
+
+
+# What still stops the account, in the order to clear it
+
+
+def test_it_lists_what_still_stops_the_account_in_the_order_to_clear_it() -> None:
+    store, journal = world()
+    # A record's id is no order's, so one that reads the same names no trade.
+    record = add(journal, unmatched_record(broker_record("x-1", "5000")))
+    stray = add(journal, unmatched_order(foreign("x-9")))
+    late = kept(journal, fill("x::3", "x-3", 1, "45", GLD))
+    seq = kept(journal)
+    mine = add(journal, unmatched_order(foreign("x-1", 1)))
+    part = kept(journal, fill("x::2", "x-1", 1, "45", GLD))
+    lost = [halt(store, LOSS_UNREAD, n) for n in range(18)]
+    differs = halt(store, BOOK_DIFFERS)
+    other = halt(store, "bars_aged")
+    strategy = strategy_halt_key(NAME, DRILL, "alpha", LOSS_UNREAD, NOW, 1)
+    put(store, strategy, b"{}")
+    pulled(store, "a-person", *(f"outside-{n}" for n in (seq, mine, stray, record)))
+    code, out, err = confirm(store, seq)
+    assert (code, err) == (ithildin.DONE, "")
+    clear = f"ithildin halt clear --account {NAME}"
+    fill_step = (
+        f"`ithildin fill confirm --account {NAME} --entries {{}} --strategy <strategy> --source "
+        "<broker or other> --reason <why>`"
+    )
+    firing = f"{DRILL}/alpha-{LOSS_UNREAD}-{lost[0].split('-')[-2]}-1"
+    assert steps(out) == [
+        f"the unmatched order at entry {mine} of the same trade: `{clear} {mine} --reason <why>`",
+        f"the unmatched fill at entry {part} of the same trade, which this command confirms: "
+        + fill_step.format(part),
+        *(f"the halt {name}: `{clear} {name} --reason <why>`" for name in [differs, *lost]),
+        f"the halt {other}: `{clear} {other} --reason <why>`",
+        f"the halt {firing}: `{clear} {firing} --reason <why>`",
+        f"the unmatched record at entry {record}: `{clear} {record} --reason <why>`",
+        f"the unmatched order at entry {stray}: `{clear} {stray} --reason <why>`",
+        f"the unmatched fill at entry {late}, which this command confirms: "
+        + fill_step.format(late),
+        *(
+            f"the kill switch's entry {name}: {clear_step(NAME, name)}"
+            for name in (
+                f"outside-{seq}",
+                f"outside-{mine}",
+                "a-person",
+                f"outside-{record}",
+                f"outside-{stray}",
+            )
+        ),
+    ]
+    assert f"what still stops {NAME}, to clear in this order" in out
+    # A second run lists the same, since each still stands.
+    assert steps(confirm(store, seq)[1]) == steps(out)
+
+
+def test_what_a_person_cleared_is_listed_no_more() -> None:
+    store, journal = world()
+    seq = kept(journal)
+    differs = halt(store, BOOK_DIFFERS)
+    assert len(steps(confirm(store, seq)[1])) == 1
+    command = ("halt", "clear", "--account", NAME, differs, "--reason", "the book took the fill")
+    assert run(store, *command)[0] == ithildin.DONE
+    assert steps(confirm(store, seq)[1]) == []
+
+
+def test_an_entry_whose_record_is_gone_comes_first_and_no_clear_is_offered() -> None:
+    store, journal = world()
+    first = fill("x::0", "x-0", 1, "45", GLD)
+    other = bring_in(journal, first, strategy=DRILL, account=NAME, stored=False)
+    seq = kept(journal)
+    differs = halt(store, BOOK_DIFFERS)
+    assert confirm(store, seq)[0] == ithildin.DONE
+    made = max(outside(store))
+    body = confirmation((seq,), DRILL, "other", NAME)
+    assert store.blobs.pop(release_key(NAME, sha256_of(body)), None) is not None
+    store._keys = sorted(store.blobs)
+    code, out, _ = confirm(store, seq)
+    first, second, third = steps(out)
+    assert code == ithildin.DONE
+    for step, number in ((first, made), (third, other)):
+        assert step.startswith(f"entry {number}, because the owner's confirmation")
+        assert step.endswith("is not stored. No clear ends that")
+    assert differs in second
+
+
+def test_a_blob_no_clear_can_name_is_the_owners_to_read() -> None:
+    store, journal = world()
+    seq = kept(journal)
+    key = f"accounts/{NAME}/halts/by-hand.json"
+    put(store, key, b"{}")
+    (step,) = steps(confirm(store, seq)[1])
+    assert step == f"{key}, a blob no clear can name, which the owner reads"
+
+
+def test_a_switch_whose_entries_cannot_be_read_is_said_and_names_no_clear() -> None:
+    store, journal = world()
+    seq = kept(journal)
+    put(store, SWITCH, b'{"entries":3}')
+    code, out, _ = confirm(store, seq)
+    (step,) = steps(out)
+    assert code == ithildin.DONE
+    assert step.startswith("the kill switch, whose entries cannot be read (")
+    assert "ithildin switch clear" not in step and "Tell the owner" in step
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"), [("no answer", ithildin.UNREACHABLE), ("403 Denied", ithildin.REFUSED)]
+)
+def test_a_list_that_cannot_be_read_says_the_entry_stands(answer: str, code: int) -> None:
+    class Unlisted(Memory):
+        def head(self, key: str):
+            if key == SWITCH:
+                raise StoreUnavailable(key, answer)
+            return super().head(key)
+
+    store, journal = world(store=Unlisted())
+    seq = kept(journal)
+    ended, _, err = confirm(store, seq)
+    (made,) = outside(store)
+    assert ended == code
+    assert f"entry {made} is journaled, but what still stops the account could not be read" in err
+    assert "Run the same command again" in err
+
+
+# Against the simulated broker
+
+
+def test_an_account_the_broker_traded_in_agrees_with_it_again_once_the_fill_is_confirmed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """100 USO held at 50, sold by the broker at 45. A `clear` alone leaves recover halting."""
+    # The world's strategy has no tracked file, so it gets one that trades what the world does.
+    (tmp_path / f"{gates.CHAN}.toml").write_text('instruments = ["GLD", "USO"]\n')
+    monkeypatch.setattr(fills, "STRATEGIES", tmp_path)
+    made = RecoverWorld(flat_prices())
+    made.day(DAYS[1], [(D(100), USO)])
+    made.day(DAYS[2], [])
+    at = close_of(DAYS[2]) + timedelta(hours=16)
+    sold = fill("x::1", "x-1", -100, "45", USO, at=at, received_at=at)
+    made.prepare(close_of(DAYS[3]))
+    calls = made.log.calls
+    edits = {calls + 1: EditPosition(USO, D(-100)), calls + 2: EditCash(D(4_500))}
+    made.faults = replace(made.faults, events=edits)
+    listed = made.stage(brokers=doctored(made, fills=lambda _: _fills(sold)))
+    result = made.attempt(listed)
+    assert result.halt is not None and "keeps an unmatched fill" in result.halt.reason
+    (seq,) = [one.seq for one in made.view().unmatched]
+
+    place = Account(SIM_ACCOUNT, "paper", Mode.PAPER, "paper", "us-east-1", "b", (gates.CHAN,))
+    released(made.store)
+    given = Tools(made.store, lambda: BY, Hub(), lambda: made.clock.at, writer="d" * 32)
+    said: list[str] = []
+    fills.fill_confirm(given, place, (seq,), gates.CHAN, "broker", "a forced close", said.append)
+    (entry,) = made.view().outside_fills
+    assert any(line.startswith(f"entry {entry} brings the fill at entry {seq}") for line in said)
+
+    made.prepare(close_of(DAYS[4]))
+    after = made.attempt(made.stage(brokers=doctored(made, fills=lambda _: _fills(sold))))
+    assert after.halt is None, after.halt.reason
+    book = made.view().book
+    assert book.positions_by_strategy == {} and book.cash == SIM_CASH - 500

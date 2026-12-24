@@ -1571,7 +1571,7 @@ Like a dispute, an unmatched entry holds up no answer, abandonment or cancel, be
 
 ##### How a confirmed fill enters the book
 
-An unmatched fill holds the account, and a `clear` of it moves nothing, so the book stays apart from the broker and no later decision trades. An `outside_fill` entry closes that gap. By it a person says which strategy's book the fills enter and whether the broker made the trade itself. No command writes one yet, and [#874](https://github.com/l3a0/ithildin-runtime/issues/874)'s second pull request builds it. The fold and every other reader hold to six rules.
+An unmatched fill holds the account, and a `clear` of it moves nothing, so the book stays apart from the broker and no later decision trades. An `outside_fill` entry closes that gap. By it a person says which strategy's book the fills enter and whether the broker made the trade itself. [`ithildin fill confirm`](../what-a-person-runs.md#ithildin-fill-confirm---account-a---entries-n---strategy-s---source-brokerother---reason-why) writes one, and refuses more than the fold does, such as a fill in an instrument the strategy does not trade. The fold and every other reader hold to six rules.
 
 1. **The fills come from the broker's record.** The entry names the numbers of the `unmatched_fill` entries, and the fold moves the strategy's position and cash by each one's quantity and price. The person supplies neither figure.
 2. **One fill enters a book once.** The fold refuses an entry that names a fill already in any book, by the broker's fill id, so `Journal.record` stores none. It also refuses an entry that names any of these.

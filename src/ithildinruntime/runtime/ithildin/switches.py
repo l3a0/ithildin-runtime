@@ -686,8 +686,13 @@ def _settle(
     return False
 
 
-def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say: Say) -> None:
+def strategy_off(
+    tools: Tools, account: Account, strategy: str, reason: str, say: Say
+) -> int | None:
     """Write a new version of the strategy's `off.json`, journal it, and list its orders.
+
+    It gives the number of the `strategy_off` entry, or `None` where a later
+    switch-off replaced its version before the read back, so it journaled none.
 
     Once the session is open, the version is written before anything else is
     asked, as `switch_pull`'s
@@ -738,7 +743,7 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
             "a later switch-off replaced this run's version before it was read back, so this run "
             f"journals nothing, and {strategy} {staying} by that later version"
         )
-        return
+        return None
     version = (strategy, stored.etag, stored.stored_at)
     journal = tools.journal(account)
     try:
@@ -775,6 +780,7 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
             f"{error}. Meanwhile, {where}"
         ) from None
     say(_resting(view, strategy, account.mode))
+    return seq
 
 
 def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say: Say) -> None:

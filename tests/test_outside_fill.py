@@ -2,8 +2,8 @@
 
 The broker can trade in the account on its own, and the journal keeps the fill as unmatched. An
 `outside_fill` entry then brings it into one strategy's book. docs/design.md's `### Orders the
-platform did not send` gives the rules. Nothing writes the kind yet, so each entry here is built
-by hand. Every figure is made up.
+platform did not send` gives the rules. `ithildin fill confirm` writes the kind, which
+tests/test_ithildin_fills.py holds, and each entry here is built by hand. Every figure is made up.
 """
 
 from __future__ import annotations
