@@ -102,7 +102,7 @@ from .entries import (
     past_bounds,
     record_of,
 )
-from .orders import DOUBTFUL, ENDED, MOVES, OPEN, Move, lost_from, may_be_lost, moved
+from .orders import DOUBTFUL, ENDED, MOVES, OPEN, Move, lost_from, moved, row_cancelled
 from .stop import Latched, is_latch_entry, latched, refusal
 
 __all__ = ["Dispute", "OutsideFill", "Repeat", "Unmatched", "View", "after", "empty"]
@@ -1322,15 +1322,21 @@ def _ack(step: Step, record: AckEntry) -> None:
 
 
 def _lost(step: Step, record: LostEntry) -> None:
-    """A closing-auction order in doubt that a whole list, asked for after its close, omitted."""
+    """An order in doubt that a whole list omitted, asked for once the order could not arrive.
+
+    `lost_from` says when that is for each kind of order. The order path writes
+    one for a closing-auction order alone until #211's second pull request, so
+    every release a rollback may pick reads the wider entry before one is
+    written.
+    """
     order, state = _next(step, record.client_order_id, Move.LOST)
     _require_read(step, record.read)
-    if not may_be_lost(order.intent):
+    if (row := row_cancelled(order)) is not None:
         raise Halt(
-            f"entry {step.seq} gives up on {record.client_order_id}, which is no closing-auction "
-            "order, and a broker may hold one of another kind for the next session's open"
+            f"entry {step.seq} gives up on {record.client_order_id}, and entry {row} cancels a "
+            "row of it that the broker listed, so the broker had it"
         )
-    asked, after = step.view.reads[record.read].at, lost_from(record.client_order_id)
+    asked, after = step.view.reads[record.read].at, lost_from(order.intent)
     if asked < after:
         raise Halt(
             f"entry {step.seq} gives up on {record.client_order_id} on the list entry "

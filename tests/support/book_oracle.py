@@ -108,6 +108,7 @@ def _state(name: str, order: dict, filled: Fraction, bodies: list[dict]) -> str:
         ("expired", "Expired"),
         ("refused", "Refused"),
         ("cancelled", "Cancelled"),
+        ("lost", "Lost"),
     ):
         if kind in kinds:
             return state

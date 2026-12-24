@@ -24,8 +24,8 @@ from ithildinruntime.core import (
     decode_output,
 )
 from ithildinruntime.execution.brokers.faults import Faults, Late, OrderFault, ReadFault
-from ithildinruntime.execution.order_path import OVERLAP
-from ithildinruntime.journal import lost_from
+from ithildinruntime.execution.order_path import OVERLAP, StillInDoubt
+from ithildinruntime.journal import RowCancelEntry, lost_from
 from tests.support.gates import d as D
 from tests.support.recover_world import RecoverWorld
 from tests.support.sim_world import GLD, USO, close_of
@@ -323,10 +323,42 @@ def test_a_lookup_by_the_broker_id_that_answers_otherwise_keeps_the_order_in_dou
 def test_the_list_gives_an_order_up_from_its_close_plus_twice_the_clock_bound(after, state) -> None:
     world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_REQUEST}))
     # A decision time is whole seconds, and the list is asked for at the clock's time.
-    world.prepare(lost_from(name) - timedelta(seconds=1))
-    world.clock.at = lost_from(name) + after
+    bound = lost_from(world.view().orders[name].intent)
+    world.prepare(bound - timedelta(seconds=1))
+    world.clock.at = bound + after
     world.attempt()
     assert states(world, name) == [state]
+
+
+@pytest.mark.parametrize("when", ["before the list", "while the list is read"])
+def test_a_list_never_gives_up_an_order_a_row_cancel_names(when: str) -> None:
+    """The kill switch's pass cancelled a row of it, so a list showed that the broker had it."""
+    world, (name,) = sent(Faults(orders={_name(D1, 1): OrderFault.LOSE_REQUEST}))
+    row: list[int] = []
+
+    def cancelled() -> None:
+        reading = max(world.view().reads)
+        row.append(world._record(RowCancelEntry("x1", name, reading, 1, reading)))
+
+    def find_order(*asked: object) -> FoundOrder:
+        # Another instance's pass can journal its cancel after settle read the journal.
+        if not row:
+            cancelled()
+        return FoundOrder(Outcome.NOT_FOUND, (), True, b"[]")
+
+    if when == "before the list":
+        cancelled()
+    result = world.attempt(world.stage(brokers=doctored(world, find_order=find_order)))
+    assert result.halt is not None
+    said = f"and entry {row[0]} cancels a row of it that the broker listed before"
+    assert said in result.halt.reason, result.halt.reason
+    assert "lost" not in world.kinds()
+    assert states(world, name) == [_S.IN_DOUBT]
+    # A later lookup can still find the order, so the halt is the one a caller tries again on.
+    path = world.path()
+    ref = BlobRef("runs/a/lookup-9.json", "a" * 64)
+    with pytest.raises(StillInDoubt, match="so it stays in doubt"):
+        path.settle(name, lambda found: ref, "execution/recover", D2)
 
 
 def test_the_list_is_read_from_a_minute_before_the_sending() -> None:

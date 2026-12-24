@@ -1214,7 +1214,7 @@ def test_a_late_order_leaves_the_set_once_it_ends() -> None:
     late, _ = _taken_over(world)
     world.record(InDoubtEntry(late, "its send stage ended", None, False, NOW))
     assert late in world.reader().view().late
-    asked = lost_from(late) + timedelta(seconds=1)
+    asked = lost_from(world.orders[0]) + timedelta(seconds=1)
     read = world.record(ReadEntry("execution/recover", AT, BlobRef("l", "a" * 64), asked))
     world.record(LostEntry(late, read, "the broker's whole order list omits it"))
     assert late not in world.reader().view().late
