@@ -36,8 +36,9 @@ in a folder of its own. It works in this order.
    data's result lists, and the snapshot against the one the `decision` entry
    names where shadow wrote one.
 5. **Each stored read of the broker that can show an order in doubt**, where the
-   journal copy leaves one, checked against the SHA-256 the journal names.
-   Recover reads each back before it gives the order up as lost.
+   journal copy leaves one. Recover reads each back, and checks it against the
+   SHA-256 the journal names, before it gives the order up as lost. So a file is
+   copied as it is stored, and one that is not stored is left out.
 6. **What recover reads of the session's valuation.** A later decision of a
    session copies the valuation its earliest decision stored, so its recover
    reads each earlier decision's recover result, oldest first and halted ones
@@ -248,12 +249,17 @@ class Replayer:
             store.create(journal_entry_key(account, entry.seq), data, sha256_of(data))
             report()
         for ref in inputs.doubted:
-            data = self._read(ref.key)
-            if sha256_of(data) != ref.sha256:
+            # Copied as it is stored, and left out where it is missing, since recover checks each
+            # one it reads back, and most decisions read back none.
+            try:
+                data = self._source.get(ref.key)
+            except BlobMissing:
+                continue
+            except StoreError as error:
                 raise ReplayUnreadable(
-                    f"{ref.key} has another SHA-256 than the {ref.sha256} the journal names"
-                )
-            store.create(ref.key, data, ref.sha256)
+                    f"{ref.key} could not be read: {type(error).__name__}"
+                ) from None
+            store.create(ref.key, data, sha256_of(data))
             report()
         caps = self._read(caps_key(account))
         if (found := sha256_of(caps)) not in inputs.caps_sha256 and inputs.caps_sha256:

@@ -316,19 +316,20 @@ def checked_read(
         ACCOUNT_OUTPUT, AccountRead, made, lambda a, b: differences(a, b, standby=standby)
     )
     read = capture.entry
-    if read != made and (moved := account_moved(read, made)):
-        # The two reads differ, so the account may have moved and its files would be stale. Both
-        # are named first, since a row either holds keeps an order in doubt from being given up.
+    moved = account_moved(read, made) if read != made else ()
+    doubted = any(order.state in DOUBTFUL for order in view.live.values())
+    if (later := capture.later) is not None and (moved or doubted):
+        # Named though nothing judges it, since a row or a page of it can show an order in doubt,
+        # which is then never given up.
         view = recorded(
+            account, view, lambda v: _read_entry(v, UNJUDGED_STAGE, later, made, at, clock), report
+        )
+    if moved:
+        # The two reads differ, so the account may have moved and its files would be stale. The
+        # first is named too, for the same reason as the later one.
+        recorded(
             account, view, lambda v: _read_entry(v, stage, capture.ref, read, at, clock), report
         )
-        if (later := capture.later) is not None:
-            recorded(
-                account,
-                view,
-                lambda v: _read_entry(v, UNJUDGED_STAGE, later, made, at, clock),
-                report,
-            )
         raise Halt(
             f"{capture.ref.key} and this attempt's read of the broker differ in "
             f"{', '.join(moved)}, so the account may have moved between two attempts at "

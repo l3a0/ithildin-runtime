@@ -26,6 +26,7 @@ from ithildinruntime.core import (
     SEND_STAGE,
     SETTINGS_OUTPUT,
     SNAPSHOT_OUTPUT,
+    UNJUDGED_STAGE,
     VALUATION_OUTPUT,
     AccountRead,
     Ack,
@@ -1840,6 +1841,9 @@ def test_3_a_second_read_in_which_the_account_moved_halts_on_each_part(what: str
     )
     # Both reads are named, and nothing in either is journaled.
     assert world.kinds(world.before) == ["read", "read"]
+    later, held = (world.view().reads[world.before + n] for n in (1, 2))
+    assert later.stage == UNJUDGED_STAGE and "attempt-2" in later.ref.key
+    assert held.stage == "execution/recover" and held.ref.key.endswith("/account.json")
 
 
 def test_3_a_second_read_whose_pages_alone_came_later_goes_on_from_the_first() -> None:

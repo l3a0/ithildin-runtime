@@ -2,14 +2,14 @@
 
 An order in doubt that a whole list omits is given up as lost. A list can omit
 an order the broker had, so no list gives one up once any stored read has shown
-it. Every read of the broker is stored, and the journal names each one through
-a `read` or a `takeover` entry, so `View.broker_reads` gives the files to read
-back and `shows` answers for one of them. docs/architecture/06-runtime.md's
-`#### An order the broker once showed is never given up` carries the reasoning.
+it. The journal names each stored read through a `read` or a `takeover` entry,
+so `View.broker_reads` gives the files to read back and `shows` answers for one
+of them. docs/architecture/06-runtime.md's `#### An order the broker once showed
+is never given up` carries the reasoning, and the reads that leave no file.
 
 A file shows the order where the broker's answer holds the order's client order
 id anywhere, its rows, its fills and its pages alike. So a row an adapter could
-not read, and left out of the rows, still counts through its page. A lookup of
+not read, and left out of a read it still gave, counts through its page. A lookup of
 the order itself also shows it where the list found any row for it, or where it
 holds an answer by the broker's id, which settle asks for only on a row. Such a
 row may name no order at all.
@@ -52,7 +52,8 @@ _SHAPES: tuple[Callable[[bytes], tuple], ...] = (
 def shows(data: bytes, name: str) -> bool:
     """Whether the stored read of the broker in `data` shows the order `name`.
 
-    Bytes that are no stored read of the broker raise `CodecError`.
+    Bytes that are no stored read of the broker raise `CodecError`, and so does a
+    read with a page that is not UTF-8, which nothing here searches.
     """
     for shape in _SHAPES:
         try:
@@ -70,5 +71,10 @@ def _shows(read: object, name: str) -> bool:
             return True
         # The id the lookup asked about is the platform's own word, so the answer alone counts.
         said = read.answer if read.found is None else read.found
-    # The codec keeps a page's text as it came, so an id in a page is found in the encoding too.
-    return name.encode() in encode(said)
+    # The codec keeps a UTF-8 page's text as it came, so an id in a page is found in the encoding.
+    data = encode(said)
+    if name.encode() in data:
+        return True
+    if b'"encoding":"base64"' in data:
+        raise CodecError("a page of it is not UTF-8, so nobody can say whether it shows the order")
+    return False

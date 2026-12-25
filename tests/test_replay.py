@@ -74,7 +74,6 @@ from ithildinruntime.monitoring import (
     Replayed,
     ReplayInputs,
     ReplayResult,
-    ReplayUnreadable,
 )
 from ithildinruntime.monitoring.replay import _orders_differ
 from tests.support.journals import BY, confirmation, fill, outside_fill, read, unmatched_fill
@@ -1235,12 +1234,27 @@ def test_6_each_read_that_can_show_an_order_in_doubt_is_copied(
     assert one.end is Compared.MATCHED, one.why
     assert len(copied) == len(named) and all(copied)
 
-    # A file rewritten since leaves the decision not compared.
+    # A file rewritten or gone since is met by recover as it stands, which halts the replay's
+    # recover where it reads that file back, and leaves every other decision compared.
     [inputs] = spy.seen
     key = named[0].key
+
+    def doubted(replayed: Replayed) -> DecisionCompared:
+        assert Journal(replayed.store, ACCOUNT).view().orders[name].state is OrderState.IN_DOUBT
+        why = decode(
+            replayed.store.get(result_key(DEPLOYMENT, RUN, at, RECOVER_STAGE)), DecisionResult
+        ).halt
+        assert why is not None
+        halts.append(why.reason)
+        return one
+
+    halts: list[str] = []
     store.replace_if_match(key, b"{}", sha256_of(b"{}"), store.head(key).etag)
-    with pytest.raises(ReplayUnreadable, match=f"{key} has another SHA-256 than"):
-        made.replayer(inputs, lambda: None, lambda replayed: one)
+    made.replayer(inputs, lambda: None, doubted)
+    store._path(key).unlink()
+    made.replayer(inputs, lambda: None, doubted)
+    assert f"{key} could not be read back: its bytes are not the ones" in halts[0]
+    assert f"{key} could not be read back: the store holds nothing there" in halts[1]
 
 
 def test_6_a_decision_after_shadows_first_send_takes_the_free_lease_and_sends(

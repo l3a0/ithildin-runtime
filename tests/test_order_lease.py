@@ -34,6 +34,7 @@ from ithildinruntime.core import (
     FillsRead,
     FoundOrder,
     Halt,
+    KeyExists,
     Lease,
     OrderIntent,
     OrderLookup,
@@ -465,10 +466,31 @@ def test_a_partial_takeover_list_the_journal_does_not_take_is_one_page_naming_bo
     assert "The owner's step" in page
 
 
-def test_a_takeover_whose_journal_write_is_an_outage_that_paged_pages_no_more() -> None:
+def test_a_partial_takeover_list_no_number_is_free_for_is_one_page_naming_it() -> None:
+    world = _two()
+    _sent_by_another(world)
+    _plant(world, _held())
+    world.broker.reads["orders"] = lambda: OrdersRead((), PAGES, False)
+
+    def taken(number: int, op: str, key: str) -> None:
+        listed = any("/execution/takeovers/" in k for k in world.store.blobs)
+        if listed and op == "create" and key.startswith(f"journal/{ACCOUNT}/0"):
+            raise KeyExists(key, "another writer's entry holds it")
+
+    world.store.before = taken
+    reason = halted(world, "the takeover of the account's lease failed", lambda: world.send(2))
+    (kept,) = [k for k in world.store.blobs if "/execution/takeovers/" in k]
+    assert f"did not come whole, as {kept}, and its read was not journaled: " in reason
+    (page,) = world.alarms.sent
+    assert kept in page
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["whole", "not whole"])
+def test_a_takeover_whose_journal_write_is_an_outage_that_paged_pages_no_more(whole: bool) -> None:
     # The storage layer raises an `Outage` once a write passes its deadline, after its own page,
     # so the failed takeover halts on that outage and sends no page of its own.
     world = _two()
+    world.broker.reads["orders"] = lambda: OrdersRead((), PAGES, whole)
     _sent_by_another(world)
     _plant(world, _held())
 

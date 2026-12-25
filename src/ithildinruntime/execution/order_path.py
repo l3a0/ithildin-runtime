@@ -290,6 +290,7 @@ __all__ = [
     "Unstored",
     "cancel_entry",
     "LookupUnstored",
+    "Unjudged",
     "StillInDoubt",
     "copy_differs",
     "ended_entry",
@@ -866,6 +867,8 @@ class Shared:
     cleared: dict[int, _Cleared] = field(default_factory=dict)
     # Each `sending` entry whose order the broker was called with, by its number.
     called: set[int] = field(default_factory=set)
+    # The stored reads settle found not to show an order, by the order's name.
+    unshown: dict[str, set[BlobRef]] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
     # The process's breakers, whose open one refuses each `sending` entry, or `None` for none.
     breakers: Breakers | None = None
@@ -1514,9 +1517,6 @@ class OrderPath:
                 f"in force ran out, omits it, as {ref.key}"
             )
 
-            # The stored reads that do not show the order, which a second view need not read again.
-            passed: set[BlobRef] = set()
-
             def given_up(now: View) -> LostEntry:
                 # Read on each view the entry is built on, since another instance can journal
                 # what shows the broker had the order after this list was asked for.
@@ -1527,7 +1527,14 @@ class OrderPath:
                         "While the list omits it, the account stays halted and the owner rules on "
                         "it"
                     )
-                self._unshown(now, name, ref, passed)
+                if (answered := now.answered_by(name)) is not None:
+                    raise StillInDoubt(
+                        f"the order {name} is in no row of the broker's whole order list, as "
+                        f"{ref.key}, and {answered}, so the broker may have it and it stays in "
+                        "doubt. While the list omits it, the account stays halted and the owner "
+                        "rules on it"
+                    )
+                self._unshown(now, name, ref)
                 return LostEntry(name, seq, reason)
 
             self._journaled(name, given_up)
@@ -1637,17 +1644,19 @@ class OrderPath:
             return max(view.reads)
         raise Halt(f"other writers took {_NUMBERS} numbers in a row")
 
-    def _unshown(self, view: View, name: str, listed: BlobRef, passed: set[BlobRef]) -> None:
+    def _unshown(self, view: View, name: str, listed: BlobRef) -> None:
         """Halt unless no stored read of the broker since an order's `sending` shows it.
 
         `listed` is the whole list that omits the order. Each file is read back
         and checked against the SHA-256 the journal names, and one that shows
         the order raises `StillInDoubt`. One that is missing, altered or no read
-        of the broker halts, and a store that does not answer is an outage, so
-        nothing is given up on a read nobody could judge. `passed` gains each
-        file that does not show the order.
+        of the broker raises `Unjudged`, and a store that does not answer is an
+        outage, so nothing is given up on a read nobody could judge. A file that
+        does not show the order is read once in a process, since its SHA-256
+        pins what it holds.
         """
         shared = self._shared
+        passed = shared.unshown.setdefault(name, set())
         for ref in view.broker_reads(name):
             if ref in passed:
                 continue
@@ -1677,9 +1686,10 @@ class OrderPath:
                     )
                 passed.add(ref)
                 continue
-            raise Halt(
+            raise Unjudged(
                 f"{what} could not be read back: {why}. It may show the order, so the order stays "
-                "in doubt, the account stays halted and the owner rules on it"
+                "in doubt and the account stays halted, until the file's stored version is copied "
+                "back or the owner rules on it"
             )
 
     def _journaled(self, name: str, made: Callable[[View], Record | None]) -> OrderState:
@@ -2707,7 +2717,8 @@ class OrderPath:
             except Outage as outage:
                 raise Outage(
                     f"the takeover of the account's lease failed: {short}, and its read was not "
-                    f"journaled. {outage.reason}"
+                    "journaled. No new order goes out until a takeover stores the list and "
+                    f"journals its entry. {outage.reason}"
                 ) from None
             except Halt as halt:
                 raise self._failed(
@@ -3689,12 +3700,22 @@ class StillInDoubt(Halt):
     1. A list that failed or did not come whole.
     2. A whole list that holds no row of the order, while settle does not give
        the order up: it is for the day, it may still arrive, or
-       `View.listed_by` or a stored read shows that the broker had it.
+       `View.listed_by`, `View.answered_by` or a stored read shows that the
+       broker had it.
     3. A lookup by the broker's id that failed or answered without accepting the
        order.
     4. A copy that shows the order rejected with a fill.
 
     Every other halt of a lookup is a plain `Halt`.
+    """
+
+
+class Unjudged(Halt):
+    """A stored read of the broker that cannot be judged, met before an order was given up.
+
+    It may show the order, and no later lookup heals it, so the send stage ends
+    its tries on it as on a plain `Halt`. Execution's start pages it as a fault,
+    since the supervisor's page names the order and never the file.
     """
 
 

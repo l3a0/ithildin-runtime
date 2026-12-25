@@ -19,15 +19,18 @@ from ithildinruntime.core import (
     Ack,
     BlobRef,
     BrokerState,
+    CodecError,
     FillsRead,
     FoundOrder,
     Halt,
+    OrderIntent,
     OrderLookup,
     OrdersRead,
     OrderState,
     Outcome,
     Overdue,
     ReceivedPage,
+    StoreUnavailable,
     encode,
     kill_switch_key,
     lookup_key,
@@ -36,13 +39,15 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.execution.brokers.faults import Faults, OrderFault
 from ithildinruntime.execution.lease import Holder, TakeoverRead
-from ithildinruntime.execution.order_path import StillInDoubt
+from ithildinruntime.execution.order_path import StillInDoubt, Unjudged
 from ithildinruntime.execution.recover import fills_since
 from ithildinruntime.execution.shown import shows
 from ithildinruntime.execution.sync import checked_read
 from ithildinruntime.journal import (
+    RAW_LIMIT,
     InDoubtEntry,
     Journal,
+    LostEntry,
     ReadEntry,
     TakeoverEntry,
     doubted_reads,
@@ -54,13 +59,21 @@ from tests.support.send_world import SendWorld
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, GLD, USO, close_of
 from tests.test_kill_switch import CLOSES, DECIDED, FIRST, PAIR, switch
 from tests.test_order_lease import NOW, _held, _plant, _row, _sent_by_another, _two
-from tests.test_recover import DAYS, doctored
+from tests.test_recover import DAYS, Kill, doctored, flat_prices
 from tests.test_settle import _name, sent, states
 from tests.test_settle import _row as broker_row
 
 D1, D2 = close_of(DAYS[1]), close_of(DAYS[2])
 NOTHING = FoundOrder(Outcome.NOT_FOUND, (), True, b"[]")
-SHOWN = "and the stored read {} shows it, so the broker had it and it stays in doubt"
+RULED = "the account stays halted and the owner rules on it"
+SHOWN = (
+    "and the stored read {} shows it, so the broker had it and it stays in doubt. While the list "
+    f"omits it, {RULED}"
+)
+UNJUDGED = (
+    "could not be read back: {}. It may show the order, so the order stays in doubt and the "
+    "account stays halted, until the file's stored version is copied back or the owner rules on it"
+)
 
 
 def omitting(world: RecoverWorld, found: FoundOrder = NOTHING):
@@ -83,6 +96,79 @@ def stays(world: RecoverWorld, name: str, key: str) -> None:
     result = omitting(world)
     assert states(world, name) == [OrderState.IN_DOUBT]
     assert result.halt is not None and SHOWN.format(key) in result.halt.reason, result.halt
+
+
+# The broker's answer to the order's submit
+
+
+class Submits:
+    """The simulated broker, whose answer to a submit is changed once it holds the order."""
+
+    def __init__(self, inner: object, change: Callable[[Ack, OrderIntent], Ack]) -> None:
+        self._inner, self._change = inner, change
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._inner, name)
+
+    def submit(self, intent: OrderIntent) -> Ack:
+        return self._change(self._inner.submit(intent), intent)
+
+
+def answered(raw: Callable[[str], bytes]) -> tuple[RecoverWorld, str]:
+    """An order whose submit the broker answered `unknown` with these bytes, now in doubt."""
+    world = RecoverWorld(flat_prices())
+    (order,) = world.decide(D1, world.orders(D1, [(10, GLD)]))
+    name = order.client_order_id
+    unknown = lambda ack, intent: Ack(Outcome.UNKNOWN, None, None, raw(name), ack.received_at)  # noqa: E731
+    world.path(Submits(world.broker(), unknown)).send(name)
+    world.restart()
+    world.prepare(D2)
+    assert states(world, name) == [OrderState.IN_DOUBT]
+    return world, name
+
+
+SUBMITS: dict[str, tuple[Callable[[str], bytes], str]] = {
+    "a copy that names the order": (
+        lambda name: b'{"id": "b-1", "client_order_id": "%s", "qty": "?"}' % name.encode(),
+        "names it",
+    ),
+    "a refusal of a repeated id": (
+        lambda name: b'{"code": 40010001, "message": "Client_Order_Id must be unique"}',
+        "names its client order id",
+    ),
+    "an answer cut before any id": (lambda name: b" " * (RAW_LIMIT + 1), "was cut short"),
+}
+
+
+@pytest.mark.parametrize("case", SUBMITS)
+def test_a_submits_own_answer_that_may_show_the_order_keeps_it_in_doubt(case: str) -> None:
+    raw, how = SUBMITS[case]
+    world, name = answered(raw)
+    entry = next(e.seq for e in world.view().orders[name].entries if e.kind == "in_doubt")
+    result = omitting(world)
+    assert states(world, name) == [OrderState.IN_DOUBT]
+    assert result.halt is not None
+    said = f"entry {entry} keeps the broker's answer to its submit, which {how}, so the broker may"
+    assert said in result.halt.reason and RULED in result.halt.reason
+    # A lookup that finds the order still settles it.
+    assert world.attempt().halt is None
+    assert states(world, name) == [OrderState.FILLED]
+
+
+@pytest.mark.parametrize("raw", [b"", b"<html>Bad Gateway</html>"], ids=["nothing", "a page"])
+def test_a_submits_answer_that_says_nothing_of_the_order_does_not_keep_it(raw: bytes) -> None:
+    world, name = answered(lambda _: raw)
+    omitting(world)
+    assert states(world, name) == [OrderState.LOST]
+
+
+def test_a_journal_that_gave_up_an_order_its_submits_answer_shows_still_folds() -> None:
+    """An older release wrote such a `lost`, and refusing it now would halt the account."""
+    world, name = answered(SUBMITS["a copy that names the order"][0])
+    world.clock.at = lost_from(world.view().orders[name].intent)
+    seq = world._record(ReadEntry("execution/recover", world.at, _nothing(world), world.clock.at))
+    world._record(LostEntry(name, seq, "a whole list omits it"))
+    assert states(world, name) == [OrderState.LOST]
 
 
 # The order's own lookups, whose list found a row
@@ -143,6 +229,12 @@ def test_a_row_the_orders_own_lookup_found_keeps_it_in_doubt(path: str) -> None:
 def _stored(world, key: str, data: bytes) -> BlobRef:
     world.store.put(key, data)
     return BlobRef(key, sha256_of(data))
+
+
+def _nothing(world: RecoverWorld) -> BlobRef:
+    """A stored lookup of another order, whose whole list is empty."""
+    looked = OrderLookup(_name(D1, 2), D1, D2, NOTHING, None)
+    return _stored(world, f"runs/{DEPLOYMENT}/nothing.json", encode(looked))
 
 
 def _takeover(world: RecoverWorld, name: str, orders: OrdersRead, late: tuple[str, ...]) -> str:
@@ -212,8 +304,19 @@ def test_two_reads_that_may_be_a_moved_account_are_each_named_and_keep_the_order
     with pytest.raises(Halt, match="may have moved between two attempts at one decision"):
         _sync(world, OrdersRead((row,), pages, True))
     (entry,) = [e for n, e in world.view().reads.items() if n > before]
-    assert entry.stage == UNJUDGED_STAGE
+    assert entry.stage == UNJUDGED_STAGE != "execution/recover"
     stays(world, name, entry.ref.key)
+
+
+def test_a_second_read_whose_page_alone_shows_the_order_keeps_it_in_doubt() -> None:
+    """A page that differs is no move of the account, and its row is in no list of rows."""
+    world, name = in_doubt()
+    page = b'[{"client_order_id": "%s", "qty": "?"}]' % name.encode()
+    for body in (b"[]", page):
+        with pytest.raises(Halt, match="the order"):
+            _sync(world, OrdersRead((), (ReceivedPage(body, D2),), True))
+    (key,) = [e.ref.key for e in world.view().reads.values() if e.stage == UNJUDGED_STAGE]
+    stays(world, name, key)
 
 
 def test_a_page_of_another_orders_lookup_keeps_the_order_in_doubt() -> None:
@@ -338,12 +441,19 @@ def test_an_order_no_stored_read_shows_is_still_given_up() -> None:
 def test_a_stored_read_that_cannot_be_read_back_gives_nothing_up(harm, said: str) -> None:
     world, name = in_doubt(OrderFault.LOSE_REQUEST)
     ref = _read_before(world, name)
+    held = world.store.blobs[ref.key]
     harm(world.store, ref.key)
     result = omitting(world)
     assert states(world, name) == [OrderState.IN_DOUBT]
-    assert result.halt is not None and f"{ref.key} could not be read back: {said}" in (
-        result.halt.reason
-    )
+    assert result.halt is not None and f"{ref.key} {UNJUDGED.format(said)}" in result.halt.reason
+    # No later lookup heals it, so the send stage must not try again on it.
+    with pytest.raises(Unjudged) as raised:
+        _settled(world, doctored(world, find_order=lambda *asked: NOTHING)(world.at), name)
+    assert not isinstance(raised.value, StillInDoubt)
+    # The file's stored version copied back ends the halt.
+    world.store.put(ref.key, held)
+    assert omitting(world).halt is None
+    assert states(world, name) == [OrderState.LOST]
 
 
 def test_a_stored_read_of_no_known_shape_gives_nothing_up() -> None:
@@ -352,7 +462,16 @@ def test_a_stored_read_of_no_known_shape_gives_nothing_up() -> None:
     world._record(ReadEntry("execution/recover", world.at, ref, world.at))
     result = omitting(world)
     assert states(world, name) == [OrderState.IN_DOUBT]
-    assert result.halt is not None and "it holds no read of the broker" in result.halt.reason
+    assert result.halt is not None
+    assert UNJUDGED.format("it holds no read of the broker") in result.halt.reason
+
+
+def test_a_page_that_is_not_utf_8_is_not_judged() -> None:
+    """The codec writes such a page in another encoding, where a search would miss the id."""
+    name = _name(D1, 1)
+    page = replace(NOTHING, raw=b'[{"client_order_id": "%s", "note": "\xe9"}]' % name.encode())
+    with pytest.raises(CodecError, match="a page of it is not UTF-8"):
+        shows(encode(OrderLookup(name, D1, D2, page, None)), name)
 
 
 def test_a_store_that_does_not_answer_gives_nothing_up_and_pages() -> None:
@@ -362,12 +481,53 @@ def test_a_store_that_does_not_answer_gives_nothing_up_and_pages() -> None:
     result = omitting(world)
     assert states(world, name) == [OrderState.IN_DOUBT]
     assert result.halt is not None
-    assert f"{ref.key} could not be read back: StoreUnavailable AccessDenied" in result.halt.reason
-    assert any(ref.key in said for said in world.alarms.sent)
+    said = f"{ref.key} could not be read back: StoreUnavailable AccessDenied. The order stays in "
+    assert said in result.halt.reason
+    # The store's own page, which carries its owner's step, and not recover's alone.
+    (page,) = [a for a in world.alarms.sent if "The owner's step" in a and ref.key in a]
+    assert said in page
     # Once the store answers, the same list gives the order up.
     world.store.before = lambda n, op, key: None
     assert omitting(world).halt is None
     assert states(world, name) == [OrderState.LOST]
+
+
+def test_a_store_that_misses_one_answer_is_asked_again_while_the_heartbeat_goes_on() -> None:
+    world, name = in_doubt(OrderFault.LOSE_REQUEST)
+    ref = _read_before(world, name)
+    broker = doctored(world, find_order=lambda *asked: NOTHING)(world.at)
+    asked: list[int] = []
+    reported: list[int] = []
+
+    def before(number: int, op: str, key: str) -> None:
+        if (op, key) == ("get", ref.key):
+            asked.append(len(reported))
+            if len(asked) == 1:
+                raise StoreUnavailable(key, "SlowDown: the store's own text")
+
+    world.store.before = before
+    path = world.account.path(broker, lambda: reported.append(1), clocks=world.clocks)
+    world.alarms.sent.clear()
+    keep = lambda found: _stored(world, f"runs/{DEPLOYMENT}/late.json", encode(found))  # noqa: E731
+    settled = path.settle(name, keep, "execution/recover", world.at)
+    assert settled.state is OrderState.LOST
+    assert len(asked) == 2 and asked[1] > asked[0] and world.alarms.sent == []
+
+
+def test_a_file_that_does_not_show_the_order_is_read_back_once() -> None:
+    """The kill switch's pass settles again every ten seconds, ahead of its cancels."""
+    world, name = in_doubt(OrderFault.LOSE_REQUEST)
+    clean = _read_before(world, name)
+    odd = _stored(world, f"runs/{DEPLOYMENT}/odd.json", b'{"format": 1}')
+    world._record(ReadEntry("execution/recover", world.at, odd, world.at))
+    path = world.path(doctored(world, find_order=lambda *asked: NOTHING)(world.at))
+    gets: list[str] = []
+    world.store.before = lambda n, op, key: gets.append(key) if op == "get" else None
+    for n in range(3):
+        keep = lambda found, n=n: _stored(world, f"runs/{DEPLOYMENT}/late-{n}.json", encode(found))  # noqa: E731
+        with pytest.raises(Unjudged):
+            path.settle(name, keep, "execution/recover", world.at)
+    assert gets.count(clean.key) == 1 and gets.count(odd.key) == 3
 
 
 def test_a_read_journaled_before_the_sending_is_never_read_back() -> None:
@@ -395,6 +555,27 @@ def test_a_read_another_instance_journals_while_the_list_is_asked_for_counts() -
     result = world.attempt(world.stage(brokers=doctored(world, find_order=find_order)))
     assert states(world, name) == [OrderState.IN_DOUBT]
     assert result.halt is not None and SHOWN.format(seen[0].key) in result.halt.reason
+
+
+def test_a_read_another_instance_journals_under_the_losts_number_counts() -> None:
+    """The check runs again on the view a taken number leaves, not on the first alone."""
+    world, name = in_doubt()
+    row = replace(broker_row(world, name), state=BrokerState.WORKING)
+    planted: list[str] = []
+
+    def before(number: int, op: str, key: str) -> None:
+        # The lookup's own `read` entry has landed, so the next create is the `lost`.
+        newest = max(world.view().reads.items())[1].ref.key
+        if op == "create" and key.startswith("journal/") and "/lookup-" in newest and not planted:
+            planted.append(key)
+            world.store.before = lambda n, op, key: None
+            orders = OrdersRead((row,), (ReceivedPage(b"[]", D2),), True)
+            planted.append(_takeover(world, name, orders, ()))
+
+    world.store.before = before
+    result = omitting(world)
+    assert states(world, name) == [OrderState.IN_DOUBT]
+    assert result.halt is not None and SHOWN.format(planted[1]) in result.halt.reason
 
 
 def test_a_clean_lookup_after_a_failed_one_still_acknowledges_the_order() -> None:
@@ -445,6 +626,26 @@ def test_the_files_a_replay_copies_are_those_of_an_order_its_entries_leave_in_do
     assert doubted_reads(ACCOUNT, [e for e in entries if e.seq < sending]) == ()
     # A journal whose fold halts gives none, since recover halts on it first.
     assert doubted_reads(ACCOUNT, entries[1:]) == ()
+
+
+def test_a_replay_copies_the_files_of_an_order_a_crash_left_sending() -> None:
+    world = RecoverWorld(flat_prices())
+    (order,) = world.decide(D1, world.orders(D1, [(10, GLD)]))
+
+    def killed(number: int, op: str, key: str) -> None:
+        raise Kill
+
+    def dies(ack: Ack, intent: OrderIntent) -> Ack:
+        world.store.before = killed
+        return ack
+
+    with pytest.raises(Kill):
+        world.path(Submits(world.broker(), dies)).send(order.client_order_id)
+    world.store.before = lambda n, op, key: None
+    assert states(world, order.client_order_id) == [OrderState.SENDING]
+    ref = _nothing(world)
+    world._record(ReadEntry("execution/recover", world.at, ref, world.clock.at))
+    assert doubted_reads(ACCOUNT, Journal(world.store, ACCOUNT).read()) == (ref,)
 
 
 def test_a_replay_copies_no_file_for_an_order_that_left_doubt() -> None:
