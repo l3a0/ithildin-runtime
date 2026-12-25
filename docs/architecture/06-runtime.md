@@ -735,7 +735,7 @@ An order the journal shows `Sending` or `InDoubt` after its send is looked up ev
 Each order goes through the order path alone, and the journal gains a line before the broker hears anything. The first step that fails decides what becomes of the order.
 
 1. Take the account's lease, as [The account's lease, around each submit](#the-accounts-lease-around-each-submit) says. A lease another handler holds ends the order here with nothing journaled, and the send stage journals it `Abandoned` and halts the decision with the holder named.
-2. View the journal, find the order in its plan and read the hard caps afresh. An order in no plan, of a decision that is not the journal's newest, whose book an `outside_fill` moved after the decision's read of the broker, or off the account's share step, halts here with nothing journaled. One that has an entry already is not sent again, and one left `Intended` or `Approved` halts, and the next decision's recover journals it `Abandoned`, as [How recover settles an unfinished plan](#how-recover-settles-an-unfinished-plan) says.
+2. View the journal, find the order in its plan and read the hard caps afresh. An order in no plan, of a decision that is not the journal's newest, whose book an `outside_fill` moved after the decision's read of the broker, on an account with a fill journaled in dispute after that read, or off the account's share step, halts here with nothing journaled. One that has an entry already is not sent again, and one left `Intended` or `Approved` halts, and the next decision's recover journals it `Abandoned`, as [How recover settles an unfinished plan](#how-recover-settles-an-unfinished-plan) says.
 3. Journal the intent. A number another writer took starts the order over, at most five times.
 4. Check the kill switch, the halts, this decision's send result and the strategy's switch.
 5. Read the snapshot, the constraints and the valuation, and halt unless each is the file the plan was made from.
@@ -881,7 +881,7 @@ A pass's halt halts no run. A hold the pass journals, such as an unmatched entry
 
 Any other halt counts as a pass that did not finish, such as these three.
 
-1. **A fill in dispute.** The pass journals the `disputed_fill` it found, and every reader of the book halts on it until a person settles it.
+1. **A fill in dispute.** The pass journals the `disputed_fill` it found, and every reader of the book halts on it until a person's `clear` of its entry releases it, as [End a fill in dispute](../what-a-person-runs.md#end-a-fill-in-dispute) says. A pass past a released one goes on as if it were not there.
 2. **A broker or a store that did not answer.** The pass stores and journals nothing more, and the next pass reads again, even where an earlier lookup of the same pass stored its answer.
 3. **A lookup whose own stored answer halts it**, such as one that says cancelled where the journal holds no cancel of the platform's. Each later pass of that decision's span halts on it and writes nothing, so the journal does not gain the same lookup each minute. The next recover meets it and halts that decision. An answer that shows more shares filled than the journal holds, on the order's side and within its size, may only be ahead of the broker's fills. So the first such halt at a decision leaves the next pass free to read again, and a second stops the writes the same way. Any other answer stops them at once, such as one with fewer shares filled, since no wait explains it. The thread keeps this in memory, so an instance started again looks the order up once more before its writes stop, or twice more where the answer is ahead.
 
@@ -1962,7 +1962,7 @@ stateDiagram-v2
         a quote that fails its check,
         a lookback that crosses a change of series,
         a journal that does not replay,
-        a fill in dispute,
+        a fill in dispute that no clear released,
         an unknown stamped fill,
         an unstamped order,
         a fill with no stamp,

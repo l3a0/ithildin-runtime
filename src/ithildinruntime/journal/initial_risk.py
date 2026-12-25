@@ -8,8 +8,8 @@ comes from the journal alone` says how this module reads it. In short:
 - The entries are folded with the journal's own fold, and a position's legs
   are read from the book each view gives, as the gate reads them. So an entry
   the fold refuses halts this read with the fold's reason, and so does what
-  halts the book: a journal with no entry, a fill in dispute, an entry kept
-  as unmatched that the release test has not released and an `outside_fill`
+  halts the book: a journal with no entry, a fill in dispute or an entry kept
+  as unmatched that the release test has not released, and an `outside_fill`
   the owner's blob does not confirm. While a strategy
   with a position open holds no share, an order of it that has not ended, in a
   state outside `NOT_SENT` and `WORKING`, halts it too.
@@ -110,7 +110,7 @@ def positions(
     It reads the journal's entries, checked as `Journal.read` checks them, and
     the release test's answers the newest view holds. It halts where the fold
     halts and where the book of the newest view halts, which an empty journal,
-    a fill in dispute, an unmatched entry the test has not released and an
+    a fill in dispute or an unmatched entry the test has not released, and an
     `outside_fill` the owner's blob does not confirm do,
     since a position read past them could close where the record does not say
     it did. While a strategy with a position open holds no share, an order of
@@ -118,10 +118,10 @@ def positions(
     it too.
     """
     # The reading through no entry, which every reading of this journal folds from, with the
-    # answers the newest view holds, so an unmatched entry a person released stops halting each
-    # view after it. A fill an `outside_fill` brings in later stops halting the views between the
-    # two as well. That entry's own answer still halts each view from it on, and the last book
-    # below reads without this, so a read that ends between the two halts there.
+    # answers the newest view holds, so an unmatched entry or a fill in dispute a person released
+    # stops halting each view after it. A fill an `outside_fill` brings in later stops halting the
+    # views between the two as well. That entry's own answer still halts each view from it on, and
+    # the last book below reads without this, so a read that ends between the two halts there.
     newest = journal.view()
     between = dict.fromkeys(newest.brought_in)
     view = journal.view(through=0).releasing({**newest.releases, **between})
@@ -159,8 +159,8 @@ def positions(
                         position.account, strategy, position.opened, entry.seq, position.counted
                     )
                 )
-    # The newest view's book halts on each dispute, each unmatched entry the release test did not
-    # release and each confirmation it could not read that the read passed, and on a journal that
+    # The newest view's book halts on each dispute and each unmatched entry the release test did not
+    # release, and each confirmation it could not read that the read passed, and on a journal that
     # holds no entry.
     view.releasing(newest.releases).book  # noqa: B018
     found.extend(held.values())

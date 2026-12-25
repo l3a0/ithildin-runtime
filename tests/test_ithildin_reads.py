@@ -74,7 +74,7 @@ from ithildinruntime.journal import (
 from ithildinruntime.monitoring.ping import PingRecord
 from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.ithildin import reads
-from ithildinruntime.runtime.ithildin.clears import Tools
+from ithildinruntime.runtime.ithildin.clears import KEEPS_FIRST, Tools
 from tests.support.journals import (
     BY,
     CHAN,
@@ -552,7 +552,8 @@ def test_a_journal_that_cannot_be_read_lists_every_halt_as_standing() -> None:
     assert lines_of(out, "journal could not be read:")
     assert (
         f"{NAME} open halts: the journal could not be read, so no clear is counted and every "
-        "halt stored is listed as standing. Each unmatched entry and each outside_fill is unknown"
+        "halt stored is listed as standing. Each unmatched entry, fill in dispute and "
+        "outside_fill is unknown"
     ) in out
     assert lines_of(out, f"open halt {HALT}:")[0].endswith(
         "It holds because the journal could not be read, so no clear of it is known. Read it "
@@ -1240,8 +1241,53 @@ def test_halt_explain_shows_a_fill_in_dispute() -> None:
     assert out[1] == "a fill in dispute: a repeat of a fill whose content differs from the first"
     assert "field qty: 2" in out
     assert out[-1].startswith("released: no, it holds because no clear names it")
+    # Both contents, by the entry that holds each, and what a clear leaves the book holding.
+    assert out[2].startswith(f"both contents of the fill f1: entry {seq - 1} holds 1 of 'GLD' at ")
+    assert f", and entry {seq} holds 2 of 'GLD' at " in out[2]
+    assert KEEPS_FIRST in out
+    assert out[-1].endswith(
+        f"`ithildin halt clear --account {NAME} {seq} --reason <why>`, once the broker's own "
+        "record of the fill shows the first content"
+    )
     # Only an unmatched fill can be confirmed, so the line names no confirmation.
     assert "fill confirm" not in out[-1]
+
+
+def test_halt_explain_of_a_disputed_fill_a_person_brought_in_names_the_entry_that_keeps_it() -> (
+    None
+):
+    """The `outside_fill` moved the book and holds no content, so its number is no use here."""
+    store, journal = base()
+    add(journal, read())
+    one, two = fill("x::1", "x-1", 1), fill("x::2", "x-2", 1)
+    outside = bring_in(journal, one, two, account=NAME)
+    _, kept = journal.view().outside_fills[outside].entry.entries
+    seq = add(journal, disputed(dataclasses.replace(two, qty=Decimal(2))))
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, str(seq))
+    assert out[2].startswith(f"both contents of the fill x::2: entry {kept} holds 1 of 'GLD' at ")
+    assert f", and entry {seq} holds 2 of 'GLD' at " in out[2]
+
+
+def test_a_fill_in_dispute_is_an_open_halt_until_a_clear_releases_it() -> None:
+    store, journal = base()
+    put(store, caps_key(NAME), no_blob_needed())
+    one = planned(1, 4)
+    for made in (read(), decision(one), *route("Acknowledged", one)):
+        add(journal, made)
+    part = fill("f1", "b1", 1)
+    add(journal, filled(part))
+    seq = add(journal, disputed(dataclasses.replace(part, qty=Decimal(2))))
+    said = "the fill f1 in dispute, a repeat whose content differs from the first"
+    _, out, _ = run(store, "status")
+    (line,) = [line for line in out if said in line]
+    assert str(seq) in line
+    _, out, _ = run(store, "halt", "explain", "--account", NAME)
+    assert any(said in line for line in out)
+    add(journal, ClearEntry(str(seq), None, "looked at", BY))
+    _, out, _ = run(store, "status")
+    assert not any(said in line for line in out)
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, str(seq))
+    assert out[-1].startswith("released: yes"), out[-1]
 
 
 def test_halt_explain_of_a_result_that_succeeded_and_of_a_halt_with_the_journal_unread() -> None:
@@ -1574,7 +1620,8 @@ def test_an_id_that_is_none_is_refused_with_a_whole_example() -> None:
     assert err == (
         f"ithildin: {NAME}: refused: 'not an id' is no halt's id: a decision's result key, such "
         "as shadow/2026-12-01/20261201T194000Z/data, an account halt's name, <strategy>/<name> "
-        "for a strategy halt, or the number of an unmatched entry or an outside_fill\n"
+        "for a strategy halt, or the number of an unmatched entry, a fill in dispute or an "
+        "outside_fill\n"
     )
 
 

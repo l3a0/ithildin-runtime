@@ -543,6 +543,37 @@ def _outside_fill(world: World) -> None:
     bring_in(journal, fill("x::1", "x-1", 1), account="paper1", stored=False, at=AT)
 
 
+def _fill_in_dispute(world: World) -> None:
+    # Paper's broker reported one fill twice with two contents, and no person has ended it.
+    from ithildinruntime.journal import Journal
+    from tests.support.journals import add, decision, disputed, fill, opening, planned, read, route
+
+    journal = Journal(world.paper, "paper1", "f" * 32)
+    order = planned(1, 4)
+    for made in (
+        opening(account="paper1"),
+        read(),
+        decision(order),
+        *route("PartlyFilled", order),
+        disputed(fill("b1-f1", "b1", 3)),
+    ):
+        add(journal, made)
+
+
+def _cleared_dispute(world: World) -> None:
+    # A person ended the dispute, so the release test releases it and the promotion goes on.
+    from ithildinruntime.journal import ClearEntry, Journal
+    from tests.support.journals import BY, add
+
+    _fill_in_dispute(world)
+    _put(world.paper, "accounts/paper1/caps.json", b"{}")
+    journal = Journal(world.paper, "paper1", "f" * 32)
+    (dispute,) = journal.view().disputes
+    blob = json.dumps({"account": "paper1", "firing": str(dispute.seq)}).encode()
+    _put(world.paper, f"accounts/paper1/releases/{sha256_of(blob)}.json", blob)
+    add(journal, ClearEntry(str(dispute.seq), sha256_of(blob), "looked at the statement", BY))
+
+
 def _checks_fail(world: World) -> None:
     world.checks.fails = True
 
@@ -553,6 +584,7 @@ REFUSALS = [
     (_lost_lease, Reason.NOT_CLEAR, "held past its expiry"),
     (_halt, Reason.NOT_CLEAR, "open halts"),
     (_outside_fill, Reason.NOT_CLEAR, "paper holds 1 open halts"),
+    (_fill_in_dispute, Reason.NOT_CLEAR, "paper holds 1 open halts"),
     (_loss_stop, Reason.NOT_CLEAR, "paper's loss stop has fired"),
     (_block_shadow, Reason.BLOCKED, "ithildin-runtime-shadow's bucket"),
     (_block_paper, Reason.BLOCKED, "ithildin-runtime-paper's bucket"),
@@ -595,6 +627,11 @@ def test_each_refusal_with_no_sample_open_writes_nothing_and_reports_its_reason(
     # Every step but 1 and 3 refuses as it does while a sample is open.
     world.sample = False
     _refuses(world, capsys, breaks, reason, said)
+
+
+def test_a_dispute_a_person_ended_lets_the_promotion_through(world: World) -> None:
+    _cleared_dispute(world)
+    assert world.promote() == 0 and _pin(world) == DIGEST
 
 
 def _refuses(world: World, capsys, breaks, reason: Reason, said: str) -> None:

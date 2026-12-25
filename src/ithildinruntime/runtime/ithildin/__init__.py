@@ -42,8 +42,8 @@ group in `alarms.py`, the page `ithildin dashboard` serves in `dashboard.py` fro
 the account's role under its own `restarts.policy`, the opening of a shadow or paper
 account in `accounts.py`, a drill's
 record in `drills.py`, the pause on promotion to paper in `pauses.py`, and the move of
-an environment's pin and the lift of a block in `pins.py`. The commands #354 and #356
-add join it here. The two stops in
+an environment's pin and the lift of a block in `pins.py`. The commands #356 adds
+join it here. The two stops in
 `switches.py` write their blob before anything else but the opening of the
 account's session, which asks STS to assume the account's role once, so a stop
 waits on no caller lookup, GitHub or the journal.

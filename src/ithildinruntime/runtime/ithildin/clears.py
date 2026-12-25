@@ -118,7 +118,7 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
     if not is_firing(firing):
         raise Refused(
             f"{firing!r} is no halt's id: an account halt's name, <strategy>/<name> for a strategy "
-            "halt, or an unmatched entry's number"
+            "halt, or the number of an unmatched entry or a fill in dispute"
         )
     by = _caller(tools)
     journal = tools.journal(account)
@@ -189,6 +189,8 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
             for one in view.unmatched
         ):
             say(moves_none(account.name, firing))
+        if any(str(one.seq) == firing for one in view.disputes):
+            say(KEEPS_FIRST)
         return
     raise Unreachable(f"other writers took the clear's number {_VIEWS} times in a row")
 
@@ -417,7 +419,7 @@ def _open(tools: Tools, account: Account, view: View):
         find_in(tools.store.get),
         account.name,
         view.clears,
-        view.unmatched_clears,
+        view.entry_clears,
         view.confirmations,
     )
 
@@ -670,6 +672,8 @@ def _caller(tools: Tools) -> str:
 
 # What a clear of an unmatched order waits for, since recover halts again on one the broker lists.
 ORDER_DONE = ", once the broker no longer lists it as open"
+# What a clear of a fill in dispute waits for, since the book keeps the first content.
+FIRST_HOLDS = ", once the broker's own record of the fill shows the first content"
 
 
 def moves_none(account: str, number: str) -> str:
@@ -678,6 +682,15 @@ def moves_none(account: str, number: str) -> str:
         "a clear moves no book. Where recover then halts on a difference this fill explains, bring "
         f"it into a book with {confirm_step(account, number)}"
     )
+
+
+# What a clear of a fill in dispute leaves to do.
+KEEPS_FIRST = (
+    "a clear moves no book, which keeps the content first applied. Where the broker's position or "
+    "cash follows the other content, the next recover still halts on the difference, until "
+    "`ithildin override`, which #11 builds, corrects the book. A clear made by mistake may "
+    "not be caught where the two contents differ only in time or order"
+)
 
 
 def confirm_step(account: str, number: str) -> str:
