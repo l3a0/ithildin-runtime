@@ -35,8 +35,9 @@ Neither knows live, where the owner deploys by hand.
 
 What `pin set` does not hold is written in the runbook, docs/what-a-person-runs.md. That is the
 confinement floor that moves with each fix, which #728 builds, what an account's caps and the
-restart switches ask of a release, a page or a halt that says a journal lost or changed an entry,
-and an entry the session still running journals after the check has read its journal.
+restart switches ask of a release, an order for the closing auction in doubt, which a release from
+before #893 may give up, a page or a halt that says a journal lost or changed an entry, and an entry
+the session still running journals after the check has read its journal.
 """
 
 from __future__ import annotations

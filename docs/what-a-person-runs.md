@@ -4936,7 +4936,7 @@ A release from before [PR #893](https://github.com/l3a0/ithildin-runtime/pull/89
 
 1. **`none`, or orders for the day alone:** this warning does not hold the pin.
 2. **An order for the closing auction:** leave the pin where it is until a lookup settles the order or the owner rules that the pin may move. On paper, look the order up on the broker's site.
-3. **`not known`:** the journal could not be read, so the pin waits.
+3. **`not known`:** the journal could not be read, so the pin waits until the line can be read or the owner rules that the pin may move. On paper, look at the broker's site for each order for the closing auction.
 
 ##### Check the confinement floor before a pin back
 

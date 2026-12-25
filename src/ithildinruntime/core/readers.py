@@ -42,7 +42,8 @@ say which case it is.
 Otherwise a kind whose fields change is a new kind with a row of its own.
 
 The table does not cover an account's caps, whose fields an older release may
-halt on. The runbook's table of what no rollback may go past lists those.
+halt on, nor an order in doubt, which one from before #893 may give up. The
+runbook's table of what no rollback may go past lists those.
 """
 
 from __future__ import annotations
