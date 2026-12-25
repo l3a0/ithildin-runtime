@@ -74,6 +74,7 @@ from ithildinruntime.monitoring import (
     Replayed,
     ReplayInputs,
     ReplayResult,
+    ReplayUnreadable,
 )
 from ithildinruntime.monitoring.replay import _orders_differ
 from tests.support.journals import BY, confirmation, fill, outside_fill, read, unmatched_fill
@@ -1229,9 +1230,17 @@ def test_6_each_read_that_can_show_an_order_in_doubt_is_copied(
         copied.extend(replayed.store.get(ref.key) == store.get(ref.key) for ref in named)
         assert Journal(replayed.store, ACCOUNT).view().orders[name].state is OrderState.LOST
 
-    one = only(made.compare(at, Changed(made.replayer, look=look)))
+    spy = Changed(made.replayer, look=look)
+    one = only(made.compare(at, spy))
     assert one.end is Compared.MATCHED, one.why
     assert len(copied) == len(named) and all(copied)
+
+    # A file rewritten since leaves the decision not compared.
+    [inputs] = spy.seen
+    key = named[0].key
+    store.replace_if_match(key, b"{}", sha256_of(b"{}"), store.head(key).etag)
+    with pytest.raises(ReplayUnreadable, match=f"{key} has another SHA-256 than"):
+        made.replayer(inputs, lambda: None, lambda replayed: one)
 
 
 def test_6_a_decision_after_shadows_first_send_takes_the_free_lease_and_sends(

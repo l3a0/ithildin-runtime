@@ -45,8 +45,8 @@ One start runs in seven steps.
    in force has run out is given up as `Lost`, which settles it, so no
    supervisor page names it. Giving one up pages under `NOT_SETTLED`, as
    recover's lookup of a lost order does, and its reason goes to standard
-   error too. One that `View.listed_by` shows a list held before is not given
-   up, and stays unsettled like any other.
+   error too. One that the journal or a stored read shows the broker had is
+   not given up, and stays unsettled like any other.
 5. **It returns each fault it met**, an `Outage`, a journal it cannot read, a
    broker it cannot build, or any error that is not a halt of one order's
    lookup, which the worker pages once. A lookup that

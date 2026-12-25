@@ -40,7 +40,14 @@ from ithildinruntime.execution.order_path import StillInDoubt
 from ithildinruntime.execution.recover import fills_since
 from ithildinruntime.execution.shown import shows
 from ithildinruntime.execution.sync import checked_read
-from ithildinruntime.journal import InDoubtEntry, ReadEntry, TakeoverEntry, lost_from
+from ithildinruntime.journal import (
+    InDoubtEntry,
+    Journal,
+    ReadEntry,
+    TakeoverEntry,
+    doubted_reads,
+    lost_from,
+)
 from tests.support.gates import d as D
 from tests.support.recover_world import RecoverWorld
 from tests.support.send_world import SendWorld
@@ -426,3 +433,23 @@ def test_an_orders_own_lookup_shows_it_by_any_row_or_answer(what: str) -> None:
 
 def test_an_orders_own_lookup_that_found_nothing_does_not_show_it() -> None:
     assert not shows(encode(OrderLookup(_name(D1, 1), D1, D2, NOTHING, None)), _name(D1, 1))
+
+
+def test_the_files_a_replay_copies_are_those_of_an_order_its_entries_leave_in_doubt() -> None:
+    world, name = in_doubt()
+    world.attempt(world.stage(brokers=doctored(world, lookup=_fails)))
+    entries = tuple(Journal(world.store, ACCOUNT).read())
+    assert doubted_reads(ACCOUNT, entries) == world.view().broker_reads(name) != ()
+    # Before the order is sent it is in no doubt, so nothing would be read back.
+    sending = next(e.seq for e in world.view().orders[name].entries if e.kind == "sending")
+    assert doubted_reads(ACCOUNT, [e for e in entries if e.seq < sending]) == ()
+    # A journal whose fold halts gives none, since recover halts on it first.
+    assert doubted_reads(ACCOUNT, entries[1:]) == ()
+
+
+def test_a_replay_copies_no_file_for_an_order_that_left_doubt() -> None:
+    world, name = in_doubt()
+    world.attempt(world.stage(brokers=doctored(world, fills=_fails)))
+    assert states(world, name) == [OrderState.ACKNOWLEDGED]
+    assert world.view().broker_reads(name) != ()
+    assert doubted_reads(ACCOUNT, Journal(world.store, ACCOUNT).read()) == ()

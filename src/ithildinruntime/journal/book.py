@@ -928,6 +928,24 @@ def after(view: View, entry: JournalEntry) -> Step:
         raise Halt(f"journal {view.account}: {halt.reason}") from None
 
 
+def doubted_reads(account: str, entries: Iterable[JournalEntry]) -> tuple[BlobRef, ...]:
+    """Each file `View.broker_reads` names for an order `entries` leaves sending or in doubt.
+
+    `entries` is a journal from its first entry, in order, and none after the
+    last is read. Settle reads these files back before it gives such an order
+    up, so a replay that starts from the same entries copies them. A journal
+    whose fold halts gives none, since recover halts on it before it settles.
+    """
+    view = empty(account, None, "")
+    try:
+        for entry in entries:
+            view = after(view, entry).keep(entry.hash())
+    except Halt:
+        return ()
+    doubted = [name for name, order in view.live.items() if order.state in DOUBTFUL]
+    return tuple(dict.fromkeys(ref for name in doubted for ref in view.broker_reads(name)))
+
+
 def _worked_out(view: View, entry: JournalEntry) -> Step:
     record = record_of(entry)
     seq, kind = entry.seq, kind_of(record)

@@ -48,6 +48,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [How the day's loss is measured](06-runtime.md#how-the-days-loss-is-measured)
 - [How a firing is written](06-runtime.md#how-a-firing-is-written)
 - [A rerun reads the decision's own loss](06-runtime.md#a-rerun-reads-the-decisions-own-loss)
+- [An order the broker once showed is never given up](06-runtime.md#an-order-the-broker-once-showed-is-never-given-up)
 
 ## Prices in Deployment
 

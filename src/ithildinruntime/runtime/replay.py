@@ -35,14 +35,17 @@ in a folder of its own. It works in this order.
 4. **Data's result and its snapshot**, each output checked against the SHA-256
    data's result lists, and the snapshot against the one the `decision` entry
    names where shadow wrote one.
-5. **What recover reads of the session's valuation.** A later decision of a
+5. **Each stored read of the broker that can show an order in doubt**, where the
+   journal copy leaves one, checked against the SHA-256 the journal names.
+   Recover reads each back before it gives the order up as lost.
+6. **What recover reads of the session's valuation.** A later decision of a
    session copies the valuation its earliest decision stored, so its recover
    reads each earlier decision's recover result, oldest first and halted ones
    included, up to that source. The replay copies each of those results, then
    the source's `valuation.json`, data's result and its snapshot, each output
    checked against the SHA-256 its result lists. Storage reads an output only
    through the result that lists it, so each file goes with its result.
-6. **The stages**: the send stage and every stage it reads, at any remove,
+7. **The stages**: the send stage and every stage it reads, at any remove,
    which are each model's, recover, risk and portfolio construction, in the
    table's order. The table lists each stage after every stage it reads, so
    each one runs after its inputs are stored, as shadow runs it (#565). Any
@@ -56,7 +59,7 @@ in a folder of its own. It works in this order.
    handed the row's own `report`, and the copies above report between their
    reads, because the receive loop stops the heartbeat
    once a handler goes 30 seconds without reporting.
-7. **The comparison's `judge`**, handed the folder, each stage's halt and each
+8. **The comparison's `judge`**, handed the folder, each stage's halt and each
    broker call no stored answer met, by stage, while the folder still exists.
    The judge decides what an unanswered call means: in most cases the decision
    is not compared, and where shadow's send stage stopped before the broker
@@ -117,7 +120,6 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.execution.lease import free_lease
-from ithildinruntime.journal import DOUBTFUL, Journal
 from ithildinruntime.monitoring import (
     DecisionCompared,
     Replayed,
@@ -245,7 +247,14 @@ class Replayer:
             data = encode(entry)
             store.create(journal_entry_key(account, entry.seq), data, sha256_of(data))
             report()
-        self._broker_reads(store, report)
+        for ref in inputs.doubted:
+            data = self._read(ref.key)
+            if sha256_of(data) != ref.sha256:
+                raise ReplayUnreadable(
+                    f"{ref.key} has another SHA-256 than the {ref.sha256} the journal names"
+                )
+            store.create(ref.key, data, ref.sha256)
+            report()
         caps = self._read(caps_key(account))
         if (found := sha256_of(caps)) not in inputs.caps_sha256 and inputs.caps_sha256:
             raise ReplayUnreadable(
@@ -275,27 +284,6 @@ class Replayer:
         store.create(account_lease_key(account), lease, sha256_of(lease))
         self._data(store, at, inputs.snapshot, report)
         self._session_value(store, inputs.earlier, report)
-
-    def _broker_reads(self, store: _Bounded, report: Progress) -> None:
-        """Copy each stored read settle reads back before it gives an order in doubt up as lost.
-
-        Only an order still in doubt in the journal copy has any, so most
-        replays copy none.
-        """
-        try:
-            view = Journal(store, self._account).view()
-        except Halt:
-            # The replayed recover halts on the same journal, in its own words.
-            return
-        doubted = [name for name, order in view.live.items() if order.state in DOUBTFUL]
-        for ref in dict.fromkeys(ref for name in doubted for ref in view.broker_reads(name)):
-            data = self._read(ref.key)
-            if sha256_of(data) != ref.sha256:
-                raise ReplayUnreadable(
-                    f"{ref.key} has another SHA-256 than the {ref.sha256} the journal names"
-                )
-            store.create(ref.key, data, ref.sha256)
-            report()
 
     def _session_value(
         self, store: _Bounded, earlier: Sequence[datetime], report: Progress
