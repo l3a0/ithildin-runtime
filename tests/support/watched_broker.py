@@ -20,15 +20,19 @@ def watch_submits(
     monkeypatch,
     before: Callable[[OrderIntent], None] = lambda intent: None,
     after: Callable[[OrderIntent], None] = lambda intent: None,
+    answers: Callable[[Ack], Ack] = lambda answer: answer,
 ) -> None:
-    """Call `before` ahead of each submit the simulated broker gets, and `after` once it answers."""
+    """Call `before` ahead of each submit the simulated broker gets, and `after` once it answers.
+
+    `answers` changes what the platform is told, once the broker holds the order.
+    """
     real = SimulatedBroker.submit
 
     def submit(self: SimulatedBroker, intent: OrderIntent) -> Ack:
         before(intent)
         answer = real(self, intent)
         after(intent)
-        return answer
+        return answers(answer)
 
     monkeypatch.setattr(SimulatedBroker, "submit", submit)
 

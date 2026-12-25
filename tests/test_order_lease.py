@@ -22,6 +22,7 @@ from decimal import Decimal
 import pytest
 
 from ithildinruntime.core import (
+    UNJUDGED_STAGE,
     AccountRead,
     Ack,
     BlobMissing,
@@ -33,6 +34,7 @@ from ithildinruntime.core import (
     FillsRead,
     FoundOrder,
     Halt,
+    KeyExists,
     Lease,
     OrderIntent,
     OrderLookup,
@@ -450,10 +452,45 @@ def test_a_takeover_list_whose_key_stands_and_cannot_be_read_is_an_outage() -> N
     assert "the takeover of the account's lease failed" in page and "The owner's step" in page
 
 
-def test_a_takeover_whose_journal_write_is_an_outage_that_paged_pages_no_more() -> None:
+def test_a_partial_takeover_list_the_journal_does_not_take_is_one_page_naming_both() -> None:
+    world = _two()
+    _sent_by_another(world)
+    _plant(world, _held())
+    world.broker.reads["orders"] = lambda: OrdersRead((), PAGES, False)
+    _journal_creates(world, lambda op, key: op == "create" and "/takeovers/" in key, 1, _refuse)
+    reason = halted(world, "the takeover of the account's lease failed", lambda: world.send(2))
+    (kept,) = [k for k in world.store.blobs if "/execution/takeovers/" in k]
+    assert f"did not come whole, as {kept}, and its read was not journaled: " in reason
+    assert "No new order goes out until a takeover stores the list" in reason
+    (page,) = world.alarms.sent
+    assert "The owner's step" in page
+
+
+def test_a_partial_takeover_list_no_number_is_free_for_is_one_page_naming_it() -> None:
+    world = _two()
+    _sent_by_another(world)
+    _plant(world, _held())
+    world.broker.reads["orders"] = lambda: OrdersRead((), PAGES, False)
+
+    def taken(number: int, op: str, key: str) -> None:
+        listed = any("/execution/takeovers/" in k for k in world.store.blobs)
+        if listed and op == "create" and key.startswith(f"journal/{ACCOUNT}/0"):
+            raise KeyExists(key, "another writer's entry holds it")
+
+    world.store.before = taken
+    reason = halted(world, "the takeover of the account's lease failed", lambda: world.send(2))
+    (kept,) = [k for k in world.store.blobs if "/execution/takeovers/" in k]
+    assert f"did not come whole, as {kept}, and its read was not journaled: " in reason
+    (page,) = world.alarms.sent
+    assert kept in page
+
+
+@pytest.mark.parametrize("whole", [True, False], ids=["whole", "not whole"])
+def test_a_takeover_whose_journal_write_is_an_outage_that_paged_pages_no_more(whole: bool) -> None:
     # The storage layer raises an `Outage` once a write passes its deadline, after its own page,
     # so the failed takeover halts on that outage and sends no page of its own.
     world = _two()
+    world.broker.reads["orders"] = lambda: OrdersRead((), PAGES, whole)
     _sent_by_another(world)
     _plant(world, _held())
 
@@ -859,6 +896,9 @@ def test_a_failed_takeover_halts_new_orders_and_the_next_take_owes_it(fails: str
         (kept,) = [k for k in world.store.blobs if "/execution/takeovers/" in k]
         assert f"did not come whole, as {kept}" in reason
         assert decode(world.store.blobs[kept], TakeoverRead).orders.whole is False
+        # A `read` entry names it, since a row it holds keeps an order in doubt.
+        named = [r for r in world.entries() if isinstance(r, ReadEntry)][-1]
+        assert (named.stage, named.ref.key) == (UNJUDGED_STAGE, kept)
     if fails == "the journal":
         # The list stood stored, and the reason names it, since no entry does.
         assert f"the list at {takeover_key(DEPLOYMENT, RUN, NOW)}" in reason
@@ -868,7 +908,7 @@ def test_a_failed_takeover_halts_new_orders_and_the_next_take_owes_it(fails: str
     (page,) = [a for a in world.alarms.sent if "the takeover of the account's lease failed" in a]
     assert ("The owner's step" in page) == (fails in ("the store", "the journal"))
     assert len(world.alarms.sent) == 1, world.alarms.sent
-    assert world.every_kind() == before
+    assert world.every_kind() == before + ["read"] * (fails == "a list not whole")
     lease = _lease(world)
     assert lease.handler is None and lease.owed
     # The next take does the takeover still owed, from a free lease.

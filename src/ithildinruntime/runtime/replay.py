@@ -35,14 +35,18 @@ in a folder of its own. It works in this order.
 4. **Data's result and its snapshot**, each output checked against the SHA-256
    data's result lists, and the snapshot against the one the `decision` entry
    names where shadow wrote one.
-5. **What recover reads of the session's valuation.** A later decision of a
+5. **Each stored read of the broker that can show an order in doubt**, where the
+   journal copy leaves one. Recover reads each back, and checks it against the
+   SHA-256 the journal names, before it gives the order up as lost. So a file is
+   copied as it is stored, and one that is not stored is left out.
+6. **What recover reads of the session's valuation.** A later decision of a
    session copies the valuation its earliest decision stored, so its recover
    reads each earlier decision's recover result, oldest first and halted ones
    included, up to that source. The replay copies each of those results, then
    the source's `valuation.json`, data's result and its snapshot, each output
    checked against the SHA-256 its result lists. Storage reads an output only
    through the result that lists it, so each file goes with its result.
-6. **The stages**: the send stage and every stage it reads, at any remove,
+7. **The stages**: the send stage and every stage it reads, at any remove,
    which are each model's, recover, risk and portfolio construction, in the
    table's order. The table lists each stage after every stage it reads, so
    each one runs after its inputs are stored, as shadow runs it (#565). Any
@@ -56,7 +60,7 @@ in a folder of its own. It works in this order.
    handed the row's own `report`, and the copies above report between their
    reads, because the receive loop stops the heartbeat
    once a handler goes 30 seconds without reporting.
-7. **The comparison's `judge`**, handed the folder, each stage's halt and each
+8. **The comparison's `judge`**, handed the folder, each stage's halt and each
    broker call no stored answer met, by stage, while the folder still exists.
    The judge decides what an unanswered call means: in most cases the decision
    is not compared, and where shadow's send stage stopped before the broker
@@ -243,6 +247,19 @@ class Replayer:
         for entry in inputs.journal:
             data = encode(entry)
             store.create(journal_entry_key(account, entry.seq), data, sha256_of(data))
+            report()
+        for ref in inputs.doubted:
+            # Copied as it is stored, and left out where it is missing, since recover checks each
+            # one it reads back, and most decisions read back none.
+            try:
+                data = self._source.get(ref.key)
+            except BlobMissing:
+                continue
+            except StoreError as error:
+                raise ReplayUnreadable(
+                    f"{ref.key} could not be read: {type(error).__name__}"
+                ) from None
+            store.create(ref.key, data, sha256_of(data))
             report()
         caps = self._read(caps_key(account))
         if (found := sha256_of(caps)) not in inputs.caps_sha256 and inputs.caps_sha256:

@@ -632,6 +632,26 @@ def test_a_closing_auction_order_the_whole_list_omits_is_given_up_as_lost_and_pa
     assert f"ithildin-execution: the order {name} is lost: " in capfd.readouterr().err
 
 
+def test_a_stored_read_that_is_gone_keeps_the_order_in_doubt_and_pages_the_file(
+    world: World,
+) -> None:
+    # The supervisor's page at the bound names the order and never the file, and the halted run
+    # reaches no recover that would.
+    closing = replace(IN_DOUBT, type=OrderType.MARKET_ON_CLOSE, time_in_force=TimeInForce.CLS)
+    add(world.journal, opening())
+    got = add(world.journal, read())
+    world.route("InDoubt", closing, add(world.journal, decision(closing, read=got)))
+    gone = add(world.journal, read())
+    world.planted = world.journal.head().seq
+    world.broker.missing = {closing.client_order_id}
+    with world.serving(world.worker()):
+        assert wait_for(start_ended)
+    assert world.states()[closing.client_order_id] == "InDoubt"
+    (fault,) = world.faults()
+    key = world.journal.view().reads[gone].ref.key
+    assert f"the stored read {key} could not be judged: the store holds nothing there" in fault
+
+
 def test_a_contract_suite_order_the_whole_list_omits_is_given_up_as_lost_and_pages(
     world: World,
 ) -> None:

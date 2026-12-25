@@ -59,6 +59,7 @@ __all__ = [
     "SUITE",
     "SUITE_STAGE",
     "TARGET_OUTPUT",
+    "UNJUDGED_STAGE",
     "UNSTATED",
     "VALUATION_OUTPUT",
     "is_broker_id",
@@ -94,6 +95,11 @@ START_STAGE = "execution/start"
 # decision's send result and the next decision. It is no stage of the table either, and its files
 # begin with the pass's time, so the replay counts none of its lookups as a decision's own.
 SYNC_STAGE = "execution/sync"
+# What the journal names a stored read of the broker under where nothing judged it: a takeover's
+# list that did not come whole, and a later attempt's read that says the account may have moved.
+# It is no stage of the table, so nothing that picks a stage's own reads picks one of these, and
+# no order such a read shows is given up as lost.
+UNJUDGED_STAGE = "execution/unjudged"
 # A contract-suite run's orders carry this word where a strategy's name goes, so no strategy may
 # take it, and its records are stored under this stage of the session's run, where execution's
 # role may write. docs/design.md's `### Orders the platform did not send` says why.

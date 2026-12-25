@@ -193,6 +193,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
    - who holds the account's lease, and when it expires
    - every open halt, with its reason, its age, why it still holds, and the `ithildin halt explain` that shows it
    - each `clear` that released nothing, and why, such as a release blob that names another firing
+   - every order in doubt, meaning one the broker may hold with no answer the journal has settled, with its strategy, its id, and whether it stands for the day or for the closing auction
    - the pin, and for each run from yesterday on in UTC whether it is open, stopped or halted, the digest its supervisor's starts used, and the latest result of each stage, monitoring's included, with the time the store stored it in UTC
    - the account's newest `clear` or `stop_cleared`, with the time the store stored its entry, and for each stage its first result stored in a later second, or that none was, each later one that halted, apart from a run's latest, which its run's line names, and each stored in the entry's own second, which S3 cannot place before or after it, since it gives a stored time to the second. Each such line but one for a run's latest gives the result's stored time, whether it halted and the `ithildin halt explain` that shows it. A line for a result stored in the entry's own second says so in place of its stored time, and gives whether it halted even for a run's latest. A result whose stored time cannot be read is counted neither before nor after the entry, and gets a line saying so, with whether it halted and the `ithildin halt explain` that shows it unless it is a run's latest. Its stage then names no first result, and each halt placed after the entry is still named. A result after the entry whose content cannot be read gets a line saying so. An account with neither entry says so, and so does one whose newest such entry was stored before the runs `status` reads. A stage that stored no result in those runs gets no line
    - the supervisor's last heartbeat
@@ -219,7 +220,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
    - each open position, by strategy and instrument, with its signed quantity
    - each working order, by strategy, with its client order id and the broker's id
    - each order with a cancel sent and not settled, with both ids, and each cancel by the broker's id not settled
-   - each order in doubt, by strategy, with its client order id and the broker's id where the journal holds one
+   - each order in doubt, by strategy, with its client order id
 
    A list with nothing in it says "none". A journal with no entry says the account never traded. A journal builds no book while it holds a fill in dispute, an unmatched entry that nothing has released or brought in, or an `outside_fill` the owner's record does not confirm, so the line says why and sends the reader to the broker's site, and the halt's own line above names the entry. An account halt alone prints no book.
 
@@ -714,6 +715,48 @@ A hold under the cause `loss_unread` means the send stage could not compare the 
 3. Once the owner judges the day's loss inside its stop, clear each `loss_unread` firing the list names with `ithildin halt clear --account <a> <haltid> --reason <why>`. A firing of another cause on the same decision, such as `book_differs`, is cleared after the check its own row in [Halts and drills](halts-and-drills.md) gives. Where the caps set `release_needs_blob`, only the owner can clear.
 
 Where the owner cannot judge the loss, or judges it may have been past the stop, the hold stays. It refuses every new order until it is cleared.
+
+#### Put a stored read of the broker back
+
+Before execution gives up an order in doubt, it reads back each stored read of the broker since the order was sent. A file that is missing may be the one that showed the order, so the order stays in doubt and the account stays halted at least until the file is back. The halt, or the page of execution's start, names the first such file by its key and says the store holds nothing there. These steps are for a missing file alone. Any other fault of a file, such as altered bytes, lasts until the owner rules on the order. No clear ends the doubt, because the next lookup reads the file again.
+
+The bucket refuses to write over a key under `runs/`, and it keeps every version. So the owner takes the version the journal names and creates the key again from it. No run of these steps is recorded yet.
+
+1. Sign in with the owner's keys for the account's environment, as [Reach the shadow account](#reach-the-shadow-account) or [Reach the paper account](#reach-the-paper-account) says.
+2. Find the SHA-256 the journal names for the file. The first command copies the journal to a folder outside the repository, and the second prints the entry that holds the key, with the file's `sha256` beside it.
+
+   ```bash
+   aws s3 sync s3://ithildin-runtime-<e>/journal/<a>/ <folder>/journal-<a>/ --exclude 'checkpoints/*'
+   ```
+
+   ```bash
+   grep -rhF '"key":"<key>"' <folder>/journal-<a>/
+   ```
+
+3. List the key's versions, and download each one until `shasum -a 256` prints the SHA-256 the journal names. Where no version has it, go on to step 5, and the owner rules on the order.
+
+   ```bash
+   aws s3api list-object-versions --bucket ithildin-runtime-<e> --prefix <key> --query '[Versions[].[VersionId,LastModified,IsLatest],DeleteMarkers[].[VersionId,LastModified,IsLatest]]'
+   ```
+
+   ```bash
+   aws s3api get-object --bucket ithildin-runtime-<e> --key <key> --version-id <version> <folder>/read.json
+   ```
+
+   ```bash
+   shasum -a 256 <folder>/read.json
+   ```
+
+4. Create the key from the downloaded version. The bucket refuses the write without `--if-none-match`.
+
+   ```bash
+   aws s3api put-object --bucket ithildin-runtime-<e> --key <key> --body <folder>/read.json --checksum-algorithm SHA256 --if-none-match '*'
+   ```
+
+5. End the keys, as the section step 1 names says, and file an issue on what removed the file, because no process of the platform does.
+6. After the next session's start, which reads the file again, run `ithildin status --account <a>`. Once its `orders in doubt:` line no longer names the order, clear the hold each halted run left on each strategy, with [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why). A clear made before then is refused.
+
+Where the line still names the order, `ithildin alarm explain` prints the reason of the start's page. One that names another missing file asks for these steps again. In any other case the order stays in doubt until a later start settles it or the owner rules on it.
 
 #### What to do away from a computer
 
@@ -4881,10 +4924,19 @@ An older release can halt on data a newer one wrote, or take so long to read it 
 | [PR #868](https://github.com/l3a0/ithildin-runtime/pull/868) | A journal holds more than 5,000 entries, or a page or a halt says it lost or changed an entry | An earlier release skips the journal's checkpoints. `ithildin pin set` does not check for that page or halt |
 | [PR #876](https://github.com/l3a0/ithildin-runtime/pull/876) | A journal holds an `outside_fill`, which `ithildin fill confirm` writes | The first release that reads it |
 | [PR #881](https://github.com/l3a0/ithildin-runtime/pull/881) | A journal holds any `lost`, the record that the platform gave up on an order whose request got no answer | The first release that reads a `lost` of an order for the day, and the entry does not say which kind of order it names |
+| [PR #893](https://github.com/l3a0/ithildin-runtime/pull/893) | An order for the closing auction is in doubt, until a lookup settles it or the owner rules | An earlier release can give up an order the broker showed, as [Check the orders in doubt before a pin back](#check-the-orders-in-doubt-before-a-pin-back) says. `ithildin pin set` does not check it |
 | [PR #781](https://github.com/l3a0/ithildin-runtime/pull/781) | A component's restart switch reads `off` | An earlier release's execution ignores its switch, and so does every other component's unit where the environment's switch for [option 2](architecture/07-deployment.md#which-environments-take-the-releases-layer-from-the-image) is on. So the component a person is holding down restarts. `ithildin pin set` does not check it |
 | [PR #789](https://github.com/l3a0/ithildin-runtime/pull/789) | Paper's caps hold `"whitelist_read": false` | An earlier release ignores the field, so it halts at every decision while Alpaca refuses the request. `ithildin pin set` does not check it |
 | The merge that added the stress record the caps' `stress_vintage` names | Always, until a person [moves the caps' two fields back](#raise-the-stress-move) | An earlier release does not hold the record, so it halts every order. `ithildin pin set` does not check it |
 | The confinement floor, the latest fix to what a container may do | Always for a pin, whatever the environment's switch for option 2. For a revert, unless the fix itself is meant to go | A digest from before it undoes the fix. `ithildin pin set` does not check it until [#728](https://github.com/l3a0/ithildin-runtime/issues/728) builds the floor |
+
+##### Check the orders in doubt before a pin back
+
+A release from before [PR #893](https://github.com/l3a0/ithildin-runtime/pull/893) can give up a closing-auction order the broker showed, and no later release says so. It checks neither the stored reads of the broker nor the broker's answer to the submit, and the `lost` it writes replays with no halt and no page. So before a pin back past that merge, or a revert of it, run `ithildin status --account <a>` and read its line that starts `orders in doubt:`.
+
+1. **`none`, or orders for the day alone:** this warning does not hold the pin.
+2. **An order for the closing auction:** leave the pin where it is until a lookup settles the order or the owner rules that the pin may move. On paper, look the order up on the broker's site.
+3. **`not known`:** the journal could not be read, so the pin waits.
 
 ##### Check the confinement floor before a pin back
 

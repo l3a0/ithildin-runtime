@@ -118,6 +118,8 @@ __all__ = [
 # two broker calls, each ending within Alpaca's `CALL_DEADLINE` of 20 seconds, and six stored
 # writes, each given up within `runtime.entry.RETRY`'s 20 seconds, so 160 seconds. 15 minutes
 # covers five such orders, where one decision's pair and a contract-suite run's one order are three.
+# A closing-auction order about to be given up adds one read of the store for each stored read of
+# the broker since its `sending`, which the time left over covers while the store answers.
 # It sits below `HEARTBEAT_GRACE`, as every deadline inside a session does. A decision that runs
 # inside it halts before it sends on most of what is left unsettled. An order of a decision halts
 # recover's lookup, a contract-suite run's order in doubt halts the send stage's check of the
