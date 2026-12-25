@@ -211,7 +211,8 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
    - for a result's halt, its stage and release, its reason, the halt it passed on, the decision's inputs, and the hold its fault wrote, if any. The id `<deployment>/<run>/<decision>/execution/send/wait-halt` names the halt an instance waiting on another's send stored beside the send's result, which the supervisor's stall alarm prints
    - for a halt held in a folder, each field its blob holds, its reason, the halt it passed on, each capture not yet stored, and whether a clear released it and whose
-   - for an unmatched entry or a fill in dispute, when it was journaled, why it was kept, and its content
+   - for an unmatched entry, when it was journaled, why it was kept, and its content
+   - for a fill in dispute, when it was journaled, both contents with the number of the entry that holds each, and that the book keeps the first
    - for an `outside_fill` entry the owner's record does not confirm, the key of the record it waits on and why it does not count
    - for a restart, the exit status and the end of the error output, or that no restart record exists, since no code writes one yet
 
@@ -222,7 +223,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
    - each order with a cancel sent and not settled, with both ids, and each cancel by the broker's id not settled
    - each order in doubt, by strategy, with its client order id
 
-   A list with nothing in it says "none". A journal with no entry says the account never traded. A journal builds no book while it holds a fill in dispute, an unmatched entry that nothing has released or brought in, or an `outside_fill` the owner's record does not confirm, so the line says why and sends the reader to the broker's site, and the halt's own line above names the entry. An account halt alone prints no book.
+   A list with nothing in it says "none". A journal with no entry says the account never traded. A journal builds no book while it holds a fill in dispute that no `clear` has released, an unmatched entry that nothing has released or brought in, or an `outside_fill` the owner's record does not confirm, so the line says why and sends the reader to the broker's site, and the halt's own line above names the entry. An account halt alone prints no book.
 
 3. **`ithildin alarm explain [--account <a>] [--since "<YYYY-MM-DD HH:MM>"]`** prints each alarm's reason that no halt stores, for every account or the one `--account` names, without a sign-in to the VM. It reads the account's host log group, `/ithildin/<environment>/host`, where the host's log shipper copies each line a runtime unit writes to the VM's journal, as [Where an alarm's reason is read](#where-an-alarms-reason-is-read) says.
 
@@ -395,7 +396,7 @@ It works in this order.
 5. It journals an `outside_fill` entry, which moves the strategy's position and cash. The fills' own holds end there, with no `clear`.
 6. It prints what still stops the account, numbered in the order to clear it, each with its command.
    1. The entry of this confirmation, where its record is not stored. No `clear` ends that.
-   2. Each unmatched order or fill of the same trade. An order is cleared only once the broker no longer lists it as open. A fill someone cleared before it was confirmed is listed too, because no book holds it and recover can halt on it.
+   2. Each unmatched order, unmatched fill or fill in dispute of the same trade. An order is cleared only once the broker no longer lists it as open. A fill someone cleared before it was confirmed is listed too, because no book holds it and recover can halt on it.
    3. Each `book_differs` hold, which a comparison with the broker left, and each `loss_unread` hold, which a decision that could not read the day's loss left. Each halted decision leaves a `loss_unread` hold of its own, and a full day has 18 decisions, so the list can be long. A `loss_unread` hold is cleared only once the owner judges that day's loss inside its stop, as [What to do about a hold on a day's loss that could not be read](#what-to-do-about-a-hold-on-a-days-loss-that-could-not-be-read) says.
    4. Every other hold.
    5. The comparison with the broker, while the kill switch still stops every order. It is done once the `stage execution/recover` line of `ithildin status` names a decision later than the time the step gives and says `succeeded`.
@@ -411,7 +412,7 @@ A run that stops at step 3 or 4 moved no book. One that stops at step 5 with no 
 
 | The fill | Why | What to do |
 | --- | --- | --- |
-| An entry that keeps no unmatched fill | It names nothing to bring in | Name the fill's own entry. A fill in dispute has none, so it waits for `ithildin override` |
+| An entry that keeps no unmatched fill | It names nothing to bring in | Name the fill's own entry. A fill in dispute has none. [End a fill in dispute](#end-a-fill-in-dispute) says how to end one |
 | For zero shares | It moves neither shares nor cash | Follow step 2 of [When an order or fill the platform did not send pulls the switch](#when-an-order-or-fill-the-platform-did-not-send-pulls-the-switch), which clears it by hand |
 | Of one of the platform's own orders that has not ended | Nothing would then end that order | Run this again once the order has ended |
 | Of an order the platform sent for another strategy | It is that strategy's fill | Name that strategy, where the account still trades it. Otherwise wait for `ithildin override` |
@@ -443,6 +444,8 @@ This records that a person has looked at a halt and why it may be left behind. I
 7. The number of an `outside_fill` entry, and the number of a fill one brought into the book, because only the owner's record confirms such an entry. The line names the record it waits on, or says there is nothing to clear, as [How a confirmed fill enters the book](architecture/05-building-blocks.md#how-a-confirmed-fill-enters-the-book) says.
 
 A firing already released journals nothing, and the line names the `clear` that released it and who wrote it.
+
+A clear of a fill in dispute names its entry's number too, and [End a fill in dispute](#end-a-fill-in-dispute) says what to check first.
 
 A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. A `clear` of that entry's number, journaled after it, that passes the release test ends the entry's own hold and moves nothing into the book, so the next recover's comparison with the broker still halts on the cash, position or open order the entry stands for while the broker still shows it, until the book takes it in: a cash record through the clear's bringing it in, which [#333](https://github.com/l3a0/ithildin-runtime/issues/333) builds and defers, since none has been held on shadow or paper, a fill through [`ithildin fill confirm`](#ithildin-fill-confirm---account-a---entries-n---strategy-s---source-brokerother---reason-why), and any entry through `ithildin override`, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
 
@@ -962,6 +965,21 @@ Each order or fill the journal keeps as unmatched also pulls the account's kill 
 5. Run `ithildin status --account <a>`. Where no `kill switch entry outside-<n>` line stands, the pull did not land, so pull it by hand with `ithildin switch pull --account <a> --name outside-<n>`. The alarm's reason gives the same command, and a halt that `status` prints may give it too. Where `status` says the journal could not be read, so no entry's number shows, pull it by hand under `outside-unread` with `ithildin switch pull --account <a> --name outside-unread`. Once the journal reads, run that same command again, which journals the pull, then pull each `outside-<n>` that `status` lists by hand, as above, before clearing `outside-unread`, because no read of execution's makes those pulls while a switch stands. That clear waits for the last two of step 3's conditions too.
 6. Where the reason says an unmatched order or fill may have landed as entry `<n>` with its answer lost, it pages under `outside-<n>`, beside the store's own outage. Read entry `<n>` with `ithildin halt explain` once the journal answers, and run `ithildin status`. Where entry `<n>` is an unmatched order or fill of any writer and `ithildin status` prints no `kill switch entry outside-<n>` line, pull it by hand with the command the reason gives. Where the journal still does not answer, pull it anyway, since a needless pull stops the account and cancels its resting orders and harms nothing else, and clear it once entry `<n>` shows otherwise and the last two of step 3's conditions hold. A pull made while the journal is down leaves its own entry unwritten, so run the same `ithildin switch pull` command again once the journal answers, which journals it. Execution does not pull a name that already stands.
 7. Where the reason says the switch stands under `outside-<n>` but its pull may not be journaled, the account is stopped already and needs no pull by hand. The next read journals the pull from the switch's body.
+
+#### End a fill in dispute
+
+A fill is in dispute where the broker sent one fill id twice with two contents: another order, instrument, number of shares, price or time. The book keeps the first content, and every decision halts until a person ends the dispute, because the record does not say which content is true. A dispute pulls no kill switch.
+
+1. Run `ithildin halt explain --account <a> <n>`, where `n` is the number the halt's reason gives for the second content. It shows both contents, with the number of the entry that holds each.
+2. Look up the fill at the broker's console, and compare the position and the cash there with the book. On shadow the simulated broker has no console, so tell the owner instead.
+3. Where the broker follows the first content, run `ithildin halt clear --account <a> <n> --reason <why>`. On a live account only the owner can end a dispute, because live's hard caps ask for the owner's release blob.
+4. Where the broker follows the second content, leave the dispute standing and tell the owner. A clear moves no book, so the next recover would halt on the difference, until `ithildin override`, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds, corrects the book. A second content that differs only in the fill's time or its order moves no position and no cash, so recover's comparison would not catch a clear made by mistake.
+5. Clear each hold that `ithildin halt explain --account <a>` lists from a decision that halted since, a `loss_unread` hold only as [What to do about a hold on a day's loss that could not be read](#what-to-do-about-a-hold-on-a-days-loss-that-could-not-be-read) says.
+6. See that the `stage execution/recover` line of `ithildin status --account <a>` names a decision later than the clear and says `succeeded`.
+
+The broker's repeats of either content then change nothing. A third content is a new dispute, with an entry and a clear of its own. Where a clear releases nothing, such as one with no release blob where the hard caps ask for one, the halt's reason says why.
+
+A release from before [#354](https://github.com/l3a0/ithildin-runtime/issues/354) reads the clear and does not count it for a dispute. So after a pin back past it the account halts on the dispute again, and trades again once the pin moves forward.
 
 ### Measure a stress move
 

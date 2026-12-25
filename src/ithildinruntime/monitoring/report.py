@@ -65,7 +65,8 @@ handed faults stores. Any other cause pages, and the halt behind each of the
 two already pages through monitoring's halt route.
 
 Reading the journal reads the release test's blobs where a `clear` names an
-unmatched entry, and the owner's confirmation of each `outside_fill`.
+unmatched entry or a fill in dispute, and the owner's confirmation of each
+`outside_fill`.
 Monitoring's role reads them on shadow, for the replay of each decision, and
 on paper, for this report. Where a role reads none of them, such a journal
 leaves the journal's figures missing, which pages.

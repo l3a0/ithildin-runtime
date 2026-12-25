@@ -932,6 +932,9 @@ def test_a_pass_past_a_dispute_a_clear_released_finishes(held: bool) -> None:
     assert watch._finished == 1, watch._halt
     # The pass goes on past the dispute, so it says what it journaled beside the hold.
     assert len(told) == 1 and (", and the account is held: " in told[0]) is held, told
+    # Nor does the next one halt at its start on the hold the journal now has.
+    made.clock.at += timedelta(seconds=60)
+    assert one() == "quiet"
     assert made.kinds().count("disputed_fill") == 1
 
 
