@@ -453,10 +453,10 @@ def _session(place: Account, policy: str) -> AwsClients:
 
 
 def _ask(prompt: str) -> str:
-    """What the person types at `prompt`, or nothing where no person is there to type."""
+    """What the person types at `prompt`, or nothing where no one is there or they press Ctrl-C."""
     try:
         return input(prompt)
-    except EOFError:
+    except (EOFError, KeyboardInterrupt):
         return ""
 
 

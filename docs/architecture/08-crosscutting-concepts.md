@@ -903,7 +903,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | Monitoring's record of each ping it sent or withheld, and the supervisor's heartbeat | `heartbeats/<deployment>/monitoring/<UTC time>.json`, `heartbeats/<deployment>/supervisor/<UTC time>.json` |
 | A heartbeat | `heartbeats/<deployment>/<writer>/<UTC time>.json` |
 | A restart record | `restarts/<deployment>/<run>/<worker>/<boot>/<count>.json`, with the count padded to six digits |
-| The release pin, deploy records, block records, promotion records and pin changes | `release/pin.json`, `release/deploys/<digest>.json`, `release/blocked/<digest>.json`, `release/promotions/<digest>.json`, `release/changes/<UTC time>.json`. A block names the `digest` blocked, the one that `replaced_by` it, and `at`, `by` and `why`. A pin change names the `digest` the pin moved to, the one it `replaced`, and the same three |
+| The release pin, deploy records, block records, promotion records and pin changes | `release/pin.json`, `release/deploys/<digest>.json`, `release/blocked/<digest>.json`, `release/promotions/<digest>.json`, `release/changes/<UTC time>.json`. A block names the `digest` blocked, the one that `replaced_by` it, and `at`, `by` and `why`. A pin change is written before the pin and names the `digest` a person asked the pin to move to, the one it `replaced`, and the same three |
 | A drill's record, which `ithildin drill record` writes create-only, one for each run of a drill. Paper's promotion job reads shadow's records of the drills that halt a session | `drills/<drill>/<UTC time>.json` |
 
 #### What each part of a key stands for

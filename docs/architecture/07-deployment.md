@@ -362,27 +362,33 @@ Option 2's first release is the digest built from the merge that closes [#726](h
 
 #### How a pin back is checked and written
 
-`ithildin pin set` holds the limits above, so a person lists nothing by hand before a pin. It asks one question of the digest: does the commit that built it contain the pull request that first reads each thing the environment holds? `core/readers.py` answers with a row for every kind in the journal, one for each format of a supervisor's start record and one for each journal length above. A test fails when a kind has no row, so a new kind cannot ship without one. Three rules bound the check.
+`ithildin pin set` holds the limits above, so a person lists no journal by hand before a pin. It asks one question of the digest: does the commit that built it contain the pull request that first reads each entry and start record the environment holds? An account's caps and the restart switches sit outside that question, and [What no rollback may go past](../what-a-person-runs.md#what-no-rollback-may-go-past) says which of them a person checks. `core/readers.py` answers with a row for every kind in the journal, one for each format of a supervisor's start record and one for each journal length above. A test fails when a kind has no row, so a new kind cannot ship without one. Three rules bound the check.
 
 1. **It never goes back past option 2's first release**, [PR #737](https://github.com/l3a0/ithildin-runtime/pull/737), in any environment, whatever that environment's switch. The floor that moves with each later confinement fix is [#728](https://github.com/l3a0/ithildin-runtime/issues/728)'s, and until it is built a person checks that one by hand.
 2. **It reads the journal's entries and folds none.** A rollback may be the cure for a release whose fold halts. A journal that does not read clean refuses every digest, because a lost entry could be of any kind.
 3. **It covers a pin and never a revert.** A revert is a merge, which no command sees. So before one, a person reads [What no rollback may go past](../what-a-person-runs.md#what-no-rollback-may-go-past).
 
-The figure below is a C4 dynamic diagram of the writes, and of what a crash or a refusal between two of them leaves.
+The figure below is a C4 dynamic diagram of the writes, and of what a crash or a failed write leaves.
 
 ```mermaid
 flowchart TB
     checks["ithildin pin set checks the digest,<br/>and the person types the environment's name"] -- "a check fails" --> none["Nothing is written"]
-    checks -- "every check passes" --> block["It writes the block record<br/>of the digest being replaced"]
-    block --> pin["It writes the pin, only where<br/>the pin is still the one it read"]
-    pin -- "the store refuses the pin" --> undo["It deletes the block it wrote,<br/>so nothing changed"]
-    pin -- "the pin moved" --> change["It writes the change record:<br/>who moved the pin, when and why"]
+    checks -- "every check passes" --> change["It writes the change record:<br/>who asked for the move, when and why"]
+    change -- "the record is stored" --> block["It writes the block record<br/>of the digest being replaced"]
+    block -- "a block stands" --> pin["It writes the pin, only where<br/>the pin is still the one it read"]
+    pin -- "the write lands" --> moved["The pin names the new digest,<br/>and the next session runs it"]
+    pin -- "another writer moved the pin first" --> other["It moves nothing,<br/>and the block stands"]
     block -. "it dies, or the store gives no answer" .-> stuck["The pin names a blocked digest,<br/>so the next session refuses to start and pages"]
-    stuck -- "a person runs the command again" --> pin
-    change -. "it dies before this write" .-> late["The next run finds the pin moved,<br/>and writes the record from the block"]
+    pin -. "it dies, or the write does not land" .-> stuck
+    stuck -- "a person runs the command again" --> checks
+    stuck -- "or the owner runs ithildin pin unblock" --> given["The move is given up,<br/>and the pin stays where it was"]
 ```
 
-The block comes first because the other order fails the wrong way. A crash after a pin written first would leave the old digest free, and a re-run of its deploy would put it back with nothing to say so. The price is that a crash between the two stops the next session, which pages, until a person runs the command again.
+Three choices decide what a failure leaves.
+
+1. **The record comes first**, as an order is journaled before it is sent. Written last, a crash after the pin would lose who moved it and why. The price is that a record can name a move that did not land. The next record's `replaced` digest shows it.
+2. **The block comes before the pin**, because the other order fails the wrong way. A crash after a pin written first would leave the old digest free, and a re-run of its deploy would put it back with nothing to say so. The price is that a crash between the two stops the next session, which pages, until a person runs the command again.
+3. **The command never deletes a block.** Two people can answer one fault at once, and the second run rests on the block the first one wrote. A first run that lost the pin and then deleted its block would leave the bad digest free.
 
 ### Rule 7: systemd keeps every process running, up to a limit
 
@@ -1676,7 +1682,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    A rollback is `ithildin pin set`, which writes an earlier digest the environment holds a deploy or promotion record for, and a block record for the digest it replaced, both in the bucket of the environment it rolls back. It is also how a pin goes forward again, once the owner lifts that digest's block with `ithildin pin unblock`. The promotion job reads the block records in shadow's bucket and in paper's, and refuses a digest blocked in either. A block read that fails refuses the promotion and alarms, rather than reading as no block. So no promotion puts the rolled-back digest back in either environment. A block covers that one digest only. The owner's next merge builds a new digest, which can carry the same faulty code, and the promotion job promotes it to paper that night, or while paper has a registered sample open, once shadow is healthy on it, after one session in slice 1. The promotion skips paper while paper is not clear, meaning an open halt, a fired loss stop, a set switch, a pending override or a held lease. So a rollback that must outlast the next merge also pauses promotion, with `ithildin promotion pause`. The pause is one record in paper's bucket, `release/promotion-pause.json`, naming who set it, when and why. While it stands, every run of the promotion job that reaches step 8 refuses there, or at step 10 where the pause landed while the run read, under the reason `promotion-paused`, which pages. A run that ends before step 8, because paper already holds shadow's digest or the digest waits, reports no refusal, so it pages nothing, and the alarm may not page again on later nights while it stays set, so a person reads the pause's record rather than the pages to learn whether one stands. A pause that lands after a run's step 10 does not stop that run. `ithildin promotion resume` lifts it by deleting the record on the tag it read, so a pause set again in between stays. The job reads the pause by listing its one key, so the promotion role needs no grant of its own, and a listing that fails refuses under `read-failed`. A pause stops neither paper's trading nor shadow's deploys. Only the owner's role may write or delete it, which the bucket's policy enforces.
 
-   The owner or the operator runs `ithildin pin set` on shadow and paper, and only the owner on live.
+   The owner or the operator runs `ithildin pin set` on shadow and paper. Only the owner moves live's pin, by hand.
 
 5. **Each role reaches only its own environment's resources, by ARN and path, and on shadow by tag where EC2 names a resource only after creating it.** Each bucket's policy refuses every principal but that environment's own runtime, deploy, promotion, plan, apply and VM change roles, the owner's and the operator's, and on live the drill job's role and the approved drill role, matched on `aws:PrincipalArn`, as [The runtime's credential does only what the rules need](#rule-5-the-runtimes-credential-does-only-what-the-rules-need) says.
 

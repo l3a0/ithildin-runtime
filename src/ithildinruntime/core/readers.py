@@ -23,18 +23,24 @@ Three more limits on that second question are not kinds.
 - `LENGTH_READERS` names, for a journal of more than so many entries, the first
   release that reads one that long before the host's watchdog kills it.
 - `EARLIEST` is option 2's first release, the first whose image carries the
-  host's files. No environment goes back past it, and every other stored
-  format that moved after the first recorded digest moved before it. A test
-  pins those formats, so one that moves later asks for a row here.
+  host's files. No environment goes back past it. Every other stored format
+  that moved after the first recorded digest moved before it, apart from the
+  heartbeat's, which needs no row because monitoring skips one it cannot read.
+  A test pins those formats, so one that moves later asks for a row here.
 
 This repository squash-merges, so a pull request cannot name its own merge
 commit. The table names the pull request, and the tool resolves its merge
 commit through GitHub.
 
-A kind's row never moves to a later pull request, since a release that read it
-once reads it for good. A kind whose fields change is a new kind with a row of
-its own. `lost` is the one row that moved, because PR #881 widened the orders a
-`lost` may name and the entry does not say which of them it does.
+A kind's row names the first release whose fold accepts every entry of the kind
+that may be stored. That is the release that first read the kind, unless a later
+one widened what the fold accepts, and then the row moves to that one. Two rows
+did. PR #366 let a `cancel` repeat a refused or lost one, and PR #881 widened the
+orders a `lost` may name, and in both the entry does not say which case it is. A
+kind whose fields change is a new kind with a row of its own.
+
+The table does not cover an account's caps, whose fields an older release may
+halt on. The runbook's table of what no rollback may go past lists those.
 """
 
 from __future__ import annotations

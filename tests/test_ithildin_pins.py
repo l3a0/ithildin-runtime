@@ -8,14 +8,17 @@ judged by the store's bytes, which it must leave as they were.
 from __future__ import annotations
 
 import ast
+import importlib.util
 import io
 import json
 import re
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -36,13 +39,14 @@ from ithildinruntime.core import (
     deploy_record_key,
     encode,
     journal_entry_key,
+    limits,
     pin_change_key,
     release_pin_key,
     run_stop_key,
     supervisor_start_key,
 )
 from ithildinruntime.core.runs import SUPERVISOR_START_FORMAT
-from ithildinruntime.journal import Journal
+from ithildinruntime.journal import Journal, chain, entries
 from ithildinruntime.journal.entries import KINDS
 from ithildinruntime.runtime import ithildin, promotion
 from ithildinruntime.runtime.ithildin.clears import Tools
@@ -53,9 +57,11 @@ from tests.support.starts import format_one
 
 NOW = datetime(2026, 12, 28, 22, 0, 0, 250_000, tzinfo=UTC)
 AT = "2026-12-28T22:00:00.250000Z"
+LATER = NOW + timedelta(hours=1)
 OLD, NEW, OTHER = ("sha256:" + letter * 64 for letter in "abd")
 COMMIT = "c" * 40
 WHO = "assumed-role/owner/session"
+SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 PIN = release_pin_key()
 BLOCK = blocked_record_key(OLD)
 CHANGE = pin_change_key(NOW)
@@ -92,6 +98,13 @@ class Hub:
         return self.runs(len(self.asked))
 
 
+class Any(Hub):
+    """A GitHub that attests every digest."""
+
+    def attested(self, digest: str, commit: str) -> bool:
+        return True
+
+
 def put(store: Memory, key: str, body: object) -> None:
     store.blobs[key] = body if isinstance(body, bytes) else (json.dumps(body) + "\n").encode()
     store._keys = sorted(store.blobs)
@@ -117,9 +130,10 @@ def run(
     hub: Hub | None = None,
     typed: str | Callable[[str], str] = "shadow",
     caller=lambda: BY,
+    now: datetime = NOW,
 ):
     out, err = io.StringIO(), io.StringIO()
-    made = Tools(store, caller, hub or Hub(), lambda: NOW)
+    made = Tools(store, caller, hub or Hub(), lambda: now)
     ask = typed if callable(typed) else lambda _: typed
     code = ithildin.main(["pin", *argv], tools=lambda _: made, ask=ask, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
@@ -161,14 +175,15 @@ def test_a_move_blocks_the_digest_it_replaces_moves_the_pin_and_records_the_chan
     assert json.loads(store.blobs[CHANGE]) == {**shared, "digest": NEW, "replaced": OLD}
     assert f"shadow's pin will move from {OLD} to {NEW}, built from commit cccccccccccc" in out
     assert "shadow1's journal holds 1 entries" in out
-    assert f"blocked {OLD} on shadow, by {WHO}" in out
+    assert f"shadow's pin names {NEW}, and {OLD} is blocked on shadow" in out
+    assert "lost or rebooted before that session ends refuses to start again on it" in out
     assert BY not in out
     # What the command wrote is what the promotion job refuses on.
     with pytest.raises(promotion.Refused):
         promotion.not_blocked(store, OLD, "a bucket")
 
 
-def test_the_block_is_written_before_the_pin_and_the_change_after_it() -> None:
+def test_the_record_is_written_first_then_the_block_and_the_pin_last() -> None:
     written: list[str] = []
 
     class Ordered(Memory):
@@ -183,7 +198,7 @@ def test_the_block_is_written_before_the_pin_and_the_change_after_it() -> None:
     store = stocked(Ordered())
     written.clear()
     assert move(store)[0] == ithildin.DONE
-    assert written == [BLOCK, PIN, CHANGE]
+    assert written == [CHANGE, BLOCK, PIN]
 
 
 def test_paper_moves_on_its_promotion_record_and_its_own_workflow_and_journal() -> None:
@@ -203,16 +218,11 @@ def test_a_rollback_and_its_way_forward_again() -> None:
     store = stocked()
     assert move(store)[0] == ithildin.DONE
     before = dict(store.blobs)
-
-    class Back(Hub):
-        def attested(self, digest: str, commit: str) -> bool:
-            return True
-
-    code, _, err = move(store, OLD, hub=Back())
+    code, _, err = move(store, OLD, hub=Any())
     assert code == ithildin.REFUSED and store.blobs == before
     assert f"{OLD} is blocked, set by {WHO} at {AT}, because it halts at recover" in err
     assert lift(store)[0] == ithildin.DONE
-    assert move(store, OLD, hub=Back())[0] == ithildin.DONE
+    assert move(store, OLD, hub=Any(), now=LATER)[0] == ithildin.DONE
     assert pinned(store) == OLD and blocked_record_key(NEW) in store.blobs
 
 
@@ -243,6 +253,7 @@ def test_a_move_needs_a_reason(why: str) -> None:
     before = dict(store.blobs)
     given = ("set", "--environment", "shadow", "--digest", NEW, "--reason", why)
     assert run(store, *given)[0] == ithildin.USAGE and store.blobs == before
+    assert run(store, *given[:-2])[0] == ithildin.USAGE and store.blobs == before
 
 
 @pytest.mark.parametrize("digest", ["b" * 64, "sha256:" + "B" * 64, "latest"])
@@ -265,6 +276,22 @@ def test_a_blocked_digest_is_refused() -> None:
     refused(store, "is blocked, by a record that cannot be read")
 
 
+@pytest.mark.parametrize("digest", [OLD, NEW])
+def test_a_block_that_cannot_be_read_is_never_no_block(digest: str) -> None:
+    store = stocked()
+    before = dict(store.blobs)
+    heads = store.head
+
+    def head(key: str):
+        if key == blocked_record_key(digest):
+            raise StoreUnavailable(key, "503 SlowDown")
+        return heads(key)
+
+    store.head = head  # type: ignore[method-assign]
+    code, _, err = move(store)
+    assert code == ithildin.UNREACHABLE and "could not be read" in err and store.blobs == before
+
+
 def test_a_block_set_while_the_person_types_is_refused() -> None:
     store = stocked()
 
@@ -275,6 +302,35 @@ def test_a_block_set_while_the_person_types_is_refused() -> None:
     code, _, err = move(store, typed=typed)
     assert code == ithildin.REFUSED and "is blocked" in err
     assert pinned(store) == OLD and BLOCK not in store.blobs
+
+
+def test_an_entry_journaled_while_the_person_types_is_read_before_the_pin_moves() -> None:
+    store = stocked()
+
+    def typed(_: str) -> str:
+        entry(store, "outside_fill")
+        return "shadow"
+
+    code, _, err = move(store, typed=typed, hub=Hub(EVERY - {READERS["outside_fill"]}))
+    assert code == ithildin.REFUSED and "journal holds a outside_fill" in err
+    assert pinned(store) == OLD and BLOCK not in store.blobs
+
+
+def test_an_entry_and_its_checkpoint_stored_during_the_read_are_no_lost_entry() -> None:
+    class Growing(Memory):
+        armed = False
+
+        def list(self, prefix, after):
+            found = super().list(prefix, after)
+            if self.armed and "checkpoints" not in prefix:
+                put(self, checkpoint_key("shadow1", 500), b"{}")
+            return found
+
+    store = stocked(Growing())
+    store.armed = True
+    assert move(store, typed="")[2] == (
+        "ithildin: refused: shadow was not typed, so nothing was written\n"
+    )
 
 
 def test_a_digest_whose_attestation_does_not_verify_is_refused() -> None:
@@ -296,7 +352,7 @@ def test_a_digest_that_cannot_read_a_kind_the_journal_holds_is_refused(kind: str
 def test_a_reader_no_entry_asks_for_refuses_nothing() -> None:
     hub = Hub(frozenset({EARLIEST, READERS["opening"]}))
     assert move(stocked(), hub=hub)[0] == ithildin.DONE
-    assert hub.compared == [READERS["opening"], EARLIEST]
+    assert hub.compared == [READERS["opening"], EARLIEST] * 2
 
 
 def test_a_reader_that_has_not_merged_is_refused() -> None:
@@ -322,10 +378,14 @@ def test_a_journal_that_does_not_read_clean_is_refused() -> None:
     refused(store, "shadow1's journal does not read clean")
 
 
-def test_a_journal_that_lost_its_newest_entries_is_refused() -> None:
+def test_a_journal_that_lost_its_newest_entry_is_refused(monkeypatch) -> None:
+    monkeypatch.setattr(chain, "CHECKPOINT", 1)
     store = stocked()
-    put(store, checkpoint_key("shadow1", 500), b"{}")
-    refused(store, "ends at entry 1, and a checkpoint holds entry 500")
+    put(store, checkpoint_key("shadow1", 1), b"{}")
+    assert move(store)[0] == ithildin.DONE
+    store = stocked()
+    put(store, checkpoint_key("shadow1", 2), b"{}")
+    refused(store, "ends at entry 1, and a checkpoint holds entry 2")
 
 
 @pytest.mark.parametrize("length", sorted(LENGTH_READERS))
@@ -383,9 +443,10 @@ def test_the_person_is_shown_the_move_before_typing_and_nothing_is_written_yet()
     assert shown == ["Type shadow to go on: "]
 
 
-def test_no_one_at_the_keyboard_types_nothing(monkeypatch) -> None:
+@pytest.mark.parametrize("ending", [EOFError, KeyboardInterrupt])
+def test_no_one_at_the_keyboard_or_ctrl_c_types_nothing(ending, monkeypatch) -> None:
     def closed(_: str) -> str:
-        raise EOFError
+        raise ending
 
     monkeypatch.setattr("builtins.input", closed)
     assert ithildin._ask("Type shadow to go on: ") == ""
@@ -420,7 +481,7 @@ def test_a_caller_sts_cannot_name_ends_unreached_before_any_write() -> None:
 class Faulty(Memory):
     """A store whose write of one key fails as told, before or after it lands."""
 
-    def __init__(self, key: str, error: Exception, lands: bool = False) -> None:
+    def __init__(self, key: str, error: BaseException, lands: bool = False) -> None:
         super().__init__()
         self.key, self.error, self.lands = key, error, lands
         self.armed = False
@@ -442,30 +503,19 @@ class Faulty(Memory):
         )
 
 
-def faulty(key: str, error: Exception, lands: bool = False) -> Faulty:
+def faulty(key: str, error: BaseException, lands: bool = False) -> Faulty:
     store = Faulty(key, error, lands)
     stocked(store)
     store.armed = True
     return store
 
 
-@pytest.mark.parametrize(
-    ("error", "said"),
-    [
-        (StoreUnavailable(PIN, "403 AccessDenied"), "refused this login"),
-        (Conflict(PIN, "409 ConditionalRequestConflict"), "another write of the pin was under"),
-        (StaleTag(PIN, "412"), "another writer moved it meanwhile"),
-    ],
-)
-def test_a_pin_write_the_store_refuses_leaves_no_block(error: Exception, said: str) -> None:
-    store = faulty(PIN, error)
-    refused(store, f"the pin did not move: .*{said}.*so nothing changed")
-
-
-def test_a_refused_pin_write_keeps_a_block_an_earlier_run_wrote() -> None:
-    store = faulty(PIN, Conflict(PIN, "409"))
-    put(store, BLOCK, b"{}")
-    refused(store, "was blocked before this run and still is")
+def test_a_pin_write_refused_to_this_login_says_what_stands_and_who_may() -> None:
+    store = faulty(PIN, StoreUnavailable(PIN, "403 AccessDenied"))
+    code, _, err = move(store)
+    assert code == ithildin.REFUSED and pinned(store) == OLD and BLOCK in store.blobs
+    assert "the store refused this login (403 AccessDenied). Of the roles a person holds" in err
+    assert "the next session refuses to start and pages" in err
 
 
 def test_a_pin_moved_after_it_was_read_is_never_overwritten() -> None:
@@ -476,8 +526,60 @@ def test_a_pin_moved_after_it_was_read_is_never_overwritten() -> None:
         return "shadow"
 
     code, _, err = move(store, typed=typed)
-    assert code == ithildin.REFUSED and f"it names {OTHER}" in err
-    assert pinned(store) == OTHER and BLOCK not in store.blobs and CHANGE not in store.blobs
+    assert code == ithildin.REFUSED
+    assert f"another writer moved it to {OTHER}. The block on {OLD} stands" in err
+    assert pinned(store) == OTHER and BLOCK in store.blobs
+
+
+def test_a_pin_moved_between_the_reads_of_its_tag_and_its_bytes_is_never_overwritten() -> None:
+    class Racing(Memory):
+        def get(self, key: str) -> bytes:
+            data = super().get(key)
+            if key == PIN and pinned(self) == OLD:
+                put(self, PIN, {"digest": OTHER})
+            return data
+
+        def head(self, key: str):
+            stored = super().head(key)
+            if key == PIN and pinned(self) == OLD:
+                put(self, PIN, {"digest": OTHER})
+            return stored
+
+    store = stocked(Racing())
+    move(store)
+    assert pinned(store) == OTHER
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        None,
+        Conflict(PIN, "409 ConditionalRequestConflict"),
+        StoreUnavailable(PIN, "403 AccessDenied"),
+        StoreUnavailable(PIN, "no answer"),
+    ],
+)
+def test_two_moves_off_one_digest_leave_it_blocked_whichever_one_wins(error) -> None:
+    """The run that loses never deletes the block the run that won rests on."""
+
+    class Raced(Memory):
+        second = False
+
+        def replace_if_match(self, key, data, sha256, etag):
+            if key == PIN and not self.second:
+                self.second = True
+                put(self, deploy_record_key(OTHER), {"digest": OTHER, "commit": COMMIT})
+                assert move(self, OTHER, hub=Any(), now=LATER)[0] == ithildin.DONE
+                if error is not None:
+                    raise error
+            return super().replace_if_match(key, data, sha256, etag)
+
+    store = stocked(Raced())
+    code, _, err = move(store)
+    assert code == ithildin.REFUSED and f"another writer moved it to {OTHER}" in err
+    assert pinned(store) == OTHER
+    with pytest.raises(promotion.Refused):
+        promotion.not_blocked(store, OLD, "a bucket")
 
 
 def test_a_pin_deleted_after_it_was_read_is_not_written_back() -> None:
@@ -489,8 +591,8 @@ def test_a_pin_deleted_after_it_was_read_is_not_written_back() -> None:
         return "shadow"
 
     code, _, err = move(store, typed=typed)
-    assert code == ithildin.REFUSED and "it names no digest" in err
-    assert PIN not in store.blobs and BLOCK not in store.blobs
+    assert code == ithildin.UNREACHABLE and "reading it back failed too: no pin is stored" in err
+    assert PIN not in store.blobs and BLOCK in store.blobs
 
 
 @pytest.mark.parametrize("error", [StoreUnavailable(PIN, "no answer"), StaleTag(PIN, "412")])
@@ -501,15 +603,29 @@ def test_a_pin_write_that_landed_unseen_goes_on(error: Exception) -> None:
     assert BLOCK in store.blobs and CHANGE in store.blobs
 
 
-@pytest.mark.parametrize(("key", "lands"), [(BLOCK, False), (BLOCK, True), (PIN, False)])
-def test_a_write_with_no_answer_is_finished_by_a_rerun(key: str, lands: bool) -> None:
-    store = faulty(key, StoreUnavailable(key, "no answer"), lands)
+@pytest.mark.parametrize(
+    ("key", "error", "lands"),
+    [
+        (BLOCK, StoreUnavailable(BLOCK, "no answer"), False),
+        (BLOCK, StoreUnavailable(BLOCK, "no answer"), True),
+        (PIN, StoreUnavailable(PIN, "no answer"), False),
+        (PIN, Conflict(PIN, "409 ConditionalRequestConflict"), False),
+        (PIN, StaleTag(PIN, "412"), False),
+        (PIN, KeyboardInterrupt(), False),
+    ],
+)
+def test_a_write_that_did_not_land_is_finished_by_a_rerun(
+    key: str, error: BaseException, lands: bool
+) -> None:
+    store = faulty(key, error, lands)
     code, _, err = move(store)
-    assert code == ithildin.UNREACHABLE and pinned(store) == OLD and CHANGE not in store.blobs
-    assert "the next session refuses to start and pages. Run the command again" in err
+    assert code == ithildin.UNREACHABLE and pinned(store) == OLD and CHANGE in store.blobs
+    assert "the next session refuses to start and pages" in err and err.count("\n") == 1
     assert (BLOCK in store.blobs) is (key == PIN or lands)
-    assert move(store)[0] == ithildin.DONE
-    assert pinned(store) == NEW and BLOCK in store.blobs and CHANGE in store.blobs
+    code, out, _ = move(store, now=LATER)
+    assert code == ithildin.DONE
+    assert (f"a block stands on {OLD}, which the pin names" in out) is (key == PIN or lands)
+    assert pinned(store) == NEW and BLOCK in store.blobs and pin_change_key(LATER) in store.blobs
 
 
 def test_a_pin_that_cannot_be_read_after_its_write_keeps_the_block() -> None:
@@ -528,83 +644,67 @@ def test_a_pin_that_cannot_be_read_after_its_write_keeps_the_block() -> None:
     assert BLOCK in store.blobs
 
 
-def test_a_block_the_store_refuses_ends_the_move_with_nothing_written() -> None:
+def test_a_block_the_store_refuses_ends_the_move_before_the_pin() -> None:
     store = faulty(BLOCK, StoreUnavailable(BLOCK, "403 AccessDenied"))
-    refused(store, "nothing was written: the store refused this login .* owner's role alone")
-
-
-def test_a_block_that_cannot_be_undone_is_named_with_the_way_out() -> None:
-    store = faulty(PIN, Conflict(PIN, "409"))
-
-    def undeletable(key: str, etag: str) -> None:
-        raise StoreUnavailable(key, "403 AccessDenied")
-
-    store.delete_if_match = undeletable  # type: ignore[method-assign]
     code, _, err = move(store)
-    assert code == ithildin.REFUSED and f"at {BLOCK} could not be deleted" in err
-    assert "ithildin pin unblock" in err and pinned(store) == OLD
+    assert code == ithildin.REFUSED and pinned(store) == OLD and BLOCK not in store.blobs
+    assert "no block was written: the store refused this login" in err
 
 
-def test_a_rerun_after_a_crash_before_the_pin_keeps_the_first_runs_block() -> None:
-    store = stocked()
-    first = {
-        "format": 1,
-        "digest": OLD,
-        "replaced_by": NEW,
-        "at": "2026-12-28T21:00:00Z",
-        "by": "arn:aws:sts::1:assumed-role/owner/first",
-        "why": "first",
-    }
-    put(store, BLOCK, first)
-    code, out, _ = move(store)
-    assert code == ithildin.DONE and json.loads(store.blobs[BLOCK]) == first
-    record = json.loads(store.blobs[pin_change_key(NOW - timedelta(hours=1, milliseconds=250))])
-    assert (record["why"], record["at"]) == ("first", first["at"]) and CHANGE not in store.blobs
-    assert "by assumed-role/owner/first" in out
-
-
-@pytest.mark.parametrize("block", [b"{}", b"[]", b"no json", OTHER])
-def test_a_standing_block_of_another_move_keeps_its_words_and_the_change_takes_its_own(
-    block: bytes | str,
-) -> None:
-    store = stocked()
-    if isinstance(block, str):
-        words = {"format": 1, "digest": OLD, "at": AT, "by": "x", "why": "y"}
-        block = json.dumps({**words, "replaced_by": OTHER}).encode()
-    put(store, BLOCK, block)
-    assert move(store)[0] == ithildin.DONE
-    assert store.blobs[BLOCK] == block
-    assert json.loads(store.blobs[CHANGE])["why"] == "it halts at recover"
-
-
-def test_a_block_whose_move_is_recorded_already_gives_a_later_move_its_own_record() -> None:
-    store = stocked()
-    earlier = NOW - timedelta(days=3)
-    block = {"digest": OLD, "replaced_by": NEW, "at": earlier.isoformat(), "by": "x", "why": "y"}
-    put(store, BLOCK, block)
-    put(store, pin_change_key(earlier), b"{}")
-    assert move(store)[0] == ithildin.DONE
-    assert json.loads(store.blobs[CHANGE])["why"] == "it halts at recover"
-
-
-def test_a_change_record_with_no_answer_is_written_by_a_rerun_from_the_block() -> None:
-    store = faulty(CHANGE, StoreUnavailable(CHANGE, "no answer"))
-    code, _, err = move(store)
-    assert code == ithildin.UNREACHABLE and "the pin moved, and its record at" in err
-    assert pinned(store) == NEW and CHANGE not in store.blobs
-    code, out, _ = move(store, typed="nothing is asked")
-    assert code == ithildin.DONE and f"wrote the record of the move from {OLD}" in out
-    assert json.loads(store.blobs[CHANGE])["replaced"] == OLD
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [("403 AccessDenied", ithildin.REFUSED), ("no answer", ithildin.UNREACHABLE)],
+)
+def test_a_record_that_is_not_confirmed_moves_nothing(answer: str, code: int) -> None:
+    store = faulty(CHANGE, StoreUnavailable(CHANGE, answer))
     before = dict(store.blobs)
-    code, out, _ = move(store)
+    given, _, err = move(store)
+    assert given == code and "nothing moved, and the record of this try at" in err
+    assert store.blobs == before
+    assert move(store, now=LATER)[0] == ithildin.DONE
+
+
+def test_ctrl_c_after_the_pin_moved_leaves_nothing_to_finish() -> None:
+    store = faulty(PIN, KeyboardInterrupt(), lands=True)
+    code, _, err = move(store)
+    assert code == ithildin.UNREACHABLE and f"only while the pin still names {OLD}" in err
+    assert {CHANGE, BLOCK} <= set(store.blobs) and pinned(store) == NEW
+    before = dict(store.blobs)
+    code, out, _ = move(store, typed="nothing is asked", now=LATER)
     assert code == ithildin.DONE and f"nothing to do: the pin names {NEW} already" in out
     assert store.blobs == before
 
 
-def test_a_rerun_writes_no_record_of_a_move_to_another_digest() -> None:
+def test_a_refused_rerun_says_first_that_the_pin_names_a_blocked_digest() -> None:
     store = stocked()
-    words = {"digest": OTHER, "replaced_by": NEW, "at": AT, "by": "x", "why": "y"}
-    put(store, blocked_record_key(OTHER), words)
+    put(store, BLOCK, b"{}")
+    before = dict(store.blobs)
+    code, out, _ = move(store, typed="")
+    assert code == ithildin.REFUSED and store.blobs == before
+    assert out.startswith(f"a block stands on {OLD}, which the pin names. While the pin names")
+    assert "ithildin pin unblock" in out.splitlines()[0]
+
+
+@pytest.mark.parametrize("block", [b"{}", b"no json", {"replaced_by": "none", "why": "bad"}])
+def test_a_standing_block_keeps_its_words_and_the_record_takes_this_moves(block: object) -> None:
+    store = stocked()
+    put(store, BLOCK, block)
+    stood = store.blobs[BLOCK]
+    assert move(store)[0] == ithildin.DONE and store.blobs[BLOCK] == stood
+    assert json.loads(store.blobs[CHANGE])["why"] == "it halts at recover"
+
+
+def test_the_next_records_replaced_digest_shows_a_move_that_did_not_land() -> None:
+    store = faulty(PIN, StoreUnavailable(PIN, "no answer"))
+    put(store, deploy_record_key(OTHER), {"digest": OTHER, "commit": COMMIT})
+    assert move(store)[0] == ithildin.UNREACHABLE
+    assert move(store, OTHER, hub=Any(), now=LATER)[0] == ithildin.DONE
+    changes = [json.loads(store.blobs[key]) for key in (CHANGE, pin_change_key(LATER))]
+    assert [(c["replaced"], c["digest"]) for c in changes] == [(OLD, NEW), (OLD, OTHER)]
+
+
+def test_a_digest_the_pin_names_already_writes_nothing() -> None:
+    store = stocked()
     before = dict(store.blobs)
     code, out, _ = move(store, OLD)
     assert code == ithildin.DONE and "nothing to do" in out and store.blobs == before
@@ -618,16 +718,15 @@ def test_a_pinned_digest_that_is_blocked_is_no_done_move() -> None:
 
 def test_a_pin_written_over_just_after_the_move_is_said() -> None:
     class Overwritten(Memory):
-        def create(self, key, data, sha256):
-            tag = super().create(key, data, sha256)
-            if key == CHANGE:
-                put(self, PIN, {"digest": OTHER})
+        def replace_if_match(self, key, data, sha256, etag):
+            tag = super().replace_if_match(key, data, sha256, etag)
+            put(self, PIN, {"digest": OTHER})
             return tag
 
     store = stocked(Overwritten())
     code, _, err = move(store)
     assert code == ithildin.REFUSED and f"another writer has since moved it to {OTHER}" in err
-    assert BLOCK in store.blobs and CHANGE in store.blobs
+    assert BLOCK in store.blobs
 
 
 # The unblock
@@ -718,6 +817,35 @@ def test_gh_verifies_the_attestation_the_deploy_asks_for() -> None:
     assert answering({}, 1)[0].attested(NEW, COMMIT) is False
 
 
+@pytest.mark.parametrize(
+    ("script", "kind"), [("deploy_shadow", "Deploy"), ("promote_paper", "Promote")]
+)
+def test_the_deploy_and_the_promotion_verify_with_the_same_command(
+    script: str, kind: str, monkeypatch
+) -> None:
+    monkeypatch.syspath_prepend(str(SCRIPTS))
+    hub, ours = answering({})
+    hub.attested(NEW, COMMIT)
+    theirs: list[list[str]] = []
+
+    def go(command, **_):
+        theirs.append(command)
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    job = SimpleNamespace(run=go, repo="l3a0/ithildin-runtime", digest=NEW, commit=COMMIT)
+    getattr(_script(script), kind).attested(job)
+    assert ours == theirs
+
+
+def _script(name: str) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(f"pins_{name}", SCRIPTS / f"{name}.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_gh_lists_every_run_that_has_not_completed() -> None:
     states = ["completed", "queued", "in_progress", "waiting", "pending", "requested"]
     hub, asked = answering(
@@ -744,6 +872,56 @@ def test_every_kind_of_the_journal_names_its_first_reader() -> None:
     assert set(READERS) == set(KINDS)
 
 
+def test_the_readers_that_decide_a_pin_back_past_option_2_are_these() -> None:
+    """Written out here, since every other test takes its number from the table it checks.
+
+    A kind added after these is read first by a later release, so its row names that release's
+    pull request and never one of the earliest group, whose count is fixed.
+    """
+    assert EARLIEST == 737
+    assert dict(START_READERS) == {2: 754}
+    assert dict(LENGTH_READERS) == {2000: 845, 5000: 868}
+    rows: dict[int, set[str]] = {}
+    for kind, reader in READERS.items():
+        rows.setdefault(reader, set()).add(kind)
+    assert len(rows.pop(345)) == 26
+    assert rows == {
+        336: {"row_cancel", "row_cancel_answer"},
+        363: {
+            "stop_cleared",
+            "clear",
+            "switch_pull",
+            "switch_clear",
+            "strategy_off",
+            "strategy_on",
+        },
+        366: {"cancel"},
+        538: {"switch_pull_named", "switch_clear_named"},
+        544: {"suite", "suite_end"},
+        667: {"breaker_release"},
+        876: {"outside_fill"},
+        881: {"lost"},
+    }
+
+
+def test_a_closed_list_that_grows_asks_whether_a_rollback_can_read_it() -> None:
+    """An older release halts on a word past the end of a list it closes, or a cap it lacks.
+
+    A word added to one of `journal.entries`' lists moves its kind's row in `core.readers` to the
+    pull request that adds it, as `lost` moved. A cap added needs a row in the runbook's table of
+    what no rollback may go past, because `pin set` does not read an account's caps.
+    """
+    assert entries.BREAKERS == ("broker", "store")
+    assert entries.SOURCES == ("broker", "other")
+    assert entries.ROW_OUTCOMES == ("settled", "refused", "open")
+    assert {one.value for one in entries.EXPLAINING} == {"fee", "interest", "dividend"}
+    assert limits._FIELDS == {
+        *("loss_stop", "max_gross", "max_open_orders", "max_order_qty", "max_position"),
+        *("moc_cutoff", "share", "share_step", "stress_high", "stress_low"),
+        *("stress_max_age_days", "stress_move", "stress_through", "stress_vintage"),
+    }
+
+
 def test_every_start_format_past_the_first_names_its_first_reader() -> None:
     assert set(START_READERS) == set(range(2, SUPERVISOR_START_FORMAT + 1))
 
@@ -751,7 +929,7 @@ def test_every_start_format_past_the_first_names_its_first_reader() -> None:
 # Each stored format, at the value every release from `EARLIEST` on reads, apart from the two that
 # moved since. `SUPERVISOR_START_FORMAT` has its row in `START_READERS`. `HEARTBEAT_FORMAT` moved
 # to 2 in #781, and monitoring reads only a heartbeat of the last minutes, so none from before the
-# session that starts on the pinned release.
+# session that starts on the pinned release, and skips one it cannot read.
 FORMATS = {
     "alpha/stage.py _FORMAT": 1,
     "core/alarms.py ALARM_FORMAT": 1,

@@ -73,6 +73,8 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     (_JOURNAL, "call"): frozenset({"_build", "_append"}),
     # The name of the cancel's kind, which the journal writes and the fold reads.
     (_JOURNAL, "text"): frozenset({"cancel"}),
+    # The name of an entry's kind, in the table of the first release to read each one.
+    ("src/ithildinruntime/core/readers.py", "text"): frozenset({"cancel"}),
     # The pair-keeping cancel, which goes through the path like every other.
     ("src/ithildinruntime/execution/send.py", "call"): frozenset({"path.cancel"}),
     # The kill switch's cancel, which goes through the path the same way.
