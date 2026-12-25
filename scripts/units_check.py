@@ -980,6 +980,9 @@ def execution_halts_past_its_restarts(push: PushServer) -> None:
     3. A halted start that fails pages the step at the broker.
     4. The owner's step on the VM brings it back trading.
     5. A clean exit brings it back trading with its count one higher.
+
+    It also reads how systemd prints the interval of a unit with no start limit, which
+    the handler tells from a limit of a day.
     """
     unit, container = "ithildin-execution@1.service", "ithildin-execution-1"
     known = 0
@@ -1039,6 +1042,13 @@ def execution_halts_past_its_restarts(push: PushServer) -> None:
                 f"execution@1's stop of {invocation} left no removed record: {records}"
             )
         delays.append(seconds_of(state_of(unit, "RestartUSecNext")))
+    # The handler reads "0" as no start limit, beside the burst of 5 systemd still gives.
+    limits = {
+        u: (state_of(u, "StartLimitIntervalUSec"), state_of(u, "StartLimitBurst"))
+        for u in (unit, "ithildin-alpha@1.service")
+    }
+    if limits[unit] != ("0", "5") or limits["ithildin-alpha@1.service"][0] != "1d":
+        raise CheckFailed(f"systemd gives start limits the handler would misread: {limits}")
     if max(delays) > MAX_DELAY or delays != sorted(delays):
         raise CheckFailed(f"execution@1's delays did not grow to {MAX_DELAY:g}s and stop: {delays}")
     say(f"   the delay after each restart grew to {MAX_DELAY:g}s and stopped: {delays}")

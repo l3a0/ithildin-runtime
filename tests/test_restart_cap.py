@@ -153,6 +153,9 @@ def alpha(first: str, second: str) -> Systemd:
         # systemd 259 adds a restart to NRestarts as it queues it, so a queued one adds nothing.
         (WAITS.replace("auto-restart", "auto-restart-queued").format(n=2), 2),
         ("ActiveState=active\nNRestarts=\n", 0),
+        # A unit with no start limit still shows a burst, which caps nothing.
+        (RUNS.format(n=102) + "StartLimitIntervalUSec=0\n", 102),
+        (CRASHED.format(n=4) + "StartLimitIntervalUSec=1d\n", 3),
     ],
 )
 def test_a_units_restarts_count_the_one_it_waits_on_and_stop_at_its_own_limit(

@@ -180,6 +180,7 @@ def unit_state(unit: str, runner: Run = run) -> dict[str, str]:
         "ExecMainCode",
         "ExecMainStatus",
         "StartLimitBurst",
+        "StartLimitIntervalUSec",
     )
     shown = runner(["systemctl", "show", unit, *(f"--property={name}" for name in names)])
     if shown.returncode != 0:
@@ -312,6 +313,20 @@ def stopped(
 # 2. The OnFailure handler
 
 
+def start_limit(state: Mapping[str, str]) -> int | None:
+    """The unit's burst, or `None` for a unit with no start limit.
+
+    `StartLimitIntervalSec=0` turns a unit's limit off, as execution's units do, yet
+    `systemctl show` still gives such a unit systemd's default burst of 5. So the burst
+    counts only beside an interval that is not 0. An interval systemd did not give reads
+    as a limit, so a read that lost it still pages one that was reached.
+    """
+    burst = state.get("StartLimitBurst", "")
+    if state.get("StartLimitIntervalUSec") == "0" or not burst.isdigit() or int(burst) == 0:
+        return None
+    return int(burst)
+
+
 def at_start_limit(state: Mapping[str, str]) -> bool:
     """Whether a failed unit's restarts used its start limit.
 
@@ -321,12 +336,13 @@ def at_start_limit(state: Mapping[str, str]) -> bool:
     burst counts the first start, so a cap of N restarts is a burst of N + 1,
     and systemd 259 counts the refused restart too, so the count then reads
     N + 1. A unit that ended on an exit its unit does not restart, after N
-    restarts or fewer, reads N or fewer.
+    restarts or fewer, reads N or fewer. A unit with no start limit is never at
+    one, however often it restarted.
     """
     if state.get("Result") == "start-limit-hit":
         return True
-    burst, restarts = state.get("StartLimitBurst", ""), state.get("NRestarts", "")
-    return burst.isdigit() and restarts.isdigit() and 0 < int(burst) <= int(restarts)
+    burst, restarts = start_limit(state), state.get("NRestarts", "")
+    return burst is not None and restarts.isdigit() and burst <= int(restarts)
 
 
 def outcome(state: Mapping[str, str]) -> str:
@@ -993,16 +1009,15 @@ def restarts_ran(state: Mapping[str, str]) -> int:
     `auto-restart` counts the restart it waits on. systemd 259 adds that restart
     to `NRestarts` as it queues it, so `auto-restart-queued` adds nothing more.
     systemd 259 also counts the restart its start limit refused, so the count
-    never passes the unit's own limit, its burst less the first start.
+    never passes the unit's own limit, its burst less the first start. A unit
+    with no start limit has its whole count.
     """
     count = state.get("NRestarts", "")
     ran = int(count) if count.isdigit() else 0
     if state.get("SubState", "") == "auto-restart":
         ran += 1
-    burst = state.get("StartLimitBurst", "")
-    if burst.isdigit() and int(burst) > 0:
-        ran = min(ran, int(burst) - 1)
-    return ran
+    burst = start_limit(state)
+    return ran if burst is None else min(ran, burst - 1)
 
 
 def kept(state: Mapping[str, str], keeps: Iterable[int]) -> bool:

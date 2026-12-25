@@ -67,6 +67,7 @@ def unit_state(unit: str, runner: Run = run) -> dict[str, str]:
         "ExecMainCode",
         "ExecMainStatus",
         "StartLimitBurst",
+        "StartLimitIntervalUSec",
     )
     shown = runner(["systemctl", "show", unit, *(f"--property={name}" for name in names)])
     if shown.returncode != 0:

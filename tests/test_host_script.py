@@ -510,6 +510,32 @@ def test_a_stop_record_says_removed_only_once_docker_holds_no_such_container(
             "and systemd restarts it",
             "6",
         ),
+        (
+            # systemd gives a unit with no limit its default burst of 5 all the same.
+            {
+                "ActiveState": "failed",
+                "Result": "exit-code",
+                "NRestarts": "178",
+                "StartLimitBurst": "5",
+                "StartLimitIntervalUSec": "0",
+            },
+            "failed and stays down",
+            "does not restart it",
+            "178",
+        ),
+        (
+            # A limit's own interval, as systemd prints a day.
+            {
+                "ActiveState": "failed",
+                "Result": "exit-code",
+                "NRestarts": "4",
+                "StartLimitBurst": "4",
+                "StartLimitIntervalUSec": "1d",
+            },
+            "reached its start limit",
+            "restarts it no more today",
+            "3",
+        ),
     ],
     ids=[
         "start limit by hand",
@@ -517,6 +543,8 @@ def test_a_stop_record_says_removed_only_once_docker_holds_no_such_container(
         "stays down",
         "restarting",
         "restarting past a burst",
+        "no start limit",
+        "start limit with its interval",
     ],
 )
 def test_the_page_says_whether_the_unit_restarts(
@@ -577,6 +605,38 @@ def test_the_handler_pages_the_topic_and_tries_again_on_a_refusal(tmp_path: Path
     # It read the unit it pages about, and no other.
     shows = [call for call in runner.calls if call[:2] == ["systemctl", "show"]]
     assert {call[2] for call in shows} == {"ithildin-alpha@1.service"}
+
+
+def test_an_execution_unit_past_five_restarts_never_pages_a_start_limit(tmp_path: Path) -> None:
+    """The handler asks systemd for the interval, which alone says the unit has no limit (#756).
+
+    The stand-in answers only the properties it is asked for, as `systemctl show` does.
+    """
+    shown = {
+        "ActiveState": "failed",
+        "SubState": "failed",
+        "Result": "exit-code",
+        "NRestarts": "178",
+        "ExecMainStatus": "1",
+        "StartLimitBurst": "5",
+        "StartLimitIntervalUSec": "0",
+    }
+    titles: list[str] = []
+
+    def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        asked = [word.removeprefix("--property=") for word in argv if "--property=" in word]
+        out = "".join(f"{name}={shown[name]}\n" for name in asked if name in shown)
+        return subprocess.CompletedProcess(argv, 0, out, "")
+
+    code = host.alarm(
+        "ithildin-execution@2.service",
+        runner=run,
+        settings=_host_settings(tmp_path),
+        send=lambda address, title, body: titles.append(title) or 200,
+        alarms=tmp_path / "alarms",
+    )
+    assert code == 0
+    assert titles == ["ithildin shadow: ithildin-execution@2.service failed and stays down"]
 
 
 class Unit:
