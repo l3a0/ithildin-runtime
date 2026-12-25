@@ -96,6 +96,7 @@ from ithildinruntime.journal import (
     AbandonedEntry,
     AckEntry,
     CancelEntry,
+    ClearEntry,
     ExpiredEntry,
     InDoubtEntry,
     IntentEntry,
@@ -110,7 +111,7 @@ from ithildinruntime.runtime.loop import Item
 from tests.support import gates
 from tests.support.book_oracle import flattened, oracle, row
 from tests.support.gates import d as D
-from tests.support.journals import Memory
+from tests.support.journals import BY, WRITER, Memory
 from tests.support.order_world import Kill, caps_blob, planted_verdict
 from tests.support.recover_world import FILES, RecoverWorld, Waits
 from tests.support.sim_world import (
@@ -1237,6 +1238,37 @@ def test_2_a_repeat_whose_content_differs_is_a_dispute_once_and_halts_every_deci
     result = world.attempt(world.stage(brokers=brokers))
     assert result.halt is not None and "the fill sim-f-1 is in dispute" in result.halt.reason
     assert world.kinds()[-3:] == ["disputed_fill", "fill", "read"]
+
+
+@pytest.mark.parametrize("follows", ["first", "second"])
+def test_2_a_decision_after_a_clear_goes_on_only_where_the_broker_follows_the_first_content(
+    follows: str,
+) -> None:
+    """A clear moves no book, so a broker that holds the second content's shares still halts."""
+    world = ready(caps_top={"release_needs_blob": False})
+    (first, second) = world.broker().fills(close_of(DAYS[0])).fills
+    read = FillsRead((replace(first, qty=first.qty + 1), second), page(), True)
+    brokers = doctored(world, fills=lambda since: read)
+    result = world.attempt(world.stage(brokers=brokers))
+    assert result.halt is not None and "is in dispute" in result.halt.reason
+    journal = Journal(world.store, ACCOUNT, WRITER)
+    (dispute,) = journal.view().disputes
+    clear = ClearEntry(str(dispute.seq), None, "looked at the broker's statement", BY)
+    journal.record(journal.view(), clear, world.at)
+    world.prepare(close_of(DAYS[4]) if DAYS[4] in world.closes[USO] else world.at + DAY)
+    if follows == "second":
+        # The broker's own position moved with the content the book does not hold.
+        real = world.broker().positions()
+        held = real.positions[first.instrument] + 1
+        moved = replace(real, positions={**real.positions, first.instrument: held})
+        brokers = doctored(world, fills=lambda since: read, positions=lambda: moved)
+    result = world.attempt(world.stage(brokers=brokers))
+    if follows == "first":
+        assert result.halt is None, result.halt
+    else:
+        assert result.halt is not None and "is in dispute" not in result.halt.reason
+        assert f"in the book and {held} at the broker" in result.halt.reason
+    assert world.kinds().count("disputed_fill") == 1
 
 
 @pytest.mark.parametrize(

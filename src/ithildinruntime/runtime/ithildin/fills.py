@@ -515,8 +515,8 @@ def _holds(tools: Tools, account: Account, view: View, mine: list[OutsideFill]) 
     """Each hold that stands, in the order to clear it, with its command.
 
     First an entry of `mine` its record does not confirm, then each unmatched
-    order of the same trade, then each hold of a book that differs or of a loss
-    no stage could read, then the rest. Two carry a condition of their own: an
+    order or fill in dispute of the same trade, then each hold of a book that
+    differs or of a loss no stage could read, then the rest. Two carry a condition of their own: an
     order the broker still lists as open would halt recover again, and only the
     owner judges a loss no stage could read.
 
@@ -527,6 +527,7 @@ def _holds(tools: Tools, account: Account, view: View, mine: list[OutsideFill]) 
     ours = {str(one.seq) for one in mine}
     orders = _orders(mine)
     kept = {str(one.seq): one for one in view.unmatched}
+    disputes = {str(one.seq): one for one in view.disputes}
     ranked: list[tuple[int, str]] = []
     found = _open(tools, account, view)
     holding = {firing.firing for firing in found}
@@ -553,6 +554,16 @@ def _holds(tools: Tools, account: Account, view: View, mine: list[OutsideFill]) 
             ranked.append((rank, f"entry {name}, because {firing.why}. No clear ends that"))
         elif name is None:
             ranked.append((3, f"{firing.key}, a blob no clear can name, which the owner reads"))
+        elif (dispute := disputes.get(name)) is not None:
+            same = " of the same trade" if dispute.fill.broker_order_id in orders else ""
+            ranked.append(
+                (
+                    1 if same else 3,
+                    f"the fill in dispute at entry {name}{same}, whose two contents "
+                    f"`ithildin halt explain --account {account.name} {name}` shows: "
+                    f"`{clear} {name} --reason <why>`",
+                )
+            )
         elif (one := kept.get(name)) is None:
             cause = name.split("-")[1] if "/" not in name else ""
             rank = 2 if cause in (BOOK_DIFFERS, LOSS_UNREAD) else 3

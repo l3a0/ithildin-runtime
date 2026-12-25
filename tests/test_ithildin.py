@@ -71,7 +71,7 @@ from ithildinruntime.journal import (
 )
 from ithildinruntime.runtime import ithildin, promotion
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
-from ithildinruntime.runtime.ithildin.clears import Tools
+from ithildinruntime.runtime.ithildin.clears import KEEPS_FIRST, Tools
 from ithildinruntime.runtime.ithildin.release_check import GhCli, Refused, Unreachable, check
 from tests.support.journals import (
     AT,
@@ -82,12 +82,14 @@ from tests.support.journals import (
     bring_in,
     broker_record,
     decision,
+    disputed,
     fill,
     foreign,
     opening,
     outside_fill,
     planned,
     read,
+    route,
     unmatched_fill,
     unmatched_order,
     unmatched_record,
@@ -904,6 +906,44 @@ def test_a_clear_of_an_unmatched_fill_says_it_moves_no_book(made: object, moves:
     assert code == ithildin.DONE, err
     assert ("a clear moves no book" in out) is moves
     assert (f"`ithildin fill confirm --account {NAME} --entries {kept} " in out) is moves
+
+
+def _disputed_store(release_needs_blob: object = False) -> tuple[Memory, int]:
+    store = store_with_halt(release_needs_blob)
+    journal = Journal(store, NAME, WRITER)
+    order = planned(1, 4)
+    for made in (read(), decision(order), *route("PartlyFilled", order, decided=3)):
+        add(journal, made)
+    return store, add(journal, disputed(fill("b1-f1", "b1", 3)))
+
+
+def test_a_clear_ends_a_fill_in_dispute_and_says_the_book_keeps_the_first_content() -> None:
+    store, seq = _disputed_store()
+    command = ("halt", "clear", "--account", NAME, str(seq), "--reason", "looked at the statement")
+    code, out, err = run(store, *command)
+    assert (code, err) == (ithildin.DONE, "")
+    assert out.splitlines() == [
+        f"entry {seq + 1} journals the clear of {seq}, by {WHO}",
+        "the release test releases it",
+        KEEPS_FIRST,
+    ]
+    assert entries(store)[-1] == ClearEntry(str(seq), None, "looked at the statement", BY)
+    _ = Journal(store, NAME).view().book
+    # A second clear finds it released and journals nothing.
+    before = dict(store.blobs)
+    code, out, _ = run(store, *command)
+    assert code == ithildin.DONE and out.startswith(f"nothing to do: {seq} is released, by entry ")
+    assert store.blobs == before
+
+
+def test_a_clear_of_a_fill_in_dispute_writes_the_owners_blob_where_the_caps_ask_for_it() -> None:
+    store, seq = _disputed_store(release_needs_blob=True)
+    code, out, err = run(store, "halt", "clear", "--account", NAME, str(seq), "--reason", "looked")
+    data = json.dumps({"account": NAME, "firing": str(seq)}, sort_keys=True, separators=(",", ":"))
+    assert (code, err) == (ithildin.DONE, "")
+    assert store.blobs[release_key(NAME, sha256_of(data.encode()))] == data.encode()
+    assert "the release test releases it" in out.splitlines()
+    _ = Journal(store, NAME).view().book
 
 
 def test_a_clear_before_an_outside_fill_does_not_read_as_the_fill_released() -> None:

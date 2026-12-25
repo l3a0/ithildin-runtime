@@ -108,7 +108,7 @@ def _hold(store: BlobStore, name: str, now: datetime, who: str) -> Hold | None:
     def keys(prefix: str) -> list[str]:
         return _listed(store, prefix, f"{who}'s halts")
 
-    firings = open_firings(keys, find, name, view.clears, view.unmatched_clears, view.confirmations)
+    firings = open_firings(keys, find, name, view.clears, view.entry_clears, view.confirmations)
     if failed:
         raise _Unread(f"a blob the release test reads could not be read: {failed[0].answer}")
     if firings:

@@ -34,7 +34,7 @@ from ithildinruntime.core import (
     strategy_halts_prefix,
 )
 from ithildinruntime.execution.controls import Controls, Stopping, Where
-from ithildinruntime.journal import ClearEntry, Journal
+from ithildinruntime.journal import ClearEntry, Journal, Repeat
 from ithildinruntime.journal.initial_risk import positions
 from ithildinruntime.runtime.supervisor import EXIT_HELD, EXIT_STALLED, EXIT_STOPPED
 from ithildinruntime.runtime.supervisor.hold import clears_of, write_halts
@@ -46,6 +46,10 @@ from tests.support.journals import (
     Memory,
     add,
     broker_record,
+    disputed,
+    fill,
+    planned,
+    route,
     started,
     unmatched_record,
 )
@@ -443,6 +447,128 @@ def test_an_unmatched_entry_holds_where_the_caps_cannot_be_read() -> None:
     journal, seq = held_journal(None)
     add(journal, ClearEntry(str(seq), None, "the owner's own deposit", BY))
     with pytest.raises(Halt, match="the hard caps could not be read"):
+        _ = journal.view().book
+
+
+# A fill in dispute, which the same test releases.
+
+
+def disputed_journal(caps_blob: bytes | None) -> tuple[Journal, int]:
+    """A journal whose fill of 2 GLD came again as 3, and the number of the entry that says so."""
+    order = planned(1, 4)
+    journal = started(order)
+    for record in route("PartlyFilled", order):
+        add(journal, record)
+    seq = add(journal, disputed(fill("b1-f1", "b1", 3)))
+    if caps_blob is not None:
+        journal._store.blobs[caps_key(ACCOUNT)] = caps_blob  # type: ignore[attr-defined]
+    return journal, seq
+
+
+def test_a_fill_in_dispute_holds_until_a_clear_releases_it_and_the_first_content_stays() -> None:
+    journal, seq = disputed_journal(caps(release_needs_blob=False))
+    with pytest.raises(Halt, match="the fill b1-f1 is in dispute") as halted:
+        _ = journal.view().book
+    assert "released nothing" not in halted.value.reason
+    with pytest.raises(Halt, match="is in dispute"):
+        positions(journal)
+    add(journal, ClearEntry(str(seq), None, "the first is the broker's own", BY))
+    view = journal.view()
+    assert view.releases == {seq: None} and view.standing_disputes == ()
+    # The book is the one before the dispute, with the first content's 2 shares and not 3.
+    before = journal.view(through=seq - 1).book
+    assert (view.book.cash, view.book.positions_by_strategy) == (
+        before.cash,
+        before.positions_by_strategy,
+    )
+    assert view.fills["b1-f1"].qty == 2
+    journal.replay()
+    (position,) = positions(journal)
+    assert (position.strategy, position.closed) == (CHAN, None)
+    # It stays in the record, and a view before its clear still halts on it.
+    assert [one.seq for one in view.disputes] == [seq]
+    with pytest.raises(Halt, match="is in dispute"):
+        _ = journal.view(through=seq).book
+
+
+def test_a_fill_in_dispute_a_clear_does_not_release_says_why() -> None:
+    journal, seq = disputed_journal(caps())
+    add(journal, ClearEntry(str(seq), None, "the first is the broker's own", BY))
+    with pytest.raises(Halt) as halted:
+        _ = journal.view().book
+    assert "the fill b1-f1 is in dispute: entry " in halted.value.reason
+    assert (
+        "and its clear released nothing: a clear names it and no release blob, which the hard "
+        "caps need"
+    ) in halted.value.reason
+    assert [one.seq for one in journal.view().standing_disputes] == [seq]
+    with pytest.raises(Halt, match="released nothing"):
+        positions(journal)
+
+
+@pytest.mark.parametrize("names", ["this entry", "another entry"])
+def test_a_fill_in_dispute_needs_the_owners_blob_for_its_own_entry_where_the_caps_do(
+    names: str,
+) -> None:
+    journal, seq = disputed_journal(caps())
+    body = release(str(seq if names == "this entry" else seq - 1))
+    journal._store.blobs[release_key(ACCOUNT, sha256_of(body))] = body  # type: ignore[attr-defined]
+    add(journal, ClearEntry(str(seq), sha256_of(body), "the first is the broker's own", BY))
+    if names == "this entry":
+        assert journal.view().releases == {seq: None}
+        _ = journal.view().book
+    else:
+        with pytest.raises(Halt, match="is in dispute: .* and its clear released nothing: "):
+            _ = journal.view().book
+
+
+def test_a_fill_in_dispute_holds_where_the_caps_cannot_be_read() -> None:
+    journal, seq = disputed_journal(None)
+    add(journal, ClearEntry(str(seq), None, "the first is the broker's own", BY))
+    with pytest.raises(Halt, match="is in dispute: .*the hard caps could not be read"):
+        _ = journal.view().book
+
+
+def test_a_clear_journaled_before_a_dispute_releases_nothing() -> None:
+    order = planned(1, 4)
+    journal = started(order)
+    for record in route("PartlyFilled", order):
+        add(journal, record)
+    journal._store.blobs[caps_key(ACCOUNT)] = caps(release_needs_blob=False)  # type: ignore[attr-defined]
+    ahead = journal.view().through.seq + 2
+    add(journal, ClearEntry(str(ahead), None, "a mistyped number", BY))
+    assert add(journal, disputed(fill("b1-f1", "b1", 3))) == ahead
+    with pytest.raises(Halt, match="is in dispute"):
+        _ = journal.view().book
+
+
+def test_a_released_disputes_content_is_still_held_and_a_third_content_halts() -> None:
+    journal, seq = disputed_journal(caps(release_needs_blob=False))
+    add(journal, ClearEntry(str(seq), None, "the first is the broker's own", BY))
+    view = journal.view()
+    # Neither content is new, so recover and the sync thread journal neither again.
+    assert [view.repeats(fill("b1-f1", "b1", qty)) for qty in (2, 3, 1)] == [
+        Repeat.HELD,
+        Repeat.HELD,
+        Repeat.DIFFERS,
+    ]
+    _ = view.book
+    third = add(journal, disputed(fill("b1-f1", "b1", 1)))
+    view = journal.view()
+    assert [one.seq for one in view.standing_disputes] == [third]
+    with pytest.raises(Halt) as halted:
+        _ = view.book
+    # The halt names the one that stands and not the one a person ended.
+    assert f"entry {third} holds 1 of" in halted.value.reason
+    assert f"entry {seq} holds" not in halted.value.reason
+
+
+def test_a_clear_of_one_dispute_releases_no_other() -> None:
+    journal, first = disputed_journal(caps(release_needs_blob=False))
+    second = add(journal, disputed(fill("b1-f1", "b1", 1)))
+    add(journal, ClearEntry(str(second), None, "looked at", BY))
+    assert journal.view().releases == {second: None}
+    with pytest.raises(Halt, match=f"entry {first} holds 3 of"):
         _ = journal.view().book
 
 

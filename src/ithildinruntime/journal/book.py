@@ -333,12 +333,13 @@ class View:
       `brought_in` says. A fill brought in stays here, because the pull of the
       kill switch it owes is read from here.
     - `releases` holds, by an entry's number, the release test's answer for
-      each unmatched entry a `clear` names, and for each `outside_fill` whether
-      the owner's blob confirms it: `None` where it is released or confirmed,
-      and otherwise why it still holds. The fold leaves it empty, because each
-      answer is read from the store, and `Journal.view` fills it with
-      `releasing`. A view `Journal.record` returns carries the answers of the
-      view it was built on, read before the entry it adds.
+      each unmatched entry and each fill in dispute a `clear` names, and for
+      each `outside_fill` whether the owner's blob confirms it: `None` where it
+      is released or confirmed, and otherwise why it still holds. The fold
+      leaves it empty, because each answer is read from the store, and
+      `Journal.view` fills it with `releasing`. A view `Journal.record` returns
+      carries the answers of the view it was built on, read before the entry it
+      adds.
     - `unread` is the store's refusal of the last read behind those answers
       that it did not answer, or `None` where it answered each one or no
       entry holds. The view stands all the same, since a cancel needs no
@@ -519,9 +520,9 @@ class View:
     def clears_after(self, seq: int) -> Mapping[str, tuple[str | None, ...]]:
         """`clears`, counting only the clears journaled after entry `seq`.
 
-        An unmatched entry is tested on the clears after its own number, so a
-        clear written before the entry existed, such as one with a mistyped
-        number, never releases it.
+        An unmatched entry or a fill in dispute is tested on the clears after
+        its own number, so a clear written before the entry existed, such as one
+        with a mistyped number, never releases it.
         """
         found: dict[str, tuple[str | None, ...]] = {}
         for firing, sha, number in _Upto(self._shared.clears, self.through.seq):
@@ -576,21 +577,37 @@ class View:
         )
 
     @property
-    def unmatched_clears(self) -> Mapping[int, Mapping[str, tuple[str | None, ...]]]:
-        """Each unmatched entry's clears, by its number, less those an `outside_fill` brought in.
+    def entry_clears(self) -> Mapping[int, Mapping[str, tuple[str | None, ...]]]:
+        """The clears of each entry that holds the account until a `clear` ends it, by its number.
 
-        Only the clears journaled after an entry count for it. A fill brought in
-        has no halt of its own left, since its `outside_fill` holds the account
-        instead wherever the owner's blob does not confirm it.
+        Those are each unmatched entry, less the fills an `outside_fill` brought
+        in, and each fill in dispute. Only the clears journaled after an entry
+        count for it. A fill brought in has no halt of its own left, since its
+        `outside_fill` holds the account instead wherever the owner's blob does
+        not confirm it.
         """
         brought = self.brought_in
-        return MappingProxyType(
-            {
-                one.seq: self.clears_after(one.seq)
-                for one in self.unmatched
-                if one.seq not in brought
-            }
-        )
+        held = [one.seq for one in self.unmatched if one.seq not in brought]
+        held += [dispute.seq for dispute in self.disputes]
+        return MappingProxyType({seq: self.clears_after(seq) for seq in held})
+
+    @property
+    def standing_disputes(self) -> tuple[Dispute, ...]:
+        """Each fill in dispute the release test has not released, which halts the book.
+
+        A released one stays in `disputes`, so a repeat of its content is still
+        one the journal holds.
+        """
+        return tuple(one for one in self.disputes if self.releases.get(one.seq, "") is not None)
+
+    def contents(self, dispute: Dispute) -> str:
+        """Both contents of a fill in dispute, each with the number of the entry that holds it.
+
+        The first is the one the book keeps, whether or not a `clear` ended the dispute.
+        """
+        seq, first = self._shared.fills.found[dispute.fill.fill_id]
+        again = f"entry {dispute.seq} holds {_said(dispute.fill)}"
+        return f"entry {seq} holds {_said(first)}, and {again}"
 
     @property
     def records(self) -> Mapping[str, BrokerRecord]:
@@ -779,7 +796,9 @@ class View:
         it never reads as a flat book. An unmatched entry holds the account
         until `releases` says the release test released it or an `outside_fill`
         brings it in, and that entry holds it until `releases` says the owner's
-        blob confirms it. A contract-suite run's orders, fills and cash are left
+        blob confirms it. A fill in dispute holds it until `releases` says the
+        release test released it, and the book keeps the content first applied
+        before and after. A contract-suite run's orders, fills and cash are left
         out, as `account_book` says.
         """
         return self._booked(suite=False)
@@ -800,9 +819,10 @@ class View:
         ]
         # Nothing but the owner's blob ends this one, whatever a `clear` or the hard caps say.
         waiting = [seq for seq in self.outside_fills if self.releases.get(seq, "") is not None]
-        if self.disputes or held or waiting:
+        disputes = self.standing_disputes
+        if disputes or held or waiting:
             said = [
-                *map(self._disputed, self.disputes),
+                *map(self._disputed, disputes),
                 *(_held(one, self.releases.get(one.seq)) for one in held),
                 *(_waiting(self.outside_fills[seq], self.releases.get(seq)) for seq in waiting),
             ]
@@ -850,12 +870,9 @@ class View:
         )
 
     def _disputed(self, dispute: Dispute) -> str:
-        seq, _ = self._shared.fills.found[dispute.fill.fill_id]
-        first = self.fills[dispute.fill.fill_id]
-        return (
-            f"the fill {first.fill_id} is in dispute: entry {seq} holds {_said(first)}, and "
-            f"entry {dispute.seq} holds {_said(dispute.fill)}"
-        )
+        said = f"the fill {dispute.fill.fill_id} is in dispute: {self.contents(dispute)}"
+        why = self.releases.get(dispute.seq)
+        return f"{said}{_nothing_released(why)}"
 
 
 def empty(account: str, owner: object, entry_hash: str) -> View:
@@ -1790,11 +1807,14 @@ def _unmatched(
 
 
 def _held(one: Unmatched, why: str | None) -> str:
-    said = f", and its clear released nothing: {why}" if why else ""
     return (
         f"entry {one.seq} keeps an unmatched {one.kind}, which holds the account until a person "
-        f"releases it: {one.reason}{said}"
+        f"releases it: {one.reason}{_nothing_released(why)}"
     )
+
+
+def _nothing_released(why: str | None) -> str:
+    return f", and its clear released nothing: {why}" if why else ""
 
 
 def _waiting(one: OutsideFill, why: str | None) -> str:

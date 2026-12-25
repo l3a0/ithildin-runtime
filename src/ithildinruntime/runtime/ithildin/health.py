@@ -75,6 +75,7 @@ from .reads import (
     _SUPERVISOR,
     _caps,
     _decoded,
+    _disputed,
     _ended,
     _explain_result,
     _firing_facts,
@@ -274,6 +275,8 @@ def _halts(read: _Reader, account: Account, view: View | None) -> Json:
                 "id": firing.firing or firing.key,
                 "kind": "outside fill"
                 if firing.confirms
+                else "fill in dispute"
+                if _disputed(view, firing) is not None
                 else "unmatched entry"
                 if firing.key is None
                 else _kind(firing.key, account),

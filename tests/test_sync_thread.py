@@ -32,6 +32,7 @@ from ithildinruntime.core import (
     RecordKind,
     RecordsRead,
     StoreError,
+    caps_key,
     kill_switch_key,
     lookup_key,
     order_id,
@@ -65,6 +66,7 @@ from ithildinruntime.execution.sync_thread import (
     SyncThread,
     SyncWatch,
 )
+from ithildinruntime.journal import ClearEntry, Journal
 from ithildinruntime.journal.chain import NumberTaken
 from ithildinruntime.journal.entries import ReadEntry
 from ithildinruntime.monitoring import replay
@@ -72,6 +74,8 @@ from ithildinruntime.runtime.entry import RETRY
 from ithildinruntime.runtime.execution_worker import _SYNC_JOIN
 from ithildinruntime.runtime.loop import Beside, ReceiveLoop
 from ithildinruntime.runtime.supervisor.deadline import DAY_ORDER_WINDOW
+from tests.support.journals import BY, WRITER
+from tests.support.order_world import caps_blob
 from tests.support.send_world import CHAN, SendWorld, strategy
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
 from tests.test_kill_switch import pull, resting, switch
@@ -897,6 +901,33 @@ def test_a_fill_in_dispute_halts_the_pass_and_it_does_not_finish() -> None:
     made.clock.at += timedelta(seconds=60)
     with pytest.raises(Halt, match="is in dispute"):
         sync(made)()
+
+
+@pytest.mark.parametrize("held", [False, True], ids=["alone", "beside an unmatched fill"])
+def test_a_pass_past_a_dispute_a_clear_released_finishes(held: bool) -> None:
+    """The repeat still comes with each read, and the pass journals it no second time."""
+    made = world()
+    made.store.put(caps_key(ACCOUNT), caps_blob(made.caps, ACCOUNT, {"release_needs_blob": False}))
+    made.clock.at = DECIDED + timedelta(seconds=60)
+    assert sync(made)().startswith("journaled ")
+    first, second = made.broker().fills(DECIDED).fills
+    both = (replace(first, price=first.price + 1), second)
+    made.clock.at += timedelta(seconds=60)
+    with pytest.raises(Halt, match="is in dispute"):
+        sync(made, brokers=doctored(made, fills=lambda s: FillsRead(both, page(), True)))()
+    journal = Journal(made.store, ACCOUNT, WRITER)
+    (dispute,) = journal.view().disputes
+    clear = ClearEntry(str(dispute.seq), None, "the first is the broker's own", BY)
+    journal.record(journal.view(), clear, made.clock.at)
+    if held:
+        # A hold of an unmatched fill counts as finished only where no dispute stands beside it.
+        both += (replace(second, broker_order_id="b-unknown", fill_id="sim-f-9"),)
+    made.clock.at += timedelta(seconds=60)
+    watch = SyncWatch(lambda alarm: pytest.fail(alarm.reason), "one", "step")
+    one = sync(made, brokers=doctored(made, fills=lambda s: FillsRead(both, page(), True)))
+    SyncThread(one, watch, wait=lambda s: True, ending=lambda: False).run()
+    assert watch._finished == 1, watch._halt
+    assert made.kinds().count("disputed_fill") == 1
 
 
 def test_a_broker_that_does_not_answer_halts_and_journals_nothing() -> None:

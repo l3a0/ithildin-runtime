@@ -543,6 +543,23 @@ def _outside_fill(world: World) -> None:
     bring_in(journal, fill("x::1", "x-1", 1), account="paper1", stored=False, at=AT)
 
 
+def _fill_in_dispute(world: World) -> None:
+    # Paper's broker reported one fill twice with two contents, and no person has ended it.
+    from ithildinruntime.journal import Journal
+    from tests.support.journals import add, decision, disputed, fill, opening, planned, read, route
+
+    journal = Journal(world.paper, "paper1", "f" * 32)
+    order = planned(1, 4)
+    for made in (
+        opening(account="paper1"),
+        read(),
+        decision(order),
+        *route("PartlyFilled", order),
+        disputed(fill("b1-f1", "b1", 3)),
+    ):
+        add(journal, made)
+
+
 def _checks_fail(world: World) -> None:
     world.checks.fails = True
 
@@ -553,6 +570,7 @@ REFUSALS = [
     (_lost_lease, Reason.NOT_CLEAR, "held past its expiry"),
     (_halt, Reason.NOT_CLEAR, "open halts"),
     (_outside_fill, Reason.NOT_CLEAR, "paper holds 1 open halts"),
+    (_fill_in_dispute, Reason.NOT_CLEAR, "paper holds 1 open halts"),
     (_loss_stop, Reason.NOT_CLEAR, "paper's loss stop has fired"),
     (_block_shadow, Reason.BLOCKED, "ithildin-runtime-shadow's bucket"),
     (_block_paper, Reason.BLOCKED, "ithildin-runtime-paper's bucket"),

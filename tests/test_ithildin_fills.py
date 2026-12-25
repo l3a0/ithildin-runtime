@@ -1491,6 +1491,28 @@ def test_it_lists_what_still_stops_the_account_in_the_order_to_clear_it() -> Non
     assert steps(confirm(store, seq)[1]) == steps(out)
 
 
+@pytest.mark.parametrize("same", [True, False], ids=["same trade", "another trade"])
+def test_it_lists_a_fill_in_dispute_with_its_clear(same: bool) -> None:
+    """A dispute of the same trade comes before the hold of the book that differs."""
+    one = planned(1, 4, strategy=DRILL)
+    store, journal = world(one)
+    for made in route("Filled", one):
+        add(journal, made)
+    seq = add(journal, disputed(fill("b1-f1", "b1", 3)))
+    mine = kept(journal, fill("x::1", "b1" if same else "x-1", 1, "45", GLD))
+    differs = halt(store, BOOK_DIFFERS)
+    code, out, err = confirm(store, mine)
+    assert (code, err) == (ithildin.DONE, "")
+    clear = f"ithildin halt clear --account {NAME}"
+    listed = [
+        f"the fill in dispute at entry {seq}{' of the same trade' if same else ''}, whose two "
+        f"contents `ithildin halt explain --account {NAME} {seq}` shows: "
+        f"`{clear} {seq} --reason <why>`",
+        f"the halt {differs}: `{clear} {differs} --reason <why>`",
+    ]
+    assert steps(out)[:2] == (listed if same else listed[::-1])
+
+
 def test_what_a_person_cleared_is_listed_no_more() -> None:
     store, journal = world()
     seq = kept(journal)

@@ -650,7 +650,8 @@ class ClearEntry:
     also needs the owner's release blob that `release` names.
 
     - `firing` is the firing's id: an account halt's name, `<strategy>/<name>`
-      for a strategy halt, or an unmatched entry's number in decimal.
+      for a strategy halt, or the number, in decimal, of an unmatched entry or
+      of a fill in dispute.
     - `release` is the SHA-256 of the release blob under the account's
       `releases/` prefix, or `None` where the clear names none.
     - `reason` is the person's account of why the halt may be left behind.
@@ -660,8 +661,8 @@ class ClearEntry:
     and release blob changes nothing the test reads, and one naming another
     release blob stands beside the first. It keeps one for a firing it knows
     nothing of, which releases nothing that does not stand, and an unmatched
-    entry counts only the clears journaled after it. Only `runtime.ithildin`'s
-    `halt clear` builds one.
+    entry or a fill in dispute counts only the clears journaled after it. Only
+    `runtime.ithildin`'s `halt clear` builds one.
     """
 
     firing: str

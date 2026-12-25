@@ -84,6 +84,7 @@ from tests.support.journals import (
     bring_in,
     confirm,
     decision,
+    disputed,
     fill,
     planned,
     read,
@@ -810,6 +811,17 @@ def test_an_outside_fill_the_owners_blob_does_not_confirm_is_an_open_halt() -> N
     assert halt["command"] == f"ithildin halt explain --account {NAME} {seq}"
     confirm(journal, (seq - 2,), account=NAME)
     assert shown(store)["halts"]["open"] == []
+
+
+def test_a_fill_in_dispute_is_an_open_halt_of_its_own_kind() -> None:
+    store, journal = base()
+    one = planned(1, 4)
+    for made in (read(), decision(one), *route("PartlyFilled", one)):
+        add(journal, made)
+    seq = add(journal, disputed(fill("b1-f1", "b1", 3)))
+    (halt,) = shown(store)["halts"]["open"]
+    assert (halt["id"], halt["kind"]) == (str(seq), "fill in dispute")
+    assert halt["command"] == f"ithildin halt explain --account {NAME} {seq}"
 
 
 def test_the_lease_shows_its_holder() -> None:
