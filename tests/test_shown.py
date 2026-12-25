@@ -57,6 +57,7 @@ from tests.support.gates import d as D
 from tests.support.recover_world import RecoverWorld
 from tests.support.send_world import SendWorld
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, GLD, USO, close_of
+from tests.support.watched_broker import watch_submits
 from tests.test_kill_switch import CLOSES, DECIDED, FIRST, PAIR, switch
 from tests.test_order_lease import NOW, _held, _plant, _row, _sent_by_another, _two
 from tests.test_recover import DAYS, Kill, doctored, flat_prices
@@ -101,26 +102,16 @@ def stays(world: RecoverWorld, name: str, key: str) -> None:
 # The broker's answer to the order's submit
 
 
-class Submits:
-    """The simulated broker, whose answer to a submit is changed once it holds the order."""
-
-    def __init__(self, inner: object, change: Callable[[Ack, OrderIntent], Ack]) -> None:
-        self._inner, self._change = inner, change
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._inner, name)
-
-    def submit(self, intent: OrderIntent) -> Ack:
-        return self._change(self._inner.submit(intent), intent)
-
-
-def answered(raw: Callable[[str], bytes]) -> tuple[RecoverWorld, str]:
-    """An order whose submit the broker answered `unknown` with these bytes, now in doubt."""
+def answered(monkeypatch, raw: Callable[[str], bytes]) -> tuple[RecoverWorld, str]:
+    """An order the broker holds and answered `unknown` with these bytes, now in doubt."""
     world = RecoverWorld(flat_prices())
     (order,) = world.decide(D1, world.orders(D1, [(10, GLD)]))
     name = order.client_order_id
-    unknown = lambda ack, intent: Ack(Outcome.UNKNOWN, None, None, raw(name), ack.received_at)  # noqa: E731
-    world.path(Submits(world.broker(), unknown)).send(name)
+    watch_submits(
+        monkeypatch,
+        answers=lambda ack: Ack(Outcome.UNKNOWN, None, None, raw(name), ack.received_at),
+    )
+    world.path().send(name)
     world.restart()
     world.prepare(D2)
     assert states(world, name) == [OrderState.IN_DOUBT]
@@ -141,9 +132,11 @@ SUBMITS: dict[str, tuple[Callable[[str], bytes], str]] = {
 
 
 @pytest.mark.parametrize("case", SUBMITS)
-def test_a_submits_own_answer_that_may_show_the_order_keeps_it_in_doubt(case: str) -> None:
+def test_a_submits_own_answer_that_may_show_the_order_keeps_it_in_doubt(
+    case: str, monkeypatch
+) -> None:
     raw, how = SUBMITS[case]
-    world, name = answered(raw)
+    world, name = answered(monkeypatch, raw)
     entry = next(e.seq for e in world.view().orders[name].entries if e.kind == "in_doubt")
     result = omitting(world)
     assert states(world, name) == [OrderState.IN_DOUBT]
@@ -156,15 +149,17 @@ def test_a_submits_own_answer_that_may_show_the_order_keeps_it_in_doubt(case: st
 
 
 @pytest.mark.parametrize("raw", [b"", b"<html>Bad Gateway</html>"], ids=["nothing", "a page"])
-def test_a_submits_answer_that_says_nothing_of_the_order_does_not_keep_it(raw: bytes) -> None:
-    world, name = answered(lambda _: raw)
+def test_a_submits_answer_that_says_nothing_of_the_order_does_not_keep_it(
+    raw: bytes, monkeypatch
+) -> None:
+    world, name = answered(monkeypatch, lambda _: raw)
     omitting(world)
     assert states(world, name) == [OrderState.LOST]
 
 
-def test_a_journal_that_gave_up_an_order_its_submits_answer_shows_still_folds() -> None:
+def test_a_journal_that_gave_up_an_order_its_submits_answer_shows_still_folds(monkeypatch) -> None:
     """An older release wrote such a `lost`, and refusing it now would halt the account."""
-    world, name = answered(SUBMITS["a copy that names the order"][0])
+    world, name = answered(monkeypatch, SUBMITS["a copy that names the order"][0])
     world.clock.at = lost_from(world.view().orders[name].intent)
     seq = world._record(ReadEntry("execution/recover", world.at, _nothing(world), world.clock.at))
     world._record(LostEntry(name, seq, "a whole list omits it"))
@@ -628,19 +623,19 @@ def test_the_files_a_replay_copies_are_those_of_an_order_its_entries_leave_in_do
     assert doubted_reads(ACCOUNT, entries[1:]) == ()
 
 
-def test_a_replay_copies_the_files_of_an_order_a_crash_left_sending() -> None:
+def test_a_replay_copies_the_files_of_an_order_a_crash_left_sending(monkeypatch) -> None:
     world = RecoverWorld(flat_prices())
     (order,) = world.decide(D1, world.orders(D1, [(10, GLD)]))
 
     def killed(number: int, op: str, key: str) -> None:
         raise Kill
 
-    def dies(ack: Ack, intent: OrderIntent) -> Ack:
+    def dies(intent: OrderIntent) -> None:
         world.store.before = killed
-        return ack
 
+    watch_submits(monkeypatch, after=dies)
     with pytest.raises(Kill):
-        world.path(Submits(world.broker(), dies)).send(order.client_order_id)
+        world.path().send(order.client_order_id)
     world.store.before = lambda n, op, key: None
     assert states(world, order.client_order_id) == [OrderState.SENDING]
     ref = _nothing(world)
