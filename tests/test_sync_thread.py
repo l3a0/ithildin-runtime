@@ -925,8 +925,13 @@ def test_a_pass_past_a_dispute_a_clear_released_finishes(held: bool) -> None:
     made.clock.at += timedelta(seconds=60)
     watch = SyncWatch(lambda alarm: pytest.fail(alarm.reason), "one", "step")
     one = sync(made, brokers=doctored(made, fills=lambda s: FillsRead(both, page(), True)))
-    SyncThread(one, watch, wait=lambda s: True, ending=lambda: False).run()
+    told: list[str] = []
+    SyncThread(
+        lambda e: told.append(one(e)) or "", watch, wait=lambda s: True, ending=lambda: False
+    ).run()
     assert watch._finished == 1, watch._halt
+    # The pass goes on past the dispute, so it says what it journaled beside the hold.
+    assert len(told) == 1 and (", and the account is held: " in told[0]) is held, told
     assert made.kinds().count("disputed_fill") == 1
 
 
