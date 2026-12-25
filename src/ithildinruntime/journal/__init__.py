@@ -9,7 +9,16 @@ docs/architecture/05-building-blocks.md's `## Package layout and the import
 rule` draws that, and tests/test_import_rule.py holds it.
 """
 
-from .book import Dispute, OutsideFill, Repeat, RowCancel, View, stamped, taken_in
+from .book import (
+    Dispute,
+    OutsideFill,
+    Repeat,
+    RowCancel,
+    View,
+    doubted_reads,
+    stamped,
+    taken_in,
+)
 from .chain import (
     CHECKPOINT,
     FIRST_PREV_HASH,
@@ -51,6 +60,7 @@ __all__ = [
     "cancelled_by",
     "cancels_done",
     "done_read_at",
+    "doubted_reads",
     "earlier_in_session",
     "lone_legs",
     "lost_from",

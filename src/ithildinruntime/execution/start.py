@@ -45,11 +45,12 @@ One start runs in seven steps.
    in force has run out is given up as `Lost`, which settles it, so no
    supervisor page names it. Giving one up pages under `NOT_SETTLED`, as
    recover's lookup of a lost order does, and its reason goes to standard
-   error too. One that `View.listed_by` shows a list held before is not given
-   up, and stays unsettled like any other.
+   error too. One that the journal or a stored read shows the broker had is
+   not given up, and stays unsettled like any other.
 5. **It returns each fault it met**, an `Outage`, a journal it cannot read, a
-   broker it cannot build, or any error that is not a halt of one order's
-   lookup, which the worker pages once. A lookup that
+   broker it cannot build, a stored read of the broker that is missing,
+   altered or unreadable when an order would be given up, or any error that
+   is not a halt of one order's lookup, which the worker pages once. A lookup that
    leaves an order unsettled is no fault, because the supervisor's page names
    it at the bound, so one order reaches the owner as one page.
 6. **It takes over each of the run's own send stages whose runner is gone**,
@@ -128,7 +129,7 @@ from ithildinruntime.journal import NOT_SENT, RowCancel, View
 
 from .account import Account, broker_at
 from .alarms import NOT_SETTLED
-from .order_path import unhedged_legs
+from .order_path import Unjudged, unhedged_legs
 from .runner import Runner, ended_vms, gone, read_claim
 from .send import WAITED_LONG, passed_step, take_over
 from .sync import keep_at
@@ -597,14 +598,14 @@ def _looked(look: Callable[[], str | None], what: str, faults: list[str]) -> Non
     """Run one lookup, adding to `faults` what it raised other than a halt of its order.
 
     `look` gives the reason it left its order unsettled, or `None`. That reason,
-    or a halt that is no `Outage`, leaves the order for the supervisor's page at
-    its bound, so it is no fault here. It goes to standard error, so the host's
-    journal says why the lookup settled nothing.
+    or a halt that is no `Outage` and no `Unjudged`, leaves the order for the
+    supervisor's page at its bound, so it is no fault here. It goes to standard
+    error, so the host's journal says why the lookup settled nothing.
     """
     try:
         said = look()
-    except Outage as outage:
-        faults.append(outage.reason)
+    except (Outage, Unjudged) as fault:
+        faults.append(fault.reason)
     except Halt as halt:
         print(f"ithildin-execution: {what} left it unsettled: {halt.reason}", file=sys.stderr)
     except Exception as error:

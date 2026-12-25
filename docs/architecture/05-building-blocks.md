@@ -681,6 +681,7 @@ classDiagram
         ACCEPTED
         REJECTED
         NOT_SENT
+        MAY_HOLD
         UNKNOWN
         NOT_FOUND
         SEVERAL
@@ -1625,7 +1626,7 @@ The price is three things.
 
 Every `Broker` read and write returns its received bytes apart from the converted value. `OrderPath` journals a submit's bytes in the entry that says what the answer came to. A read's bytes are stored in an output file, whose hash a `read` entry journals before any value is used.
 
-A call about one order answers an `Ack`, whose `outcome` is one of six.
+A call about one order answers an `Ack`, whose `outcome` is one of seven.
 
 **Table:** What a broker's answer to a submit comes to
 
@@ -1634,7 +1635,8 @@ A call about one order answers an `Ack`, whose `outcome` is one of six.
 | `accepted` | The broker has the order, under the id it gives | `ack` |
 | `rejected` | The broker refused the order | `rejected` |
 | `not_sent` | Proof that nothing left, such as a connection refused before any byte | `abandoned`, and the decision halts |
-| `unknown` | Any answer the adapter cannot classify, and a refusal that says the broker already holds the id | `in_doubt` |
+| `may_hold` | The answer does not rule out that the broker holds the order, and gives no copy the adapter can read: a success the adapter cannot read, or a refusal that names the id or cannot be read. Only a submit answers it | `in_doubt`, and [no list gives the order up](06-runtime.md#an-order-the-broker-once-showed-is-never-given-up) |
+| `unknown` | Any other answer the adapter cannot classify | `in_doubt` |
 | `not_found` | A lookup found no order | `in_doubt` |
 | `several` | A search for an order found more than one | `in_doubt` |
 

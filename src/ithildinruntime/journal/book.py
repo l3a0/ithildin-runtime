@@ -28,6 +28,7 @@ from typing import NamedTuple
 from ithildinruntime.core import (
     SUITE,
     SWITCH_STAGE,
+    BlobRef,
     Book,
     BrokerOrder,
     BrokerRecord,
@@ -55,6 +56,7 @@ from ithildinruntime.core import (
 
 from .entries import (
     PERSON_KINDS,
+    UNKNOWN_ANSWER,
     AbandonedEntry,
     AckEntry,
     BreakerReleaseEntry,
@@ -288,6 +290,11 @@ class _Shared:
         self.switched: _Kept[tuple[str, datetime], int] = _Kept()
         # Each order a takeover found late, by its client order id, with the takeover's number.
         self.late: _Kept[str, int] = _Kept()
+        # The broker's order list each takeover stored, by the takeover's number.
+        self.takeovers: _Kept[int, BlobRef] = _Kept()
+        # What each broker's answer to a submit says of its order, where the order stayed in
+        # doubt and the answer may show the broker had it, by the `in_doubt` entry's number.
+        self.submits: _Kept[int, str] = _Kept()
         # Each `clear`'s firing and release blob SHA-256, with its own number, by that number.
         self.clears: _Kept[tuple[str, str | None, int], int] = _Kept()
         # The number of the first `hold` entry of each firing.
@@ -668,7 +675,9 @@ class View:
           releases the account, and the row still shows the broker had the order.
 
         Such an order is never given up as lost, whatever a later list omits.
-        The fold and settle both read this.
+        The fold and settle both read this. A list can show the order and leave
+        neither entry, so settle also reads back each file `broker_reads` names,
+        which the fold cannot, since it reads no file.
         """
         found = {
             entry.seq: "cancels a row of it that the broker listed"
@@ -679,6 +688,33 @@ class View:
             if isinstance(one.held, BrokerOrder) and one.held.client_order_id == name:
                 found[one.seq] = "keeps a row of the broker's that names it"
         return f"entry {min(found)} {found[min(found)]}" if found else None
+
+    def answered_by(self, name: str) -> str | None:
+        """What says the broker's answer to an order's submit may show it had the order, or `None`.
+
+        That is an `in_doubt` entry of the order `_submit_shows` reads so.
+        Settle reads this and the fold does not, so a journal that already
+        gave such an order up still replays.
+        """
+        said = _Upto(self._shared.submits, self.through.seq)
+        for entry in self.orders[name].entries:
+            if entry.seq in said:
+                return f"entry {entry.seq} keeps its submit's answer: {said[entry.seq]}"
+        return None
+
+    def broker_reads(self, name: str) -> tuple[BlobRef, ...]:
+        """Each stored read of the broker that may show an order, in the journal's order.
+
+        That is the file of every `read` entry, and the list of every
+        `takeover`, after the order's `sending`. A read before it cannot show an
+        order nobody had sent, and an order with no `sending` gets none.
+        """
+        sent = [entry.seq for entry in self.orders[name].entries if entry.kind == "sending"]
+        if not sent:
+            return ()
+        named = {seq: entry.ref for seq, entry in self.reads.items()}
+        named.update(_Upto(self._shared.takeovers, self.through.seq))
+        return tuple(named[seq] for seq in sorted(named) if seq > sent[0])
 
     def acknowledged(self, broker_order_id: str) -> OrderRecord | None:
         """The order acknowledged under a broker's id, or `None` where there is none."""
@@ -909,6 +945,24 @@ def after(view: View, entry: JournalEntry) -> Step:
         raise Halt(f"journal {view.account}: {halt.reason}") from None
 
 
+def doubted_reads(account: str, entries: Iterable[JournalEntry]) -> tuple[BlobRef, ...]:
+    """Each file `View.broker_reads` names for an order `entries` leaves sending or in doubt.
+
+    `entries` is a journal from its first entry, in order, and none after the
+    last is read. Settle reads these files back before it gives such an order
+    up, so a replay that starts from the same entries copies them. A journal
+    whose fold halts gives none, since recover halts on it before it settles.
+    """
+    view = empty(account, None, "")
+    try:
+        for entry in entries:
+            view = after(view, entry).keep(entry.hash())
+    except Halt:
+        return ()
+    doubted = [name for name, order in view.live.items() if order.state in DOUBTFUL]
+    return tuple(dict.fromkeys(ref for name in doubted for ref in view.broker_reads(name)))
+
+
 def _worked_out(view: View, entry: JournalEntry) -> Step:
     record = record_of(entry)
     seq, kind = entry.seq, kind_of(record)
@@ -1018,6 +1072,8 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             step.order(kind, *_next(step, record.client_order_id, Move.REJECTED))
         case InDoubtEntry():
             step.order(kind, *_next(step, record.client_order_id, Move.IN_DOUBT))
+            if (said := _submit_shows(record)) is not None:
+                step.add(view._shared.submits, seq, said)
         case LostEntry():
             _lost(step, record)
         case FillEntry():
@@ -1365,6 +1421,27 @@ def _cancelled(step: Step, record: CancelledEntry) -> None:
     step.order("cancelled", order, state)
 
 
+def _submit_shows(record: InDoubtEntry) -> str | None:
+    """Why an `in_doubt` entry may show the broker had its order, or `None`.
+
+    An entry with bytes holds an answer the broker gave to the submit. Its
+    reason says what kept that answer from settling the order, and each reason
+    but `UNKNOWN_ANSWER` may mean that the broker has the order. An entry with
+    no bytes shows nothing, as after a submit that raised, a process that died
+    or an answer whose bytes were no bytes.
+    An older release wrote `UNKNOWN_ANSWER` for a refusal of a repeated id too,
+    so bytes that name the order or its field count under any reason. So does
+    an error page that echoes the request, which only keeps an order in doubt.
+    """
+    raw = record.raw
+    if raw is None:
+        return None
+    if record.reason != UNKNOWN_ANSWER:
+        return record.reason
+    named = record.client_order_id.encode() in raw or b"client_order_id" in raw.lower()
+    return "its bytes name the order" if named else None
+
+
 def _takeover(step: Step, record: TakeoverEntry) -> None:
     """A take of the account's lease, naming the orders an older holder may still send."""
     view = step.view
@@ -1376,6 +1453,7 @@ def _takeover(step: Step, record: TakeoverEntry) -> None:
             raise Halt(f"entry {step.seq} names {name} as late, and it is {shows}")
         if name not in late:
             step.add(view._shared.late, name, step.seq)
+    step.add(view._shared.takeovers, step.seq, record.orders)
 
 
 def _ack(step: Step, record: AckEntry) -> None:

@@ -37,6 +37,7 @@ from ithildinruntime.core import (
     InstrumentId,
     KeyExists,
     OrderIntent,
+    OrderState,
     OrderType,
     StoreUnavailable,
     TimeInForce,
@@ -45,6 +46,7 @@ from ithildinruntime.core import (
     decode,
     decode_output,
     encode,
+    order_id,
     output_key,
     parse_strategy,
     release_key,
@@ -1200,6 +1202,61 @@ def test_6_the_confirmation_an_outside_fill_names_is_copied(made: Replaying) -> 
     assert one.end is Compared.MATCHED
 
 
+def test_6_each_read_that_can_show_an_order_in_doubt_is_copied(
+    every_session, tmp_path: Path
+) -> None:
+    """Recover reads each back before it gives an order up, so the replay's recover does too."""
+    from ithildinruntime.execution.brokers.faults import Faults, OrderFault
+    from tests.support.replication import LOOKBACK, cut
+
+    probe = Replaying(every_session, tmp_path / "probe")
+    # Ahead of the cancel cutoff, so the send stage looks the order up and stores each answer.
+    early = timedelta(minutes=20)
+    first = cut(every_session, probe.made.first, LOOKBACK).decision_at - early
+    name = order_id(NAME, first, 1)
+    made = Replaying(every_session, tmp_path, faults=Faults(orders={name: OrderFault.LOSE_REQUEST}))
+    assert made.decide(0, before=early) == first
+    store = made.made.store
+    view = Journal(store, ACCOUNT).view()
+    assert view.orders[name].state is OrderState.IN_DOUBT
+    named = view.broker_reads(name)
+    assert named
+    at = made.decide(1)
+    assert Journal(store, ACCOUNT).view().orders[name].state is OrderState.LOST
+    copied: list[bool] = []
+
+    def look(inputs: ReplayInputs, replayed: Replayed) -> None:
+        copied.extend(replayed.store.get(ref.key) == store.get(ref.key) for ref in named)
+        assert Journal(replayed.store, ACCOUNT).view().orders[name].state is OrderState.LOST
+
+    spy = Changed(made.replayer, look=look)
+    one = only(made.compare(at, spy))
+    assert one.end is Compared.MATCHED, one.why
+    assert len(copied) == len(named) and all(copied)
+
+    # A file rewritten or gone since is met by recover as it stands, which halts the replay's
+    # recover where it reads that file back, and leaves every other decision compared.
+    [inputs] = spy.seen
+    key = named[0].key
+
+    def doubted(replayed: Replayed) -> DecisionCompared:
+        assert Journal(replayed.store, ACCOUNT).view().orders[name].state is OrderState.IN_DOUBT
+        why = decode(
+            replayed.store.get(result_key(DEPLOYMENT, RUN, at, RECOVER_STAGE)), DecisionResult
+        ).halt
+        assert why is not None
+        halts.append(why.reason)
+        return one
+
+    halts: list[str] = []
+    store.replace_if_match(key, b"{}", sha256_of(b"{}"), store.head(key).etag)
+    made.replayer(inputs, lambda: None, doubted)
+    store._path(key).unlink()
+    made.replayer(inputs, lambda: None, doubted)
+    assert f"{key} could not be judged: its bytes are not the ones" in halts[0]
+    assert f"{key} could not be judged: the store holds nothing there" in halts[1]
+
+
 def test_6_a_decision_after_shadows_first_send_takes_the_free_lease_and_sends(
     made: Replaying,
 ) -> None:
@@ -1233,6 +1290,17 @@ def test_6_a_release_blob_that_cannot_be_read_is_not_compared(made: Replaying) -
     one = only(made.compare(at, Changed(_replayer(made, source=unreadable), _with_clear)))
     assert one.end is Compared.UNCOMPARED, one.why
     assert one.why == f"{release_key(ACCOUNT, sha)} could not be read: StoreUnavailable"
+
+
+def test_6_a_doubted_file_the_store_does_not_answer_for_is_not_compared(made: Replaying) -> None:
+    """Left out, it would read as a missing file, and the replay's recover would halt on it."""
+    at = made.decide(0)
+    ref = BlobRef("runs/shadow/elsewhere/lookup-1.json", "0" * 64)
+    unreadable = _Unreadable(made.made.store, ref.key)
+    doubted = Changed(_replayer(made, source=unreadable), lambda i: replace(i, doubted=(ref,)))
+    one = only(made.compare(at, doubted))
+    assert one.end is Compared.UNCOMPARED, one.why
+    assert one.why == f"{ref.key} could not be read: StoreUnavailable"
 
 
 def test_6_a_release_blob_whose_bytes_are_not_its_keys_is_not_compared(made: Replaying) -> None:

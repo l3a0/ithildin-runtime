@@ -279,6 +279,7 @@ ALPACA = [
     ("submit", Reply(401, body(an_error(40110000, "request is not authorized"))), False),
     ("submit", Reply(403, body(an_error(40310000, "insufficient buying power"))), False),
     ("submit", Reply(422, body(an_error(42210000, "qty must be > 0"))), False),
+    ("submit", Reply(409, body(an_error(40910000, "duplicate order"))), False),
     ("submit", Reply(302, b""), False),
     ("submit", Reply(404, b""), False),
     ("submit", Reply(429, body(an_error(42900000, "rate limit"))), True),

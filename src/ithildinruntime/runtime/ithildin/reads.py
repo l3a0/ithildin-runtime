@@ -42,7 +42,7 @@ on the owner's laptop through the owner's own AWS session, so the book never
 leaves the account's store but to that person. It lists each open position by
 strategy and instrument with its quantity, then each working order, each order
 with a cancel sent and not settled, each cancel by the broker's id not settled,
-and each order in doubt, with its client and broker order ids.
+and each order in doubt, with its client order id.
 """
 
 from __future__ import annotations
@@ -69,6 +69,7 @@ from ithildinruntime.core import (
     Heartbeat,
     Lease,
     OpenFiring,
+    OrderRecord,
     OrderState,
     ReleaseTest,
     RunHalt,
@@ -77,6 +78,7 @@ from ithildinruntime.core import (
     StoreError,
     SwitchEntry,
     SwitchUnreadable,
+    TimeInForce,
     account_halts_prefix,
     account_lease_key,
     decode,
@@ -128,6 +130,8 @@ __all__ = ["halt_explain", "status"]
 
 # The tool's exit codes, as `runtime.ithildin` names them, from the best to the worst.
 _DONE, _REFUSED, _UNREACHABLE = 0, 1, 3
+# How long an order in doubt stands, as `status` says it.
+_STANDS = {TimeInForce.CLS: "for the closing auction", TimeInForce.DAY: "for the day"}
 # How far back the heartbeat and ping listings start, so a listing stays one day long.
 _WINDOW = timedelta(days=1)
 # The writers whose heartbeats `status` reads: the supervisor's, and monitoring's ping records.
@@ -289,6 +293,7 @@ def status(store: BlobStore, account: Account, now: datetime, say: Say) -> int:
     _lease(read, account, now)
     _firings(read, account, view, now)
     _clears_that_released_nothing(read, account, view)
+    _doubted(read, view)
     stages = _runs(read, account, now)
     _after_clear(read, account, view, stages, now)
     _beats(read, account, now)
@@ -1272,6 +1277,12 @@ def _halt(read: _Reader, account: Account, view: View | None, firing: str, now: 
         _book(read, view)
 
 
+def _named(order: OrderRecord) -> str:
+    broker = order.broker_order_id
+    shown = f"the broker's {broker}" if broker is not None else "no broker id journaled"
+    return f"{order.intent.strategy} {order.intent.client_order_id} ({shown})"
+
+
 def _book(read: _Reader, view: View | None) -> None:
     """Say the journal's book for a strategy halt: each position and each order not ended.
 
@@ -1306,25 +1317,20 @@ def _book(read: _Reader, view: View | None) -> None:
         for instrument, qty in sorted(held.items())
     ]
 
-    def named(order) -> str:
-        broker = order.broker_order_id
-        shown = f"the broker's {broker}" if broker is not None else "no broker id journaled"
-        return f"{order.intent.strategy} {order.intent.client_order_id} ({shown})"
-
     live = sorted(view.live.values(), key=lambda o: o.intent.client_order_id)
     working = [
-        named(o)
+        _named(o)
         for o in live
         if o.state not in DOUBTFUL
         and o.state is not OrderState.CANCEL_SENT
         and o.broker_order_id is not None
     ]
     # A cancel sent and not settled may yet leave the order working, so it is named apart.
-    pending = [named(o) for o in live if o.state is OrderState.CANCEL_SENT] + [
+    pending = [_named(o) for o in live if o.state is OrderState.CANCEL_SENT] + [
         f"the broker's {row.entry.broker_order_id}, cancelled by its id"
         for row in view.pending_rows
     ]
-    doubtful = [named(o) for o in live if o.state in DOUBTFUL]
+    doubtful = [_named(o) for o in live if o.state in DOUBTFUL]
     for what, listed in (
         ("open positions", positions),
         ("working orders", working),
@@ -1333,6 +1339,23 @@ def _book(read: _Reader, view: View | None) -> None:
     ):
         read.say(f"book: {what}: {'; '.join(listed) or 'none'}")
     read.say("book: the journal's, so compare each position and order at the broker's site with it")
+
+
+def _doubted(read: _Reader, view: View | None) -> None:
+    """Say each order the broker may hold with no answer the journal has settled.
+
+    A person reads it before a pin back to a release that could give such an
+    order up, so each says how long it stands.
+    """
+    if view is None:
+        read.say("orders in doubt: not known, since the journal could not be read")
+        return
+    listed = [
+        f"{_named(o)}, {_STANDS[o.intent.time_in_force]}"
+        for o in sorted(view.live.values(), key=lambda o: o.intent.client_order_id)
+        if o.state in DOUBTFUL
+    ]
+    read.say(f"orders in doubt: {'; '.join(listed) or 'none'}")
 
 
 def _entry(read: _Reader, account: Account, view: View | None, seq: int, now: datetime) -> None:

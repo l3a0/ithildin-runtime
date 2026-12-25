@@ -172,6 +172,7 @@ from ithildinruntime.journal import (
     UnmatchedOrderEntry,
     UnmatchedRecordEntry,
     abandonment,
+    doubted_reads,
     earlier_in_session,
     gate_answer,
     record_of,
@@ -350,6 +351,9 @@ class ReplayInputs:
       off.
     - `snapshot` is the snapshot the `decision` entry names, or `None` where
       shadow wrote no `decision` entry.
+    - `doubted` names each stored read of the broker that can show an order
+      `journal` leaves sending or in doubt, which the replayed recover reads
+      back before it gives the order up as lost.
     - `earlier` holds each earlier decision of the session whose recover reached
       its read in `journal`, oldest first, which the replayed recover reads on
       its way to the session's valuation.
@@ -370,6 +374,7 @@ class ReplayInputs:
     earlier: tuple[datetime, ...]
     settings: BlobRef | None = None
     predates: bool = False
+    doubted: tuple[BlobRef, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -712,6 +717,7 @@ class _Comparing:
             earlier=earlier_in_session(before, RECOVER_STAGE, at),
             settings=settings,
             predates=predates,
+            doubted=doubted_reads(stage.account or "", prefix),
         )
 
     def _judged(self, at: datetime, shadow: _Shadow, made: Replayed) -> DecisionCompared:

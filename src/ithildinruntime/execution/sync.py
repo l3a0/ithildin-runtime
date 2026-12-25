@@ -52,6 +52,7 @@ from functools import partial
 from ithildinruntime.core import (
     ACCOUNT_OUTPUT,
     BOOK_DIFFERS,
+    UNJUDGED_STAGE,
     AccountRead,
     Ack,
     BlobRef,
@@ -311,12 +312,32 @@ def checked_read(
     another reads, so a later capture's alarm names a slow holder beside a crash.
     """
     made = read_broker(path, since)
+    doubted = any(order.state in DOUBTFUL for order in view.live.values())
+
+    def unjudged(later: BlobRef) -> None:
+        # Named though nothing judges it, since a row or a page of it can show an order in doubt,
+        # which is then never given up.
+        nonlocal view
+        view = recorded(
+            account, view, lambda v: _read_entry(v, UNJUDGED_STAGE, later, made, at, clock), report
+        )
+
     capture = decision.capture(
-        ACCOUNT_OUTPUT, AccountRead, made, lambda a, b: differences(a, b, standby=standby)
+        ACCOUNT_OUTPUT,
+        AccountRead,
+        made,
+        lambda a, b: differences(a, b, standby=standby),
+        unjudged if doubted else lambda later: None,
     )
     read = capture.entry
-    if read != made and (moved := account_moved(read, made)):
-        # The two reads differ, so the account may have moved and its files would be stale.
+    if moved := account_moved(read, made) if read != made else ():
+        # The two reads differ, so the account may have moved and its files would be stale. Both
+        # are named, the later one first, as another instance may have sent an order since `view`.
+        if capture.later is not None:
+            unjudged(capture.later)
+        recorded(
+            account, view, lambda v: _read_entry(v, stage, capture.ref, read, at, clock), report
+        )
         raise Halt(
             f"{capture.ref.key} and this attempt's read of the broker differ in "
             f"{', '.join(moved)}, so the account may have moved between two attempts at "

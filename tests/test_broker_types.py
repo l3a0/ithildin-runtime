@@ -38,7 +38,7 @@ READS: dict[str, Callable[[tuple[ReceivedPage, ...], bool], object]] = {
 
 def test_the_outcomes_and_the_states_are_closed_sets() -> None:
     assert [o.value for o in Outcome] == [
-        *("accepted", "rejected", "not_sent", "unknown", "not_found", "several"),
+        *("accepted", "rejected", "not_sent", "may_hold", "unknown", "not_found", "several"),
     ]
     assert [s.value for s in BrokerState] == [
         *("working", "pending_cancel", "filled", "cancelled", "expired", "rejected", "unknown"),

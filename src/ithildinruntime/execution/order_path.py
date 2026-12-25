@@ -78,7 +78,8 @@ that this process holds and the journal has not taken is stored first.
    entry before it is judged. A list that failed or did not come whole settles
    nothing. A whole list that omits a closing-auction order, asked for once its
    session closed, journals it `lost`. One that omits an order of any other
-   kind, or an order the journal shows a list held, keeps it in doubt. One row
+   kind, or an order the journal or any stored read of the broker since its
+   `sending` shows the broker had, keeps it in doubt. One row
    that `copy_differs` finds no difference in is looked up by the broker's id,
    and that answer is stored and named the same way. A match journals the
    `ack`, unless a takeover named the order late under an older lease, whose
@@ -124,6 +125,7 @@ from ithildinruntime.core import (
     SEND_STAGE,
     STORE_OUTAGE,
     SUITE,
+    UNJUDGED_STAGE,
     AccountSettings,
     Ack,
     Alarm,
@@ -142,6 +144,7 @@ from ithildinruntime.core import (
     Clock,
     ClockRead,
     ClockReading,
+    CodecError,
     FillsRead,
     FoundOrder,
     GateInputs,
@@ -202,6 +205,7 @@ from ithildinruntime.journal import (
     ENDED,
     NOT_SENT,
     RAW_LIMIT,
+    UNKNOWN_ANSWER,
     AbandonedEntry,
     AckEntry,
     CancelAnswerEntry,
@@ -266,6 +270,7 @@ from .lease import (
 )
 from .outside_pull import OutsidePulls
 from .patience import Patience, Tries, code_of
+from .shown import shows
 
 __all__ = [
     "HELD_BACK",
@@ -286,6 +291,7 @@ __all__ = [
     "Unstored",
     "cancel_entry",
     "LookupUnstored",
+    "Unjudged",
     "StillInDoubt",
     "copy_differs",
     "ended_entry",
@@ -862,6 +868,8 @@ class Shared:
     cleared: dict[int, _Cleared] = field(default_factory=dict)
     # Each `sending` entry whose order the broker was called with, by its number.
     called: set[int] = field(default_factory=set)
+    # The stored reads settle found not to show an order, by the order's name.
+    unshown: dict[str, set[BlobRef]] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
     # The process's breakers, whose open one refuses each `sending` entry, or `None` for none.
     breakers: Breakers | None = None
@@ -1520,6 +1528,14 @@ class OrderPath:
                         "While the list omits it, the account stays halted and the owner rules on "
                         "it"
                     )
+                if (answered := now.answered_by(name)) is not None:
+                    raise StillInDoubt(
+                        f"the order {name} is in no row of the broker's whole order list, as "
+                        f"{ref.key}, and {answered}, so the broker may have it and it stays in "
+                        "doubt. While the list omits it, the account stays halted and the owner "
+                        "rules on it"
+                    )
+                self._unshown(now, name, ref)
                 return LostEntry(name, seq, reason)
 
             self._journaled(name, given_up)
@@ -1609,21 +1625,75 @@ class OrderPath:
         except Outage as outage:
             raise LookupUnstored(outage.reason) from None
         self._report()
-        read = ReadEntry(stage, at, ref, found.asked_at)
+        try:
+            return ref, self._named(ReadEntry(stage, at, ref, found.asked_at))
+        except StoreError as error:
+            what = f"the read of {ref.key} was not stored in the journal"
+            raise self._outage(f"{what}: {code_of(error)}") from None
+
+    def _named(self, read: ReadEntry) -> int:
+        """Journal the `read` entry naming a stored read once, and give its number."""
         for _ in range(_NUMBERS):
             view = self._view()
-            held = [n for n, entry in view.reads.items() if entry.ref == ref]
+            held = [n for n, entry in view.reads.items() if entry.ref == read.ref]
             if held:
-                return ref, held[0]
+                return held[0]
             try:
                 _, view = self._record(view, read)
             except NumberTaken:
                 continue
-            except StoreError as error:
-                what = f"the read of {ref.key} was not stored in the journal"
-                raise self._outage(f"{what}: {code_of(error)}") from None
-            return ref, max(view.reads)
+            return max(view.reads)
         raise Halt(f"other writers took {_NUMBERS} numbers in a row")
+
+    def _unshown(self, view: View, name: str, listed: BlobRef) -> None:
+        """Halt unless no stored read of the broker since an order's `sending` shows it.
+
+        `listed` is the whole list that omits the order. Each file is read back
+        and checked against the SHA-256 the journal names, and one that shows
+        the order raises `StillInDoubt`. One that is missing, altered or no read
+        of the broker raises `Unjudged`, and a store that does not answer is an
+        outage, so nothing is given up on a read nobody could judge. A file that
+        does not show the order is read once in a process, since its SHA-256
+        pins what it holds.
+        """
+        shared = self._shared
+        passed = shared.unshown.setdefault(name, set())
+        for ref in view.broker_reads(name):
+            if ref in passed:
+                continue
+            what = (
+                f"the order {name} is in no row of the broker's whole order list, as "
+                f"{listed.key}, and the stored read {ref.key}"
+            )
+            tries = shared.patience.tries(self._report)
+            until = "until the owner rules on it"
+            try:
+                data = tries(lambda key=ref.key: shared.store.get(key))
+            except BlobMissing:
+                why, until = "the store holds nothing there", "at least until the file is back"
+            except StoreError as error:
+                raise self._outage(
+                    f"{what} could not be read back: {code_of(error)}. The order stays in doubt"
+                ) from None
+            else:
+                why = "its bytes are not the ones the journal names"
+                if sha256_of(data) == ref.sha256:
+                    try:
+                        shown = shows(data, name)
+                    except CodecError as error:
+                        why = str(error)
+                    else:
+                        if not shown:
+                            passed.add(ref)
+                            continue
+                        raise StillInDoubt(
+                            f"{what} shows it, so the broker had it and it stays in doubt. While "
+                            "the list omits it, the account stays halted and the owner rules on it"
+                        )
+            raise Unjudged(
+                f"{what} could not be judged: {why}. It may show the order, so the order stays in "
+                f"doubt and the account stays halted {until}"
+            )
 
     def _journaled(self, name: str, made: Callable[[View], Record | None]) -> OrderState:
         """Journal what `settle` found of an order, and return the state it then shows."""
@@ -2640,7 +2710,24 @@ class OrderPath:
         # answer cannot be had again.
         ref = self._stored_list(where, stored)
         if read.whole is not True:
-            raise self._failed(f"the broker's order list did not come whole, as {ref.key}", "")
+            short = f"the broker's order list did not come whole, as {ref.key}"
+            # Named, since a row it holds keeps an order in doubt from being given up.
+            try:
+                self._named(ReadEntry(UNJUDGED_STAGE, where.decision_at, ref, asked))
+            except StoreError as error:
+                what = f"{short}, and its read was not journaled"
+                raise self._failed(what, code_of(error), down=True) from None
+            except Outage as outage:
+                raise Outage(
+                    f"the takeover of the account's lease failed: {short}, and its read was not "
+                    "journaled. No new order goes out until a takeover stores the list and "
+                    f"journals its entry. {outage.reason}"
+                ) from None
+            except Halt as halt:
+                raise self._failed(
+                    f"{short}, and its read was not journaled", halt.reason
+                ) from None
+            raise self._failed(short, "")
         listed = {row.client_order_id for row in read.orders}
         owed_from, expired = taken.held.lease.owed_from, taken.held.lease.owed_expired
         for _ in range(_STARTS_OVER + 1):
@@ -3405,6 +3492,10 @@ class OrderPath:
             if held_back() is not None:
                 return AbandonedEntry(name, HELD_BACK), "not sent, held back by the request budget"
             return AbandonedEntry(name, "the adapter says nothing was sent"), "not sent"
+        elif ack.outcome == Outcome.MAY_HOLD:
+            reason = "the broker's answer does not rule out that it holds the order"
+        elif ack.outcome == Outcome.UNKNOWN:
+            reason = UNKNOWN_ANSWER
         else:
             reason = f"the broker's answer is {Outcome(ack.outcome).value}"
         return self._doubt(answer, reason), sent
@@ -3616,12 +3707,22 @@ class StillInDoubt(Halt):
     1. A list that failed or did not come whole.
     2. A whole list that holds no row of the order, while settle does not give
        the order up: it is for the day, it may still arrive, or
-       `View.listed_by` shows that a list held it before.
+       `View.listed_by`, `View.answered_by` or a stored read shows that the
+       broker had it.
     3. A lookup by the broker's id that failed or answered without accepting the
        order.
     4. A copy that shows the order rejected with a fill.
 
     Every other halt of a lookup is a plain `Halt`.
+    """
+
+
+class Unjudged(Halt):
+    """A stored read of the broker that cannot be judged, met before an order was given up.
+
+    It may show the order, and no later lookup heals it, so the send stage ends
+    its tries on it as on a plain `Halt`. Execution's start pages it as a fault,
+    since the supervisor's page names the order and never the file.
     """
 
 

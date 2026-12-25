@@ -13,6 +13,7 @@ import dataclasses
 import io
 import json
 import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -29,6 +30,7 @@ from ithildinruntime.core import (
     Heartbeat,
     Lease,
     LossReading,
+    OrderType,
     RunHalt,
     StopBlob,
     StoredBlob,
@@ -36,6 +38,7 @@ from ithildinruntime.core import (
     StrategyHalt,
     SupervisorStart,
     SwitchPosition,
+    TimeInForce,
     account,
     account_lease_key,
     caps_key,
@@ -227,6 +230,7 @@ def test_status_on_a_quiet_account_says_each_item_in_a_line_naming_the_account()
         "lease: none stored, so the first send takes it",
         "open halts: none",
         "clears that released nothing: none",
+        "orders in doubt: none",
         f"pin: {DIGEST}, which the next session takes",
         "runs: none of deployment shadow since 2026-11-30",
         "supervisor's last heartbeat: none stored since 2026-11-30T20:00:00Z",
@@ -667,6 +671,29 @@ def _book_lines(prefix: str, orders: list) -> list[str]:
         "broker id journaled)",
         f"{prefix}book: the journal's, so compare each position and order at the broker's site "
         "with it",
+    ]
+
+
+def test_status_lists_each_order_in_doubt_and_how_long_it_stands() -> None:
+    """A person reads it before a pin back to a release that could give the order up."""
+    store, journal = base()
+    day, working, cancelling = planned(1, 4), planned(3, 5), planned(4, 6)
+    close = replace(planned(2, 4), type=OrderType.MARKET_ON_CLOSE, time_in_force=TimeInForce.CLS)
+    for made in (
+        read(),
+        decision(day, close, working, cancelling),
+        *route("InDoubt", day),
+        *route("Sending", close),
+        *route("Acknowledged", working, broker="bk-1"),
+        *route("CancelSent", cancelling, broker="bk-2"),
+    ):
+        add(journal, made)
+    code, out, _ = run(store, "status")
+    assert code == ithildin.DONE
+    assert lines_of(out, "orders in doubt: ") == [
+        f"{NAME} orders in doubt: {day.strategy} {day.client_order_id} (no broker id journaled), "
+        f"for the day; {close.strategy} {close.client_order_id} (no broker id journaled), for "
+        "the closing auction"
     ]
 
 
@@ -1899,6 +1926,7 @@ def test_with_the_journal_or_the_runs_unread_no_result_after_a_clear_is_named() 
     assert lines_of(out, "newest clear") == [
         f"{NAME} newest clear: not known, since the journal could not be read"
     ]
+    assert f"{NAME} orders in doubt: not known, since the journal could not be read" in out
     store, journal = base()
     clear = add(journal, ClearEntry(HALT, None, "the store answers again", BY))
     frozen = Failing(store.blobs, "503 SlowDown", lists={"runs/shadow/"})
