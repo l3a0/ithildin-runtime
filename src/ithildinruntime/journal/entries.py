@@ -997,7 +997,7 @@ KINDS: Mapping[str, type] = MappingProxyType(
 # The kinds only a person writes that move no book recover stored, and the one list of them. The
 # fold keeps each in `View.persons`, which the send's check for another writer lets through, and
 # each carries `by`. `outside_fill` is a person's too, and it moves the book, so it is not here and
-# that check halts on it. `core.READERS` names these kinds and that one.
+# that check halts on it.
 PERSON_KINDS: tuple[type, ...] = (
     ClearEntry,
     StopClearedEntry,
