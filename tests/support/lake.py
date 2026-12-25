@@ -9,10 +9,12 @@ run does. Building it takes six steps.
 
 1. **Fetch the two vintages test 1 pins**, GLD's and USO's from Chan's
    `inputData_ETF.mat`, from quantitative-trading at a fixed commit, with a
-   timeout. A fetch that fails, or a digest that differs, fails the test and
-   never skips it, on CI and on a laptop with no network alike. The files are
-   never committed here, because committing a vendor's data to this public
-   repository is a question for the board.
+   timeout. A refusal that may pass, such as a 503 or a dropped connection, is
+   tried again after each wait in `WAITS`, because one refused download used to
+   fail a whole CI job, as #890 records. A fetch that still fails, or a digest
+   that differs, fails the test and never skips it, on CI and on a laptop with
+   no network alike. The files are never committed here, because committing a
+   vendor's data to this public repository is a question for the board.
 2. **Fix the clock outside marketlake's import window.** `import_vintages`
    refuses a clock inside a session, its margin before the open or Sunday's
    scrub window.
@@ -35,9 +37,12 @@ marketlake would only capture, pyarrow directly.
 from __future__ import annotations
 
 import hashlib
+import http.client
+import itertools
 import os
 import shutil
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
@@ -61,7 +66,15 @@ VINTAGES = {
     "gld.csv": "81e6295a8028362f82f9e96a89c686ef89991cb23afe42d4f884756019dc9d4c",
     "uso.csv": "94b6521980f64ce80feb5cdffb22168ed44f71eeaa93caca672f316eeda60ec2",
 }
-FETCH_SECONDS = 30
+# The timeout of one connection or read. Python gives each address the server's name
+# resolves to a timeout of its own, and this name has four, so a try takes 40 seconds
+# when none of them answers.
+FETCH_SECONDS = 10
+# The seconds before each further try of a refused file, so a file gets five tries.
+WAITS = (2, 4, 8, 16)
+# The answers that say the server cannot serve the file now. Any other, such as a 404,
+# says it never will.
+MAY_PASS = frozenset({408, 429, 500, 502, 503, 504})
 # A Saturday noon in New York, outside every window `import_vintages` refuses.
 CLOCK = datetime(2026, 11, 21, 12, 0, tzinfo=MARKET_TZ)
 QUARANTINE = "quarantine.jsonl"
@@ -86,12 +99,35 @@ class _Clock:
         return set()
 
 
+def _fetch(address: str) -> bytes:
+    """The file at `address`, tried again after each wait while the refusal may pass.
+
+    A timeout, a failed or dropped connection and a file cut short all arrive as an
+    `OSError` or an `HTTPException`, so each of those is tried again too. A bad
+    certificate does as well, which only delays its failure by the waits.
+    """
+    for tries in itertools.count(1):
+        try:
+            with urllib.request.urlopen(address, timeout=FETCH_SECONDS) as reply:  # noqa: S310
+                return reply.read()
+        except (OSError, http.client.HTTPException) as error:
+            lasting = isinstance(error, urllib.error.HTTPError) and error.code not in MAY_PASS
+            if lasting or tries > len(WAITS):
+                raise AssertionError(f"{address} gave no file on try {tries}: {error}") from error
+        time.sleep(WAITS[tries - 1])
+
+
 def fetch_vintages(directory: Path) -> Path:
-    """Download both vintages into `directory`, failing on a fetch or digest that differs."""
+    """Download both vintages into `directory`, failing on a fetch or digest that differs.
+
+    A digest that differs is never tried again, because a later try that passed would hide
+    a changed file. pytest keeps the failure of the session's one call and gives it to every
+    test that asks for the lake, so a server that stays down is asked `len(WAITS) + 1` times
+    by each worker, however many tests fail.
+    """
     directory.mkdir(parents=True, exist_ok=True)
     for name, digest in VINTAGES.items():
-        with urllib.request.urlopen(URL + name, timeout=FETCH_SECONDS) as reply:  # noqa: S310
-            data = reply.read()
+        data = _fetch(URL + name)
         found = hashlib.sha256(data).hexdigest()
         if found != digest:
             raise AssertionError(
