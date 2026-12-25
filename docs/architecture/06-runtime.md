@@ -1872,7 +1872,7 @@ So before execution gives an order up, it takes these steps.
 | --- | --- |
 | It does not show the order | Execution goes on to the next read, and gives the order up once none is left |
 | It shows the order | The order stays `InDoubt`, and the halt names the file. A send stage looks again, as after any lookup that settles nothing |
-| It is missing, or its bytes differ | The order stays `InDoubt`, and the halt names the file and what is wrong with it. Execution's start pages it as a fault. [Putting the file back](../what-a-person-runs.md#put-a-stored-read-of-the-broker-back) lets the next lookup judge it |
+| It is missing, or its bytes differ | The order stays `InDoubt`, and the halt names the file and what is wrong with it. Execution's start pages it as a fault. [Putting a missing file back](../what-a-person-runs.md#put-a-stored-read-of-the-broker-back) lets the next lookup judge it |
 | Its bytes are the ones the journal names, and they hold no read of the broker, or a page that is not UTF-8 | The same, except that no copy of the file ends the halt, so the owner rules on the order |
 | The store does not answer | The order stays `InDoubt`, and the outage pages |
 

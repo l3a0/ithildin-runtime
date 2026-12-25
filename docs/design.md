@@ -559,7 +559,7 @@ The bucket's policy makes S3 enforce, on the prefixes below, the rule that every
 
 The bucket keeps every version, so the rule holds even against a bug in the runtime's own code or a person's mistake.
 
-A plain delete leaves a delete marker, and a create-only write can then land on the same key. So an S3 delete event under the journal's prefix alarms, and replay lists versions and halts on a journal key with a delete marker or a second version. Under `runs/` that is what the owner's delete is for: no reader there lists versions, so the session's own create-only write at the key reads as the record, while the version the delete hid stays as evidence. [Recover from a compromised build](what-a-person-runs.md#recover-from-a-compromised-build) says when the owner makes it. The owner also makes it to hide an altered read of the broker, as [Put a stored read of the broker back](what-a-person-runs.md#put-a-stored-read-of-the-broker-back) says.
+A plain delete leaves a delete marker, and a create-only write can then land on the same key. So an S3 delete event under the journal's prefix alarms, and replay lists versions and halts on a journal key with a delete marker or a second version. Under `runs/` that is what the owner's delete is for: no reader there lists versions, so the session's own create-only write at the key reads as the record, while the version the delete hid stays as evidence. [Recover from a compromised build](what-a-person-runs.md#recover-from-a-compromised-build) says when the owner makes it.
 
 ### Rule 1: Object Lock and the lifecycle rules
 

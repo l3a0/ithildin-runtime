@@ -479,6 +479,7 @@ def test_a_pair_the_gate_approves_no_order_of_is_not_sent() -> None:
         (Reply(429, body(an_error(42900000, "rate limit"))), Outcome.UNKNOWN),
         (Reply(500, b""), Outcome.UNKNOWN),
         (Reply(504, b""), Outcome.UNKNOWN),
+        (Reply(300, b""), Outcome.UNKNOWN),
         (Reply(302, b""), Outcome.UNKNOWN),
         (Reply(404, b""), Outcome.UNKNOWN),
         (Reply(200, b"{}"), Outcome.MAY_HOLD),
@@ -510,13 +511,49 @@ def test_a_copy_with_an_odd_value_never_raises_out_of_a_submit(field) -> None:
         assert ack.outcome in (Outcome.ACCEPTED, Outcome.MAY_HOLD), (field, odd)
 
 
+# A number past what a `Decimal` holds, written with no quotes, in a copy and in a refusal.
+HUGE = b"1e99999999999999999999"
+HUGE_COPY = b'{"id": "0", "qty": %s}' % HUGE
+HUGE_REFUSAL = b'{"code": %s, "message": "client_order_id must be unique"}' % HUGE
+
+
+@pytest.mark.parametrize(
+    "reply", [Reply(200, HUGE_COPY), Reply(403, HUGE_REFUSAL), Reply(422, HUGE_REFUSAL)]
+)
+def test_a_number_past_the_decimal_range_never_raises_out_of_a_submit(reply) -> None:
+    ack = told(reply, intent())
+    assert (ack.outcome, ack.raw) == (Outcome.MAY_HOLD, reply.body)
+
+
+def test_a_number_past_the_decimal_range_is_an_answer_a_read_cannot_read() -> None:
+    made, _ = broker(Reply(200, b"[%s]" % HUGE_COPY))
+    with pytest.raises(BrokerUnavailable):
+        made.open_orders()
+
+
+@pytest.mark.parametrize("status", [200, 422])
+def test_whatever_reading_a_submits_answer_raises_its_bytes_are_kept(status, monkeypatch) -> None:
+    def fails(body: bytes) -> object:
+        raise LookupError
+
+    monkeypatch.setattr(alpaca, "_json", fails)
+    ack = told(Reply(status, b"{}"), intent())
+    assert (ack.outcome, ack.raw) == (Outcome.MAY_HOLD, b"{}")
+
+
+def test_a_copy_beside_any_success_is_accepted() -> None:
+    ack = told(Reply(202, body(an_order())), intent())
+    assert ack.outcome is Outcome.ACCEPTED and ack.order is not None
+
+
 def test_a_row_with_an_odd_type_or_time_leaves_the_other_open_orders_listed() -> None:
     """The kill switch cancels from this list, so one row must not fail it."""
     late = {**an_order(2), "submitted_at": "9999-12-31T23:59:59-14:00"}
-    made, _ = broker(Reply(200, body([an_order(1), late, {**an_order(3), "type": []}])))
+    odd = [{**an_order(3), "type": []}, {**an_order(4), "time_in_force": {}}]
+    made, _ = broker(Reply(200, body([an_order(1), late, *odd])))
     read = made.open_orders()
-    assert [o.broker_order_id for o in read.orders] == [uuid(1), uuid(3)]
-    assert read.orders[1].type is None and not read.whole
+    assert [o.broker_order_id for o in read.orders] == [uuid(1), uuid(3), uuid(4)]
+    assert [o.type for o in read.orders[1:]] == [None, None] and not read.whole
 
 
 def told(reply: Reply, sent: OrderIntent) -> Ack:

@@ -220,7 +220,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
    - each open position, by strategy and instrument, with its signed quantity
    - each working order, by strategy, with its client order id and the broker's id
    - each order with a cancel sent and not settled, with both ids, and each cancel by the broker's id not settled
-   - each order in doubt, by strategy, with its client order id and the broker's id where the journal holds one
+   - each order in doubt, by strategy, with its client order id
 
    A list with nothing in it says "none". A journal with no entry says the account never traded. A journal builds no book while it holds a fill in dispute, an unmatched entry that nothing has released or brought in, or an `outside_fill` the owner's record does not confirm, so the line says why and sends the reader to the broker's site, and the halt's own line above names the entry. An account halt alone prints no book.
 
@@ -730,12 +730,7 @@ The bucket refuses to write over a key under `runs/`, and it keeps every version
    shasum -a 256 <folder>/read.json
    ```
 
-4. Where the file is altered rather than missing, hide the altered version with a plain delete. Never pass `--version-id`, which the bucket refuses to everyone.
-
-   ```bash
-   aws s3api delete-object --bucket ithildin-runtime-<e> --key <key>
-   ```
-
+4. Where `IsLatest` marks a version rather than a delete marker, the file is altered, not missing. Stop here too, and never delete it, because [Recover from a compromised build](#recover-from-a-compromised-build) forbids a delete under a run whose session had started. The owner rules on the order.
 5. Create the key from the downloaded version. The bucket refuses the write without `--if-none-match`.
 
    ```bash
@@ -743,7 +738,11 @@ The bucket refuses to write over a key under `runs/`, and it keeps every version
    ```
 
 6. End the keys, as the section step 1 names says, and file an issue on what removed or altered the file, because no process of the platform does either.
-7. Wait for the next session. Execution's start reads the file again, and its page names the first file that is still wrong. Keep the folder until the `orders in doubt:` line of `ithildin status --account <a>` no longer names the order. Where the line still names it and no page names a file, a stored read or the submit's answer may show that the broker had the order. The host's journal says which, and the owner rules on the order. The hold that the halted run left on each strategy still needs [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why).
+7. Read `ithildin status --account <a>` after the next session's start, which reads the file again. Clear each hold it lists with [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why). Where its `orders in doubt:` line still names the order and no page names a file, the owner rules on the order. Execution says why in the VM's journal that day.
+
+   ```bash
+   sudo journalctl -u 'ithildin-execution@*' --since "<YYYY-MM-DD>" --output short-iso | grep 'left it unsettled'
+   ```
 
 #### What to do away from a computer
 

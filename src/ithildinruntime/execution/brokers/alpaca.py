@@ -646,12 +646,18 @@ class AlpacaBroker:
         now = self._now()
         if reply is None:
             return Ack(Outcome.NOT_SENT, None, None, b"", now)
+        try:
+            return self._told(reply, now)
+        except Exception:
+            # The answer came, so whatever reading it raises, its bytes are kept and it is in doubt.
+            return replace(
+                self._unreadable("send_order", reply.body, now), outcome=Outcome.MAY_HOLD
+            )
+
+    def _told(self, reply: Reply, now: datetime) -> Ack:
+        """What a submit's answer comes to, which raises on a success nobody can read."""
         if 200 <= reply.status < 300:
-            try:
-                copy = _order(_json(reply.body))
-            except Unreadable:
-                unread = self._unreadable("send_order", reply.body, now)
-                return replace(unread, outcome=Outcome.MAY_HOLD)
+            copy = _order(_json(reply.body))
             return Ack(Outcome.ACCEPTED, copy.broker_order_id, copy, reply.body, now)
         names = reply.status in _REFUSALS | {400} and _names_the_id(reply.body)
         if names or reply.status == 409:
@@ -1139,7 +1145,7 @@ def _order_rows(name: str, pages: Sequence[ReceivedPage]) -> list[BrokerOrder]:
 def _json(body: bytes) -> object:
     try:
         return json.loads(body, parse_float=Decimal, parse_int=Decimal)
-    except (ValueError, UnicodeDecodeError, RecursionError):
+    except (ValueError, RecursionError, ArithmeticError):
         pass
     # Raised after the handler, so the decode error, which holds the body, is not chained.
     raise Unreadable()
