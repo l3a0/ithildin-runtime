@@ -362,7 +362,7 @@ Option 2's first release is the digest built from the merge that closes [#726](h
 
 #### How a pin back is checked and written
 
-`ithildin pin set` holds the limits above, so a person lists no journal by hand before a pin, unless a page or a halt says the journal lost or changed an entry. It asks one question of the digest: does the commit that built it contain the pull request that first reads each entry and start record the environment holds? That page or halt, an account's caps and the restart switches sit outside that question, and [What no rollback may go past](../what-a-person-runs.md#what-no-rollback-may-go-past) says which of them a person checks. `core/readers.py` answers with a row for every kind in the journal, one for each format of a supervisor's start record and one for each journal length above. A test fails when a kind has no row, so a new kind cannot ship without one. Three rules bound the check.
+`ithildin pin set` holds the limits above, so a person lists no journal by hand before a pin. It asks one question of the digest: does the commit that built it contain the pull request that first reads each entry and start record the environment holds? A page or a halt that says the journal lost or changed an entry, an account's caps and the restart switches sit outside that question, and [What no rollback may go past](../what-a-person-runs.md#what-no-rollback-may-go-past) says which of them a person checks. `core/readers.py` answers with a row for every kind in the journal, one for each format of a supervisor's start record and one for each journal length above. A test fails when a kind has no row, so a new kind cannot ship without one. Three rules bound the check.
 
 1. **It never goes back past option 2's first release**, [PR #737](https://github.com/l3a0/ithildin-runtime/pull/737), in any environment, whatever that environment's switch. The floor that moves with each later confinement fix is [#728](https://github.com/l3a0/ithildin-runtime/issues/728)'s, and until it is built a person checks that one by hand.
 2. **It reads the journal's entries and folds none.** A rollback may be the cure for a release whose fold halts. A journal that does not read clean refuses every digest, because a lost entry could be of any kind.
@@ -381,7 +381,7 @@ flowchart TB
     block -. "it dies, or the store gives no answer" .-> stuck["The pin names a blocked digest,<br/>so the next session refuses to start and pages"]
     pin -. "it dies, or the write does not land" .-> stuck
     stuck -- "a person runs the command again" --> checks
-    stuck -- "or the owner runs ithildin pin unblock" --> given["The move is given up,<br/>and the pin stays where it was"]
+    stuck -- "or the owner runs ithildin pin unblock" --> given["The move is given up,<br/>unless a late write still moves the pin"]
 ```
 
 Three choices decide what a failure leaves.

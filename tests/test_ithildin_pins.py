@@ -32,6 +32,7 @@ from ithildinruntime.core import (
     BlobMissing,
     Conflict,
     StaleTag,
+    StoreError,
     StoreUnavailable,
     SupervisorStart,
     blocked_record_key,
@@ -156,6 +157,10 @@ def pinned(store: Memory) -> str:
     return json.loads(store.blobs[PIN])["digest"]
 
 
+# The line for a pin left on a digest that is blocked.
+STUCK = f"While the pin names {OLD} and a block on it stands, the next session refuses to start"
+
+
 def refused(store: Memory, said: str, **how) -> None:
     """The move is refused for `said` in one line, and the store holds what it held."""
     before = dict(store.blobs)
@@ -178,8 +183,10 @@ def test_a_move_blocks_the_digest_it_replaces_moves_the_pin_and_records_the_chan
     assert json.loads(store.blobs[BLOCK]) == {**shared, "digest": OLD, "replaced_by": NEW}
     assert json.loads(store.blobs[CHANGE]) == {**shared, "digest": NEW, "replaced": OLD}
     assert f"shadow's pin will move from {OLD} to {NEW}, built from commit cccccccccccc" in out
+    assert f"and {OLD} will be blocked on shadow, because it halts at recover" in out
     assert "shadow1's journal holds 1 entries" in out
     assert f"shadow's pin names {NEW}, and this move left {OLD} blocked on shadow" in out
+    assert f"The VM takes {NEW} at the next session. A session under way keeps {OLD}, and" in out
     assert "lost or rebooted before that session ends refuses to start again on it" in out
     assert BY not in out
     # What the command wrote is what the promotion job refuses on.
@@ -295,7 +302,8 @@ def test_a_block_that_cannot_be_read_is_never_no_block(digest: str, read: str) -
 
     setattr(store, read, fails)
     for code, _, err in (move(store), lift(store, digest)):
-        assert code == ithildin.UNREACHABLE and "could not be read" in err
+        assert code == ithildin.UNREACHABLE
+        assert f"the block at {blocked_record_key(digest)} could not be read" in err
         assert store.blobs == before
 
 
@@ -341,7 +349,7 @@ def test_an_entry_and_its_checkpoint_stored_during_the_read_are_no_lost_entry() 
 
 
 def test_a_digest_whose_attestation_does_not_verify_is_refused() -> None:
-    refused(stocked(), "gh attestation verify did not pass", hub=Hub(attests=False))
+    refused(stocked(), f"did not pass for {NEW} at commit {COMMIT}", hub=Hub(attests=False))
 
 
 def test_a_digest_before_option_2_is_refused_whatever_the_journal_holds() -> None:
@@ -352,7 +360,7 @@ def test_a_digest_before_option_2_is_refused_whatever_the_journal_holds() -> Non
 def test_a_digest_that_cannot_read_a_kind_the_journal_holds_is_refused(kind: str) -> None:
     store = stocked()
     entry(store, kind)
-    said = f"#{READERS[kind]}, and shadow1's journal holds a"
+    said = f"{NEW}, built from commit c{{12}}, does not contain .*#{READERS[kind]}, and shadow1's"
     refused(store, said, hub=Hub(EVERY - {READERS[kind]}))
 
 
@@ -540,7 +548,7 @@ def test_a_pin_write_refused_to_this_login_says_what_stands_and_who_may() -> Non
     code, _, err = move(store)
     assert code == ithildin.REFUSED and pinned(store) == OLD and BLOCK in store.blobs
     assert "the store refused this login (403 AccessDenied). Of the roles a person holds" in err
-    assert "the next session refuses to start and pages" in err
+    assert f"{STUCK} and pages" in err
 
 
 def test_a_pin_moved_after_it_was_read_is_never_overwritten() -> None:
@@ -553,6 +561,7 @@ def test_a_pin_moved_after_it_was_read_is_never_overwritten() -> None:
     code, _, err = move(store, typed=typed)
     assert code == ithildin.REFUSED
     assert f"the pin names {OTHER}, not {NEW} (" in err and f"This run left {OLD} blocked" in err
+    assert f"Where {OLD} is wanted again, the owner lifts the block" in err
     assert pinned(store) == OTHER and BLOCK in store.blobs
 
 
@@ -617,6 +626,7 @@ def test_a_pin_deleted_after_it_was_read_is_not_written_back() -> None:
 
     code, _, err = move(store, typed=typed)
     assert code == ithildin.UNREACHABLE and "reading it back failed too: no pin is stored" in err
+    assert STUCK in err
     assert PIN not in store.blobs and BLOCK in store.blobs
 
 
@@ -645,8 +655,9 @@ def test_a_write_that_did_not_land_is_finished_by_a_rerun(
     store = faulty(key, error, lands)
     code, _, err = move(store)
     assert code == ithildin.UNREACHABLE and pinned(store) == OLD and CHANGE in store.blobs
-    stuck = f"While the pin names {OLD} and a block on it stands, the next session refuses to start"
-    assert stuck in err and err.count("\n") == 1
+    assert STUCK in err and err.count("\n") == 1
+    if key == PIN and isinstance(error, StoreError):
+        assert f"the pin may not have moved ({error.answer})" in err
     assert (BLOCK in store.blobs) is (key == PIN or lands)
     code, out, _ = move(store, now=LATER)
     assert code == ithildin.DONE
@@ -693,7 +704,7 @@ def test_a_record_that_is_not_confirmed_moves_nothing(answer: str, code: int) ->
 def test_ctrl_c_after_the_pin_moved_leaves_nothing_to_finish() -> None:
     store = faulty(PIN, KeyboardInterrupt(), lands=True)
     code, _, err = move(store)
-    assert code == ithildin.UNREACHABLE and f"While the pin names {OLD} and a block on it" in err
+    assert code == ithildin.UNREACHABLE and STUCK in err
     assert {CHANGE, BLOCK} <= set(store.blobs) and pinned(store) == NEW
     before = dict(store.blobs)
     code, out, _ = move(store, typed="nothing is asked", now=LATER)
@@ -710,7 +721,7 @@ def test_a_refused_rerun_says_first_that_the_pin_names_a_blocked_digest() -> Non
     assert code == ithildin.REFUSED and store.blobs == before
     first = out.splitlines()[0]
     assert first.startswith(f"the pin names {OLD}, which is blocked, set by owner at {AT}, because")
-    assert "compromised build" in first and "unblock" not in first
+    assert "compromised build" in first and STUCK in first and "unblock" not in first
 
 
 @pytest.mark.parametrize("block", [b"{}", b"no json", {"replaced_by": "none", "why": "bad"}])
@@ -744,20 +755,30 @@ def test_a_pinned_digest_that_is_blocked_is_no_done_move() -> None:
     refused(store, "is blocked", digest=OLD)
 
 
-def test_a_pin_that_cannot_be_read_back_is_said_to_have_moved() -> None:
-    class Slow(Memory):
+@pytest.mark.parametrize(
+    ("after", "cause"),
+    [("slow", "503 SlowDown"), ("deleted", "no pin is stored"), ("empty", "names no digest")],
+)
+def test_a_pin_that_cannot_be_read_back_is_said_to_have_moved(after: str, cause: str) -> None:
+    class Unread(Memory):
         def replace_if_match(self, key, data, sha256, etag):
             tag = super().replace_if_match(key, data, sha256, etag)
-            self.head = self.gone  # type: ignore[method-assign]
+            if after == "slow":
+                self.head = self.gone  # type: ignore[method-assign]
+            elif after == "deleted":
+                del self.blobs[PIN]
+            else:
+                put(self, PIN, {})
             return tag
 
         def gone(self, key: str):
             raise StoreUnavailable(key, "503 SlowDown")
 
-    store = stocked(Slow())
+    store = stocked(Unread())
     code, _, err = move(store)
-    assert code == ithildin.UNREACHABLE and pinned(store) == NEW and BLOCK in store.blobs
-    assert f"the pin moved to {NEW} and this move left {OLD} blocked, but reading the pin" in err
+    assert code == ithildin.UNREACHABLE and BLOCK in store.blobs
+    said = f"the pin moved to {NEW} and this move left {OLD} blocked, but reading the pin back"
+    assert said in err and cause in err.split("back failed: ")[1]
 
 
 @pytest.mark.parametrize("other", [OTHER, OLD])
@@ -770,9 +791,10 @@ def test_a_pin_written_over_just_after_the_move_is_said(other: str) -> None:
 
     store = stocked(Overwritten())
     code, _, err = move(store)
-    assert code == ithildin.REFUSED and f"another writer has since moved it to {other}" in err
+    assert code == ithildin.REFUSED
+    assert f"the pin moved to {NEW}, and another writer has since moved it to {other}" in err
     assert f"This move left {OLD} blocked" in err
-    assert (f"While the pin names {OLD} and a block on it stands" in err) is (other == OLD)
+    assert (STUCK in err) is (other == OLD)
     assert BLOCK in store.blobs
 
 
@@ -808,10 +830,14 @@ def test_an_unblock_with_no_block_does_nothing() -> None:
 @pytest.mark.parametrize(
     ("error", "code", "said"),
     [
-        (StaleTag(BLOCK, "412"), ithildin.REFUSED, "was written again after this read"),
-        (BlobMissing(BLOCK, "404"), ithildin.DONE, "is gone already"),
+        (StaleTag(BLOCK, "412"), ithildin.REFUSED, f"at {BLOCK} was written again"),
+        (BlobMissing(BLOCK, "404"), ithildin.DONE, f"the block at {BLOCK} is gone already"),
         (StoreUnavailable(BLOCK, "403 AccessDenied"), ithildin.REFUSED, "owner's role alone may"),
-        (StoreUnavailable(BLOCK, "no answer"), ithildin.UNREACHABLE, "may not have been lifted"),
+        (
+            StoreUnavailable(BLOCK, "no answer"),
+            ithildin.UNREACHABLE,
+            f"at {BLOCK} may not have been lifted",
+        ),
     ],
 )
 def test_an_unblock_the_store_does_not_carry_out_says_what_stands(
