@@ -17,9 +17,8 @@ account on any difference from a flat account with that cash.
    walks back no further than its session.
 2. Paper calls `runtime.opening.open_paper` instead, which writes the
    journal's `opening` alone, and the account table names no live account.
-3. It runs no release check. Every release reads `opening`, and
-   `release_check.check` refuses each kind `core.READERS` does not name, which
-   lists only the kinds a person alone writes.
+3. It runs no release check, because every release a record names reads
+   `opening`, as its row in `core.READERS` says.
 4. `open_simulated` refuses an account where one half has gone past its
    opening while the other holds nothing, since that half's record was lost
    rather than never written, and a new opening would read as a flat account.

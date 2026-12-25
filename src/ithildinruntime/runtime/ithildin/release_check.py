@@ -40,6 +40,10 @@ halt every fold of the account. The price is one GitHub call for the kind and
 one for each release still running, and a refusal while a session still runs an
 older release. A tool older than the journal halts on the newer kind when it
 views the journal, as any release does.
+
+`ithildin pin set` asks the same questions the other way round, of one release
+an environment may go back to. It shares the parts below: `commit_of`,
+`open_starts`, and the four things `GhCli` asks through `gh`.
 """
 
 from __future__ import annotations
@@ -59,6 +63,7 @@ from ithildinruntime.core import (
     BlobStore,
     CodecError,
     StoreError,
+    SupervisorStart,
     deploy_record_key,
     promotion_record_key,
     read_start,
@@ -71,8 +76,10 @@ __all__ = [
     "Refused",
     "Unreachable",
     "check",
+    "commit_of",
     "is_digest",
     "is_run",
+    "open_starts",
     "running",
 ]
 
@@ -110,7 +117,7 @@ class Unreachable(Exception):
 
 
 class GitHub(Protocol):
-    """What the check asks GitHub."""
+    """What the check, and `ithildin pin set`, ask GitHub."""
 
     def merge_commit(self, pull_request: int) -> str | None:
         """The merge commit of a merged pull request, or `None` where it has not merged."""
@@ -118,6 +125,14 @@ class GitHub(Protocol):
 
     def contains(self, commit: str, reader: str) -> bool:
         """Whether `commit` holds `reader`, so the release built from it reads what it reads."""
+        ...
+
+    def attested(self, digest: str, commit: str) -> bool:
+        """Whether the signing workflow on `main` attests that `commit` built `digest`."""
+        ...
+
+    def unfinished(self, workflow: str) -> tuple[int, ...]:
+        """The id of each recent run of the workflow file `workflow` that has not completed."""
         ...
 
 
@@ -148,14 +163,41 @@ class GhCli:
         found = self._api(f"repos/{self._repository}/compare/{reader}...{commit}")
         return found.get("status") in ("ahead", "identical")
 
-    def _api(self, path: str) -> Mapping[str, object]:
+    def attested(self, digest: str, commit: str) -> bool:
+        done = self._gh(
+            *("attestation", "verify", f"oci://ghcr.io/{self._repository}@{digest}"),
+            *("--repo", self._repository),
+            *("--signer-workflow", f"{self._repository}/.github/workflows/sign.yml"),
+            *("--source-ref", "refs/heads/main"),
+            *("--source-digest", commit),
+        )
+        return done.returncode == 0
+
+    def unfinished(self, workflow: str) -> tuple[int, ...]:
+        path = f"repos/{self._repository}/actions/workflows/{workflow}/runs?per_page=100"
+        runs = self._api(path).get("workflow_runs")
+        if not isinstance(runs, list) or not runs:
+            # Each workflow asked about has run many times, so no runs is no answer.
+            raise Unreachable(f"GitHub listed no run of {workflow}")
+        found = []
+        for run in runs:
+            if not isinstance(run, dict) or not isinstance(run.get("id"), int):
+                raise Unreachable(f"GitHub's list of the runs of {workflow} could not be read")
+            if run.get("status") != "completed":
+                found.append(run["id"])
+        return tuple(found)
+
+    def _gh(self, *argv: str) -> subprocess.CompletedProcess:
         try:
-            done = self._run(["gh", "api", path], check=False, capture_output=True, text=True)
+            return self._run(["gh", *argv], check=False, capture_output=True, text=True)
         except OSError as error:
             raise Unreachable(
                 f"the gh command could not run ({type(error).__name__}). Install it and sign in "
                 "with gh auth login"
             ) from None
+
+    def _api(self, path: str) -> Mapping[str, object]:
+        done = self._gh("api", path)
         if done.returncode != 0:
             raise Unreachable(
                 "GitHub did not answer the release check through gh. Sign in with gh auth login, "
@@ -178,6 +220,16 @@ def running(store: BlobStore, account: Account, now: datetime) -> dict[str, str]
     if not is_digest(digest):
         raise Refused(f"{release_pin_key()} names no digest")
     found[digest] = "the pin"
+    for run, _, start in open_starts(store, account, now):
+        found.setdefault(start.release, f"run {run}")
+    return found
+
+
+def open_starts(
+    store: BlobStore, account: Account, now: datetime
+) -> list[tuple[str, str, SupervisorStart]]:
+    """Each start of each run still open, as the module docstring's rule 1 says, with its key."""
+    found: list[tuple[str, str, SupervisorStart]] = []
     prefix = f"runs/{account.deployment}/"
     since = (now - timedelta(days=1)).date()
     try:
@@ -206,7 +258,7 @@ def running(store: BlobStore, account: Account, now: datetime) -> dict[str, str]
                 raise Unreachable(f"{key} could not be read: {error.answer}") from None
             if not is_digest(start.release):
                 raise Refused(f"{key} names no digest as its release")
-            found.setdefault(start.release, f"run {run}")
+            found.append((run, key, start))
     return found
 
 
@@ -221,7 +273,7 @@ def check(
     releases = running(store, account, now)
     commits: dict[str, str] = {}
     for digest, where in releases.items():
-        commits[digest] = _commit(store, digest, where)
+        commits[digest] = commit_of(store, digest, where)
     for kind in kinds:
         pull_request = READERS.get(kind)
         if not pull_request:
@@ -241,7 +293,7 @@ def check(
                 )
 
 
-def _commit(store: BlobStore, digest: str, where: str) -> str:
+def commit_of(store: BlobStore, digest: str, where: str) -> str:
     """The commit the record that admitted `digest` names: its deploy record, else its promotion's.
 
     Shadow's deploy job writes a deploy record and paper's promotion job a promotion record,

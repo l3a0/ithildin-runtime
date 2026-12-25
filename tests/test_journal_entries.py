@@ -1417,23 +1417,17 @@ def test_2_the_first_65_committed_entries_never_change() -> None:
     assert digest.hexdigest() == FIRST_65
 
 
-def test_2_only_a_persons_kinds_are_kept_as_a_persons_and_the_readers_name_them(
-    tmp_path: Path,
-) -> None:
+def test_2_only_a_persons_kinds_are_kept_as_a_persons(tmp_path: Path) -> None:
     """The send's check for another writer lets through exactly what `View.persons` holds.
 
-    `outside_fill` is a person's too, and moves the book, so `READERS` names it and that check
-    halts on it.
+    `outside_fill` is a person's too, and moves the book, so that check halts on it.
     """
     shutil.copytree(ORDERS / "journal", tmp_path / "journal")
     journal = Journal(FolderStore(tmp_path), FIXED)
     expected = [e.seq for e in journal.read() if isinstance(record_of(e), PERSON_KINDS)]
     assert list(journal.view().persons) == expected
     assert OutsideFillEntry not in PERSON_KINDS
-    assert {kind_of(record) for record in SAMPLES if isinstance(record, PERSON_KINDS)} == set(
-        READERS
-    ) - {"outside_fill"}
-    assert set(READERS) == {
+    assert {kind_of(record) for record in SAMPLES if isinstance(record, PERSON_KINDS)} == {
         "clear",
         "stop_cleared",
         "switch_pull",
@@ -1442,7 +1436,6 @@ def test_2_only_a_persons_kinds_are_kept_as_a_persons_and_the_readers_name_them(
         "strategy_on",
         "switch_pull_named",
         "switch_clear_named",
-        "outside_fill",
     }
     # PR #538 is the pull request whose merge first reads both named kinds, so #533's writer
     # waits until every running release and the pin hold it.

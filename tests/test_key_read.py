@@ -2469,12 +2469,12 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
         "On shadow and paper, where it shows any other digest, as after a later merge deploys to "
         "shadow, leave the entry, and tell the owner which digest ran" in rollback
     )
-    # Rule 6 says the same, and links the route by hand on paper.
+    # Rule 6 says the same, and links the route on paper.
     assert (
         "Its entry, named `rollback`, stays until the next session runs the digest the rollback "
         "put in place, an earlier digest or, on shadow, a revert's, and the clear of that name "
         "ends that entry alone, so a pull another cause made stays pulled. On paper, a rollback "
-        "during a session is a pin written by hand, as [Roll paper back]"
+        "during a session is always a pin and never a revert, as [Roll paper back]"
         "(../what-a-person-runs.md#roll-paper-back) says." in deployment
     )
     promotes = page[page.index("| paper is clear |") :]
