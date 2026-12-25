@@ -44,7 +44,7 @@ import shutil
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -66,7 +66,10 @@ VINTAGES = {
     "gld.csv": "81e6295a8028362f82f9e96a89c686ef89991cb23afe42d4f884756019dc9d4c",
     "uso.csv": "94b6521980f64ce80feb5cdffb22168ed44f71eeaa93caca672f316eeda60ec2",
 }
-FETCH_SECONDS = 30
+# The timeout of one connection or read. Python gives each address the server's name
+# resolves to a timeout of its own, and this name has four, so a try takes 40 seconds
+# when none of them answers.
+FETCH_SECONDS = 10
 # The seconds before each further try of a refused file, so a file gets five tries.
 WAITS = (2, 4, 8, 16)
 # The answers that say the server cannot serve the file now. Any other, such as a 404,
@@ -96,11 +99,12 @@ class _Clock:
         return set()
 
 
-def _fetch(address: str, sleep: Callable[[float], None]) -> bytes:
+def _fetch(address: str) -> bytes:
     """The file at `address`, tried again after each wait while the refusal may pass.
 
     A timeout, a failed or dropped connection and a file cut short all arrive as an
-    `OSError` or an `HTTPException`, and each of those may pass too.
+    `OSError` or an `HTTPException`, so each of those is tried again too. A bad
+    certificate does as well, which only delays its failure by the waits.
     """
     for tries in itertools.count(1):
         try:
@@ -110,10 +114,10 @@ def _fetch(address: str, sleep: Callable[[float], None]) -> bytes:
             lasting = isinstance(error, urllib.error.HTTPError) and error.code not in MAY_PASS
             if lasting or tries > len(WAITS):
                 raise AssertionError(f"{address} gave no file on try {tries}: {error}") from error
-        sleep(WAITS[tries - 1])
+        time.sleep(WAITS[tries - 1])
 
 
-def fetch_vintages(directory: Path, sleep: Callable[[float], None] = time.sleep) -> Path:
+def fetch_vintages(directory: Path) -> Path:
     """Download both vintages into `directory`, failing on a fetch or digest that differs.
 
     A digest that differs is never tried again, because a later try that passed would hide
@@ -123,7 +127,7 @@ def fetch_vintages(directory: Path, sleep: Callable[[float], None] = time.sleep)
     """
     directory.mkdir(parents=True, exist_ok=True)
     for name, digest in VINTAGES.items():
-        data = _fetch(URL + name, sleep)
+        data = _fetch(URL + name)
         found = hashlib.sha256(data).hexdigest()
         if found != digest:
             raise AssertionError(

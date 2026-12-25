@@ -54,10 +54,12 @@ LONG = {
 # The fixtures a test may ask for with `getfixturevalue`, which each take seconds.
 AT_RUN_TIME = {"emulator", "every_session"}
 # The fixtures a long fixture may take as parameters, which pytest sets up before
-# the body's first statement. Each takes seconds. `vintages` downloads the two
-# series, and waits 30 seconds at most between the tries of each when the server
-# refuses it, so refusals that pass add a minute at most. Five tries of each that
-# all time out, at 30 seconds a try, would make it 6 minutes, still under the 10.
+# the body's first statement. Each takes seconds, unless the server refuses one of the
+# two files `vintages` downloads. The waits between the tries of a file add up to 30
+# seconds, so refusals that pass add a minute at most, which `LATEST_SETUP` leaves room
+# for. A try takes 40 seconds when none of the server's four addresses answers, so
+# four such tries of each file before one that works add 6 minutes and 20 seconds. That
+# is still under the 10, but a hang later in the same job could then print too late.
 QUICK = {"request", "tmp_path_factory", "vintages"}
 # A job's time before its pytest step starts, for checkout and install, in seconds.
 # It took 8 and 11 seconds in the `replication` and `test` jobs of run 46397025010.
