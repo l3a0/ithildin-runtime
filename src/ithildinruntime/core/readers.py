@@ -39,7 +39,7 @@ rows did. PR #363 added `by` to `clear` and `stop_cleared` before any journal
 outside a test held either. PR #366 let a `cancel` repeat a refused or lost one,
 and PR #881 widened the orders a `lost` may name, and in both the entry does not
 say which case it is.
-From then on, a kind whose fields change is a new kind with a row of its own.
+Otherwise a kind whose fields change is a new kind with a row of its own.
 
 The table does not cover an account's caps, whose fields an older release may
 halt on. The runbook's table of what no rollback may go past lists those.

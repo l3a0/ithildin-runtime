@@ -20,7 +20,7 @@ deploy nor the promotion job puts that digest back. docs/architecture/07-deploym
    it is sent. So no move goes unrecorded, and nothing has to rebuild a record after a crash. The
    price is that a record can name a move that did not land, which the bucket's versions of the
    pin show. The block comes before the pin, so the old digest is never unpinned before it is
-   blocked. It then reads the block again, since the owner can lift it meanwhile.
+   blocked.
 4. **It writes the pin on the tag it was read with**, so a pin moved meanwhile is never overwritten.
    After a failed write it reads the pin again and says what it names.
 5. **It never deletes a block.** A second run that met the block may have moved the pin and rest on
@@ -35,8 +35,8 @@ Neither knows live, where the owner deploys by hand.
 
 What `pin set` does not hold is written in the runbook, docs/what-a-person-runs.md. That is the
 confinement floor that moves with each fix, which #728 builds, what an account's caps and the
-restart switches ask of a release, and an entry the session still running journals after the check
-has read its journal.
+restart switches ask of a release, a page or a halt that says a journal lost or changed an entry,
+and an entry the session still running journals after the check has read its journal.
 """
 
 from __future__ import annotations
@@ -119,25 +119,19 @@ def pin_set(
         _record(tools, change)
         _block(tools, block)
         _move(tools, held, digest, tag)
-        now, _ = _pin(tools)
-        blocked = _stands(tools, held)
+        now = _read_back(tools, held, digest)
     except KeyboardInterrupt:
         raise Unreachable(f"it was stopped part way. {_left(held)}") from None
     if now != digest:
         raise Refused(
-            f"the pin moved to {digest}, and another writer has since moved it to {now}. The block "
-            f"on {held} stands" + (f". {_left(held)}" if now == held else "")
-        )
-    if not blocked:
-        raise Refused(
-            f"the pin moved to {digest}, but the block on {held} was lifted meanwhile, so a deploy "
-            f"or a promotion can put {held} back"
+            f"the pin moved to {digest}, and another writer has since moved it to {now}. This "
+            f"move left {held} blocked" + (f". {_left(held)}" if now == held else "")
         )
     say(
-        f"{environment}'s pin names {digest}, and {held} is blocked on {environment}. The VM takes "
-        f"{digest} at the next session. A session under way keeps {held}, and a VM that is lost or "
-        "rebooted before that session ends refuses to start again on it. The block covers that one "
-        "digest, so the next merge still builds one that can carry the same fault"
+        f"{environment}'s pin names {digest}, and this move left {held} blocked on {environment}. "
+        f"The VM takes {digest} at the next session. A session under way keeps {held}, and a VM "
+        "that is lost or rebooted before that session ends refuses to start again on it. The block "
+        "covers that one digest, so the next merge still builds one that can carry the same fault"
     )
 
 
@@ -333,15 +327,26 @@ def _move(tools: Tools, held: str, digest: str, tag: str) -> None:
         return
     if now != held:
         raise Refused(
-            f"the pin names {now}, not {digest} ({failed}), because another writer moved it. The "
-            f"block on {held} stands, since that writer may rest on it. Where {held} is "
-            "wanted again, the owner lifts it with `ithildin pin unblock`"
+            f"the pin names {now}, not {digest} ({failed}), because another writer moved it. This "
+            f"run left {held} blocked, since that writer may rest on it. Where {held} is wanted "
+            "again, the owner lifts the block with `ithildin pin unblock`"
         )
     if failed.startswith("403"):
         raise Refused(
             f"the pin did not move: the store refused this login ({failed}). {_BOTH}. {_left(held)}"
         )
     raise Unreachable(f"the pin may not have moved ({failed}). {_left(held)}")
+
+
+def _read_back(tools: Tools, held: str, digest: str) -> str:
+    """The digest the pin names after the move, or a line that says the move landed."""
+    try:
+        return _pin(tools)[0]
+    except (Refused, Unreachable) as unread:
+        raise Unreachable(
+            f"the pin moved to {digest} and this move left {held} blocked, but reading the pin "
+            f"back failed: {unread}"
+        ) from None
 
 
 def _left(held: str) -> str:

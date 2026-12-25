@@ -179,7 +179,7 @@ def test_a_move_blocks_the_digest_it_replaces_moves_the_pin_and_records_the_chan
     assert json.loads(store.blobs[CHANGE]) == {**shared, "digest": NEW, "replaced": OLD}
     assert f"shadow's pin will move from {OLD} to {NEW}, built from commit cccccccccccc" in out
     assert "shadow1's journal holds 1 entries" in out
-    assert f"shadow's pin names {NEW}, and {OLD} is blocked on shadow" in out
+    assert f"shadow's pin names {NEW}, and this move left {OLD} blocked on shadow" in out
     assert "lost or rebooted before that session ends refuses to start again on it" in out
     assert BY not in out
     # What the command wrote is what the promotion job refuses on.
@@ -552,7 +552,7 @@ def test_a_pin_moved_after_it_was_read_is_never_overwritten() -> None:
 
     code, _, err = move(store, typed=typed)
     assert code == ithildin.REFUSED
-    assert f"the pin names {OTHER}, not {NEW} (" in err and f"The block on {OLD} stands" in err
+    assert f"the pin names {OTHER}, not {NEW} (" in err and f"This run left {OLD} blocked" in err
     assert pinned(store) == OTHER and BLOCK in store.blobs
 
 
@@ -645,7 +645,8 @@ def test_a_write_that_did_not_land_is_finished_by_a_rerun(
     store = faulty(key, error, lands)
     code, _, err = move(store)
     assert code == ithildin.UNREACHABLE and pinned(store) == OLD and CHANGE in store.blobs
-    assert "the next session refuses to start and pages" in err and err.count("\n") == 1
+    stuck = f"While the pin names {OLD} and a block on it stands, the next session refuses to start"
+    assert stuck in err and err.count("\n") == 1
     assert (BLOCK in store.blobs) is (key == PIN or lands)
     code, out, _ = move(store, now=LATER)
     assert code == ithildin.DONE
@@ -712,18 +713,6 @@ def test_a_refused_rerun_says_first_that_the_pin_names_a_blocked_digest() -> Non
     assert "compromised build" in first and "unblock" not in first
 
 
-def test_a_block_lifted_while_the_pin_moves_is_said() -> None:
-    class Lifted(Memory):
-        def replace_if_match(self, key, data, sha256, etag):
-            self.delete_if_match(BLOCK, self.head(BLOCK).etag)
-            return super().replace_if_match(key, data, sha256, etag)
-
-    store = stocked(Lifted())
-    code, _, err = move(store)
-    assert code == ithildin.REFUSED and pinned(store) == NEW and BLOCK not in store.blobs
-    assert f"the pin moved to {NEW}, but the block on {OLD} was lifted meanwhile" in err
-
-
 @pytest.mark.parametrize("block", [b"{}", b"no json", {"replaced_by": "none", "why": "bad"}])
 def test_a_standing_block_keeps_its_words_and_the_record_takes_this_moves(block: object) -> None:
     store = stocked()
@@ -755,6 +744,22 @@ def test_a_pinned_digest_that_is_blocked_is_no_done_move() -> None:
     refused(store, "is blocked", digest=OLD)
 
 
+def test_a_pin_that_cannot_be_read_back_is_said_to_have_moved() -> None:
+    class Slow(Memory):
+        def replace_if_match(self, key, data, sha256, etag):
+            tag = super().replace_if_match(key, data, sha256, etag)
+            self.head = self.gone  # type: ignore[method-assign]
+            return tag
+
+        def gone(self, key: str):
+            raise StoreUnavailable(key, "503 SlowDown")
+
+    store = stocked(Slow())
+    code, _, err = move(store)
+    assert code == ithildin.UNREACHABLE and pinned(store) == NEW and BLOCK in store.blobs
+    assert f"the pin moved to {NEW} and this move left {OLD} blocked, but reading the pin" in err
+
+
 @pytest.mark.parametrize("other", [OTHER, OLD])
 def test_a_pin_written_over_just_after_the_move_is_said(other: str) -> None:
     class Overwritten(Memory):
@@ -766,7 +771,8 @@ def test_a_pin_written_over_just_after_the_move_is_said(other: str) -> None:
     store = stocked(Overwritten())
     code, _, err = move(store)
     assert code == ithildin.REFUSED and f"another writer has since moved it to {other}" in err
-    assert ("the next session refuses to start" in err) is (other == OLD)
+    assert f"This move left {OLD} blocked" in err
+    assert (f"While the pin names {OLD} and a block on it stands" in err) is (other == OLD)
     assert BLOCK in store.blobs
 
 
@@ -856,7 +862,8 @@ def test_gh_verifies_the_attestation_the_deploy_asks_for() -> None:
         + ["--signer-workflow", f"{repo}/.github/workflows/sign.yml"]
         + ["--source-ref", "refs/heads/main", "--source-digest", COMMIT]
     ]
-    assert answering({}, 1)[0].attested(NEW, COMMIT) is False
+    for failed in (1, -9):
+        assert answering({}, failed)[0].attested(NEW, COMMIT) is False
 
 
 @pytest.mark.parametrize(
@@ -896,10 +903,13 @@ def test_gh_lists_every_run_that_has_not_completed() -> None:
     assert hub.unfinished("publish.yml") == (1, 2, 3, 4, 5)
     path = "repos/l3a0/ithildin-runtime/actions/workflows/publish.yml/runs?per_page=100"
     assert asked == [["gh", "api", path]]
+    assert answering({"workflow_runs": [{"id": 7}]})[0].unfinished("publish.yml") == (7,)
 
 
 @pytest.mark.parametrize(
-    "answer", [{}, {"workflow_runs": []}, {"workflow_runs": [1]}, {"workflow_runs": [{}]}]
+    "answer",
+    [{}]
+    + [{"workflow_runs": runs} for runs in ([], [1], [{}], [{"id": 1, "status": "completed"}, {}])],
 )
 def test_a_run_list_that_cannot_be_read_is_no_idle_workflow(answer: object) -> None:
     with pytest.raises(Unreachable):
