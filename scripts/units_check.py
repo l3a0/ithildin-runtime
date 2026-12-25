@@ -1042,12 +1042,9 @@ def execution_halts_past_its_restarts(push: PushServer) -> None:
                 f"execution@1's stop of {invocation} left no removed record: {records}"
             )
         delays.append(seconds_of(state_of(unit, "RestartUSecNext")))
-    # The handler reads "0" as no start limit, beside the burst of 5 systemd still gives.
-    limits = {
-        u: (state_of(u, "StartLimitIntervalUSec"), state_of(u, "StartLimitBurst"))
-        for u in (unit, "ithildin-alpha@1.service")
-    }
-    if limits[unit] != ("0", "5") or limits["ithildin-alpha@1.service"][0] != "1d":
+    # The handler reads "0" as no start limit, whatever burst systemd gives beside it.
+    limits = {u: state_of(u, "StartLimitIntervalUSec") for u in (unit, "ithildin-alpha@1.service")}
+    if limits != {unit: "0", "ithildin-alpha@1.service": "1d"}:
         raise CheckFailed(f"systemd gives start limits the handler would misread: {limits}")
     if max(delays) > MAX_DELAY or delays != sorted(delays):
         raise CheckFailed(f"execution@1's delays did not grow to {MAX_DELAY:g}s and stop: {delays}")

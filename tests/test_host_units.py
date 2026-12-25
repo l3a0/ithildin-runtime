@@ -263,6 +263,8 @@ def test_only_the_forwarder_and_execution_take_a_stops_signal_as_a_clean_end() -
 
     The forwarder never sets one. Execution does, but its unit restarts it from the run's
     stop to the stop timer's, so that stop can land before a start has set it (#756).
+    The forwarder's stop in `scripts/units_check.py` shows systemd take a 143 so listed as
+    a success.
     """
     for component in CONTAINERS:
         wanted = ["143"] if component in ("forwarder", "execution") else []

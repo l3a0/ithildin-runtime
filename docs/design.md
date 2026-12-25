@@ -3621,7 +3621,7 @@ Each component's class under this rule is written down, and a component with no 
 
 A window can let a slow crash loop pass, so two more cases page the owner.
 
-1. Any restart during a session of a component the order path depends on pages the owner as well.
+1. Any restart during a session of a component the order path depends on pages the owner as well, apart from one after a clean end, which only execution's units restart from. [What stops the units after the run's end](architecture/07-deployment.md#what-stops-the-units-after-the-runs-end) says when a signal counts as one.
 2. A component of any kind whose restarts pass a written count over a session or a day pages the owner.
 
 One continuing cause raises one page, repeated at a written interval, and never holds back a different alarm.

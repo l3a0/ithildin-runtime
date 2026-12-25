@@ -536,6 +536,32 @@ def test_a_stop_record_says_removed_only_once_docker_holds_no_such_container(
             "restarts it no more today",
             "3",
         ),
+        (
+            # The credential writer's limit, whose interval is an hour.
+            {
+                "ActiveState": "failed",
+                "Result": "exit-code",
+                "NRestarts": "8",
+                "StartLimitBurst": "8",
+                "StartLimitIntervalUSec": "1h",
+            },
+            "reached its start limit",
+            "restarts it no more today",
+            "7",
+        ),
+        (
+            # systemd reads a burst of 0 as no limit too.
+            {
+                "ActiveState": "failed",
+                "Result": "exit-code",
+                "NRestarts": "1",
+                "StartLimitBurst": "0",
+                "StartLimitIntervalUSec": "1d",
+            },
+            "failed and stays down",
+            "does not restart it",
+            "1",
+        ),
     ],
     ids=[
         "start limit by hand",
@@ -545,6 +571,8 @@ def test_a_stop_record_says_removed_only_once_docker_holds_no_such_container(
         "restarting past a burst",
         "no start limit",
         "start limit with its interval",
+        "start limit over an hour",
+        "burst of none",
     ],
 )
 def test_the_page_says_whether_the_unit_restarts(

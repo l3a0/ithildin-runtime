@@ -155,6 +155,7 @@ def alpha(first: str, second: str) -> Systemd:
         ("ActiveState=active\nNRestarts=\n", 0),
         # A unit with no start limit still shows a burst, which caps nothing.
         (RUNS.format(n=102) + "StartLimitIntervalUSec=0\n", 102),
+        (WAITS.format(n=102) + "StartLimitIntervalUSec=0\n", 103),
         (CRASHED.format(n=4) + "StartLimitIntervalUSec=1d\n", 3),
     ],
 )
