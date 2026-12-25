@@ -55,7 +55,9 @@ LONG = {
 AT_RUN_TIME = {"emulator", "every_session"}
 # The fixtures a long fixture may take as parameters, which pytest sets up before
 # the body's first statement. Each takes seconds. `vintages` downloads the two
-# series with a timeout of 30 seconds.
+# series, and waits 30 seconds at most between the tries of each when the server
+# refuses it, so refusals that pass add a minute at most. Five tries of each that
+# all time out, at 30 seconds a try, would make it 6 minutes, still under the 10.
 QUICK = {"request", "tmp_path_factory", "vintages"}
 # A job's time before its pytest step starts, for checkout and install, in seconds.
 # It took 8 and 11 seconds in the `replication` and `test` jobs of run 46397025010.
