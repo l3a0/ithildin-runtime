@@ -32,10 +32,10 @@ This repository squash-merges, so a pull request cannot name its own merge
 commit. The table names the pull request, and the tool resolves its merge
 commit through GitHub.
 
-A kind's row names the first release whose fold accepts every entry of the kind
-that may be stored. That is the release that first read the kind, unless a later
-one widened what the fold accepts, and then the row moves to that one. Five
-rows did. PR #363 added `by` to `clear` and `stop_cleared` before any journal
+A kind's row names the first release whose fold and book accept every entry of
+the kind that may be stored. That is the release that first read the kind,
+unless a later one widened what they accept, and then the row moves to that one.
+Five rows did. PR #363 added `by` to `clear` and `stop_cleared` before any journal
 outside a test held either. PR #366 let a `cancel` repeat a refused or lost one,
 PR #881 widened the orders a `lost` may name, and PR #896 let a `clear` end a
 `disputed_fill`, and in all three the entry does not say which case it is.
@@ -77,7 +77,7 @@ _OUTSIDE = 876
 # #881 reads a `lost` of an order for the day, and no field of the entry says which kind of order
 # it names, so any `lost` asks for it.
 _DAY_LOST = 881
-# #354's pull request lets a `clear` end a fill in dispute, which an earlier fold halts on still.
+# #354's pull request lets a `clear` end a fill in dispute, on which an earlier book still halts.
 _ENDED_DISPUTE = 896
 
 READERS: Mapping[str, int] = MappingProxyType(
