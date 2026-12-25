@@ -704,6 +704,11 @@ class Suite:
                     f"entry {moved[0]}, an outside_fill, moved the book after the decision's read "
                     f"of the broker at entry {read}, so run it again in the next session"
                 )
+            if disputed := [one.seq for one in view.disputes if one.seq > read]:
+                raise _Refused(
+                    f"entry {disputed[0]} says a fill is in dispute, after the decision's read of "
+                    f"the broker at entry {read}, so run it again in the next session"
+                )
             return entry
 
         view = recorded(self._account, self._view(), decide, _quiet)

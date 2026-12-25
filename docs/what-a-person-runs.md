@@ -396,7 +396,7 @@ It works in this order.
 5. It journals an `outside_fill` entry, which moves the strategy's position and cash. The fills' own holds end there, with no `clear`.
 6. It prints what still stops the account, numbered in the order to clear it, each with its command.
    1. The entry of this confirmation, where its record is not stored. No `clear` ends that.
-   2. Each unmatched order, unmatched fill or fill in dispute of the same trade. An order is cleared only once the broker no longer lists it as open. A fill someone cleared before it was confirmed is listed too, because no book holds it and recover can halt on it.
+   2. Each unmatched order, unmatched fill or fill in dispute of the same trade. An order is cleared only once the broker no longer lists it as open, and a fill in dispute only once the broker's own record of the fill shows the first content. A fill someone cleared before it was confirmed is listed too, because no book holds it and recover can halt on it.
    3. Each `book_differs` hold, which a comparison with the broker left, and each `loss_unread` hold, which a decision that could not read the day's loss left. Each halted decision leaves a `loss_unread` hold of its own, and a full day has 18 decisions, so the list can be long. A `loss_unread` hold is cleared only once the owner judges that day's loss inside its stop, as [What to do about a hold on a day's loss that could not be read](#what-to-do-about-a-hold-on-a-days-loss-that-could-not-be-read) says.
    4. Every other hold.
    5. The comparison with the broker, while the kill switch still stops every order. It is done once the `stage execution/recover` line of `ithildin status` names a decision later than the time the step gives and says `succeeded`.
@@ -971,15 +971,15 @@ Each order or fill the journal keeps as unmatched also pulls the account's kill 
 A fill is in dispute where the broker sent one fill id twice with two contents: another order, instrument, number of shares, price or time. The book keeps the first content, and every decision halts until a person ends the dispute, because the record does not say which content is true. A dispute pulls no kill switch.
 
 1. Run `ithildin halt explain --account <a> <n>`, where `n` is the number the halt's reason gives for the second content. It shows both contents, with the number of the entry that holds each.
-2. Look up the fill at the broker's console, and compare the position and the cash there with the book. On shadow the simulated broker has no console, so tell the owner instead.
-3. Where the broker follows the first content, run `ithildin halt clear --account <a> <n> --reason <why>`. On a live account only the owner can end a dispute, because live's hard caps ask for the owner's release blob.
-4. Where the broker follows the second content, leave the dispute standing and tell the owner. A clear moves no book, so the next recover would halt on the difference, until `ithildin override`, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds, corrects the book. A second content that differs only in the fill's time or its order moves no position and no cash, so recover's comparison would not catch a clear made by mistake.
-5. Clear each hold that `ithildin halt explain --account <a>` lists from a decision that halted since, a `loss_unread` hold only as [What to do about a hold on a day's loss that could not be read](#what-to-do-about-a-hold-on-a-days-loss-that-could-not-be-read) says.
+2. Look up the fill at the broker's console, and compare its order, instrument, shares, price and time there with the two contents. On shadow the simulated broker has no console, so tell the owner and leave the dispute standing until the owner rules.
+3. Where the broker's record shows the first content, run `ithildin halt clear --account <a> <n> --reason <why>`. On a live account only the owner can end a dispute, because live's hard caps ask for the owner's release blob.
+4. Where the broker's record shows the second content, leave the dispute standing and tell the owner. A clear moves no book, so the next recover would halt on the difference, until `ithildin override`, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds, corrects the book. A second content that differs only in the fill's time or its order moves no position and no cash, so recover's comparison would not catch a clear made by mistake.
+5. Clear each hold that `ithildin halt explain --account <a>` lists from a decision that halted since, a `loss_unread` hold only as [What to do about a hold on a day's loss that could not be read](#what-to-do-about-a-hold-on-a-days-loss-that-could-not-be-read) says. Clear a hold with another cause only once that cause has ended.
 6. See that the `stage execution/recover` line of `ithildin status --account <a>` names a decision later than the clear and says `succeeded`.
 
 The broker's repeats of either content then change nothing. A third content is a new dispute, with an entry and a clear of its own. Where a clear releases nothing, such as one with no release blob where the hard caps ask for one, the halt's reason says why.
 
-A release from before [#354](https://github.com/l3a0/ithildin-runtime/issues/354) reads the clear and does not count it for a dispute. So after a pin back past it the account halts on the dispute again, and trades again once the pin moves forward.
+A release from before [PR #896](https://github.com/l3a0/ithildin-runtime/pull/896) reads the clear and does not count it for a dispute. So the account stays halted while such a release runs, such as after a pin back to one, whatever `ithildin halt clear` said. Once a later release runs, clear each hold the halted decisions left, as step 5 says.
 
 ### Measure a stress move
 
@@ -1626,7 +1626,7 @@ Run these steps once, after that merge and before shadow's next session.
 2. Run step 3's `init` and `apply` of shadow's [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1), as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says. Expect the plan to change only the monitoring role's policy, by the statement `ReadTheCapsAndReleases` that `infra/modules/bootstrap/roles.tf` adds. Where the bootstrap has not been applied since it moved into that module, the plan also lists the moves `moved.tf` names, which change no resource. A plan that changes anything else stops the step at step 2 of [Check a plan before an apply](#check-a-plan-before-an-apply), with nothing applied. Find which merge the other change comes from.
 3. After shadow's next session, expect no page that a decision is not compared because the replay could not read the caps blob or a release blob.
 
-Paper runs no replay, and its daily report needs the same reads, because the report works out the book, which halts on an `outside_fill` whose owner's record it cannot read. [PR #876](https://github.com/l3a0/ithildin-runtime/pull/876) gives paper the grant. So apply paper's bootstrap once, after that pull request merges and before the first `ithildin fill confirm` on paper, as [Change a role's grant or the bucket's settings on paper](#change-a-roles-grant-or-the-buckets-settings-on-paper) says. Expect the plan to change only monitoring's policy on paper, by that one statement. Until the apply, the report on a day whose journal holds an unmatched entry a `clear` released, or an `outside_fill`, gives no account value, worst loss, fall, position past its window or closed result, and pages for each missing figure. Trading does not change.
+Paper runs no replay, and its daily report needs the same reads, because the report works out the book, which halts on an `outside_fill` whose owner's record it cannot read. [PR #876](https://github.com/l3a0/ithildin-runtime/pull/876) gives paper the grant. So apply paper's bootstrap once, after that pull request merges and before the first `ithildin fill confirm` on paper, as [Change a role's grant or the bucket's settings on paper](#change-a-roles-grant-or-the-buckets-settings-on-paper) says. Expect the plan to change only monitoring's policy on paper, by that one statement. Until the apply, the report on a day whose journal holds an unmatched entry or a fill in dispute a `clear` released, or an `outside_fill`, gives no account value, worst loss, fall, position past its window or closed result, and pages for each missing figure. Trading does not change.
 
 #### Clear a lock a failed apply leaves on shadow
 
@@ -4923,6 +4923,12 @@ A release from before [PR #893](https://github.com/l3a0/ithildin-runtime/pull/89
 1. **`none`, or orders for the day alone:** this warning does not hold the pin.
 2. **An order for the closing auction:** leave the pin where it is until a lookup settles the order or the owner rules that the pin may move. On paper, look the order up on the broker's site.
 3. **`not known`:** the journal could not be read, so the pin waits.
+
+A release from before [PR #896](https://github.com/l3a0/ithildin-runtime/pull/896) halts again on each fill in dispute a `clear` ended. This does not hold the pin, because a halted account sends no order, but it trades nothing until a later release runs. So before a pin back past that merge, or a revert of it, list the disputes with the sync above and this `grep`. Where it prints a file, expect that halt, and end it as [End a fill in dispute](#end-a-fill-in-dispute)'s last paragraph says.
+
+```bash
+grep -rl '"kind":"disputed_fill"' ./journal-<a>/
+```
 
 Before a pin back to a digest whose commit comes before the merge of [PR #845](https://github.com/l3a0/ithildin-runtime/pull/845), or a revert of that pull request, count the entries in each account's journal, with this command after the sync above.
 

@@ -604,8 +604,13 @@ class View:
         """Both contents of a fill in dispute, each with the number of the entry that holds it.
 
         The first is the one the book keeps, whether or not a `clear` ended the dispute.
+        For a fill a person brought in, that is the `unmatched_fill` that keeps it, since
+        the `outside_fill` that moved the book holds no content of its own.
         """
         seq, first = self._shared.fills.found[dispute.fill.fill_id]
+        if (outside := self.outside_fills.get(seq)) is not None:
+            brought = zip(outside.entry.entries, outside.fills, strict=True)
+            seq = next(n for n, fill in brought if fill.fill_id == first.fill_id)
         again = f"entry {dispute.seq} holds {_said(dispute.fill)}"
         return f"entry {seq} holds {_said(first)}, and {again}"
 

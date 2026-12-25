@@ -560,6 +560,20 @@ def _fill_in_dispute(world: World) -> None:
         add(journal, made)
 
 
+def _cleared_dispute(world: World) -> None:
+    # A person ended the dispute, so the release test releases it and the promotion goes on.
+    from ithildinruntime.journal import ClearEntry, Journal
+    from tests.support.journals import BY, add
+
+    _fill_in_dispute(world)
+    _put(world.paper, "accounts/paper1/caps.json", b"{}")
+    journal = Journal(world.paper, "paper1", "f" * 32)
+    (dispute,) = journal.view().disputes
+    blob = json.dumps({"account": "paper1", "firing": str(dispute.seq)}).encode()
+    _put(world.paper, f"accounts/paper1/releases/{sha256_of(blob)}.json", blob)
+    add(journal, ClearEntry(str(dispute.seq), sha256_of(blob), "looked at the statement", BY))
+
+
 def _checks_fail(world: World) -> None:
     world.checks.fails = True
 
@@ -613,6 +627,11 @@ def test_each_refusal_with_no_sample_open_writes_nothing_and_reports_its_reason(
     # Every step but 1 and 3 refuses as it does while a sample is open.
     world.sample = False
     _refuses(world, capsys, breaks, reason, said)
+
+
+def test_a_dispute_a_person_ended_lets_the_promotion_through(world: World) -> None:
+    _cleared_dispute(world)
+    assert world.promote() == 0 and _pin(world) == DIGEST
 
 
 def _refuses(world: World, capsys, breaks, reason: Reason, said: str) -> None:

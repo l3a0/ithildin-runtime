@@ -68,6 +68,7 @@ from ithildinruntime.core import (
     encode,
     encode_output,
     journal_entry_key,
+    kill_switch_key,
     load_sessions,
     lookup_key,
     output_key,
@@ -1238,6 +1239,7 @@ def test_2_a_repeat_whose_content_differs_is_a_dispute_once_and_halts_every_deci
     result = world.attempt(world.stage(brokers=brokers))
     assert result.halt is not None and "the fill sim-f-1 is in dispute" in result.halt.reason
     assert world.kinds()[-3:] == ["disputed_fill", "fill", "read"]
+    assert not any(key.startswith(kill_switch_key(ACCOUNT)) for key in world.store.blobs)
 
 
 @pytest.mark.parametrize("follows", ["first", "second"])

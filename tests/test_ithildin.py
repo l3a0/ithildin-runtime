@@ -71,7 +71,7 @@ from ithildinruntime.journal import (
 )
 from ithildinruntime.runtime import ithildin, promotion
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
-from ithildinruntime.runtime.ithildin.clears import KEEPS_FIRST, Tools
+from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.release_check import GhCli, Refused, Unreachable, check
 from tests.support.journals import (
     AT,
@@ -925,7 +925,11 @@ def test_a_clear_ends_a_fill_in_dispute_and_says_the_book_keeps_the_first_conten
     assert out.splitlines() == [
         f"entry {seq + 1} journals the clear of {seq}, by {WHO}",
         "the release test releases it",
-        KEEPS_FIRST,
+        # Written out, since a person acts on it.
+        "a clear moves no book, which keeps the content first applied. Where the broker's position "
+        "or cash follows the other content, the next recover still halts on the difference, until "
+        "`ithildin override`, which #11 builds, corrects the book. Nothing catches a clear made by "
+        "mistake where the two contents differ only in time or order",
     ]
     assert entries(store)[-1] == ClearEntry(str(seq), None, "looked at the statement", BY)
     _ = Journal(store, NAME).view().book
@@ -934,6 +938,10 @@ def test_a_clear_ends_a_fill_in_dispute_and_says_the_book_keeps_the_first_conten
     code, out, _ = run(store, *command)
     assert code == ithildin.DONE and out.startswith(f"nothing to do: {seq} is released, by entry ")
     assert store.blobs == before
+    # A clear of another halt says nothing of the dispute.
+    code, out, err = run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "ended")
+    assert (code, err) == (ithildin.DONE, "")
+    assert "content" not in out
 
 
 def test_a_clear_of_a_fill_in_dispute_writes_the_owners_blob_where_the_caps_ask_for_it() -> None:

@@ -672,6 +672,8 @@ def _caller(tools: Tools) -> str:
 
 # What a clear of an unmatched order waits for, since recover halts again on one the broker lists.
 ORDER_DONE = ", once the broker no longer lists it as open"
+# What a clear of a fill in dispute waits for, since the book keeps the first content.
+FIRST_HOLDS = ", once the broker's own record of the fill shows the first content"
 
 
 def moves_none(account: str, number: str) -> str:
@@ -686,7 +688,8 @@ def moves_none(account: str, number: str) -> str:
 KEEPS_FIRST = (
     "a clear moves no book, which keeps the content first applied. Where the broker's position or "
     "cash follows the other content, the next recover still halts on the difference, until "
-    "`ithildin override`, which #11 builds, corrects the book"
+    "`ithildin override`, which #11 builds, corrects the book. Nothing catches a clear made by "
+    "mistake where the two contents differ only in time or order"
 )
 
 

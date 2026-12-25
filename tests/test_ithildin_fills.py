@@ -1506,7 +1506,8 @@ def test_it_lists_a_fill_in_dispute_with_its_clear(same: bool) -> None:
     clear = f"ithildin halt clear --account {NAME}"
     listed = [
         f"the fill in dispute at entry {seq}{' of the same trade' if same else ''}, whose two "
-        f"contents `ithildin halt explain --account {NAME} {seq}` shows: "
+        f"contents `ithildin halt explain --account {NAME} {seq}` shows, once the broker's own "
+        "record of the fill shows the first content: "
         f"`{clear} {seq} --reason <why>`",
         f"the halt {differs}: `{clear} {differs} --reason <why>`",
     ]
@@ -1596,13 +1597,17 @@ def test_an_entry_whose_record_is_gone_comes_first_and_no_clear_is_offered() -> 
     body = confirmation((seq,), DRILL, "other", NAME)
     assert store.blobs.pop(release_key(NAME, sha256_of(body)), None) is not None
     store._keys = sorted(store.blobs)
+    # The broker sent the confirmed fill again with other content, which comes second.
+    brought = journal.view().outside_fills[made].fills[0]
+    again = add(journal, disputed(replace(brought, qty=brought.qty * 2)))
     code, out, _ = confirm(store, seq)
-    first, second, third, *_ = steps(out)
+    first, second, third, fourth, *_ = steps(out)
     assert code == ithildin.DONE
-    for step, number in ((first, made), (third, other)):
+    for step, number in ((first, made), (fourth, other)):
         assert step.startswith(f"entry {number}, because the owner's confirmation")
         assert step.endswith("is not stored. No clear ends that")
-    assert differs in second
+    assert second.startswith(f"the fill in dispute at entry {again} of the same trade")
+    assert differs in third
 
 
 def test_a_blob_no_clear_can_name_is_the_owners_to_read() -> None:

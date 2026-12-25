@@ -46,6 +46,7 @@ from ithildinruntime.core import (
     account,
     account_halts_prefix,
     account_lease_key,
+    caps_key,
     clock_key,
     drill_record_key,
     encode,
@@ -67,7 +68,7 @@ from ithildinruntime.core import (
     sha256_of,
     supervisor_start_key,
 )
-from ithildinruntime.journal import Journal, StopFiredEntry, StopStoredEntry
+from ithildinruntime.journal import ClearEntry, Journal, StopFiredEntry, StopStoredEntry
 from ithildinruntime.monitoring import watch
 from ithildinruntime.monitoring.pages import PageClaim, PageSent
 from ithildinruntime.monitoring.ping import PingRecord
@@ -79,6 +80,7 @@ from ithildinruntime.runtime.ithildin.dashboard import Board
 from ithildinruntime.runtime.ithildin.health import account_health, iso
 from ithildinruntime.runtime.ithildin.release_check import Unreachable
 from tests.support.journals import (
+    BY,
     Memory,
     add,
     bring_in,
@@ -89,6 +91,7 @@ from tests.support.journals import (
     planned,
     read,
     route,
+    unmatched_fill,
 )
 from tests.test_ithildin_reads import (
     DECISION,
@@ -104,6 +107,7 @@ from tests.test_ithildin_reads import (
     ReadOnly,
     base,
     hold,
+    no_blob_needed,
     no_caller,
     put,
     record,
@@ -819,9 +823,18 @@ def test_a_fill_in_dispute_is_an_open_halt_of_its_own_kind() -> None:
     for made in (read(), decision(one), *route("PartlyFilled", one)):
         add(journal, made)
     seq = add(journal, disputed(fill("b1-f1", "b1", 3)))
-    (halt,) = shown(store)["halts"]["open"]
-    assert (halt["id"], halt["kind"]) == (str(seq), "fill in dispute")
-    assert halt["command"] == f"ithildin halt explain --account {NAME} {seq}"
+    # An unmatched entry beside it keeps its own kind and reason.
+    other = add(journal, unmatched_fill(fill("x::1", "x-1", 1)))
+    halts = {halt["id"]: halt for halt in shown(store)["halts"]["open"]}
+    assert {n: halt["kind"] for n, halt in halts.items()} == {
+        str(seq): "fill in dispute",
+        str(other): "unmatched entry",
+    }
+    assert halts[str(seq)]["command"] == f"ithildin halt explain --account {NAME} {seq}"
+    assert ["in dispute" in json.dumps(halts[str(n)]) for n in (seq, other)] == [True, False]
+    put(store, caps_key(NAME), no_blob_needed())
+    add(journal, ClearEntry(str(seq), None, "looked at", BY))
+    assert [halt["id"] for halt in shown(store)["halts"]["open"]] == [str(other)]
 
 
 def test_the_lease_shows_its_holder() -> None:

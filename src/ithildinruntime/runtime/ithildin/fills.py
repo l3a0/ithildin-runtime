@@ -74,6 +74,7 @@ from ithildinruntime.journal import (
 )
 
 from .clears import (
+    FIRST_HOLDS,
     ORDER_DONE,
     Say,
     Tools,
@@ -516,9 +517,9 @@ def _holds(tools: Tools, account: Account, view: View, mine: list[OutsideFill]) 
 
     First an entry of `mine` its record does not confirm, then each unmatched
     order or fill in dispute of the same trade, then each hold of a book that
-    differs or of a loss no stage could read, then the rest. Two carry a condition of their own: an
-    order the broker still lists as open would halt recover again, and only the
-    owner judges a loss no stage could read.
+    differs or of a loss no stage could read, then the rest. Three carry a condition of their own:
+    an order the broker still lists as open would halt recover again, a clear of a fill in dispute
+    keeps the first content, and only the owner judges a loss no stage could read.
 
     A fill of the same trade that a clear released holds nothing, yet no book
     has it, so recover can halt on it. It is listed with that trade's others.
@@ -560,7 +561,8 @@ def _holds(tools: Tools, account: Account, view: View, mine: list[OutsideFill]) 
                 (
                     1 if same else 3,
                     f"the fill in dispute at entry {name}{same}, whose two contents "
-                    f"`ithildin halt explain --account {account.name} {name}` shows: "
+                    f"`ithildin halt explain --account {account.name} {name}` shows"
+                    f"{FIRST_HOLDS}: "
                     f"`{clear} {name} --reason <why>`",
                 )
             )

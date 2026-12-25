@@ -55,6 +55,7 @@ from ithildinruntime.journal import (
     RAW_LIMIT,
     AbandonedEntry,
     AckEntry,
+    ClearEntry,
     DisputedFillEntry,
     FillEntry,
     InDoubtEntry,
@@ -80,7 +81,7 @@ from tests.support.broken_paths import (
     UnsentPath,
 )
 from tests.support.fake_broker import FakeBroker, Refused, check, raising, says
-from tests.support.journals import ack, fill, route
+from tests.support.journals import BY, ack, fill, route
 from tests.support.order_world import (
     ACCOUNT,
     AT,
@@ -92,6 +93,7 @@ from tests.support.order_world import (
     WRITER,
     Kill,
     World,
+    caps_blob,
     halted,
     last,
     order,
@@ -2035,6 +2037,31 @@ def test_7_a_book_disputed_while_a_read_waits_stops_the_order(at: int) -> None:
 
     world.store.before = before
     halted(world, "is in dispute")
+
+
+@pytest.mark.parametrize("at", [0, *WAITS[-2:]])
+def test_7_a_dispute_cleared_since_the_decisions_read_stops_the_order(at: int) -> None:
+    """No recover has compared the book with the broker since, whatever the clear says."""
+    world = World(position=Decimal(5))
+    shift = next_create(world, 3) - CREATES[2]
+    caps = caps_blob(world.caps, ACCOUNT, {"release_needs_blob": False})
+    world.store.put(caps_key(ACCOUNT), caps)
+    bad = DisputedFillEntry(replace(fill("old-f1", "old-1", 5, 2, gates.GLD), at=AT), 2)
+
+    def dispute() -> None:
+        world.record(ClearEntry(str(world.record(bad)), None, "looked at", BY))
+
+    def before(number: int, op: str, k: str) -> None:
+        if number == at + shift:
+            dispute()
+            down(number, op, k)
+
+    if at:
+        world.store.before = before
+    else:
+        dispute()
+    halted(world, "is in dispute from entry")
+    assert world.submits == 0
 
 
 def test_7_one_slow_pass_is_made_again_and_the_order_goes() -> None:

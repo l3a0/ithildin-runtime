@@ -55,6 +55,8 @@ from ithildinruntime.execution.order_path import OrderPath
 from ithildinruntime.execution.suite import _Refused
 from ithildinruntime.journal import (
     REASON_LIMIT,
+    ClearEntry,
+    DisputedFillEntry,
     Journal,
     SuiteEndEntry,
     SuiteEntry,
@@ -64,6 +66,7 @@ from ithildinruntime.journal import (
 from ithildinruntime.runtime import suite as command
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
 from ithildinruntime.runtime.suite import CANCEL_AT, SEND_BY, START_AFTER, Suite
+from tests.support.journals import BY, WRITER
 from tests.support.send_world import CHAN, SendWorld
 from tests.support.sim_world import (
     ACCOUNT,
@@ -621,6 +624,60 @@ def test_a_second_sell_of_the_one_share_held_is_refused_and_leaves_the_account_f
     assert "has not ended" in out.getvalue()
     decided(made, after(FULL, 2))
     assert made.view().account_book.positions_by_strategy.get(SUITE, {}) == {}
+
+
+def _dispute(made: SendWorld, cleared: bool) -> int:
+    """The suite's own fill come again for one share more, and a person's clear of it."""
+    journal = Journal(made.store, ACCOUNT, WRITER)
+    view = journal.view()
+    (held,) = view.fills.values()
+    dispute = DisputedFillEntry(replace(held, qty=held.qty + 1), max(view.reads))
+    ack, view = journal.record(view, dispute, made.clock.at)
+    if cleared:
+        journal.record(view, ClearEntry(str(ack.seq), None, "looked at", BY), made.clock.at)
+        _ = journal.view().account_book
+    return ack.seq
+
+
+@pytest.mark.parametrize("cleared", [False, True], ids=["standing", "cleared"])
+def test_a_fill_disputed_after_the_decisions_read_stops_the_runs_order(cleared: bool) -> None:
+    """No recover has compared the book with the broker since, whatever a clear says."""
+    made = world(Faults(cancels={ID: CancelFault.REFUSE}))
+    made.caps_top = {"release_needs_blob": False}
+    assert bought(made) == 1
+    day = after(FULL)
+    decided(made, day)
+    journal = Journal(made.store, ACCOUNT, WRITER)
+    view = journal.view()
+    seq = _dispute(made, cleared)
+    before = len(made.submits())
+    made.clock.at = close_of(day) - timedelta(minutes=20, seconds=4)
+    said = io.StringIO()
+    # Refused before its `suite` entry, so no run is left open for a person to release.
+    kinds = made.kinds()
+    assert suite(made, out=said).order("sell") == 2
+    assert (len(made.submits()), made.kinds()) == (before, kinds)
+    assert "in dispute" in said.getvalue()
+    why = f"entry {seq} says a fill is in dispute, after the decision's read of the broker at entry"
+    assert (f"{why} {max(view.reads)}" in said.getvalue()) is cleared
+
+
+def test_a_dispute_cleared_before_the_decisions_read_stops_no_order() -> None:
+    """The decision's recover compared the book with the broker, so the run's order goes."""
+    made = world(Faults(cancels={ID: CancelFault.REFUSE}))
+    made.caps_top = {"release_needs_blob": False}
+    assert bought(made) == 1
+    day = after(FULL)
+    made.prepare(close_of(day) - timedelta(minutes=20))
+    # A dispute needs the fill journaled, which the day's own recover does.
+    assert made.recover().halt is None
+    _dispute(made, cleared=True)
+    day = after(day)
+    decided(made, day)
+    before = len(made.submits())
+    made.clock.at = close_of(day) - timedelta(minutes=20, seconds=4)
+    suite(made).order("sell")
+    assert len(made.submits()) == before + 1
 
 
 def test_a_second_sell_started_before_the_same_decision_is_refused_as_the_same_run() -> None:

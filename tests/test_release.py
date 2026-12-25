@@ -553,7 +553,14 @@ def test_a_released_disputes_content_is_still_held_and_a_third_content_halts() -
         Repeat.DIFFERS,
     ]
     _ = view.book
-    third = add(journal, disputed(fill("b1-f1", "b1", 1)))
+    # The fold refuses the released content a second time, as another writer could send it.
+    with pytest.raises(Halt) as refused:
+        journal.record(view, disputed(fill("b1-f1", "b1", 3)), AT)
+    assert f"with the content entry {seq} holds" in refused.value.reason
+    ack, view = journal.record(view, disputed(fill("b1-f1", "b1", 1)), AT)
+    third = ack.seq
+    assert [one.seq for one in view.disputes] == [seq, third]
+    assert view.repeats(fill("b1-f1", "b1", 3)) is Repeat.HELD
     view = journal.view()
     assert [one.seq for one in view.standing_disputes] == [third]
     with pytest.raises(Halt) as halted:

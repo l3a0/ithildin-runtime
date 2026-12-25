@@ -3091,6 +3091,11 @@ class OrderPath:
         broker's read the plan was made on. No other entry a person writes moves
         the book, and each of the platform's own fills is of an order the gate
         judged. The next decision plans on the book the entry left.
+
+        And it halts on a fill journaled in dispute after that read, a dispute a
+        `clear` ended included. No comparison with the broker has followed it,
+        so the broker may hold the content the book does not. The next
+        decision's recover makes that comparison.
         """
         at = planned.decided_at
         if later := [other for other in view.decided if other > at]:
@@ -3103,6 +3108,13 @@ class OrderPath:
                 f"entry {moved[0]}, an outside_fill, moved the book after the broker's read at "
                 f"entry {planned.decision.read}, which the decision at "
                 f"{planned.decided_at.isoformat()} was planned on"
+            )
+        if disputed := [one for one in view.disputes if one.seq > planned.decision.read]:
+            raise Halt(
+                f"the fill {disputed[0].fill.fill_id} is in dispute from entry {disputed[0].seq}, "
+                f"after the broker's read at entry {planned.decision.read}, which the decision at "
+                f"{planned.decided_at.isoformat()} was planned on, so only the next decision's "
+                "recover can say whether the broker agrees with the book"
             )
 
     def _inputs(self, planned: _Planned, caps: HardCaps, caps_sha256: str) -> Inputs:

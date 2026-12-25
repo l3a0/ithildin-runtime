@@ -124,7 +124,7 @@ from ithildinruntime.journal import (
 )
 from ithildinruntime.journal.stop import Latched
 
-from .clears import KEEPS_FIRST, ORDER_DONE, _who, confirm_step, moves_none
+from .clears import FIRST_HOLDS, KEEPS_FIRST, ORDER_DONE, _who, confirm_step, moves_none
 from .release_check import Refused, is_run
 
 __all__ = ["halt_explain", "status"]
@@ -1407,6 +1407,10 @@ def _entry(read: _Reader, account: Account, view: View | None, seq: int, now: da
             f"holds the account because {why}"
         )
         return
+    if unmatched is None:
+        when = FIRST_HOLDS
+    else:
+        when = ORDER_DONE if unmatched.kind == "order" else ""
     # A fill for zero shares moves no book, so a clear ends all it holds.
     _released(
         read,
@@ -1414,7 +1418,7 @@ def _entry(read: _Reader, account: Account, view: View | None, seq: int, now: da
         view,
         str(seq),
         fill=unmatched is not None and isinstance(held, Fill) and held.qty != 0,
-        when=ORDER_DONE if unmatched is not None and unmatched.kind == "order" else "",
+        when=when,
     )
 
 
