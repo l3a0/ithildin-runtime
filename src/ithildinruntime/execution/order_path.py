@@ -3494,7 +3494,7 @@ class OrderPath:
                 return AbandonedEntry(name, HELD_BACK), "not sent, held back by the request budget"
             return AbandonedEntry(name, "the adapter says nothing was sent"), "not sent"
         elif ack.outcome == Outcome.MAY_HOLD:
-            reason = "the broker's answer says it may hold the order"
+            reason = "the broker's answer does not rule out that it holds the order"
         elif ack.outcome == Outcome.UNKNOWN:
             reason = UNKNOWN_ANSWER
         else:

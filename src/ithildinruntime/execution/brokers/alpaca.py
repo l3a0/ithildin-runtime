@@ -26,7 +26,7 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
    refusal, a 403 or 422, is `rejected`, except a submit's refusal that names
    the client order id, or whose body cannot be read, which is how a refusal
    of a repeated id reads, and is `may_hold`. So is a submit's 400 of either
-   kind, its 409, and its 200 or 201 whose body cannot be read.
+   kind, its 409, and its success, any 2xx, whose body cannot be read.
    Any other 400, a 401, a 429, a 5xx, a redirect and any other answer are
    `unknown`, except a cancel answered 404, which is `not_found`.
    Only a connect that timed out, a refused connection and a name that does
@@ -646,7 +646,7 @@ class AlpacaBroker:
         now = self._now()
         if reply is None:
             return Ack(Outcome.NOT_SENT, None, None, b"", now)
-        if reply.status in (200, 201):
+        if 200 <= reply.status < 300:
             try:
                 copy = _order(_json(reply.body))
             except Unreadable:
@@ -1194,9 +1194,9 @@ def _time(text: str) -> datetime:
         at = datetime.fromisoformat(
             f"{day}T{hour}:{minute}:{second}.{micro}{'+00:00' if zone == 'Z' else zone}"
         )
-    except ValueError:
+        return at.astimezone(UTC)
+    except (ValueError, OverflowError):
         raise Unreadable() from None
-    return at.astimezone(UTC)
 
 
 def _sign(row: Mapping[str, object]) -> int:
@@ -1211,7 +1211,8 @@ def _sign(row: Mapping[str, object]) -> int:
 def _order(value: object) -> BrokerOrder:
     row = _object(value)
     sign = _sign(row)
-    kind = _READ.get((row.get("type"), row.get("time_in_force")))
+    # As text, since a list or an object there is no key to look up.
+    kind = _READ.get((str(row.get("type")), str(row.get("time_in_force"))))
     client = row.get("client_order_id")
     return BrokerOrder(
         broker_order_id=_text(row, "id"),

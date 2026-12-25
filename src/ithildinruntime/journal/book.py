@@ -1427,7 +1427,8 @@ def _submit_shows(record: InDoubtEntry) -> str | None:
     An entry with bytes holds an answer the broker gave to the submit. Its
     reason says what kept that answer from settling the order, and each reason
     but `UNKNOWN_ANSWER` may mean that the broker has the order. An entry with
-    no bytes, from a submit that raised or a process that died, shows nothing.
+    no bytes shows nothing, as after a submit that raised, a process that died
+    or an answer whose bytes were no bytes.
     An older release wrote `UNKNOWN_ANSWER` for a refusal of a repeated id too,
     so bytes that name the order or its field count under any reason. So does
     an error page that echoes the request, which only keeps an order in doubt.

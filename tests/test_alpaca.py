@@ -484,6 +484,9 @@ def test_a_pair_the_gate_approves_no_order_of_is_not_sent() -> None:
         (Reply(200, b"{}"), Outcome.MAY_HOLD),
         (Reply(200, b""), Outcome.MAY_HOLD),
         (Reply(201, b"not json"), Outcome.MAY_HOLD),
+        (Reply(202, b""), Outcome.MAY_HOLD),
+        (Reply(204, b""), Outcome.MAY_HOLD),
+        (Reply(299, b"<html>"), Outcome.MAY_HOLD),
         (Reply(400, b"<html>"), Outcome.MAY_HOLD),
         (Reply(409, body(an_error(40910000, "duplicate order"))), Outcome.MAY_HOLD),
     ],
@@ -494,6 +497,26 @@ def test_each_answer_to_a_submit_is_one_outcome_after_one_request(reply, outcome
     ack = made.submit(intent())
     assert ack.outcome is outcome and len(script.asked) == 1
     assert ack.raw == reply.body and ack.order is None and ack.broker_order_id is None
+
+
+ODD = (None, [], {}, 5, "", "x", "1e999999999", "9999-12-31T23:59:59-14:00")
+
+
+@pytest.mark.parametrize("field", list(an_order()))
+def test_a_copy_with_an_odd_value_never_raises_out_of_a_submit(field) -> None:
+    """The order path keeps the bytes of an answer, and none of a submit that raised."""
+    for odd in ODD:
+        ack = told(Reply(200, body({**an_order(), field: odd})), intent())
+        assert ack.outcome in (Outcome.ACCEPTED, Outcome.MAY_HOLD), (field, odd)
+
+
+def test_a_row_with_an_odd_type_or_time_leaves_the_other_open_orders_listed() -> None:
+    """The kill switch cancels from this list, so one row must not fail it."""
+    late = {**an_order(2), "submitted_at": "9999-12-31T23:59:59-14:00"}
+    made, _ = broker(Reply(200, body([an_order(1), late, {**an_order(3), "type": []}])))
+    read = made.open_orders()
+    assert [o.broker_order_id for o in read.orders] == [uuid(1), uuid(3)]
+    assert read.orders[1].type is None and not read.whole
 
 
 def told(reply: Reply, sent: OrderIntent) -> Ack:

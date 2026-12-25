@@ -18,6 +18,7 @@ from ithildinruntime.core import (
     AccountRead,
     Ack,
     BlobRef,
+    BrokerOrder,
     BrokerState,
     CodecError,
     FillsRead,
@@ -151,12 +152,43 @@ def alpacas(status: int, raw: bytes) -> Callable[[OrderIntent], Ack]:
     return lambda intent: told(Reply(status, raw), intent)
 
 
-MAY = "the broker's answer says it may hold the order"
+def copied(**changed: object) -> Callable[[OrderIntent], Ack]:
+    """An accepted answer with the broker's copy, whose bytes name no order."""
+
+    def says(intent: OrderIntent) -> Ack:
+        copy = BrokerOrder(
+            "b-1",
+            intent.client_order_id,
+            intent.instrument,
+            intent.qty,
+            D(0),
+            intent.type,
+            intent.time_in_force,
+            BrokerState.WORKING,
+            D1,
+        )
+        broker = changed.get("broker_order_id", "b-1")
+        return Ack(Outcome.ACCEPTED, broker, replace(copy, **changed), b"{}", D1)
+
+    return says
+
+
+MAY = "the broker's answer does not rule out that it holds the order"
 NAMED = "its bytes name the order"
 SUBMITS: dict[str, tuple[Callable[[OrderIntent], Ack], str]] = {
     "a success with no body": (alpacas(200, b""), MAY),
     "a success with a page": (alpacas(200, b"<html>"), MAY),
     "a success cut short": (alpacas(201, b'{"id": "0'), MAY),
+    "a success of another status": (alpacas(202, b""), MAY),
+    "a copy whose quantity differs": (copied(qty=D(11)), "the broker's copy differs in qty"),
+    "a broker's id the journal refuses": (
+        copied(broker_order_id="b 1/"),
+        "the broker's id is one the journal refuses",
+    ),
+    "a copy that says it was rejected": (
+        copied(state=BrokerState.REJECTED),
+        "its answer says it was accepted and its copy that it was rejected",
+    ),
     "a refusal with no body": (alpacas(422, b""), MAY),
     "a refusal of a repeated id": (
         alpacas(422, body(an_error(40010001, "client_order_id must be unique"))),

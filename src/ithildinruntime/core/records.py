@@ -1035,9 +1035,9 @@ class Outcome(StrEnum):
     """What a broker's answer comes to, in one closed set.
 
     `not_sent` is for a proof that nothing left, such as a connection refused
-    before any byte. `may_hold` is for a submit's answer that says, or may say,
+    before any byte. `may_hold` is for a submit's answer that does not rule out
     that the broker holds the order, and gives no copy the adapter can read: a
-    success it cannot read, and a refusal of an id the broker already holds.
+    success or a refusal it cannot read, and a refusal of a repeated id.
     `unknown` is for every other answer an adapter cannot classify. Only a
     lookup answers `not_found`, and only a search for an order answers `several`.
     """

@@ -677,14 +677,15 @@ def _book_lines(prefix: str, orders: list) -> list[str]:
 def test_status_lists_each_order_in_doubt_and_how_long_it_stands() -> None:
     """A person reads it before a pin back to a release that could give the order up."""
     store, journal = base()
-    day, working = planned(1, 4), planned(3, 5)
+    day, working, cancelling = planned(1, 4), planned(3, 5), planned(4, 6)
     close = replace(planned(2, 4), type=OrderType.MARKET_ON_CLOSE, time_in_force=TimeInForce.CLS)
     for made in (
         read(),
-        decision(day, close, working),
+        decision(day, close, working, cancelling),
         *route("InDoubt", day),
         *route("Sending", close),
         *route("Acknowledged", working, broker="bk-1"),
+        *route("CancelSent", cancelling, broker="bk-2"),
     ):
         add(journal, made)
     code, out, _ = run(store, "status")

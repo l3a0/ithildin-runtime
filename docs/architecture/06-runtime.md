@@ -1856,7 +1856,7 @@ A lookup that finds nothing, or a whole order list that does not show the order,
 
 A read can show the order and settle nothing. The lookup by the broker's id can fail after the list showed the row. The kill switch's pass can list the row and stop before it cancels it. A second capture can halt because the account moved. None of these leaves an entry that names the order. Each leaves its file, and the journal names the file.
 
-The broker's answer to the submit itself can show it too. The journal keeps that answer's bytes in the order's `in_doubt` entry, beside the reason the answer settled nothing. Any answer may mean the broker has the order, such as a success nobody can read, a refusal of a repeated id or a copy whose quantity differs. The one exception is an answer the adapter calls `unknown`, such as a rate limit or a gateway's error page, which says nothing of the order. One longer than the entry keeps counts all the same, since its end is gone.
+The broker's answer to the submit itself can show it too. The journal keeps that answer's bytes in the order's `in_doubt` entry, beside the reason the answer settled nothing. Any answer may mean the broker has the order, such as a success nobody can read, a refusal of a repeated id or a copy whose quantity differs. The one exception is an answer the adapter calls `unknown`, such as a rate limit or a 5xx error page, which says nothing of the order. One longer than the entry keeps counts all the same, since its end is gone.
 
 So before execution gives an order up, it takes these steps.
 
@@ -1876,7 +1876,7 @@ So before execution gives an order up, it takes these steps.
 | Its bytes are the ones the journal names, and they hold no read of the broker, or a page that is not UTF-8 | The same, except that no copy of the file ends the halt, so the owner rules on the order |
 | The store does not answer | The order stays `InDoubt`, and the outage pages |
 
-A later lookup that finds the order still journals its `ack`, so an order kept in doubt this way can still settle. Until then the account stays halted and the owner rules on it. An answer to the submit can keep an order in doubt that the broker never had, such as a refusal nobody can read, or a plain refusal that came after another instance had already journaled the order in doubt. It does so because a wrong halt costs a look at the broker's site and a wrong `Lost` can double a position.
+A later lookup that finds the order still journals its `ack`, so an order kept in doubt this way can still settle. Until then the account stays halted and the owner rules on it. An answer to the submit can keep an order in doubt that the broker never had, such as a refusal nobody can read, or a plain refusal that came after another instance had already journaled the order in doubt. Such an order keeps the account halted until the owner can settle it, and [#605](https://github.com/l3a0/ithildin-runtime/issues/605) holds the command for that. The price is worth paying because a wrong `Lost` can double a position.
 
 The fold refuses a `lost` on the first step's evidence alone. It reads no file, and a journal that already holds a `lost` against the submit's answer still replays.
 
@@ -1884,12 +1884,12 @@ Two reads that nothing judged are named only for this check, under the stage nam
 
 The check sees only what is stored and named, so what the broker said counts for nothing in seven cases.
 
-1. The process stopped after it stored the file and before it journaled the `read`, or the journal did not take the entry. A later attempt on the same release reads that file as its first capture and names it. One on another release halts on it unnamed.
+1. The file was stored and no entry names it. The process stopped before it journaled the `read`, the journal did not take the entry, or the stage halted first, as when the alarm for a second capture cannot be sent. [#894](https://github.com/l3a0/ithildin-runtime/issues/894) holds this case.
 2. The store did not take the file.
 3. The read raised, so it gave nothing to store. Alpaca's adapter raises on a list, other than the list of open orders, that holds any row it cannot read. A stage that reads the whole account makes five calls and stores them as one file, so one call that raises loses the others' answers too.
 4. The sync thread stopped the pass before it stored the read. It stores one only where it would journal something.
 5. A run of the contract suite read the list only to time or count it.
-6. The answer to the submit never reached the journal. The process stopped before its `in_doubt` entry, or the answer did not come whole, because the connection broke, the call's deadline passed or the answer passed 4 MiB. The adapter raises then, and the entry holds no bytes.
+6. The answer to the submit never reached the journal. The process stopped before its `in_doubt` entry, or the answer did not come whole, because the connection broke, the call's deadline passed or the answer passed 4 MiB. The adapter raises then, and the entry holds no bytes. [#894](https://github.com/l3a0/ithildin-runtime/issues/894) holds this case too.
 7. The read holds a fill that names only the broker's own id for the order, as Alpaca's fills do. The next recover halts on such a fill as unmatched, whether the order was given up or not.
 
 An order in doubt across a release that changes the shape of a stored read stays in doubt unless `execution/shown.py` still reads the old shape, so such a release keeps the old one there.
