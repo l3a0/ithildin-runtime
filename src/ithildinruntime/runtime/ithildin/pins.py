@@ -160,7 +160,10 @@ def pin_unblock(tools: Tools, environment: str, digest: str, say: Say) -> None:
         ) from None
     except StoreError as error:
         raise _said(error, f"the block at {key} may not have been lifted", _OWNERS) from None
-    say(f"lifted the block on {digest} on {environment}, {standing}. The pin did not move")
+    say(
+        f"lifted the block on {digest} on {environment}, {standing}. This command moves no pin, so "
+        "read what the pin names now"
+    )
 
 
 def _readable(tools: Tools, environment: str, digest: str, commit: str, say: Say) -> None:

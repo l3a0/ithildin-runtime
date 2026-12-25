@@ -349,7 +349,11 @@ def test_an_entry_and_its_checkpoint_stored_during_the_read_are_no_lost_entry() 
 
 
 def test_a_digest_whose_attestation_does_not_verify_is_refused() -> None:
-    refused(stocked(), f"did not pass for {NEW} at commit {COMMIT}", hub=Hub(attests=False))
+    refused(
+        stocked(),
+        f"gh attestation verify did not pass for {NEW} at commit {COMMIT}",
+        hub=Hub(attests=False),
+    )
 
 
 def test_a_digest_before_option_2_is_refused_whatever_the_journal_holds() -> None:
@@ -417,6 +421,8 @@ def test_a_journal_that_lost_its_newest_entry_is_refused(monkeypatch) -> None:
     put(store, checkpoint_key("shadow1", 1), b"{}")
     assert move(store)[0] == ithildin.DONE
     store = stocked()
+    # The newest checkpoint decides, since the older one's entry is still there.
+    put(store, checkpoint_key("shadow1", 1), b"{}")
     put(store, checkpoint_key("shadow1", 2), b"{}")
     refused(store, "ends at entry 1, and a checkpoint holds entry 2")
 
@@ -686,6 +692,7 @@ def test_a_block_the_store_refuses_ends_the_move_before_the_pin() -> None:
     code, _, err = move(store)
     assert code == ithildin.REFUSED and pinned(store) == OLD and BLOCK not in store.blobs
     assert "no block was written: the store refused this login" in err
+    assert "Of the roles a person holds" in err
 
 
 @pytest.mark.parametrize(
@@ -697,6 +704,7 @@ def test_a_record_that_is_not_confirmed_moves_nothing(answer: str, code: int) ->
     before = dict(store.blobs)
     given, _, err = move(store)
     assert given == code and "nothing moved, and the record of this try at" in err
+    assert ("Of the roles a person holds" in err) is answer.startswith("403")
     assert store.blobs == before
     assert move(store, now=LATER)[0] == ithildin.DONE
 
@@ -777,6 +785,7 @@ def test_a_pin_that_cannot_be_read_back_is_said_to_have_moved(after: str, cause:
     store = stocked(Unread())
     code, _, err = move(store)
     assert code == ithildin.UNREACHABLE and BLOCK in store.blobs
+    assert after != "slow" or pinned(store) == NEW
     said = f"the pin moved to {NEW} and this move left {OLD} blocked, but reading the pin back"
     assert said in err and cause in err.split("back failed: ")[1]
 
@@ -807,10 +816,11 @@ def test_an_unblock_lifts_the_block_and_says_who_set_it() -> None:
     code, out, err = lift(store)
     assert (code, err) == (ithildin.DONE, "") and BLOCK not in store.blobs
     assert f"lifted the block on {OLD} on shadow, set by {WHO} at {AT}, because it halts" in out
+    assert "This command moves no pin, so read what the pin names now" in out
     assert pinned(store) == NEW and CHANGE in store.blobs
 
 
-@pytest.mark.parametrize("record", [b"no json", b"[]", b"{}"])
+@pytest.mark.parametrize("record", [b"no json", b"[]", b"{}", b'{"by": "x", "why": "y"}'])
 def test_an_unblock_lifts_a_record_it_cannot_read(record: bytes) -> None:
     store = stocked()
     put(store, BLOCK, record)
