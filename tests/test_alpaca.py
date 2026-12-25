@@ -541,6 +541,21 @@ def test_whatever_reading_a_submits_answer_raises_its_bytes_are_kept(status, mon
     assert (ack.outcome, ack.raw) == (Outcome.MAY_HOLD, b"{}")
 
 
+@pytest.mark.parametrize("status", [400, 403, 422])
+@pytest.mark.parametrize(
+    "said",
+    [
+        {"message": f"order {intent().client_order_id} already exists"},
+        {"message": "duplicate", "code": intent().client_order_id},
+        {"message": "duplicate", "code": "client_order_id"},
+    ],
+    ids=["its value in the message", "its value beside it", "its field's name beside it"],
+)
+def test_a_refusal_that_names_the_orders_id_anywhere_leaves_it_in_doubt(status, said) -> None:
+    ack = told(Reply(status, body(said)), intent())
+    assert ack.outcome is Outcome.MAY_HOLD
+
+
 def test_a_copy_beside_any_success_is_accepted() -> None:
     ack = told(Reply(202, body(an_order())), intent())
     assert ack.outcome is Outcome.ACCEPTED and ack.order is not None

@@ -647,19 +647,19 @@ class AlpacaBroker:
         if reply is None:
             return Ack(Outcome.NOT_SENT, None, None, b"", now)
         try:
-            return self._told(reply, now)
+            return self._told(reply, intent.client_order_id, now)
         except Exception:
             # The answer came, so whatever reading it raises, its bytes are kept and it is in doubt.
             return replace(
                 self._unreadable("send_order", reply.body, now), outcome=Outcome.MAY_HOLD
             )
 
-    def _told(self, reply: Reply, now: datetime) -> Ack:
+    def _told(self, reply: Reply, sent: str, now: datetime) -> Ack:
         """What a submit's answer comes to, which raises on a success nobody can read."""
         if 200 <= reply.status < 300:
             copy = _order(_json(reply.body))
             return Ack(Outcome.ACCEPTED, copy.broker_order_id, copy, reply.body, now)
-        names = reply.status in _REFUSALS | {400} and _names_the_id(reply.body)
+        names = reply.status in _REFUSALS | {400} and _names_the_id(reply.body, sent)
         if names or reply.status == 409:
             return Ack(Outcome.MAY_HOLD, None, None, reply.body, now)
         if reply.status in _REFUSALS:
@@ -1104,8 +1104,10 @@ def _refusal(status: int) -> type[Exception]:
     return Refused
 
 
-def _names_the_id(body: bytes) -> bool:
-    """Whether a refusal names the client order id, as one of a repeated id does.
+def _names_the_id(body: bytes, sent: str) -> bool:
+    """Whether a refusal names the client order id, by its field or as `sent`, its own value.
+
+    A refusal of a repeated id would name it.
 
     A body that cannot be read is treated as naming it, so a refusal the
     adapter cannot read is never taken as one that left nothing at Alpaca.
@@ -1115,8 +1117,9 @@ def _names_the_id(body: bytes) -> bool:
         said = _object(_json(body))
     except Unreadable:
         return True
-    message = said.get("message")
-    return not isinstance(message, str) or "client_order_id" in message.lower()
+    text = str(said).lower()
+    named = "client_order_id" in text or sent.lower() in text
+    return named or not isinstance(said.get("message"), str)
 
 
 def _after(since: datetime) -> str:

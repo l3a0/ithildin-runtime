@@ -77,7 +77,8 @@ UNJUDGED = (
     "could not be judged: {}. It may show the order, so the order stays in doubt and the account "
     "stays halted until "
 )
-PUT_BACK = "the file is put back or the owner rules on it"
+PUT_BACK = "the file is put back"
+RULED = "the owner rules on it"
 
 
 def omitting(world: RecoverWorld, found: FoundOrder = NOTHING):
@@ -608,14 +609,20 @@ def test_an_order_no_stored_read_shows_is_still_given_up() -> None:
 
 
 @pytest.mark.parametrize(
-    ("harm", "said"),
+    ("harm", "said", "until"),
     [
-        (lambda blobs, key: blobs.drop(key), "the store holds nothing there"),
-        (lambda blobs, key: blobs.put(key, b"{}"), "its bytes are not the ones the journal names"),
+        (lambda blobs, key: blobs.drop(key), "the store holds nothing there", PUT_BACK),
+        (
+            lambda blobs, key: blobs.put(key, b"{}"),
+            "its bytes are not the ones the journal names",
+            RULED,
+        ),
     ],
     ids=["missing", "altered"],
 )
-def test_a_stored_read_that_cannot_be_read_back_gives_nothing_up(harm, said: str) -> None:
+def test_a_stored_read_that_cannot_be_read_back_gives_nothing_up(
+    harm, said: str, until: str
+) -> None:
     world, name = in_doubt(OrderFault.LOSE_REQUEST)
     ref = _read_before(world, name)
     held = world.store.blobs[ref.key]
@@ -624,7 +631,7 @@ def test_a_stored_read_that_cannot_be_read_back_gives_nothing_up(harm, said: str
     assert states(world, name) == [OrderState.IN_DOUBT]
     assert (
         result.halt is not None
-        and f"{ref.key} {UNJUDGED.format(said)}{PUT_BACK}" in result.halt.reason
+        and f"{ref.key} {UNJUDGED.format(said)}{until}" in result.halt.reason
     )
     # No later lookup heals it, so the send stage must not try again on it.
     with pytest.raises(Unjudged) as raised:
@@ -644,7 +651,7 @@ def test_a_stored_read_of_no_known_shape_gives_nothing_up() -> None:
     assert states(world, name) == [OrderState.IN_DOUBT]
     assert result.halt is not None
     said = UNJUDGED.format("it holds no read of the broker")
-    assert f"{said}the owner rules on it" in result.halt.reason
+    assert f"{said}{RULED}" in result.halt.reason
 
 
 def test_a_page_that_is_not_utf_8_is_not_judged() -> None:

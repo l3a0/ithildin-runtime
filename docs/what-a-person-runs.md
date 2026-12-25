@@ -701,12 +701,12 @@ Where the owner cannot judge the loss, or judges it may have been past the stop,
 
 #### Put a stored read of the broker back
 
-Before execution gives up an order in doubt, it reads back each stored read of the broker since the order was sent. A file that is missing or altered may be the one that showed the order, so the order stays in doubt and the account stays halted at least until the file is back. The page names the first such file by its key. No clear ends the doubt, because the next lookup reads the file again.
+Before execution gives up an order in doubt, it reads back each stored read of the broker since the order was sent. A file that is missing may be the one that showed the order, so the order stays in doubt and the account stays halted at least until the file is back. The halt names the first such file by its key and says the store holds nothing there. These steps are for that halt alone. A halt that names any other fault of a file, such as altered bytes, lasts until the owner rules on the order. No clear ends the doubt, because the next lookup reads the file again.
 
 The bucket refuses to write over a key under `runs/`, and it keeps every version. So the owner takes the version the journal names and creates the key again from it. No run of these steps is recorded yet.
 
 1. Sign in with the owner's keys for the account's environment, as [Reach the shadow account](#reach-the-shadow-account) or [Reach the paper account](#reach-the-paper-account) says.
-2. Find the SHA-256 the journal names for the file. The first command copies the journal to a folder outside the repository, and the second prints the entry that holds the key, with the file's `sha256` beside it. A page names one file at a time, and the next look can be a session away, so check each other file that a `read` or `takeover` entry names since the order was sent in the same way.
+2. Find the SHA-256 the journal names for the file. The first command copies the journal to a folder outside the repository, and the second prints the entry that holds the key, with the file's `sha256` beside it.
 
    ```bash
    aws s3 sync s3://ithildin-runtime-<e>/journal/<a>/ <folder>/journal-<a>/ --exclude 'checkpoints/*'
@@ -716,7 +716,7 @@ The bucket refuses to write over a key under `runs/`, and it keeps every version
    grep -rhF '"key":"<key>"' <folder>/journal-<a>/
    ```
 
-3. List the key's versions, and download each one until `shasum -a 256` prints the SHA-256 the journal names. Where no version has it, stop here. The owner then rules on the order.
+3. List the key's versions, and download each one until `shasum -a 256` prints the SHA-256 the journal names. Where no version has it, go on to step 5, and the owner rules on the order.
 
    ```bash
    aws s3api list-object-versions --bucket ithildin-runtime-<e> --prefix <key> --query '[Versions[].[VersionId,LastModified,IsLatest],DeleteMarkers[].[VersionId,LastModified,IsLatest]]'
@@ -730,19 +730,20 @@ The bucket refuses to write over a key under `runs/`, and it keeps every version
    shasum -a 256 <folder>/read.json
    ```
 
-4. Where `IsLatest` marks a version rather than a delete marker, the file is altered, not missing. Stop here too, and never delete it, because [Recover from a compromised build](#recover-from-a-compromised-build) forbids a delete under a run whose session had started. The owner rules on the order.
-5. Create the key from the downloaded version. The bucket refuses the write without `--if-none-match`.
+4. Create the key from the downloaded version. The bucket refuses the write without `--if-none-match`.
 
    ```bash
    aws s3api put-object --bucket ithildin-runtime-<e> --key <key> --body <folder>/read.json --checksum-algorithm SHA256 --if-none-match '*'
    ```
 
-6. End the keys, as the section step 1 names says, and file an issue on what removed or altered the file, because no process of the platform does either.
-7. Read `ithildin status --account <a>` after the next session's start, which reads the file again. Each halted run left a hold on each strategy, so clear those with [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why). Where its `orders in doubt:` line still names the order and no page names a file, the owner rules on the order. Execution says why in the VM's journal that day.
+5. End the keys, as the section step 1 names says, and file an issue on what removed the file, because no process of the platform does.
+6. After the next session's start, which reads the file again, read `ithildin status --account <a>`. Where its `orders in doubt:` line still names the order, look for the start's halt. One that names another missing file asks for these steps again. With no such halt, the owner rules on the order, and the VM's journal for that day says why it is still in doubt.
 
    ```bash
    sudo journalctl -u 'ithildin-execution@*' --since "<YYYY-MM-DD>" --output short-iso | grep 'left it unsettled'
    ```
+
+7. Once the line no longer names the order, clear the hold each halted run left on each strategy, with [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why). A clear made before then is refused.
 
 #### What to do away from a computer
 

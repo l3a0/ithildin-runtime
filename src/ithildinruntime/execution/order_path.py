@@ -1666,11 +1666,11 @@ class OrderPath:
                 f"{listed.key}, and the stored read {ref.key}"
             )
             tries = shared.patience.tries(self._report)
-            until = "the file is put back or the owner rules on it"
+            until = "the owner rules on it"
             try:
                 data = tries(lambda key=ref.key: shared.store.get(key))
             except BlobMissing:
-                why = "the store holds nothing there"
+                why, until = "the store holds nothing there", "the file is put back"
             except StoreError as error:
                 raise self._outage(
                     f"{what} could not be read back: {code_of(error)}. The order stays in doubt"
@@ -1681,8 +1681,7 @@ class OrderPath:
                     try:
                         shown = shows(data, name)
                     except CodecError as error:
-                        # The very bytes the journal names, so no copy of the file changes this.
-                        why, until = str(error), "the owner rules on it"
+                        why = str(error)
                     else:
                         if not shown:
                             passed.add(ref)

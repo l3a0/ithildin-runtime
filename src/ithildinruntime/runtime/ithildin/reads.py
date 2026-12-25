@@ -42,7 +42,7 @@ on the owner's laptop through the owner's own AWS session, so the book never
 leaves the account's store but to that person. It lists each open position by
 strategy and instrument with its quantity, then each working order, each order
 with a cancel sent and not settled, each cancel by the broker's id not settled,
-and each order in doubt, with its client and broker order ids.
+and each order in doubt, with its client order id.
 """
 
 from __future__ import annotations
