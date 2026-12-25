@@ -1253,8 +1253,8 @@ def test_6_each_read_that_can_show_an_order_in_doubt_is_copied(
     made.replayer(inputs, lambda: None, doubted)
     store._path(key).unlink()
     made.replayer(inputs, lambda: None, doubted)
-    assert f"{key} could not be read back: its bytes are not the ones" in halts[0]
-    assert f"{key} could not be read back: the store holds nothing there" in halts[1]
+    assert f"{key} could not be judged: its bytes are not the ones" in halts[0]
+    assert f"{key} could not be judged: the store holds nothing there" in halts[1]
 
 
 def test_6_a_decision_after_shadows_first_send_takes_the_free_lease_and_sends(
@@ -1290,6 +1290,17 @@ def test_6_a_release_blob_that_cannot_be_read_is_not_compared(made: Replaying) -
     one = only(made.compare(at, Changed(_replayer(made, source=unreadable), _with_clear)))
     assert one.end is Compared.UNCOMPARED, one.why
     assert one.why == f"{release_key(ACCOUNT, sha)} could not be read: StoreUnavailable"
+
+
+def test_6_a_doubted_file_the_store_does_not_answer_for_is_not_compared(made: Replaying) -> None:
+    """Left out, it would read as a missing file, and the replay's recover would halt on it."""
+    at = made.decide(0)
+    ref = BlobRef("runs/shadow/elsewhere/lookup-1.json", "0" * 64)
+    unreadable = _Unreadable(made.made.store, ref.key)
+    doubted = Changed(_replayer(made, source=unreadable), lambda i: replace(i, doubted=(ref,)))
+    one = only(made.compare(at, doubted))
+    assert one.end is Compared.UNCOMPARED, one.why
+    assert one.why == f"{ref.key} could not be read: StoreUnavailable"
 
 
 def test_6_a_release_blob_whose_bytes_are_not_its_keys_is_not_compared(made: Replaying) -> None:

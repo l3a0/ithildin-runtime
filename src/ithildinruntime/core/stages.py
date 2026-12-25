@@ -349,15 +349,21 @@ class StageDecision:
             self._note(ref)
 
     def capture[T](
-        self, name: str, kind: type[T], entry: T, explain: Callable[[T, T], str]
+        self,
+        name: str,
+        kind: type[T],
+        entry: T,
+        explain: Callable[[T, T], str],
+        later: Callable[[BlobRef], None] = lambda ref: None,
     ) -> Own[T]:
         """Store one capture before anything in it is judged, and give the one that counts.
 
         The first capture of a decision counts. A later one that differs is
         stored at its attempt number, with an alarm that ends with what
         `explain` says of the first and it. A first capture this stage cannot
-        read back, or that another release or configuration wrote, halts. The
-        capture that counts is named in every header from here on, and the
+        read back, or that another release or configuration wrote, halts, and
+        `later` is given the later one's ref before it can. The capture that
+        counts is named in every header from here on, and the
         result lists it first, a halt's too.
         """
         run = self._run
@@ -384,6 +390,7 @@ class StageDecision:
         self._note(stored.counts)
         if stored.ref == stored.counts:
             return Own(stored.counts, self._header(), entry)
+        later(stored.ref)
         return replace(self._read_back(stored.counts, kind), later=stored.ref)
 
     def fresh[T](

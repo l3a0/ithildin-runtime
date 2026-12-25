@@ -205,6 +205,7 @@ from ithildinruntime.journal import (
     ENDED,
     NOT_SENT,
     RAW_LIMIT,
+    UNKNOWN_ANSWER,
     AbandonedEntry,
     AckEntry,
     CancelAnswerEntry,
@@ -1665,31 +1666,34 @@ class OrderPath:
                 f"{listed.key}, and the stored read {ref.key}"
             )
             tries = shared.patience.tries(self._report)
+            until = "the file is put back or the owner rules on it"
             try:
                 data = tries(lambda key=ref.key: shared.store.get(key))
-                if sha256_of(data) != ref.sha256:
-                    raise CodecError("its bytes are not the ones the journal names")
-                shown = shows(data, name)
             except BlobMissing:
                 why = "the store holds nothing there"
             except StoreError as error:
                 raise self._outage(
                     f"{what} could not be read back: {code_of(error)}. The order stays in doubt"
                 ) from None
-            except CodecError as error:
-                why = str(error)
             else:
-                if shown:
-                    raise StillInDoubt(
-                        f"{what} shows it, so the broker had it and it stays in doubt. While the "
-                        "list omits it, the account stays halted and the owner rules on it"
-                    )
-                passed.add(ref)
-                continue
+                why = "its bytes are not the ones the journal names"
+                if sha256_of(data) == ref.sha256:
+                    try:
+                        shown = shows(data, name)
+                    except CodecError as error:
+                        # The very bytes the journal names, so no copy of the file changes this.
+                        why, until = str(error), "the owner rules on it"
+                    else:
+                        if not shown:
+                            passed.add(ref)
+                            continue
+                        raise StillInDoubt(
+                            f"{what} shows it, so the broker had it and it stays in doubt. While "
+                            "the list omits it, the account stays halted and the owner rules on it"
+                        )
             raise Unjudged(
-                f"{what} could not be read back: {why}. It may show the order, so the order stays "
-                "in doubt and the account stays halted, until the file's stored version is copied "
-                "back or the owner rules on it"
+                f"{what} could not be judged: {why}. It may show the order, so the order stays in "
+                f"doubt and the account stays halted until {until}"
             )
 
     def _journaled(self, name: str, made: Callable[[View], Record | None]) -> OrderState:
@@ -3489,6 +3493,10 @@ class OrderPath:
             if held_back() is not None:
                 return AbandonedEntry(name, HELD_BACK), "not sent, held back by the request budget"
             return AbandonedEntry(name, "the adapter says nothing was sent"), "not sent"
+        elif ack.outcome == Outcome.MAY_HOLD:
+            reason = "the broker's answer says it may hold the order"
+        elif ack.outcome == Outcome.UNKNOWN:
+            reason = UNKNOWN_ANSWER
         else:
             reason = f"the broker's answer is {Outcome(ack.outcome).value}"
         return self._doubt(answer, reason), sent

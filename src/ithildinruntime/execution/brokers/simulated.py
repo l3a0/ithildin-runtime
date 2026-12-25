@@ -606,7 +606,7 @@ class SimulatedBroker:
         entering = {o.client_order_id for o in (*events.placed, *events.delayed)}
         if name in self._log.names or name in entering:
             why = f"the account already holds an order under the id {name}"
-            return events, Ack(Outcome.UNKNOWN, None, None, _reason(why), now)
+            return events, Ack(Outcome.MAY_HOLD, None, None, _reason(why), now)
         market = intent.type is OrderType.MARKET
         if isinstance(fault, Late):
             order = self._order_of(intent, now, not market and self._had_close(intent.instrument))

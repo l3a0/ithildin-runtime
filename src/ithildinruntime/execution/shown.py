@@ -8,9 +8,10 @@ of them. docs/architecture/06-runtime.md's `#### An order the broker once showed
 is never given up` carries the reasoning, and the reads that leave no file.
 
 A file shows the order where the broker's answer holds the order's client order
-id anywhere, its rows, its fills and its pages alike. So a row an adapter could
-not read, and left out of a read it still gave, counts through its page. A lookup of
-the order itself also shows it where the list found any row for it, or where it
+id anywhere, its rows and its pages alike. So a row an adapter could not read,
+and left out of a read it still gave, counts through its page. A fill counts
+only where it carries that id, which Alpaca's fills do not. A lookup of the
+order itself also shows it where the list found any row for it, or where it
 holds an answer by the broker's id, which settle asks for only on a row. Such a
 row may name no order at all.
 """

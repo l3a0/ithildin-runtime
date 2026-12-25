@@ -193,6 +193,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
    - who holds the account's lease, and when it expires
    - every open halt, with its reason, its age, why it still holds, and the `ithildin halt explain` that shows it
    - each `clear` that released nothing, and why, such as a release blob that names another firing
+   - every order in doubt, meaning one the broker may hold with no answer the journal has settled, with its strategy, its id, the broker's id where the journal has one, and whether it stands for the day or for the closing auction
    - the pin, and for each run from yesterday on in UTC whether it is open, stopped or halted, the digest its supervisor's starts used, and the latest result of each stage, monitoring's included, with the time the store stored it in UTC
    - the account's newest `clear` or `stop_cleared`, with the time the store stored its entry, and for each stage its first result stored in a later second, or that none was, each later one that halted, apart from a run's latest, which its run's line names, and each stored in the entry's own second, which S3 cannot place before or after it, since it gives a stored time to the second. Each such line but one for a run's latest gives the result's stored time, whether it halted and the `ithildin halt explain` that shows it. A line for a result stored in the entry's own second says so in place of its stored time, and gives whether it halted even for a run's latest. A result whose stored time cannot be read is counted neither before nor after the entry, and gets a line saying so, with whether it halted and the `ithildin halt explain` that shows it unless it is a run's latest. Its stage then names no first result, and each halt placed after the entry is still named. A result after the entry whose content cannot be read gets a line saying so. An account with neither entry says so, and so does one whose newest such entry was stored before the runs `status` reads. A stage that stored no result in those runs gets no line
    - the supervisor's last heartbeat
@@ -697,6 +698,52 @@ A hold under the cause `loss_unread` means the send stage could not compare the 
 3. Once the owner judges the day's loss inside its stop, clear each `loss_unread` firing the list names with `ithildin halt clear --account <a> <haltid> --reason <why>`. A firing of another cause on the same decision, such as `book_differs`, is cleared after the check its own row in [Halts and drills](halts-and-drills.md) gives. Where the caps set `release_needs_blob`, only the owner can clear.
 
 Where the owner cannot judge the loss, or judges it may have been past the stop, the hold stays. It refuses every new order until it is cleared.
+
+#### Put a stored read of the broker back
+
+Before execution gives up an order in doubt, it reads back each stored read of the broker since the order was sent. A file that is missing or altered may be the one that showed the order, so the account stays halted until the file is back. The halt names the file's key. No clear ends it, because the next lookup reads the file again.
+
+The bucket refuses to write over a key under `runs/`, and it keeps every version. So the owner takes the version the journal names and creates the key again from it. No run of these steps is recorded yet.
+
+1. Sign in with the owner's keys for the account's environment, as [Reach the shadow account](#reach-the-shadow-account) or [Reach the paper account](#reach-the-paper-account) says.
+2. Find the SHA-256 the journal names for the file. The first command copies the journal to a folder outside the repository, and the second prints the entry that holds the key, with the file's `sha256` beside it.
+
+   ```bash
+   aws s3 sync s3://ithildin-runtime-<e>/journal/<a>/ <folder>/journal-<a>/ --exclude 'checkpoints/*'
+   ```
+
+   ```bash
+   grep -rhF '"key":"<key>"' <folder>/journal-<a>/
+   ```
+
+3. List the key's versions, and download each one until `shasum -a 256` prints the SHA-256 the journal names. Where no version has it, stop here. The owner then rules on the order.
+
+   ```bash
+   aws s3api list-object-versions --bucket ithildin-runtime-<e> --prefix <key> --query '[Versions[].[VersionId,LastModified,IsLatest],DeleteMarkers[].[VersionId,LastModified,IsLatest]]'
+   ```
+
+   ```bash
+   aws s3api get-object --bucket ithildin-runtime-<e> --key <key> --version-id <version> <folder>/read.json
+   ```
+
+   ```bash
+   shasum -a 256 <folder>/read.json
+   ```
+
+4. Where the file is altered rather than missing, hide the altered version with a plain delete. Never pass `--version-id`, which the bucket refuses to everyone.
+
+   ```bash
+   aws s3api delete-object --bucket ithildin-runtime-<e> --key <key>
+   ```
+
+5. Create the key from the downloaded version. The bucket refuses the write without `--if-none-match`.
+
+   ```bash
+   aws s3api put-object --bucket ithildin-runtime-<e> --key <key> --body <folder>/read.json --checksum-algorithm SHA256 --if-none-match '*'
+   ```
+
+6. Read the next decision's recover with `ithildin status --account <a>`. Its lookup reads the file again, and either settles the order or halts for a reason that names no missing or altered file.
+7. End the keys, as the section step 1 names says, and delete the folder. File an issue on what removed or altered the file, because no process of the platform does either.
 
 #### What to do away from a computer
 
@@ -4857,7 +4904,11 @@ grep -rl '"kind":"lost"' ./journal-<a>/
 
 Going forward again past that merge can halt an account. An older release can give up an order as `lost` although an earlier `row_cancel` or `unmatched_order` entry shows the broker had it, and it can then trade on as if the order was never sent. Every release that holds [PR #881](https://github.com/l3a0/ithildin-runtime/pull/881) halts on such a `lost`, for a reason that holds the words `so the broker had it`. Its kill switch cancels nothing while the journal does not replay. Where that halt comes, change no pin, on paper cancel each working order on the broker's own site, and tell the owner.
 
-A release from before [PR #893](https://github.com/l3a0/ithildin-runtime/pull/893) can give up an order the broker showed, and no later release says so. It checks neither the stored reads of the broker nor the broker's answer to the submit, and a `lost` it writes against either replays with no halt and no page. So before a pin back past that merge, or a revert of it, run `ithildin status --account <a>`. Where it lists an order in doubt, look the order up on the broker's site, and leave the pin where it is until a lookup settles the order or the owner rules on it.
+A release from before [PR #893](https://github.com/l3a0/ithildin-runtime/pull/893) can give up a closing-auction order the broker showed, and no later release says so. It checks neither the stored reads of the broker nor the broker's answer to the submit, and the `lost` it writes replays with no halt and no page. So before a pin back past that merge, or a revert of it, run `ithildin status --account <a>` and read its line that starts `orders in doubt:`.
+
+1. **`none`, or orders for the day alone:** this warning does not hold the pin.
+2. **An order for the closing auction:** leave the pin where it is until a lookup settles the order or the owner rules that the pin may move. On paper, look the order up on the broker's site.
+3. **`not known`:** the journal could not be read, so the pin waits.
 
 Before a pin back to a digest whose commit comes before the merge of [PR #845](https://github.com/l3a0/ithildin-runtime/pull/845), or a revert of that pull request, count the entries in each account's journal, with this command after the sync above.
 

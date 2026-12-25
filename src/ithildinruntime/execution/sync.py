@@ -312,21 +312,29 @@ def checked_read(
     another reads, so a later capture's alarm names a slow holder beside a crash.
     """
     made = read_broker(path, since)
-    capture = decision.capture(
-        ACCOUNT_OUTPUT, AccountRead, made, lambda a, b: differences(a, b, standby=standby)
-    )
-    read = capture.entry
-    moved = account_moved(read, made) if read != made else ()
     doubted = any(order.state in DOUBTFUL for order in view.live.values())
-    if (later := capture.later) is not None and (moved or doubted):
+
+    def unjudged(later: BlobRef) -> None:
         # Named though nothing judges it, since a row or a page of it can show an order in doubt,
         # which is then never given up.
+        nonlocal view
         view = recorded(
             account, view, lambda v: _read_entry(v, UNJUDGED_STAGE, later, made, at, clock), report
         )
-    if moved:
-        # The two reads differ, so the account may have moved and its files would be stale. The
-        # first is named too, for the same reason as the later one.
+
+    capture = decision.capture(
+        ACCOUNT_OUTPUT,
+        AccountRead,
+        made,
+        lambda a, b: differences(a, b, standby=standby),
+        unjudged if doubted else lambda later: None,
+    )
+    read = capture.entry
+    if moved := account_moved(read, made) if read != made else ():
+        # The two reads differ, so the account may have moved and its files would be stale. Both
+        # are named, the later one first, as another instance may have sent an order since `view`.
+        if capture.later is not None:
+            unjudged(capture.later)
         recorded(
             account, view, lambda v: _read_entry(v, stage, capture.ref, read, at, clock), report
         )

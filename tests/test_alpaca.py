@@ -38,6 +38,7 @@ from requests.adapters import HTTPAdapter
 
 from ithildinruntime.core import (
     AccountSettings,
+    Ack,
     BrokerState,
     BrokerUnavailable,
     FoundOrder,
@@ -466,22 +467,25 @@ def test_a_pair_the_gate_approves_no_order_of_is_not_sent() -> None:
         (Reply(401, body(an_error(40110000, "request is not authorized"))), Outcome.UNKNOWN),
         (
             Reply(422, body(an_error(40010001, "client_order_id must be unique"))),
-            Outcome.UNKNOWN,
+            Outcome.MAY_HOLD,
         ),
         # Alpaca's wording is unmeasured until #513, so the id is matched in any case.
         (
             Reply(422, body(an_error(40010001, "Client_Order_Id must be unique"))),
-            Outcome.UNKNOWN,
+            Outcome.MAY_HOLD,
         ),
-        (Reply(422, b"<html>no json</html>"), Outcome.UNKNOWN),
-        (Reply(422, body({"code": 42210000})), Outcome.UNKNOWN),
+        (Reply(422, b"<html>no json</html>"), Outcome.MAY_HOLD),
+        (Reply(422, body({"code": 42210000})), Outcome.MAY_HOLD),
         (Reply(429, body(an_error(42900000, "rate limit"))), Outcome.UNKNOWN),
         (Reply(500, b""), Outcome.UNKNOWN),
         (Reply(504, b""), Outcome.UNKNOWN),
         (Reply(302, b""), Outcome.UNKNOWN),
         (Reply(404, b""), Outcome.UNKNOWN),
-        (Reply(200, b"{}"), Outcome.UNKNOWN),
-        (Reply(200, b"not json"), Outcome.UNKNOWN),
+        (Reply(200, b"{}"), Outcome.MAY_HOLD),
+        (Reply(200, b""), Outcome.MAY_HOLD),
+        (Reply(201, b"not json"), Outcome.MAY_HOLD),
+        (Reply(400, b"<html>"), Outcome.MAY_HOLD),
+        (Reply(409, body(an_error(40910000, "duplicate order"))), Outcome.MAY_HOLD),
     ],
     ids=lambda v: str(v.status) if isinstance(v, Reply) else str(v),
 )
@@ -490,6 +494,12 @@ def test_each_answer_to_a_submit_is_one_outcome_after_one_request(reply, outcome
     ack = made.submit(intent())
     assert ack.outcome is outcome and len(script.asked) == 1
     assert ack.raw == reply.body and ack.order is None and ack.broker_order_id is None
+
+
+def told(reply: Reply, sent: OrderIntent) -> Ack:
+    """What the adapter tells the platform of a submit Alpaca answered with `reply`."""
+    made, _ = broker(reply)
+    return made.submit(sent)
 
 
 @pytest.mark.parametrize(
@@ -801,7 +811,7 @@ def test_a_number_no_account_holds_is_unreadable(qty) -> None:
     answer = body(an_order(client=intent().client_order_id, qty=qty))
     made, _ = broker(Reply(200, answer), Reply(200, answer), Reply(200, body([an_order(qty=qty)])))
     submitted = made.submit(intent())
-    assert (submitted.outcome, submitted.raw) == (Outcome.UNKNOWN, answer)
+    assert (submitted.outcome, submitted.raw) == (Outcome.MAY_HOLD, answer)
     assert made.lookup(uuid(1)).outcome is Outcome.UNKNOWN
     with pytest.raises(BrokerUnavailable, match="Unreadable"):
         made.orders(AT - timedelta(days=1))

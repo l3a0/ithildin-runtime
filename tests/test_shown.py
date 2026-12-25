@@ -58,6 +58,7 @@ from tests.support.recover_world import RecoverWorld
 from tests.support.send_world import SendWorld
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, GLD, USO, close_of
 from tests.support.watched_broker import watch_submits
+from tests.test_alpaca import Reply, an_error, body, told
 from tests.test_kill_switch import CLOSES, DECIDED, FIRST, PAIR, switch
 from tests.test_order_lease import NOW, _held, _plant, _row, _sent_by_another, _two
 from tests.test_recover import DAYS, Kill, doctored, flat_prices
@@ -72,9 +73,10 @@ SHOWN = (
     f"omits it, {RULED}"
 )
 UNJUDGED = (
-    "could not be read back: {}. It may show the order, so the order stays in doubt and the "
-    "account stays halted, until the file's stored version is copied back or the owner rules on it"
+    "could not be judged: {}. It may show the order, so the order stays in doubt and the account "
+    "stays halted until "
 )
+PUT_BACK = "the file is put back or the owner rules on it"
 
 
 def omitting(world: RecoverWorld, found: FoundOrder = NOTHING):
@@ -86,6 +88,28 @@ def in_doubt(fault: OrderFault = OrderFault.LOSE_ANSWER) -> tuple[RecoverWorld, 
     world, (name,) = sent(Faults(orders={_name(D1, 1): fault}))
     assert states(world, name) == [OrderState.IN_DOUBT]
     return world, name
+
+
+def _crashed_sending(monkeypatch) -> tuple[RecoverWorld, str]:
+    """An order whose sender died once the broker took it, before any answer was journaled."""
+    world = RecoverWorld(flat_prices())
+    (order,) = world.decide(D1, world.orders(D1, [(10, GLD)]))
+
+    def killed(number: int, op: str, key: str) -> None:
+        raise Kill
+
+    def dies(intent: OrderIntent) -> None:
+        world.store.before = killed
+
+    with monkeypatch.context() as patched:
+        watch_submits(patched, after=dies)
+        with pytest.raises(Kill):
+            world.path().send(order.client_order_id)
+    world.store.before = lambda n, op, key: None
+    world.restart()
+    world.prepare(D2)
+    assert states(world, order.client_order_id) == [OrderState.SENDING]
+    return world, order.client_order_id
 
 
 def lookup(world: RecoverWorld, n: int) -> str:
@@ -102,14 +126,13 @@ def stays(world: RecoverWorld, name: str, key: str) -> None:
 # The broker's answer to the order's submit
 
 
-def answered(monkeypatch, raw: Callable[[str], bytes]) -> tuple[RecoverWorld, str]:
-    """An order the broker holds and answered `unknown` with these bytes, now in doubt."""
+def answered(monkeypatch, says: Callable[[OrderIntent], Ack]) -> tuple[RecoverWorld, str]:
+    """An order the broker holds, whose submit it answered with `says`, now in doubt."""
     world = RecoverWorld(flat_prices())
     (order,) = world.decide(D1, world.orders(D1, [(10, GLD)]))
     name = order.client_order_id
     watch_submits(
-        monkeypatch,
-        answers=lambda ack: Ack(Outcome.UNKNOWN, None, None, raw(name), ack.received_at),
+        monkeypatch, answers=lambda ack: replace(says(order), received_at=ack.received_at)
     )
     world.path().send(name)
     world.restart()
@@ -118,16 +141,44 @@ def answered(monkeypatch, raw: Callable[[str], bytes]) -> tuple[RecoverWorld, st
     return world, name
 
 
-SUBMITS: dict[str, tuple[Callable[[str], bytes], str]] = {
-    "a copy that names the order": (
-        lambda name: b'{"id": "b-1", "client_order_id": "%s", "qty": "?"}' % name.encode(),
-        "names it",
-    ),
+def unknown(raw: Callable[[str], bytes]) -> Callable[[OrderIntent], Ack]:
+    """An answer an older release journaled as unknown, whatever its bytes said."""
+    return lambda intent: Ack(Outcome.UNKNOWN, None, None, raw(intent.client_order_id), D1)
+
+
+def alpacas(status: int, raw: bytes) -> Callable[[OrderIntent], Ack]:
+    """What Alpaca's adapter makes of one answer to the submit."""
+    return lambda intent: told(Reply(status, raw), intent)
+
+
+MAY = "the broker's answer says it may hold the order"
+NAMED = "its bytes name the order"
+SUBMITS: dict[str, tuple[Callable[[OrderIntent], Ack], str]] = {
+    "a success with no body": (alpacas(200, b""), MAY),
+    "a success with a page": (alpacas(200, b"<html>"), MAY),
+    "a success cut short": (alpacas(201, b'{"id": "0'), MAY),
+    "a refusal with no body": (alpacas(422, b""), MAY),
     "a refusal of a repeated id": (
-        lambda name: b'{"code": 40010001, "message": "Client_Order_Id must be unique"}',
-        "names its client order id",
+        alpacas(422, body(an_error(40010001, "client_order_id must be unique"))),
+        MAY,
     ),
-    "an answer cut before any id": (lambda name: b" " * (RAW_LIMIT + 1), "was cut short"),
+    "a conflict": (alpacas(409, body(an_error(40910000, "duplicate order"))), MAY),
+    "an answer past the entry's limit": (
+        unknown(lambda name: b" " * (RAW_LIMIT + 1)),
+        f"its answer is longer than {RAW_LIMIT} bytes",
+    ),
+    "an older release's copy that names the order": (
+        unknown(lambda name: b'{"id": "b-1", "client_order_id": "%s"}' % name.encode()),
+        NAMED,
+    ),
+    "an older release's page that holds the bare id": (
+        unknown(lambda name: b"<p>%s</p>" % name.encode()),
+        NAMED,
+    ),
+    "an older release's refusal of a repeated id": (
+        unknown(lambda name: b'{"message": "Client_Order_Id must be unique"}'),
+        NAMED,
+    ),
 }
 
 
@@ -135,31 +186,62 @@ SUBMITS: dict[str, tuple[Callable[[str], bytes], str]] = {
 def test_a_submits_own_answer_that_may_show_the_order_keeps_it_in_doubt(
     case: str, monkeypatch
 ) -> None:
-    raw, how = SUBMITS[case]
-    world, name = answered(monkeypatch, raw)
+    says, how = SUBMITS[case]
+    world, name = answered(monkeypatch, says)
     entry = next(e.seq for e in world.view().orders[name].entries if e.kind == "in_doubt")
     result = omitting(world)
     assert states(world, name) == [OrderState.IN_DOUBT]
     assert result.halt is not None
-    said = f"entry {entry} keeps the broker's answer to its submit, which {how}, so the broker may"
+    said = f"entry {entry} keeps its submit's answer: {how}, so the broker may have it"
     assert said in result.halt.reason and RULED in result.halt.reason
     # A lookup that finds the order still settles it.
     assert world.attempt().halt is None
     assert states(world, name) == [OrderState.FILLED]
 
 
-@pytest.mark.parametrize("raw", [b"", b"<html>Bad Gateway</html>"], ids=["nothing", "a page"])
+@pytest.mark.parametrize(
+    "says",
+    [
+        alpacas(502, b"<html>Bad Gateway</html>"),
+        alpacas(500, b""),
+        alpacas(429, body(an_error(42900000, "rate limit"))),
+        alpacas(400, body(an_error(40010000, "made up"))),
+    ],
+    ids=["a gateway's page", "nothing", "a rate limit", "a bad request"],
+)
 def test_a_submits_answer_that_says_nothing_of_the_order_does_not_keep_it(
-    raw: bytes, monkeypatch
+    says: Callable[[OrderIntent], Ack], monkeypatch
 ) -> None:
-    world, name = answered(monkeypatch, lambda _: raw)
+    world, name = answered(monkeypatch, says)
     omitting(world)
     assert states(world, name) == [OrderState.LOST]
 
 
+def _doubted(name: str, raw: bytes | None) -> InDoubtEntry:
+    return InDoubtEntry(name, "the journal refused the ack of an order", raw, False, D2)
+
+
+def test_a_later_in_doubt_entry_whose_answer_may_show_the_order_keeps_it() -> None:
+    """A submit that raised leaves an entry with no bytes, and its late answer may follow."""
+    world, name = in_doubt()
+    world._record(_doubted(name, None))
+    world._record(_doubted(name, b"{}"))
+    result = omitting(world)
+    assert states(world, name) == [OrderState.IN_DOUBT]
+    assert result.halt is not None and "keeps its submit's answer" in result.halt.reason
+
+
+def test_an_answer_another_instance_journals_under_the_losts_number_counts() -> None:
+    world, name = in_doubt()
+    planted = _under_the_losts_number(world, lambda: world._record(_doubted(name, b"{}")))
+    result = omitting(world)
+    assert planted and states(world, name) == [OrderState.IN_DOUBT]
+    assert result.halt is not None and "keeps its submit's answer" in result.halt.reason
+
+
 def test_a_journal_that_gave_up_an_order_its_submits_answer_shows_still_folds(monkeypatch) -> None:
     """An older release wrote such a `lost`, and refusing it now would halt the account."""
-    world, name = answered(monkeypatch, SUBMITS["a copy that names the order"][0])
+    world, name = answered(monkeypatch, SUBMITS["a success with no body"][0])
     world.clock.at = lost_from(world.view().orders[name].intent)
     seq = world._record(ReadEntry("execution/recover", world.at, _nothing(world), world.clock.at))
     world._record(LostEntry(name, seq, "a whole list omits it"))
@@ -307,11 +389,76 @@ def test_a_second_read_whose_page_alone_shows_the_order_keeps_it_in_doubt() -> N
     """A page that differs is no move of the account, and its row is in no list of rows."""
     world, name = in_doubt()
     page = b'[{"client_order_id": "%s", "qty": "?"}]' % name.encode()
-    for body in (b"[]", page):
+    for raw in (b"[]", page):
         with pytest.raises(Halt, match="the order"):
-            _sync(world, OrdersRead((), (ReceivedPage(body, D2),), True))
+            _sync(world, OrdersRead((), (ReceivedPage(raw, D2),), True))
     (key,) = [e.ref.key for e in world.view().reads.values() if e.stage == UNJUDGED_STAGE]
     stays(world, name, key)
+
+
+def test_the_read_that_alone_shows_the_order_is_named_before_the_first(monkeypatch) -> None:
+    """A crash between the two entries must leave the later one, which nothing else names."""
+    world, name = in_doubt()
+    row = replace(broker_row(world, name), state=BrokerState.WORKING)
+    pages = (ReceivedPage(b"[]", D2),)
+
+    def refused(*asked: object, **named: object) -> None:
+        raise Kill
+
+    with monkeypatch.context() as patched:
+        patched.setattr("ithildinruntime.execution.sync.journal_read", refused)
+        with pytest.raises(Kill):
+            _sync(world, OrdersRead((), pages, True))
+    before = world.view().through.seq
+    creates: list[str] = []
+
+    def second(number: int, op: str, key: str) -> None:
+        if op == "create" and key.startswith("journal/"):
+            creates.append(key)
+            if len(creates) == 2:
+                raise Kill
+
+    world.store.before = second
+    with pytest.raises(Kill):
+        _sync(world, OrdersRead((row,), pages, True))
+    world.store.before = lambda n, op, key: None
+    (entry,) = [e for n, e in world.view().reads.items() if n > before]
+    assert entry.stage == UNJUDGED_STAGE
+    stays(world, name, entry.ref.key)
+
+
+def test_a_second_read_is_named_while_an_order_a_crash_left_is_sending(monkeypatch) -> None:
+    """The kill comes after the broker took the order, so its entry still says `Sending`."""
+    world, name = _crashed_sending(monkeypatch)
+    page = b'[{"client_order_id": "%s", "qty": "?"}]' % name.encode()
+    for raw in (b"[]", page):
+        with pytest.raises(Halt):
+            _sync(world, OrdersRead((), (ReceivedPage(raw, D2),), True))
+    assert states(world, name) == [OrderState.SENDING]
+    assert [e.stage for e in world.view().reads.values()].count(UNJUDGED_STAGE) == 1
+
+
+@pytest.mark.parametrize("harm", ["another release", "altered"])
+def test_a_later_read_is_named_though_the_first_cannot_be_read_back(harm: str) -> None:
+    """The halt on the first capture comes before anything compares the two."""
+    world, name = in_doubt()
+    row = replace(broker_row(world, name), state=BrokerState.WORKING)
+    pages = (ReceivedPage(b"[]", D2),)
+    with pytest.raises(Halt, match="the order"):
+        _sync(world, OrdersRead((), pages, True))
+    first = max(world.view().reads.items())[1].ref.key
+    held = world.store.blobs[first]
+    if harm == "altered":
+        world.store.put(first, b"{}")
+    else:
+        world.release = "r2"
+    with pytest.raises(Halt, match="another release|is no AccountRead"):
+        _sync(world, OrdersRead((row,), pages, True))
+    (key,) = [e.ref.key for e in world.view().reads.values() if e.stage == UNJUDGED_STAGE]
+    world.store.put(first, held)
+    with pytest.raises(StillInDoubt) as raised:
+        _settled(world, doctored(world, find_order=lambda *asked: NOTHING)(world.at), name)
+    assert SHOWN.format(key) in raised.value.reason
 
 
 def test_a_page_of_another_orders_lookup_keeps_the_order_in_doubt() -> None:
@@ -440,7 +587,10 @@ def test_a_stored_read_that_cannot_be_read_back_gives_nothing_up(harm, said: str
     harm(world.store, ref.key)
     result = omitting(world)
     assert states(world, name) == [OrderState.IN_DOUBT]
-    assert result.halt is not None and f"{ref.key} {UNJUDGED.format(said)}" in result.halt.reason
+    assert (
+        result.halt is not None
+        and f"{ref.key} {UNJUDGED.format(said)}{PUT_BACK}" in result.halt.reason
+    )
     # No later lookup heals it, so the send stage must not try again on it.
     with pytest.raises(Unjudged) as raised:
         _settled(world, doctored(world, find_order=lambda *asked: NOTHING)(world.at), name)
@@ -458,7 +608,8 @@ def test_a_stored_read_of_no_known_shape_gives_nothing_up() -> None:
     result = omitting(world)
     assert states(world, name) == [OrderState.IN_DOUBT]
     assert result.halt is not None
-    assert UNJUDGED.format("it holds no read of the broker") in result.halt.reason
+    said = UNJUDGED.format("it holds no read of the broker")
+    assert f"{said}the owner rules on it" in result.halt.reason
 
 
 def test_a_page_that_is_not_utf_8_is_not_judged() -> None:
@@ -467,6 +618,14 @@ def test_a_page_that_is_not_utf_8_is_not_judged() -> None:
     page = replace(NOTHING, raw=b'[{"client_order_id": "%s", "note": "\xe9"}]' % name.encode())
     with pytest.raises(CodecError, match="a page of it is not UTF-8"):
         shows(encode(OrderLookup(name, D1, D2, page, None)), name)
+
+
+def test_an_id_in_a_readable_page_counts_beside_a_page_that_is_not_utf_8() -> None:
+    name = _name(D1, 1)
+    readable = b'[{"client_order_id": "%s"}]' % name.encode()
+    pages = tuple(ReceivedPage(raw, D2) for raw in (b"\xe9", readable))
+    read = TakeoverRead(1, ACCOUNT, "h", None, 9, D1, D2, OrdersRead((), pages, True))
+    assert shows(encode(read), name)
 
 
 def test_a_store_that_does_not_answer_gives_nothing_up_and_pages() -> None:
@@ -525,6 +684,18 @@ def test_a_file_that_does_not_show_the_order_is_read_back_once() -> None:
     assert gets.count(clean.key) == 1 and gets.count(odd.key) == 3
 
 
+def test_a_file_that_shows_the_order_is_read_back_each_time() -> None:
+    """A second look on one path must meet the same file, or it gives the order up."""
+    world, name = in_doubt()
+    world.attempt(world.stage(brokers=doctored(world, lookup=_fails)))
+    path = world.path(doctored(world, find_order=lambda *asked: NOTHING)(world.at))
+    for n in range(2):
+        keep = lambda found, n=n: _stored(world, f"runs/{DEPLOYMENT}/late-{n}.json", encode(found))  # noqa: E731
+        with pytest.raises(StillInDoubt, match="shows it"):
+            path.settle(name, keep, "execution/recover", world.at)
+    assert states(world, name) == [OrderState.IN_DOUBT]
+
+
 def test_a_read_journaled_before_the_sending_is_never_read_back() -> None:
     """The broker cannot have shown an order nobody had sent."""
     world, name = in_doubt(OrderFault.LOSE_REQUEST)
@@ -552,25 +723,30 @@ def test_a_read_another_instance_journals_while_the_list_is_asked_for_counts() -
     assert result.halt is not None and SHOWN.format(seen[0].key) in result.halt.reason
 
 
-def test_a_read_another_instance_journals_under_the_losts_number_counts() -> None:
-    """The check runs again on the view a taken number leaves, not on the first alone."""
-    world, name = in_doubt()
-    row = replace(broker_row(world, name), state=BrokerState.WORKING)
-    planted: list[str] = []
+def _under_the_losts_number(world: RecoverWorld, plant: Callable[[], object]) -> list[object]:
+    """Have another instance journal `plant` right before the `lost` entry is created."""
+    planted: list[object] = []
 
     def before(number: int, op: str, key: str) -> None:
         # The lookup's own `read` entry has landed, so the next create is the `lost`.
         newest = max(world.view().reads.items())[1].ref.key
         if op == "create" and key.startswith("journal/") and "/lookup-" in newest and not planted:
-            planted.append(key)
             world.store.before = lambda n, op, key: None
-            orders = OrdersRead((row,), (ReceivedPage(b"[]", D2),), True)
-            planted.append(_takeover(world, name, orders, ()))
+            planted.append(plant())
 
     world.store.before = before
+    return planted
+
+
+def test_a_read_another_instance_journals_under_the_losts_number_counts() -> None:
+    """The check runs again on the view a taken number leaves, not on the first alone."""
+    world, name = in_doubt()
+    row = replace(broker_row(world, name), state=BrokerState.WORKING)
+    orders = OrdersRead((row,), (ReceivedPage(b"[]", D2),), True)
+    planted = _under_the_losts_number(world, lambda: _takeover(world, name, orders, ()))
     result = omitting(world)
     assert states(world, name) == [OrderState.IN_DOUBT]
-    assert result.halt is not None and SHOWN.format(planted[1]) in result.halt.reason
+    assert result.halt is not None and SHOWN.format(planted[0]) in result.halt.reason
 
 
 def test_a_clean_lookup_after_a_failed_one_still_acknowledges_the_order() -> None:
@@ -624,20 +800,7 @@ def test_the_files_a_replay_copies_are_those_of_an_order_its_entries_leave_in_do
 
 
 def test_a_replay_copies_the_files_of_an_order_a_crash_left_sending(monkeypatch) -> None:
-    world = RecoverWorld(flat_prices())
-    (order,) = world.decide(D1, world.orders(D1, [(10, GLD)]))
-
-    def killed(number: int, op: str, key: str) -> None:
-        raise Kill
-
-    def dies(intent: OrderIntent) -> None:
-        world.store.before = killed
-
-    watch_submits(monkeypatch, after=dies)
-    with pytest.raises(Kill):
-        world.path().send(order.client_order_id)
-    world.store.before = lambda n, op, key: None
-    assert states(world, order.client_order_id) == [OrderState.SENDING]
+    world, _ = _crashed_sending(monkeypatch)
     ref = _nothing(world)
     world._record(ReadEntry("execution/recover", world.at, ref, world.clock.at))
     assert doubted_reads(ACCOUNT, Journal(world.store, ACCOUNT).read()) == (ref,)

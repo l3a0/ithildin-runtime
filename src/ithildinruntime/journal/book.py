@@ -56,6 +56,7 @@ from ithildinruntime.core import (
 
 from .entries import (
     PERSON_KINDS,
+    UNKNOWN_ANSWER,
     AbandonedEntry,
     AckEntry,
     BreakerReleaseEntry,
@@ -691,15 +692,14 @@ class View:
     def answered_by(self, name: str) -> str | None:
         """What says the broker's answer to an order's submit may show it had the order, or `None`.
 
-        That is an `in_doubt` entry of the order whose bytes `_submit_shows`
-        reads so. Settle reads this and the fold does not, so a journal that
-        already gave such an order up still replays.
+        That is an `in_doubt` entry of the order `_submit_shows` reads so.
+        Settle reads this and the fold does not, so a journal that already
+        gave such an order up still replays.
         """
         said = _Upto(self._shared.submits, self.through.seq)
         for entry in self.orders[name].entries:
             if entry.seq in said:
-                how = said[entry.seq]
-                return f"entry {entry.seq} keeps the broker's answer to its submit, which {how}"
+                return f"entry {entry.seq} keeps its submit's answer: {said[entry.seq]}"
         return None
 
     def broker_reads(self, name: str) -> tuple[BlobRef, ...]:
@@ -1422,21 +1422,23 @@ def _cancelled(step: Step, record: CancelledEntry) -> None:
 
 
 def _submit_shows(record: InDoubtEntry) -> str | None:
-    """How the bytes of an `in_doubt` entry may show the broker had its order, or `None`.
+    """Why an `in_doubt` entry may show the broker had its order, or `None`.
 
-    The bytes are the broker's answer to the order's submit. They hold the
-    order's client order id where the broker sent back its copy of the order.
-    They hold the field's name alone where Alpaca refuses a repeated id. An
-    answer cut to fit the entry may have held either past the cut. A refusal
-    for another fault of the id also names the field, and an error page can
-    echo the request, and each only keeps an order in doubt.
+    An entry with bytes holds an answer the broker gave to the submit. Its
+    reason says what kept that answer from settling the order, and each reason
+    but `UNKNOWN_ANSWER` may mean that the broker has the order. An entry with
+    no bytes, from a submit that raised or a process that died, shows nothing.
+    An older release wrote `UNKNOWN_ANSWER` for a refusal of a repeated id too,
+    so bytes that name the order or its field count under any reason. So does
+    an error page that echoes the request, which only keeps an order in doubt.
     """
-    raw = record.raw or b""
-    if record.client_order_id.encode() in raw:
-        return "names it"
-    if b"client_order_id" in raw.lower():
-        return "names its client order id"
-    return "was cut short" if record.cut else None
+    raw = record.raw
+    if raw is None:
+        return None
+    if record.reason != UNKNOWN_ANSWER:
+        return record.reason
+    named = record.client_order_id.encode() in raw or b"client_order_id" in raw.lower()
+    return "its bytes name the order" if named else None
 
 
 def _takeover(step: Step, record: TakeoverEntry) -> None:

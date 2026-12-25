@@ -60,6 +60,7 @@ __all__ = [
     "KINDS",
     "PERSON_KINDS",
     "RAW_LIMIT",
+    "UNKNOWN_ANSWER",
     "REASON_LIMIT",
     "ROW_OUTCOMES",
     "SOURCES",
@@ -119,6 +120,9 @@ __all__ = [
 # The most bytes of a broker's answer an entry keeps. A longer one keeps its first part, with
 # `cut` true.
 RAW_LIMIT = 65_536
+# The `reason` of an `in_doubt` entry whose broker's answer does not say it may hold the order,
+# such as a rate limit or a server's error. Any other answer keeps the order in doubt.
+UNKNOWN_ANSWER = "the broker's answer is unknown"
 _WRITER = re.compile(r"[0-9a-f]{32}")
 # A firing's id, drawn at random when the firing is first held.
 _FIRING = re.compile(r"[0-9a-f]{32}")

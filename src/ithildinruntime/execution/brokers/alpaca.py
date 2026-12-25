@@ -25,9 +25,10 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
 4. **Each answer to a submit or a cancel maps to one `Outcome`.** A business
    refusal, a 403 or 422, is `rejected`, except a submit's refusal that names
    the client order id, or whose body cannot be read, which is how a refusal
-   of a repeated id reads, and is `unknown`.
-   A 400, a 401, a 429, a 5xx, a redirect and any other answer are `unknown`,
-   except a cancel answered 404, which is `not_found`.
+   of a repeated id reads, and is `may_hold`. So is a submit's 400 of either
+   kind, its 409, and its 200 or 201 whose body cannot be read.
+   Any other 400, a 401, a 429, a 5xx, a redirect and any other answer are
+   `unknown`, except a cancel answered 404, which is `not_found`.
    Only a connect that timed out, a refused connection and a name that does
    not resolve are `not_sent`, since nothing of the request left. A reset, a
    read timeout, the call's deadline and every other failure of the transport
@@ -82,7 +83,7 @@ import socket
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Protocol
@@ -211,8 +212,8 @@ _KINDS = {
 }
 
 # A business refusal of a submit, a cancel or a lookup. A 400 and a 401 are not
-# among them: a submit or a cancel answered so is `unknown`, and a lookup
-# answered so raises.
+# among them: a cancel answered so is `unknown`, and so is a submit whose 400
+# does not name the client order id, and a lookup answered so raises.
 _REFUSALS = frozenset({403, 422})
 
 _TIME = re.compile(
@@ -649,9 +650,13 @@ class AlpacaBroker:
             try:
                 copy = _order(_json(reply.body))
             except Unreadable:
-                return self._unreadable("send_order", reply.body, now)
+                unread = self._unreadable("send_order", reply.body, now)
+                return replace(unread, outcome=Outcome.MAY_HOLD)
             return Ack(Outcome.ACCEPTED, copy.broker_order_id, copy, reply.body, now)
-        if reply.status in _REFUSALS and not _names_the_id(reply.body):
+        names = reply.status in _REFUSALS | {400} and _names_the_id(reply.body)
+        if names or reply.status == 409:
+            return Ack(Outcome.MAY_HOLD, None, None, reply.body, now)
+        if reply.status in _REFUSALS:
             return Ack(Outcome.REJECTED, None, None, reply.body, now)
         self._status("send_order", reply.status)
         return Ack(Outcome.UNKNOWN, None, None, reply.body, now)

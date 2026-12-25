@@ -649,7 +649,7 @@ def test_a_stored_read_that_is_gone_keeps_the_order_in_doubt_and_pages_the_file(
     assert world.states()[closing.client_order_id] == "InDoubt"
     (fault,) = world.faults()
     key = world.journal.view().reads[gone].ref.key
-    assert f"the stored read {key} could not be read back: the store holds nothing there" in fault
+    assert f"the stored read {key} could not be judged: the store holds nothing there" in fault
 
 
 def test_a_contract_suite_order_the_whole_list_omits_is_given_up_as_lost_and_pages(
