@@ -248,6 +248,7 @@ def test_no_module_outside_the_tool_calls_the_stores_delete() -> None:
     assert found == {
         "runtime/ithildin/clears.py",
         "runtime/ithildin/pauses.py",
+        "runtime/ithildin/pins.py",
         "runtime/ithildin/switches.py",
     }
 
@@ -517,7 +518,7 @@ def test_the_check_refuses_a_kind_no_pull_request_is_named_for() -> None:
     store = Memory()
     released(store)
     with pytest.raises(Refused, match="no merged pull request is named"):
-        check(store, SHADOW, ["stop_fired"], Hub(), NOW)
+        check(store, SHADOW, ["a_newer_kind"], Hub(), NOW)
 
 
 def test_gh_is_asked_for_the_merge_commit_and_the_compare() -> None:

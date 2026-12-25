@@ -28,6 +28,9 @@
         --reason <why>
     uv run --locked --extra ithildin ithildin promotion pause --reason <why>
     uv run --locked --extra ithildin ithildin promotion resume
+    uv run --locked --extra ithildin ithildin pin set --environment <e> --digest <d> \
+        --reason <why>
+    uv run --locked --extra ithildin ithildin pin unblock --environment <e> --digest <d>
 
 docs/what-a-person-runs.md's `### The commands` says what each command is for
 and who may run it. This package holds the tool, its two reading commands in
@@ -38,8 +41,9 @@ group in `alarms.py`, the page `ithildin dashboard` serves in `dashboard.py` fro
 `fills.py`, the flip of a container's restart switch in `restarts.py`, which assumes
 the account's role under its own `restarts.policy`, the opening of a shadow or paper
 account in `accounts.py`, a drill's
-record in `drills.py` and the pause on promotion to paper in `pauses.py`, and the
-commands #354 to #356 add join it here. The two stops in
+record in `drills.py`, the pause on promotion to paper in `pauses.py`, and the move of
+an environment's pin and the lift of a block in `pins.py`. The commands #354 and #356
+add join it here. The two stops in
 `switches.py` write their blob before anything else but the opening of the
 account's session, which asks STS to assume the account's role once, so a stop
 waits on no caller lookup, GitHub or the journal.
@@ -126,6 +130,7 @@ from .dashboard import Board, Unservable, serve
 from .drills import drill_record
 from .fills import fill_confirm
 from .pauses import paper_account, promotion_pause, promotion_resume
+from .pins import WORKFLOWS, pin_set, pin_unblock
 from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
 from .restarts import COMPONENTS, restart_off, restart_on
@@ -235,6 +240,13 @@ def _parser() -> argparse.ArgumentParser:
     paused = promoting.add_parser("pause", allow_abbrev=False)
     paused.add_argument("--reason", required=True)
     promoting.add_parser("resume", allow_abbrev=False)
+    pinned = groups.add_parser("pin").add_subparsers(dest="command", required=True)
+    moved = pinned.add_parser("set", allow_abbrev=False)
+    lifted = pinned.add_parser("unblock", allow_abbrev=False)
+    for command in (moved, lifted):
+        command.add_argument("--environment", required=True, choices=tuple(WORKFLOWS))
+        command.add_argument("--digest", required=True)
+    _reason(moved, True)
     restart = groups.add_parser("restart").add_subparsers(dest="command", required=True)
     for name, needed in (("off", False), ("on", True)):
         command = restart.add_parser(name, allow_abbrev=False)
@@ -440,6 +452,14 @@ def _session(place: Account, policy: str) -> AwsClients:
         ) from None
 
 
+def _ask(prompt: str) -> str:
+    """What the person types at `prompt`, or nothing where no one is there or they press Ctrl-C."""
+    try:
+        return input(prompt)
+    except (EOFError, KeyboardInterrupt):
+        return ""
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -448,6 +468,7 @@ def main(
     loggers: Callable[[Account], Lines] = _loggers,
     parameters: Callable[[Account], Any] = _parameters,
     serving: Callable[[Board, int, Callable[[str], None]], None] = serve,
+    ask: Callable[[str], str] = _ask,
     out: TextIO | None = None,
     err: TextIO | None = None,
 ) -> int:
@@ -520,6 +541,17 @@ def main(
             if not why:
                 raise _Usage("--reason gives no reason")
             promotion_pause(made, why, say)
+            return DONE
+        if given.group == "pin":
+            # Every account of an environment shares its one bucket, which holds its pin.
+            made = tools(next(a for a in ACCOUNTS.values() if a.environment == given.environment))
+            if given.command == "unblock":
+                pin_unblock(made, given.environment, given.digest, say)
+                return DONE
+            why = given.reason.strip()
+            if not why:
+                raise _Usage("--reason gives no reason")
+            pin_set(made, given.environment, given.digest, why, ask, say)
             return DONE
         place = _place(given.account)
         if given.group == "account":
