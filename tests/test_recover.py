@@ -1838,7 +1838,8 @@ def test_3_a_second_read_in_which_the_account_moved_halts_on_each_part(what: str
         result.halt is not None
         and f"differ in {word}, so the account may have moved" in result.halt.reason
     )
-    assert world.kinds(world.before) == []
+    # Both reads are named, and nothing in either is journaled.
+    assert world.kinds(world.before) == ["read", "read"]
 
 
 def test_3_a_second_read_whose_pages_alone_came_later_goes_on_from_the_first() -> None:
@@ -1934,8 +1935,8 @@ def test_3_a_fill_the_first_capture_lacks_halts_a_second_attempt_and_is_not_jour
         "differ in positions, open orders, cash, fills, so the account may have moved"
         in result.halt.reason
     )
-    # Nothing of either read is journaled, and nothing is looked up.
-    assert world.kinds(world.before) == []
+    # Both reads are named, nothing in either is journaled, and nothing is looked up.
+    assert world.kinds(world.before) == ["read", "read"]
     assert calls == list(READS)
 
 

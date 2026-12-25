@@ -381,7 +381,7 @@ def test_a_stop_during_the_wait_ends_it_before_anything_is_written() -> None:
     assert (len(world.rows()), world.log.calls, dict(world.store.blobs)) == (rows, calls, blobs)
 
 
-def test_a_second_attempt_where_the_account_moved_halts_and_journals_nothing() -> None:
+def test_a_second_attempt_where_the_account_moved_halts_and_journals_its_read_alone() -> None:
     world, _ = traded((5, GLD, MOC))
     # The first attempt stores its capture and journals its read, and no result is stored.
     assert stage(world)(Item(world.at, CLOSE_STAGE), Waits()).halt is None
@@ -392,7 +392,7 @@ def test_a_second_attempt_where_the_account_moved_halts_and_journals_nothing() -
     assert "differ in cash, so the account may have moved between two attempts at the read " in (
         result.halt.reason
     )
-    assert len(world.rows()) == rows
+    assert world.kinds(rows) == ["read"]
 
 
 def test_a_difference_after_the_close_halts_and_pages_once_in_a_process() -> None:

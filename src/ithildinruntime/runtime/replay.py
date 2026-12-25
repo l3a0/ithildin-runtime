@@ -117,6 +117,7 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.execution.lease import free_lease
+from ithildinruntime.journal import DOUBTFUL, Journal
 from ithildinruntime.monitoring import (
     DecisionCompared,
     Replayed,
@@ -244,6 +245,7 @@ class Replayer:
             data = encode(entry)
             store.create(journal_entry_key(account, entry.seq), data, sha256_of(data))
             report()
+        self._broker_reads(store, report)
         caps = self._read(caps_key(account))
         if (found := sha256_of(caps)) not in inputs.caps_sha256 and inputs.caps_sha256:
             raise ReplayUnreadable(
@@ -273,6 +275,27 @@ class Replayer:
         store.create(account_lease_key(account), lease, sha256_of(lease))
         self._data(store, at, inputs.snapshot, report)
         self._session_value(store, inputs.earlier, report)
+
+    def _broker_reads(self, store: _Bounded, report: Progress) -> None:
+        """Copy each stored read settle reads back before it gives an order in doubt up as lost.
+
+        Only an order still in doubt in the journal copy has any, so most
+        replays copy none.
+        """
+        try:
+            view = Journal(store, self._account).view()
+        except Halt:
+            # The replayed recover halts on the same journal, in its own words.
+            return
+        doubted = [name for name, order in view.live.items() if order.state in DOUBTFUL]
+        for ref in dict.fromkeys(ref for name in doubted for ref in view.broker_reads(name)):
+            data = self._read(ref.key)
+            if sha256_of(data) != ref.sha256:
+                raise ReplayUnreadable(
+                    f"{ref.key} has another SHA-256 than the {ref.sha256} the journal names"
+                )
+            store.create(ref.key, data, ref.sha256)
+            report()
 
     def _session_value(
         self, store: _Bounded, earlier: Sequence[datetime], report: Progress

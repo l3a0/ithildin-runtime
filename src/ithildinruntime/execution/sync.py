@@ -52,6 +52,7 @@ from functools import partial
 from ithildinruntime.core import (
     ACCOUNT_OUTPUT,
     BOOK_DIFFERS,
+    UNJUDGED_STAGE,
     AccountRead,
     Ack,
     BlobRef,
@@ -316,7 +317,18 @@ def checked_read(
     )
     read = capture.entry
     if read != made and (moved := account_moved(read, made)):
-        # The two reads differ, so the account may have moved and its files would be stale.
+        # The two reads differ, so the account may have moved and its files would be stale. Both
+        # are named first, since a row either holds keeps an order in doubt from being given up.
+        view = recorded(
+            account, view, lambda v: _read_entry(v, stage, capture.ref, read, at, clock), report
+        )
+        if (later := capture.later) is not None:
+            recorded(
+                account,
+                view,
+                lambda v: _read_entry(v, UNJUDGED_STAGE, later, made, at, clock),
+                report,
+            )
         raise Halt(
             f"{capture.ref.key} and this attempt's read of the broker differ in "
             f"{', '.join(moved)}, so the account may have moved between two attempts at "

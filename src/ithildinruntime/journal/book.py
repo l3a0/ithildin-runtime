@@ -28,6 +28,7 @@ from typing import NamedTuple
 from ithildinruntime.core import (
     SUITE,
     SWITCH_STAGE,
+    BlobRef,
     Book,
     BrokerOrder,
     BrokerRecord,
@@ -288,6 +289,8 @@ class _Shared:
         self.switched: _Kept[tuple[str, datetime], int] = _Kept()
         # Each order a takeover found late, by its client order id, with the takeover's number.
         self.late: _Kept[str, int] = _Kept()
+        # The broker's order list each takeover stored, by the takeover's number.
+        self.takeovers: _Kept[int, BlobRef] = _Kept()
         # Each `clear`'s firing and release blob SHA-256, with its own number, by that number.
         self.clears: _Kept[tuple[str, str | None, int], int] = _Kept()
         # The number of the first `hold` entry of each firing.
@@ -668,7 +671,9 @@ class View:
           releases the account, and the row still shows the broker had the order.
 
         Such an order is never given up as lost, whatever a later list omits.
-        The fold and settle both read this.
+        The fold and settle both read this. A list can show the order and leave
+        neither entry, so settle also reads back each file `broker_reads` names,
+        which the fold cannot, since it reads no file.
         """
         found = {
             entry.seq: "cancels a row of it that the broker listed"
@@ -679,6 +684,20 @@ class View:
             if isinstance(one.held, BrokerOrder) and one.held.client_order_id == name:
                 found[one.seq] = "keeps a row of the broker's that names it"
         return f"entry {min(found)} {found[min(found)]}" if found else None
+
+    def broker_reads(self, name: str) -> tuple[BlobRef, ...]:
+        """Each stored read of the broker that may show an order, in the journal's order.
+
+        That is the file of every `read` entry, and the list of every
+        `takeover`, after the order's `sending`. A read before it cannot show an
+        order nobody had sent, and an order with no `sending` gets none.
+        """
+        sent = [entry.seq for entry in self.orders[name].entries if entry.kind == "sending"]
+        if not sent:
+            return ()
+        named = {seq: entry.ref for seq, entry in self.reads.items()}
+        named.update(_Upto(self._shared.takeovers, self.through.seq))
+        return tuple(named[seq] for seq in sorted(named) if seq > sent[0])
 
     def acknowledged(self, broker_order_id: str) -> OrderRecord | None:
         """The order acknowledged under a broker's id, or `None` where there is none."""
@@ -1376,6 +1395,7 @@ def _takeover(step: Step, record: TakeoverEntry) -> None:
             raise Halt(f"entry {step.seq} names {name} as late, and it is {shows}")
         if name not in late:
             step.add(view._shared.late, name, step.seq)
+    step.add(view._shared.takeovers, step.seq, record.orders)
 
 
 def _ack(step: Step, record: AckEntry) -> None:

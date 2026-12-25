@@ -78,7 +78,8 @@ that this process holds and the journal has not taken is stored first.
    entry before it is judged. A list that failed or did not come whole settles
    nothing. A whole list that omits a closing-auction order, asked for once its
    session closed, journals it `lost`. One that omits an order of any other
-   kind, or an order the journal shows a list held, keeps it in doubt. One row
+   kind, or an order the journal or any stored read of the broker since its
+   `sending` shows the broker had, keeps it in doubt. One row
    that `copy_differs` finds no difference in is looked up by the broker's id,
    and that answer is stored and named the same way. A match journals the
    `ack`, unless a takeover named the order late under an older lease, whose
@@ -124,6 +125,7 @@ from ithildinruntime.core import (
     SEND_STAGE,
     STORE_OUTAGE,
     SUITE,
+    UNJUDGED_STAGE,
     AccountSettings,
     Ack,
     Alarm,
@@ -142,6 +144,7 @@ from ithildinruntime.core import (
     Clock,
     ClockRead,
     ClockReading,
+    CodecError,
     FillsRead,
     FoundOrder,
     GateInputs,
@@ -266,6 +269,7 @@ from .lease import (
 )
 from .outside_pull import OutsidePulls
 from .patience import Patience, Tries, code_of
+from .shown import shows
 
 __all__ = [
     "HELD_BACK",
@@ -1510,6 +1514,9 @@ class OrderPath:
                 f"in force ran out, omits it, as {ref.key}"
             )
 
+            # The stored reads that do not show the order, which a second view need not read again.
+            passed: set[BlobRef] = set()
+
             def given_up(now: View) -> LostEntry:
                 # Read on each view the entry is built on, since another instance can journal
                 # what shows the broker had the order after this list was asked for.
@@ -1520,6 +1527,7 @@ class OrderPath:
                         "While the list omits it, the account stays halted and the owner rules on "
                         "it"
                     )
+                self._unshown(now, name, ref, passed)
                 return LostEntry(name, seq, reason)
 
             self._journaled(name, given_up)
@@ -1609,21 +1617,70 @@ class OrderPath:
         except Outage as outage:
             raise LookupUnstored(outage.reason) from None
         self._report()
-        read = ReadEntry(stage, at, ref, found.asked_at)
+        try:
+            return ref, self._named(ReadEntry(stage, at, ref, found.asked_at))
+        except StoreError as error:
+            what = f"the read of {ref.key} was not stored in the journal"
+            raise self._outage(f"{what}: {code_of(error)}") from None
+
+    def _named(self, read: ReadEntry) -> int:
+        """Journal the `read` entry naming a stored read once, and give its number."""
         for _ in range(_NUMBERS):
             view = self._view()
-            held = [n for n, entry in view.reads.items() if entry.ref == ref]
+            held = [n for n, entry in view.reads.items() if entry.ref == read.ref]
             if held:
-                return ref, held[0]
+                return held[0]
             try:
                 _, view = self._record(view, read)
             except NumberTaken:
                 continue
-            except StoreError as error:
-                what = f"the read of {ref.key} was not stored in the journal"
-                raise self._outage(f"{what}: {code_of(error)}") from None
-            return ref, max(view.reads)
+            return max(view.reads)
         raise Halt(f"other writers took {_NUMBERS} numbers in a row")
+
+    def _unshown(self, view: View, name: str, listed: BlobRef, passed: set[BlobRef]) -> None:
+        """Halt unless no stored read of the broker since an order's `sending` shows it.
+
+        `listed` is the whole list that omits the order. Each file is read back
+        and checked against the SHA-256 the journal names, and one that shows
+        the order raises `StillInDoubt`. One that is missing, altered or no read
+        of the broker halts, and a store that does not answer is an outage, so
+        nothing is given up on a read nobody could judge. `passed` gains each
+        file that does not show the order.
+        """
+        shared = self._shared
+        for ref in view.broker_reads(name):
+            if ref in passed:
+                continue
+            what = (
+                f"the order {name} is in no row of the broker's whole order list, as "
+                f"{listed.key}, and the stored read {ref.key}"
+            )
+            tries = shared.patience.tries(self._report)
+            try:
+                data = tries(lambda key=ref.key: shared.store.get(key))
+                if sha256_of(data) != ref.sha256:
+                    raise CodecError("its bytes are not the ones the journal names")
+                shown = shows(data, name)
+            except BlobMissing:
+                why = "the store holds nothing there"
+            except StoreError as error:
+                raise self._outage(
+                    f"{what} could not be read back: {code_of(error)}. The order stays in doubt"
+                ) from None
+            except CodecError as error:
+                why = str(error)
+            else:
+                if shown:
+                    raise StillInDoubt(
+                        f"{what} shows it, so the broker had it and it stays in doubt. While the "
+                        "list omits it, the account stays halted and the owner rules on it"
+                    )
+                passed.add(ref)
+                continue
+            raise Halt(
+                f"{what} could not be read back: {why}. It may show the order, so the order stays "
+                "in doubt, the account stays halted and the owner rules on it"
+            )
 
     def _journaled(self, name: str, made: Callable[[View], Record | None]) -> OrderState:
         """Journal what `settle` found of an order, and return the state it then shows."""
@@ -2640,7 +2697,23 @@ class OrderPath:
         # answer cannot be had again.
         ref = self._stored_list(where, stored)
         if read.whole is not True:
-            raise self._failed(f"the broker's order list did not come whole, as {ref.key}", "")
+            short = f"the broker's order list did not come whole, as {ref.key}"
+            # Named, since a row it holds keeps an order in doubt from being given up.
+            try:
+                self._named(ReadEntry(UNJUDGED_STAGE, where.decision_at, ref, asked))
+            except StoreError as error:
+                what = f"{short}, and its read was not journaled"
+                raise self._failed(what, code_of(error), down=True) from None
+            except Outage as outage:
+                raise Outage(
+                    f"the takeover of the account's lease failed: {short}, and its read was not "
+                    f"journaled. {outage.reason}"
+                ) from None
+            except Halt as halt:
+                raise self._failed(
+                    f"{short}, and its read was not journaled", halt.reason
+                ) from None
+            raise self._failed(short, "")
         listed = {row.client_order_id for row in read.orders}
         owed_from, expired = taken.held.lease.owed_from, taken.held.lease.owed_expired
         for _ in range(_STARTS_OVER + 1):
@@ -3616,7 +3689,7 @@ class StillInDoubt(Halt):
     1. A list that failed or did not come whole.
     2. A whole list that holds no row of the order, while settle does not give
        the order up: it is for the day, it may still arrive, or
-       `View.listed_by` shows that a list held it before.
+       `View.listed_by` or a stored read shows that the broker had it.
     3. A lookup by the broker's id that failed or answered without accepting the
        order.
     4. A copy that shows the order rejected with a fill.

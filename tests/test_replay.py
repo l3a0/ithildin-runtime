@@ -37,6 +37,7 @@ from ithildinruntime.core import (
     InstrumentId,
     KeyExists,
     OrderIntent,
+    OrderState,
     OrderType,
     StoreUnavailable,
     TimeInForce,
@@ -45,6 +46,7 @@ from ithildinruntime.core import (
     decode,
     decode_output,
     encode,
+    order_id,
     output_key,
     parse_strategy,
     release_key,
@@ -1198,6 +1200,38 @@ def test_6_the_confirmation_an_outside_fill_names_is_copied(made: Replaying) -> 
     one = only(made.compare(when, spy))
     assert spy.seen[0].releases == (sha,)
     assert one.end is Compared.MATCHED
+
+
+def test_6_each_read_that_can_show_an_order_in_doubt_is_copied(
+    every_session, tmp_path: Path
+) -> None:
+    """Recover reads each back before it gives an order up, so the replay's recover does too."""
+    from ithildinruntime.execution.brokers.faults import Faults, OrderFault
+    from tests.support.replication import LOOKBACK, cut
+
+    probe = Replaying(every_session, tmp_path / "probe")
+    # Ahead of the cancel cutoff, so the send stage looks the order up and stores each answer.
+    early = timedelta(minutes=20)
+    first = cut(every_session, probe.made.first, LOOKBACK).decision_at - early
+    name = order_id(NAME, first, 1)
+    made = Replaying(every_session, tmp_path, faults=Faults(orders={name: OrderFault.LOSE_REQUEST}))
+    assert made.decide(0, before=early) == first
+    store = made.made.store
+    view = Journal(store, ACCOUNT).view()
+    assert view.orders[name].state is OrderState.IN_DOUBT
+    named = view.broker_reads(name)
+    assert named
+    at = made.decide(1)
+    assert Journal(store, ACCOUNT).view().orders[name].state is OrderState.LOST
+    copied: list[bool] = []
+
+    def look(inputs: ReplayInputs, replayed: Replayed) -> None:
+        copied.extend(replayed.store.get(ref.key) == store.get(ref.key) for ref in named)
+        assert Journal(replayed.store, ACCOUNT).view().orders[name].state is OrderState.LOST
+
+    one = only(made.compare(at, Changed(made.replayer, look=look)))
+    assert one.end is Compared.MATCHED, one.why
+    assert len(copied) == len(named) and all(copied)
 
 
 def test_6_a_decision_after_shadows_first_send_takes_the_free_lease_and_sends(

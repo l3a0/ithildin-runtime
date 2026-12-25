@@ -30,9 +30,12 @@ from ithildinruntime.core import (
     Broker,
     Constraints,
     DecisionResult,
+    FoundOrder,
     Halt,
     HardCaps,
     OrderIntent,
+    OrderLookup,
+    Outcome,
     OutputFile,
     Snapshot,
     StageKind,
@@ -208,7 +211,11 @@ class RecoverWorld(SimWorld):
                 (VALUATION_OUTPUT, RECOVER_STAGE),
             )
         }
-        ref = BlobRef(f"runs/{self.at.isoformat()}", "a" * 64)
+        # A read that shows no order, stored because settle may read it back.
+        found = FoundOrder(Outcome.NOT_FOUND, (), True, b"[]")
+        shown = encode(OrderLookup("no-order", self.at, self.at, found, None))
+        ref = BlobRef(f"runs/{self.at.isoformat()}", sha256_of(shown))
+        self.store.put(ref.key, shown)
         read = self._record(ReadEntry("execution/send", self.at, ref, self.at))
         target = TargetPortfolio(self.at, gates.CHAN, {gates.GLD: gates.d(1)})
         self._record(
